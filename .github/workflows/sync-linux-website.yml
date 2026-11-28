@@ -1,0 +1,54 @@
+name: Sync website Linux image fallback
+
+on:
+  push:
+    branches: [main]
+  release:
+    types: [published, edited]
+  schedule:
+    # Releases created by GITHUB_TOKEN do not trigger another workflow.
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: floe-website-linux-image-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.ref == 'refs/heads/main' || (github.event_name == 'release' && startsWith(github.event.release.tag_name, 'floe-linux-'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - name: Trigger and verify website sync
+        env:
+          FLOE_WEBSITE_VM_SYNC_TOKEN: ${{ secrets.FLOE_WEBSITE_VM_SYNC_TOKEN }}
+        run: |
+          set -euo pipefail
+          : "${FLOE_WEBSITE_VM_SYNC_TOKEN:?Configure the website sync GitHub secret}"
+          endpoint=https://www.floe-agent.com/api/v1/distribution/linux-image-sync
+          request() {
+            curl --fail --silent --show-error --max-time 15 \
+              --header "Authorization: Bearer $FLOE_WEBSITE_VM_SYNC_TOKEN" \
+              "$@" "$endpoint"
+          }
+
+          request --request POST >/dev/null
+          deadline=$((SECONDS + 900))
+          while (( SECONDS < deadline )); do
+            if status=$(request); then
+              case "$(jq -er '.state' <<<"$status")" in
+                succeeded)
+                  jq -er '.github_asset_ids | select(length > 0) | "Verified indexed Linux assets: \(join(", "))"' <<<"$status"
+                  exit 0 ;;
+                failed) echo "Website sync failed. Check the website service logs." >&2; exit 1 ;;
+                queued|running) ;;
+                *) echo "Unexpected website sync status." >&2; exit 1 ;;
+              esac
+            fi
+            sleep 10
+          done
+          echo "Website sync did not report completion." >&2
+          exit 1
