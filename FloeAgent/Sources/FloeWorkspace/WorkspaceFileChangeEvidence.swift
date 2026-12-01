@@ -65,7 +65,7 @@ enum WorkspaceFileChangeEvidence {
     static func diff(original: String, modified: String, label: String) -> String? {
         guard !original.utf8.elementsEqual(modified.utf8) else { return "" }
         func units(_ text: String) -> [String] {
-            WorkspaceFileService.patchLines(text).map { $0.text + $0.ending }
+            WorkspaceTextMutationContract.patchLines(text).map { $0.text + $0.ending }
         }
         let old = units(original), new = units(modified)
         // The incumbent LCS is quadratic. An optional comparison must not
