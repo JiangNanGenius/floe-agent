@@ -1,0 +1,105 @@
+name: Mirror Linux images to the website
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing public Floe ARM64 Linux release tag
+        required: true
+        type: string
+  schedule:
+    # Reconcile releases published by GITHUB_TOKEN, which do not trigger release workflows.
+    - cron: '43 * * * *'
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: floe-website-linux-image-mirror
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: >-
+      (github.event_name == 'release' && startsWith(github.event.release.tag_name, 'floe-linux-arm64-'))
+      || (github.event_name != 'release' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      INDEX_URL: https://www.floe-agent.com/api/v1/distribution
+    steps:
+      - name: Verify published release assets and mirror missing images
+        shell: bash
+        run: |
+          set -euo pipefail
+          endpoint="$INDEX_URL/linux-image"
+          tag_re='^floe-linux-arm64(-(basic|gpu|video|metal))?-[0-9]{8}(\.[0-9]+)?$'
+          image_re='^floe-linux-guest-floe-debian[0-9]+-arm64-(?<family>basic|gpu|video|metal)-resident-[0-9]{8}-v[0-9]+\.zip$'
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$scratch/releases.json"
+          else
+            [[ "$RELEASE_TAG" =~ $tag_re ]]
+            gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" |
+              jq --arg tag "$RELEASE_TAG" 'select(.tag_name == $tag and .draft == false) | [.]' > "$scratch/releases.json"
+          fi
+
+          jq -c --arg tag_re "$tag_re" --arg image_re "$image_re" --arg event "$GITHUB_EVENT_NAME" '
+            [ .[] | select(.draft == false and .published_at != null and (.tag_name | test($tag_re))) as $release
+              | $release.assets[]
+              | select(.state == "uploaded" and (.name | test($image_re)) and (.digest // "" | test("^sha256:[0-9a-f]{64}$")))
+              | (.name | capture($image_re).family) as $family
+              | select(($release.tag_name | capture("^floe-linux-arm64(?:-(?<kind>[a-z]+))?-[0-9]{8}").kind) as $kind |
+                       $kind == null or $kind == $family)
+              | . + {tag: $release.tag_name, published_at: $release.published_at,
+                     prerelease: $release.prerelease, family: $family} ]
+            | if $event == "schedule" then
+                group_by(.family) | map(sort_by(.published_at, .id) | last)
+              else . end
+            | .[]
+          ' "$scratch/releases.json" > "$scratch/images.jsonl"
+          if [[ "$GITHUB_EVENT_NAME" != schedule ]]; then
+            test -s "$scratch/images.jsonl"
+          fi
+
+          check_index() {
+            curl -fsS --max-time 30 "$INDEX_URL" |
+              jq -e --arg tag "$tag" --arg name "$name" --arg digest "$sha256"                 --argjson id "$id" --argjson size "$size" '
+                any(.assets[]; .product == "vm" and .tag == $tag and .name == $name
+                    and .github_asset_id == $id and .size == $size and .sha256 == $digest
+                    and (.sha512 | test("^[0-9a-f]{128}$")))' >/dev/null
+          }
+          while IFS= read -r asset; do
+            tag="$(jq -er '.tag' <<< "$asset")"
+            name="$(jq -er '.name' <<< "$asset")"
+            id="$(jq -er '.id' <<< "$asset")"
+            size="$(jq -er '.size' <<< "$asset")"
+            sha256="$(jq -er '.digest | sub("^sha256:"; "")' <<< "$asset")"
+            [[ "$size" =~ ^[0-9]+$ ]] && (( size > 0 && size <= 2147483648 ))
+            if check_index; then
+              printf 'Already mirrored: %s / %s\n' "$tag" "$name"
+              continue
+            fi
+            file="$scratch/$name"
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$name" --output "$file"
+            [[ "$(stat -c %s "$file")" == "$size" ]]
+            printf '%s  %s\n' "$sha256" "$file" | sha256sum --check --status
+            sha512="$(sha512sum "$file" | cut -d ' ' -f1)"
+            metadata="$(jq -c --arg sha256 "$sha256" --arg sha512 "$sha512"               '[.tag, .name, .id, .size, $sha256, $sha512, .published_at, .prerelease]' <<< "$asset" | base64 -w 0)"
+            audience="$(jq -rn --arg value "$endpoint" '$value | @uri')"
+            oidc="$(curl -fsS --max-time 20               -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN"               "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=$audience" | jq -er '.value')"
+            printf '::add-mask::%s\n' "$oidc"
+            curl --fail-with-body --silent --show-error --retry 2 --max-time 1500               -H "Authorization: Bearer $oidc" -H "X-Floe-Release-Image: $metadata"               --upload-file "$file" "$endpoint" > "$scratch/receipt.json"
+            unset oidc
+            jq -e --arg expected "$sha256-$id" '.id == $expected' "$scratch/receipt.json" >/dev/null
+            check_index
+            rm "$file"
+            printf 'Verified on website: %s / %s (%s bytes)\n' "$tag" "$name" "$size"
+          done < "$scratch/images.jsonl"
