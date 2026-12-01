@@ -61,6 +61,8 @@ public struct ThreadHistoryPaging: Sendable {
     /// from the beginning of the conversation.
     public var earlierMessageCursor: ConversationMessageCursor? { messageCoverage.earlierCursor }
 
+    public func containsMessage(_ id: UUID) -> Bool { messageIDs.contains(id) }
+
     /// The newest uncovered sequence boundary for one run, nil once every
     /// loaded page connects to the start of that run's event thread.
     public func earlierEventCursor(runID: UUID) -> Int? {
@@ -144,6 +146,18 @@ public struct ThreadHistoryPaging: Sendable {
         }
         messages = merged
         return true
+    }
+
+    /// Rebuilds coverage from a consecutive newest-to-oldest read after a
+    /// device import. Previously exhausted history may now have older rows.
+    public mutating func mergeRefreshedMessagePages(_ pages: [ConversationMessagePage]) {
+        guard !pages.isEmpty else { return }
+        messageCoverage = TimelinePageCoverage<ConversationMessageCursor>()
+        var before: ConversationMessageCursor?
+        for page in pages {
+            mergeMessagePage(page, before: before)
+            before = page.earlierCursor
+        }
     }
 
     /// Merges a BOUNDED window around one search hit when it is not in the

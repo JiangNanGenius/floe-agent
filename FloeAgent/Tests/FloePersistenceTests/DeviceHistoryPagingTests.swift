@@ -8,6 +8,42 @@ import Testing
 
 @Suite("Device history paging")
 struct DeviceHistoryPagingTests {
+    @Test("An import reopens earlier coverage and keeps visible messages unique")
+    func importRefreshReopensEarlierCoverage() {
+        let conversationID = UUID()
+        func message(at time: TimeInterval) -> PersistedMessage {
+            .init(id: UUID(), conversationID: conversationID, role: "user", content: "Message \(time)",
+                  createdAt: Date(timeIntervalSince1970: time))
+        }
+        func cursor(for message: PersistedMessage) -> ConversationMessageCursor {
+            .init(createdAt: message.createdAt, messageID: message.id)
+        }
+
+        let older = message(at: 10)
+        let loaded = message(at: 20)
+        let latest = message(at: 30)
+        var paging = ThreadHistoryPaging()
+        paging.mergeMessagePage(.init(messages: [loaded, latest], earlierCursor: nil, hasEarlier: false))
+        #expect(!paging.hasEarlierMessages)
+
+        var updated = loaded
+        updated.content = "Updated message"
+        paging.replaceMessages([updated])
+        paging.mergeRefreshedMessagePages([
+            .init(messages: [latest], earlierCursor: cursor(for: latest), hasEarlier: true),
+            .init(messages: [older, loaded], earlierCursor: cursor(for: older), hasEarlier: true),
+        ])
+
+        #expect(paging.messages == [older, updated, latest])
+        #expect(paging.containsMessage(older.id))
+        #expect(paging.earlierMessageCursor == cursor(for: older))
+        let first = message(at: 1)
+        paging.mergeMessagePage(.init(messages: [first], earlierCursor: nil, hasEarlier: false),
+                                before: cursor(for: older))
+        #expect(paging.messages == [first, older, updated, latest])
+        #expect(!paging.hasEarlierMessages)
+    }
+
     @Test("A historical v1 archive imports without the attachment list and part kind")
     func legacyArchiveWithoutNewKeysImports() async throws {
         let payload = Data(#"""

@@ -639,13 +639,7 @@ final class ThreadDetailViewModel: ObservableObject {
     /// later paging or live snapshot can contain the same row.
     func presentCommittedMessage(_ message: PersistedMessage) {
         guard message.conversationID == conversationID, !isConversationMissing else { return }
-        if messageIDs.contains(message.id), let index = messages.firstIndex(where: { $0.id == message.id }) {
-            // The text row may have been visible while its typed parts
-            // were still being committed. Refresh it with the durable row.
-            if messages[index] != message { messages[index] = message }
-        } else {
-            mergeMessageRows([message])
-        }
+        if paging.replaceMessages([message]) { messages = paging.messages }
     }
 
     func refreshImportedDeviceHistory() async {
@@ -654,24 +648,20 @@ final class ThreadDetailViewModel: ObservableObject {
         let oldestLoaded = messages.first.map(Self.messageCursor)
         let store = center.conversationStore(for: conversationID)
         var before: ConversationMessageCursor?
-        var refreshedCoverage = TimelinePageCoverage<ConversationMessageCursor>()
-        var newPages: [[PersistedMessage]] = []
+        var pages: [ConversationMessagePage] = []
         repeat {
             guard !Task.isCancelled, let page = try? await store.messagePage(
                 conversationID: conversationID, before: before, limit: 100
             ), !Task.isCancelled, generation == loadGeneration, !isConversationMissing else { return }
-            refreshedCoverage.record(first: page.earlierCursor, last: page.messages.last.map(Self.messageCursor),
-                                     before: before, hasEarlier: page.hasEarlier)
-            newPages.append(page.messages.filter { !messageIDs.contains($0.id) })
+            pages.append(page)
             guard page.hasEarlier, let next = page.earlierCursor, let oldestLoaded, next > oldestLoaded else { break }
             before = next
         } while true
 
         // An import can insert rows before a previously exhausted timeline.
-        messageCoverage = refreshedCoverage
-        mergeMessageRows(newPages.reversed().flatMap { $0 })
-        let hasEarlier = messageCoverage.earlierCursor != nil
-        if hasEarlierMessages != hasEarlier { hasEarlierMessages = hasEarlier }
+        paging.mergeRefreshedMessagePages(pages)
+        if messages != paging.messages { messages = paging.messages }
+        if hasEarlierMessages != paging.hasEarlierMessages { hasEarlierMessages = paging.hasEarlierMessages }
     }
 
     /// Loads persisted state, then subscribes to the selected run's bounded
@@ -2596,8 +2586,8 @@ final class ThreadDetailViewModel: ObservableObject {
                     messages: snapshot.messages, earlierCursor: snapshot.earlierMessageCursor,
                     hasEarlier: snapshot.hasEarlierMessages
                 ))
-                if !snapshot.consumedSteers.isEmpty {
-                    self.mergeMessageRows(snapshot.consumedSteers.sorted { Self.messageCursor($0) < Self.messageCursor($1) })
+                if self.paging.mergeSearchWindow(snapshot.consumedSteers) {
+                    self.messages = self.paging.messages
                 }
                 self.mergeRunHeaders(snapshot.runs)
                 for (runID, incoming) in snapshot.eventsByRun {
@@ -2625,7 +2615,7 @@ final class ThreadDetailViewModel: ObservableObject {
                 self.reconcilePlanComposerMode()
                 if self.activeGoal != snapshot.activeGoal { self.activeGoal = snapshot.activeGoal }
                 if self.taskPolicy != snapshot.taskPolicy { self.taskPolicy = snapshot.taskPolicy }
-                let pending = snapshot.pendingInputs.filter { !self.messageIDs.contains($0.id) || $0.mode != .steer }
+                let pending = snapshot.pendingInputs.filter { !self.paging.containsMessage($0.id) || $0.mode != .steer }
                 if self.pendingInputs != pending { self.pendingInputs = pending }
                 await self.refreshChildRuns()
                 self.startChildRunPollingIfNeeded()
