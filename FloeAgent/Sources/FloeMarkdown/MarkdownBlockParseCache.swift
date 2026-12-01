@@ -44,7 +44,7 @@ public final class MarkdownBlockParseCache {
         for source: String
     ) -> (completed: [MarkdownBlock], tail: [MarkdownBlock]) {
         let window = source.suffix(MarkdownBlockParser.maximumStreamingCharacters)
-        guard let newline = window.lastIndex(of: "\n") else {
+        guard let newline = MarkdownBlockParser.streamingBoundary(in: window) else {
             return ([], blocks(for: String(window)))
         }
         let completed = String(window[...newline])

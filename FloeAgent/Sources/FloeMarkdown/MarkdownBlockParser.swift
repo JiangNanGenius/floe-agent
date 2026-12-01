@@ -56,12 +56,20 @@ public enum MarkdownBlockParser {
         _ markdown: String
     ) -> (completed: [MarkdownBlock], tail: [MarkdownBlock]) {
         let visibleWindow = markdown.suffix(maximumStreamingCharacters)
-        guard let lastNewline = visibleWindow.lastIndex(of: "\n") else {
+        guard let lastNewline = streamingBoundary(in: visibleWindow) else {
             return ([], parse(String(visibleWindow)))
         }
         let completedSource = String(visibleWindow[...lastNewline])
         let tailSource = String(visibleWindow[visibleWindow.index(after: lastNewline)...])
         return (parse(completedSource), parse(tailSource))
+    }
+
+    static func streamingBoundary(in window: Substring) -> String.Index? {
+        guard let newline = window.lastIndex(of: "\n") else { return nil }
+        let lastLine = window[window.index(after: newline)...].trimmingCharacters(in: .whitespaces)
+        // A streaming display equation may have just received its standalone
+        // closing delimiter, but not the newline after it yet.
+        return lastLine == "$$" || lastLine == "\\]" ? nil : newline
     }
 
     // MARK: - Line model
@@ -171,6 +179,9 @@ public enum MarkdownBlockParser {
                 } else if let fence = Self.fenceMarker(line.trimmed) {
                     if let paragraph = flushParagraph() { blocks.append(paragraph) }
                     blocks.append(parseCodeBlock(fence: fence))
+                } else if let formula = tryParseDisplayMath(indent: indent) {
+                    if let paragraph = flushParagraph() { blocks.append(paragraph) }
+                    blocks.append(.paragraph(formula))
                 } else if Self.quoteStripped(line) != nil {
                     if let paragraph = flushParagraph() { blocks.append(paragraph) }
                     blocks.append(parseQuote())
@@ -191,6 +202,42 @@ public enum MarkdownBlockParser {
 
             if let paragraph = flushParagraph() { blocks.append(paragraph) }
             return blocks
+        }
+
+        mutating func tryParseDisplayMath(indent: Int) -> AttributedString? {
+            let first = lines[index].trimmed
+            let opening: String
+            let closing: String
+            if first.hasPrefix("$$") { opening = "$$"; closing = "$$" }
+            else if first.hasPrefix("\\[") { opening = "\\["; closing = "\\]" }
+            else { return nil }
+
+            let sameLine = first.dropFirst(opening.count)
+            if sameLine.hasSuffix(closing), sameLine.count > closing.count {
+                let latex = sameLine.dropLast(closing.count).trimmingCharacters(in: .whitespaces)
+                guard !latex.isEmpty, latex.count <= MarkdownMath.maximumSourceLength else { return nil }
+                index += 1
+                return MarkdownMath.displayText(source: String(first), latex: latex)
+            }
+            guard sameLine.isEmpty else { return nil }
+
+            var parts: [Substring] = []
+            var length = 0
+            for i in (index + 1)..<lines.count {
+                let line = lines[i]
+                guard line.isBlank || line.indent >= indent else { return nil }
+                if line.trimmed == closing {
+                    let latex = parts.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !latex.isEmpty else { return nil }
+                    index = i + 1
+                    return MarkdownMath.displayText(source: opening + "\n" + latex + "\n" + closing, latex: latex)
+                }
+                if Self.fenceMarker(line.trimmed) != nil { return nil }
+                length += line.trimmed.count + 1
+                guard length <= MarkdownMath.maximumSourceLength else { return nil }
+                parts.append(line.trimmed)
+            }
+            return nil
         }
 
         // MARK: Heading
