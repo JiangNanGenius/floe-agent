@@ -1,0 +1,7 @@
+Floe Agent 1.8.88 (409)
+
+No Floe account or subscription is required. The Toolbox features can be tested without configuring an AI provider. To test formulas in chat, configure your chosen AI provider and ask it to return both an inline LaTeX formula and a display equation.
+
+In Toolbox, open the Level. Hold the device against an angled surface, tap Zero, then turn the device to landscape and check that the reference is preserved. Restore the absolute reading when finished.
+
+In Toolbox, open Location and choose Directions. Allow location access while using the app, search for a destination, and select a walking or driving route. During navigation, check the next instruction and estimated arrival time. Leaving the planned route recalculates it using the current location.
