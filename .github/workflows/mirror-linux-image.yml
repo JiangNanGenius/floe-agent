@@ -1,6 +1,9 @@
 name: Mirror Linux images to the website
 
 on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/mirror-linux-image.yml]
   release:
     types: [published]
   workflow_dispatch:
@@ -43,7 +46,20 @@ jobs:
           scratch="$(mktemp -d)"
           trap 'rm -rf "$scratch"' EXIT
 
-          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+          github_identity() {
+            local audience
+            audience="$(jq -rn --arg value "$endpoint" '$value | @uri')"
+            curl -fsS --max-time 20 -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=$audience" | jq -er '.value'
+          }
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            oidc="$(github_identity)"
+            printf '::add-mask::%s\n' "$oidc"
+            curl -fsS --head --max-time 30 -H "Authorization: Bearer $oidc" "$endpoint" >/dev/null
+            unset oidc
+            printf 'Website verified this GitHub Actions identity.\n'
+          fi
+
+          if [[ "$GITHUB_EVENT_NAME" == schedule || "$GITHUB_EVENT_NAME" == push ]]; then
             gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$scratch/releases.json"
           else
             [[ "$RELEASE_TAG" =~ $tag_re ]]
@@ -60,12 +76,12 @@ jobs:
                        $kind == null or $kind == $family)
               | . + {tag: $release.tag_name, published_at: $release.published_at,
                      prerelease: $release.prerelease, family: $family} ]
-            | if $event == "schedule" then
+            | if $event == "schedule" or $event == "push" then
                 group_by(.family) | map(sort_by(.published_at, .id) | last)
               else . end
             | .[]
           ' "$scratch/releases.json" > "$scratch/images.jsonl"
-          if [[ "$GITHUB_EVENT_NAME" != schedule ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == release || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             test -s "$scratch/images.jsonl"
           fi
 
@@ -93,8 +109,7 @@ jobs:
             printf '%s  %s\n' "$sha256" "$file" | sha256sum --check --status
             sha512="$(sha512sum "$file" | cut -d ' ' -f1)"
             metadata="$(jq -c --arg sha256 "$sha256" --arg sha512 "$sha512"               '[.tag, .name, .id, .size, $sha256, $sha512, .published_at, .prerelease]' <<< "$asset" | base64 -w 0)"
-            audience="$(jq -rn --arg value "$endpoint" '$value | @uri')"
-            oidc="$(curl -fsS --max-time 20               -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN"               "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=$audience" | jq -er '.value')"
+            oidc="$(github_identity)"
             printf '::add-mask::%s\n' "$oidc"
             curl --fail-with-body --silent --show-error --retry 2 --max-time 1500               -H "Authorization: Bearer $oidc" -H "X-Floe-Release-Image: $metadata"               --upload-file "$file" "$endpoint" > "$scratch/receipt.json"
             unset oidc
