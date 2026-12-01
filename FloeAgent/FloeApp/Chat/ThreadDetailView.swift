@@ -754,8 +754,7 @@ struct ThreadDetailView: View {
                }),
                let runID = viewModel.selectedRun?.id,
                legacyAnswerID(runID: runID) == nil {
-                let timerProjection = InlineTimerBodyProjection.project(
-                    text: "", events: viewModel.eventsByRun[runID] ?? [], isStreaming: true)
+                let timerProjection = viewModel.timerSources(runID: runID, isStreaming: true)
                 if !timerProjection.isEmpty {
                     InlineAnswerBodyView(source: "")
                         .environment(\.inlineTimerProjection, timerProjection)

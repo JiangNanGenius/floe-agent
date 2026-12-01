@@ -82,62 +82,6 @@ struct CanvasFrameworkBackupState: Codable, Sendable {
         return result
     }
 
-    /// Retain one immediate pre-copy state, never a recursively embedded
-    /// chain of earlier copies. Source files and backup archives stay intact.
-    private static func identityEvidence(_ state: State) throws -> Data {
-        var evidence = state
-        evidence.priorIdentityState = nil
-        return try JSONEncoder().encode(evidence)
-    }
-
-    /// Establish the native canvas engine as the initial authority while
-    /// retaining the original file as the storage carrier. This is used only
-    /// before atomically publishing a new or imported project.
-    static func seedFrameworkState(_ project: FloeCore.CanvasProject) throws -> FloeCore.CanvasProject {
-        if let bytes = project.canvasKitState {
-            let state = try JSONDecoder().decode(State.self, from: bytes)
-            guard state.schemaVersion == 1, state.snapshot.id == project.id,
-                  state.snapshot.revision <= project.revision else { throw PersonalContentError.invalidProject }
-            return project
-        }
-        let snapshot = try CanvasFrameworkProjection.snapshot(project)
-        var seeded = project
-        seeded.canvasKitState = try JSONEncoder().encode(State(snapshot: snapshot, history: .init(), receipts: []))
-        return seeded
-    }
-
-    /// A backup restore rewrites the canvas identity and resource paths, but
-    /// intentionally keeps node IDs so carried CAD drafts still address them.
-    /// Reconcile those changes through the native engine without forking nodes.
-    static func reconcileRestoredProject(_ project: FloeCore.CanvasProject) throws -> FloeCore.CanvasProject {
-        guard let bytes = project.canvasKitState else { return try seedFrameworkState(project) }
-        var state = try JSONDecoder().decode(State.self, from: bytes)
-        guard state.schemaVersion == 1, state.snapshot.revision <= project.revision else {
-            throw PersonalContentError.invalidProject
-        }
-        let evidence = try identityEvidence(state)
-        var baseline = try CanvasFrameworkProjection.project(state.snapshot, record: identityRecord(project))
-        baseline.id = project.id
-        baseline.workspaceID = project.workspaceID
-        baseline.canvasKitState = nil
-        state.snapshot.id = project.id
-        state.snapshot.metadata[CanvasFrameworkProjection.frameworkStateKey] = String(
-            decoding: try JSONEncoder().encode(baseline), as: UTF8.self)
-        state.snapshot.metadata[TemplateOwnership.metadataKey] = String(decoding: try JSONEncoder().encode(
-            TemplateOwnership(kind: project.workspaceID == nil ? .canvas : .workspace,
-                              ownerID: project.workspaceID ?? project.id, directoryID: project.id)), as: UTF8.self)
-        let batch = try CanvasFrameworkProjection.batch(project: project, original: state.snapshot, record: identityRecord(project))
-        state.snapshot = try CanvasDocumentEditEngine.apply(batch, to: state.snapshot).snapshot
-        state.snapshot.revision = project.revision
-        state.snapshot.updatedAt = project.updatedAt
-        state.history = .init()
-        state.receipts = []
-        state.priorIdentityState = evidence
-        var result = project
-        result.canvasKitState = try JSONEncoder().encode(state)
-        return result
-    }
-
     /// Copy/identity-changing save uses the existing identity mapper, never
     /// blindly replaces UUID-like user content. Live runs/receipts do not fork.
     static func forkProject(_ source: FloeCore.CanvasProject, newID: UUID,
@@ -282,6 +226,14 @@ final class CanvasFrameworkLegacyRepository: CanvasFrameworkRepository, Sendable
     let record: PersonalContentRecord
     let originalURL: URL
     private typealias State = CanvasFrameworkBackupState
+
+    static func seedFrameworkState(_ project: FloeCore.CanvasProject) throws -> FloeCore.CanvasProject {
+        try CanvasFrameworkBackupState.seedFrameworkState(project)
+    }
+
+    static func reconcileRestoredProject(_ project: FloeCore.CanvasProject) throws -> FloeCore.CanvasProject {
+        try CanvasFrameworkBackupState.reconcileRestoredProject(project)
+    }
 
     static func forkProject(_ source: FloeCore.CanvasProject, newID: UUID,
                             workspaceID: UUID?, name: String) throws -> FloeCore.CanvasProject {
