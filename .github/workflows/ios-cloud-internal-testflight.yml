@@ -124,11 +124,28 @@ jobs:
         bash scripts/release_preflight.sh "$RELEASE_TAG"
         test "$(python3 -c 'import re; print(re.search(r"CURRENT_PROJECT_VERSION: \"([0-9]+)\"", open("project.yml").read()).group(1))')" = "$APP_BUILD"
 
-    - name: Build native inputs and compile the device app
+    - name: Restore verified simulation build inputs
+      id: simulation-cache
+      uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684
+      with:
+        path: ${{ runner.temp }}/floe-simulation-cache
+        key: floe-ios-simulation-27B52-${{ hashFiles('FloeAgent/Modules/FloeSimulationKit/Native/**', 'FloeAgent/Modules/FloeSimulationKit/Vendor/*.manifest.json', 'FloeAgent/ThirdParty/FloeCADKit/DEPENDENCIES.json') }}
+
+    - name: Prepare and verify native inputs
       run: |
         set -euo pipefail
         git show "$GITHUB_SHA:FloeAgent/scripts/build_cloud_ios_device.sh" > "$RUNNER_TEMP/build_cloud_ios_device.sh"
-        bash "$RUNNER_TEMP/build_cloud_ios_device.sh" "$PWD"
+        bash "$RUNNER_TEMP/build_cloud_ios_device.sh" prepare "$PWD"
+
+    - name: Cache verified simulation build inputs
+      if: steps.simulation-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684
+      with:
+        path: ${{ runner.temp }}/floe-simulation-cache
+        key: ${{ steps.simulation-cache.outputs.cache-primary-key }}
+
+    - name: Compile the Xcode 27.2 device app
+      run: bash "$RUNNER_TEMP/build_cloud_ios_device.sh" build "$PWD"
 
     - name: Prepare the source-bound archive and validate the encrypted recovery recipient
       if: inputs.operation == 'internal-testflight'
