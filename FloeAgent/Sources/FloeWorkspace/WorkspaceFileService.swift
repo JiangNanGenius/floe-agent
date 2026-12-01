@@ -220,28 +220,23 @@ public struct WorkspaceFileService: Sendable {
         }
         var names: [String] = []
         names.reserveCapacity(min(Self.maxDirectoryEntries, Self.pageSize * 2))
+        let needle = nameContains?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var scanned = 0
         for case let child as URL in enumerator {
             try cancellation?.throwIfCancelled()
-            guard names.count < Self.maxDirectoryEntries else {
+            guard scanned < Self.maxDirectoryEntries else {
                 throw WorkspaceToolError.tooLarge(limit: Self.maxDirectoryEntries)
             }
-            names.append(child.lastPathComponent)
+            scanned += 1
+            let name = child.lastPathComponent
+            if !needle.isEmpty, name.range(of: needle, options: .caseInsensitive) == nil { continue }
+            if !includeDirectories || !includeFiles {
+                let isDirectory = (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                guard isDirectory ? includeDirectories : includeFiles else { continue }
+            }
+            names.append(name)
         }
         names.sort { $0.localizedStandardCompare($1) == .orderedAscending }
-
-        if let nameContains {
-            let needle = nameContains.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !needle.isEmpty {
-                names = names.filter { $0.range(of: needle, options: .caseInsensitive) != nil }
-            }
-        }
-        if !includeDirectories || !includeFiles {
-            names = names.filter { name in
-                let child = url.appendingPathComponent(name)
-                let isDirectory = (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-                return isDirectory ? includeDirectories : includeFiles
-            }
-        }
 
         let startIndex = Self.decodePageToken(pageToken, count: names.count)
         let endIndex = min(startIndex + Self.pageSize, names.count)
@@ -603,7 +598,7 @@ public struct WorkspaceFileService: Sendable {
     }
 
     func applyPatchWithChange(
-        _ path: String, patch: String, cancellation: CancellationToken?
+        _ path: String, patch: String, expectedSHA256: String? = nil, cancellation: CancellationToken?
     ) throws -> (outcome: PatchOutcome, changed: Bool, path: String?) {
         let mutationLock = WorkspaceMutationLocks.lock(for: guardResolver.rootURL)
         mutationLock.lock(); defer { mutationLock.unlock() }
@@ -622,6 +617,8 @@ public struct WorkspaceFileService: Sendable {
 
         let hunks = try Self.parseUnifiedDiff(patch)
         let originalData = try Data(floeContentsOf: url)
+        let digest = Self.sha256Hex(of: originalData)
+        try WorkspaceTextEdit.check(expectedSHA256, actual: digest)
         let original = try WorkspaceTextEdit.decode(originalData)
         let application: WorkspaceTextMutationContract.Application
         do {
@@ -709,7 +706,8 @@ public struct WorkspaceFileService: Sendable {
     @discardableResult
     public func importUserFile(
         from source: URL, to path: String, expectedSHA256: String?,
-        cancellation: CancellationToken? = nil
+        cancellation: CancellationToken? = nil,
+        validateBeforeCommit: (@Sendable () throws -> Void)? = nil
     ) throws -> WriteOutcome {
         let lock = WorkspaceMutationLocks.lock(for: guardResolver.rootURL)
         lock.lock(); defer { lock.unlock() }
@@ -718,17 +716,25 @@ public struct WorkspaceFileService: Sendable {
         try rejectWorkspaceRootMutation(destination, operation: "import")
         try guardResolver.assertWritable(destination)
         try assertNotFrozen(destination)
-        let root = guardResolver.rootURL.standardizedFileURL.resolvingSymlinksInPath()
+        // resolve() and rootURL share WorkspacePathGuard's component-wise
+        // physical path. Re-standardizing this root can turn /private/var
+        // into /var while a new destination still starts with /private/var.
+        let root = guardResolver.rootURL
         guard destination.path.hasPrefix(root.path + "/") else { throw WorkspaceToolError.escapesRoot(path) }
         // Reject symlink components even if their resolved target stays inside
         // the workspace; importing must not silently select another document.
-        let lexical = root.appendingPathComponent(path).standardizedFileURL
-        var cursor = lexical
-        while cursor.path != root.path && cursor.path.hasPrefix(root.path + "/") {
-            if (try? cursor.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true {
+        let normalized = (path.trimmingCharacters(in: .whitespaces) as NSString).standardizingPath
+        var cursor = root
+        for component in normalized.split(separator: "/") {
+            cursor.appendPathComponent(String(component))
+            var info = stat()
+            if lstat(cursor.path, &info) == 0 {
+                guard (info.st_mode & S_IFMT) != S_IFLNK else {
+                    throw WorkspaceToolError.escapesRoot(path)
+                }
+            } else if errno != ENOENT {
                 throw WorkspaceToolError.escapesRoot(path)
             }
-            cursor.deleteLastPathComponent()
         }
         guard !fileManager.fileExists(atPath: destination.path) else { throw WorkspaceToolError.alreadyExists(path) }
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey]
@@ -774,6 +780,7 @@ public struct WorkspaceFileService: Sendable {
         try cancellation?.throwIfCancelled()
         try guardResolver.assertWritable(destination)
         try assertNotFrozen(destination)
+        try validateBeforeCommit?()
         // FileManager.moveItem never overwrites a destination appearing late.
         try fileManager.moveItem(at: staging, to: destination)
         let modified = try destination.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
@@ -919,16 +926,7 @@ public struct WorkspaceFileService: Sendable {
     /// Generates a standard unified diff between two texts (context 3).
     /// Pure function; no file access.
     public func diff(original: String, modified: String, label: String = "file") -> String {
-        let oldLines = original.components(separatedBy: "\n")
-        let newLines = modified.components(separatedBy: "\n")
-        let hunks = Self.diffHunks(old: oldLines, new: newLines, context: 3)
-        guard !hunks.isEmpty else { return "" }
-        var out = "--- a/\(label)\n+++ b/\(label)\n"
-        for hunk in hunks {
-            out += "@@ -\(hunk.oldStart),\(hunk.oldCount) +\(hunk.newStart),\(hunk.newCount) @@\n"
-            for line in hunk.body { out += line + "\n" }
-        }
-        return out
+        WorkspaceFileChangeEvidence.diff(original: original, modified: modified, label: label) ?? ""
     }
 
     // MARK: - Private helpers
@@ -1006,7 +1004,7 @@ public struct WorkspaceFileService: Sendable {
         return String(path.dropFirst(base.count + 1))
     }
 
-    private static func decodePageToken(_ token: String?, count: Int) -> Int {
+    static func decodePageToken(_ token: String?, count: Int) -> Int {
         guard let token, let index = Int(token) else { return 0 }
         return max(0, min(index, count))
     }
@@ -1033,9 +1031,124 @@ public struct WorkspaceFileService: Sendable {
     // nested name is kept so diff generation and existing tests stay stable.
     typealias DiffHunk = WorkspaceTextMutationContract.Hunk
 
-    /// Parses a unified diff into hunks for one file. Multi-file patches
-    /// (more than one `--- `/`+++ ` pair, or `diff --git` headers) throw
-    /// `.invalidPatch`.
+    struct PatchLine {
+        var text: String
+        var ending: String
+    }
+
+    /// Split at LF bytes so CRLF is handled independently of Swift's
+    /// grapheme segmentation. The final separator never creates a fake row.
+    static func patchLines(_ text: String) -> [PatchLine] {
+        guard !text.isEmpty else { return [] }
+        let pieces = text.utf8.split(separator: 10, omittingEmptySubsequences: false)
+        let trailingLF = text.utf8.last == 10
+        return pieces.indices.dropLast(trailingLF ? 1 : 0).map { index in
+            let bytes = pieces[index]
+            let terminated = index < pieces.count - 1
+            let crlf = terminated && bytes.last == 13
+            let content = crlf ? bytes.dropLast() : bytes
+            return PatchLine(text: String(decoding: content, as: UTF8.self),
+                ending: crlf ? "\r\n" : (terminated ? "\n" : ""))
+        }
+    }
+
+    private static func apply(_ hunks: [DiffHunk], to original: String,
+                              cancellation: CancellationToken?) throws -> String {
+        let bom = "\u{FEFF}"
+        let hasBOM = original.hasPrefix(bom)
+        let source = patchLines(hasBOM ? String(original.dropFirst()) : original)
+        let defaultEnding = source.first { !$0.ending.isEmpty }?.ending ?? "\n"
+        var result = [PatchLine]()
+        result.reserveCapacity(source.count)
+        var cursor = 0
+        var declaredEnd = 0
+        var offset = 0
+        for hunk in hunks {
+            try cancellation?.throwIfCancelled()
+            try Task.checkCancellation()
+            let anchor = hunk.oldCount == 0 ? hunk.oldStart : hunk.oldStart - 1
+            let (end, endOverflow) = anchor.addingReportingOverflow(hunk.oldCount)
+            let (expected, positionOverflow) = anchor.addingReportingOverflow(offset)
+            guard !endOverflow, !positionOverflow, anchor >= declaredEnd else {
+                throw WorkspaceToolError.invalidPatch("hunks overlap, are out of order, or have invalid line coordinates")
+            }
+            declaredEnd = end
+            let lastStart = source.count - hunk.oldCount
+            func matches(at index: Int) -> Bool {
+                guard index >= cursor, index <= lastStart else { return false }
+                if hunk.oldNoNewline {
+                    guard index == lastStart, source.last?.ending == "" else { return false }
+                }
+                return hunk.oldLines.enumerated().allSatisfy { position, expected in
+                    let actual = source[index + position].text
+                    let text = index + position == 0 && hasBOM && expected.hasPrefix(bom)
+                        ? String(expected.dropFirst()) : expected
+                    return actual.utf8.elementsEqual(text.utf8)
+                }
+            }
+            let position: Int
+            if matches(at: expected) {
+                position = expected
+            } else {
+                guard hunk.oldCount > 0, cursor <= lastStart else {
+                    throw WorkspaceToolError.invalidPatch("cannot locate hunk near line \(hunk.oldStart)")
+                }
+                var found: Int?
+                for index in cursor...lastStart {
+                    if index.isMultiple(of: 1_024) {
+                        try cancellation?.throwIfCancelled()
+                        try Task.checkCancellation()
+                    }
+                    guard matches(at: index) else { continue }
+                    guard found == nil else {
+                        throw WorkspaceToolError.invalidPatch("ambiguous hunk near line \(hunk.oldStart); include more unchanged context")
+                    }
+                    found = index
+                }
+                guard let found else {
+                    throw WorkspaceToolError.invalidPatch("context mismatch near line \(hunk.oldStart); read the current file and regenerate the hunk")
+                }
+                position = found
+            }
+            offset = position - anchor
+            result.append(contentsOf: source[cursor..<position])
+            let ending = source.dropFirst(position).first?.ending
+            let preferredEnding = ending.flatMap { $0.isEmpty ? nil : $0 } ?? defaultEnding
+            var oldIndex = position
+            for row in hunk.body {
+                switch row.first {
+                case " ":
+                    result.append(source[oldIndex])
+                    oldIndex += 1
+                case "-":
+                    oldIndex += 1
+                case "+":
+                    var text = String(row.dropFirst())
+                    if result.isEmpty && hasBOM && text.hasPrefix(bom) { text.removeFirst() }
+                    result.append(PatchLine(text: text, ending: preferredEnding))
+                default:
+                    break
+                }
+            }
+            if hunk.newNoNewline {
+                guard oldIndex == source.count, let index = result.indices.last, hunk.newCount > 0 else {
+                    throw WorkspaceToolError.invalidPatch("no-newline marker must describe the last line")
+                }
+                result[index].ending = ""
+            }
+            cursor = oldIndex
+        }
+        result.append(contentsOf: source[cursor...])
+        // An insertion at EOF creates a new line boundary for the old last line.
+        for index in result.indices.dropLast() where result[index].ending.isEmpty {
+            result[index].ending = defaultEnding
+        }
+        return (hasBOM ? bom : "") + result.map { $0.text + $0.ending }.joined()
+    }
+
+    /// Accept standard diff -u and one complete git diff. Paths inside the
+    /// envelope are display metadata. The separately authorized path is the
+    /// sole destination, and file additions, deletions and renames are excluded.
     static func parseUnifiedDiff(_ patch: String) throws -> [DiffHunk] {
         do {
             return try WorkspaceTextMutationContract.parseUnifiedDiff(patch)
@@ -1071,7 +1184,7 @@ public struct WorkspaceFileService: Sendable {
         var table = [[Int]](repeating: [Int](repeating: 0, count: m + 1), count: n + 1)
         for i in stride(from: n - 1, through: 0, by: -1) {
             for j in stride(from: m - 1, through: 0, by: -1) {
-                if old[i] == new[j] {
+                if old[i].utf8.elementsEqual(new[j].utf8) {
                     table[i][j] = table[i + 1][j + 1] + 1
                 } else {
                     table[i][j] = max(table[i + 1][j], table[i][j + 1])
@@ -1082,7 +1195,7 @@ public struct WorkspaceFileService: Sendable {
         var i = 0
         var j = 0
         while i < n, j < m {
-            if old[i] == new[j] {
+            if old[i].utf8.elementsEqual(new[j].utf8) {
                 edits.append(.keep(i))
                 i += 1
                 j += 1

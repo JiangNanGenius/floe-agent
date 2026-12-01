@@ -36,6 +36,7 @@ struct StepGroupView: View {
     /// match a child whose parent run is the run that rendered the call.
     private let childRunRecords: [ChildRunRecord]
     private let onOpenChild: ((ChildRunRecord?) -> Void)?
+    private let onOpenGameFiles: ((UUID) -> Void)?
     private let conversationID: UUID?
     private let toolDetailExpansion: (@MainActor (RunEventRecord) -> Binding<Bool?>)?
     /// Platform adapter for the inline approval card rendered beneath a
@@ -47,6 +48,7 @@ struct StepGroupView: View {
     /// standalone approval row owns that fallback. The default iPad grants
     /// are never routed differently.
     private let approvalPresentation: (@MainActor (PendingApproval) -> AnyView?)?
+    private let onToolCompletionsPresented: ((Set<String>) -> Void)?
     let onResolveApproval: (PendingApproval, ApprovalDecision) -> Void
     @StateObject private var projection = StepGroupMetadata()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -153,6 +155,9 @@ struct StepGroupView: View {
         let title = summary(displayed)
         let state = stateTitle(displayed: displayed, snapshot: snapshot, pending: pending)
         let color = stateColor(displayed: displayed, snapshot: snapshot, pending: pending)
+        let completions = onToolCompletionsPresented.map { _ in
+            Set(snapshot.requests.filter { liveFinishedTools[$0] != nil || snapshot.results[$0] != nil })
+        } ?? []
         VStack(alignment: .leading, spacing: 10) {
             Button {
                 withAnimation(FloeTheme.motionAnimation(reduceMotion: reduceMotion)) { isExpanded.toggle() }
@@ -174,6 +179,15 @@ struct StepGroupView: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("thread.steps.toggle")
             .accessibilityValue(isExpanded ? FloeL10n.l("chat.step_group_view.expanded") : FloeL10n.l("chat.step_group_view.collapsed"))
+            if let onOpenGameFiles, let projectID = snapshot.createdGameID {
+                Button {
+                    onOpenGameFiles(projectID)
+                } label: {
+                    Label(IDELanguageRunText.t("工程文件", "Project files"), systemImage: "folder")
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("thread.game.files")
+            }
             if !rows.isEmpty {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     ForEach(rows) { event in
@@ -201,6 +215,9 @@ struct StepGroupView: View {
             }
         }
         .padding(.vertical, 6)
+        .onChange(of: completions, initial: true) { _, ids in
+            if !ids.isEmpty { onToolCompletionsPresented?(ids) }
+        }
         // Do not expand on every event update: an explicit collapse remains
         // effective throughout a long batch. Urgent rows remain visible above.
         .onChange(of: isLatest) { wasLatest, latest in
@@ -232,7 +249,9 @@ struct StepGroupView: View {
         childRunRecords: [ChildRunRecord] = [],
         onOpenChild: ((ChildRunRecord?) -> Void)? = nil,
         conversationID: UUID? = nil,
+        onOpenGameFiles: ((UUID) -> Void)? = nil,
         toolDetailExpansion: (@MainActor (RunEventRecord) -> Binding<Bool?>)? = nil,
+        onToolCompletionsPresented: ((Set<String>) -> Void)? = nil,
         approvalPresentation: (@MainActor (PendingApproval) -> AnyView?)? = nil,
         onResolveApproval: @escaping (PendingApproval, ApprovalDecision) -> Void = { _, _ in }
     ) {
@@ -245,8 +264,10 @@ struct StepGroupView: View {
         self.decisions = decisions
         self.childRunRecords = childRunRecords
         self.onOpenChild = onOpenChild
+        self.onOpenGameFiles = onOpenGameFiles
         self.conversationID = conversationID
         self.toolDetailExpansion = toolDetailExpansion
+        self.onToolCompletionsPresented = onToolCompletionsPresented
         self.approvalPresentation = approvalPresentation
         self.onResolveApproval = onResolveApproval
         // The active/latest group is the user's only view into current tool
@@ -331,6 +352,7 @@ final class StepGroupMetadata: ObservableObject {
         func pairsResult(_ eventID: UUID, with callID: String) -> Bool {
             requests.contains(callID) && results[callID]?.id == eventID
         }
+        var createdGameID: UUID?
         // Empty marks an implicit automatic approval, localized when rendered.
         var approvals: [String: String] = [:]
         /// Events that keep a row visible while the group is collapsed: the
@@ -382,6 +404,10 @@ final class StepGroupMetadata: ObservableObject {
         var next = Snapshot()
         for event in events {
             let payload = (try? JSONDecoder().decode(Header.self, from: Data(event.payloadJSON.utf8)))?.values ?? [:]
+            if event.kind == .toolResult, payload["tool"] == "game.create", payload["status"] == "ok",
+               let receipt = ChatGameProjectLink.receipt(from: event.payloadJSON) {
+                next.createdGameID = receipt
+            }
             next.payloads[event.id] = payload
             if let call = payload["callID"] ?? payload["id"], !call.isEmpty {
                 if event.kind == .toolRequest { next.requests.insert(call) }

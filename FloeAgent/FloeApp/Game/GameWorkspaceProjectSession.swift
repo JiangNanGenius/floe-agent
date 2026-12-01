@@ -26,7 +26,10 @@ final class GameWorkspaceProjectSession {
     let support: URL
     let selection: GameProjectSelectionCoordinator
     private(set) var project: GameStoredProject
-    private(set) var selectionSnapshot: GameProjectSelectionSnapshot?
+    private(set) var selectionSnapshot: GameProjectSelectionSnapshot? {
+        didSet { if selectionSnapshot != nil { recognitionIssue = nil } }
+    }
+    private(set) var recognitionIssue: String?
     /// One assistant proposal for this live project. It is advisory only and
     /// is never written to the selection store until the user approves it in
     /// the project setup surface.
@@ -110,17 +113,29 @@ final class GameWorkspaceProjectSession {
         }
     }
 
-    func refresh() async throws {
+    func refresh(reloadFiles: Bool = true, allowRecognitionFailure: Bool = false) async throws {
         let epoch = generation
         try requireCurrent()
-        let saved = try await repository.open(project.projectID, owner: project.owner)
+        let saved = reloadFiles ? try await repository.open(project.projectID, owner: project.owner) : project
         try Task.checkCancellation(); try requireCurrent()
         guard generation == epoch else { throw GameIDEBridgeError.superseded }
         project = saved
-        let snapshot = try await selection.refresh(project: saved, context: context)
+        let captured = try context
+        let result: Result<GameProjectSelectionSnapshot, Error>
+        do { result = .success(try await selection.refresh(project: saved, context: captured)) }
+        catch { result = .failure(error) }
         try Task.checkCancellation(); try requireCurrent()
-        guard generation == epoch else { throw GameIDEBridgeError.superseded }
-        selectionSnapshot = snapshot
+        guard generation == epoch, project.revision == saved.revision else { throw GameIDEBridgeError.superseded }
+        switch result {
+        case .success(let snapshot):
+            selectionSnapshot = snapshot
+            recognitionIssue = nil
+        case .failure(let error):
+            selectionSnapshot = nil
+            pendingSelectionProposal = nil
+            guard allowRecognitionFailure, !(error is CancellationError) else { throw error }
+            recognitionIssue = error.localizedDescription
+        }
         // Native drafts retain their base bytes; a repository refresh cannot
         // silently discard them or replace their undo/conflict state.
     }
@@ -151,12 +166,14 @@ final class GameWorkspaceProjectSession {
         guard !isClosed, generation == epoch else { return }
         try requireCurrent()
         project = result.project
-        selectionSnapshot = try await selection.refresh(project: result.project, context: context)
-        importSummary = IDELanguageRunText.t("已导入 \(result.importedFiles) 个文件", "Imported \(result.importedFiles) files")
+        selectionSnapshot = nil
+        pendingSelectionProposal = nil
+        importSummary = FloeL10n.l("app.game_workspace_project_session.imported_files", result.importedFiles)
+        try await refresh(reloadFiles: false, allowRecognitionFailure: true)
     }
 
     func select(root: GameRelativePath?, engine: GameEngineID) async throws {
-        try await prepareForHandoff()
+        try await prepareForSelection()
         let epoch = generation
         let snapshot = try await selection.select(root: root, engine: engine, context: context)
         try requireCurrent()
@@ -169,7 +186,7 @@ final class GameWorkspaceProjectSession {
     /// marker evidence. The caller (UI) owns the acknowledgement prompt.
     func selectManual(root: GameRelativePath?, engine: GameEngineID,
                       acknowledgingUnverified: Bool) async throws {
-        try await prepareForHandoff()
+        try await prepareForSelection()
         let epoch = generation
         let snapshot = try await selection.selectManual(
             root: root, engine: engine, context: context,
@@ -187,7 +204,7 @@ final class GameWorkspaceProjectSession {
                           evidencePaths: [GameRelativePath], rationale: String,
                           generatedBy: String) async throws
         -> GameProjectSelectionProposal {
-        try await prepareForHandoff()
+        try await prepareForSelection()
         let epoch = generation
         let proposal = try await selection.proposeSelection(
             root: root, engine: engine, evidencePaths: evidencePaths,
@@ -262,9 +279,40 @@ final class GameWorkspaceProjectSession {
         selectionSnapshot = result.snapshot
     }
 
+    func refreshSelectionForPlay() async throws {
+        try await prepareForSelection()
+        let current = try context
+        if let selectionSnapshot, selectionSnapshot.matches(current), selectionSnapshot.runSelection != nil {
+            return
+        }
+        try await refresh(reloadFiles: false)
+    }
+
+    /// Builds the run extension, refreshing the selection for play first.
+    /// Independent callers that have not just refreshed keep this behavior.
     func makeRunExtension() async throws -> IDEProjectRunExtension {
-        try await prepareForHandoff()
-        let selected = try await selection.currentRunSelection(project: project, context: context)
+        try await makeRunExtension(selectionRefreshedForPlay: false)
+    }
+
+    /// Builds the run extension from a selection the registry already refreshed
+    /// for play. Route planning (execution planning, playable-session reopen)
+    /// runs between that refresh and this call and may replace the whole
+    /// project session or move the revision, so a replaced session, changed
+    /// revision or emptied run selection re-runs the full authoritative
+    /// refresh instead of trusting the pre-planning snapshot. A workspace edit
+    /// still invalidates the selection: it bumps the revision tracker, which
+    /// the IDE host snapshot fence rejects before any launch.
+    func makeRunExtension(selectionRefreshedForPlay refreshed: Bool) async throws -> IDEProjectRunExtension {
+        if refreshed {
+            let current = try context
+            if selectionSnapshot?.matches(current) != true || selectionSnapshot?.runSelection == nil {
+                try await refreshSelectionForPlay()
+            }
+        } else {
+            try await refreshSelectionForPlay()
+        }
+        guard let selectionSnapshot else { throw GameProjectFlowError.selectionRequired }
+        let selected = try selectionSnapshot.requireRunSelection()
         guard let ideHost else { throw GameIDEBridgeError.workspaceChanged }
         return ideHost.ideRunExtension(engine: selected.engine, gameRoot: selected.gameRoot)
     }
@@ -296,6 +344,36 @@ final class GameWorkspaceProjectSession {
         try requireCurrent()
         if let visualSession { _ = try await visualSession.prepareForHandoff() }
         try await refresh()
+    }
+
+    /// The selection coordinator performs its own fresh discovery and checks.
+    /// Refresh only the saved project here, so a tap does not first perform a
+    /// complete independent engine discovery and then repeat it for selection.
+    private func prepareForSelection() async throws {
+        try requireCurrent()
+        guard !operationInProgress else { throw GameAuthoringError.busy }
+        let epoch = generation
+        if let visualSession { _ = try await visualSession.prepareForHandoff() }
+        let saved = try await repository.open(project.projectID, owner: project.owner)
+        try Task.checkCancellation(); try requireCurrent()
+        guard generation == epoch else { throw GameIDEBridgeError.superseded }
+        project = saved
+    }
+
+    /// Navigation into the existing IDE needs the owned workspace and any
+    /// open visual draft, not another full-game inventory/engine discovery.
+    /// The editor and later mutations retain their normal revision checks.
+    func prepareForIDE() async throws {
+        try requireCurrent()
+        guard !operationInProgress else { throw GameAuthoringError.busy }
+        let epoch = generation
+        if let visualSession {
+            let saved = try await visualSession.prepareForHandoff()
+            try Task.checkCancellation()
+            try requireCurrent()
+            guard generation == epoch else { throw GameIDEBridgeError.superseded }
+            project = saved
+        }
     }
 
     /// Called by the center's actual workspace/navigation observer, not by a

@@ -170,15 +170,19 @@ final class SetupGuideUITests: XCTestCase {
             "Exit must dismiss the guide and leave the app usable"
         )
 
-        // Resume is the contract under test. Present the guide again through
-        // the launch path rather than the provider-dependent home launcher,
-        // which is absent once a default model exists; no saved progress is
-        // reset here.
-        let reopened = XCUIApplication()
-        reopened.launchArguments = ["-ui-testing", "--ui-test-force-onboarding"]
-        reopened.launch()
+        let settings = app.buttons["sidebar.settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        settings.tap()
+        let guide = app.buttons["settings.general.setupGuide"]
+        if !guide.waitForExistence(timeout: 5) {
+            let general = anyElement(app, "settings.section.general")
+            XCTAssertTrue(general.waitForExistence(timeout: 8))
+            general.tap()
+        }
+        XCTAssertTrue(guide.waitForExistence(timeout: 8))
+        guide.tap()
         XCTAssertTrue(
-            sectionElement(reopened, "setup.content.voice").waitForExistence(timeout: 12),
+            sectionElement(app, "setup.content.voice").waitForExistence(timeout: 12),
             "the guide did not resume where the user left it"
         )
     }
@@ -246,17 +250,27 @@ final class SetupGuideUITests: XCTestCase {
     /// default, and adding always starts from an empty form.
     @MainActor
     func testAddProviderStartsEmpty() throws {
-        let app = launch()
-        XCTAssertTrue(app.buttons["setup.next"].waitForExistence(timeout: 10))
+        let app = launch(extraArguments: ["--ui-test-skip-onboarding", "-ui-testing-ipad"])
+        let settings = app.buttons["sidebar.settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 12))
+        settings.tap()
+        let guide = app.buttons["settings.general.setupGuide"]
+        XCTAssertTrue(guide.waitForExistence(timeout: 12))
+        guide.tap()
+        let chat = anyElement(app, "setup.section.chatModels")
+        if chat.exists && !app.buttons["setup.chat.addProvider"].exists { chat.tap() }
         let add = app.buttons["setup.chat.addProvider"]
         XCTAssertTrue(add.waitForExistence(timeout: 8))
         add.tap()
         XCTAssertTrue(app.buttons["action.save"].waitForExistence(timeout: 10),
                       "Add must open the shared provider editor")
+        XCTAssertTrue(anyElement(app, "providers.editor.role.conversation").waitForExistence(timeout: 8),
+                      "Chat & Models must open the conversation provider editor")
         // A new provider starts from the shipped preset, never from a saved
         // secret: the secure field is empty (XCUITest reports the placeholder
         // as its value on some iOS versions, which is still not a stored key).
         let keyField = app.secureTextFields["providers.api_key"]
+        scrollTo(keyField, in: app)
         XCTAssertTrue(keyField.waitForExistence(timeout: 8))
         let keyValue = (keyField.value as? String) ?? ""
         let keyPlaceholder = keyField.placeholderValue ?? ""
@@ -267,6 +281,13 @@ final class SetupGuideUITests: XCTestCase {
         let testConnection = app.buttons["providers.test_connection"]
         scrollTo(testConnection, in: app)
         XCTAssertTrue(testConnection.waitForExistence(timeout: 8))
+        testConnection.tap()
+        let missingKey = anyElement(app, "providers.test.keyRequired")
+        XCTAssertTrue(missingKey.waitForExistence(timeout: 4))
+        XCTAssertTrue(keyField.isHittable, "connection validation should reveal the API key field")
+        app.typeText("floe-ui-test-key")
+        XCTAssertNotEqual(keyField.value as? String, keyValue, "typing should go to the focused API key field")
+        XCTAssertFalse(missingKey.exists, "editing the field should clear the old validation")
     }
 
     /// Existing behaviour preserved: skipping still leaves the composer and

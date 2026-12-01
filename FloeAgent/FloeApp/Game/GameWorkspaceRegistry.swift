@@ -19,6 +19,7 @@ import FloeGameIDEBridge
 import FloeGamePortableKit
 import FloeGameRuntime
 import FloeGameRunKit
+import FloeVisualNovelRuntime
 import FloeGameStarterKit
 import FloeGameProjectFlow
 import FloeGameProjectIntegration
@@ -156,6 +157,7 @@ final class GameWorkspaceSession {
     private(set) var visualSession: GameEditingSession?
     private(set) var rgssPlay: RGSSGuestPlaySession?
     private(set) var webPresentation: GameProjectWebRunPresentation?
+    private(set) var visualNovelPresentation: GameProjectVisualNovelRunPresentation?
     private(set) var lastLaunchRequest: GameIDEProjectRunRequest?
     private(set) var lastStopReceipt: GameRunReceipt?
     private(set) var lastRGSSStop: RGSSGuestStopOutcome?
@@ -187,6 +189,8 @@ final class GameWorkspaceSession {
     var selection: GameProjectSelectionSnapshot? { project.selectionSnapshot }
     var isSpace: Bool { record != nil }
 
+    var ownsPlayer: Bool { webPresentation != nil || rgssPlay != nil || visualNovelPresentation != nil }
+
     /// The actual live visual surface, if it is really running. Root's play
     /// screen can observe this directly; a pointer assigned before start does
     /// not satisfy it.
@@ -196,6 +200,9 @@ final class GameWorkspaceSession {
         }
         if let rgssPlay, rgssPlay.phase == .running {
             return .rgss(rgssPlay)
+        }
+        if let visualNovelPresentation, visualNovelPresentation.isRunning {
+            return .visualNovel(visualNovelPresentation)
         }
         return nil
     }
@@ -224,7 +231,7 @@ final class GameWorkspaceSession {
         // the retained live handle.
         if let launchTask {
             launchTask.cancel()
-            let drained = await waitForLaunch(launchTask, timeout: .seconds(30))
+            let drained = await waitForDrain { self.launchTask == launchTask }
             guard drained else {
                 let detail = "The game run preparation did not drain after cancellation."
                 closeFailure = detail
@@ -235,7 +242,7 @@ final class GameWorkspaceSession {
         }
         launchGate.cancel()
         if let stopTask {
-            let drained = await waitForStop(stopTask, timeout: .seconds(30))
+            let drained = await waitForDrain { self.stopTask == stopTask }
             guard drained else {
                 let detail = "The previous game stop did not drain."
                 closeFailure = detail
@@ -250,6 +257,8 @@ final class GameWorkspaceSession {
         if let play {
             await play.rgssPresentation?.prepareForStop()
         }
+        visualNovelPresentation?.stop()
+        visualNovelPresentation = nil
         // A failing stop retains the owned guest job/scope instead of closing
         // the project underneath a process that may still write.
         if let rgssPlay {
@@ -303,34 +312,23 @@ final class GameWorkspaceSession {
         return .confirmed
     }
 
-    private func waitForLaunch(_ task: Task<Void, Error>, timeout: Duration) async -> Bool {
-        let timeoutTask = Task { try? await Task.sleep(for: timeout) }
-        let drained = await withTaskGroup(of: Bool.self) { group in
-            group.addTask { _ = try? await task.value; return true }
-            group.addTask { _ = await timeoutTask.value; return false }
-            let first = await group.next() ?? false
-            group.cancelAll()
-            return first
+    /// Launch and stop owners clear their handles after their own cleanup.
+    /// Waiting on an unstructured task's value inside a task group can keep
+    /// the group alive even after its timeout child has returned.
+    private func waitForDrain(while isPending: () -> Bool) async -> Bool {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(30))
+        while isPending() {
+            guard clock.now < deadline, !Task.isCancelled else { return false }
+            do { try await Task.sleep(for: .milliseconds(50)) }
+            catch { return false }
         }
-        timeoutTask.cancel()
-        return drained
-    }
-
-    private func waitForStop(_ task: Task<Void, Never>, timeout: Duration) async -> Bool {
-        let timeoutTask = Task { try? await Task.sleep(for: timeout) }
-        let drained = await withTaskGroup(of: Bool.self) { group in
-            group.addTask { await task.value; return true }
-            group.addTask { _ = await timeoutTask.value; return false }
-            let first = await group.next() ?? false
-            group.cancelAll()
-            return first
-        }
-        timeoutTask.cancel()
-        return drained
+        return true
     }
 
     func replaceProject(_ value: GameWorkspaceProjectSession) { project = value }
     func setWebPresentation(_ value: GameProjectWebRunPresentation?) { webPresentation = value }
+    func setVisualNovelPresentation(_ value: GameProjectVisualNovelRunPresentation?) { visualNovelPresentation = value }
     func setLastLaunchRequest(_ value: GameIDEProjectRunRequest?) { lastLaunchRequest = value }
     func setLastStopReceipt(_ value: GameRunReceipt?) { lastStopReceipt = value }
     func setLastRGSSStop(_ value: RGSSGuestStopOutcome?) { lastRGSSStop = value }
@@ -353,11 +351,13 @@ final class GameWorkspaceSession {
 enum GameWorkspaceVisualPresentation {
     case web(GameProjectWebRunPresentation)
     case rgss(RGSSGuestPlaySession)
+    case visualNovel(GameProjectVisualNovelRunPresentation)
 
     var isReady: Bool {
         switch self {
         case .web(let value): return value.controller.phase == .running
         case .rgss(let value): return value.phase == .running
+        case .visualNovel(let value): return value.isRunning
         }
     }
 }
@@ -408,9 +408,14 @@ final class GameWorkspaceRegistry {
     // MARK: - Opening
 
     func openSpaceGame(record: PersonalContentRecord) async throws -> GameWorkspaceSession {
+        try await openSpaceGameSession(record: record).session
+    }
+
+    func openSpaceGameSession(record: PersonalContentRecord) async throws
+        -> (session: GameWorkspaceSession, reused: Bool) {
         guard record.kind == .game else { throw GameWorkspaceRegistryError.notGameRecord }
         let resolved = try await PersonalContentService.shared.library().resolve(record.id)
-        let paths = try await SpaceGameOriginal.read(id: record.id, directory: resolved.url)
+        let paths = try await SpaceGameOriginal.verifiedLocation(id: record.id, directory: resolved.url)
         let key = GameWorkspaceKey(projectID: record.id,
                                    owner: .space(recordID: record.id), rootURL: paths.files)
         if let existing = sessions[key], !existing.closed {
@@ -418,35 +423,38 @@ final class GameWorkspaceRegistry {
                 throw GameWorkspaceRegistryError.workStopUnconfirmed(
                     existing.closeFailure ?? "")
             }
-            return existing
+            return (existing, true)
         }
-        if let pending = opening[key] { return try await pending.value }
+        if let pending = opening[key] { return (try await pending.value, false) }
         let task = Task { @MainActor [environment] in
             let libraryUse = try PersonalLibraryFileActions.acquireUse(id: record.id,
                                                                        directory: resolved.url)
             var retainedUse = false
             defer { if !retainedUse { libraryUse.release() } }
+            let history = try FileGameProjectRepository(directory: paths.history)
+            let storedProject = try await history.open(record.id, owner: .space(recordID: record.id))
             let workspaceRecord = try await self.ensureOwnedWorkspace(
                 projectID: record.id, title: record.title, rootURL: paths.files)
             let center = WorkspaceCenter(environment: environment, publishesSharedState: false)
             try await center.openAppOwnedWorkspace(id: workspaceRecord.id)
-            let repository = try FileGameProjectRepository(directory: paths.history)
-            let project = try await repository.open(record.id, owner: .space(recordID: record.id))
-            var context = try GameProjectContext(projectID: record.id,
-                owner: .space(recordID: record.id), rootURL: paths.files,
-                savedRevision: project.revision, environmentID: nil)
-            let environmentID = try await self.existingEnvironmentID(for: record.id,
-                conversationID: nil, rootURL: paths.files, requireSession: true)
-            if let environmentID {
-                context = try GameProjectContext(projectID: record.id,
-                    owner: .space(recordID: record.id), rootURL: paths.files,
-                    savedRevision: project.revision, environmentID: environmentID)
+            let environmentID: String?
+            do {
+                environmentID = try await self.existingEnvironmentID(for: record.id,
+                    conversationID: nil, rootURL: paths.files, requireSession: true)
+            } catch GameWorkspaceRegistryError.environmentRootMismatch {
+                // An update can relocate the App container while a saved Linux
+                // binding still points at its former path. Open the verified
+                // library files without attaching that execution environment.
+                environmentID = nil
             }
+            let context = try GameProjectContext(projectID: record.id,
+                owner: .space(recordID: record.id), rootURL: paths.files,
+                savedRevision: storedProject.revision, environmentID: environmentID)
             let session = try await GameWorkspaceProjectSession.open(
                 center: center, context: context, history: paths.history,
                 support: paths.support, title: record.title,
                 starterResources: self.starterResources())
-            try await session.refresh()
+            try await session.refresh(reloadFiles: false, allowRecognitionFailure: true)
             let transfer = try GameProjectTransferService(stagingDirectory: paths.transferJobs)
             let value = GameWorkspaceSession(key: key, record: record, center: center,
                 project: session, paths: paths, support: paths.support, history: paths.history,
@@ -464,7 +472,7 @@ final class GameWorkspaceRegistry {
         do {
             let value = try await task.value
             opening[key] = nil
-            return value
+            return (value, false)
         } catch {
             opening[key] = nil
             throw error
@@ -487,43 +495,45 @@ final class GameWorkspaceRegistry {
                 throw GameWorkspaceRegistryError.workStopUnconfirmed(
                     existing.closeFailure ?? "")
             }
-            return existing
+            if existing.project.currentPin != nil { return existing }
+            let outcome = await close(existing)
+            guard outcome.isConfirmed else { throw GameWorkspaceRegistryError.workStopUnconfirmed(outcome.detail) }
+            guard center.currentWorkspace?.id == workspace.id,
+                  center.currentRootURL.map(Self.canonical) == key.rootPath else {
+                throw GameIDEBridgeError.workspaceChanged
+            }
         }
         // Owner-bound repositories: two real conversations can share one IDE
         // workspace/root but must never share a FileGameProjectRepository or
         // history/CAS store. Namespace by the actual owner AND project.
-        let ownerKey: String
-        switch key.owner {
-        case .conversation(let conversationID, let workspaceID):
-            ownerKey = "conversation-" + conversationID.uuidString.lowercased()
-                + "-workspace-" + workspaceID.uuidString.lowercased()
-        case .space(let recordID):
-            ownerKey = "space-" + recordID.uuidString.lowercased()
-        }
-        let history = supportRoot.appendingPathComponent(ownerKey, isDirectory: true)
-            .appendingPathComponent(projectID.uuidString.lowercased(), isDirectory: true)
-            .appendingPathComponent("History", isDirectory: true)
+        let history = chatGameHistory(conversationID: conversationID, workspaceID: workspace.id)
         let support = history.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: history, withIntermediateDirectories: true)
+        let transfer = try GameProjectTransferService(projectSupportDirectory: support)
         let repository = try FileGameProjectRepository(directory: history)
         let revision: String
-        if (try? await repository.open(projectID, owner: key.owner)) != nil {
+        do {
             revision = try await repository.open(projectID, owner: key.owner).revision
-        } else {
+        } catch GameProjectError.projectNotFound(let missing) where missing == projectID {
             revision = UUID().uuidString.lowercased()
         }
         let conversation: UUID?
         if case .conversation(let id, _) = key.owner { conversation = id } else { conversation = nil }
-        let environmentID = try await existingEnvironmentID(for: projectID,
-            conversationID: conversation, rootURL: root)
+        let environmentID: String?
+        do {
+            environmentID = try await existingEnvironmentID(for: projectID,
+                conversationID: conversation, rootURL: root)
+        } catch GameWorkspaceRegistryError.environmentRootMismatch {
+            // A native player can open the verified task files even when a
+            // previous Linux session is still bound to a different directory.
+            environmentID = nil
+        }
         let context = try GameProjectContext(projectID: projectID, owner: key.owner,
             rootURL: root, savedRevision: revision, environmentID: environmentID)
         let session = try await GameWorkspaceProjectSession.open(center: center, context: context,
             history: history, support: support, title: title,
             starterResources: starterResources())
-        try await session.refresh()
-        let transfer = try GameProjectTransferService(
-            stagingDirectory: support.appendingPathComponent("TransferJobs", isDirectory: true))
+        try await session.refresh(reloadFiles: false, allowRecognitionFailure: true)
         let value = GameWorkspaceSession(key: key, record: nil, center: center, project: session,
             paths: nil, support: support, history: history, transfer: transfer)
         value.setEnvironmentID(environmentID)
@@ -541,6 +551,58 @@ final class GameWorkspaceRegistry {
         let center = WorkspaceCenter(environment: environment, publishesSharedState: false)
         try await center.openTaskWorkspace(conversationID: conversationID)
         return try await openChatGame(center: center, conversationID: conversationID, title: title)
+    }
+
+    private func chatGameHistory(conversationID: UUID, workspaceID: UUID) -> URL {
+        let workspace = workspaceID.uuidString.lowercased()
+        let owner = "conversation-" + conversationID.uuidString.lowercased() + "-workspace-" + workspace
+        return supportRoot.appendingPathComponent(owner + "/" + workspace + "/History", isDirectory: true)
+    }
+
+    func hasSavedChatGame(conversationID: UUID, workspaceID: UUID) -> Bool {
+        let history = chatGameHistory(conversationID: conversationID, workspaceID: workspaceID)
+        let head = history.appendingPathComponent(workspaceID.uuidString.lowercased() + "/HEAD.json")
+        return FileManager.default.fileExists(atPath: head.path)
+    }
+
+    func restoreChatGame(conversationID: UUID, workspaceID: UUID, leasedRoot: URL?) async throws -> GameWorkspaceSession? {
+        guard let leasedRoot else { return nil }
+        let owner = GameProjectOwner.conversation(conversationID: conversationID, workspaceID: workspaceID)
+        let key = GameWorkspaceKey(projectID: workspaceID, owner: owner, rootURL: leasedRoot)
+        if let pending = opening[key] {
+            do { return try await pending.value } catch GameWorkspaceRegistryError.notGameProject { return nil }
+        }
+        if let existing = session(projectID: workspaceID, owner: owner) {
+            guard existing.key == key else { throw GameIDEBridgeError.workspaceChanged }
+            if existing.project.currentPin != nil { return existing }
+        }
+        // Register the entire reopen before awaiting. An IDE center can now display
+        // another task even though the old game session still carries this key.
+        let task = Task { @MainActor [self] in
+            let center = WorkspaceCenter(environment: environment, publishesSharedState: false)
+            try await center.openTaskWorkspace(conversationID: conversationID)
+            guard let workspace = center.currentWorkspace, workspace.id == workspaceID,
+                  let root = center.currentRootURL, Self.canonical(root) == key.rootPath else {
+                throw GameIDEBridgeError.workspaceChanged
+            }
+            // Games created with Workspace/Git tools may have no Floe history yet.
+            // Inspect only the directory resolved from the persisted conversation owner.
+            if !hasSavedChatGame(conversationID: conversationID, workspaceID: workspaceID) {
+                let recognizable = try await Task.detached(priority: .userInitiated) {
+                    try GameProjectInspector.hasGameCandidate(rootURL: root)
+                }.value
+                guard recognizable else { throw GameWorkspaceRegistryError.notGameProject }
+                try Task.checkCancellation()
+                guard center.currentWorkspace?.id == workspaceID,
+                      center.currentRootURL.map(Self.canonical) == key.rootPath else {
+                    throw GameIDEBridgeError.workspaceChanged
+                }
+            }
+            return try await openChatGame(center: center, conversationID: conversationID, title: workspace.name)
+        }
+        opening[key] = task
+        defer { opening[key] = nil }
+        do { return try await task.value } catch GameWorkspaceRegistryError.notGameProject { return nil }
     }
 
     func session(projectID: UUID, owner: GameProjectOwner) -> GameWorkspaceSession? {
@@ -562,7 +624,7 @@ final class GameWorkspaceRegistry {
     @discardableResult
     func close(_ session: GameWorkspaceSession) async -> GameWorkspaceCloseOutcome {
         let outcome = await session.close()
-        if session.closed {
+        if session.closed, sessions[session.key] === session {
             sourceCompanions.retireAll(projectID: session.key.projectID,
                                        owner: session.key.owner)
             sessions.removeValue(forKey: session.key)
@@ -637,14 +699,41 @@ final class GameWorkspaceRegistry {
 
     /// Ensures a real visible assistant for this Space work. The assistant is
     /// created by the existing Studio lifecycle and bound by `document_access`.
-    /// Its own private task workspace is preserved; game files remain explicit
-    /// in the game repository.
+    /// Its conversation uses the game's existing workspace once the assistant
+    /// is idle. Historical private task files are retained during migration.
     func assistantConversation(for record: PersonalContentRecord) async throws -> UUID {
         let id = try await environment.studioCoordinator.assistant(for: record)
         guard try await environment.studioCoordinator.access.get().assistant(projectID: record.id) == id else {
             throw GameWorkspaceRegistryError.conversationBindingChanged
         }
         return id
+    }
+
+    /// Bind the next assistant run to the same root used by the game IDE.
+    /// Never retarget an in-flight run or delete its former private workspace.
+    func bindAssistantWorkspace(record: PersonalContentRecord, conversationID: UUID) async throws {
+        guard record.kind == .game else { throw GameWorkspaceRegistryError.notGameRecord }
+        let access = try environment.studioCoordinator.access.get()
+        guard try await access.assistant(projectID: record.id) == conversationID else {
+            throw GameWorkspaceRegistryError.conversationBindingChanged
+        }
+        let session = try await openSpaceGame(record: record)
+        guard let workspaceID = session.center.currentWorkspace?.id,
+              workspaceID == Self.workspaceID(for: record.id) else {
+            throw GameWorkspaceRegistryError.environmentRootMismatch
+        }
+        let store = SQLiteWorkspaceStore(database: environment.database)
+        let previous = try await store.workspaceID(conversationID: conversationID)
+        guard previous != workspaceID else { return }
+        // The current run owns its frozen root until completion. Opening the
+        // assistant again after it finishes performs this idempotent migration.
+        guard try await access.assistant(projectID: record.id) == conversationID else {
+            throw GameWorkspaceRegistryError.conversationBindingChanged
+        }
+        if try await store.assignConversationIfIdle(workspaceID: workspaceID,
+            conversationID: conversationID, expectedWorkspaceID: previous) {
+            await environment.workspaceCenter.reload()
+        }
     }
 
     /// Finds an already prepared environment without creating a conversation
@@ -661,14 +750,22 @@ final class GameWorkspaceRegistry {
             conversation = nil
         }
         guard let conversation,
-              let binding = try await bindingStore.binding(conversationID: conversation),
-              let record = await environment.environmentRegistry.record(id: binding.target.environmentID),
+              let binding = try await bindingStore.binding(conversationID: conversation) else { return nil }
+        // The persisted binding can be read before the in-memory container index is loaded.
+        try await environment.environmentRegistry.prepare()
+        guard let record = await environment.environmentRegistry.record(id: binding.target.environmentID),
               (record.kind == .session && record.ownerID == conversation.uuidString)
                 || (!requireSession && record.kind == .project) else { return nil }
         guard let root = try await environment.environmentRegistry
             .workspaceRoot(for: binding.target.environmentID),
               Self.canonical(root) == Self.canonical(rootURL) else {
-            throw GameWorkspaceRegistryError.environmentRootMismatch
+            guard requireSession,
+                  try await environment.environmentRegistry.restoreSpaceGameRoot(
+                    containerID: binding.target.environmentID, conversationID: conversation,
+                    projectID: projectID, verifiedRoot: rootURL) else {
+                throw GameWorkspaceRegistryError.environmentRootMismatch
+            }
+            return binding.target.environmentID
         }
         return binding.target.environmentID
     }
@@ -686,6 +783,7 @@ final class GameWorkspaceRegistry {
                             backend: EnvironmentExecutionBackend) async throws -> String {
         let conversationID = try await executionConversationID(for: session)
         if let existing = try await bindingStore.binding(conversationID: conversationID) {
+            try await environment.environmentRegistry.prepare()
             let requireSession = session.record != nil
             guard let container = await environment.environmentRegistry.record(id: existing.target.environmentID),
                   (container.kind == .session && container.ownerID == conversationID.uuidString)
@@ -728,7 +826,17 @@ final class GameWorkspaceRegistry {
             choice, conversationID: conversationID, root: session.key.rootPathURL, fresh: true)
         let proposed = TaskExecutionBinding(conversationID: conversationID, target: target)
         let saved = try await bindingStore.bindInitial(proposed)
-        guard saved == proposed else { throw GameWorkspaceRegistryError.assistantHasRuns }
+        // `bindInitial` is first-writer-wins and round-trips the body through
+        // the store's millisecond date encoding, so a full synthesized
+        // equality against `proposed` would always fail on `updatedAt` even
+        // when this call installed the binding. Compare the real identity
+        // (conversation, target facts, generation) instead; a genuine
+        // concurrent bind is still rejected.
+        guard saved.conversationID == proposed.conversationID,
+              saved.target == proposed.target,
+              saved.generation == proposed.generation else {
+            throw GameWorkspaceRegistryError.assistantHasRuns
+        }
         guard let container = await environment.environmentRegistry.record(id: saved.target.environmentID),
               container.kind == .session, container.ownerID == conversationID.uuidString,
               let root = try await environment.environmentRegistry
@@ -754,7 +862,7 @@ final class GameWorkspaceRegistry {
             throw GameWorkspaceRegistryError.environmentRootMismatch
         }
         if try session.project.context.environmentID == environmentID { return session }
-        if session.webPresentation != nil || session.rgssPlay != nil {
+        if session.ownsPlayer {
             throw GameWorkspaceRegistryError.editorBusy
         }
         if let visual = session.visualSession,
@@ -762,19 +870,33 @@ final class GameWorkspaceRegistry {
             || visual.conflict != nil || !visual.fileConflicts.isEmpty {
             throw GameWorkspaceRegistryError.editorBusy
         }
-        try await session.project.prepareForHandoff()
+        try await session.project.prepareForIDE()
         try await closeExecutionForReplacement(session)
         session.setRGSSHost(nil)
         let title = session.record?.title ?? session.center.currentWorkspace?.name ?? "Game"
         let old = session.project
-        let revision = try await currentRevision(session, expected: nil)
         let context = try GameProjectContext(projectID: session.key.projectID,
             owner: session.key.owner, rootURL: session.key.rootPathURL,
-            savedRevision: revision, environmentID: environmentID)
+            savedRevision: old.project.revision, environmentID: environmentID)
         let reopened = try await GameWorkspaceProjectSession.open(center: session.center,
             context: context, history: session.history, support: session.support,
             title: title, starterResources: starterResources())
-        try await reopened.refresh()
+        try await reopened.refresh(reloadFiles: false)
+        // Selection records include the environment ID, so the reopened
+        // session cannot see the editor-session record and re-resolves from
+        // discovery alone. Attaching the runtime also reopens the repository
+        // at a new revision even when no file was edited, so a saved-revision
+        // equality gate would drop a still-valid explicit choice here. Carry
+        // the editor choice over whenever fresh discovery still recognizes
+        // the same engine at the same root; `select` revalidates everything.
+        if let selected = old.selectionSnapshot?.runSelection,
+           let snapshot = reopened.selectionSnapshot,
+           snapshot.engines(forRoot: selected.gameRoot).contains(where: { $0.engine == selected.engine }),
+           snapshot.runSelection?.engine != selected.engine || snapshot.runSelection?.gameRoot != selected.gameRoot {
+            try await reopened.select(root: selected.gameRoot, engine: selected.engine)
+        }
+        try requireOpen(session)
+        guard session.project === old else { throw GameIDEBridgeError.superseded }
         await old.close()
         session.replaceProject(reopened)
         return session
@@ -982,28 +1104,34 @@ final class GameWorkspaceRegistry {
                           gitHub: GameGitHubExecutionConfiguration? = nil) async throws -> GameWorkspaceExecutionSession {
         try requireOpen(session)
         try await ensurePlayableSession(for: session)
+        return try await composeExecution(for: session, gitHub: gitHub)
+    }
+
+    /// Native WebKit playback uses the project root and revision directly.
+    /// Shell and external builds still resolve their actual bound authority.
+    private func composeExecution(for session: GameWorkspaceSession,
+                                  gitHub: GameGitHubExecutionConfiguration? = nil) async throws -> GameWorkspaceExecutionSession {
+        try requireOpen(session)
         if let existing = session.execution { return existing }
         let candidateGitHub = gitHub ?? GameBuildRepositorySettings.configuration()
         // A selected repository without the existing GitHub credential is not
         // a usable CI route. Keep local/source routes instead of presenting a
         // configured route that must fail later.
         let resolvedGitHub = candidateGitHub.flatMap(GameBuildRepositorySettings.validated)
-        guard let environmentID = session.environmentID else {
-            throw GameWorkspaceRegistryError.noSavedRun
-        }
-        let conversationID: UUID
-        if let existing = session.executionConversationID {
-            conversationID = existing
+        let project = session.project
+        let environmentID = try project.context.environmentID
+        let boundConversationID: UUID?
+        if environmentID == nil {
+            boundConversationID = nil
+        } else if let existing = session.executionConversationID {
+            boundConversationID = existing
         } else {
-            // Reopening an existing bound project can resolve its environment
-            // without a cached assistant id. Resolve/create the real assistant
-            // conversation now; a play/build never requires the user to open
-            // the AI surface first.
-            conversationID = try await executionConversationID(for: session)
-            session.setExecutionConversation(conversationID)
+            let owner = try await executionConversationID(for: session)
+            session.setExecutionConversation(owner)
+            boundConversationID = owner
         }
-        let contexts = session.project.contexts
-        let repository = session.project.repository
+        let contexts = project.contexts
+        let repository = project.repository
         let support = session.support
         let registry = self
         await runtimeResources.refresh()
@@ -1025,11 +1153,16 @@ final class GameWorkspaceRegistry {
                 return try current.project.context
             },
             authority: { context in
-                try await registry.resolveAuthority(context: context, conversationID: conversationID)
+                guard let boundConversationID else { throw GameWorkspaceRegistryError.runBindingMissing }
+                return try await registry.resolveAuthority(context: context, conversationID: boundConversationID)
             },
             shell: MainLocalShellRunner(shell: environment.localShellService, runs: environment.runStore),
             gitHub: resolvedGitHub,
             portableResources: resources.portableResources,
+            preparePortableResource: { [runtimeResources] engine in
+                try await runtimeResources.prepare(for: engine)
+                return await runtimeResources.portableResources()[engine]
+            },
             renpySDK: resources.renpySDK,
             narrativeResources: resources.narrativeResources,
             runtimePacks: resources.runtimePacks,
@@ -1044,6 +1177,8 @@ final class GameWorkspaceRegistry {
                 try GameDeveloperBridgeFactory.configuration(for: request)
             }))
         try requireOpen(session)
+        guard session.project === project else { throw GameIDEBridgeError.superseded }
+        if let existing = session.execution { return existing }
         session.setExecution(execution)
         return execution
     }
@@ -1155,6 +1290,14 @@ final class GameWorkspaceRegistry {
         let task = Task { @MainActor [weak session] in
             guard let session else { return }
             var unconfirmed = false
+            if let native = session.visualNovelPresentation,
+               requestID == nil || native.request.id == requestID {
+                native.stop()
+                session.setVisualNovelPresentation(nil)
+                session.setLastStopReceipt(GameRunReceipt(projectID: session.key.projectID,
+                    runID: native.request.id, action: "stop", phase: "stopped", stopConfirmed: true,
+                    automaticSave: nil, screenshotSHA256: nil, logs: nil, diagnostic: nil))
+            }
             if let presentation = session.webPresentation,
                requestID == nil || presentation.request.id == requestID {
                 let receipt = await presentation.stop()
@@ -1199,10 +1342,34 @@ final class GameWorkspaceRegistry {
     }
 
     func makeRunExtension(for session: GameWorkspaceSession) async throws -> IDEProjectRunExtension {
-        try await ensurePlayableSession(for: session)
-        if session.project.selectionSnapshot == nil { try await session.project.refresh() }
+        try requireOpen(session)
+        let inspectedProject = session.project
+        try await inspectedProject.refreshSelectionForPlay()
+        guard session.project === inspectedProject,
+              let selection = inspectedProject.selectionSnapshot?.runSelection else {
+            throw GameWorkspaceRegistryError.ambiguousGameProject
+        }
+        switch selection.engine {
+        case .rpgMakerXP, .rpgMakerVX, .rpgMakerVXAce:
+            try await ensurePlayableSession(for: session)
+        case .phaser, .kaplay, .babylon, .playcanvas, .rpgMakerMV, .tic80, .wasm4, .ink, .twine, .microStudio, .tyranoScript, .kirikiri:
+            break // These adapters serve or assemble the game on device.
+        case .ons:
+            throw FloeError.validationFailed(IDELanguageRunText.t(
+                "此版本暂不支持运行 ONScripter 游戏。", "This version cannot run ONScripter games yet."))
+        case .rpgMakerMZ, .godot, .unity, .gdevelop, .cocosCreator, .love, .renpy:
+            let context = try session.project.context
+            let execution = try await composeExecution(for: session)
+            let root = try GameRunSelection(context: context, root: selection.gameRoot?.value ?? ".")
+            let plan = try await execution.preparer.plan(context: context, engine: selection.engine, selection: root)
+            guard session.project.selectionSnapshot?.runSelection == selection,
+                  try session.project.context == context else { throw GameIDEBridgeError.superseded }
+            if [.portableAssembly, .externalBuild, .guestRuntime].contains(plan.action) {
+                try await ensurePlayableSession(for: session)
+            }
+        }
         try ensureIDEHost(session)
-        return try await session.project.makeRunExtension()
+        return try await session.project.makeRunExtension(selectionRefreshedForPlay: session.project === inspectedProject)
     }
 
     /// Serializes one project's launch slot. A replacement launch must first
@@ -1227,6 +1394,9 @@ final class GameWorkspaceRegistry {
             session.finishLaunch(token)
         } catch {
             session.finishLaunch(token)
+            if request.engine == .kirikiri, session.lastLaunchRequest?.id == request.id, !session.ownsPlayer {
+                session.setLastLaunchRequest(nil)
+            }
             throw error
         }
     }
@@ -1243,7 +1413,7 @@ final class GameWorkspaceRegistry {
             await stopPlay(session, requestID: priorID, cancelLaunch: false)
             try Task.checkCancellation()
             guard session.launchIsCurrent(token) else { throw GameIDEBridgeError.superseded }
-            if session.webPresentation != nil || session.rgssPlay != nil {
+            if session.ownsPlayer {
                 throw GameWorkspaceRegistryError.stopUnconfirmed
             }
             if let receipt = session.lastStopReceipt, receipt.runID == priorID,
@@ -1259,13 +1429,52 @@ final class GameWorkspaceRegistry {
         session.setLastLaunchRequest(request)
         if RGSSEngineProfiles.isRGSS(request.engine) {
             try await performRGSSLaunch(session: session, request: request, token: token)
+        } else if request.engine == .kirikiri {
+            try await performKirikiriLaunch(session: session, request: request, token: token)
         } else {
             try await performWebLaunch(session: session, request: request, token: token)
         }
-        try Task.checkCancellation()
-        guard session.launchIsCurrent(token) else {
+        guard !Task.isCancelled, session.launchIsCurrent(token) else {
             try await cleanupOwnedRequest(session: session, request: request)
+            try Task.checkCancellation()
             throw GameIDEBridgeError.superseded
+        }
+    }
+
+    private func performKirikiriLaunch(session: GameWorkspaceSession,
+                                       request: GameIDEProjectRunRequest, token: UInt64) async throws {
+        let root = request.context.rootURL.standardizedFileURL.resolvingSymlinksInPath()
+        let source = request.gameRoot.map { root.appendingPathComponent($0.value, isDirectory: true) } ?? root
+        let resolvedSource = source.standardizedFileURL.resolvingSymlinksInPath()
+        guard resolvedSource.path == root.path || resolvedSource.path.hasPrefix(root.path + "/") else {
+            throw GameIDEBridgeError.workspaceChanged
+        }
+        let support = session.support.appendingPathComponent("KiriKiri", isDirectory: true)
+        let rootID = GameDigest.sha256(Data((request.gameRoot?.value ?? ".").utf8))
+        let saves = support.appendingPathComponent("Saves", isDirectory: true)
+            .appendingPathComponent(rootID, isDirectory: true)
+        let work = support.appendingPathComponent("Runs", isDirectory: true)
+            .appendingPathComponent(request.id.uuidString, isDirectory: true)
+        let fallbackFont = Bundle.main.url(forResource: "MiSans-Regular", withExtension: "ttf",
+                                           subdirectory: "EngineeringViewers")
+        let staging = Task.detached(priority: .userInitiated) {
+            try KirikiriSandboxBuilder.stage(gameRoot: resolvedSource, savesDirectory: saves,
+                                             workDirectory: work, fallbackFont: fallbackFont)
+        }
+        let sandbox = try await withTaskCancellationHandler {
+            try await staging.value
+        } onCancel: { staging.cancel() }
+        do {
+            try Task.checkCancellation()
+            try requireOpen(session)
+            guard session.launchIsCurrent(token), try session.project.context == request.context else {
+                throw GameIDEBridgeError.superseded
+            }
+            let native = try GameProjectVisualNovelRunPresentation(request: request, sandbox: sandbox)
+            session.setVisualNovelPresentation(native)
+        } catch {
+            try? sandbox.dispose()
+            throw error
         }
     }
 
@@ -1296,22 +1505,52 @@ final class GameWorkspaceRegistry {
     private func performWebLaunch(session: GameWorkspaceSession,
                                   request: GameIDEProjectRunRequest,
                                   token: UInt64) async throws {
-        let execution = try await executionSession(for: session)
+        var execution = try await composeExecution(for: session)
+        if let resource = runtimeResources.readiness(for: request.engine) {
+            let root = try GameRunSelection(context: request.context, root: request.gameRoot?.value ?? ".")
+            let plan = try await execution.preparer.plan(context: request.context,
+                engine: request.engine, selection: root)
+            let needsPack = plan.prerequisites.contains { prerequisite in
+                switch prerequisite {
+                case .preparedResourcePack:
+                    return true
+                case .externalTool(let id, _):
+                    return request.engine == .renpy && id == "renpy-8.5.3-web"
+                default:
+                    return false
+                }
+            }
+            if needsPack {
+                switch resource.state {
+                case .ready, .downloadable, .installing, .failed, .unknown:
+                    _ = try await runtimeResources.prepare(for: request.engine)
+                    try Task.checkCancellation()
+                    guard session.launchIsCurrent(token) else { throw GameIDEBridgeError.superseded }
+                    // The existing execution session captured the old set of
+                    // verified packs. Recompose only before starting this request.
+                    try await closeExecutionForReplacement(session)
+                    execution = try await composeExecution(for: session)
+                case .missing, .userAction:
+                    break
+                }
+            }
+        }
+        let activeExecution = execution
         do {
-            try await execution.launch(request)
+            try await activeExecution.launch(request)
             try Task.checkCancellation()
             guard session.launchIsCurrent(token) else {
                 throw GameIDEBridgeError.superseded
             }
-            guard let controller = execution.controller(for: request.id) else {
+            guard let controller = activeExecution.controller(for: request.id) else {
                 throw GameWorkspaceRegistryError.noSavedRun
             }
             let presentation = try await GameProjectWebRunPresentation.make(
                 request: request, controller: controller,
                 repository: session.project.repository,
                 supportDirectory: session.support,
-                cleanupOwnedRequest: { [weak execution] id in
-                    await execution?.stop(id)
+                cleanupOwnedRequest: { [weak activeExecution] id in
+                    await activeExecution?.stop(id)
                 })
             session.setWebPresentation(presentation)
             try Task.checkCancellation()
@@ -1326,7 +1565,7 @@ final class GameWorkspaceRegistry {
                 do { try await cleanupOwnedRequest(session: session, request: request) }
                 catch { throw error }
             } else {
-                await execution.stop(request.id)
+                await activeExecution.stop(request.id)
             }
             throw error
         }
@@ -1335,6 +1574,10 @@ final class GameWorkspaceRegistry {
     private func cleanupOwnedRequest(session: GameWorkspaceSession,
                                      request: GameIDEProjectRunRequest) async throws {
         var unconfirmed = false
+        if let native = session.visualNovelPresentation, native.request.id == request.id {
+            native.stop()
+            session.setVisualNovelPresentation(nil)
+        }
         if let presentation = session.webPresentation,
            presentation.request.id == request.id {
             let receipt = await presentation.stop()
@@ -1461,7 +1704,6 @@ final class GameWorkspaceRegistry {
                          conversationID: UUID?) async throws -> IDEProjectRunExtension? {
         guard let session = try await prepareIDEGameSession(
             for: center, conversationID: conversationID) else { return nil }
-        try await ensureResolvedSelection(session)
         return try await makeRunExtension(for: session)
     }
 
@@ -1471,13 +1713,6 @@ final class GameWorkspaceRegistry {
                          conversationID: UUID) async throws -> IDEProjectRunExtension? {
         let value: UUID? = conversationID
         return try await ideRunExtension(for: center, conversationID: value)
-    }
-
-    private func ensureResolvedSelection(_ session: GameWorkspaceSession) async throws {
-        try await session.project.refresh()
-        if session.project.selectionSnapshot?.requiresExplicitChoice == true {
-            throw GameWorkspaceRegistryError.ambiguousGameProject
-        }
     }
 
     private func resolveWorkspaceOwner(center: WorkspaceCenter,
@@ -1522,9 +1757,9 @@ final class GameWorkspaceRegistry {
                                   engine: GameEngineID) async throws -> GameWorkspaceSession {
         guard let record = source.record else { throw GameWorkspaceRegistryError.engineChangeNeedsNewProject }
         let destinationID = UUID()
-        let destinationTitle = title.isEmpty ? record.title + " (" + engine.rawValue + ")" : title
+        let destinationTitle = (title.isEmpty ? record.title : title) + " (" + engine.rawValue + ")"
         _ = try await PersonalContentService.shared.createGame(title: destinationTitle,
-                                                               engine: engine, id: destinationID)
+                                                               engine: engine, folders: record.folders, id: destinationID)
         let resolved = try await PersonalContentService.shared.library().resolve(destinationID)
         _ = try await SpaceGameOriginal.read(id: destinationID, directory: resolved.url)
         let destination = try await openSpaceGame(record: resolved.record)
@@ -1562,6 +1797,13 @@ final class GameWorkspaceRegistry {
     /// Downloads a reviewed runtime pack on explicit user action and reopens
     /// the project session so the starter scaffolder receives the verified
     /// directories. It never starts an engine, compiler or Linux guest.
+    func initializeStarter(for engine: GameEngineID, session: GameWorkspaceSession) async throws {
+        if [GameEngineID.phaser, .kaplay, .babylon, .playcanvas].contains(engine) {
+            try await prepareRuntimeResource(for: engine, session: session)
+        }
+        try await session.project.initializeStarter(engine: engine)
+    }
+
     func prepareRuntimeResource(for engine: GameEngineID,
                                 session: GameWorkspaceSession? = nil) async throws {
         _ = try await runtimeResources.prepare(for: engine)
@@ -1573,7 +1815,7 @@ final class GameWorkspaceRegistry {
     }
 
     private func reloadStarterResources(for session: GameWorkspaceSession) async throws {
-        if session.webPresentation != nil || session.rgssPlay != nil {
+        if session.ownsPlayer {
             throw GameWorkspaceRegistryError.editorBusy
         }
         if let visual = session.visualSession,
@@ -1664,10 +1906,9 @@ final class GameWorkspaceRegistry {
         let selection = try await buildSelection(session: session, engine: engine)
         let execution = try await executionSession(for: session)
         let plan = try await execution.capabilityPlan(engine: engine, selection: selection)
-        let requested = routeIDs ?? Set(plan.outputs
-            .filter { Self.output($0.kind, matches: output) }
-            .map(\.routeID))
-        guard !requested.isEmpty else {
+        let matching = Set(plan.outputs.filter { Self.output($0.kind, matches: output) }.map(\.routeID))
+        let requested = routeIDs ?? matching
+        guard !requested.isEmpty, requested.isSubset(of: matching) else {
             throw FloeError.validationFailed(
                 "The selected output is not available for this engine and revision")
         }
@@ -1688,7 +1929,7 @@ final class GameWorkspaceRegistry {
             throw FloeError.validationFailed(
                 "Allow uploading this project's saved source snapshot to the selected CI repository, or choose a local/source route.")
         }
-        let missing = readiness.missingPrerequisites(in: plan, selectedRouteIDs: viable)
+        let missing = output == .source ? [] : readiness.missingPrerequisites(in: plan, selectedRouteIDs: viable)
         let pairedProvider: (any GameDistributionPairedSourceProvider)?
         if distributionProfileID != nil, runtimeResources.requiresPairedSource(for: engine) {
             let identity = GameSourceCompanionIdentity(
@@ -1879,7 +2120,7 @@ final class GameWorkspaceRegistry {
         return record
     }
 
-    private static func workspaceID(for projectID: UUID) -> UUID {
+    static func workspaceID(for projectID: UUID) -> UUID {
         let digest = SHA256.hash(data: Data(("floe.game.workspace." + projectID.uuidString.lowercased()).utf8))
         var bytes = Array(digest.prefix(16))
         bytes[6] = (bytes[6] & 0x0F) | 0x50

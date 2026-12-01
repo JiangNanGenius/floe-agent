@@ -20,15 +20,24 @@ public enum GameDeveloperLocale: String, CaseIterable, Sendable {
 /// All ordinary menu copy in one place. Field/action labels come from the
 /// engine bridge (each descriptor carries English and Simplified Chinese).
 public struct GameDeveloperStrings: Sendable {
+    private static let localizerLock = NSLock()
+    nonisolated(unsafe) private static var installedLocalizer: (@Sendable (String, String) -> String)?
+
+    public static var localizer: (@Sendable (String, String) -> String)? {
+        get { localizerLock.withLock { installedLocalizer } }
+        set { localizerLock.withLock { installedLocalizer = newValue } }
+    }
+
     public let locale: GameDeveloperLocale
     public init(locale: GameDeveloperLocale) { self.locale = locale }
 
     private func text(_ english: String, _ chinese: String) -> String {
-        locale.isChinese ? chinese : english
+        if locale == .automatic, let localizer = Self.localizer { return localizer(chinese, english) }
+        return locale.isChinese ? chinese : english
     }
 
     public var title: String { text("Developer menu", "开发者菜单") }
-    public var subtitle: String { text("Live controls for this test run", "本次试玩的实时控制") }
+    public var subtitle: String { text("Live controls for this test run", "本次运行的实时控制") }
     public var search: String { text("Search fields and actions", "搜索字段和动作") }
     public var quickControls: String { text("Quick controls", "快捷控制") }
     public var state: String { text("Live state", "实时状态") }
@@ -100,7 +109,7 @@ public struct GameDeveloperStrings: Sendable {
              "检查点仅保存在本次运行的内存中，关闭播放器后消失。")
     }
     public var attachHint: String {
-        text("Open a game run, then connect the menu to its live player.", "请先打开游戏试玩，再把菜单连接到实际播放器。")
+        text("Open a game run, then connect the menu to its live player.", "请先运行游戏，再把菜单连接到实际播放器。")
     }
 
     public func error(_ error: GameDeveloperError?) -> String? {

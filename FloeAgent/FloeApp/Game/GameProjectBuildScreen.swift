@@ -81,7 +81,7 @@ struct GameProjectBuildScreen: View {
                 }
                 Section(IDELanguageRunText.t("构建目标", "Build target")) {
                     Picker(IDELanguageRunText.t("输出", "Output"), selection: $output) {
-                        Text(IDELanguageRunText.t("Web 试玩包", "Web bundle")).tag(GameBuildArguments.Output.web)
+                        Text(IDELanguageRunText.t("Web 游戏包", "Web bundle")).tag(GameBuildArguments.Output.web)
                         Text(IDELanguageRunText.t("源代码包", "Source archive")).tag(GameBuildArguments.Output.source)
                         Text(IDELanguageRunText.t("原生工程", "Native project")).tag(GameBuildArguments.Output.nativeProject)
                         Text(IDELanguageRunText.t("原生安装包", "Native installer")).tag(GameBuildArguments.Output.nativeInstaller)
@@ -106,13 +106,14 @@ struct GameProjectBuildScreen: View {
                                         Text(value.deliveryNote).font(.caption2).foregroundStyle(.secondary)
                                     }
                                 }
+                                .disabled(!selectable(value))
                             }
                         }
                     } else if error == nil {
                         ProgressView()
                     }
                     if let plan, let readiness {
-                        let missing = readiness.missingPrerequisites(
+                        let missing = output == .source ? [] : readiness.missingPrerequisites(
                             in: plan, selectedRouteIDs: selectedRoutes)
                         if !missing.isEmpty {
                             Text(IDELanguageRunText.t("需要你配置：", "You need to configure: ")
@@ -288,8 +289,7 @@ struct GameProjectBuildScreen: View {
                             }.disabled(hookBusy)
                         }
                         if let hookReceipt {
-                            Label(IDELanguageRunText.t("已安装到修订 \(hookReceipt.revision.prefix(12))",
-                                                      "Installed at revision \(hookReceipt.revision.prefix(12))"),
+                            Label(FloeL10n.l("app.game_project_build_screen.installed_at_revision", hookReceipt.revision.prefix(12)),
                                   systemImage: "checkmark.seal")
                                 .font(.caption).foregroundStyle(.green)
                         }
@@ -367,11 +367,13 @@ struct GameProjectBuildScreen: View {
                             .foregroundStyle(outcome.ready ? .green : .orange)
                         ForEach(outcome.artifacts, id: \.name) { artifact in
                             VStack(alignment: .leading) {
-                                Text(artifact.name)
+                                let artifactURL = session.support.appendingPathComponent("BuildRecords/artifacts-" + outcome.record.buildID)
+                                    .appendingPathComponent(artifact.name)
+                                ShareLink(item: artifactURL) { Label(artifact.name, systemImage: "square.and.arrow.up") }
                                 Text("\(artifact.bytes) B · \(artifact.sha256.prefix(16))")
                                     .font(.caption2).foregroundStyle(.secondary)
                                 if artifact.sealed != nil {
-                                    Text(IDELanguageRunText.t("已封装为可试玩 Web 包", "Sealed as a playable Web package"))
+                                    Text(IDELanguageRunText.t("已封装为可运行 Web 包", "Sealed as a playable Web package"))
                                         .font(.caption2).foregroundStyle(.tint)
                                 }
                             }
@@ -433,6 +435,8 @@ struct GameProjectBuildScreen: View {
                 }
             }
             .onChange(of: output) { _, value in
+                selectedRoutes = Set(plan?.outputs.filter { matches($0) && selectable($0) }.map(\.routeID) ?? [])
+                outcome = nil
                 if value != .web { includeSourceCompanion = false }
             }
             .sheet(isPresented: $showingRepositoryPicker) {
@@ -447,7 +451,7 @@ struct GameProjectBuildScreen: View {
         switch engine {
         case .gdevelop:
             return IDELanguageRunText.t(
-                "不会改写 game.json。安装会记录审核过的桥文件；导出或运行时把同样的惰性桥写入私有试玩副本。已导出的可玩游戏无需再次导出。",
+                "不会改写 game.json。安装会记录审核过的桥文件；导出或运行时把同样的惰性桥写入私有运行副本。已导出的可玩游戏无需再次导出。",
                 "game.json is never rewritten. Installation records the reviewed bridge; the exporter or run path stamps the same dormant bridge into a private playable copy. An already-exported game needs no re-export.")
         case .cocosCreator:
             return IDELanguageRunText.t(
@@ -507,6 +511,14 @@ struct GameProjectBuildScreen: View {
         } catch { hookError = error.localizedDescription }
     }
 
+    private func selectable(_ value: GameBuildOutput) -> Bool {
+        guard let route = plan?.routes.first(where: { $0.id == value.routeID }) else { return false }
+        if route.id == "gdevelop-web", environment.gameWorkspaces.runtimeResources.executionResources().gdevelopSDKRoot == nil {
+            return false
+        }
+        return [.ci, .hostExporter, .sourceArchive].contains(route.producer)
+    }
+
     private func matches(_ value: GameBuildOutput) -> Bool {
         switch output {
         case .web: value.kind == .webBundle
@@ -524,7 +536,7 @@ struct GameProjectBuildScreen: View {
             let execution = try await environment.gameWorkspaces.executionSession(for: session)
             let plan = try await environment.gameWorkspaces.capabilityPlan(session: session, engine: engine)
             self.plan = plan
-            self.selectedRoutes = Set(plan.outputs.filter { matches($0) }.map(\.routeID))
+            self.selectedRoutes = Set(plan.outputs.filter { matches($0) && selectable($0) }.map(\.routeID))
             self.records = try await execution.restoreBuilds()
             self.repositorySelection = GameBuildRepositorySettings.load()
             self.sourceUploadConsent = GameBuildRepositorySettings.sourceUploadConsent()

@@ -280,6 +280,7 @@ public actor ConversationRunService {
     /// end boundary. Recorded per call as each executor returns BEFORE the
     /// batch settles, so parallel calls keep their own real durations.
     private var toolCompletedAt: [String: ContinuousClock.Instant] = [:]
+    private var lastExecutorCompletionUptime: UInt64?
     private var toolNames: [String: String] = [:]
     private let recordsToolDecisionEvents: Bool
     private var approvalReasons: [String: String] = [:]
@@ -559,6 +560,23 @@ public actor ConversationRunService {
             forwarder.onToolDecision = { [weak self] call, decision, reason in
                 await self?.recordToolDecision(call, decision: decision, reason: reason) ?? false
             }
+        }
+    }
+
+    private func handleBackgroundApproval(_ waiting: AgentState.WaitingApproval?) async {
+        if waiting != nil, isTerminal(latestState) { return }
+        let prior = backgroundApproval
+        backgroundApproval = waiting
+        if let waiting {
+            eventChannel.yield(.approvalRequested(ApprovalRequestSnapshot(toolCall: waiting.toolCall,
+                reason: waiting.reason, requestedAt: waiting.requestedAt)))
+            _ = await appendEventReliably(runID: runID, kind: .approval,
+                payloadJSON: Self.approvalPayload(waiting), boundary: "backgroundApprovalRequest",
+                completionCritical: true)
+        } else if prior != nil {
+            // This is only a presentation change. The real approval receipt
+            // is published by the dispatch/audit path after persistence.
+            eventChannel.yield(.stateChanged(Self.harnessState(latestState)))
         }
     }
 
@@ -891,6 +909,13 @@ public actor ConversationRunService {
 
     private func handleProviderAttempt(_ snapshot: ProviderAttemptSnapshot) async {
         if snapshot.status == .started { protocolReasoningText = "" }
+        if snapshot.status == .firstEvent, let completedAt = lastExecutorCompletionUptime {
+            lastExecutorCompletionUptime = nil
+            let now = DispatchTime.now().uptimeNanoseconds
+            if now >= completedAt {
+                logger.debug("toolFinishToProviderFirstEvent run=\(runID.uuidString) elapsedMs=\((now - completedAt) / 1_000_000)")
+            }
+        }
         providerAttempt = snapshot
         eventChannel.yield(.providerAttemptChanged(snapshot))
         var payload: [String: String] = [
@@ -1494,8 +1519,10 @@ public actor ConversationRunService {
     private func handleToolFinish(callID: String, status: ToolResult.Status, at stamp: ToolTimingStamp) {
         toolCompletedAt[callID] = stamp.monotonic
         finishedToolExecutions[callID] = status
+        let emittedAt = DispatchTime.now().uptimeNanoseconds
+        lastExecutorCompletionUptime = emittedAt
         eventChannel.yield(.toolLifecycle(.executionFinished(callID: callID, status: status,
-            emittedUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds)))
+            emittedUptimeNanoseconds: emittedAt)))
     }
 
     private func handleNativeDiagnostic(_ observation: TaskDiagnosticProgress, callID: String) {

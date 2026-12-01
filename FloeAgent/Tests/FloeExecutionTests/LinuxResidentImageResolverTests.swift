@@ -6,6 +6,38 @@ import XCTest
 /// Real small image files/manifests and the production origin Codable model.
 /// The lookup verifies source bytes instead of returning a canned if/else.
 final class LinuxResidentImageResolverTests: XCTestCase, @unchecked Sendable {
+    func testMetalCatalogPinsPublishedArchiveAndKeepsPreviousImages() throws {
+        let newID = "floe-debian13-arm64-metal-resident-20261122-v1"
+        XCTAssertEqual(LinuxGuestImageDistributionCatalog.defaultImageID, newID)
+        let current = try XCTUnwrap(LinuxGuestImageDistributionCatalog.entry(id: newID))
+        XCTAssertEqual(current.assetPin?.githubAssetID, 775796891)
+        XCTAssertEqual(current.assetPin?.bytes, 392525330)
+        XCTAssertEqual(current.assetPin?.sha256, "a618a6cc8fbf15f3576f3df374365cb840331e2c81789741958f4a4b8a62affa")
+        XCTAssertEqual(current.archiveSHA512, "bde1dc4b1b4a2107dce8b6fb9bc673937afed5d622013409a461f45fe927843047720c0b9a5748a0578efcb7e1e19d8b76c29e0df05e10688ca70a5e0c80a63f")
+        XCTAssertNotNil(LinuxGuestImageDistributionCatalog.entry(id: "floe-debian13-arm64-video-resident-20261117-v1"))
+        XCTAssertNotNil(LinuxGuestImageDistributionCatalog.entry(id: "floe-debian13-arm64-gpu-resident-20261111-v8"))
+    }
+
+    func testNewDefaultDoesNotReplaceExistingV8Disk() async throws {
+        let fixture = try Fixture(); defer { fixture.remove() }
+        let oldID = "floe-debian13-arm64-gpu-resident-20261111-v8"
+        let newID = LinuxGuestImageDistributionCatalog.defaultImageID
+        let old = LinuxResidentImageCandidate(imageID: oldID, diskSHA512: fixture.old.diskSHA512,
+                                               diskBytes: fixture.old.diskBytes)
+        let new = LinuxResidentImageCandidate(imageID: newID, diskSHA512: fixture.new.diskSHA512,
+                                               diskBytes: fixture.new.diskBytes)
+        try fixture.writeImage(old, bytes: Data("old-qualified-base".utf8))
+        try fixture.writeImage(new, bytes: Data("new-qualified-base".utf8))
+        let resolver = LinuxResidentImageResolver(residentRoot: fixture.resident, defaultImageID: newID,
+            trustedImageIDs: [oldID, newID], lookup: { await fixture.lookup($0) })
+        let newSelection = try await resolver.resolve()
+        XCTAssertEqual(newSelection, newID)
+        try fixture.writeResident(old)
+        let before = try fixture.snapshot()
+        let existingSelection = try await resolver.resolve(requireExistingDisk: true)
+        XCTAssertEqual(existingSelection, oldID)
+        XCTAssertEqual(try fixture.snapshot(), before)
+    }
     private struct Fixture: Sendable {
         let root: URL
         let images: URL

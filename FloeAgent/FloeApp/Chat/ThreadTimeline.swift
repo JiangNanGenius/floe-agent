@@ -14,6 +14,8 @@
 // - The selected run's user goal anchors the front of the run block; the
 //   newest `.assistantText` event carries the final reply; `.terminal` is
 //   always last.
+// - Recorded guidance follows the run sequence and retains its send time.
+//   Older guidance without a recorded boundary is placed by timestamp.
 // - Assistant messages already represented by an `.assistantText` event
 //   (matched by content) are projected from the event only, so a reloaded
 //   thread never shows the final reply twice.
@@ -474,6 +476,7 @@ enum ThreadTimelineBuilder {
         let representedRows = Set(blocks.lazy.flatMap { $0.rows }.map(\.id))
         let taskLevel = messages.filter {
             $0.role != "goalContinuation"
+                && !claimedLegacyIDs.contains($0.id)
                 && $0.runID.map(represented.contains) != true
                 && !ConversationHistoryAssembler.isLegacyWorkspaceContextNotice($0)
         }

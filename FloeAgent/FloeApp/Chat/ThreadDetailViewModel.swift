@@ -89,7 +89,7 @@ final class ThreadDetailViewModel: ObservableObject {
     /// The conversation's runs, newest first.
     @Published private(set) var runs: [RunRecord] = [] { didSet { timelineRevision &+= 1 } }
     /// The run currently displayed (the one the user expanded / latest).
-    @Published var selectedRunID: UUID? { didSet { timelineRevision &+= 1 } }
+    @Published var selectedRunID: UUID? { didSet { if oldValue != selectedRunID { timelineRevision &+= 1 } } }
     /// Explicit Stop wins over queued deltas and presentation animation.
     /// A deliberate Continue/Retry reopens this same run's display boundary.
     private var locallyStoppedRunIDs = Set<UUID>()
@@ -98,10 +98,16 @@ final class ThreadDetailViewModel: ObservableObject {
         didSet { cachedImportantFiles = nil }
     }
     @Published private(set) var eventsByRun: [UUID: [RunEventRecord]] = [:] { didSet { timelineRevision &+= 1 } }
+    #if canImport(AlarmKit)
+    private var timerAssignmentsByRun: [UUID: InlineTimerBodyProjection.AnswerAssignments] = [:]
+    #endif
     @Published private(set) var usageByRun: [UUID: [RunUsageRecord]] = [:]
     @Published private(set) var liveUsage = UsageSnapshot()
     @Published private(set) var latestUsage = UsageSnapshot()
     @Published private(set) var nativeToolDiagnostics: [String: [TaskDiagnosticProgress]] = [:]
+    /// Executor returns are transient; the persisted result always wins once available.
+    @Published private(set) var liveFinishedTools: [String: String] = [:]
+    private var pendingToolPresentation: [String: UInt64] = [:]
     /// Live snapshot of the selected run, when the center owns it.
     @Published private(set) var liveStateName: String?
     @Published private(set) var approvalReviewSummary: String?
@@ -114,7 +120,7 @@ final class ThreadDetailViewModel: ObservableObject {
     @Published private(set) var messages: [PersistedMessage] = [] { didSet { timelineRevision &+= 1 } }
     @Published private(set) var hasLoaded = false
     @Published private(set) var hasLoadedSpeechHistory = false
-    @Published private(set) var earlierEventRunIDs = Set<UUID>() { didSet { timelineRevision &+= 1 } }
+    @Published private(set) var earlierEventRunIDs = Set<UUID>() { didSet { if oldValue != earlierEventRunIDs { timelineRevision &+= 1 } } }
     @Published private(set) var loadingEventRunIDs = Set<UUID>()
     /// Runs whose latest earlier-events page fetch failed. The paged row stays
     /// actionable through an explicit retry; auto-paging pauses until either
@@ -263,6 +269,17 @@ final class ThreadDetailViewModel: ObservableObject {
               let status = events.last(where: { $0.kind == .status }) else { return false }
         let reason = ConversationCenter.decodePayload(status.payloadJSON)["reason"] ?? ""
         return reason.hasPrefix(FloeAgentRuntime.dependencyWaitReasonPrefix)
+    }
+
+    var displayedRunState: String? {
+        guard liveStateName == "completed", let id = selectedRunID,
+              let terminal = eventsByRun[id]?.last(where: { $0.kind == .terminal }),
+              let reason = ConversationCenter.decodePayload(terminal.payloadJSON)["stopReason"] else { return liveStateName }
+        switch reason {
+        case "noProgress", "budgetLimited": return reason
+        case "maxTokens", "length": return "truncated"
+        default: return liveStateName
+        }
     }
 
     /// Available projects disappear in temporary mode (no workspace binding).
@@ -618,6 +635,45 @@ final class ThreadDetailViewModel: ObservableObject {
 
     // MARK: - Loading
 
+    /// Inline tools notify the thread after inserting the durable message. A
+    /// later paging or live snapshot can contain the same row.
+    func presentCommittedMessage(_ message: PersistedMessage) {
+        guard message.conversationID == conversationID, !isConversationMissing else { return }
+        if messageIDs.contains(message.id), let index = messages.firstIndex(where: { $0.id == message.id }) {
+            // The text row may have been visible while its typed parts
+            // were still being committed. Refresh it with the durable row.
+            if messages[index] != message { messages[index] = message }
+        } else {
+            mergeMessageRows([message])
+        }
+    }
+
+    func refreshImportedDeviceHistory() async {
+        guard !isTemporary, !isConversationMissing else { return }
+        let generation = loadGeneration
+        let oldestLoaded = messages.first.map(Self.messageCursor)
+        let store = center.conversationStore(for: conversationID)
+        var before: ConversationMessageCursor?
+        var refreshedCoverage = TimelinePageCoverage<ConversationMessageCursor>()
+        var newPages: [[PersistedMessage]] = []
+        repeat {
+            guard !Task.isCancelled, let page = try? await store.messagePage(
+                conversationID: conversationID, before: before, limit: 100
+            ), !Task.isCancelled, generation == loadGeneration, !isConversationMissing else { return }
+            refreshedCoverage.record(first: page.earlierCursor, last: page.messages.last.map(Self.messageCursor),
+                                     before: before, hasEarlier: page.hasEarlier)
+            newPages.append(page.messages.filter { !messageIDs.contains($0.id) })
+            guard page.hasEarlier, let next = page.earlierCursor, let oldestLoaded, next > oldestLoaded else { break }
+            before = next
+        } while true
+
+        // An import can insert rows before a previously exhausted timeline.
+        messageCoverage = refreshedCoverage
+        mergeMessageRows(newPages.reversed().flatMap { $0 })
+        let hasEarlier = messageCoverage.earlierCursor != nil
+        if hasEarlierMessages != hasEarlier { hasEarlierMessages = hasEarlier }
+    }
+
     /// Loads persisted state, then subscribes to the selected run's bounded
     /// push stream while it is non-terminal.
     func refreshPresentedMessages() async {
@@ -648,8 +704,11 @@ final class ThreadDetailViewModel: ObservableObject {
         var stage = "conversationRead"
         var preferredModeWarning: String?
         do {
-            guard let conversation = try await center.conversationStore(for: conversationID)
-                .conversation(id: conversationID) else {
+            let loadedConversation = try await center.conversationStore(for: conversationID)
+                .conversation(id: conversationID)
+            try Task.checkCancellation()
+            guard generation == loadGeneration else { return }
+            guard let conversation = loadedConversation else {
                 isConversationMissing = true
                 paging.reset()
                 runs = []
@@ -658,18 +717,19 @@ final class ThreadDetailViewModel: ObservableObject {
                 eventsByRun = [:]
                 earlierEventRunIDs = []
                 hasEarlierMessages = false
+                #if canImport(AlarmKit)
+                timerAssignmentsByRun.removeAll()
+                #endif
                 stopLiveUpdates()
                 return
             }
-            try Task.checkCancellation()
-            guard generation == loadGeneration else { return }
             isConversationMissing = false
             taskTitle = conversation.title
             if !isTemporary {
                 // A temporary chat never binds the shared browser surface or
                 // records an owner run: the browser GUI and its session
                 // handoffs are outside the ephemeral tool ceiling.
-                center.environment.browserCenter.bind(to: conversationID)
+                center.environment.browserCenter.bind(to: conversationID, prepareSession: false)
             }
             selectedProjectID = center.environment.workspaceCenter.projectWorkspaceID(for: conversationID)
             // Restore the conversation's remembered Chat/Agent/Plan/Goal
@@ -678,18 +738,24 @@ final class ThreadDetailViewModel: ObservableObject {
             // record, so without this read a Home typed chat or a
             // voice-created chat would silently reopen as a task-capable
             // Agent on the next typed round.
+            let messageStore = center.conversationStore(for: conversationID)
+            let runStore = center.runStore(for: conversationID)
+            async let messagePage = messageStore.messagePage(
+                conversationID: conversationID, before: nil, limit: ThreadHistoryPager.latestMessageWindow)
+            async let recentRuns = runStore.recentRuns(conversationID: conversationID, limit: ThreadHistoryPager.runHeaderWindow)
             stage = "preferredMode"
             preferredModeWarning = await restorePreferredExecutionMode(generation: generation)
             guard generation == loadGeneration else { return }
             stage = "runList"
-            mergeRunHeaders(try await center.runStore(for: conversationID).recentRuns(conversationID: conversationID, limit: ThreadHistoryPager.runHeaderWindow))
+            let loadedRuns = try await recentRuns
+            try Task.checkCancellation()
+            guard generation == loadGeneration else { return }
+            mergeRunHeaders(loadedRuns)
             if let latest = paging.runs.first {
                 center.environment.browserCenter.recordOwnerRun(conversationID: conversationID, runID: latest.id)
             }
             stage = "messageList"
-            let page = try await center.conversationStore(for: conversationID).messagePage(
-                conversationID: conversationID, before: nil, limit: ThreadHistoryPager.latestMessageWindow
-            )
+            let page = try await messagePage
             try Task.checkCancellation()
             guard generation == loadGeneration else { return }
             paging.mergeMessagePage(page)
@@ -699,7 +765,7 @@ final class ThreadDetailViewModel: ObservableObject {
             hasLoaded = true
             logger.info("threadFirstPage elapsed=\(started.duration(to: .now)) messages=\(page.messages.count)")
             // Publish recent history before unrelated configuration and plan reads.
-            if center.providers.isEmpty { await center.reload() }
+            await center.loadPersistedModelsForThreadIfNeeded()
             try Task.checkCancellation()
             guard generation == loadGeneration else { return }
             if !didRestoreConversationModel {
@@ -714,8 +780,17 @@ final class ThreadDetailViewModel: ObservableObject {
             }
             await center.environment.settingsCenter.loadRunningInputMode()
             runningInputMode = center.environment.settingsCenter.runningInputMode
-            await center.environment.workspaceCenter.reload()
-            selectedProjectID = center.environment.workspaceCenter.projectWorkspaceID(for: conversationID)
+            let priorProjectID = selectedProjectID
+            do {
+                let projectID = try await center.environment.workspaceCenter.readProjectWorkspaceID(for: conversationID)
+                try Task.checkCancellation()
+                guard generation == loadGeneration else { return }
+                if selectedProjectID == priorProjectID, selectedProjectID != projectID { selectedProjectID = projectID }
+            } catch is CancellationError {
+                return
+            } catch {
+                logger.warning("threadProjectBindingReadFailed")
+            }
             stage = "visibleRunDetails"
             try await hydrateVisibleRunDetails()
             stage = "planLoad"
@@ -1079,8 +1154,27 @@ final class ThreadDetailViewModel: ObservableObject {
     /// extractor; the view model mirrors the results into its published rows.)
     private func mergeEventPage(_ page: [RunEventRecord], runID: UUID, before: Int? = nil) {
         paging.mergeEventPage(page, runID: runID, before: before)
+        #if canImport(AlarmKit)
+        if eventsByRun[runID] != paging.eventsByRun[runID] { timerAssignmentsByRun[runID] = nil }
+        #endif
         eventsByRun = paging.eventsByRun
         earlierEventRunIDs = paging.earlierEventRunIDs
+    }
+
+    #if canImport(AlarmKit)
+    func timerSources(runID: UUID, answerID: UUID? = nil, legacyAnswerID: UUID? = nil,
+                      isStreaming: Bool = false) -> [InlineTimerCardSource] {
+        guard let events = eventsByRun[runID], !events.isEmpty else { return [] }
+        if timerAssignmentsByRun[runID] == nil {
+            timerAssignmentsByRun[runID] = .init(events: events)
+        }
+        return timerAssignmentsByRun[runID]?.sources(
+            answerID: answerID, legacyAnswerID: legacyAnswerID, isStreaming: isStreaming) ?? []
+    }
+    #endif
+
+    private nonisolated static func messageCursor(_ message: PersistedMessage) -> ConversationMessageCursor {
+        .init(createdAt: message.createdAt, messageID: message.id)
     }
 
     private func mergeMessagePage(_ page: ConversationMessagePage, before: ConversationMessageCursor? = nil) {
@@ -1105,8 +1199,6 @@ final class ThreadDetailViewModel: ObservableObject {
     private var cachedTimeline: [ThreadTimelineItem] = []
     private var cachedDecisionAnnotations: [ToolDecisionAnnotation] = []
     private(set) var timelineBuildCount = 0
-    private var cachedTimelineIDs: [String] = []
-    var timelineIDs: [String] { _ = timeline; return cachedTimelineIDs }
     private var loadGeneration: UInt64 = 0
 
     /// The unified, sequence-ordered timeline for the selected run.
@@ -1146,7 +1238,6 @@ final class ThreadDetailViewModel: ObservableObject {
             suppressedDecisionNoticeIDs: ProposalDecisionPresentation.standaloneSuppressionIDs(in: notices)
         )
         cachedTimelineKey = key
-        cachedTimelineIDs = cachedTimeline.map(\.id)
         timelineBuildCount += 1
         return cachedTimeline
     }
@@ -1165,13 +1256,28 @@ final class ThreadDetailViewModel: ObservableObject {
 
     // MARK: - Actions
 
+    /// A focused button represents an explicit request, not a replacement for
+    /// the text or attachments the user may already have in this composer.
+    func sendExplicitAssistantRequest(_ prompt: String) async {
+        await send(goalOverride: prompt, executionModeOverride: .agent,
+                   includeComposerAttachments: false, preserveUnsentGoal: true)
+    }
+
+    private func preserveExplicitAssistantRequest(_ goal: String) {
+        guard !goal.isEmpty else { return }
+        draft += (draft.isEmpty ? "" : "\n\n") + goal
+    }
+
     /// Sends through the canonical conversation lifecycle. Canvas and future
     /// focused surfaces may supply a contextual goal while retaining the same
     /// run owner, queue/steer path, checkpoint recovery, and live projection.
     func send(
         goalOverride: String? = nil,
         runSurface: AgentRunSurface = .ordinary,
-        canvasContext: CanvasRunContextSeed? = nil
+        canvasContext: CanvasRunContextSeed? = nil,
+        executionModeOverride: AgentExecutionMode? = nil,
+        includeComposerAttachments: Bool = true,
+        preserveUnsentGoal: Bool = false
     ) async {
         let goal = (goalOverride ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
         reconcilePlanComposerMode()
@@ -1179,10 +1285,16 @@ final class ThreadDetailViewModel: ObservableObject {
         // enabled and the immutable public-web ceiling in ConversationCenter
         // (TemporaryChatToolPolicy + descriptor projection) is the authority
         // that decides what the model may call.
-        let executionMode = effectiveAgentMode
+        let executionMode = executionModeOverride ?? effectiveAgentMode
         let modeSelectionAtSend = modeSelectionGeneration
         guard !isConversationMissing, !goal.isEmpty,
-              let (provider, model) = center.providerAndModel(modelID: selectedModelID) else { return }
+              let (provider, model) = center.providerAndModel(modelID: selectedModelID) else {
+            if preserveUnsentGoal {
+                preserveExplicitAssistantRequest(goal)
+                actionError = IDELanguageRunText.t("请选择可用的模型后发送。", "Choose an available model, then send.")
+            }
+            return
+        }
         let projectIDAtSend = selectedProjectID
         let modelIDAtSend = selectedModelID
         let inputModeAtSend = runningInputMode
@@ -1193,7 +1305,7 @@ final class ThreadDetailViewModel: ObservableObject {
         // OR offscreen) deliberately through notes.read section=officeRegion,
         // whose real PNG artifacts reach the next provider request. Actual
         // user-staged attachments and every other mode are unchanged.
-        let stagedAttachments = attachments
+        let stagedAttachments = includeComposerAttachments ? attachments : []
         // Temporary chat is text-only: the launch carries no attachments
         // while the staged files stay in the composer (and the ordinary
         // draft) untouched — the center also refuses a nonempty temporary
@@ -1262,6 +1374,7 @@ final class ThreadDetailViewModel: ObservableObject {
                 pendingInputs = try await center.runningInputStore(for: conversationID)
                     .pending(conversationID: conversationID)
             } catch {
+                if preserveUnsentGoal { preserveExplicitAssistantRequest(goal) }
                 actionError = presentableError(error, stage: "submitRunningInput")
             }
             return
@@ -1326,6 +1439,9 @@ final class ThreadDetailViewModel: ObservableObject {
                     attachments = ComposerDraftStore.shared.attachments(for: conversationID)
                 }
 
+            }
+            if !launchAccepted && preserveUnsentGoal && sendOriginAllowsDraftMutation(sendOrigin) {
+                preserveExplicitAssistantRequest(goal)
             }
             actionError = presentableError(error, stage: "startOrCompleteRun")
         }
@@ -2182,7 +2298,7 @@ final class ThreadDetailViewModel: ObservableObject {
     ) async -> Bool {
         let cleanObjective = objective.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanObjective.isEmpty else { return false }
-        guard !isRunning, !isChangingGoal,
+        guard !isChangingGoal,
               let (provider, model) = center.providerAndModel(modelID: selectedModelID) else {
             actionError = FloeL10n.l("chat.thread_detail_view_model.choose_an_available_model_first_and")
             return false
@@ -2210,6 +2326,18 @@ final class ThreadDetailViewModel: ObservableObject {
         if pendingGoalSetupID == nil { pendingGoalSetupModeSelection = modeSelectionAtStart }
         pendingGoalSetupID = goal.id
         do {
+            if let running = runs.first, center.hasLiveOwner(runID: running.id), running.endedAt == nil,
+               try await center.environment.intelligenceStore.goal(id: goal.id) == nil {
+                let blockers = goal.blockingConditions?.joined(separator: "\n") ?? ""
+                let stops = goal.stoppingConditions?.joined(separator: "\n") ?? ""
+                try await center.submitRunningInput(content: "Goal: \(cleanObjective)\nBlocking conditions:\n\(blockers)\nStopping conditions:\n\(stops)",
+                    in: conversationID, expectedRunID: running.id, mode: .queue,
+                    selectedModelID: model.id, workspaceID: selectedProjectID,
+                    executionMode: .goal, attachments: [], goalDefinition: goal)
+                finishPendingGoalSetup(goalID: goal.id)
+                await load()
+                return true
+            }
             if let saved = try await center.environment.intelligenceStore.goal(id: goal.id) {
                 guard saved.conversationID == conversationID, saved.status == .active,
                       saved.objective == goal.objective,
@@ -2255,7 +2383,11 @@ final class ThreadDetailViewModel: ObservableObject {
     var canResumeGoal: Bool {
         guard !isChangingGoal, let goal = activeGoal else { return false }
         if [GoalStatus.paused, .blocked, .interrupted, .waitingUser].contains(goal.status) { return true }
-        return goal.status == .active && !isRunning && !center.hasLiveOwner(runID: selectedRun?.id)
+        guard !isRunning, !center.hasLiveOwner(runID: selectedRun?.id) else { return false }
+        if goal.status == .verifying, !goal.acceptanceCriteria.contains(where: \.requiresUserConfirmation) {
+            return runs.first?.goalID == goal.id && runs.first?.state == "completed"
+        }
+        return goal.status == .active
     }
 
     func goalStatusTitle(_ status: GoalStatus) -> String {
@@ -2407,8 +2539,9 @@ final class ThreadDetailViewModel: ObservableObject {
         if !force, let last = lastChildRunRefresh, now - last < .seconds(1) { return }
         lastChildRunRefresh = now
         do {
-            childRunRecords = try await SQLiteChildRunStore(database: center.environment.database)
+            let records = try await SQLiteChildRunStore(database: center.environment.database)
                 .children(conversationID: conversationID)
+            if childRunRecords != records { childRunRecords = records }
         } catch {
             // Presentation projection only: keep the previous records rather
             // than blanking the cards on a transient read failure. The
@@ -2439,6 +2572,15 @@ final class ThreadDetailViewModel: ObservableObject {
 
     // MARK: - Live push stream
 
+    func toolCompletionsPresented(_ callIDs: Set<String>) {
+        guard let runID = selectedRunID, !pendingToolPresentation.isEmpty else { return }
+        let now = DispatchTime.now().uptimeNanoseconds
+        for id in callIDs {
+            guard let emittedAt = pendingToolPresentation.removeValue(forKey: id), now >= emittedAt else { continue }
+            logger.debug("toolFinishPresented run=\(runID.uuidString) elapsedMs=\((now - emittedAt) / 1_000_000)")
+        }
+    }
+
     private func startSessionUpdates() {
         sessionEventTask?.cancel()
         let stream = center.sessionEvents(conversationID: conversationID)
@@ -2449,11 +2591,14 @@ final class ThreadDetailViewModel: ObservableObject {
                 self.sessionRevision = snapshot.revision
                 let previousRunID = self.selectedRunID
                 let wasFollowingLatest = self.selectedRunID == self.runs.first?.id
-                self.taskTitle = snapshot.conversation.title
+                if self.taskTitle != snapshot.conversation.title { self.taskTitle = snapshot.conversation.title }
                 self.mergeMessagePage(ConversationMessagePage(
                     messages: snapshot.messages, earlierCursor: snapshot.earlierMessageCursor,
                     hasEarlier: snapshot.hasEarlierMessages
                 ))
+                if !snapshot.consumedSteers.isEmpty {
+                    self.mergeMessageRows(snapshot.consumedSteers.sorted { Self.messageCursor($0) < Self.messageCursor($1) })
+                }
                 self.mergeRunHeaders(snapshot.runs)
                 for (runID, incoming) in snapshot.eventsByRun {
                     self.mergeEventPage(incoming, runID: runID)
@@ -2465,20 +2610,23 @@ final class ThreadDetailViewModel: ObservableObject {
                 if wasFollowingLatest || self.selectedRunID.flatMap({ id in
                     self.runs.first(where: { $0.id == id })
                 }) == nil {
-                    self.selectedRunID = snapshot.runs.first?.id
+                    if self.selectedRunID != snapshot.runs.first?.id {
+                        self.selectedRunID = snapshot.runs.first?.id
+                    }
                 }
                 let selectedEvents = self.selectedRunID.flatMap { self.eventsByRun[$0] } ?? []
                 if self.events != selectedEvents {
                     self.events = selectedEvents
                 }
-                self.latestPlan = snapshot.latestPlan
-                self.taskChecklist = snapshot.taskChecklist
+                if self.latestPlan != snapshot.latestPlan { self.latestPlan = snapshot.latestPlan }
+                if self.taskChecklist != snapshot.taskChecklist { self.taskChecklist = snapshot.taskChecklist }
                 // Observe each pending card once; an old card cannot undo
                 // a subsequent explicit Plan selection.
                 self.reconcilePlanComposerMode()
-                self.activeGoal = snapshot.activeGoal
-                self.taskPolicy = snapshot.taskPolicy
-                self.pendingInputs = snapshot.pendingInputs
+                if self.activeGoal != snapshot.activeGoal { self.activeGoal = snapshot.activeGoal }
+                if self.taskPolicy != snapshot.taskPolicy { self.taskPolicy = snapshot.taskPolicy }
+                let pending = snapshot.pendingInputs.filter { !self.messageIDs.contains($0.id) || $0.mode != .steer }
+                if self.pendingInputs != pending { self.pendingInputs = pending }
                 await self.refreshChildRuns()
                 self.startChildRunPollingIfNeeded()
                 let serviceBecameAvailable = self.selectedRunID.flatMap {
@@ -2487,9 +2635,10 @@ final class ThreadDetailViewModel: ObservableObject {
                 if previousRunID != self.selectedRunID || serviceBecameAvailable {
                     self.startLiveUpdates()
                 } else if self.observedServiceRunID == nil, let run = self.selectedRun {
-                    self.liveStateName = run.state
-                    self.isRunning = !RunStateLocalizer.isTerminal(run.state)
+                    let running = !RunStateLocalizer.isTerminal(run.state)
                         && !RunStateLocalizer.isNonExecutingReady(run.state, hasLiveOwner: center.hasLiveOwner(runID: run.id))
+                    if self.liveStateName != run.state { self.liveStateName = run.state }
+                    if self.isRunning != running { self.isRunning = running }
                 }
             }
         }
@@ -2523,6 +2672,8 @@ final class ThreadDetailViewModel: ObservableObject {
         liveUsage = UsageSnapshot()
         latestUsage = UsageSnapshot()
         nativeToolDiagnostics = [:]
+        liveFinishedTools = [:]
+        pendingToolPresentation = [:]
         guard let run = selectedRun else {
             isRunning = false
             return
@@ -2555,6 +2706,7 @@ final class ThreadDetailViewModel: ObservableObject {
             // inferring a phase from the state name.
             self.applyLiveCompression(snapshot.contextCompression)
             self.nativeToolDiagnostics = snapshot.nativeToolDiagnostics
+            self.liveFinishedTools = snapshot.finishedToolExecutions.mapValues(\.rawValue)
             var answerTarget = snapshot.streamedText
             if !self.locallyStoppedRunIDs.contains(run.id) {
                 self.animator.update(target: answerTarget)
@@ -2618,7 +2770,9 @@ final class ThreadDetailViewModel: ObservableObject {
                     } else {
                         self.nativeToolDiagnostics[callID] = observations
                     }
-                case .toolLifecycle(.requested):
+                case .toolLifecycle(.requested(let call)):
+                    self.liveFinishedTools.removeValue(forKey: call.id)
+                    self.pendingToolPresentation.removeValue(forKey: call.id)
                     if self.liveStateName == "preparingToolCall" { self.liveStateName = "streamingModel" }
                     // A new call starts: the previous settlement note is no
                     // longer the current truth.
@@ -2635,7 +2789,28 @@ final class ThreadDetailViewModel: ObservableObject {
                         self.reasoningAnimator.reset()
                     }
                     self.hasProviderActivity = true
-                case .userInputConsumed:
+                case .toolLifecycle(.executionFinished(let callID, let status, let emittedAt)):
+                    guard !self.locallyStoppedRunIDs.contains(run.id) else { continue liveEvents }
+                    if let emittedAt {
+                        if self.pendingToolPresentation.count < 128 { self.pendingToolPresentation[callID] = emittedAt }
+                        let now = DispatchTime.now().uptimeNanoseconds
+                        if now >= emittedAt, (now - emittedAt) / 1_000_000 >= 250 {
+                            self.logger.info("toolFinishUIQueue run=\(run.id.uuidString) delayMs=\((now - emittedAt) / 1_000_000)")
+                        }
+                    }
+                    self.liveFinishedTools[callID] = status.rawValue
+                case .userInputConsumed(let receipt):
+                    if receipt.runID == run.id,
+                       let row = try? await center.conversationStore(for: self.conversationID)
+                           .message(id: receipt.inputID, conversationID: self.conversationID),
+                       row.role == "user", row.runID == receipt.runID,
+                       !Task.isCancelled, self.selectedRunID == run.id,
+                       feedbackGeneration == self.liveFeedbackGeneration {
+                        self.presentCommittedMessage(row)
+                        self.pendingInputs.removeAll { $0.id == receipt.inputID }
+                    }
+                    guard !Task.isCancelled, self.selectedRunID == run.id,
+                          feedbackGeneration == self.liveFeedbackGeneration else { break liveEvents }
                     guard !self.locallyStoppedRunIDs.contains(run.id) else { continue liveEvents }
                     answerTarget = ""
                     reasoningTarget = ""
@@ -2660,9 +2835,11 @@ final class ThreadDetailViewModel: ObservableObject {
                     self.isCompacting = false
                     self.inlineStatusSource = .compression
                 case .livenessChanged(let snapshot):
-                    if snapshot.phase == .preparingToolCall {
+                    if snapshot.isReconnecting {
+                        self.liveStateName = "reconnecting"
+                    } else if snapshot.phase == .preparingToolCall {
                         self.liveStateName = "preparingToolCall"
-                    } else if self.liveStateName == "preparingToolCall" {
+                    } else if self.liveStateName == "preparingToolCall" || self.liveStateName == "reconnecting" {
                         self.liveStateName = "streamingModel"
                     }
                     if snapshot.phase == .compacting {

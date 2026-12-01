@@ -69,10 +69,7 @@ final class LinuxImageUpgradeConsentCenter: ObservableObject {
     }
 
     var promptMessage: String {
-        IDELanguageRunText.t(
-            "这个设备的 Linux 运行环境是较早的已验证版本。升级会保留工作区和已有文件，并保留旧运行盘以便恢复；但新环境是全新的系统，请在升级后重新安装旧 Linux 里安装过的软件（apt、pip、npm 等）。当前版本可能还需要先下载。升级期间 Linux 会停止，完成后需要重新启动相关任务。也可以本次继续使用当前版本。",
-            "This device runs an earlier verified Linux environment. Upgrading keeps your workspace and files and preserves the old runtime disk for recovery, but the new environment is a fresh system: software installed inside Linux (apt, pip, npm and similar) must be reinstalled afterwards. The current version may need to download first. Linux stays stopped during the upgrade, and related tasks must start again afterwards. You can also keep the current version for this start."
-        )
+        String(localized: "app.bilingual.954a70b10c3e1c63")
     }
 
     var upgradeTitle: String {
@@ -950,8 +947,17 @@ final class FloePlatformServices: @unchecked Sendable {
     func reconcileResidentRuntimeGeneration() async throws {
         guard let registry = lock.withLock({ registry }),
               let guests = currentLinuxCommandService() as? any LinuxGuestControlling else { return }
-        let receipt = try await guests.residentRecoveryReceipt()
-        try await registry.reconcileResidentRuntimeGeneration(recoveryID: receipt?.recoveryID)
+        try await ResidentRecoveryAvailability.checked {
+            let receipt = try await guests.residentRecoveryReceipt()
+            try await registry.reconcileResidentRuntimeGeneration(recoveryID: receipt?.recoveryID)
+        }
+    }
+
+    /// A ticket is available only for a committed identity mismatch with no
+    /// pending exchange. It cannot authorize adopting the old disk.
+    func residentIdentityRepairTicket() async throws -> LinuxResidentRepairTicket? {
+        guard let guests = currentLinuxCommandService() as? any LinuxGuestControlling else { return nil }
+        return try await guests.residentIdentityRepairTicket()
     }
 
     static let residentRecoveryJobID = "linux-resident-recovery"
@@ -990,6 +996,12 @@ final class FloePlatformServices: @unchecked Sendable {
         _ context: LinuxGuestStartupImageContext
     ) async -> LinuxGuestStartupImageDecision {
         guard !Task.isCancelled else { return .useInstalled }
+        // A Settings-owned rebuild already has a user decision. Do not ask
+        // again or initiate another rebuild; the caller must release any
+        // execution lease before waiting for that attempt.
+        if await isLinuxRuntimeUpgradePending() {
+            return .upgrade
+        }
         guard await linuxUpgradePromptIsAvailable() else {
             FloeLogger(category: .tools).info(
                 "Linux startup image is older than the catalog default; noninteractive start keeps the installed version")
@@ -997,6 +1009,9 @@ final class FloePlatformServices: @unchecked Sendable {
         }
         let choice = await LinuxImageUpgradeConsentCenter.shared.request(context)
         guard choice == .upgrade, !Task.isCancelled else { return .useInstalled }
+        if await isLinuxRuntimeUpgradePending() {
+            return .upgrade
+        }
         // A delayed confirmation (or a concurrent Settings upgrade) must not
         // rebuild a disk that is already current, and must never stop work
         // that started while the prompt was open.
@@ -1041,6 +1056,60 @@ final class FloePlatformServices: @unchecked Sendable {
     func waitForLinuxStartupUpgrade() async {
         let task = lock.withLock { linuxRuntimeUpgradeTask }
         await task?.value
+        _ = try? await EnvironmentPackageJobs.shared.waitForExistingShared(
+            id: Self.residentRecoveryJobID, cancellation: nil)
+    }
+
+    @MainActor
+    private func isLinuxRuntimeUpgradePending() -> Bool {
+        lock.withLock { linuxRuntimeUpgradeTask != nil }
+            || EnvironmentPackageJobs.shared.attemptEpoch(id: Self.residentRecoveryJobID) != nil
+    }
+
+    /// Join an authorized upgrade outside the execution lease. The run owns
+    /// its progress and cancellation, while the service owns the rebuild.
+    @MainActor
+    func waitForLinuxRuntimeUpgrade(
+        expectedImageID: String? = nil,
+        runID: UUID?,
+        environmentID: String?,
+        cancellation: CancellationToken
+    ) async throws {
+        try cancellation.throwIfCancelled()
+        try Task.checkCancellation()
+        guard expectedImageID != nil || isLinuxRuntimeUpgradePending() else { return }
+        let jobs = EnvironmentPackageJobs.shared
+        let waitToken = cancellation.derived()
+        let activity = TaskRuntimePreparationCenter.shared.begin(
+            runID: runID,
+            imageID: expectedImageID ?? LinuxGuestImageDistributionCatalog.defaultImageID,
+            environmentID: environmentID,
+            waitToken: waitToken,
+            jobID: Self.residentRecoveryJobID
+        )
+        defer { TaskRuntimePreparationCenter.shared.end(activity?.id) }
+        while true {
+            try waitToken.throwIfCancelled()
+            try Task.checkCancellation()
+            if try await jobs.waitForExistingShared(
+                id: Self.residentRecoveryJobID, cancellation: waitToken, activityID: activity?.id) { break }
+            // The prompt-owned Task may not yet have registered its shared
+            // attempt. Poll without holding a lease and keep user cancellation
+            // responsive; never cancel that task from this waiter.
+            let launching = lock.withLock { linuxRuntimeUpgradeTask != nil }
+            guard launching else { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        try waitToken.throwIfCancelled()
+        try Task.checkCancellation()
+        guard let expectedImageID else { return }
+        let current = try? await linuxResidentImageSource.imageID(requireExistingDisk: true)
+        try waitToken.throwIfCancelled()
+        try Task.checkCancellation()
+        guard current == expectedImageID else {
+            let message = jobs.messages[Self.residentRecoveryJobID]
+            throw FloeError.validationFailed(message ?? String(localized: "execution.runtime_rebuild.cancelled_wait"))
+        }
     }
 
     /// Service-owned upgrade for an explicit prompt choice. `runShared` joins
@@ -1066,7 +1135,7 @@ final class FloePlatformServices: @unchecked Sendable {
     /// A new environment, explicitly requested after unresolved provenance.
     /// Downloads the trusted default without adopting the retained disk as that
     /// image. Old disk bytes and host environment metadata are kept unchanged.
-    func rebuildLinuxRuntimePreservingData(cancellation: CancellationToken = CancellationToken()) async throws {
+    func rebuildLinuxRuntimePreservingData(cancellation: CancellationToken = CancellationToken(), repairTicket: LinuxResidentRepairTicket? = nil) async throws {
         guard let guests = currentLinuxCommandService() as? any LinuxGuestControlling,
               let registry = lock.withLock({ registry }), let lifecycle = lock.withLock({ lifecycle }),
               let coordinator = lock.withLock({ executionCoordinator }) else {
@@ -1086,20 +1155,21 @@ final class FloePlatformServices: @unchecked Sendable {
             try cancellation.throwIfCancelled()
             try Task.checkCancellation()
             try await registry.prepare()
+            if let repairTicket, try await guests.residentIdentityRepairTicket() != repairTicket {
+                throw LinuxResidentRecoveryError.identityChanged
+            }
             // A delayed confirmation (or a concurrent upgrade) may have
             // already replaced the disk while this pass prepared the image.
             // NO-OP BEFORE the admission fence: beginLinuxRuntimeMaintenance
             // cancels every active Linux lease, so a stale confirmation must
             // not disturb unrelated work just because it arrived late.
-            if let active = try? await self.linuxResidentImageSource.imageID(requireExistingDisk: true),
+            if repairTicket == nil, let active = try? await self.linuxResidentImageSource.imageID(requireExistingDisk: true),
                active == replacementImageID {
                 self.linuxImageStatusCache.bumpRevision()
                 // Converge a previous pass's deferred cleanup; the retirement
                 // records make this idempotent.
                 await self.retireSupersededFactoryImagesAfterRebuild(replacementImageID)
-                return FloeL10n.isChinese
-                    ? "Linux 环境已经是当前版本，未再次重建；已有资料保留。"
-                    : "Linux is already on the current environment; nothing was rebuilt and existing data was kept."
+                return FloeL10n.l("app.floe_platform_services.linux_is_already_on_the")
             }
             // Fence ALL Linux admissions, including future IDs, then cancel
             // and join the already-owned sessions/jobs/tools. Their SH guards
@@ -1112,20 +1182,26 @@ final class FloePlatformServices: @unchecked Sendable {
                 // concurrent commit. The destructive rebuild must never run
                 // twice for one target.
                 let activeImageID = try? await self.linuxResidentImageSource.imageID(requireExistingDisk: true)
-                if activeImageID == replacementImageID {
+                if let repairTicket, try await guests.residentIdentityRepairTicket() != repairTicket {
+                    throw LinuxResidentRecoveryError.identityChanged
+                }
+                if repairTicket == nil, activeImageID == replacementImageID {
                     await coordinator.endLinuxRuntimeMaintenance(maintenance)
                     self.linuxImageStatusCache.bumpRevision()
                     StorageMutationHooks.invalidate(.environmentChanged)
                     await self.retireSupersededFactoryImagesAfterRebuild(replacementImageID)
-                    return FloeL10n.isChinese
-                        ? "Linux 环境已经是当前版本，未再次重建；已有资料保留。"
-                        : "Linux is already on the current environment; nothing was rebuilt and existing data was kept."
+                    return FloeL10n.l("app.floe_platform_services.linux_is_already_on_the")
                 }
                 let records = await registry.all().filter { $0.effectiveExecutionBackend == .linuxVM && $0.kind != .template }
                 try await lifecycle.quiesceLinuxRuntime(containerIDs: records.map(\.id))
                 try await coordinator.waitForLinuxRuntimeMaintenance(maintenance)
                 try cancellation.throwIfCancelled(); try Task.checkCancellation()
-                let receipt = try await guests.rebuildPreservingData(imageID: replacementImageID, onPhase: report.phase)
+                let receipt: LinuxResidentRecoveryReceipt
+                if let repairTicket {
+                    receipt = try await guests.rebuildPreservingData(imageID: replacementImageID, repairTicket: repairTicket, onPhase: report.phase)
+                } else {
+                    receipt = try await guests.rebuildPreservingData(imageID: replacementImageID, onPhase: report.phase)
+                }
                 report.phase(.finalizing)
                 // Publish the physical commit, not merely successful download or
                 // a stop request. The persistent native receipt repairs this step

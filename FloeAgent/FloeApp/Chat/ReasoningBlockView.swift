@@ -9,6 +9,7 @@
 
 #if canImport(SwiftUI) && (canImport(UIKit) || os(macOS))
 import SwiftUI
+import FloeCore
 #if canImport(UIKit)
 import UIKit
 #else
@@ -297,7 +298,7 @@ struct LongReasoningTestHarness: View {
             }
             .navigationTitle("长文性能测试")
             .safeAreaInset(edge: .bottom) {
-                Button("追加内容 \(additions)") {
+                Button(FloeL10n.l("chat.reasoning.additional_content", additions)) {
                     additions += 1
                     text += String(repeating: "追加思考内容，完整保留。", count: 200) + "追加结束标记\(additions)"
                 }

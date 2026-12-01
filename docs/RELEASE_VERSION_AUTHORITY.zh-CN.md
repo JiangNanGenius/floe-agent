@@ -1,9 +1,9 @@
-<!-- docs-updated: 2026-11-16 -->
+<!-- docs-updated: 2026-11-25 -->
 # iOS 发布版本依据
 
 本文是 iOS／iPadOS 下一版版本选择的唯一维护入口；各渠道实际交付状态见[当前状态](CURRENT_STATUS.md)与[逐版交付记录](releases/README.md)。Android 版本独立管理。
 
-**最近已核验的内部测试为 1.8.36（357）。** Apple 返回 `VALID`，构建未过期，唯一测试组 Floe QA 为 `IN_BETA_TESTING`。签名包主程序 UUID 与本地构建一致。GitHub stable/latest 与 Feather 最近一次核验为 346。[357 交付记录](releases/builds/FLOE_1.8.36_BUILD357_DELIVERY.md)
+**最近已核验的 iOS 构建为 1.8.79（400）。** Floe QA 可安装，GitHub 无签名包和 Feather 更新源均已核验。 [400 交付记录](releases/builds/FLOE_1.8.79_BUILD400_DELIVERY.md)
 
 ## 依据与判定
 
@@ -12,6 +12,38 @@
 标签、源提交、候选目录、版本说明、构建／归档成功和签名流程启动，都不能单独证明上传、审核通过或可安装。不得从最高标签自动推算下一版，也不得把未交付尝试称为上一已交付版本。
 
 ## 本轮版本记录
+
+1.8.79（400）固定于 `4dddb7e4e3b1c517e66fb5535c3108f3ef1645ff`／`v1.8.79`。本版优化长会话的正文渲染及列表刷新、工具名称解析、工具清单和工作区目录筛选。 [400 交付记录](releases/builds/FLOE_1.8.79_BUILD400_DELIVERY.md)
+
+1.8.78（399）固定于 `05cae68a0f879e23d3348f58a290321c683955d8`／`v1.8.78`。本版修复任务接续和后台状态，减少日常工具审批，补齐配对设备附件同步，并加入原生游戏运行、Studio 像素帧转视频和新版图文帮助。 [399 交付记录](releases/builds/FLOE_1.8.78_BUILD399_DELIVERY.md)
+
+1.8.77（398）固定于 `faa202ea3be60b188661bd55d1b10ac0f6eb3a94`／`v1.8.77`。合并读取任务中心的运行状态并修复手记回收站搜索。Apple 确认 Floe QA 可安装，公开 `publictest1` 已送审。 [398 交付记录](releases/builds/FLOE_1.8.77_BUILD398_DELIVERY.md)
+
+1.8.76（397）固定于 `36339e50da14247e30b73d7b9da7c4286844f92f`／`v1.8.76`。选定会话可以同步工作区文件，运行中发出的引导会进入用户消息时间线。Apple 确认 Floe QA 可安装，公开 `publictest1` 已送审。 [397 交付记录](releases/builds/FLOE_1.8.76_BUILD397_DELIVERY.md)
+
+1.8.75（396）保留冻结源码及首次编译记录。设备编译发现两个任务恢复入口缺少参数，因此此候选未上传。
+
+1.8.74（395）固定于 `221db11f160a3c3efa2d075896dc8974bdb3b3dd`／`v1.8.74`。Floe QA 已可安装，公开 TestFlight 已送审。 [395 交付记录](releases/builds/FLOE_1.8.74_BUILD395_DELIVERY.md)
+
+1.8.73（394）冻结在 `700381f1bc067fcc3b9258ca47f23f2cd76bbb2e`。已联调 Mac 会话同步；Floe QA 可安装，公开 TestFlight 状态为 `WAITING_FOR_BETA_REVIEW`。 [394 交付记录](releases/builds/FLOE_1.8.73_BUILD394_DELIVERY.md)
+
+1.8.72（393）冻结在 `258c0c51ffe59cd287d7db9188de440cce0f95e8`，交付 Floe QA、GitHub 和 Feather。聊天在 Linux 升级时显示进度，升级完成并核验运行位置后继续原任务。2026-11-23 使用新版 iPad 宣传图重新提交正式 App Store 审核，Apple 状态为 `WAITING_FOR_REVIEW`，通过后自动发布。公开 TestFlight 已提交 `publictest1`，Apple 状态为 `WAITING_FOR_BETA_REVIEW`。 [393 交付记录](releases/builds/FLOE_1.8.72_BUILD393_DELIVERY.md)
+
+1.8.71（392）冻结在 `bfde5af4017664df8f203f8f850e9ec4e4e1aa2d`，交付 Floe QA、GitHub 和 Feather。涵盖设置向导的空密钥提示、协议排版和选中状态可读性修复。 [392 交付记录](releases/builds/FLOE_1.8.71_BUILD392_DELIVERY.md)
+
+1.8.70（391）冻结在 `041f4d9c3fc6625986cae7985e331cf0a47d8e1b`，进入 Floe QA、GitHub 和 Feather。1.8.69（390）保留为本地冻结候选，后由本版接替。 [391 交付记录](releases/builds/FLOE_1.8.70_BUILD391_DELIVERY.md)
+
+1.8.68（389）冻结在 `56b8e3303c65d00619b698ad14144776d50cdf03`，进入 Floe QA、GitHub 和 Feather。前一候选 1.8.67（388）保留本地冻结标签与检查记录，由 389 取代。 [389 交付记录](releases/builds/FLOE_1.8.68_BUILD389_DELIVERY.md)
+
+1.8.65（386）、1.8.64（385）和 1.8.63（384）为本地通过设备版构建的候选，随后由 387 取代。三版均保留本地源码标签和验收记录。
+
+1.8.62（383）交付 Floe QA、GitHub 和 Feather，留作本地回滚包。 [383 交付记录](releases/builds/FLOE_1.8.62_BUILD383_DELIVERY.md)
+
+1.8.45（366）固定于 `cbfc626a5ccf852fc071dc313121cae24adcb97a` 和 `v1.8.45`，已交付内部 TestFlight、GitHub 和 Feather。现有 publictest1 已送审。本版包含首次启动用户协议、游戏助手确认流程和 RPG Maker MV 运行资源准备。
+
+1.8.44（365）保留为源码检查点。iPad 模拟器复现同意协议后仍停留在弹窗，本体未上传。366 的复测确认同意后立即进入，原始失败记录保留。
+
+1.8.43（364）固定于 `00629979157db5aa738b4c11fc5fde4d18ec7278`／`v1.8.43`，已交付内部 TestFlight、GitHub 和 Feather，并提交现有 publictest1 公开测试审核。游戏助手接入标准工作区／Git，改进工程目录选择及试玩前刷新。完整本地设备构建和签名／资源核验通过；多引擎真实试玩未全部完成。后续交付文档不改变冻结源码或标签。
 
 1.8.36（357）已交付内部 Floe QA，固定源码 `0e3d646e6a8e87c1b4144fafdf8395e219414f41`。本版包含性能、打印状态和包体优化。Mac Bridge 传输修复在其后进入主线。
 

@@ -23,6 +23,9 @@ struct PersonalContentEditor: View {
     @State private var fileUsage: PersonalLibraryUsageLease?
     @State private var content: LoadedContent?
     @State private var error: String?
+    @State private var cadRecoveryPreview: CADRecoveryPreview?
+    @State private var presentedCADRecovery: CADRecoveryPreview?
+    @State private var recoveredCADRecord: PersonalContentRecord?
     @State private var showingAssistant = false
     @State private var openedInitialAssistant = false
     @State private var childWork: PersonalContentRecord?
@@ -39,6 +42,7 @@ struct PersonalContentEditor: View {
     @StateObject private var assistantLeave = DocumentAssistantLeaveCoordinator()
     @StateObject private var sourceAssistantLeave = DocumentAssistantLeaveCoordinator()
     @State private var closing = false
+    @State private var loading = false
     @State private var presentationGeneration = UUID()
     @State private var editorOwnsTextInput = false
     @State private var officeReopenInFlight = false
@@ -62,7 +66,7 @@ struct PersonalContentEditor: View {
         case biology(BiologyProjectSession)
         case latex(LaTeXProjectSession)
         case electronics(ElectronicsProjectSession)
-        case geography(GISProjectSession)
+        case geography(GISProjectSession, UUID)
         case text(PersonalTextDocument)
         case office(PersonalOfficeDocument)
         case media(URL)
@@ -100,8 +104,8 @@ struct PersonalContentEditor: View {
                     onAssistant: { showingAssistant = true })
             } else if let content, case .canvas(let store) = content {
                 // The original canvas owns its split navigation and close path.
-                CreativeCanvasSurface(record: record, store: store)
-            } else if let content, case .geography(let session) = content {
+                CreativeCanvasSurface(record: record, store: store, onClose: { dismissAfterClosing() })
+            } else if let content, case .geography(let session, _) = content {
                 GISProjectEditorSurface(session: session, onClose: { Task { await finish() } },
                     onAssistant: { showingAssistant = true })
             } else if let content, case .manufacturing(let model) = content {
@@ -151,7 +155,7 @@ struct PersonalContentEditor: View {
                 recordingLeave.cancel()
                 biologyNotesReturn.cancel()
                 if case .biology(let session) = content { Task { await session.close() } }
-                if case .geography(let session) = content { Task { await session.presentationEnded() } }
+                if case .geography(let session, let owner) = content { Task { await session.presentationEnded(owner) } }
                 if case .office(let document) = content { Task { await document.unmount() } }
                 fileUsage?.release(); fileUsage = nil
             }
@@ -181,6 +185,7 @@ struct PersonalContentEditor: View {
             openedInitialAssistant = false
             printPreparation = nil; chemistryNotesRequest = nil; chemistryEpoch = UUID()
             cadImportRequest = nil; importedCADRecord = nil
+            cadRecoveryPreview = nil; presentedCADRecovery = nil; recoveredCADRecord = nil
         }
         .sheet(item: $chemistryNotesRequest, onDismiss: { refreshEditor() }) { request in
             NotesChemistryReturnSheet(recordID: request.recordID, projectID: request.projectID, objectID: request.objectID)
@@ -207,6 +212,21 @@ struct PersonalContentEditor: View {
             PersonalCADImportSheet(request: request) { value in
                 importedCADRecord = value; cadImportRequest = nil
             }
+        }
+        .sheet(item: $presentedCADRecovery, onDismiss: {
+            if let recoveredCADRecord { childWork = recoveredCADRecord; self.recoveredCADRecord = nil }
+        }) { preview in
+            CADRecoveryPreviewSheet(preview: preview, mode: .decide, restore: {
+                let generation = presentationGeneration
+                let (restored, result) = try await PersonalCADSessions.restoreCopy(of: record, preview: preview)
+                guard isPresented, generation == presentationGeneration else { throw CancellationError() }
+                recoveredCADRecord = restored
+                return result
+            }, onRestored: { _ in presentedCADRecovery = nil },
+            onClose: { presentedCADRecovery = nil }, onRefresh: {
+                presentedCADRecovery = nil
+                Task { await load() }
+            })
         }
         .sheet(item: $sourceNote, onDismiss: { refreshEditor() }) { value in
             NavigationStack {
@@ -248,7 +268,7 @@ struct PersonalContentEditor: View {
                 if let content {
                     switch content {
                     case .canvas(let store):
-                        CreativeCanvasSurface(record: record, store: store)
+                        CreativeCanvasSurface(record: record, store: store, onClose: { dismissAfterClosing() })
                     case .diagram(let model):
                         DiagramEditorView(model: model)
                     case .file(let url):
@@ -336,6 +356,11 @@ struct PersonalContentEditor: View {
                     ContentUnavailableView {
                         Label(IDELanguageRunText.t("无法打开", "Unable to open"), systemImage: "exclamationmark.triangle")
                     } description: { Text(error) } actions: {
+                        if let cadRecoveryPreview {
+                            Button(IDELanguageRunText.t("查看可恢复的版本", "Review recoverable version")) {
+                                presentedCADRecovery = cadRecoveryPreview
+                            }
+                        }
                         Button(IDELanguageRunText.t("重试", "Retry")) { Task { await load() } }
                     }
                 } else {
@@ -401,10 +426,20 @@ struct PersonalContentEditor: View {
     }
 
     @MainActor private func load() async {
+        // SwiftUI can restart the presentation task when an editor is covered
+        // or reconstructed. Keep its existing owner instead of opening the
+        // same original a second time, and serialize explicit retries.
+        guard isPresented, content == nil, !loading else { return }
+        loading = true
+        defer { loading = false }
+        let generation = presentationGeneration
         error = nil
+        cadRecoveryPreview = nil
         do {
             let library = try await PersonalContentService.shared.library()
             let value = try await library.resolve(record.id)
+            try Task.checkCancellation()
+            guard isPresented, presentationGeneration == generation, record.id == value.record.id else { return }
             let loadingUse = try PersonalLibraryFileActions.acquireUse(id: record.id, directory: value.url)
             defer { loadingUse.release() }
             if fileUsage == nil { fileUsage = try PersonalLibraryFileActions.acquireUse(id: record.id, directory: value.url) }
@@ -413,6 +448,8 @@ struct PersonalContentEditor: View {
             case .canvas:
                 let repository = try FileCanvasRepository(root: value.url.appendingPathComponent("Canvas"))
                 _ = try await repository.load(canvasID: record.id)
+                try Task.checkCancellation()
+                guard isPresented, presentationGeneration == generation, record.id == value.record.id else { return }
                 let navigation = CanvasHostNavigation(openWork: { id in
                     let work = try await library.resolve(id)
                     childWork = work.record
@@ -430,6 +467,8 @@ struct PersonalContentEditor: View {
                 }, openAssistant: { _ in showingAssistant = true })
                 let services = try await CanvasHostServices.make(record: record, directory: value.url,
                     environment: environment, navigation: navigation)
+                try Task.checkCancellation()
+                guard isPresented, presentationGeneration == generation, record.id == value.record.id else { return }
                 content = .canvas(CanvasEditorStore(canvasID: record.id,
                     services: services))
             case .diagram:
@@ -448,7 +487,20 @@ struct PersonalContentEditor: View {
                 try await PersonalMediaFactory.verify(kind: record.kind, id: record.id, directory: value.url)
                 content = .media(value.url)
             case .cad2D, .cad3D:
-                content = .cad(try await PersonalCADSessions.open(id: record.id, directory: value.url))
+                do {
+                    content = .cad(try await PersonalCADSessions.open(id: record.id, directory: value.url))
+                } catch {
+                    let package = value.url.appendingPathComponent("Document.floecad")
+                    if case .damaged(_, let previous) = await FloeCADDocument.recoveryInspection(at: package),
+                       isPresented, presentationGeneration == generation, !Task.isCancelled {
+                        cadRecoveryPreview = previous
+                        self.error = previous == nil
+                            ? IDELanguageRunText.t("CAD 工程文件不完整，找不到可恢复的版本。", "The CAD project is incomplete and has no recoverable version.")
+                            : IDELanguageRunText.t("CAD 工程文件不完整，可以查看上次保存的版本。", "The CAD project is incomplete. You can review the last saved version.")
+                        return
+                    }
+                    throw error
+                }
             case .building:
                 try await PersonalContentService.shared.verify(record)
                 content = .building(value.url)
@@ -470,8 +522,13 @@ struct PersonalContentEditor: View {
             case .latex:
                 content = .latex(try await LaTeXProjectSession.open(id:record.id,composition:environment.latexComposition))
             case .geography:
-                let session = try await GISProjectSession.open(id: record.id, directory: value.url)
-                try session.beginPresentation(); content = .geography(session)
+                let session = try await GISProjectSession.open(id: value.record.id, directory: value.url)
+                let owner = try session.beginPresentation()
+                guard !Task.isCancelled, isPresented, presentationGeneration == generation, record.id == value.record.id else {
+                    await session.presentationEnded(owner)
+                    throw CancellationError()
+                }
+                content = .geography(session, owner)
             case .electronics:
                 content = .electronics(try await ElectronicsProjectSession.open(id: record.id, directory: value.url))
             case .meeting:
@@ -481,6 +538,7 @@ struct PersonalContentEditor: View {
             }
             try await library.markOpened(record.id)
         } catch {
+            guard isPresented, presentationGeneration == generation else { return }
             if case nil = content { fileUsage?.release(); fileUsage = nil }
             self.error = error.localizedDescription
         }
@@ -519,7 +577,7 @@ struct PersonalContentEditor: View {
         case .chemistry(let session): Task { await session.refreshFromHost() }
         case .biology(let session): Task { try? await session.refreshFromHost() }
         case .latex(let session): Task { await session.refresh() }
-        case .geography(let session): Task { try? await session.refresh() }
+        case .geography(let session, let owner): Task { try? await session.refresh(owner) }
         default: break // These process-owned sessions are already observed.
         }
     }
@@ -561,19 +619,21 @@ struct PersonalContentEditor: View {
             await session.close()
         case .latex(let session): guard await session.flushForClose() else {return}
         case .electronics(let session): guard await session.flushForClose() else { return }
-        case .geography(let session):
+        case .geography(let session, let owner):
             if let continued = assistantLeave.continuedSnapshot,
                continued.documentID == record.id,
                environment.conversationCenter.documentAssistantWorkIsOutstanding(continued),
-               await session.endPresentationKeepingModelWork() {
+               await session.endPresentationKeepingModelWork(owner) {
                 // The same service still owns its lease and pending commit.
                 // This ends only presentation, and makes no save-success claim.
-            } else { guard await session.flushForClose() else { return } }
+            } else { guard await session.flushForClose(owner) else { return } }
         case .cad(let document):
             do { try await CADSimulationSessions.close(document:document) }
             catch { self.error = error.localizedDescription; return }
-            let saved = await document.save()
-            guard saved.succeeded else { error = saved.error; return }
+            if document.hasUnsavedChanges {
+                let saved = await document.save()
+                guard saved.succeeded else { error = saved.error; return }
+            }
             document.close()
         default: break
         }

@@ -44,12 +44,12 @@ enum RunStateLocalizer {
         case "reviewingApproval": "chat.run_state_localizer.the_approval_model_is_reviewing"
         case "verifying": "state.verifying"
         case "executingTool": "state.executing_tool"
-        case "waitingTool": LocalizedStringKey(FloeL10n.isChinese ? "等待中" : "Waiting")
-        case "waitingNativeInput": LocalizedStringKey(FloeL10n.isChinese ? "准备就绪" : "Ready")
+        case "waitingTool": LocalizedStringKey(FloeL10n.l("chat.delegate_card.waiting"))
+        case "waitingNativeInput": LocalizedStringKey(FloeL10n.l("app.run_state_localizer.ready"))
         case "waitingApproval": "state.waiting_approval"
         case "compacting": "chat.run_state_localizer.compacting_context"
         case "checkpointed", "paused": "state.paused"
-        case "interrupted": LocalizedStringKey(FloeL10n.isChinese ? "已中断" : "Interrupted")
+        case "interrupted": LocalizedStringKey(FloeL10n.l("core.linux_background_surface.interrupted"))
         case "noProgress", "blocked": "chat.run_state_localizer.task_blocked_action_needed"
         case "budgetLimited": "chat.run_state_localizer.the_set_budget_was_reached_you"
         case "truncated": "chat.run_state_localizer.output_unfinished_you_can_continue"
@@ -131,7 +131,7 @@ enum RunStateLocalizer {
             "state.stopped"
         case "maxTokens", "length":
             "state.truncated"
-        case "budgetLimited", "noProgress":"chat.run_state_localizer.task_unfinished_you_can_continue"
+        case "budgetLimited", "noProgress": title(for: stopReason)
         case "toolUse":
             "state.round_ended"
         default:
@@ -230,18 +230,18 @@ struct ConversationActivityBadge: View {
             return $0.id.uuidString > $1.id.uuidString
         }
     }
-    private var activity: ConversationActivityPresentation? {
-        .project(conversationID: conversationID, isOrdinary: listedAsOrdinary && ordinaryAuthority,
-                 snapshot: snapshot, live: liveRun)
-    }
-    private var observationKey: String {
-        "\(conversationID):\(listedAsOrdinary):\(scenePhase == .active):\(liveRun?.id.uuidString ?? ""):\(liveRun?.state ?? ""):\(center.goalPresentationRevision)"
-    }
     private var openHint: String {
-        FloeL10n.isChinese ? "打开对话查看原因、回复或继续" : "Open the conversation for details, to reply or continue"
+        FloeL10n.l("app.run_state_localizer.open_the_conversation_for_details")
     }
 
     var body: some View {
+        let isOrdinary = listedAsOrdinary
+        let run = liveRun
+        let activity = ConversationActivityPresentation.project(
+            conversationID: conversationID, isOrdinary: isOrdinary && ordinaryAuthority,
+            snapshot: snapshot, live: run
+        )
+        let observationKey = "\(conversationID):\(isOrdinary):\(scenePhase == .active):\(run?.id.uuidString ?? ""):\(run?.state ?? ""):\(center.goalPresentationRevision)"
         Group {
             if let activity {
                 if let onOpen, activity.showsTitle {

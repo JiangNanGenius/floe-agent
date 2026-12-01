@@ -35,12 +35,14 @@ struct GameRuntimeRemoteArchive: Codable, Sendable, Equatable {
     /// Nil until the producer has generated the exact archive and its digest
     /// has been recorded. A missing digest never becomes a download.
     let sha256: String?
+    enum Assembly: String, Codable, Sendable { case rpgMakerMVCoreScript }
+    let assembly: Assembly?
     let format: String
     let markers: [String]
     let markerContents: [String: String]
 
     private enum CodingKeys: String, CodingKey {
-        case url, sha256, format, markers, markerContents
+        case url, sha256, assembly, format, markers, markerContents
     }
 }
 
@@ -253,6 +255,9 @@ enum GameRuntimeResourceError: Error, LocalizedError, Equatable {
 /// file is size- and SHA-256-verified before readiness becomes `.ready`.
 @MainActor @Observable
 final class GameRuntimeResourceRegistry {
+    private static let renpySDKID = "renpy-8.5.3-sdk"
+    private static let renpyWebSupportID = "renpy-8.5.3-web"
+
     private let manifest: GameRuntimeResourceManifest?
     private let bundledRoot: URL?
     private let installationRoot: URL
@@ -276,7 +281,8 @@ final class GameRuntimeResourceRegistry {
          packStore: GameEnginePackStore?) {
         self.manifest = manifest ?? Self.loadManifest()
         self.sourceCatalog = Self.loadSourceCatalog()
-        self.bundledRoot = bundledRoot?.standardizedFileURL.resolvingSymlinksInPath()
+        self.bundledRoot = (bundledRoot ?? Bundle.main.url(forResource: "GameRuntime", withExtension: nil))?
+            .standardizedFileURL.resolvingSymlinksInPath()
         let root = installationRoot ?? Self.defaultInstallationRoot()
         self.installationRoot = root.standardizedFileURL.resolvingSymlinksInPath()
         self.enginePackRoot = enginePackRoot?.standardizedFileURL.resolvingSymlinksInPath()
@@ -326,6 +332,9 @@ final class GameRuntimeResourceRegistry {
         // retry can start clean; a verified installation is never touched.
         if case .failed? = states[pack.id] {
             switch pack.kind {
+            case .remoteArchive where pack.id == Self.renpySDKID:
+                // A failed companion download must not discard a valid SDK.
+                break
             case .reviewedPackArchive, .remoteArchive, .remoteFiles:
                 try? FileManager.default.removeItem(
                     at: installationRoot.appendingPathComponent(pack.id, isDirectory: true))
@@ -341,7 +350,7 @@ final class GameRuntimeResourceRegistry {
         }
         let task = Task { try await self.install(pack) }
         installing[pack.id] = task
-        states[pack.id] = .installing(phase: FloeL10n.isChinese ? "正在准备运行资源…" : "Preparing runtime resource…")
+        states[pack.id] = .installing(phase: FloeL10n.l("app.game_runtime_resource_registry.preparing_runtime_resource"))
         do {
             try await task.value
             installing[pack.id] = nil
@@ -390,16 +399,14 @@ final class GameRuntimeResourceRegistry {
             return root
         case .downloadable:
             throw GameRuntimeResourceError.configurationRequired(
-                FloeL10n.isChinese
-                    ? "\(value.displayName) 尚未安装。请先在游戏概览中下载。"
-                    : "\(value.displayName) is not installed. Download it from the game overview first.")
+                FloeL10n.l("app.game_runtime_resource_registry.is_not_installed_download_it", value.displayName))
         case .installing(let phase):
             throw GameRuntimeResourceError.configurationRequired(phase)
         case .missing(let detail), .failed(let detail), .userAction(let detail):
             throw GameRuntimeResourceError.configurationRequired(detail)
         case .unknown:
             throw GameRuntimeResourceError.configurationRequired(
-                FloeL10n.isChinese ? "正在检查运行资源，请稍后重试。" : "Runtime resources are still being checked. Try again shortly.")
+                FloeL10n.l("app.game_runtime_resource_registry.runtime_resources_are_still_being"))
         }
     }
 
@@ -414,14 +421,10 @@ final class GameRuntimeResourceRegistry {
     func sourceAccompanimentStatus(for engine: GameEngineID) -> GameRuntimeSourceAccompanimentStatus {
         guard let pack = primaryPack(for: engine),
               let id = pack.sourceAccompanimentID else {
-            return .unavailable(FloeL10n.isChinese
-                ? "该引擎没有已审阅的对应源码/声明记录。"
-                : "No reviewed corresponding-source/notice record exists for this engine.")
+            return .unavailable(FloeL10n.l("app.game_runtime_resource_registry.no_reviewed_corresponding_source_notice"))
         }
         guard let catalog = sourceCatalog, let item = catalog.packs[id] else {
-            return .unavailable(FloeL10n.isChinese
-                ? "对应源码目录未随 App 打包，无法验证当前发布状态。"
-                : "The source-accompaniment catalog is not bundled, so its publication state cannot be verified.")
+            return .unavailable(FloeL10n.l("app.game_runtime_resource_registry.the_source_accompaniment_catalog_is"))
         }
         if item.publication.state == "published" {
             return .published(item.publication.detail)
@@ -488,9 +491,7 @@ final class GameRuntimeResourceRegistry {
     func validateUserRuntimeReplacement(for engine: GameEngineID, root: URL,
                                         metadata: Data) throws -> GamePortablePreparedResources {
         guard let base = portableResources()[engine] else {
-            throw GameRuntimeResourceError.configurationRequired(FloeL10n.isChinese
-                ? "需要先安装并验证该引擎的基础运行资源，才能导入用户重建组件。"
-                : "Install and verify the base runtime resources before importing a user-rebuilt component.")
+            throw GameRuntimeResourceError.configurationRequired(FloeL10n.l("app.game_runtime_resource_registry.install_and_verify_the_base"))
         }
         let value = try GamePortableRuntimeReplacementMetadata(from: metadata)
         return try GamePortableUserRuntimeReplacement.validate(
@@ -509,9 +510,7 @@ final class GameRuntimeResourceRegistry {
             throw GameRuntimeResourceError.unsupportedEngine(engine)
         }
         guard let catalog = sourceCatalog else {
-            throw GameRuntimeResourceError.configurationRequired(FloeL10n.isChinese
-                ? "对应源码目录未随 App 打包。"
-                : "The source-accompaniment catalog is not bundled.")
+            throw GameRuntimeResourceError.configurationRequired(FloeL10n.l("app.game_runtime_resource_registry.the_source_accompaniment_catalog_is_2"))
         }
         return try GamePortableSourceOfferMaterializer.materialize(
             catalog: catalog, packID: id, roots: roots, to: destination, mode: mode)
@@ -552,7 +551,7 @@ final class GameRuntimeResourceRegistry {
     }
 
     var narrativeRoot: URL? { verifiedRoots["narrative-runtime"] }
-    var renpySDKRoot: URL? { verifiedRoots["renpy-8.5.3-sdk"] }
+    var renpySDKRoot: URL? { verifiedRoots[Self.renpySDKID] }
 
     /// Tool IDs that are genuinely present from reviewed resources. CI-provided
     /// tools are added by `GameBuildToolReadiness` only when a real repository
@@ -591,9 +590,7 @@ final class GameRuntimeResourceRegistry {
         switch pack.kind {
         case .enginePackStore:
             guard let packStore, let engine = pack.engineIDs.first else {
-                return .missing(FloeL10n.isChinese
-                    ? "内置引擎包存储不可用。"
-                    : "The signed engine pack store is unavailable.")
+                return .missing(FloeL10n.l("app.game_runtime_resource_registry.the_signed_engine_pack_store"))
             }
             if let prepared = try? await packStore.prepared(engine) {
                 verifiedRoots[pack.id] = prepared.directory
@@ -601,14 +598,12 @@ final class GameRuntimeResourceRegistry {
             }
             if let root = enginePackRoot?.appendingPathComponent(pack.id),
                FileManager.default.fileExists(atPath: root.path) {
-                return .failed(FloeL10n.isChinese
-                    ? "已安装引擎包校验失败。点按重试会先移除该未验证目录。"
-                    : "The installed engine pack failed verification. Retry removes the unverified directory first.")
+                return .failed(FloeL10n.l("app.game_runtime_resource_registry.the_installed_engine_pack_failed"))
             }
             return .downloadable(bytes: nil)
         case .reviewedPackArchive:
-            // Qualification/development fallback is available only when the
-            // host explicitly injects bundledRoot. Production never does.
+            // Use reviewed resources shipped with the app where available.
+            // The same pinned file receipts apply to bundled and installed packs.
             if let root = bundledContentRoot(for: pack) {
                 do {
                     try await verify(pack: pack, root: root, requireFiles: true)
@@ -626,22 +621,16 @@ final class GameRuntimeResourceRegistry {
                     packRoots[pack.id] = installationRoot.appendingPathComponent(pack.id, isDirectory: true)
                     return .ready(version: pack.version, root: root)
                 } catch {
-                    return .failed(FloeL10n.isChinese
-                        ? "已安装资源校验失败：\(error.localizedDescription)。点按重试会先移除该未验证安装。"
-                        : "The installed resource failed verification: \(error.localizedDescription). Retry removes the unverified installation first.")
+                    return .failed(FloeL10n.l("app.game_runtime_resource_registry.the_installed_resource_failed_verification", error.localizedDescription))
                 }
             }
             if resolvedArchiveURL(pack) != nil, hasPinnedArchiveSHA(pack) {
                 return .downloadable(bytes: nil)
             }
-            return .userAction(pack.requirement ?? (FloeL10n.isChinese
-                ? "已审阅资源包尚未发布。请用 Checks/make_runtime_pack.py 生成并托管精确归档，再配置 FloeGameRuntimePackBaseURL 与固定 SHA-256；App 默认不内置 77 MB 资源。"
-                : "The reviewed pack archive is not published yet. Produce and host the exact archive with Checks/make_runtime_pack.py, then configure FloeGameRuntimePackBaseURL and its pinned SHA-256. The App does not bundle 77 MB by default."))
+            return .userAction(pack.requirement ?? (FloeL10n.l("app.game_runtime_resource_registry.this_version_does_not_offer")))
         case .remoteFiles, .remoteArchive:
             guard resolvedArchiveURL(pack) != nil, hasPinnedArchiveSHA(pack) else {
-                return .userAction(pack.requirement ?? (FloeL10n.isChinese
-                    ? "该运行资源缺少已发布的归档 URL 或固定 SHA-256。"
-                    : "This runtime resource has no published archive URL or pinned SHA-256."))
+                return .userAction(pack.requirement ?? (FloeL10n.l("app.game_runtime_resource_registry.this_runtime_resource_has_no")))
             }
             let root = installationRoot.appendingPathComponent(pack.id, isDirectory: true)
             guard FileManager.default.fileExists(atPath: root.path) else {
@@ -650,19 +639,27 @@ final class GameRuntimeResourceRegistry {
             do {
                 try await verify(pack: pack, root: root, requireFiles: pack.kind == .remoteFiles)
                 try await ensureAttribution(pack, contentRoot: root, copy: false)
+                if pack.id == Self.renpySDKID {
+                    let web = try renpyWebSupportPack()
+                    guard resolvedArchiveURL(web) != nil, hasPinnedArchiveSHA(web) else {
+                        return .userAction(web.requirement ?? web.displayName)
+                    }
+                    let webRoot = root.appendingPathComponent("web", isDirectory: true)
+                    guard FileManager.default.fileExists(atPath: webRoot.path) else {
+                        return .downloadable(bytes: nil)
+                    }
+                    try await verify(pack: web, root: webRoot, requireFiles: true)
+                    try await ensureAttribution(web, contentRoot: webRoot, copy: false)
+                }
                 verifiedRoots[pack.id] = root
                 return .ready(version: pack.version, root: root)
             } catch {
-                return .failed(FloeL10n.isChinese
-                    ? "已安装资源校验失败：\(error.localizedDescription)。点按重试会先移除该未验证安装。"
-                    : "The installed resource failed verification: \(error.localizedDescription). Retry removes the unverified installation first.")
+                return .failed(FloeL10n.l("app.game_runtime_resource_registry.the_installed_resource_failed_verification", error.localizedDescription))
             }
         case .hostRuntime:
             return .ready(version: pack.version, root: nil)
         case .userProvided, .ciProvided:
-            return .userAction(pack.requirement ?? (FloeL10n.isChinese
-                ? "需要配置引擎工具或连接 CI 仓库。"
-                : "Configure the engine tool or connect a CI repository."))
+            return .userAction(pack.requirement ?? (FloeL10n.l("app.game_runtime_resource_registry.configure_the_engine_tool_or")))
         }
     }
 
@@ -671,7 +668,7 @@ final class GameRuntimeResourceRegistry {
         case .enginePackStore:
             guard let packStore, let engine = pack.engineIDs.first else {
                 throw GameRuntimeResourceError.configurationRequired(
-                    FloeL10n.isChinese ? "内置引擎包存储不可用。" : "The signed engine pack store is unavailable.")
+                    FloeL10n.l("app.game_runtime_resource_registry.the_signed_engine_pack_store"))
             }
             let prepared: GameEngineResourcePack
             do {
@@ -702,13 +699,26 @@ final class GameRuntimeResourceRegistry {
                     pack.requirement ?? "This runtime resource has no published archive URL or pinned SHA-256.")
             }
             let destination = installationRoot.appendingPathComponent(pack.id, isDirectory: true)
-            let root = try await installer.installArchive(pack, archiveURL: url,
-                expectedSHA256: sha, destination: destination,
-                contentSubdirectory: nil) { [weak self, id = pack.id] value in
-                Task { @MainActor in self?.progress[id] = value }
+            let isRenPy = pack.id == Self.renpySDKID
+            let root: URL
+            if isRenPy, FileManager.default.fileExists(atPath: destination.path),
+               (try? await verify(pack: pack, root: destination, requireFiles: false)) != nil {
+                root = destination
+            } else {
+                if isRenPy, FileManager.default.fileExists(atPath: destination.path) {
+                    try Task.checkCancellation()
+                    try FileManager.default.removeItem(at: destination)
+                }
+                root = try await installer.installArchive(pack, archiveURL: url,
+                    expectedSHA256: sha, destination: destination,
+                    contentSubdirectory: nil) { [weak self, id = pack.id] value in
+                    Task { @MainActor in self?.progress[id] = isRenPy ? value * 0.70 : value }
+                }
             }
             try await verify(pack: pack, root: root, requireFiles: false)
             try await ensureAttribution(pack, contentRoot: root, copy: true)
+            if isRenPy { try await prepareRenPyWebSupport(in: root) }
+            try Task.checkCancellation()
             verifiedRoots[pack.id] = root
             packRoots[pack.id] = destination
             states[pack.id] = .ready(version: pack.version, root: root)
@@ -723,9 +733,7 @@ final class GameRuntimeResourceRegistry {
             guard let url = resolvedArchiveURL(pack),
                   let sha = pack.archive?.sha256, !sha.isEmpty else {
                 throw GameRuntimeResourceError.configurationRequired(
-                    pack.requirement ?? (FloeL10n.isChinese
-                        ? "已审阅资源包尚未发布。请生成并托管精确归档，配置 FloeGameRuntimePackBaseURL 与固定 SHA-256。"
-                        : "The reviewed pack archive is not published. Produce/host the exact archive, then configure FloeGameRuntimePackBaseURL and its pinned SHA-256."))
+                    pack.requirement ?? (FloeL10n.l("app.game_runtime_resource_registry.this_version_does_not_offer")))
             }
             let destination = installationRoot.appendingPathComponent(pack.id, isDirectory: true)
             let root = try await installer.installArchive(pack, archiveURL: url,
@@ -742,6 +750,57 @@ final class GameRuntimeResourceRegistry {
         case .userProvided, .ciProvided:
             throw GameRuntimeResourceError.configurationRequired(pack.requirement ?? pack.displayName)
         }
+    }
+
+    private func renpyWebSupportPack() throws -> GameRuntimePackManifest {
+        guard let pack = manifest?.packs.first(where: {
+            $0.id == Self.renpyWebSupportID && $0.role == "supplementary" && $0.kind == .remoteArchive
+        }) else { throw GameRuntimeResourceError.manifestUnavailable }
+        return pack
+    }
+
+    /// The official launcher expects the matching Web support under SDK/web.
+    /// Keep the SDK when an upgrade only needs to fetch that companion.
+    private func prepareRenPyWebSupport(in sdk: URL) async throws {
+        let pack = try renpyWebSupportPack()
+        guard let url = resolvedArchiveURL(pack), let sha = pack.archive?.sha256,
+              hasPinnedArchiveSHA(pack) else {
+            throw GameRuntimeResourceError.configurationRequired(pack.requirement ?? pack.displayName)
+        }
+        let files = FileManager.default
+        let destination = sdk.appendingPathComponent("web", isDirectory: true)
+        if files.fileExists(atPath: destination.path) {
+            do {
+                try await verify(pack: pack, root: destination, requireFiles: true)
+                try await ensureAttribution(pack, contentRoot: destination, copy: false)
+                return
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // Preserve the installed tree until its replacement is verified.
+            }
+        }
+        let staged = installationRoot.appendingPathComponent(".renpy-web-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            try? files.removeItem(at: staged)
+            if attributionRoots[pack.id] == staged.appendingPathComponent("FloeAttribution", isDirectory: true) {
+                attributionRoots.removeValue(forKey: pack.id)
+            }
+        }
+        let prepared = try await installer.installArchive(pack, archiveURL: url, expectedSHA256: sha,
+            destination: staged, contentSubdirectory: nil) { [weak self] value in
+            Task { @MainActor in self?.progress[Self.renpySDKID] = 0.70 + value * 0.30 }
+        }
+        try await verify(pack: pack, root: prepared, requireFiles: true)
+        try await ensureAttribution(pack, contentRoot: prepared, copy: true)
+        try Task.checkCancellation()
+        if files.fileExists(atPath: destination.path) {
+            _ = try files.replaceItemAt(destination, withItemAt: prepared,
+                                        backupItemName: nil, options: .usingNewMetadataOnly)
+        } else {
+            try files.moveItem(at: prepared, to: destination)
+        }
+        attributionRoots[pack.id] = destination.appendingPathComponent("FloeAttribution", isDirectory: true)
     }
 
     private func bundledContentRoot(for pack: GameRuntimePackManifest) -> URL? {
@@ -786,9 +845,7 @@ final class GameRuntimeResourceRegistry {
                                    contentRoot: URL, copy: Bool) async throws {
         guard let attribution = pack.attribution else { return }
         guard let sourceRoot = Self.bundledAttributionRoot(attribution) else {
-            throw GameRuntimeResourceError.configurationRequired(FloeL10n.isChinese
-                ? "运行资源声明随 App 打包，但 App 中没有该声明文件。"
-                : "The runtime declares a bundled attribution profile, but the App bundle does not contain it.")
+            throw GameRuntimeResourceError.configurationRequired(FloeL10n.l("app.game_runtime_resource_registry.the_runtime_declares_a_bundled"))
         }
         let targetRoot = contentRoot.appendingPathComponent("FloeAttribution", isDirectory: true)
         if copy {
@@ -1078,6 +1135,25 @@ actor GameReviewedResourceInstaller {
         try await extract(format: Self.archiveEngineFormat(archive.format),
                           source: downloaded, destination: extracted)
         progress(0.9)
+        if archive.assembly == .rpgMakerMVCoreScript {
+            guard let contentSubdirectory, let manifestPath = pack.portableManifest,
+                  let bundleRoot = Bundle.main.resourceURL?.appendingPathComponent("GameRuntime") else {
+                throw GameRuntimeResourceError.corruptInstallation(pack.id)
+            }
+            let source = try findRoot(in: extracted, markers: archive.markers,
+                                      markerContents: archive.markerContents)
+            let prepared = stage.appendingPathComponent("prepared", isDirectory: true)
+            let content = prepared.appendingPathComponent(contentSubdirectory, isDirectory: true)
+            let notices = bundleRoot.appendingPathComponent("Attribution/rpg-maker-mv")
+            try Self.assembleMV(pack, source: source, notices: notices, destination: content)
+            let manifest = prepared.appendingPathComponent(manifestPath)
+            try FileManager.default.copyItem(at: bundleRoot.appendingPathComponent(manifestPath), to: manifest)
+            _ = try GamePortablePreparedResources(rootURL: content, manifestURL: manifest)
+            try Task.checkCancellation()
+            try FileManager.default.moveItem(at: prepared, to: destination)
+            progress(1)
+            return destination.appendingPathComponent(contentSubdirectory, isDirectory: true)
+        }
         if let contentSubdirectory {
             guard FileManager.default.fileExists(
                 atPath: extracted.appendingPathComponent("PACK-MANIFEST.json").path) else {
@@ -1102,6 +1178,41 @@ actor GameReviewedResourceInstaller {
         try FileManager.default.moveItem(at: root, to: destination)
         progress(1)
         return destination
+    }
+
+    /// Reproduce the reviewed CoreScript producer using the pinned upstream
+    /// source. Only the verified runtime files and bundled notices are installed.
+    static func assembleMV(_ pack: GameRuntimePackManifest, source: URL,
+                           notices: URL, destination: URL) throws {
+        let files = FileManager.default
+        for record in pack.files {
+            try Task.checkCancellation()
+            let target = destination.appendingPathComponent(record.path)
+            try files.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if record.path.hasPrefix("js/rpg_") {
+                let name = target.deletingPathExtension().lastPathComponent
+                let list = source.appendingPathComponent("\(name).json")
+                let modules = try JSONDecoder().decode([String].self, from: Data(contentsOf: list))
+                var combined = Data()
+                for (index, module) in modules.enumerated() {
+                    let path = try GameRelativePath(module)
+                    guard path.value.hasPrefix("js/\(name)/"), path.value.hasSuffix(".js") else {
+                        throw GameRuntimeResourceError.corruptInstallation(record.path)
+                    }
+                    if index != 0 { combined.append(10) }
+                    combined.append(try Data(contentsOf: source.appendingPathComponent(path.value)))
+                    guard combined.count <= record.bytes else {
+                        throw GameRuntimeResourceError.digestMismatch(record.path)
+                    }
+                }
+                try combined.write(to: target)
+            } else {
+                try files.copyItem(at: (record.path.hasPrefix("js/libs/") ? source : notices)
+                    .appendingPathComponent(record.path), to: target)
+            }
+        }
+        try GameRuntimeResourceVerifier.verify(.init(root: destination, files: pack.files,
+            markers: pack.markers, markerContents: [:]))
     }
 
     // MARK: Download/extract

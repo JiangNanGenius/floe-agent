@@ -5,6 +5,35 @@ import FloeGameCore
 @testable import FloeGameRunKit
 
 final class GameRunProjectDiscoveryRecognitionTests: XCTestCase {
+    func testNestedVisualNovelImportsKeepDistinctRoots() async throws {
+        let workspace = try TestWorkspace()
+        let contents = [
+            "Library/Tyrano/index.html": "<script src=\"tyrano/tyrano.js\"></script>",
+            "Library/Tyrano/tyrano/tyrano.js": "",
+            "Library/Tyrano/tyrano/plugins/kag/kag.js": "",
+            "Library/Tyrano/data/scenario/first.ks": "Original fixture",
+            "Library/RenPy/game/script.rpyc": "compiled script marker",
+            "Library/RenPyArchive/game/archive.rpa":
+                "RPA-2.0 0000000000000018" + String(repeating: "x", count: 32),
+            "Library/Other/game/other.rpa": "unrelated .rpa suffix",
+            "Library/KiriPacked/base/data.xp3": "packed entry marker",
+            "Library/KiriLoose/startup.tjs": "var window = new Window();",
+            "Library/AssetOnly/sound.xp3": "not an entry archive"
+        ]
+        let project = try await TestProject.make(workspace: workspace,
+                                                 files: contents.mapValues { Data($0.utf8) })
+        let stored = try await project.repository.open(project.projectID, owner: project.owner)
+        let roots = try await GameRunProjectDiscovery(contexts: project.host)
+            .discover(context: project.context, files: stored.files)
+        XCTAssertEqual(roots.first { $0.root?.value == "Library/Tyrano" }?.engines, [.tyranoScript])
+        XCTAssertEqual(roots.first { $0.root?.value == "Library/RenPy" }?.engines, [.renpy])
+        XCTAssertEqual(roots.first { $0.root?.value == "Library/RenPyArchive" }?.engines, [.renpy])
+        XCTAssertEqual(roots.first { $0.root?.value == "Library/Other" }?.engines, [])
+        XCTAssertEqual(roots.first { $0.root?.value == "Library/KiriPacked/base" }?.engines, [.kirikiri])
+        XCTAssertEqual(roots.first { $0.root?.value == "Library/KiriLoose" }?.engines, [.kirikiri])
+        XCTAssertFalse(roots.contains { $0.root?.value == "Library/AssetOnly" })
+    }
+
     func testNestedArbitraryNativeJSONAndExportedRootsAreDiscovered() async throws {
         let workspace = try TestWorkspace()
         let prelude = String(repeating: " ", count: 12_000)

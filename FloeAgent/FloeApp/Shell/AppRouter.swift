@@ -229,11 +229,10 @@ final class AppRouter: ObservableObject {
     struct InspectorRoute: Identifiable, Hashable, Sendable {
         var content: InspectorContent
         var conversationID: UUID
-        var fileChange: RunFileChange? = nil
+        var parentRunID: UUID? = nil
         var id: String {
             let base = "\(content.rawValue).\(conversationID.uuidString)"
-            guard let fileChange else { return base }
-            return "\(base).\(fileChange.runID).\(fileChange.id)"
+            return parentRunID.map { base + "." + $0.uuidString } ?? base
         }
     }
 
@@ -263,11 +262,6 @@ final class AppRouter: ObservableObject {
     func showInspector(_ content: InspectorContent) {
         guard let conversationID = selectedConversationID else { return }
         inspectorRoute = InspectorRoute(content: content, conversationID: conversationID)
-    }
-
-    func showFileChange(_ change: RunFileChange) {
-        guard selectedConversationID == change.conversationID else { return }
-        inspectorRoute = InspectorRoute(content: .changes, conversationID: change.conversationID, fileChange: change)
     }
 
     /// Close only the inspector; do not reopen a collapsed sidebar.
@@ -322,6 +316,12 @@ final class AppRouter: ObservableObject {
                 effectivePhaseChange,
                 center: environment.remoteSessionCenter
             )
+            if effectivePhaseChange == .active, environment.persistenceReady {
+                Task { await environment.conversationCenter.refreshOnForeground() }
+                // Guest Git writes cannot post a host notification. Refresh
+                // the open source-control pane independently of cloud sync.
+                Task { await environment.sourceControlCenter.refreshOnForeground() }
+            }
         }
     }
 

@@ -15,13 +15,12 @@ public struct GameRunPreparationLimits: Sendable, Equatable {
 
     public init(maximumEntries: Int = 20_000, maximumDepth: Int = 32,
                 maximumFileBytes: Int = 64 * 1_024 * 1_024,
-                maximumProjectBytes: Int = 512 * 1_024 * 1_024,
+                maximumProjectBytes: Int = Int.max,
                 maximumIndexBytes: Int = 1 * 1_024 * 1_024) throws {
         guard (1...100_000).contains(maximumEntries),
               (1...32).contains(maximumDepth),
               (1...256 * 1_024 * 1_024).contains(maximumFileBytes),
               maximumProjectBytes >= maximumFileBytes,
-              maximumProjectBytes <= 1_024 * 1_024 * 1_024,
               (1_024...4_194_304).contains(maximumIndexBytes) else {
             throw GameRunPreparationError.invalidConfiguration("limits")
         }
@@ -70,6 +69,9 @@ public enum GameRunRouteAction: String, Codable, Equatable, Sendable {
     case externalBuild
     /// This engine has no Web route in this build; a guest runtime is required.
     case guestRuntime
+    /// The engine ships as a bundled, signed native runtime that runs the
+    /// project on device (no Web artifact, no guest environment, no download).
+    case nativeRuntime
     /// No supported route exists for the selected known engine.
     case unavailable
 }
@@ -108,6 +110,11 @@ public enum GameRunPreparationError: Error, Equatable, Sendable {
     case engineNotDetected(GameEngineID)
     case invalidProject(String)
     case invalidArtifact(String)
+    /// Proven transient source race: a source file or entry changed while it
+    /// was being prepared or verified. A fresh validated pass succeeds; the
+    /// player launch must simply be run again. Distinct from staged/immutable
+    /// corruption, which keeps failing closed instead.
+    case sourceChanged(String)
     case contextChanged(GameContextChange)
     case externalBuildFailed(String)
     case cancelled
@@ -136,6 +143,9 @@ extension GameRunPreparationError: LocalizedError {
             return "The selected game project is invalid: \(detail)"
         case .invalidArtifact(let detail):
             return "The prepared game artifact is invalid: \(detail)"
+        case .sourceChanged(let detail):
+            let message = "A game file changed while the game was being prepared. Run it again."
+            return detail.isEmpty ? message : message + " " + detail
         case .contextChanged(let change):
             return "The project changed (\(change.rawValue)) while it was being prepared. Run again from the saved revision."
         case .externalBuildFailed(let detail):
@@ -455,6 +465,7 @@ public struct GameRunPreparationConfiguration: Sendable {
     public let artifactDirectory: URL
     public let narrativeResources: URL?
     public let portableResources: [GameEngineID: GamePortablePreparedResources]
+    public let preparePortableResource: (@Sendable (GameEngineID) async throws -> GamePortablePreparedResources?)?
     /// Host-owned portable build port: `FloeGamePortableKit` already defines the
     /// typed job/CI seam for LÖVE and Ren'Py. This package never executes a
     /// process, Node, Python or a shell command itself.
@@ -476,6 +487,7 @@ public struct GameRunPreparationConfiguration: Sendable {
     public init(artifactDirectory: URL,
                 narrativeResources: URL? = nil,
                 portableResources: [GameEngineID: GamePortablePreparedResources] = [:],
+                preparePortableResource: (@Sendable (GameEngineID) async throws -> GamePortablePreparedResources?)? = nil,
                 portableBuildPort: (any GamePortableBuildPort)? = nil,
                 externalBuildProvider: (any GameRunExternalBuildProviding)? = nil,
                 runtimePacks: (any GameRunRuntimePackProviding)? = nil,
@@ -502,6 +514,7 @@ public struct GameRunPreparationConfiguration: Sendable {
         self.artifactDirectory = artifactDirectory.standardizedFileURL
         self.narrativeResources = narrativeResources?.standardizedFileURL.resolvingSymlinksInPath()
         self.portableResources = portableResources
+        self.preparePortableResource = preparePortableResource
         self.portableBuildPort = portableBuildPort
         self.externalBuildProvider = externalBuildProvider
         self.runtimePacks = runtimePacks

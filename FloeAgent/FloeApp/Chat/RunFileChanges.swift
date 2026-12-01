@@ -9,7 +9,7 @@ import FloeTools
 
 /// Evidence stays with the run that produced it, even after the workspace changes.
 struct RunFileChange: Identifiable, Hashable, Sendable {
-    enum ID: Hashable, Sendable { case path(String), output(String) }
+    enum ID: Hashable, Sendable { case path(String, workspaceID: UUID?), output(String) }
     enum Action: Hashable, Sendable {
         case added, edited, moved, deleted, saved, delivered
         var title: String {
@@ -65,6 +65,10 @@ struct RunFileChangeList {
         }
         let requestedPath = publicationPaths.removeValue(forKey: callID)
         guard fields["status"] == "ok", fields["outcomeUnknown"] != "true" else { return }
+        // Legacy receipts have no workspace binding. Keep their run-local
+        // group independent of every explicitly identified workspace.
+        let workspaceID = fields["workspaceID"].flatMap(UUID.init(uuidString:))
+        func pathKey(_ path: String) -> RunFileChange.ID { .path(path, workspaceID: workspaceID) }
         let summary = fields["summary"] ?? ""
         if ["workspace.deleteFile", "workspace.copyFile", "workspace.moveFile"].contains(tool) {
             guard let fields = Self.pathFields(in: summary[...]) else {
@@ -73,21 +77,21 @@ struct RunFileChangeList {
                    let marker = summary.range(of: " recursive=", options: .backwards),
                    ["true", "false"].contains(String(summary[marker.upperBound...])),
                    let path = Self.relativePath(String(summary.dropFirst("deleted=".count)[..<marker.lowerBound])),
-                   files[.path(path)] != nil {
-                    record(path, key: .path(path), action: .deleted)
+                   files[pathKey(path)] != nil {
+                    record(path, key: pathKey(path), action: .deleted)
                 }
                 return
             }
             guard fields["kind"] == "file", let target = fields["path"], let path = Self.relativePath(target) else { return }
             if tool == "workspace.moveFile", let rawOrigin = fields["from"],
                let origin = Self.relativePath(rawOrigin), origin != path,
-               let previous = files.removeValue(forKey: .path(origin)) {
-                order.removeAll { $0 == .path(origin) }
-                var moved = RunFileChange(runID: runID, conversationID: conversationID, id: .path(path), path: path,
+               let previous = files.removeValue(forKey: pathKey(origin)) {
+                order.removeAll { $0 == pathKey(origin) }
+                var moved = RunFileChange(runID: runID, conversationID: conversationID, id: pathKey(path), path: path,
                                           action: previous.action == .added ? .added : .moved, evidence: previous.evidence)
-                if let prior = files[.path(path)] { moved.evidence = prior.evidence + moved.evidence }
-                else { order.append(.path(path)) }
-                files[.path(path)] = moved
+                if let prior = files[pathKey(path)] { moved.evidence = prior.evidence + moved.evidence }
+                else { order.append(pathKey(path)) }
+                files[pathKey(path)] = moved
             } else {
                 let action: RunFileChange.Action
                 switch tool {
@@ -95,7 +99,7 @@ struct RunFileChangeList {
                 case "workspace.copyFile": action = fields["change"] == "saved" ? .saved : .added
                 default: action = .moved
                 }
-                record(path, key: .path(path), action: action)
+                record(path, key: pathKey(path), action: action)
             }
             return
         }
@@ -142,7 +146,7 @@ struct RunFileChangeList {
             if metadata.contains(" change=created saved=true") { action = .added }
             else if metadata.contains(" change=saved saved=true") { action = .saved }
             else { action = .edited }
-            record(path, key: .path(path), action: action, evidence: ref.map { .write($0, tool: tool) })
+            record(path, key: pathKey(path), action: action, evidence: ref.map { .write($0, tool: tool) })
         }
         guard let outputs = Self.decode([RunOutputFile].self, fields["outputFilesJSON"]) else { return }
         let context = RunOutputReceiptContext(runID: runID, conversationID: conversationID, callID: callID, toolName: tool)
@@ -150,7 +154,7 @@ struct RunFileChangeList {
             // Publishing an existing workspace file alone is not a workspace write.
             // It can supply a verified preview for a file this run already changed.
             if tool == "workspace.publishOutput", let path = requestedPath {
-                if files[.path(path)] != nil { record(path, key: .path(path), action: .delivered, evidence: .output(output, context)) }
+                if files[pathKey(path)] != nil { record(path, key: pathKey(path), action: .delivered, evidence: .output(output, context)) }
             } else if tool != "workspace.publishOutput" {
                 record(output.displayName, key: .output(output.outputID), action: .delivered, evidence: .output(output, context))
             }
@@ -201,7 +205,7 @@ struct RunFileChangeList {
         return try? JSONDecoder().decode(type, from: Data(value.utf8))
     }
 
-    static func load(runID: UUID, conversationID: UUID, store: any RunStore) async throws -> [RunFileChange] {
+    static func load(runID: UUID, conversationID: UUID, answerEventID: UUID? = nil, store: any RunStore) async throws -> [RunFileChange] {
         guard let run = try await store.run(id: runID), run.conversationID == conversationID else { return [] }
         var list = Self(runID: runID, conversationID: conversationID)
         let root = try? FloeArtifactStore.root()
@@ -210,19 +214,29 @@ struct RunFileChangeList {
             try Task.checkCancellation()
             let page = try await store.events(runID: runID, afterSequence: sequence, limit: 100)
             guard let last = page.last, last.sequence > sequence else { break }
-            for event in page { list.consume(event, artifactRoot: root) }
+            for event in page {
+                if let answerEventID, event.kind == .assistantText {
+                    if event.id == answerEventID { return list.changes }
+                    // A reply owns only the verified results since the preceding
+                    // assistant reply, not the complete multi-reply task.
+                    list = Self(runID: runID, conversationID: conversationID)
+                } else {
+                    list.consume(event, artifactRoot: root)
+                }
+            }
             sequence = last.sequence
             if page.count < 100 { break }
         }
-        return list.changes
+        // An unbound/missing answer must not borrow another reply's changes.
+        return answerEventID == nil ? list.changes : []
     }
 }
 
 struct RunFileChangesDisclosure: View {
     let runID: UUID
     let conversationID: UUID
+    var answerEventID: UUID? = nil
     @EnvironmentObject private var environment: AppEnvironment
-    @EnvironmentObject private var router: AppRouter
     @State private var changes: [RunFileChange] = []
     @State private var expanded = false
 
@@ -231,17 +245,17 @@ struct RunFileChangesDisclosure: View {
             if !changes.isEmpty {
                 DisclosureGroup(isExpanded: $expanded) {
                     ForEach(changes) { change in
-                        Button {
-                            router.showFileChange(change)
+                        DisclosureGroup {
+                            RunFileChangeEvidenceView(change: change)
                         } label: {
                             HStack {
                                 Text(change.path).lineLimit(2)
                                 Spacer()
                                 Text(change.action.title).foregroundStyle(.secondary)
-                                Image(systemName: "chevron.right").foregroundStyle(.tertiary)
-                            }.contentShape(Rectangle()).frame(minHeight: 44)
+                            }
+                            .contentShape(Rectangle())
+                            .frame(minHeight: 44)
                         }
-                        .buttonStyle(.plain)
                     }
                 } label: {
                     Label(IDELanguageRunText.t("已更改 \(changes.count) 个文件",
@@ -251,40 +265,36 @@ struct RunFileChangesDisclosure: View {
                 .accessibilityIdentifier("chat.turnFileChanges")
             }
         }
-        .task(id: runID) {
-            let result = try? await RunFileChangeList.load(runID: runID, conversationID: conversationID, store: environment.runStore)
+        .task(id: answerEventID ?? runID) {
+            let result = try? await RunFileChangeList.load(runID: runID, conversationID: conversationID, answerEventID: answerEventID, store: environment.runStore)
             guard !Task.isCancelled else { return }
             changes = result ?? []
         }
     }
 }
 
-struct RunFileChangeDetail: View {
+private struct RunFileChangeEvidenceView: View {
     let change: RunFileChange
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 12) {
-                Text(change.path).font(.headline).textSelection(.enabled)
-                Text(change.action.title).font(.subheadline).foregroundStyle(.secondary)
-                ForEach(Array(change.evidence.enumerated()), id: \.offset) { _, evidence in
-                    switch evidence {
-                    case .write(let ref, let tool):
-                        RunFileWritePreview(ref: ref, tool: tool, runID: change.runID)
-                            .id(ref)
-                    case .output(let output, let context):
-                        RunOutputFileView(receipt: output, context: context)
-                    }
-                }
-                if change.evidence.isEmpty {
-                    Text(change.action == .deleted
-                         ? IDELanguageRunText.t("本轮已删除这个文件。", "This file was deleted during this run.")
-                         : IDELanguageRunText.t("本轮已记录操作，未保留内容预览。", "This action was recorded without a saved preview."))
-                        .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(Array(change.evidence.enumerated()), id: \.offset) { _, evidence in
+                switch evidence {
+                case .write(let ref, let tool):
+                    RunFileWritePreview(ref: ref, tool: tool, runID: change.runID)
+                        .id(ref)
+                case .output(let output, let context):
+                    RunOutputFileView(receipt: output, context: context)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading).padding()
+            if change.evidence.isEmpty {
+                Text(change.action == .deleted
+                     ? IDELanguageRunText.t("本轮已删除这个文件。", "This file was deleted during this run.")
+                     : IDELanguageRunText.t("本轮已记录操作，未保留内容预览。", "This action was recorded without a saved preview."))
+                    .foregroundStyle(.secondary)
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier("chat.turnFileChangeDetail")
     }
 }
@@ -301,7 +311,12 @@ private struct RunFileWritePreview: View {
             if let verified {
                 Text(ref.mimeType == "text/x-diff" ? IDELanguageRunText.t("本轮差异", "Changes in this run") :
                      IDELanguageRunText.t("保存时的内容", "Saved contents")).font(.caption)
-                RichArtifactView(artifact: ref, preverified: verified, fileDiffDisposition: .applied)
+                if ref.mimeType == "text/x-diff", let diff = String(data: verified.data, encoding: .utf8) {
+                    NativeFileChangeCard(diffText: diff, disposition: .applied, fileURL: verified.fileURL,
+                                         expandedByParent: true)
+                } else {
+                    RichArtifactView(artifact: ref, preverified: verified, fileDiffDisposition: .applied)
+                }
             } else if unavailable {
                 Text(IDELanguageRunText.t("无法读取这次保存的预览。", "The saved preview is unavailable."))
                     .font(.caption).foregroundStyle(.secondary)

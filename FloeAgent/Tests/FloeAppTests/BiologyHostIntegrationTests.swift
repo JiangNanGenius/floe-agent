@@ -177,6 +177,47 @@ import FloeExecution
         #expect(reopened.selected?.id == derivedAsset.id)
     }
 
+    @Test func microscopyRegionAnnotationPersistsReopensAndReachesAssistantRead() async throws {
+        let f = try await fixture(); defer { try? FileManager.default.removeItem(at: f.root) }
+        // Import a generic synthetic microscopy slide (ASCII PGM) via the real tool.
+        let importer = try #require(f.registry.runner(named: "biology.import"))
+        let pgm = "P2\n8 8\n255\n" + (0..<64).map { String($0 * 4) }.joined(separator: " ") + "\n"
+        let imported = try await importer.execute(argumentsJSON: BiologyCoding.encode(BiologyJSON.object([
+            "projectID": .string(f.projectID.uuidString), "title": .string("Generic slide"),
+            "format": .string("pgm"), "base64": .string(Data(pgm.utf8).base64EncodedString())])), context: f.context("biology.import"))
+        #expect(imported.exitStatus == 0)
+        let visible = BiologyWorkbenchModel(service: f.service, projectID: f.projectID)
+        await visible.refresh()
+        let image = try #require(visible.selected)
+        guard case .microscopyImage = image.payload else { Issue.record("Imported slide is not a native microscopy image"); return }
+        // Annotate the slide: persist a bounded region selection via the real select tool.
+        let region: [Double] = [1, 2, 4, 3]
+        let select = try #require(f.registry.runner(named: "biology.select"))
+        let annotated = try await select.execute(argumentsJSON: BiologyCoding.encode(BiologyJSON.object([
+            "projectID": .string(f.projectID.uuidString), "assetID": .string(image.id.uuidString),
+            "expectedRevision": .number(Double(image.revision)),
+            "selection": .object(["channel": .number(0), "slice": .number(0), "frame": .number(0),
+                                  "region": .array(region.map { .number($0) })])])), context: f.context("biology.select"))
+        #expect(annotated.exitStatus == 0)
+        // The shared project assistant reads the same persisted selection through biology.read.
+        let reader = try #require(f.registry.runner(named: "biology.read"))
+        let read = try await reader.execute(argumentsJSON: BiologyCoding.encode(BiologyJSON.object([
+            "projectID": .string(f.projectID.uuidString)])), context: f.context("biology.read"))
+        #expect(read.exitStatus == 0)
+        let payload = try #require(read.capturedOutput.flatMap { try? JSONDecoder().decode(BiologyJSON.self, from: Data($0.utf8)) })
+        let active = try #require(payload["activeSelection"])
+        guard case .object(let fields) = active else { Issue.record("Assistant read returned no persisted selection"); return }
+        #expect(fields["region"]?.array?.compactMap { $0.number } == region)
+        // Cold reopen: a fresh store/service over the same files sees the same annotation.
+        let coldStore = try BiologyProjectStore(root: f.store.root)
+        let coldService = try BiologyService(store: coldStore, authorize: { try await f.access.permit($0) })
+        let reopened = BiologyWorkbenchModel(service: coldService, projectID: f.projectID)
+        await reopened.refresh()
+        #expect(reopened.selectedID == image.id)
+        let reopenedSelection = try #require(reopened.project?.selections?[image.id.uuidString])
+        #expect(reopenedSelection["region"]?.array?.compactMap { $0.number } == region)
+    }
+
     @Test func backgroundSelectionAndEditsKeepTheVisibleAssetAndRefuseStaleDraftSave() async throws {
         let f = try await fixture(); defer { try? FileManager.default.removeItem(at: f.root) }
         let first = try await f.service.importAsset(f.projectID, title: "Draft source", format: "fasta", data: Data(">a\nATGGCCATT\n".utf8))
@@ -405,6 +446,106 @@ import FloeExecution
     }
 
     #if DEBUG
+    /// Holds only presentation-owned console cleanup. The assistant run, its
+    /// database binding, the native project and the file leases stay real.
+    private final class PausedConsoleClose: BiologyNativeRuntime {
+        let entered = AsyncStream<Void>.makeStream()
+        let resumeClose = AsyncStream<Void>.makeStream()
+        private var firstClose = true
+        func closeConsoleOwner(projectID: UUID) async {
+            guard firstClose else { return }
+            firstClose = false
+            entered.continuation.finish()
+            for await _ in resumeClose.stream { }
+        }
+        func consoleOwner(projectID: UUID) async throws -> BiologyExecutionOwner { throw BiologyHostError.missingRuntime }
+        func authorizeTool(projectID: UUID, toolName: String, arguments: Data, requestID: String) async throws -> BiologyNativeAuthorization { throw BiologyHostError.missingRuntime }
+        func authorizeScientificLaunch(projectID: UUID, assetID: UUID, assetRevision: UInt64) async throws -> BiologyNativeAuthorization { throw BiologyHostError.missingRuntime }
+        func authorizeAnalysis(projectID: UUID, arguments: Data, requestID: String, source: BiologyNativeUIIntent.Source) async throws -> BiologyNativeAuthorization { throw BiologyHostError.missingRuntime }
+    }
+
+    @Test func reopeningDuringAssistantWorkRetiresOnlyTheOldPresentation() async throws {
+        let app = try await appQualificationEnvironment()
+        let appHost = try await app.biologyComposition.host()
+        let gate = PausedConsoleClose()
+        let host = try BiologyHostServices(environment: app, root: appHost.root, jobs: appHost.jobs,
+            registry: ToolRunnerRegistry(), hooks: appHost.hooks, nativeRuntime: gate)
+        let record = try await PersonalContentService.shared.create(kind: .biology, title: "QA-Biology-Reopen-" + UUID().uuidString.prefix(8))
+        let library = try await PersonalContentService.shared.library()
+        let directory = try await library.resolve(record.id).url
+        let taskID = try await app.studioCoordinator.assistant(for: record)
+        let runID = UUID()
+        try await app.runStore.saveRun(.init(id: runID, conversationID: taskID, state: "executing",
+            goal: "Save project notes", startedAt: Date()))
+        var presentations: [BiologyProjectSession] = []
+        func open() async throws -> BiologyProjectSession {
+            try await BiologyProjectSession.open(id: record.id, directory: directory, host: host)
+        }
+        func cleanup() async throws {
+            gate.resumeClose.continuation.finish()
+            for session in presentations { await session.close() }
+            try await app.runStore.updateRunState(id: runID, state: "completed", endedAt: Date())
+            try await PersonalLibraryFileActions.delete(try await library.resolve(record.id).record, environment: app)
+        }
+        do {
+            let first = Task { @MainActor in try await open() }
+            let second = Task { @MainActor in try await open() }
+            var conflicts = 0
+            for result in await [first.result, second.result] {
+                do { presentations.append(try result.get()) }
+                catch BiologyHostError.alreadyOpen { conflicts += 1 }
+            }
+            #expect(conflicts == 1 && presentations.count == 1)
+            let old = try #require(presentations.first)
+            do {
+                _ = try await PersonalLibraryFileActions.withBiologyLifecycle(projectID: record.id) { _, _, _ in true }
+                Issue.record("An open original allowed exclusive file organization")
+            } catch PersonalFileActionError.closeFirst { }
+
+            let retiring = Task { @MainActor in await old.close() }
+            for await _ in gate.entered.stream { }
+            let started = AsyncStream<Void>.makeStream()
+            let cancelled = Task { @MainActor in
+                started.continuation.yield(())
+                return try await open()
+            }
+            let replacement = Task { @MainActor in
+                started.continuation.yield(())
+                return try await open()
+            }
+            var entrants = started.stream.makeAsyncIterator()
+            _ = await entrants.next()
+            _ = await entrants.next()
+            cancelled.cancel()
+            // The shared assistant can still own a normal file read/write lease
+            // and commit a new revision while the old presentation is draining.
+            let leases = try await host.access.acquire([record.id])
+            defer { for lease in leases { lease.release() } }
+            try await host.service.saveNotes(record.id, text: "Background project notes", expectedRevision: old.project.revision)
+            gate.resumeClose.continuation.finish()
+            await retiring.value
+            do {
+                presentations.append(try await cancelled.value)
+                Issue.record("A cancelled opener acquired the replacement presentation")
+            } catch is CancellationError { }
+            let current = try await replacement.value
+            presentations.append(current)
+            #expect(old !== current)
+            await old.close()
+            try await current.refreshFromHost()
+            #expect(current.project.notes == "Background project notes")
+            #expect(current.workbenchModel.project?.revision == current.project.revision)
+            #expect(try await host.store.load(record.id) == current.project)
+            #expect(try await app.studioCoordinator.assistant(for: record) == taskID)
+            let run = try #require(try await app.runStore.run(id: runID))
+            #expect(run.conversationID == taskID && run.endedAt == nil && run.state == "executing")
+        } catch {
+            try? await cleanup()
+            throw error
+        }
+        try await cleanup()
+    }
+
     @Test func actualAppNativeApprovalTokenAndPersonalTrashRestoreUseTheSameOriginal() async throws {
         let app = try await appQualificationEnvironment()
         let host = try await app.biologyComposition.host()

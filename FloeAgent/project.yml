@@ -21,6 +21,8 @@ options:
   generateEmptyDirectories: true
 
 packages:
+  FloeDeviceLink:
+    path: ../FloeDeviceLink
   FloeMacBridge:
     path: ../FloeMacBridge
   SpeechSwiftTTS:
@@ -91,6 +93,8 @@ packages:
     path: Modules/FloeGameIDEBridge
   FloeGameRunKit:
     path: Modules/FloeGameRunKit
+  FloeVisualNovelRuntime:
+    path: Modules/FloeVisualNovelRuntime
   FloeGameBuildKit:
     path: Modules/FloeGameBuildKit
   FloeGameStarterKit:
@@ -386,7 +390,7 @@ targets:
         NSHealthShareUsageDescription: Floe reads the Health data you request after you authorize access.
         NSHealthUpdateUsageDescription: Floe only reads the Health data you authorize; it does not save or modify Health data.
         NFCReaderUsageDescription: Floe reads a nearby NFC tag when you request a scan.
-        NSLocalNetworkUsageDescription: Floe discovers nearby devices only when you start a local-network check or ask the assistant to do so.
+        NSLocalNetworkUsageDescription: Floe uses the local network to check for nearby devices on request and to sync selected conversations with devices you pair.
         NSBluetoothAlwaysUsageDescription: Floe uses Bluetooth only when you ask it to connect to a nearby BLE serial device.
         NSContactsUsageDescription: Floe reads the contacts you ask it to find.
         NSAlarmKitUsageDescription: Floe schedules the alarms and timers you create in the app.
@@ -747,6 +751,13 @@ targets:
         embed: true
       - target: FloeFileProvider
         embed: true
+      - package: FloeDeviceLink
+        product: FloeDeviceSync
+      - package: FloeVisualNovelRuntime
+        product: FloeVisualNovelRuntime
+      - framework: ThirdParty/FloeVisualNovelRuntime/ShioriKrkr.xcframework
+        embed: true
+        link: false
     postBuildScripts:
       - name: Embed verified native Office host
         script: /usr/bin/python3 -B "${SRCROOT}/scripts/embed_office_host.py"
@@ -795,8 +806,8 @@ targets:
         # Xcode's debug dylib moves those callbacks out of that image.
         ENABLE_DEBUG_DYLIB: NO
         SWIFT_STRICT_CONCURRENCY: complete
-        MARKETING_VERSION: "1.8.36"
-        CURRENT_PROJECT_VERSION: "357"
+        MARKETING_VERSION: "1.8.80"
+        CURRENT_PROJECT_VERSION: "401"
         FLOE_GITHUB_OAUTH_CLIENT_ID: "Ov23litEyLPjXVLEDzWW"
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGN_ENTITLEMENTS: FloeApp/Entitlements/Floe.entitlements
@@ -879,8 +890,8 @@ targets:
         PRODUCT_MODULE_NAME: FloeScreenShare
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "6.0"
-        MARKETING_VERSION: "1.8.36"
-        CURRENT_PROJECT_VERSION: "357"
+        MARKETING_VERSION: "1.8.80"
+        CURRENT_PROJECT_VERSION: "401"
         GENERATE_INFOPLIST_FILE: NO
         ENABLE_USER_SCRIPT_SANDBOXING: YES
       configs:
@@ -930,8 +941,8 @@ targets:
         PRODUCT_MODULE_NAME: FloeShare
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "6.0"
-        MARKETING_VERSION: "1.8.36"
-        CURRENT_PROJECT_VERSION: "357"
+        MARKETING_VERSION: "1.8.80"
+        CURRENT_PROJECT_VERSION: "401"
         GENERATE_INFOPLIST_FILE: NO
         ENABLE_USER_SCRIPT_SANDBOXING: YES
       configs:
@@ -974,8 +985,8 @@ targets:
         PRODUCT_MODULE_NAME: FloeWidgets
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "6.0"
-        MARKETING_VERSION: "1.8.36"
-        CURRENT_PROJECT_VERSION: "357"
+        MARKETING_VERSION: "1.8.80"
+        CURRENT_PROJECT_VERSION: "401"
         GENERATE_INFOPLIST_FILE: NO
         ENABLE_USER_SCRIPT_SANDBOXING: YES
       configs:
@@ -1027,8 +1038,8 @@ targets:
         PRODUCT_MODULE_NAME: FloeFileProvider
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "6.0"
-        MARKETING_VERSION: "1.8.36"
-        CURRENT_PROJECT_VERSION: "357"
+        MARKETING_VERSION: "1.8.80"
+        CURRENT_PROJECT_VERSION: "401"
         GENERATE_INFOPLIST_FILE: NO
         ENABLE_USER_SCRIPT_SANDBOXING: YES
       configs:
@@ -1077,6 +1088,10 @@ targets:
       - path: Tests/Fixtures/EngineeringScene
         type: folder
         buildPhase: resources
+      - path: Modules/FloePrintKit/Tests/FloePrintCoreTests/Fixtures/bambu-cube.gcode.3mf
+        buildPhase: resources
+      - path: Modules/FloePrintKit/Tests/FloePrintCoreTests/Fixtures/SAMPLES-LICENSE
+        buildPhase: resources
     dependencies:
       - target: FloeAgent
     settings:
@@ -1107,6 +1122,7 @@ targets:
       - path: Modules/FloeElectronicsKit/Tests/FloeElectronicsUITests/Models3D/EDBoard3DModelSceneTests.swift
       - path: Modules/FloeElectronicsKit/Tests/FloeElectronicsUITests/Models3D/EDBoard3DOwnershipTests.swift
       - path: Modules/FloeElectronicsKit/Tests/FloeElectronicsUITests/Remote/EDRemoteLibraryControllerTests.swift
+      - path: Tests/FloeAgentRuntimeTests/BackgroundChildCancelTests.swift
       - path: Tests/FloeAgentRuntimeTests/CancelTerminalStateTests.swift
       - path: Tests/FloeAgentRuntimeTests/ChemistryOutputBudgetTests.swift
       - path: Tests/FloeAgentRuntimeTests/ConversationRunServiceTests.swift
@@ -1544,6 +1560,9 @@ targets:
       #   * primary's ConfigSync capability-decision helper tests and C's
       #     provider metadata/migration suite are pure offline logic.
       - path: Tests/FloeAgentRuntimeTests/ChildRunPersistenceTests.swift
+      - path: Tests/FloeAgentRuntimeTests/ActionClaimGateTests.swift
+      - path: Tests/FloeAgentRuntimeTests/NativeAuthoringRoutingOldTaskTests.swift
+      - path: Tests/FloeExecutionTests/feedback_RuntimeShellGateTests.swift
       - path: Tests/FloeAgentRuntimeTests/ChildRunResumeTests.swift
       # S2: run the same integrity and temporary-ceiling suites in the App.
       - path: Tests/FloeAgentRuntimeTests/TemporaryChatCeilingTests.swift
@@ -1577,6 +1596,7 @@ targets:
       # Per-boot guest loopback startup provisioning: scripted-console
       # regression for the registry seam (no engine, no image).
       - path: Tests/FloeExecutionTests/LinuxGuestLoopbackProvisioningTests.swift
+      - path: Tests/FloeExecutionTests/LinuxResidentRecoveryTests.swift
       - path: Tests/FloeExecutionTests/GuestPythonRuntimeTests.swift
       # G2 integration of the K storage repair: the changed accounting
       # (device-scoped clone-stream dedup, file counts), report builder and
@@ -1612,6 +1632,7 @@ targets:
       - path: Tests/FloeWorkspaceTests/TextReaderTests.swift
       - path: Tests/FloeWorkspaceTests/WorkspacePathGuardTests.swift
       - path: Tests/FloeWorkspaceTests/WorkspaceUserImportTests.swift
+      - path: Tests/FloeAppTests/GameWorkspaceImportIntegrationTests.swift
       # O2 encoding override/recovery + the G2 rapid-switch supersession
       # regression (reader-core follow-up).
       - path: Tests/FloeWorkspaceTests/TextReaderEncodingOverrideTests.swift
@@ -2020,6 +2041,7 @@ targets:
       Debug: Vendor/Office/native-host.xcconfig
       Release: Vendor/Office/native-host.xcconfig
     sources:
+      - path: Tests/FloeWorkbenchTests/MediaProjectSaveGuardTests.swift
       - path: Tests/FloeAppTests/GameRuntimeBindings
       - path: Modules/FloeInteriorKit/Tests/FloeBuildingEditorTests/BuildingProjectNativeImportTests.swift
       - path: Modules/FloeInteriorKit/Tests/FloeBuildingEditorTests/BuildingDraftingProjectIntegrationTests.swift
@@ -2075,6 +2097,7 @@ targets:
       - path: Modules/FloeElectronicsKit/Tests/FloeElectronicsUITests/Models3D/EDBoard3DModelSceneTests.swift
       - path: Modules/FloeElectronicsKit/Tests/FloeElectronicsUITests/Models3D/EDBoard3DOwnershipTests.swift
       - path: Modules/FloeElectronicsKit/Tests/FloeElectronicsUITests/Remote/EDRemoteLibraryControllerTests.swift
+      - path: Tests/FloeAgentRuntimeTests/BackgroundChildCancelTests.swift
       - path: Tests/FloeAgentRuntimeTests/CancelTerminalStateTests.swift
       - path: Tests/FloeAgentRuntimeTests/ChemistryOutputBudgetTests.swift
       - path: Tests/FloeAgentRuntimeTests/ConversationRunServiceTests.swift
@@ -2323,6 +2346,7 @@ targets:
       - path: Tests/FloeAppTests/NativeMeetingIntegrationTests.swift
       - path: Tests/FloeAppTests/StudioDocumentAccessTests.swift
       - path: Tests/FloeAppTests/StudioRegisteredWorkflowTests.swift
+      - path: Tests/FloeAppTests/StudioOrdinaryBuildingTests.swift
       - path: Tests/FloeAppTests/StudioMusicChemistryContractTests.swift
       - path: Tests/FloeAppTests/StudioMachiningContractTests.swift
       - path: Tests/FloeAppTests/CellSavedResultPresentationTests.swift
@@ -2332,6 +2356,7 @@ targets:
       - path: Tests/FloeAppTests/APNsNativeKeyLifecycleTests.swift
       - path: Tests/FloeAppTests/StudioMeetingNotesContractTests.swift
       - path: Tests/FloeAppTests/StudioMediaContractTests.swift
+      - path: Tests/FloeAppTests/StudioFrameSequenceEncoderTests.swift
       - path: Tests/FloeAppTests/StudioMediaImportAudioContractTests.swift
       - path: Tests/FloeAppTests/StudioCADRenameSaveContractTests.swift
       - path: Tests/FloeAppTests/CADBuildingToolContractTests.swift

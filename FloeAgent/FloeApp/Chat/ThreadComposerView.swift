@@ -182,7 +182,17 @@ struct ThreadComposerView: View {
     /// callback are unaffected.
     var onModelApplied: ((UUID?, ModelProfile) -> Void)? = nil
     var onPermissions: () -> Void = {}
+    /// Effective approval mode advertised by the chip. Hosts pass the
+    /// inheritance-aware value (the task's saved override, else the live
+    /// app-wide default for editor assistants).
     var approvalMode: TaskApprovalMode = .ask
+    /// True when the advertised mode is inherited from the live app-wide
+    /// default because the task stores no explicit override. The chip then
+    /// marks the title as inherited instead of looking silently pinned.
+    /// Defaults to false so hosts that predate the marker keep their
+    /// previous appearance; ordinary chat tasks always store a mode and
+    /// normally keep this false.
+    var approvalInherited: Bool = false
     /// Changes when the composer is reused for another conversation. Local
     /// transient errors must not leak into the next task.
     var contextID: UUID? = nil
@@ -216,6 +226,7 @@ struct ThreadComposerView: View {
 
     @State private var isPickerPresented = false
     @State private var isNotesPickerPresented = false
+    @State private var isWorkPickerPresented = false
     @State private var isWorkspacePickerPresented = false
     @State private var isPhotoPickerPresented = false
     @State private var photoPickerTraceID: UUID?
@@ -333,6 +344,17 @@ struct ThreadComposerView: View {
         .sheet(isPresented: $isPickerPresented) {
             DocumentPickerView { url in
                 Task { await registerPicked(url) }
+            }
+        }
+        .sheet(isPresented: $isWorkPickerPresented) {
+            if let taskID = contextID ?? notesDraftID, !temporary, !documentAssistant {
+                OrdinaryWorkPicker(taskID: taskID, isDraft: contextID == nil, environment: environment) { record in
+                    guard isWorkPickerPresented, (contextID ?? notesDraftID) == taskID else { return }
+                    let title = record.title.replacingOccurrences(of: "\\", with: "\\\\")
+                        .replacingOccurrences(of: "[", with: "\\[").replacingOccurrences(of: "]", with: "\\]")
+                    draft += (draft.isEmpty ? "" : "\n") + "[\(title)](\(FloeAppEntryRoute.work(record.id).url.absoluteString))"
+                }
+                .id(taskID)
             }
         }
         .sheet(isPresented: $isNotesPickerPresented) {
@@ -506,6 +528,7 @@ struct ThreadComposerView: View {
             }
         }
         .onChange(of: contextID) { _, _ in
+            isWorkPickerPresented = false
             attachmentError = nil
             selectedPhoto = nil
             pendingLocalModelSwitch = nil
@@ -913,6 +936,13 @@ struct ThreadComposerView: View {
                         Label("composer.attachment.camera", systemImage: "camera")
                     }
                 }
+                if !temporary, !documentAssistant, contextID != nil || notesDraftID != nil,
+                   agentMode == .agent || agentMode == .goal {
+                    Button { isWorkPickerPresented = true } label: {
+                        Label(IDELanguageRunText.t("空间作品", "Space works"), systemImage: "square.stack.3d.up")
+                    }
+                    .accessibilityIdentifier("composer.spaceWorks")
+                }
                 if contextID != nil || notesDraftID != nil {
                     Button("chat.thread_composer_view.notes_sources", systemImage: "book.pages") { isNotesPickerPresented = true }
                 }
@@ -1215,7 +1245,13 @@ struct ThreadComposerView: View {
                         set: { runningInputMode.wrappedValue = $0 ? .queue : .steer }
                     ), maximumWidth: embedded ? 200 : 280)
                 }
-                if !documentAssistant, !temporary, agentMode != .chat {
+                // Approval control stays visible for editor-assistant
+                // composers too: those tasks run real agent tools under the
+                // same saved task policy, and hiding the chip made the user's
+                // saved choice unreviewable from the editor. Only a temporary
+                // session (fixed read-only ceiling, no user policy) and the
+                // read-only chat mode hide it.
+                if !temporary, agentMode != .chat {
                     Button { onPermissions() } label: {
                         composerChip(title: approvalModeTitle, systemImage: "lock.shield")
                     }
@@ -1229,11 +1265,13 @@ struct ThreadComposerView: View {
     }
 
     private var approvalModeTitle: String {
-        switch approvalMode {
+        let title = switch approvalMode {
         case .ask: FloeL10n.l("settings.agent_permissions_view.ask")
         case .automatic: FloeL10n.l("settings.agent_permissions_view.auto_approve")
         case .fullAccess: FloeL10n.l("settings.agent_permissions_view.full_access")
         }
+        guard approvalInherited else { return title }
+        return title + " · " + FloeL10n.l("editor.approval.inherited_suffix")
     }
 
     private var sendRoute: RunningInputSendRoute {

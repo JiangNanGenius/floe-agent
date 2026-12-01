@@ -133,7 +133,7 @@ public actor DatabaseManager {
     /// v56 adds durable task-bound user questions; v57 adds the trusted
     /// conversation origin used by scheduled-task presentation; v59 adds the
     /// generic per-skill configuration store.
-    public static let currentSchemaVersion = 68
+    public static let currentSchemaVersion = 69
 
     public init(path: URL) throws {
         self.pool = try DatabasePool(path: path.path, configuration: Self.configuration())
@@ -222,6 +222,11 @@ public actor DatabaseManager {
         V66FileApprovalGrants.register(into: &migrator)
         V67SessionSchemaAlignment.register(into: &migrator)
         V68DeviceHistoryPaging.register(into: &migrator)
+        // Build 401 already applied v68 but first receives the shared v67
+        // repair here. Its pragma must finish above both shipped schemas.
+        migrator.registerMigration("v69_reconciled_schema") { db in
+            try db.execute(sql: "PRAGMA user_version = 69")
+        }
     }
 
     private static func configuration() -> Configuration {

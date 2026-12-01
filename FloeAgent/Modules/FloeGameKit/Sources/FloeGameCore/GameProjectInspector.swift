@@ -322,11 +322,16 @@ public struct GameProjectInspector: Sendable {
                     add(.cocosCreator, path: settings, kind: .dataLayout)
                 }
             }
-            if evidence[.godot] == nil, has("game.wasm"), has("game.pck") {
+            // Godot names both export files after the chosen output basename.
+            if evidence[.godot] == nil,
+               let pack = lowerNames.keys.sorted().first(where: { name in
+                   name.hasSuffix(".pck") && name.count > 4 && has(String(name.dropLast(4)) + ".wasm")
+               }),
+               let packPath = try file(pack),
+               let wasmPath = try file(String(pack.dropLast(4)) + ".wasm") {
                 add(.godot, path: entry, kind: .dataLayout)
-                for name in ["game.wasm", "game.pck"] {
-                    if let path = try file(name) { add(.godot, path: path, kind: .dataLayout) }
-                }
+                add(.godot, path: packPath, kind: .dataLayout)
+                add(.godot, path: wasmPath, kind: .dataLayout)
             }
             if evidence[.love] == nil, has("love.wasm"), has("game.data"), has("love.js") {
                 add(.love, path: entry, kind: .dataLayout)
@@ -334,10 +339,21 @@ public struct GameProjectInspector: Sendable {
                     if let path = try file(name) { add(.love, path: path, kind: .dataLayout) }
                 }
             }
-            if evidence[.renpy] == nil, has("renpy.wasm"), has("game.zip") {
+            if evidence[.renpy] == nil, has("renpy.wasm"), has("game.zip") || has("game.data") {
                 add(.renpy, path: entry, kind: .dataLayout)
-                for name in ["renpy.wasm", "game.zip"] {
+                for name in ["renpy.wasm", "game.zip", "game.data"] {
                     if let path = try file(name) { add(.renpy, path: path, kind: .dataLayout) }
+                }
+            }
+            if evidence[.tyranoScript] == nil {
+                let runtime = try GameRelativePath("tyrano/tyrano.js")
+                let kag = try GameRelativePath("tyrano/plugins/kag/kag.js")
+                let scenario = try GameRelativePath("data/scenario")
+                if try reader.exists(runtime), try reader.exists(kag),
+                   try reader.exists(scenario, directory: true) {
+                    add(.tyranoScript, path: entry, kind: .dataLayout)
+                    add(.tyranoScript, path: runtime, kind: .dataLayout)
+                    add(.tyranoScript, path: kag, kind: .dataLayout)
                 }
             }
             if evidence[.unity] == nil, let buildName = lowerNames["build"] {
@@ -368,11 +384,14 @@ public struct GameProjectInspector: Sendable {
             let gamePath = try GameRelativePath(gameName)
             if try reader.exists(gamePath, directory: true) {
                 let gameNames = try reader.names(in: gamePath, maximum: 256)
-                if let script = gameNames.first(where: {
-                    ["rpy", "rpyc"].contains(($0 as NSString).pathExtension.lowercased())
+                let paths = try gameNames.map { try GameRelativePath(gameName + "/" + $0) }
+                if let script = try paths.first(where: { path in
+                    let ext = (path.value as NSString).pathExtension.lowercased()
+                    return try ["rpy", "rpyc"].contains(ext) && reader.exists(path)
                 }) {
-                    add(.renpy, path: try GameRelativePath(gameName + "/" + script),
-                        kind: .dataLayout)
+                    add(.renpy, path: script, kind: .dataLayout)
+                } else if let archive = try GameRenPyArchive.first(in: reader, paths: paths) {
+                    add(.renpy, path: archive, kind: .dataLayout)
                 }
             }
         }
@@ -446,6 +465,30 @@ public struct GameProjectInspector: Sendable {
             guard let data = try reader.readPrefix(path, maximumBytes: size),
                   Wasm4CartridgeProbe.isCartridge(data) else { continue }
             addOnce(.wasm4, path: path, kind: .projectMarker)
+        }
+
+        // The bundled Kirikiri runtime opens a loose startup.tjs or data.xp3
+        // in the selected directory. Asset archives alone are not entrypoints.
+        if evidence[.kirikiri] == nil {
+            if let marker = lowerNames["startup.tjs"] ?? lowerNames["data.xp3"] {
+                add(.kirikiri, path: try GameRelativePath(marker), kind: .projectMarker)
+            }
+        }
+
+        // ONScripter-family visual novels: nscript.dat, a numbered script
+        // (0.txt / 00.txt), or an NSA archive at the root. Recognition is
+        // naming-only; the engine is not bundled for iOS in this checkout.
+        if evidence[.ons] == nil {
+            let scriptNames = ["0.txt", "00.txt", "nscript.dat"]
+            var marker = scriptNames.compactMap { lowerNames[$0] }.first
+            if marker == nil {
+                marker = names.first(where: {
+                    ($0 as NSString).pathExtension.lowercased() == "nsa"
+                })
+            }
+            if let marker {
+                add(.ons, path: try GameRelativePath(marker), kind: .projectMarker)
+            }
         }
 
         return makeResult()
@@ -540,7 +583,7 @@ public struct GameProjectInspector: Sendable {
         return false
     }
 
-    private static func isTwineHTML(reader: GameProjectReader, path: GameRelativePath,
+    public static func isTwineHTML(reader: GameProjectReader, path: GameRelativePath,
                                     maximumScanBytes: Int) throws -> Bool {
         guard let offset = try reader.findASCII("<tw-storydata", in: path,
                                                 maximumBytes: maximumScanBytes),

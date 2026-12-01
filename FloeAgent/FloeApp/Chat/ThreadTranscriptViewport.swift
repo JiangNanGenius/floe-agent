@@ -20,6 +20,7 @@ struct ThreadTranscriptUpdates: Equatable {
     let eventCount: Int
     let messageCount: Int
     let isRunning: Bool
+    var latestRowID: String? = nil
 }
 
 /// Shared iPad and Mac message viewport. The host supplies rows and their
@@ -44,7 +45,7 @@ struct ThreadTranscriptViewport<Rows: View>: View {
     @State private var earlierRequest: UUID?
     @State private var showsReturnToLatest = false
 
-    private var latestAnchor: String { "thread-latest-anchor" }
+    private var latestAnchor: String { "thread-latest-anchor.\(updates.latestRowID ?? "empty")" }
 
     private struct ScrollMetrics: Equatable {
         let offset: Double
@@ -69,6 +70,8 @@ struct ThreadTranscriptViewport<Rows: View>: View {
                 }
                 .accessibilityIdentifier("thread.messages.viewport")
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
+                .defaultScrollAnchor(latestFollow.followsLatest && !isUserScrolling && !searchIsActive ? .bottom : nil,
+                                     for: .sizeChanges)
                 .onScrollPhaseChange { old, phase in
                     if phase == .interacting, old != .interacting { activityDemand &+= 1 }
                     isUserScrolling = phase == .tracking || phase == .interacting || phase == .decelerating
@@ -79,8 +82,10 @@ struct ThreadTranscriptViewport<Rows: View>: View {
                                   latestOffset: geometry.contentSize.height + geometry.contentInsets.bottom
                                     - geometry.containerSize.height)
                 } action: { old, new in
-                    latestFollow.observe(offset: new.offset, bottomDistance: new.bottomDistance,
-                                         userScrolling: isUserScrolling)
+                    var follow = latestFollow
+                    follow.observe(previousOffset: old.offset, offset: new.offset, bottomDistance: new.bottomDistance,
+                                   userScrolling: isUserScrolling)
+                    if follow != latestFollow { latestFollow = follow }
                     showsReturnToLatest = latestFollow.isAwayFromLatest && !latestFollow.followsLatest
                     // A queue panel or a larger composer can shrink the viewport
                     // without changing the content height.

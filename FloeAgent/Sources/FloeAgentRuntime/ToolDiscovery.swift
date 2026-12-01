@@ -226,8 +226,12 @@ enum ToolDiscovery {
             let shell = descriptors.filter { $0.name == "exec.shell" }
             return lifecycle + shell
         }
-        if operationNames.isEmpty,
-           ["port", "forward", FloeL10n.l("runtime.tool_discovery.port"), FloeL10n.l("runtime.tool_discovery.forward")].contains(where: query.contains),
+        // English substrings such as imPORT/export also occur in every editor.
+        // A request to export a document or media must reach its native tools.
+        let words = query.split { !$0.isASCII || !$0.isLetter }
+        let portRequest = words.contains("port") || words.contains("ports") || query == "forward"
+            || query.contains("端口") || query == "转发" || words.contains("forwarding") && words.contains("tcp")
+        if operationNames.isEmpty, portRequest,
            let ports = descriptors.first(where: { $0.name == "linux.port" }) {
             return [ports] + descriptors.filter { $0.name == "environment.linuxStatus" || $0.name == "exec.localService" }
         }
@@ -432,7 +436,7 @@ enum ToolDiscovery {
             let interpreterMentions = ["exec.shell", "shell.open"]
                 .filter { names.contains($0) }
                 .map(n)
-            var line = "Offered native media capabilities: \(examples). They run on-device through Apple frameworks or through the app's configured model route, not through the emulated guest; a Linux guest has no GPU passthrough. The choice of route belongs to the task and the model: offer these capabilities, state their real limits, and let the model choose. "
+            var line = "Offered native media capabilities: \(examples). They run on-device through Apple frameworks or through the app's configured model route, not through the emulated guest. The choice of route belongs to the task and the model: offer these capabilities, state their real limits, and let the model choose. "
             if interpreterMentions.isEmpty {
                 line += "No general interpreter is offered on this turn."
             } else {
@@ -448,6 +452,9 @@ enum ToolDiscovery {
         }
         if names.contains("audio.inspect") {
             lines.append("For direct waveform observation, use \(n("audio.inspect")) on an authorized workspace audio file. It returns actual decoded per-channel min/max/RMS bins, exact frame/time coverage and source SHA; the default covers at most the first 30 seconds. Request explicit windows for the rest. These unweighted PCM measurements are not speech/content recognition, proof of clipping, or standard LUFS. Use the actual result limits rather than claiming you heard the file.")
+        }
+        if names.contains("audio.exportWaveform") {
+            lines.append("For a downloadable waveform image or visual inspection of an existing workspace audio file, use \(n("audio.exportWaveform")). It decodes the audio natively and returns the PNG and image evidence.")
         }
         if names.contains("audio.synthesize") {
             lines.append("For file transcription or generated speech, use the configured audio tools. Call \(n("audio.services")) to read available local/cloud services and the assistant-only preference; never guess an unavailable service or change the ordinary read-aloud voice. Return the generated audio artifact or file receipt in the final response so the user can play or save it.")

@@ -34,9 +34,15 @@ struct WorkspaceIDEView: View {
     private let root: URL?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.gameIDERunExtensionProvider) private var gameRunProvider
     @State private var gameRunExtension: IDEProjectRunExtension?
     @State private var gameRunRequest: GameIDEGameRunRequest?
+    /// Read-only game recognition of the pinned root; it only drives whether
+    /// the Run affordance renders. `nil` until the bounded probe finishes
+    /// (or the view disappears mid-probe); tap-time `prepare`/`resolve` stay
+    /// the only path that can create a session or run.
+    @State private var gameRootRecognition: IDEGameRootRecognition?
     @State private var gameLookupTask: Task<Void, Never>?
     @State private var gameLookupGeneration: UInt64 = 0
     @State private var gameOwnedSession: GameWorkspaceSession?
@@ -68,6 +74,7 @@ struct WorkspaceIDEView: View {
         min(300, max(200, availableWidth * 0.3))
     }
     @State private var forwardedInitialNativeTextPath = false
+    @State private var workspaceVideoRouteGeneration = UUID()
     /// In-flight Office share snapshot. The owning tab session reclaims it on
     /// dismiss via `finishSaveCopy()`.
     @State private var officeShareSnapshot: DocumentExportSnapshot?
@@ -90,7 +97,10 @@ struct WorkspaceIDEView: View {
         self.root = center.currentRootURL
         let workbench = IDEWorkbenchState(files: center.fileService)
         _state = StateObject(wrappedValue: workbench)
-        _tabs = StateObject(wrappedValue: IDEWorkspaceTabStore(initialRelativePath: initialRelativePath))
+        let possibleVideo = initialRelativePath.map {
+            WorkspaceFileRouter.isWorkspaceVideoProjectPath($0, workspaceID: center.currentWorkspace?.id)
+        } ?? false
+        _tabs = StateObject(wrappedValue: IDEWorkspaceTabStore(initialRelativePath: possibleVideo ? nil : initialRelativePath))
         let sourceControl = center === center.environment.workspaceCenter
             ? center.environment.sourceControlCenter
             : SourceControlCenter(environment: center.environment, workspaceCenter: center)
@@ -142,7 +152,7 @@ struct WorkspaceIDEView: View {
                                 onOpenFile: { openRoutedPath($0) }
                             )
                             .frame(width: resolvedSidebarWidth(availableWidth: geometry.size.width))
-                            .transition(.move(edge: .leading).combined(with: .opacity))
+                            .transition(FloeTheme.panelTransition(from: .leading, reduceMotion: reduceMotion))
                             Divider()
                         }
                         VStack(spacing: 0) {
@@ -152,6 +162,7 @@ struct WorkspaceIDEView: View {
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                             if showsTerminal, let terminalOwner {
                                 bottomPanel(terminalOwner, availableHeight: geometry.size.height)
+                                    .transition(FloeTheme.panelTransition(from: .bottom, reduceMotion: reduceMotion))
                             }
                             IDEStatusBar(
                                 sourceControl: sourceControlCenter,
@@ -159,12 +170,13 @@ struct WorkspaceIDEView: View {
                                 dirtyBuffers: state.nativeText.dirtyPaths.count
                             )
                         }
+                        .animation(FloeTheme.panelAnimation(reduceMotion: reduceMotion), value: showsTerminal)
                     }
                     .overlay(alignment: .leading) {
-                        if let sidebar, sizeClass == .compact {
-                            IDESidebarDrawer(onDismiss: { self.sidebar = nil }) {
+                        if sizeClass == .compact {
+                            IDESidebarDrawer(mode: sidebar, onDismiss: { self.sidebar = nil }) { mode in
                                 IDESidebar(
-                                    mode: sidebar,
+                                    mode: mode,
                                     center: center,
                                     sourceControl: sourceControlCenter,
                                     workspaceID: workspaceID,
@@ -179,12 +191,16 @@ struct WorkspaceIDEView: View {
                             }
                         }
                     }
+                    .animation(FloeTheme.panelAnimation(reduceMotion: reduceMotion), value: sidebar != nil)
                     }
                 } else { ContentUnavailableView("ide.workspace.unavailable", systemImage: "folder.badge.questionmark") }
             }
             .navigationTitle(workspaceName)
             .navigationBarTitleDisplayMode(.inline)
-            .onAppear { seedInitialSidebar() }
+            .onAppear {
+                seedInitialSidebar()
+                probeGameRootIfNeeded()
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button { requestCloseIDE() } label: {
@@ -193,13 +209,14 @@ struct WorkspaceIDEView: View {
                     .accessibilityIdentifier("workspace.ide.close")
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button { presentRun() } label: {
-                        Label(IDELanguageRunText.t("运行", "Run"), systemImage: "play.fill")
+                    if runVisible {
+                        Button { presentRun() } label: {
+                            Label(IDELanguageRunText.t("运行", "Run"), systemImage: "play.fill")
+                        }
+                        .frame(minWidth: 44, minHeight: 44)
+                        .disabled(gameLookupTask != nil || root == nil || center.currentWorkspace?.id != workspaceID)
+                        .accessibilityIdentifier("workspace.ide.run")
                     }
-                    .frame(minWidth: 44, minHeight: 44)
-                    .disabled(gameLookupTask != nil || root == nil || center.currentWorkspace?.id != workspaceID
-                              || (projectRunExtension == nil && gameRunProvider == nil && state.activePath == nil))
-                    .accessibilityIdentifier("workspace.ide.run")
                     Button { Task { if await saveAllSurfaces() { onSaved() } } } label: {
                         Label("ide.save.all", systemImage: "square.and.arrow.down")
                     }.disabled(!state.canSave).accessibilityIdentifier("workspace.ide.save").keyboardShortcut("s", modifiers: .command)
@@ -211,7 +228,9 @@ struct WorkspaceIDEView: View {
                     // Files, search, source control and the terminal live in
                     // the persistent left activity rail and bottom panel, so
                     // the compact top bar only keeps the high-frequency run,
-                    // save and routed-surface actions.
+                    // save and routed-surface actions. Run only renders for a
+                    // genuine target (recognized game or runnable file), so
+                    // an unrelated workspace never shows a dead play glyph.
                 }
                 // The IDE text editor is native Swift/UIKit only; there is no
                 // Web/Monaco text kernel or kernel-switch entry, and no
@@ -221,6 +240,7 @@ struct WorkspaceIDEView: View {
         }
         .interactiveDismissDisabled(state.saving || hasOfficeEdits || state.nativeText.hasDirty || gameLookupTask != nil)
         .onDisappear {
+            workspaceVideoRouteGeneration = UUID()
             if gameRunRequest == nil {
                 gameLookupGeneration &+= 1
                 gameLookupTask?.cancel()
@@ -228,8 +248,11 @@ struct WorkspaceIDEView: View {
         }
         .onChange(of: center.currentWorkspace?.id) { _, _ in
             if !pinnedWorkspaceIsCurrent {
+                workspaceVideoRouteGeneration = UUID()
                 gameLookupGeneration &+= 1
                 gameLookupTask?.cancel()
+            } else {
+                probeGameRootIfNeeded()
             }
         }
         .fullScreenCover(item: $gameRunRequest) { request in
@@ -654,6 +677,45 @@ struct WorkspaceIDEView: View {
 
     // MARK: - Actions
 
+    /// The Run affordance's visibility for the pinned workspace. An explicit
+    /// project extension (a game project's own IDE) always runs; a recognized
+    /// game root runs through its chooser/run flow without a text selection;
+    /// any other workspace only offers the real language runner, which needs
+    /// an active file with a runnable type — so an ordinary workspace that
+    /// merely contains index.html never shows a play button that would
+    /// silently do nothing, and unsupported active files (plain text, docs)
+    /// do not present it either. While the bounded recognition probe runs,
+    /// nothing runnable is selected, so the item stays hidden; genuine games
+    /// resolve to `.recognized` and keep their run entry in this toolbar.
+    private var runVisible: Bool {
+        if projectRunExtension != nil { return true }
+        if gameRootRecognition == .recognized { return true }
+        guard let path = state.activePath, !path.isEmpty else { return false }
+        return IDELanguageRunPolicy.definition(forRelativePath: path) != nil
+            && IDELanguageRunPolicy.isSafeWorkspaceRelativePath(path)
+    }
+
+    /// Probes the pinned root once per IDE presentation so the Run affordance
+    /// can tell a genuine game workspace from an unrelated one. The bounded
+    /// read never creates a session, owner or run; tap-time
+    /// `prepare`/`resolve` stay the only run path and re-verify everything.
+    private func probeGameRootIfNeeded() {
+        guard gameRootRecognition == nil,
+              gameLookupTask == nil,
+              projectRunExtension == nil,
+              let provider = gameRunProvider,
+              pinnedWorkspaceIsCurrent,
+              root != nil else { return }
+        gameLookupGeneration &+= 1
+        let epoch = gameLookupGeneration
+        gameLookupTask = Task { @MainActor in
+            defer { if gameLookupGeneration == epoch { gameLookupTask = nil } }
+            let result = await provider.recognize(center)
+            guard !Task.isCancelled, gameLookupGeneration == epoch, pinnedWorkspaceIsCurrent else { return }
+            gameRootRecognition = result
+        }
+    }
+
     /// The run controller is created once per pinned workspace and reuses the
     /// same pinned values for every dispatch. A successful dispatch asks the
     /// IDE to reveal the run-owned output surface inside the same presentation —
@@ -716,7 +778,7 @@ struct WorkspaceIDEView: View {
 
     private func toggleTerminal() {
         if showsTerminal {
-            withAnimation(.snappy) { showsTerminal = false }
+            showsTerminal = false
         } else {
             openTerminalPanel()
         }
@@ -748,7 +810,7 @@ struct WorkspaceIDEView: View {
             // conversation.
             displayOwner = center.environment.localLinuxDisplays.owner(conversationID: nil, workspaceRoot: root)
         }
-        withAnimation(.snappy) { showsTerminal = true }
+        showsTerminal = true
     }
 
     /// True only while the app's current workspace is the one this IDE was
@@ -771,7 +833,7 @@ struct WorkspaceIDEView: View {
                     .font(.caption.weight(.semibold))
                 Spacer(minLength: 0)
                 Button {
-                    withAnimation(.snappy) { showsTerminal = false }
+                    showsTerminal = false
                 } label: {
                     Image(systemName: "chevron.down")
                         .frame(width: FloeTheme.minimumTarget, height: FloeTheme.minimumTarget)
@@ -818,6 +880,35 @@ struct WorkspaceIDEView: View {
     /// native buffer; PDF/Office and other typed documents use their typed
     /// outer tab. Text editing is native-only.
     private func openRoutedPath(_ path: String) {
+        workspaceVideoRouteGeneration = UUID()
+        let generation = workspaceVideoRouteGeneration
+        if WorkspaceFileRouter.isWorkspaceVideoProjectPath(path, workspaceID: workspaceID), workspaceID != nil {
+            Task {
+                do {
+                    let scope = try WorkspaceFileActionScope(center: center)
+                    let classification = try await StudioWorkspaceVideoService.classifyVideoPathForNativeUI(
+                        relativePath: path, center: center, expectedScope: scope, environment: center.environment)
+                    try scope.validate(center)
+                    guard generation == workspaceVideoRouteGeneration, scope.workspaceID == workspaceID else { return }
+                    switch classification {
+                    case .verified:
+                        tabs.openVerifiedWorkspaceDocument(relativePath: path)
+                    case .unavailableBound:
+                        routingNotice = IDELanguageRunText.t("作品暂时无法打开，请检查原文件。", "This work cannot be opened. Check the original file.")
+                    case .unbound:
+                        openOrdinaryRoutedPath(path)
+                    }
+                } catch {
+                    guard generation == workspaceVideoRouteGeneration else { return }
+                    routingNotice = error.localizedDescription
+                }
+            }
+            return
+        }
+        openOrdinaryRoutedPath(path)
+    }
+
+    private func openOrdinaryRoutedPath(_ path: String) {
         switch WorkspaceTextPolicy.kind(forPath: path) {
         case .text, .code, .unknown:
             openNativeText(path)
@@ -850,6 +941,10 @@ struct WorkspaceIDEView: View {
 
     /// Opens the path the IDE was launched with in the surface that owns it.
     private func openInitialPath(_ path: String) {
+        if WorkspaceFileRouter.isWorkspaceVideoProjectPath(path, workspaceID: workspaceID), workspaceID != nil {
+            openRoutedPath(path)
+            return
+        }
         switch WorkspaceTextPolicy.kind(forPath: path) {
         case .text, .code, .unknown:
             guard IDENativeTextPolicy.supportsNativeEditing(path),

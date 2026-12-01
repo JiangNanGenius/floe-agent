@@ -232,7 +232,11 @@ struct MediaV2CaptionInspector: View {
         Task { do { _ = try await session.performTool("video.caption", input: input) } catch { session.diagnostic = error.localizedDescription } }
     }
     private func export(_ format: MediaV2SubtitleCodec.Format) {
-        do { exported = try session.exportCaptions(format) } catch { session.diagnostic = error.localizedDescription }
+        Task {
+            do { exported = try await session.exportCaptions(format) }
+            catch is CancellationError { }
+            catch { session.diagnostic = error.localizedDescription }
+        }
     }
 }
 

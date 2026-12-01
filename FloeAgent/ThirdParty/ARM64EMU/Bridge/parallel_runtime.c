@@ -38,11 +38,11 @@ typedef struct AEParallel {
     AESession *session;
     pthread_mutex_t mutex;
     pthread_cond_t changed;
-    bool mutex_ready,condition_ready,active,closing,shutdown;
+    bool mutex_ready,condition_ready,active,closing,shutdown,poll_needs_wake;
     atomic_bool abort_run;
     _Atomic u64 tlbi_epoch;
     u64 deadline,remaining,executed,progress;
-    unsigned next_hart;
+    unsigned next_hart, next_mailbox;
     AEParallelCallbacks callbacks;
     AEHart *hart;
     atomic_uint in_pd,max_in_pd;
@@ -74,15 +74,23 @@ static u64 thread_cpu_ns(void){
     struct timespec t;if(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&t))return 0;
     return (u64)t.tv_sec*1000000000ULL+(u64)t.tv_nsec;
 }
+static void wake_coordinator(AEParallel *p){
+    AESession *s=p->session;
+    if(!s->wake_pipe_ready)return;
+    unsigned char byte=0;ssize_t written;
+    do { written=write(s->wake_pipe[1],&byte,1); } while(written<0&&errno==EINTR);
+    if(written==1||(written<0&&errno==EAGAIN))p->poll_needs_wake=false;
+}
 static void changed(AEParallel *p){
     p->progress++;pthread_cond_broadcast(&p->changed);
-    /* The coordinator now parks in poll(2), not only p->changed. Publish
-     * every worker/RPC transition to that same wait set. The pipe lifetime
-     * covers all workers, writes are nonblocking and need no session lock
-     * (taking it under p->mutex would invert the control-side lock order).
-     * EAGAIN already means an unread wake is pending. */
-    AESession *s=p->session;
-    if(s->wake_pipe_ready){unsigned char byte=0;(void)write(s->wake_pipe[1],&byte,1);}
+    wake_coordinator(p);
+}
+static void notify_hart_progress(AEParallel *p){
+    p->progress++;pthread_cond_broadcast(&p->changed);
+    /* The mutex pairs the poll arm with this publication. If the coordinator
+     * is processing work, its next pass sees new mailbox requests and completed
+     * tickets directly. One byte is enough to wake a coordinator in poll(). */
+    if(p->poll_needs_wake)wake_coordinator(p);
 }
 static void enter_pd(AEHart *h){
     AEParallel *p=h->parallel;unsigned n=atomic_fetch_add_explicit(&p->in_pd,1,memory_order_relaxed)+1;
@@ -204,7 +212,7 @@ static void publish_irq(Machine *m,unsigned i,bool level){
 static AERPC rpc(CPU *c,AERPC request){
     AEHart *h=current(c);AEParallel *p=h->parallel;
     leave_pd(h);pthread_mutex_lock(&p->mutex);
-    request.state=MAIL_PENDING;h->request=request;changed(p);
+    request.state=MAIL_PENDING;h->request=request;notify_hart_progress(p);
     while(h->request.state!=MAIL_DONE){
         apply_epoch_locked(h);
         if(h->request.state!=MAIL_DONE)pthread_cond_wait(&h->condition,&p->mutex);
@@ -344,7 +352,7 @@ static void *hart_main(void *argument){
          * instruction returns. Preserve the new pending boot across that end. */
         if(!h->reset_pending)atomic_store_explicit(&h->power,c->power,memory_order_release);
         h->busy=false;h->await_yield=false;atomic_store_explicit(&h->ack_epoch,atomic_load(&p->tlbi_epoch),memory_order_release);
-        changed(p);pthread_mutex_unlock(&p->mutex);ae_parallel_test_boundary(c,5);pthread_mutex_lock(&p->mutex);
+        notify_hart_progress(p);pthread_mutex_unlock(&p->mutex);ae_parallel_test_boundary(c,5);pthread_mutex_lock(&p->mutex);
     }
     pthread_mutex_unlock(&p->mutex);ae_parallel_test_boundary(c,6);cpu_debug_release();ae_fp_unbind();ae_current=NULL;worker=NULL;return NULL;
 }
@@ -441,7 +449,13 @@ static int grant(AEParallel *p){
     p->next_hart=m->next_hart;return 0;
 }
 static int pending(AEParallel *p){
-    for(unsigned i=0;i<p->session->machine.ncpus;i++)if(p->hart[i].request.state==MAIL_PENDING)return (int)i;
+    unsigned count=p->session->machine.ncpus;
+    unsigned i=p->next_mailbox;
+    for(unsigned n=0;n<count;n++){
+        if(i>=count)i=0;
+        if(p->hart[i].request.state==MAIL_PENDING)return (int)i;
+        ++i;
+    }
     return -1;
 }
 static void close_run(AEParallel *p){
@@ -474,6 +488,8 @@ static AEParallelResult parallel_epoch(AESession *s,u64 max_ns,u64 max_insn,cons
     for(;;){
         int index=pending(p);
         if(index>=0){
+            /* One busy hart cannot repeatedly jump ahead of another ready mailbox. */
+            p->next_mailbox=(unsigned)index+1;
             AEHart *h=&p->hart[index];AERPC r=h->request;h->request.state=MAIL_SERVICING;
             pthread_mutex_unlock(&p->mutex);service(p,(unsigned)index,&r);pthread_mutex_lock(&p->mutex);
             r.state=MAIL_DONE;h->request=r;if(r.type==RPC_BUS&&r.bus.yield)h->await_yield=true;pthread_cond_signal(&h->condition);continue;
@@ -490,10 +506,12 @@ static AEParallelResult parallel_epoch(AESession *s,u64 max_ns,u64 max_insn,cons
         pthread_mutex_lock(&s->mutex);result.observed_sequence=s->sequence;
         size_t room=s->channels[0].output.cap-s->channels[0].output.count;pthread_mutex_unlock(&s->mutex);
         m->io_poll_due=0;fn->tick(m);
-        bool io_work=false;
+        bool io_work=false,block_work=false;
         if(!defer_dma&&!atomic_load_explicit(&s->stop,memory_order_acquire)&&!m->host_error&&!m->system_off&&!m->system_reset){
         if(fwcfg_has_work(m->fwcfg)){fn->fw_service(m->fwcfg,4096);io_work=true;}
-        else for(int i=0;i<m->n_blk;i++)if(virtio_blk_has_work(m->blk[i])){fn->blk_service(m->blk[i]);io_work=true;break;}
+        else for(int i=0;i<m->n_blk;i++)if(virtio_blk_has_work(m->blk[i])){
+            fn->blk_service(m->blk[i]);io_work=true;block_work=true;break;
+        }
         /* Same coordinator ownership and the same defer_dma protection as blk:
          * guest memory, used ring and IRQ publication happen here, never on a
          * renderer thread. */
@@ -537,8 +555,13 @@ static AEParallelResult parallel_epoch(AESession *s,u64 max_ns,u64 max_insn,cons
             pthread_mutex_lock(&p->mutex);
             continue;
         }
-        if(io_work)continue;
+        /* Let a runnable hart consume a completed block request while more
+         * batches are queued. Draining the entire queue first can spend the
+         * slice without granting any CPU work. Keep pending DMA on the
+         * coordinator, and retain the quiescence and shutdown checks above. */
+        if(io_work&&!block_work)continue;
         int error=grant(p);if(error){result.error=error;close_run(p);continue;}
+        if(io_work)continue;
         if(!busy(p)){
             /* All private state is now quiet. No periodic per-hart timeout:
              * external wait uses earliest actual timer/RTC/control/IO event. */
@@ -547,6 +570,7 @@ static AEParallelResult parallel_epoch(AESession *s,u64 max_ns,u64 max_insn,cons
             result.reason=FLOE_AE_PARKED;close_run(p);continue;
         }
         u64 observed_progress=p->progress,deadline_snapshot=p->deadline;
+        p->poll_needs_wake=true;
         pthread_mutex_unlock(&p->mutex);u64 timer=timer_next_event_ns(m),now=ae_now_ns();
         ae_parallel_test_boundary(NULL,4);
         /* Hart-busy readiness wait: at least one hart executes, so sleep
@@ -576,6 +600,7 @@ static AEParallelResult parallel_epoch(AESession *s,u64 max_ns,u64 max_insn,cons
          * is inside the backend concurrently. */
         bool pipe_ready=ae_net_wait_park(ps,un,wait_ns);
         pthread_mutex_lock(&p->mutex);
+        p->poll_needs_wake=false;
         if(pipe_ready)ae_wake_drain(ps);
         /* A worker/RPC/control change between observation and wait cannot be
          * consumed by the old condition signal. Re-enter the full predicates. */

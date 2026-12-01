@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #if canImport(UIKit)
 import AVKit
+import FloeCore
 import SwiftUI
 import UniformTypeIdentifiers
 import FloeWorkbench
@@ -165,7 +166,9 @@ struct MediaV2Workspace: View {
                     Button(WorkbenchText.t("导出图片…", "Export image…")) { showingImageExport = true }
                 } else { Button(WorkbenchText.t("导出 MP4", "Export MP4")) { session.export() } }
                 Button(WorkbenchText.t("完整工程包", "Complete original")) { exchange(.original) }
-                Button(WorkbenchText.t("引用工程包", "Referenced original")) { exchange(.references) }
+                if !session.store.hasWritePermitProvider {
+                    Button(WorkbenchText.t("引用工程包", "Referenced original")) { exchange(.references) }
+                }
                 if session.project.kind == .image {
                     Button("OpenRaster (.ora)") { exchange(.ora) }
                     Button("Photoshop (.psd)") { exchange(.psd) }
@@ -387,7 +390,7 @@ struct MediaV2Workspace: View {
             Button(WorkbenchText.t("清除顶点", "Clear vertices"), systemImage: "trash") { session.polygonPoints = [] }
                 .disabled(session.polygonPoints.isEmpty)
         } label: {
-            Label(WorkbenchText.t("顶点 \(session.polygonPoints.count)", "Vertices \(session.polygonPoints.count)"),
+            Label(FloeL10n.l("app.media_v2_workspace.vertices", session.polygonPoints.count),
                   systemImage: "point.3.connected.trianglepath.dotted")
                 .font(.callout).frame(minHeight: 44)
         }.accessibilityIdentifier("media.v2.selection.polygon")
