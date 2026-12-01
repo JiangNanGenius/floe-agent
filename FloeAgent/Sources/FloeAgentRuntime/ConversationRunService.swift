@@ -580,23 +580,6 @@ public actor ConversationRunService {
         }
     }
 
-    private func handleBackgroundApproval(_ waiting: AgentState.WaitingApproval?) async {
-        if waiting != nil, isTerminal(latestState) { return }
-        let prior = backgroundApproval
-        backgroundApproval = waiting
-        if let waiting {
-            eventChannel.yield(.approvalRequested(ApprovalRequestSnapshot(toolCall: waiting.toolCall,
-                reason: waiting.reason, requestedAt: waiting.requestedAt)))
-            _ = await appendEventReliably(runID: runID, kind: .approval,
-                payloadJSON: Self.approvalPayload(waiting), boundary: "backgroundApprovalRequest",
-                completionCritical: true)
-        } else if prior != nil {
-            // This is only a presentation change. The real approval receipt
-            // is published by the dispatch/audit path after persistence.
-            eventChannel.yield(.stateChanged(Self.harnessState(latestState)))
-        }
-    }
-
     /// Current live snapshot for the UI.
     public func snapshot() -> Snapshot {
         let pendingApproval: AgentState.WaitingApproval?
