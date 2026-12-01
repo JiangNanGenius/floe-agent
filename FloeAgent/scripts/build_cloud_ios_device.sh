@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "${1:-$(dirname "$0")/..}"
 
 : "${RUNNER_TEMP:?requires an isolated cloud runner}"
 : "${SOURCE_SHA:?requires the frozen source SHA}"
@@ -15,8 +15,10 @@ brew install xcodegen automake cmake ninja
 xcodebuild -downloadComponent MetalToolchain
 python3 scripts/prime_shell_artifact_cache.py --cache-dir "$FLOE_SPM_CACHE_ROOT/artifacts"
 bash scripts/bootstrap_native_components.sh
-env -u FLOECAD_LOCAL_RELINK python3 ThirdParty/FloeCADKit/bootstrap.py
-env -u FLOECAD_LOCAL_RELINK python3 ThirdParty/FloeCADKit/bootstrap.py --release-check
+cad_developer=/Applications/Xcode_27.1.app/Contents/Developer
+DEVELOPER_DIR="$cad_developer" xcodebuild -version | grep -Fx 'Build version 27A9275'
+env -u FLOECAD_LOCAL_RELINK DEVELOPER_DIR="$cad_developer" python3 ThirdParty/FloeCADKit/bootstrap.py
+env -u FLOECAD_LOCAL_RELINK DEVELOPER_DIR="$cad_developer" python3 ThirdParty/FloeCADKit/bootstrap.py --release-check
 python3 scripts/fonts/fetch_fonts.py --check || python3 scripts/fonts/fetch_fonts.py
 python3 scripts/fonts/fetch_fonts.py --check
 bash scripts/gen_project.sh

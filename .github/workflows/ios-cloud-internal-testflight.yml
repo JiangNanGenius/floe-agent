@@ -125,7 +125,10 @@ jobs:
         test "$(python3 -c 'import re; print(re.search(r"CURRENT_PROJECT_VERSION: \"([0-9]+)\"", open("project.yml").read()).group(1))')" = "$APP_BUILD"
 
     - name: Build native inputs and compile the device app
-      run: bash scripts/build_cloud_ios_device.sh
+      run: |
+        set -euo pipefail
+        git show "$GITHUB_SHA:FloeAgent/scripts/build_cloud_ios_device.sh" > "$RUNNER_TEMP/build_cloud_ios_device.sh"
+        bash "$RUNNER_TEMP/build_cloud_ios_device.sh" "$PWD"
 
     - name: Prepare the source-bound archive and validate the encrypted recovery recipient
       if: inputs.operation == 'internal-testflight'
