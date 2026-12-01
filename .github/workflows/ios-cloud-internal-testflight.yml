@@ -80,7 +80,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && github.repository == 'JiangNanGenius/floe-agent' && github.ref == 'refs/heads/main' && inputs.operation != 'check-version'
     needs: focused-tests
     runs-on: xcode-27
-    timeout-minutes: 210
+    timeout-minutes: 300
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       GH_TOKEN: ${{ github.token }}
@@ -144,6 +144,26 @@ jobs:
         path: ${{ runner.temp }}/floe-simulation-cache
         key: ${{ steps.simulation-cache.outputs.cache-primary-key }}
 
+    - name: Rebuild the reviewed shell and text privacy frameworks
+      if: inputs.operation == 'internal-testflight'
+      run: |
+        set -euo pipefail
+        python3 scripts/privacy-rebuild/rebuild_shell_frameworks.py \
+          --source-cache "$RUNNER_TEMP/floe-privacy-source" \
+          --derived-data "$RUNNER_TEMP/floe-privacy-derived" \
+          --output "$RUNNER_TEMP/floe-privacy-frameworks"
+        test -s "$RUNNER_TEMP/floe-privacy-frameworks/PROVENANCE.json"
+        privacy_products="$RUNNER_TEMP/floe-privacy-derived/Build/Products/Release-iphoneos"
+        for target in shell text; do
+          binary="$RUNNER_TEMP/floe-privacy-frameworks/$target.framework/$target"
+          symbols="$privacy_products/$target.framework.dSYM"
+          binary_uuid="$(xcrun dwarfdump --uuid "$binary" | awk '/^UUID:/ {print $2}')"
+          symbol_uuid="$(xcrun dwarfdump --uuid "$symbols" | awk '/^UUID:/ {print $2}')"
+          [[ "$binary_uuid" =~ ^[0-9A-F-]{36}$ ]]
+          test "$binary_uuid" = "$symbol_uuid"
+        done
+        echo "FLOE_PRIVACY_REBUILT_FRAMEWORKS=$RUNNER_TEMP/floe-privacy-frameworks" >> "$GITHUB_ENV"
+
     - name: Compile the Xcode 27.2 device app
       run: bash "$RUNNER_TEMP/build_cloud_ios_device.sh" build "$PWD"
 
@@ -155,7 +175,13 @@ jobs:
       run: |
         set -euo pipefail
         mkdir -p ../Local/Artifacts
-        python3 scripts/package_local_device.py --products "$RUNNER_TEMP/FloeCloudDeviceDerivedData/Build/Products/Release-iphoneos" \
+        products="$RUNNER_TEMP/FloeCloudDeviceDerivedData/Build/Products/Release-iphoneos"
+        privacy_products="$RUNNER_TEMP/floe-privacy-derived/Build/Products/Release-iphoneos"
+        for target in shell text; do
+          symbols="$privacy_products/$target.framework.dSYM"
+          ditto "$symbols" "$products/$(basename "$symbols")"
+        done
+        python3 scripts/package_local_device.py --products "$products" \
           --source "$SOURCE_SHA" --qualification cloud-xcode-27.2-focused
         transport="../Local/Artifacts/build$APP_BUILD/local-device.zip"
         test -s "$transport"
@@ -191,6 +217,46 @@ jobs:
         path: |
           ${{ runner.temp }}/FloeUnsignedDevice.cms
           ${{ runner.temp }}/FloeNativeInputs.cms
+
+    - name: Seal a compiled-device recovery if archive normalization fails
+      if: ${{ inputs.operation == 'internal-testflight' && failure() && steps.secure_recipient.outcome == 'failure' }}
+      id: raw_device_recovery
+      env:
+        SECURE_TESTFLIGHT: ${{ inputs.secure_testflight }}
+      run: |
+        set -euo pipefail
+        umask 077
+        stage="$RUNNER_TEMP/FloeRawDeviceRecovery"
+        mkdir -p "$stage/symbols"
+        products="$RUNNER_TEMP/FloeCloudDeviceDerivedData/Build/Products/Release-iphoneos"
+        apps=("$products"/*.app)
+        test "${#apps[@]}" = 1 && test -d "${apps[0]}"
+        ditto "${apps[0]}" "$stage/$(basename "${apps[0]}")"
+        for symbols in "$products"/*.dSYM; do
+          test -d "$symbols"
+          ditto "$symbols" "$stage/symbols/$(basename "$symbols")"
+        done
+        ditto "$RUNNER_TEMP/native-input-manifests" "$stage/native-input-manifests"
+        ditto "$FLOE_PRIVACY_REBUILT_FRAMEWORKS" "$stage/rebuilt-frameworks"
+        printf '%s\n' "source=$SOURCE_SHA" "tag=$RELEASE_TAG" "build=$APP_BUILD" \
+          'xcode=27B52' 'sdk=iphoneos27.2' "run=$GITHUB_RUN_ID" > "$stage/source.txt"
+        ditto -c -k --keepParent "$stage" "$RUNNER_TEMP/FloeRawDeviceRecovery.zip"
+        ARTIFACT_SHA256="$(shasum -a 256 "$RUNNER_TEMP/FloeRawDeviceRecovery.zip" | cut -d ' ' -f1)"
+        export ARTIFACT_SHA256
+        cp ../.github/scripts/secure_testflight_artifact.py "$RUNNER_TEMP/"
+        python3 "$RUNNER_TEMP/secure_testflight_artifact.py" validate
+        openssl cms -encrypt -binary -aes256 -outform DER -in "$RUNNER_TEMP/FloeRawDeviceRecovery.zip" \
+          -out "$RUNNER_TEMP/FloeRawDeviceRecovery.cms" "$RUNNER_TEMP/FloeTestFlightRecipient/recipient.pem"
+
+    - name: Retain only encrypted raw recovery after a packaging failure
+      if: ${{ inputs.operation == 'internal-testflight' && always() && steps.raw_device_recovery.outcome == 'success' }}
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: secure-raw-device-${{ inputs.tag }}
+        retention-days: 14
+        if-no-files-found: error
+        compression-level: 0
+        path: ${{ runner.temp }}/FloeRawDeviceRecovery.cms
 
     - name: Install App Store Connect API key
       if: inputs.operation == 'internal-testflight'
