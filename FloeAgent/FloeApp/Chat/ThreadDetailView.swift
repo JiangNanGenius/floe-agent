@@ -44,11 +44,13 @@ struct ThreadScrollRequest: Equatable {
     let messageID: UUID
 }
 
-/// A user-selected context staged for review in the regular composer; never auto-sends.
+/// A user-selected context normally staged for review. A focused action may
+/// explicitly request one immediate send without consuming an existing draft.
 struct ThreadComposerInput: Identifiable {
     let id = UUID()
     let text: String
     let attachments: [AttachmentRef]
+    var sendImmediately = false
 }
 
 /// The canonical thread: messages + run events for one conversation.
@@ -65,13 +67,16 @@ struct ThreadDetailView: View {
     /// A pending scroll to an exact message (in-chat find or a global-search
     /// jump). A fresh token makes repeated requests to the same row real.
     @State private var scrollRequest: ThreadScrollRequest?
+    @State private var importedDeviceHistoryRevision: UInt64 = 0
     @State private var scheduleDetail: ScheduleDetailRequest?
     @EnvironmentObject private var router: AppRouter
     @EnvironmentObject private var designEntryState: DesignEntryStateCenter
+    @State private var globalApproval: AgentMode = .human
     @EnvironmentObject private var environment: AppEnvironment
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.showsComposerBrowserPreview) private var showsComposerBrowserPreview
     @Environment(\.helpSceneID) private var helpSceneID
     @Environment(\.helpSettingsOpenAction) private var helpSettingsOpenAction
     @State private var imagePlaygroundHostID = UUID().uuidString
@@ -97,6 +102,7 @@ struct ThreadDetailView: View {
     /// view while the transition is in flight.
     @State private var presentedUsageSummary: ThreadUsageSummary?
     @State private var selectedImportantFile: ImportantFileShortcut?
+    @State private var selectedGame: ChatGameProjectLink?
     @State private var selectedAttachment: ChatAttachmentOpenRequest?
     @State private var structuredExport: TaskExportFile?
     @State private var answerForNotes: String?
@@ -104,6 +110,7 @@ struct ThreadDetailView: View {
     @State private var showsChecklist = false
     @State private var hiddenPlanConfirmations: Set<ThreadPlanConfirmationPresentationKey> = []
     @State private var consumedInputID: UUID?
+    @State private var initialLoadFinished = false
     @State private var refreshingMediaJobs = false
     /// The delegated child opened from a delegate card's "View" action. The
     /// sheet renders the same durable transcript view the child-agents
@@ -141,20 +148,26 @@ struct ThreadDetailView: View {
         self.ownsNavigationTitle = ownsNavigationTitle
         self.onSaveToNotes = onSaveToNotes
         self.onInputConsumed = onInputConsumed
-        let model = ThreadDetailViewModel(conversationID: conversationID, center: center)
-        _viewModel = StateObject(wrappedValue: model)
-        _search = StateObject(wrappedValue: ThreadSearchModel(
-            provider: { [weak model] query in
-                guard let model else {
-                    return ThreadSearchResult(hits: [], includesDurableHistory: false)
-                }
-                return await model.searchHits(for: query)
-            },
-            reveal: { [weak model] hit in
-                guard let model else { return false }
-                return await model.revealSearchHit(hit)
-            }
-        ))
+        _viewModel = StateObject(wrappedValue: ThreadDetailViewModel(conversationID: conversationID, center: center))
+        _search = StateObject(wrappedValue: ThreadSearchModel())
+    }
+
+    @MainActor private func consumeComposerInputIfReady() {
+        guard let input = composerInput, consumedInputID != input.id else { return }
+        if input.sendImmediately {
+            // Wait until the conversation's model, mode and run are restored.
+            // A cancelled presentation keeps the request with its owner.
+            guard initialLoadFinished else { return }
+            consumedInputID = input.id
+            onInputConsumed(input.id)
+            Task { await viewModel.sendExplicitAssistantRequest(input.text) }
+            return
+        }
+        viewModel.draft += (viewModel.draft.isEmpty ? "" : "\n\n") + input.text
+        let existing = Set(viewModel.attachments.map(\.id))
+        viewModel.attachments.append(contentsOf: input.attachments.filter { !existing.contains($0.id) })
+        consumedInputID = input.id
+        onInputConsumed(input.id)
     }
 
     var body: some View {
@@ -201,6 +214,12 @@ struct ThreadDetailView: View {
                     Divider()
                 }
                 threadScroll
+                if let progress = parallelSubtaskProgress {
+                    ParallelSubtaskProgressLine(active: progress.active, completed: progress.completed) {
+                        openParallelSubtasks(progress.children)
+                    }
+                    Divider()
+                }
                 UserQuestionPanel(
                     questions: environment.userQuestions,
                     conversationID: viewModel.conversationID,
@@ -209,23 +228,29 @@ struct ThreadDetailView: View {
                 .padding(.horizontal)
                 TaskMacBridgeAvailability(conversationID: viewModel.conversationID, runID: viewModel.selectedRunID)
                 TaskRuntimePreparationBanner(runID: viewModel.selectedRunID)
-                if let status = viewModel.compactionStatus {
-                    HStack {
-                        if viewModel.isCompacting { ProgressView().controlSize(.small) }
-                        Text(status).font(.caption).foregroundStyle(.secondary)
-                        Spacer()
+                Group {
+                    if let status = viewModel.compactionStatus {
+                        HStack(spacing: 8) {
+                            if viewModel.isCompacting { ProgressView().controlSize(.small) }
+                            Text(status).font(.caption).foregroundStyle(.secondary)
+                            Spacer()
+                        }
+                        .padding(.horizontal).padding(.vertical, 8)
+                        .accessibilityIdentifier("thread.compaction.status")
+                        .transition(.opacity)
                     }
-                    .padding(.horizontal).padding(.vertical, 8)
-                    .accessibilityIdentifier("thread.compaction.status")
-                    .transition(.opacity)
                 }
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: viewModel.compactionStatus)
                 if let error = viewModel.actionError {
                     errorBanner(error)
                 }
-                if viewModel.canContinue {
-                    continuationBar
-                        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                Group {
+                    if viewModel.canContinue {
+                        continuationBar
+                            .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                    }
                 }
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: viewModel.canContinue)
                 if let goal = viewModel.activeGoal {
                     goalStatusRow(goal)
                 }
@@ -272,14 +297,21 @@ struct ThreadDetailView: View {
                     }
                 }
             })
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: viewModel.compactionStatus)
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: viewModel.canContinue)
             .modifier(ThreadNavigationTitle(title: viewModel.taskTitle.isEmpty ? String(localized: "thread.title") : viewModel.taskTitle, enabled: ownsNavigationTitle))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { if !embedded { stateToolbar } }
             .task {
+                let model = viewModel
+                search.connect(provider: { [weak model] query in
+                    await model?.searchHits(for: query) ?? ThreadSearchResult(hits: [], includesDurableHistory: false)
+                }, reveal: { [weak model] hit in
+                    await model?.revealSearchHit(hit) ?? false
+                })
                 if !embedded { viewModel.selectedRunID = router.selectedRunID }
                 await viewModel.load()
+                guard !Task.isCancelled else { return }
+                initialLoadFinished = true
+                consumeComposerInputIfReady()
                 if !embedded {
                     // Execution locations belong to SAVED ordinary tasks only.
                     // Notes assistants are embedded, and temporary sessions
@@ -336,15 +368,18 @@ struct ThreadDetailView: View {
                 }
             }
             .task(id: composerInput?.id) {
-                guard let input = composerInput, consumedInputID != input.id else { return }
-                viewModel.draft += (viewModel.draft.isEmpty ? "" : "\n\n") + input.text
-                let existing = Set(viewModel.attachments.map(\.id))
-                viewModel.attachments.append(contentsOf: input.attachments.filter { !existing.contains($0.id) })
-                consumedInputID = input.id
-                onInputConsumed(input.id)
+                consumeComposerInputIfReady()
             }
             .onReceive(NotificationCenter.default.publisher(for: .floeInteractiveMessageDidChange)) { notice in
-                if notice.object as? UUID == viewModel.conversationID { Task { await viewModel.refreshPresentedMessages() } }
+                if let message = notice.object as? PersistedMessage { viewModel.presentCommittedMessage(message) }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .floeDeviceHistoryDidImport)) { notice in
+                guard notice.object as? UUID == viewModel.conversationID else { return }
+                importedDeviceHistoryRevision &+= 1
+            }
+            .task(id: importedDeviceHistoryRevision) {
+                guard importedDeviceHistoryRevision != 0 else { return }
+                await viewModel.refreshImportedDeviceHistory()
             }
             .onDisappear {
                 automaticRead.cancel()
@@ -361,6 +396,7 @@ struct ThreadDetailView: View {
                 }
                 Task { @MainActor in environment.continuousVoicePresentation.consumeReturnedDraft(returned.id) }
             }
+            .onReceive(environment.settingsCenter.$defaultAgentMode) { globalApproval = $0 }
             .onReceive(environment.ttsSettingsService.$snapshot) { settings in
                 autoReadEnabled = settings.autoReadEnabled
             }
@@ -435,6 +471,9 @@ struct ThreadDetailView: View {
                 }
                 .presentationDetents([.medium, .large])
             }
+            .fullScreenCover(item: $selectedGame) { link in
+                ChatGameProjectScreen(link: link, environment: environment)
+            }
             .sheet(item: $selectedAttachment) { request in
                 ChatAttachmentOpenSheet(request: request, environment: environment).id(request.id)
             }
@@ -466,7 +505,7 @@ struct ThreadDetailView: View {
     private var imagePlaygroundCanPresent: Bool {
         !continuousVoiceActive && structuredExport == nil && scheduleDetail == nil && presentedChild == nil
             && !showingTaskEnvironment && !showsTemporaryAbout && editingPendingInput == nil
-            && !showingGoalBuilder && !showingPermissionsSheet && selectedAttachment == nil
+            && !showingGoalBuilder && !showingPermissionsSheet && selectedGame == nil && selectedAttachment == nil
             && selectedImportantFile == nil && !showingUsageDetails
     }
 
@@ -615,22 +654,27 @@ struct ThreadDetailView: View {
                 Group {
                     if viewModel.isChangingGoal {
                         ProgressView().controlSize(.small).accessibilityLabel("goal.updating")
-                    } else if viewModel.canPauseGoal {
-                        Button("goal.pause", systemImage: "pause.fill") {
-                            Task { await viewModel.pauseActiveGoal() }
-                        }
-                        .accessibilityIdentifier("thread.goal.pause")
                     } else if viewModel.canResumeGoal {
                         Button("goal.resume", systemImage: "play.fill") {
                             Task { await viewModel.resumeActiveGoal() }
                         }
                         .accessibilityIdentifier("thread.goal.resume")
+                    } else if viewModel.canPauseGoal {
+                        Button("goal.pause", systemImage: "pause.fill") {
+                            Task { await viewModel.pauseActiveGoal() }
+                        }
+                        .accessibilityIdentifier("thread.goal.pause")
                     }
                 }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)
                 .frame(minWidth: 44, minHeight: 44)
                 Menu {
+                    if viewModel.canResumeGoal && viewModel.canPauseGoal {
+                        Button("goal.pause", systemImage: "pause.fill") {
+                            Task { await viewModel.pauseActiveGoal() }
+                        }
+                    }
                     Button(IDELanguageRunText.t("编辑目标", "Edit goal"), systemImage: "pencil") {
                         openGoalBuilder(goal)
                     }.accessibilityIdentifier("thread.goal.edit")
@@ -658,7 +702,7 @@ struct ThreadDetailView: View {
                     "Long-term advancement is paused; this round continues. Use Stop in the composer to end this round."))
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if goal.status == .verifying {
+            if goal.status == .verifying && goal.acceptanceCriteria.contains(where: \.requiresUserConfirmation) {
                 Button("goal.confirm_complete") {
                     Task { await viewModel.confirmGoalCompletion() }
                 }
@@ -685,7 +729,8 @@ struct ThreadDetailView: View {
             ready: viewModel.hasLoaded, searchIsActive: search.isActive, jump: jump,
             updates: ThreadTranscriptUpdates(textBytes: viewModel.liveStreamedText.utf8.count,
                 reasoningBytes: viewModel.liveReasoningText.utf8.count, eventCount: viewModel.events.count,
-                messageCount: viewModel.messages.count, isRunning: viewModel.isRunning),
+                messageCount: viewModel.messages.count, isRunning: viewModel.isRunning,
+                latestRowID: timeline.last?.id),
             firstRowID: timeline.first?.id, hasEarlierMessages: viewModel.hasEarlierMessages,
             loadingEarlierMessages: viewModel.loadingEarlierMessages,
             loadEarlier: {
@@ -796,12 +841,10 @@ struct ThreadDetailView: View {
             let owningRunID = answerRunID(persisted: persisted, idSuffix: idSuffix)
             #if canImport(AlarmKit)
             let timerProjection: [InlineTimerCardSource] = searchRanges.isEmpty
-                ? InlineTimerBodyProjection.project(
-                    text: text,
-                    events: owningRunID.flatMap { viewModel.eventsByRun[$0] } ?? [],
-                    answerID: UUID(uuidString: idSuffix),
-                    legacyAnswerID: owningRunID.flatMap { legacyAnswerID(runID: $0) })
-                : []
+                ? owningRunID.map { runID in
+                    viewModel.timerSources(runID: runID, answerID: UUID(uuidString: idSuffix),
+                                           legacyAnswerID: legacyAnswerID(runID: runID))
+                } ?? [] : []
             #endif
             Group {
             if !searchRanges.isEmpty {
@@ -840,11 +883,12 @@ struct ThreadDetailView: View {
             .environment(\.inlineTimerProjection, timerProjection)
             #endif
             if searchRanges.isEmpty, let owningRunID, let answerID = UUID(uuidString: idSuffix),
-               let run = viewModel.runs.first(where: { $0.id == owningRunID }),
-               RunStateLocalizer.isTerminal(run.state),
-               (FinalAnswerSpeech.answer(runID: owningRunID, events: viewModel.eventsByRun[owningRunID] ?? [],
-                                         messages: viewModel.messages)?.id ?? legacyAnswerID(runID: owningRunID)) == answerID {
-                RunFileChangesDisclosure(runID: owningRunID, conversationID: run.conversationID)
+               let run = viewModel.runs.first(where: { $0.id == owningRunID }) {
+                if (viewModel.eventsByRun[owningRunID] ?? []).contains(where: { $0.id == answerID && $0.kind == .assistantText }) {
+                    RunFileChangesDisclosure(runID: owningRunID, conversationID: run.conversationID, answerEventID: answerID)
+                } else if RunStateLocalizer.isTerminal(run.state), legacyAnswerID(runID: owningRunID) == answerID {
+                    RunFileChangesDisclosure(runID: owningRunID, conversationID: run.conversationID)
+                }
             }
 
         case .event(let event):
@@ -870,12 +914,19 @@ struct ThreadDetailView: View {
                 isLatest: isLatest,
                 isLive: viewModel.isRunning && events.contains { $0.runID == viewModel.selectedRunID },
                 hasError: events.contains { $0.kind == .error },
+                liveFinishedTools: events.contains { $0.runID == viewModel.selectedRunID }
+                    ? viewModel.liveFinishedTools : [:],
                 pendingApprovals: viewModel.pendingApprovals,
                 decisions: viewModel.decisionAnnotations,
                 childRunRecords: viewModel.childRunRecords,
                 onOpenChild: { openChild($0) },
                 conversationID: viewModel.conversationID,
+                onOpenGameFiles: documentAssistant || viewModel.isTemporary ? nil : { projectID in
+                    selectedGame = ChatGameProjectLink(conversationID: viewModel.conversationID, projectID: projectID)
+                },
                 toolDetailExpansion: { viewModel.toolDetailExpansion(for: $0) },
+                onToolCompletionsPresented: events.first?.runID == viewModel.selectedRunID
+                    ? { viewModel.toolCompletionsPresented($0) } : nil,
                 onResolveApproval: { approval, decision in
                     Task { await viewModel.resolve(approval, decision: decision) }
                 }
@@ -903,16 +954,14 @@ struct ThreadDetailView: View {
             #if canImport(AlarmKit)
             // The streaming tail is the run's in-progress answer body:
             // project confirmed timers whose reference the stream omitted.
-            .environment(\.inlineTimerProjection, viewModel.selectedRunID.flatMap { runID in
-                InlineTimerBodyProjection.project(
-                    text: viewModel.liveStreamedText,
-                    events: viewModel.eventsByRun[runID] ?? [],
-                    isStreaming: true)
+            .environment(\.inlineTimerProjection, viewModel.selectedRunID.map { runID in
+                viewModel.timerSources(runID: runID, isStreaming: true)
             } ?? [])
             #endif
 
         case .liveThinking:
-            ModelResponseWaitingView(title: RunStateLocalizer.responseWaitingTitle(for: viewModel.selectedRun?.state))
+            ModelResponseWaitingView(title: RunStateLocalizer.responseWaitingTitle(
+                for: viewModel.liveStateName ?? viewModel.selectedRun?.state))
 
         case .approval(let approval):
             ApprovalCardView(approval: approval) { decision in
@@ -1042,6 +1091,37 @@ struct ThreadDetailView: View {
         } else {
             router.inspectorRoute = AppRouter.InspectorRoute(
                 content: .childAgents, conversationID: viewModel.conversationID)
+        }
+    }
+
+    /// Live delegated children of the SELECTED run (parallel background
+    /// work). Derived from the view model's durable child records — the same
+    /// records the delegate cards and the child-agents inspector read — so
+    /// the line never builds a second view of the run. `completed` counts
+    /// ONLY real `.completed` children of this round: cancelled/failed/
+    /// interrupted children are never reported as done. The line shows while
+    /// at least one child is still active and passes all children from this turn
+    /// to the detail entry.
+    private var parallelSubtaskProgress: (active: Int, completed: Int, children: [ChildRunRecord])? {
+        guard !viewModel.isTemporary, let runID = viewModel.selectedRun?.id else { return nil }
+        let delegated = viewModel.childRunRecords.filter {
+            $0.parentRunID == runID && $0.delegateCallID != nil
+        }
+        let active = delegated.filter { !$0.state.isTerminal }
+        guard !active.isEmpty else { return nil }
+        let completed = delegated.filter { $0.state == .completed }.count
+        return (active.count, completed, delegated)
+    }
+
+    /// One compact progress line opens the EXISTING subtask detail: a single
+    /// child opens its durable transcript directly; several open the shared
+    /// child-agents inspector. No new registry, no duplicate entry.
+    private func openParallelSubtasks(_ children: [ChildRunRecord]) {
+        if children.count == 1, let child = children.first {
+            presentedChild = PresentedChildRun(id: child.id)
+        } else {
+            router.inspectorRoute = AppRouter.InspectorRoute(
+                content: .childAgents, conversationID: viewModel.conversationID, parentRunID: children.first?.parentRunID)
         }
     }
 
@@ -1197,7 +1277,7 @@ struct ThreadDetailView: View {
                 .font(FloeTheme.Typography.metadata)
                 .foregroundStyle(FloeTheme.pending)
                 .accessibilityIdentifier("thread.run_state.awaitingDependency")
-        } else if let state = viewModel.liveStateName {
+        } else if let state = viewModel.displayedRunState {
             Text(RunStateLocalizer.title(for: state))
                 .font(FloeTheme.Typography.metadata)
                 .foregroundStyle(RunStateLocalizer.color(for: state))
@@ -1436,9 +1516,19 @@ struct ThreadDetailView: View {
             .accessibilityIdentifier("thread.conversation_missing")
         } else {
             VStack(spacing: 0) {
-                if !viewModel.pendingInputs.isEmpty {
+                if showsComposerBrowserPreview, !embedded, !documentAssistant, !viewModel.isTemporary,
+                   structuredExport == nil, answerForNotes == nil, scheduleDetail == nil, presentedChild == nil,
+                   !showingTaskEnvironment, editingPendingInput == nil, !showingGoalBuilder, !showingPermissionsSheet,
+                   selectedAttachment == nil, selectedImportantFile == nil {
+                    TaskBrowserLivePreview(center: environment.browserCenter,
+                                           conversationID: viewModel.conversationID, inlineImage: false)
+                }
+                let composerInputs = viewModel.pendingInputs.filter {
+                    $0.executionMode != BrowserControlNotice.executionMode && !["browserHandoff", "browserReturnComment"].contains($0.executionMode)
+                }
+                if !composerInputs.isEmpty {
                     PendingInputQueueView(
-                        inputs: viewModel.pendingInputs,
+                        inputs: composerInputs,
                         canSteer: viewModel.isRunning,
                         onEdit: { editingPendingInput = $0 },
                         onDelete: { input in Task { await viewModel.removePendingInput(input) } },
@@ -1505,7 +1595,8 @@ struct ThreadDetailView: View {
                 viewModel.handleModelSwitchForHistory(previousModelID: previous, incoming: incoming)
             },
             onPermissions: { showingPermissionsSheet = true },
-            approvalMode: viewModel.taskPolicy.resolvedApprovalMode,
+            approvalMode: EditorApprovalInheritance.effectiveMode(saved: viewModel.taskPolicy.approvalMode, global: globalApproval),
+            approvalInherited: viewModel.taskPolicy.approvalMode == nil,
             contextID: viewModel.conversationID,
             isDraftConsumedBySend: viewModel.isConsumingDraft,
             embedded: embedded,
@@ -1701,12 +1792,30 @@ private struct MessageBubble: View {
                     AttachmentChipRow(items: attachmentItems, alignment: .leading, onOpen: onOpenAttachment, onDesign: openAttachmentDesign)
                 }
             } else {
-                AssistantMessageView(
-                    text: displayedText ?? message.content, isStreaming: false,
-                    speechOwnerID: message.id,
-                    onSaveToNotes: onSaveToNotes, attachments: attachmentItems,
-                    onOpenAttachment: onOpenAttachment, onDesignAttachment: openAttachmentDesign,
-                    helpRunID: message.runID)
+                VStack(alignment: .leading, spacing: 8) {
+                    AssistantMessageView(
+                        text: displayedText ?? message.content, isStreaming: false,
+                        speechOwnerID: message.id,
+                        onSaveToNotes: onSaveToNotes, attachments: attachmentItems,
+                        onOpenAttachment: onOpenAttachment, onDesignAttachment: openAttachmentDesign,
+                        helpRunID: message.runID)
+                    let results = message.parts.filter { $0.metadata["deviceHistory.tool"] != nil }
+                    if !results.isEmpty {
+                        DisclosureGroup(IDELanguageRunText.t("工具结果", "Tool Results")) {
+                            ForEach(results) { result in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(verbatim: result.metadata["deviceHistory.tool"] ?? "")
+                                        .font(.subheadline.weight(.medium))
+                                    Text(verbatim: result.text ?? "")
+                                        .font(.caption.monospaced()).textSelection(.enabled)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.vertical, 4)
+                            }
+                        }
+                        .font(.subheadline)
+                    }
+                }
             }
         }
         // Keep the text-selection gesture owned by the rendered text.
@@ -1726,6 +1835,52 @@ private struct TaskExportFile: Identifiable {
     let id = UUID()
     let url: URL
     let lease: ScratchLeaseToken
+}
+
+/// One compact line for the selected run's live parallel subtasks, keeping
+/// this round's completed count on the same line ("2 in progress · 1
+/// completed"). Tapping it opens the existing subtask detail (transcript or
+/// the shared inspector); it renders nothing when no delegated child is
+/// active.
+private struct ParallelSubtaskProgressLine: View {
+    let active: Int
+    let completed: Int
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: "person.2")
+                    .accessibilityHidden(true)
+                Text(title)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.caption2)
+                    .accessibilityHidden(true)
+            }
+            .font(FloeTheme.Typography.metadata.weight(.medium))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("thread.parallelSubtasks")
+    }
+
+    private var title: String {
+        guard completed > 0 else {
+            return ChatBilingualCatalog.localized(
+                key: "chat.thread_detail_view.parallel_subtasks_running",
+                en: String(format: "%d subtask(s) in progress", active),
+                zh: String(format: "%d 个子任务进行中", active))
+        }
+        return ChatBilingualCatalog.localized(
+            key: "chat.thread_detail_view.parallel_subtasks_progress",
+            en: String(format: "%d in progress · %d completed", active, completed),
+            zh: String(format: "%d 项并行中 · %d 项已完成", active, completed))
+    }
 }
 
 private struct TaskExportShareSheet: UIViewControllerRepresentable {

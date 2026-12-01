@@ -49,6 +49,26 @@ extension GameProjectInspector {
             "package.json", "project.json", "game.json", "floe-game.json",
             "story.twine.json", "package-lock.json", "npm-shrinkwrap.json"
         ]
+        // MV/MZ maps can number in the hundreds. These files are engine data,
+        // not arbitrary-named project manifests. Scope the exemption to a tree
+        // with the engine's own core script and database, preserving discovery
+        // of independent Ink/GDevelop projects elsewhere in the import.
+        let names = Set(paths.map(\.value))
+        var rpgDataFolders = Set<String>()
+        for path in paths {
+            try Task.checkCancellation()
+            let name = path.value
+            guard name == "data/System.json" || name.hasSuffix("/data/System.json") else { continue }
+            let prefix = String(name.dropLast("data/System.json".count))
+            if names.contains(prefix + "js/rpg_core.js") || names.contains(prefix + "js/rmmz_core.js") {
+                rpgDataFolders.insert(prefix + "data")
+            }
+        }
+        let databaseNames: Set<String> = [
+            "actors.json", "animations.json", "armors.json", "classes.json", "commonevents.json",
+            "enemies.json", "items.json", "mapinfos.json", "skills.json", "states.json",
+            "system.json", "tilesets.json", "troops.json", "weapons.json"
+        ]
         let tokens = ["\"gdVersion\"", "\"firstLayout\"", "\"inkVersion\""]
         var roots = Set<GameRelativePath>()
         var probes = 0
@@ -69,6 +89,12 @@ extension GameProjectInspector {
             let name = (components.last ?? "").lowercased()
             guard (name as NSString).pathExtension == "json",
                   !skippedNames.contains(name) else { continue }
+            if rpgDataFolders.contains(components.dropLast().joined(separator: "/")) {
+                let stem = name.dropLast(".json".count)
+                let isMap = stem.hasPrefix("map") && stem.count > 3
+                    && stem.dropFirst(3).utf8.allSatisfy { (48...57).contains($0) }
+                if isMap || databaseNames.contains(name) { continue }
+            }
             guard probes < limits.maximumProjectProbes else {
                 throw GameProjectError.limitExceeded("projectProbes")
             }
@@ -198,9 +224,20 @@ struct GameProjectRecognitionProbe {
             case ("game.json", _), ("floe-game.json", _), ("project.godot", _),
                  ("main.lua", _), ("conf.lua", _), ("story.twine.json", _), ("cart.tic", _):
                 roots.insert(parent)
+            case ("startup.tjs", _), ("nscript.dat", _), ("0.txt", _), ("00.txt", _):
+                // Kirikiri loose startup script and ONScripter script/archive markers.
+                roots.insert(parent)
+            case (_, "xp3"), (_, "nsa"):
+                // Kirikiri XP3 archives and ONScripter NSA archives. The inspector
+                // re-verifies the root's actual marker; a lone extension match in a
+                // nested folder only schedules that root for inspection.
+                roots.insert(parent)
             case (_, "rxproj"), (_, "rvproj"), (_, "rvproj2"), (_, "rpgproject"),
                  (_, "rmmzproject"), (_, "ink"), (_, "twee"), (_, "tic"),
                  (_, "love"), (_, "ms"):
+                roots.insert(parent)
+            case (_, "pck"):
+                // The inspector confirms the same-directory loader and matching WASM.
                 roots.insert(parent)
             case (_, "wasm"):
                 if try isWasm4Cartridge(path: entry.path) { roots.insert(parent) }
@@ -223,7 +260,7 @@ struct GameProjectRecognitionProbe {
                             || lower.hasSuffix("data/system.rvdata")
                             || lower.hasSuffix("data/system.rvdata2")
                             || ((lower.hasPrefix("game/") || lower.contains("/game/"))
-                                && (ext == "rpy" || ext == "rpyc")) {
+                                && (ext == "rpy" || ext == "rpyc" || ext == "rpa")) {
                     roots.insert(Self.grandparent(of: path) ?? "")
                 }
             }
@@ -345,16 +382,15 @@ struct GameProjectRecognitionProbe {
         let hasApplicationJS = try exists("application.js")
         let hasCocosSettings = try exists("src/settings.json")
         if hasApplicationJS, hasCocosSettings { return true }
-        let hasGodotWasm = try exists("game.wasm")
-        let hasGodotPack = try exists("game.pck")
-        if hasGodotWasm, hasGodotPack { return true }
         let hasLoveWasm = try exists("love.wasm")
         let hasLoveData = try exists("game.data")
         let hasLoveLoader = try exists("love.js")
         if hasLoveWasm, hasLoveData, hasLoveLoader { return true }
         let hasRenpyWasm = try exists("renpy.wasm")
-        let hasRenpyGame = try exists("game.zip")
+        let hasRenpyGame = try exists("game.zip") || exists("game.data")
         if hasRenpyWasm, hasRenpyGame { return true }
+        if try exists("tyrano/tyrano.js"), try exists("tyrano/plugins/kag/kag.js"),
+           try exists("data/scenario", directory: true) { return true }
         for buildName in ["Build", "build"] {
             guard try exists(buildName, directory: true) else { continue }
             let build = try sibling(buildName)

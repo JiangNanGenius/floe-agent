@@ -73,6 +73,29 @@ private actor RoutingLeaseProbe {
 
 @Suite("FloeTools.ToolRunnerRegistry")
 struct ToolRunnerRegistryTests {
+    @Test("Proven pre-dispatch retry releases its lease before waiting and reacquires once")
+    func preDispatchRetryReleasesLease() async throws {
+        let probe = RoutingLeaseProbe(), routing = ToolEnvironmentRouting()
+        routing.configure { context in
+            await probe.recordAcquire()
+            return ToolEnvironmentLease(context: context, finish: { await probe.recordFinish() })
+        }
+        routing.configureRetry { _, reason in
+            #expect(reason.expectedLinuxImageID == "current")
+            #expect(await probe.finished == 1)
+            return true
+        }
+        let runner = AnyAgentTool(descriptor: AnyAgentTool(EchoRunnerTool()).descriptor, run: { _, _ in
+            await probe.recordRun()
+            if await probe.ran == 1 { throw ToolPreDispatchRetry(expectedLinuxImageID: "current") }
+            return ToolExecutionOutput(summary: "once", fullOutputSHA256: "d")
+        }, routing: routing)
+        #expect(try await runner.execute(argumentsJSON: Data(), context: makeContext()).summary == "once")
+        #expect(await probe.acquired == 2)
+        #expect(await probe.finished == 2)
+        #expect(await probe.ran == 2)
+    }
+
     @Test("Owned routing stays local and finishes leases after success and failure")
     func isolatedRoutingKeepsLeaseLifecycle() async throws {
         let probe = RoutingLeaseProbe(), routing = ToolEnvironmentRouting()
@@ -160,6 +183,7 @@ struct ToolRunnerRegistryTests {
         let captured = try #require(registry.runner(named: EchoRunnerTool.name))
         #expect(registry.allDescriptors.count == 1)
         state.set(false)
+        #expect(registry.allDescriptors.isEmpty)
         #expect(registry.descriptor(named: EchoRunnerTool.name) == nil)
         await #expect(throws: FloeError.self) {
             try await captured.execute(argumentsJSON: Data(#"{"text":"blocked"}"#.utf8),
@@ -212,12 +236,14 @@ struct ToolRunnerRegistryTests {
             ),
             run: { _, _ in ToolExecutionOutput(summary: "first", fullOutputSHA256: "") }
         ))
+        #expect(registry.allDescriptors.first?.toolDescription == "test.replaceable")
         registry.register(AnyAgentTool(
             descriptor: ToolCatalog.Descriptor(
-                name: "test.replaceable", riskLabels: [], isSideEffecting: false
+                name: "test.replaceable", toolDescription: "Updated runner", riskLabels: [], isSideEffecting: false
             ),
             run: { _, _ in ToolExecutionOutput(summary: "second", fullOutputSHA256: "") }
         ))
+        #expect(registry.allDescriptors.first?.toolDescription == "Updated runner")
         let output = try await registry.runner(named: "test.replaceable")?
             .execute(argumentsJSON: Data("{}".utf8), context: makeContext())
         #expect(output?.summary == "second")
@@ -247,6 +273,7 @@ struct ToolRunnerRegistryTests {
         registry.unregister { $0.hasPrefix("mcp.alpha.") }
         #expect(registry.runner(named: first.name) == nil)
         #expect(registry.runner(named: second.name) != nil)
+        #expect(registry.allDescriptors.map(\.name) == [second.name])
     }
 
     // MARK: Execution closed loop through CatalogToolExecutor

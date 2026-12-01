@@ -40,6 +40,12 @@ enum GameRunRoutePlanner {
             return try love(index: index, entry: entry, web: web, availability: availability)
         case .renpy:
             return try renpy(index: index, entry: entry, web: web, availability: availability)
+        case .tyranoScript:
+            return tyranoScript(index: index, web: web)
+        case .kirikiri:
+            return kirikiri(index: index)
+        case .ons:
+            return ons(index: index)
         case .tic80:
             return try narrative(engine: .tic80, marker: "cart.tic", index: index,
                                  availability: availability)
@@ -50,6 +56,10 @@ enum GameRunRoutePlanner {
             return try narrative(engine: .ink, index: index, hasMarker: index.anyFile(suffix: ".ink"),
                                  availability: availability)
         case .twine:
+            if let web, web.isPublishedTwine, web.isSelfContained, web.hasScriptTag {
+                return staticRoute(engine: engine, entry: web.entry, routeID: "static.twine-web",
+                    notes: [], evidence: [web.entry])
+            }
             if index.contains("story.twine.json") {
                 return try narrative(engine: .twine, index: index, hasMarker: true,
                                      availability: availability)
@@ -121,6 +131,15 @@ enum GameRunRoutePlanner {
             return staticRoute(engine: .rpgMakerMV, entry: entry!, routeID: "static.rpgmaker-mv-web",
                 notes: ["The imported MV Web runtime is served unchanged; all script references resolve inside the artifact."],
                 evidence: [core!, data!, entry!])
+        }
+        if webReady, let web, !web.isSelfContained {
+            let missing = web.missingReferences.joined(separator: ", ")
+            let external = web.externalReferences.joined(separator: ", ")
+            let detail = [missing.isEmpty ? nil : "Missing scripts: \(missing)",
+                          external.isEmpty ? nil : "External scripts: \(external)"]
+                .compactMap { $0 }.joined(separator: "; ")
+            return unavailable(engine: .rpgMakerMV, routeID: "static.rpgmaker-mv-web",
+                detail: "The game's own runtime is present, but its Web entry cannot be loaded locally. \(detail)")
         }
         let hasSource = data != nil || marker != nil || modules || core != nil
         guard hasSource else {
@@ -336,7 +355,7 @@ enum GameRunRoutePlanner {
                               web: GameRunWebEntry?,
                               availability: GameRunAvailability) throws -> GameRunRouteEvaluation {
         let wasm = first(index, "renpy.wasm")
-        let game = first(index, "game.zip")
+        let game = first(index, "game.zip") ?? first(index, "game.data")
         let webReady = entry != nil && wasm != nil && game != nil
         if webReady, web?.isSelfContained == true {
             return staticRoute(engine: .renpy, entry: entry!, routeID: "static.renpy-web",
@@ -347,9 +366,16 @@ enum GameRunRoutePlanner {
             $0.path.value.lowercased().hasPrefix("game/")
                 && ($0.path.value.lowercased().hasSuffix(".rpy") || $0.path.value.lowercased().hasSuffix(".rpyc"))
         }?.path
-        guard let script else {
+        let marker: GameRelativePath?
+        if let script {
+            marker = script
+        } else {
+            let reader = try GameProjectReader(rootURL: index.rootURL, maximumFileBytes: 40)
+            marker = try GameRenPyArchive.first(in: reader, paths: index.paths)
+        }
+        guard let marker else {
             return unavailable(engine: .renpy, routeID: "portable.renpy-web",
-                detail: "No Ren'Py game/*.rpy source was found in this root.")
+                detail: "Provide a Ren'Py Web export or a game folder with scripts or a standard RPA archive.")
         }
         var prerequisites: [GameRunPrerequisite] = []
         if !availability.renpySDK {
@@ -363,8 +389,70 @@ enum GameRunRoutePlanner {
         return .init(plan: .init(engine: .renpy, action: .portableAssembly,
                                  routeID: "portable.renpy-web", entry: path("index.html"),
                                  prerequisites: prerequisites,
-                                 notes: ["Authored .rpy source is never treated as a compiled Web build. The full source tree, including existing .rpyc companions, is copied unchanged into the host job; the official 8.5.3 web_build produces the Web export. This package never strips or rewrites compiled companions."]),
-                     evidence: [.init(path: script, kind: .projectMarker)])
+                                 notes: ["The official Ren'Py 8.5.3 SDK builds a Web export from a separate copy of the game tree, including compiled scripts and archives. Desktop games must be compatible with this SDK and Web runtime."]),
+                     evidence: [.init(path: marker, kind: .projectMarker)])
+    }
+
+    private static func tyranoScript(index: GameRunSourceIndex,
+                                     web: GameRunWebEntry?) -> GameRunRouteEvaluation {
+        let route = "static.tyranoscript"
+        guard let web, web.isSelfContained,
+              let engine = first(index, "tyrano/tyrano.js"),
+              web.references.contains(engine.value),
+              let kag = first(index, "tyrano/plugins/kag/kag.js"),
+              web.references.contains(kag.value),
+              let scenario = index.files.first(where: {
+                  $0.path.value.hasPrefix("data/scenario/") && $0.path.value.hasSuffix(".ks")
+              }) else {
+            return unavailable(engine: .tyranoScript, routeID: route,
+                detail: "Import the complete TyranoScript browser export, including index.html, tyrano/ and data/.")
+        }
+        return staticRoute(engine: .tyranoScript, entry: web.entry, routeID: route,
+            notes: ["Plays the imported browser export with its own runtime and per-project browser saves."],
+            evidence: [web.entry, engine, kag, scenario.path])
+    }
+
+    // MARK: - Native visual-novel runtimes
+
+    /// Kirikiri 2/Z plays through the bundled ShioriKrkr native engine
+    /// (dlopen'd at game start, embedded and signed with the App). The route
+    /// is real and prerequisite-free: no Web artifact, no guest environment.
+    private static func kirikiri(index: GameRunSourceIndex) -> GameRunRouteEvaluation {
+        let startup = first(index, "startup.tjs")
+        let xp3 = first(index, "data.xp3")
+        guard startup != nil || xp3 != nil else {
+            return unavailable(engine: .kirikiri, routeID: "native.kirikiri",
+                detail: "Select the game folder containing startup.tjs or data.xp3.")
+        }
+        var evidence: [GameEngineEvidence] = []
+        if let startup { evidence.append(.init(path: startup, kind: .projectMarker)) }
+        if let xp3 { evidence.append(.init(path: xp3, kind: .dataLayout)) }
+        return .init(plan: .init(engine: .kirikiri, action: .nativeRuntime,
+                                 routeID: "native.kirikiri-shiorikrkr", entry: nil,
+                                 prerequisites: [],
+                                 notes: ["Played on device by the bundled ShioriKrkr Kirikiri engine; game scripts stay inside the per-game sandbox and saves persist across runs."]),
+                     evidence: evidence)
+    }
+
+    /// ONScripter-family projects are recognized honestly: the pinned ONSlaught
+    /// iOS engine slice is not bundled in this checkout, so the route reports
+    /// the exact missing prerequisite instead of faking a run. The macOS arm64
+    /// probe slice is qualified separately from the same pinned commit.
+    private static func ons(index: GameRunSourceIndex) -> GameRunRouteEvaluation {
+        let script = first(index, "nscript.dat") ?? first(index, "0.txt") ?? first(index, "00.txt")
+        let nsa = index.files.first {
+            $0.path.value.lowercased().hasSuffix(".nsa")
+        }?.path
+        guard let marker = script ?? nsa else {
+            return unavailable(engine: .ons, routeID: "native.ons",
+                detail: "No ONScripter script (0.txt/00.txt/nscript.dat) or NSA archive was found in this root.")
+        }
+        return .init(plan: .init(engine: .ons, action: .unavailable,
+                                 routeID: "native.ons", entry: nil,
+                                 prerequisites: [.guestRuntime(id: "onslaught-ios",
+                                    detail: "This ONScripter project requires the pinned ONSlaught iOS engine slice, which is not bundled in this build. The project files are preserved unchanged; the same pinned commit is verified on the macOS arm64 host.")],
+                                 notes: ["No fake run is offered for ONS in this build."]),
+                     evidence: [.init(path: marker, kind: .projectMarker)])
     }
 
     // MARK: - Narrative and fantasy consoles

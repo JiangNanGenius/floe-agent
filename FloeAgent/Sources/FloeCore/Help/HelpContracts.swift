@@ -5,9 +5,30 @@ import Foundation
 public enum HelpLanguage: String, Codable, CaseIterable, Sendable {
     case english = "en"
     case simplifiedChinese = "zh-Hans"
+    case traditionalChinese = "zh-Hant"
+    case japanese = "ja"
+    case korean = "ko"
+    case french = "fr"
+    case german = "de"
+    case spanish = "es"
+    case brazilianPortuguese = "pt-BR"
 
     public init(preference: String) {
-        self = preference.lowercased().hasPrefix("zh") ? .simplifiedChinese : .english
+        self = FloeL10n.matchingLanguageCode(preference).flatMap(Self.init(rawValue:)) ?? .english
+    }
+
+    public var displayName: String {
+        switch self {
+        case .english: "English"
+        case .simplifiedChinese: "简体中文"
+        case .traditionalChinese: "繁體中文"
+        case .japanese: "日本語"
+        case .korean: "한국어"
+        case .french: "Français"
+        case .german: "Deutsch"
+        case .spanish: "Español"
+        case .brazilianPortuguese: "Português (Brasil)"
+        }
     }
 }
 

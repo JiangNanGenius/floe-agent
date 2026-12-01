@@ -27,11 +27,12 @@ struct GameProjectQuickEditScreen: View {
     @State private var preparing = true
     @State private var openingIDE = false
     @State private var visualContentGeneration: UInt64 = 0
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
 
     private var engine: GameEngineID? { session.project.selectionSnapshot?.selectedEngine }
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columnVisibility) {
             Group {
                 if entries.isEmpty {
                     ContentUnavailableView {
@@ -47,7 +48,7 @@ struct GameProjectQuickEditScreen: View {
                         Label {
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(entry.path.value).lineLimit(1)
-                                Text(GameQuickEditCopy.title(for: entry.kind, zh: FloeL10n.isChinese))
+                                Text(FloeL10n.l("game.quick_edit.kind.\(entry.kind.rawValue)"))
                                     .font(.caption2).foregroundStyle(.secondary)
                             }
                         } icon: {
@@ -67,6 +68,11 @@ struct GameProjectQuickEditScreen: View {
                         Task { await openIDE() }
                     }.disabled(preparing || openingIDE)
                 }
+            }
+            // Same quick collapse as the workbench and Settings; the detail
+            // column's system sidebar toggle reopens the file list.
+            .collapseSidebarOnRightSwipe {
+                withAnimation(.snappy) { columnVisibility = .detailOnly }
             }
         } detail: {
             Group {
@@ -91,7 +97,7 @@ struct GameProjectQuickEditScreen: View {
                         onOpenIDE: { path in Task { await openIDE(path, visualHandoffPrepared: true) } },
                         onClose: { Task { await close() } },
                         onSaved: { _ in
-                            Task { try? await session.project.refresh(); await loadEntries() }
+                            Task { await refreshEntries() }
                         })
                         .id(visualContentGeneration)
                         .disabled(openingIDE)
@@ -105,7 +111,7 @@ struct GameProjectQuickEditScreen: View {
                 }
             }
         }
-        .environment(\.gameEditLocale, FloeL10n.isChinese ? .chinese : .english)
+        .environment(\.gameEditLocale, GameEditLocale(languageCode: FloeL10n.currentLanguageCode))
         .task { await prepare() }
         .overlay(alignment: .bottom) {
             if let error { Text(error).font(.callout).foregroundStyle(.red).padding(10) }
@@ -168,12 +174,11 @@ struct GameProjectQuickEditScreen: View {
         }
     }
 
-    private func loadEntries() async {
+    private func refreshEntries() async {
         guard let engine else { return }
         do {
-            let project = try await session.project.repository.open(session.key.projectID,
-                owner: session.key.owner)
-            updateEntries(project, engine: engine)
+            try await session.project.refresh(allowRecognitionFailure: true)
+            updateEntries(session.project.project, engine: engine)
         } catch { self.error = error.localizedDescription }
     }
 
@@ -214,11 +219,7 @@ struct GameProjectQuickEditScreen: View {
         do {
             // Commit the visual draft through the existing CAS path before the
             // IDE reads its initial buffers. Conflicts keep this editor open.
-            if visualHandoffPrepared {
-                try await session.project.refresh()
-            } else {
-                try await session.project.prepareForHandoff()
-            }
+            if !visualHandoffPrepared { try await session.project.prepareForIDE() }
             try Task.checkCancellation()
             guard let workspace = session.center.currentWorkspace else {
                 throw GameIDEBridgeError.workspaceChanged
@@ -244,20 +245,19 @@ struct GameProjectQuickEditScreen: View {
                 // Recreate them only after an actual external IDE revision.
                 visualContentGeneration &+= 1
             }
-            await loadEntries()
+            if let engine { updateEntries(session.project.project, engine: engine) }
             error = nil
         } catch { self.error = error.localizedDescription }
     }
 
     private func close() async {
-        do { _ = try await editing?.prepareForHandoff() }
-        catch { self.error = error.localizedDescription }
-        if editing?.isDirty == true || editing?.pendingDraft != nil || editing?.conflict != nil {
-            self.error = IDELanguageRunText.t("请先保存或处理冲突。", "Save or resolve conflicts first.")
-            return
+        do {
+            _ = try await editing?.prepareForHandoff()
+            try session.attachVisual(nil)
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
         }
-        try? session.attachVisual(nil)
-        dismiss()
     }
 }
 #endif

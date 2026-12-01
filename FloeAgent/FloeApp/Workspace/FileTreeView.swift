@@ -134,6 +134,14 @@ struct FileTreeView: View {
         .onChange(of: workspaceContext.activeMountNames) { _, _ in cancelPendingDeletion() }
         .onChange(of: workspaceContext.cloudWorkspaceLinks) { _, _ in cancelPendingDeletion() }
         .onChange(of: workspaceContext.networkWorkspaceMounts) { _, _ in cancelPendingDeletion() }
+        .onReceive(NotificationCenter.default.publisher(for: .floeWorkspaceVideoDidChange)) { note in
+            guard note.object as? UUID == workspaceContext.currentWorkspace?.id else { return }
+            Task { await viewModel.loadRoot() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .floeWorkspaceFilesDidSync)) { note in
+            guard note.object as? UUID == workspaceContext.currentWorkspace?.id else { return }
+            Task { await viewModel.loadRoot() }
+        }
         .onDisappear { cancelPendingDeletion() }
         .onChange(of: compressFormatID) { oldValue, newValue in
             updateCompressNameExtension(from: oldValue, to: newValue)
@@ -266,39 +274,56 @@ struct FileTreeView: View {
             ForEach(viewModel.visibleNodes) { visible in
                 let node = visible.node
                 let scope = viewModel.loadedScope
-                HStack(spacing: 8) {
-                    if selecting {
-                        Image(systemName: selection.contains(node.relativePath) ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(selection.contains(node.relativePath) ? Color.accentColor : .secondary)
-                    }
-                    FileTreeRow(
-                        node: node,
-                        depth: visible.depth,
-                        isExpanded: viewModel.expandedDirectoryPaths.contains(node.relativePath)
-                    ) {
-                        if selecting {
-                            if !selection.insert(node.relativePath).inserted { selection.remove(node.relativePath) }
-                        } else if node.isBrowsableDirectory {
-                            Task { await viewModel.toggleDirectory(node) }
-                        } else { onSelectFile(node.relativePath) }
-                    }
-                    Menu { rowMenu(for: node, scope: scope) } label: {
-                        Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(.rect)
-                    }.buttonStyle(.borderless).accessibilityLabel("workspace.workspace_canvas_view.more")
-                        .accessibilityIdentifier("fileTree.row.menu." + node.relativePath)
+                if viewModel.isUnavailableStudioPath(node.relativePath) {
+                    Label {
+                        VStack(alignment: .leading) {
+                            Text(node.name)
+                            Text(IDELanguageRunText.t("目录位置已改变，暂时无法打开。", "This folder has moved and cannot be opened."))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    } icon: { Image(systemName: "folder.badge.questionmark") }
+                } else {
+                    treeRow(node, depth: visible.depth, scope: scope)
                 }
-                .contextMenu { rowMenu(for: node, scope: scope) }
-                .listRowInsets(dense
-                    ? EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8)
-                    : EdgeInsets())
-                .listRowSeparator(dense ? .hidden : .visible, edges: .all)
             }
         }
         .listStyle(.plain)
     }
 
+    private func treeRow(_ node: FileTreeNode, depth: Int, scope: WorkspaceFileActionScope?) -> some View {
+        HStack(spacing: 8) {
+            if selecting {
+                Image(systemName: selection.contains(node.relativePath) ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(selection.contains(node.relativePath) ? Color.accentColor : .secondary)
+            }
+            FileTreeRow(
+                node: node,
+                depth: depth,
+                isExpanded: viewModel.expandedDirectoryPaths.contains(node.relativePath)
+            ) {
+                if selecting {
+                    if !selection.insert(node.relativePath).inserted { selection.remove(node.relativePath) }
+                } else if node.isBrowsableDirectory {
+                    Task { await viewModel.toggleDirectory(node) }
+                } else { onSelectFile(node.relativePath) }
+            }
+            Menu { rowMenu(for: node, scope: scope) } label: {
+                Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(.rect)
+            }.buttonStyle(.borderless).accessibilityLabel("workspace.workspace_canvas_view.more")
+                .accessibilityIdentifier("fileTree.row.menu." + node.relativePath)
+        }
+        .contextMenu { rowMenu(for: node, scope: scope) }
+        .listRowInsets(dense
+            ? EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8)
+            : EdgeInsets())
+        .listRowSeparator(dense ? .hidden : .visible, edges: .all)
+    }
+
     @ViewBuilder
     private func rowMenu(for node: FileTreeNode, scope: WorkspaceFileActionScope?, deletionOnly: Bool = false) -> some View {
+        if scope != nil, viewModel.isManagedStudioPath(node.relativePath) {
+            Text(IDELanguageRunText.t("此处暂不支持移动或删除。", "Moving or deleting is not available here yet."))
+        } else {
         if !deletionOnly {
         if node.isBrowsableDirectory {
             Button {
@@ -349,6 +374,7 @@ struct FileTreeView: View {
         } label: {
             Label("workspace.workspace_canvas_view.delete", systemImage: "trash")
         }.disabled(scope == nil).accessibilityIdentifier("fileTree.row.delete")
+        }
     }
 
     private func cancelPendingDeletion() {
@@ -686,7 +712,7 @@ private struct FileTreeRow: View {
                 } else {
                     Color.clear.frame(width: 12, height: 1)
                 }
-                Image(systemName: node.isCADDocumentPackage ? "cube.transparent" : node.isDirectory
+                Image(systemName: node.isWorkspaceVideoPackage ? "film" : node.isCADDocumentPackage ? "cube.transparent" : node.isDirectory
                     ? (isExpanded ? "folder.fill" : "folder")
                     : "doc.text")
                     .foregroundStyle(node.isDirectory ? FloeTheme.primary : Color.secondary)

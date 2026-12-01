@@ -25,12 +25,21 @@ struct GeneralSettingsView: View {
     @Environment(\.foldableDisplay) private var foldableDisplay
     @ObservedObject private var layoutPreferences = LayoutPreferences.shared
 
-    init(center: SettingsCenter) {
+    private let openSetupGuide: (() -> Void)?
+
+    init(center: SettingsCenter, openSetupGuide: (() -> Void)? = nil) {
         self.center = center
+        self.openSetupGuide = openSetupGuide
     }
 
     var body: some View {
         Form {
+            if let openSetupGuide {
+                Section {
+                    Button("more.setup_guide", systemImage: "wand.and.stars", action: openSetupGuide)
+                        .accessibilityIdentifier("settings.general.setupGuide")
+                }
+            }
             AppearanceSettingsSection(selection: Binding(
                 get: { center.appearance },
                 set: { center.setAppearance($0) }
@@ -119,6 +128,11 @@ struct GeneralSettingsView: View {
                 ))
             }
 
+            Section {
+                NavigationLink(FloeUserAgreement.title) { FloeUserAgreementDocument() }
+                    .accessibilityIdentifier("settings.general.userAgreement")
+            }
+
             Section("settings.questions.title") {
                 Stepper(value: Binding(
                     get: { center.userQuestionDefaults.optionalTimeoutSeconds },
@@ -199,6 +213,13 @@ struct GeneralSettingsView: View {
         case .system: "settings.general.language.system"
         case .en: "settings.general.language.en"
         case .zhHans: "settings.general.language.zh_hans"
+        case .zhHant: "settings.general.language.zh_hant"
+        case .ja: "settings.general.language.ja"
+        case .ko: "settings.general.language.ko"
+        case .fr: "settings.general.language.fr"
+        case .de: "settings.general.language.de"
+        case .es: "settings.general.language.es"
+        case .ptBR: "settings.general.language.pt_br"
         }
     }
 

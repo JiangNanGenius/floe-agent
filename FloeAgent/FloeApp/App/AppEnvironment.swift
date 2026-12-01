@@ -11,6 +11,7 @@ import SwiftUI
 import FloeCore
 import FloeModels
 import FloePersistence
+import FloeDeviceSync
 import FloeSecurity
 import FloeSync
 import FloeWorkspace
@@ -107,6 +108,19 @@ final class AppEnvironment: ObservableObject {
 
     let database: DatabaseManager
     let conversationStore: any ConversationStore
+    private(set) lazy var deviceHistorySync: DeviceHistorySyncHost? = {
+        guard !isEphemeral, let store = conversationStore as? SQLiteConversationStore else { return nil }
+        let folder = URL.applicationSupportDirectory.appending(path: "FloeAgent/DeviceWorkspaceSync", directoryHint: .isDirectory)
+        let workspace = DeviceWorkspaceSyncHost(resolve: { [weak self] conversationID, receiving in
+            guard let self else { throw DeviceHistorySyncError.unavailable }
+            return try await self.workspaceCenter.acquireDeviceWorkspaceRoot(conversationID: conversationID, receiving: receiving)
+        }, ledgerDirectory: folder, canPropagateWorkspaceChanges: true, didImport: { [weak self] conversationID in
+            await self?.workspaceCenter.deviceWorkspaceDidImport(conversationID: conversationID)
+        })
+        return DeviceHistorySyncHost(store: store, workspaceHost: workspace) { [weak self] conversationID in
+            await self?.conversationCenter.deviceHistoryDidImport(conversationID)
+        }
+    }()
     let runStore: any RunStore
     /// Atomic preparation of conversation + run + first message before any
     /// provider work begins.
@@ -1154,15 +1168,24 @@ final class AppEnvironment: ObservableObject {
         )
         self.environmentExecutions = environmentExecutions
         let executionPins = SQLiteRunStore(database: database)
+        let targetBindings = TaskExecutionBindingStore(database: database)
+        ToolEnvironmentRouting.shared.configureRetry { context, retry in
+            try await FloePlatformServices.shared.waitForLinuxRuntimeUpgrade(
+                expectedImageID: retry.expectedLinuxImageID,
+                runID: context.childExecution?.identity.parentRunID ?? context.runID,
+                environmentID: context.environmentID, cancellation: context.cancellation)
+            return true
+        }
         ToolEnvironmentRouting.shared.configure { original in
             var context = original
+            let backend = context.executionToolName.map { CapabilityExecutionRouter.decision(for: $0).backend }
+            let runID = context.childExecution?.identity.parentRunID ?? context.runID
             var savedPin: TaskExecutionBinding?
-            if let name = context.executionToolName,
-               CapabilityExecutionRouter.decision(for: name).backend != .nativeApple,
-               let run = try await executionPins.run(id: context.childExecution?.identity.parentRunID ?? context.runID) {
+            if let backend, backend != .nativeApple, let run = try await executionPins.run(id: runID) {
                 if let pin = run.executionBinding {
                     guard context.environmentID == pin.target.environmentID,
-                          context.executionBindingGeneration == nil || context.executionBindingGeneration == pin.generation else {
+                          context.executionBindingGeneration == nil || context.executionBindingGeneration == pin.generation
+                            || context.liveExecutionBinding?.canUse(pin) == true else {
                         throw FloeError.validationFailed("The task environment changed. Continue from its saved state; this command was not executed.")
                     }
                     // Service-restored jobs carry their persisted environment
@@ -1170,23 +1193,87 @@ final class AppEnvironment: ObservableObject {
                     // this exact run pin, never model arguments or defaults.
                     context.executionBindingGeneration = pin.generation
                     savedPin = pin
-                } else if context.environmentID == nil,
-                          CapabilityExecutionRouter.decision(for: name).backend == .linuxGuest {
+                } else if context.environmentID == nil, backend == .linuxGuest {
                     throw FloeError.validationFailed("The selected execution environment is unavailable. Reconnect or explicitly choose another location; no fallback was started.")
                 }
             }
-            let lease = try await environmentExecutions.acquire(context)
-            guard let name = context.executionToolName,
-                  CapabilityExecutionRouter.decision(for: name).backend == .linuxGuest else { return lease }
-            do {
-                guard let physical = try await ResidentRuntimeBindingFence.acquire(context: lease.context, pin: savedPin, registry: environmentRegistry) else { return lease }
-                return ToolEnvironmentLease(context: lease.context) {
-                    // Drop SH before the coordinator publishes this tracked
-                    // execution idle; maintenance cannot observe a false gap.
-                    physical.finish()
-                    await lease.finish()
+            // Join an already-authorized Settings upgrade before acquiring a
+            // lease: maintenance must drain all leases before rebuilding.
+            // Native, remote and unrelated environments do not wait.
+            let pin = savedPin
+            let live = context.liveExecutionBinding
+            let tracksLinuxRebuild = backend == .linuxGuest && context.scope == .local
+                && pin.map({ live?.canUse($0) == true }) == true
+            let acquire: @Sendable (ToolContext) async throws -> ToolEnvironmentLease = { attempt in
+                let lease = try await environmentExecutions.acquire(attempt)
+                guard backend == .linuxGuest else { return lease }
+                do {
+                    try attempt.cancellation.throwIfCancelled()
+                    guard let physical = try await ResidentRuntimeBindingFence.acquire(context: lease.context, pin: pin,
+                        registry: environmentRegistry, waitingRunBindings: targetBindings) else { return lease }
+                    var admitted = lease.context
+                    if tracksLinuxRebuild { admitted.executionBindingGeneration = live?.current.generation }
+                    return ToolEnvironmentLease(context: admitted) {
+                        // Release the physical guard before publishing this lease idle.
+                        physical.finish()
+                        await lease.finish()
+                    }
+                } catch { await lease.finish(); throw error }
+            }
+            var useRecoveryAdmission = false
+            var selectedBefore: ContainerRecord?
+            var pinBefore: TaskExecutionBinding?
+            if context.scope == .local, context.workspaceRootURL != nil, backend != .nativeApple {
+                try await environmentRegistry.prepare()
+                selectedBefore = if let id = context.environmentID {
+                    await environmentRegistry.record(id: id)
+                } else { nil }
+                if selectedBefore?.effectiveExecutionBackend == .linuxVM || context.environmentID == nil {
+                    pinBefore = try await executionPins.run(id: runID)?.executionBinding
+                    if backend != nil, pinBefore != pin,
+                       !(tracksLinuxRebuild && pinBefore.map({ live?.canUse($0) == true }) == true) {
+                        throw FloeError.validationFailed("The task environment changed. Continue from its saved state; this command was not executed.")
+                    }
+                    useRecoveryAdmission = true
                 }
-            } catch { await lease.finish(); throw error }
+            }
+            if useRecoveryAdmission {
+                let originalContext = context
+                let originalPin = pinBefore
+                let originalSelection = selectedBefore
+                return try await EnvironmentPackageJobs.shared.acquireOutsideSharedMaintenance(
+                    id: FloePlatformServices.residentRecoveryJobID,
+                    cancellation: context.cancellation,
+                    waitForMaintenance: {
+                        try await FloePlatformServices.shared.waitForLinuxRuntimeUpgrade(
+                            runID: runID, environmentID: originalContext.environmentID,
+                            cancellation: originalContext.cancellation)
+                    },
+                    validate: {
+                        try originalContext.cancellation.throwIfCancelled()
+                        try Task.checkCancellation()
+                        let currentPin = try await executionPins.run(id: runID)?.executionBinding
+                        guard currentPin == originalPin || (tracksLinuxRebuild
+                            && currentPin.map({ live?.canUse($0) == true }) == true) else {
+                            throw FloeError.validationFailed("The task environment changed. Continue from its saved state; this command was not executed.")
+                        }
+                        if let originalSelection {
+                            guard let selectedAfter = await environmentRegistry.record(id: originalSelection.id),
+                                  selectedAfter.effectiveExecutionBackend == originalSelection.effectiveExecutionBackend,
+                                  selectedAfter.runtimeGeneration == originalSelection.runtimeGeneration
+                                    || (tracksLinuxRebuild && LinuxResidentRuntimeGeneration.recoveryID(from: selectedAfter.runtimeGeneration) != nil) else {
+                                throw FloeError.validationFailed("The task environment changed. Continue from its saved state; this command was not executed.")
+                            }
+                        }
+                    }, acquire: {
+                        // Maintenance may cancel this admission while it is
+                        // racing the fence. Do not cancel the user's run.
+                        var attemptContext = originalContext
+                        attemptContext.cancellation = originalContext.cancellation.derived()
+                        return try await acquire(attemptContext)
+                    }, release: { await $0.finish() })
+            }
+            return try await acquire(context)
         }
 
         // Linux guest backend: one TinyEMU-backed service for the whole app,
@@ -1473,7 +1560,6 @@ final class AppEnvironment: ObservableObject {
         // Only a trusted macBridge lease routes to the same-Mac shell; every
         // other environment keeps the Linux guest backend.
         let defaultShellBackend = MacBridgeExecutionRouter(defaultBackend: linuxShellBackend)
-        let targetBindings = TaskExecutionBindingStore(database: database)
         let remoteResolver: SSHShellTargetResolver = { id in
             guard let record = await environmentRegistry.record(id: id), record.state == .active,
                   !record.requiresRebuild else {
@@ -1997,7 +2083,7 @@ final class AppEnvironment: ObservableObject {
                     // No POST retry or host-key auto-trust. Runtime pauses at the
                     // existing user-action boundary, with the same task/run retained.
                     return ToolExecutionOutput(digesting: error.localizedDescription + " "
-                        + (FloeL10n.isChinese ? "请打开此项目的源码管理 → 远端与连接，完成配置后继续。" : "Open this project's Source Control → Remotes and Connections, configure it, then continue."),
+                        + (FloeL10n.l("app.app_environment.open_this_project_s_source")),
                         requiresUserAction: true)
                 }
             }, projectImporter: { [weak self] directory, name, context in
@@ -2382,6 +2468,8 @@ final class AppEnvironment: ObservableObject {
         ToolRunnerRegistry.shared.register(AudioTranscribeTool(assistant: assistantAudioService))
         ToolCatalog.register(AudioSynthesizeTool.self)
         ToolRunnerRegistry.shared.register(AudioSynthesizeTool(assistant: assistantAudioService))
+        ToolCatalog.register(AudioExportWaveformTool.self)
+        ToolRunnerRegistry.shared.register(AudioExportWaveformTool())
         ToolCatalog.register(AudioServicesTool.self)
         ToolRunnerRegistry.shared.register(AudioServicesTool(assistant: assistantAudioService))
         // Real shared enhancement processor (VideoToolbox frame-rate
@@ -2743,9 +2831,12 @@ final class AppEnvironment: ObservableObject {
         if let policy = try? await workspaceStore.taskPolicy(conversationID: conversationID) {
             // Freeze exactly the policy the task really runs under (approval
             // mode / recovery / notifications); the execution boundary
-            // re-checks it and never widens it.
+            // re-checks it and never widens it. Editor tasks with no explicit
+            // override freeze the CURRENT global default — the schedule, once
+            // created, never silently follows a later settings change.
             let draft = DraftTaskPolicy(
-                approvalMode: policy.resolvedApprovalMode,
+                approvalMode: EditorApprovalInheritance.effectiveMode(
+                    saved: policy.approvalMode, global: settingsCenter.defaultAgentMode),
                 recoveryPolicy: policy.recoveryPolicy,
                 notificationPolicy: policy.notificationPolicy)
             permissionJSON = (try? JSONEncoder().encode(draft))
@@ -3181,6 +3272,36 @@ final class AppEnvironment: ObservableObject {
                 let file = lease.url.appendingPathComponent("IDE验收.txt")
                 if !FileManager.default.fileExists(atPath: file.path) {
                     try Data("Floe IDE durable workspace\n".utf8).write(to: file, options: .atomic)
+                }
+            }
+            if ProcessInfo.processInfo.arguments.contains("-ui-testing"),
+               ProcessInfo.processInfo.arguments.contains("--ui-test-workspace-video-fixture") {
+                // Use the real service and durable authority; this fixture never
+                // treats a package name or manifest as permission to open it.
+                let conversationID = UUID(uuidString: "57C0A79F-CF1B-45D2-B640-EF54E5C55391")!
+                let runID = UUID(uuidString: "A13F22E8-2F47-48A6-BAC4-993F3FAD9AB1")!
+                let workspaceStore = SQLiteWorkspaceStore(database: database)
+                let workspace = try await workspaceStore.ensureWorkspace(conversationID: conversationID, title: "批量选择测试")
+                let lease = try await workspaceCenter.acquireTaskRoot(workspace, conversationID: conversationID)
+                defer { lease.release() }
+                let authority = try studioCoordinator.access.get()
+                let existing = try await authority.workspaceVideoBindings(conversationID: conversationID, workspaceID: workspace.id)
+                if !existing.contains(where: { $0.relativePath.split(separator: "/").last?.hasPrefix("Workspace Video UI Fixture ") == true }) {
+                    let now = Date()
+                    if try await runStore.run(id: runID) == nil {
+                        try await runStore.saveRun(.init(id: runID, conversationID: conversationID, state: "executing", goal: "Workspace video UI fixture", startedAt: now))
+                    } else {
+                        try await runStore.updateRunState(id: runID, state: "executing", endedAt: nil)
+                    }
+                    let names: Set<String> = ["studio.workspaceVideo"]
+                    var context = ToolContext(runID: runID, toolCallID: "workspace-video-ui-fixture", approvalGrantID: UUID(),
+                        allowedToolNames: names, workspaceRootURL: lease.url, cancellation: CancellationToken(),
+                        conversationID: conversationID, frozenEffectiveCatalogNames: names)
+                    context.executionToolName = "studio.workspaceVideo"
+                    context.serviceStorePaths[TypedMutationContract.workspaceStudioStoreKey] = lease.url
+                        .appendingPathComponent("Floe Studio " + String(workspace.id.uuidString.prefix(8))).path
+                    _ = try await StudioWorkspaceVideoService.create(title: "Workspace Video UI Fixture", coordinator: studioCoordinator, context: context)
+                    try await runStore.updateRunState(id: runID, state: "completed", endedAt: Date())
                 }
             }
             if ProcessInfo.processInfo.arguments.contains("-ui-testing"),

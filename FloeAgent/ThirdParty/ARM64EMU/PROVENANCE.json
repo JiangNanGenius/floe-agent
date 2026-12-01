@@ -102,7 +102,7 @@
     },
     {
       "path": "Bridge/fvgpu_virtio_backend_adapter.c",
-      "sha256": "26006ed90ea0862c7776d6562aa81e26cc3f15979f8fc61d43ffe753f0076f43"
+      "sha256": "2494eba9d1601d96a96d096a98afd20ba1c422b2e7101c890162ffa1538ed5ab"
     },
     {
       "path": "Bridge/host_hooks.h",
@@ -122,7 +122,7 @@
     },
     {
       "path": "Bridge/parallel_runtime.c",
-      "sha256": "ebb267f5ac0f8f85ab53b50bf2f8f83e10884e6992612ec18b222b86ef8b8309"
+      "sha256": "c265aad1516e45953e01b44badce352d06b69933066c05cce04797e8c841a6d6"
     },
     {
       "path": "Bridge/parallel_runtime.h",
@@ -174,7 +174,7 @@
     },
     {
       "path": "Source/src/decode.c",
-      "sha256": "17eb87d00a48215f51a632797a94309c0cc014c43a7ffd5266e3706cb434f7b9"
+      "sha256": "1c63ce1d0048e0b94276bc59a0014495dbc3961f4d2bc4db6a4a400f915d97ae"
     },
     {
       "path": "Source/src/devices.h",
@@ -206,7 +206,7 @@
     },
     {
       "path": "Source/src/devices/virtio_9p.c",
-      "sha256": "c807c6895c8387c6dcc07efec69723bae1f5b9f6cb1d796f52334836a9a7aa8c"
+      "sha256": "3fe6bcf5ec39cea441d1296425494dfc74730f23367543d6fc3f387f20b356a1"
     },
     {
       "path": "Source/src/devices/virtio_9p_port.h",
@@ -218,7 +218,7 @@
     },
     {
       "path": "Source/src/devices/virtio_blk.c",
-      "sha256": "df80b37aa9a9a5231eb9df24cb36ae025412921ded35b9d16c9b4198e49165f4"
+      "sha256": "d92f597cc83b0fab46aae92e27214d7051987f4ac782553af4c528b16bf274ad"
     },
     {
       "path": "Source/src/devices/virtio_console.c",
@@ -226,7 +226,7 @@
     },
     {
       "path": "Source/src/devices/virtio_gpu.c",
-      "sha256": "095421fb105e55cc902d47e011f081fe8950669f4ea28ad393397a8ac7d6151a"
+      "sha256": "082c016b585cf7c428573e3dfe56f06d1288a5bee9c514d9d9c95ec28fc3e132"
     },
     {
       "path": "Source/src/devices/virtio_gpu.h",
@@ -278,7 +278,7 @@
     },
     {
       "path": "Source/src/exec_fpsimd.c",
-      "sha256": "261dee471daf2adfa6fac81428212275834c13048549c0d11c3780b9c12e90a4"
+      "sha256": "08173a1ebd29b546fd0dac4343cbc7948c60381051797af8f09a4adf393ddf4a"
     },
     {
       "path": "Source/src/fdt/fdt.c",
@@ -334,11 +334,11 @@
     },
     {
       "path": "Source/src/mmu.c",
-      "sha256": "5b7b72678385e14203435289c217113f493e782a6839cc9c78a7fd178bbb16e5"
+      "sha256": "d6d578d0a843de9c6adf936e56cc8d299b8ca05aa3e78e5b38c60c88ac93e922"
     },
     {
       "path": "Source/src/mmu.h",
-      "sha256": "89dce0175d04c9e72e431a571ee1ac4815f62a5234d795b0362ade44b6738d0c"
+      "sha256": "1384da8a60ca92015a9cf92399f54a672cc8564180c92dab6546b5ea86b69910"
     },
     {
       "path": "Source/src/net/usernet.h",
@@ -748,6 +748,69 @@
         }
       ],
       "qualification": "Independent arm64 iOS26 Simulator dynamic GPU and engine target link/export validation is separate from full App and runtime acceptance."
+    },
+    {
+      "name": "Ahead-of-time ARM checksum and SHA-256 intrinsics",
+      "scope": "Two existing decoder units. ARM CRC32/CRC32C and SHA-256 instructions on supported compiler targets; original software paths on other targets. Guest ISA, decoder step, timing and ABI unchanged.",
+      "files": [
+        {
+          "path": "Source/src/decode.c",
+          "baseSHA256": "17eb87d00a48215f51a632797a94309c0cc014c43a7ffd5266e3706cb434f7b9",
+          "sha256": "da4fbb989d60604d81ac1bea72773752ef17fdce3f6d9755b3e349a8dc77f303"
+        },
+        {
+          "path": "Source/src/exec_fpsimd.c",
+          "baseSHA256": "261dee471daf2adfa6fac81428212275834c13048549c0d11c3780b9c12e90a4",
+          "sha256": "a977e3275bd0f2af9260cb0bf1633a223c86741321a33177152b75eecc7bf402"
+        }
+      ],
+      "qualification": "80,000 CRC and 40,000 SHA instruction vectors matched the original and forced software paths. Real ARM64 Linux guest compared both routes in swapped order. iOS device objects contain the expected AOT instructions."
+    },
+    {
+      "name": "Bounded disk I/O, sparse discard and shared DMA",
+      "scope": "Coalesce adjacent workspace DMA spans using existing memory guards. Batch virtual disk I/O and negotiate discard for writable host volumes that advertise hole punching. The interpreter and ABI are unchanged.",
+      "files": [
+        {
+          "path": "Source/src/devices/virtio_blk.c",
+          "baseSHA256": "71a84ee966c39491e1dadf56624f802db186fbdb62bfe501a9882062a9e4145f",
+          "sha256": "d92f597cc83b0fab46aae92e27214d7051987f4ac782553af4c528b16bf274ad"
+        },
+        {
+          "path": "Source/src/devices/virtio_9p.c",
+          "baseSHA256": "7565a51ed9b4597f992297bba23ad3396e39ef1d41514bccb33b8ff55138c527",
+          "sha256": "f31b8da8aa3d6686939dceeaa83e7e14624acca5585f18756351b1399b563633"
+        }
+      ],
+      "qualification": "See the matching disk, workspace and sparse-allocation evidence in ARM64_RUNTIME_PERFORMANCE.md."
+    },
+    {
+      "name": "Fair vCPU device request scheduling",
+      "scope": "Round-robin pending hart mailboxes and coalesce their readiness-pipe wakes under the existing scheduler mutex. Interrupt publication, per-hart request order, interpreter and ABI are unchanged. Publish each workspace used-ring entry with one guarded write and retain split-queue completion order.",
+      "files": [
+        {
+          "path": "Bridge/parallel_runtime.c",
+          "baseSHA256": "6b0a40a3317cabf6933916888b216d32ba4e524b6bf8ccafd7bfed969c13bd0a",
+          "sha256": "c265aad1516e45953e01b44badce352d06b69933066c05cce04797e8c841a6d6"
+        },
+        {
+          "path": "Source/src/devices/virtio_9p.c",
+          "baseSHA256": "f31b8da8aa3d6686939dceeaa83e7e14624acca5585f18756351b1399b563633",
+          "sha256": "3fe6bcf5ec39cea441d1296425494dfc74730f23367543d6fc3f387f20b356a1"
+        }
+      ],
+      "qualification": "Use ARM64Parallel qualifications and the four-vCPU Linux small-file measurements in ARM64_RUNTIME_PERFORMANCE.md."
+    },
+    {
+      "name": "Ahead-of-time ARM AES and polynomial multiply intrinsics",
+      "scope": "Run the existing guest AES and 64-bit PMULL operations using compiler intrinsics on supported hosts. Keep the portable paths and the existing guest ISA, checks and ABI.",
+      "files": [
+        {
+          "path": "Source/src/exec_fpsimd.c",
+          "baseSHA256": "a977e3275bd0f2af9260cb0bf1633a223c86741321a33177152b75eecc7bf402",
+          "sha256": "08173a1ebd29b546fd0dac4343cbc7948c60381051797af8f09a4adf393ddf4a"
+        }
+      ],
+      "qualification": "80,000 vectors matched the original software execution byte-for-byte. Debian ARM64 AES-GCM was measured in alternating engine order with one, two and four encryption jobs on the same four-vCPU guest. iPhoneOS disassembly confirms the compiled instructions."
     }
   ],
   "capabilityMeaning": "Implemented C ABI surface; not a claim of real Linux or App runtime acceptance.",
@@ -792,7 +855,7 @@
     "adapterOwner": "FloeARM64Engine",
     "adapterPath": "Bridge/fvgpu_virtio_backend_adapter.c",
     "wrapperPath": "Sources/33_gpu_backend_adapter.c",
-    "adapterSHA256": "26006ed90ea0862c7776d6562aa81e26cc3f15979f8fc61d43ffe753f0076f43",
+    "adapterSHA256": "2494eba9d1601d96a96d096a98afd20ba1c422b2e7101c890162ffa1538ed5ab",
     "sessionAPIOwner": "FloeVirtualGPU",
     "adapterLicense": "Apache-2.0",
     "existingComponentQualification": "The 33-unit/ABI3 component qualification remains historical evidence; ABI4 source, host link and guest module execution are separate future gates.",

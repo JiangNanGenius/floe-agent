@@ -14,6 +14,11 @@ pipe and pending publications while all workers are quiet. It verifies:
 - Rising, falling and repeated asserted levels preserve delivery and wakeup.
 - Coalescing retains an unconsumed falling edge, event or TLB/control flag.
 - A GIC rescan of four inactive interrupt lines does not manufacture work.
+- Four worker completions in one wait need a single pipe byte. The next wait
+  still wakes, and completions while the coordinator is working publish
+  progress without writing to the readiness pipe.
+- Pending requests from four vCPUs advance in round-robin order. Requests
+  that are already serviced or completed do not participate.
 
 Success prints `ARM64_IRQ_PUBLICATION_OK`. The original implementation fails
 the first no-op publication assertion. This is a notification-path regression,
@@ -31,6 +36,11 @@ ordinary integer alignment; existing `calloc` and embedded Machine callers do
 not acquire an unsupported over-alignment requirement. It also checks destroy
 and stale-handle behavior. Success prints `ARM64_CPU_STATE_ISOLATION_OK`.
 
+The same fixture verifies that instruction fetch observes a writable data-TLB
+hit, DMA writes, a fetch-bank eviction by another exception-level translation,
+and a TLB flush. Each assertion reads the real guest word from the production
+MMU.
+
 CPU and Machine are internal layouts, so rebuild all engine translation units
 and source-including qualification hosts together after changing this header.
 Retain concurrent worker, memory, cache, stop, hotplug and sanitizer checks;
@@ -45,3 +55,23 @@ that existing strict GPU callers still fail, while callers setting
 `FLOE_AE_GPU_ALLOW_CPU_FALLBACK` start a real CPU machine, expose no guest GPU,
 and retain CPU, disk and network failures. Success prints
 `ARM64_GPU_OPTIONAL_CPU_FALLBACK_OK`.
+
+## CPU progress with a backlogged virtual disk
+
+`BlockProgressTests.c` uses the ordinary engine link setup above. Pass two new
+fixture paths for its firmware and disk. It submits a block queue notification
+and replaces only the callback that drains the disk. The real scheduler must
+retire the full instruction budget even while block work stays pending.
+Success prints `ARM64_BLOCK_PROGRESS_OK`.
+
+
+## CRC, SHA-256, AES and PMULL instruction equivalence
+
+Link `ChecksumInstructionTests.c` with the production ARM64 engine objects
+and enable assertions. Compile a second copy of `01_decode.c` and
+`11_exec_fpsimd.c` with `-U__ARM_FEATURE_CRC32 -U__ARM_FEATURE_SHA2 -U__ARM_FEATURE_AES`
+to force the portable paths. Substitute those two objects when linking a
+second executable. Both must report `ARM64_CHECKSUM_OK`. The test checks
+80,000 CRC instructions against an independent bitwise reference, including
+register aliasing and zero registers. Compare the two stdout streams
+byte-for-byte to verify 40,000 SHA-256 results and 80,000 AES and PMULL results, including aliased registers.

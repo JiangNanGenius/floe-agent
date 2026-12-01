@@ -50,6 +50,9 @@ enum StudioTypedEditExamples {
         if kind == .video {
             guide += " video.caption creates or updates caption text/time and can set the GLOBAL caption style. captionStyle is a complete object {fontSize:number,colorHex:string,backgroundHex?:string,positionY:number,alignment?:leading|center|trailing,respectsSafeArea?:boolean}. positionY is normalized 0...1. A style-only call omits text/start/duration and preserves every caption. Legacy color changes colorHex; property=positionY or fontSize with number changes that style field. Do not combine captionStyle with legacy style fields. For existing text select its actual caption clip objectID."
         }
+        if kind == .video {
+            guide += " video.importFrames renders a native silent H.264 clip with {expectedRevision,width,height,frameRate,frameCount} and exactly one of source or pixelProgram. A source is {workspacePath,expectedSHA256} for consecutive packed BGRA8 frames from the task workspace. Width and height must be even in 2...2048, frameRate 1...60, frameCount 1...36000, and raw frames at most 512 MiB. For native pixel generation use " + StudioMediaSourceContracts.pixelProgramGuide
+        }
         guide += " Complete per-command examples with this original's actual object IDs and revision are in studio.read.toolInputExamples, outside paged contentJSON. Use their executionTool and inputJSON; a nil inputJSON explains a missing source or selection instead of supplying a guessed target. Provider-backed edits use studio.media.provider and only the configured providerToolIDs listed by this read. Local studio.media never sends data to providers."
         if let revision, let importExample = try? encode(StudioMediaImportInput(expectedRevision: revision,
             source: .init(workspacePath: "Attachments/actual-attachment-id/source." + (kind == .video ? "mp4" : "png"), expectedSHA256: nil))) {

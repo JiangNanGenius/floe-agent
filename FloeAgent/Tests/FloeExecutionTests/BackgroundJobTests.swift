@@ -135,16 +135,22 @@ struct BackgroundJobTests {
     func cancelRunningJob() async throws {
         let (db, _, run) = try await fixture()
         let registry = ToolRunnerRegistry()
+        let gate = ServiceExitGate()
         registry.register(AnyAgentTool(
             descriptor: ToolCatalog.Descriptor(
                 name: "exec.shell", toolDescription: "test python",
                 parametersJSON: #"{"type":"object"}"#, riskLabels: [], isSideEffecting: true
             )
         ) { _, context in
-            while true {
-                try context.cancellation.throwIfCancelled()
-                try await Task.sleep(nanoseconds: 20_000_000)
+            await gate.enter()
+            for _ in 0..<500 {
+                if await gate.canExit {
+                    try context.cancellation.throwIfCancelled()
+                    break
+                }
+                try await Task.sleep(for: .milliseconds(20))
             }
+            throw FloeError.internalError("The test processor did not receive an acknowledged cancellation")
         })
         let service = BackgroundJobService(store: BackgroundJobStore(database: db), registry: registry)
         let submit = JobsSubmitTool(service: service)
@@ -155,7 +161,7 @@ struct BackgroundJobTests {
                                                       callID: "call-c", toolName: "jobs.submit"))
         )
         let jobID = try #require(extractJobID(output.summary))
-        try await Task.sleep(nanoseconds: 100_000_000)
+        try #require(try await gate.waitForEntry())
         let requested = try await JobsCancelTool(service: service).execute(
             .init(jobID: jobID.uuidString),
             context: .init(runID: run, cancellation: CancellationToken())
@@ -164,6 +170,7 @@ struct BackgroundJobTests {
         // and reports cancelling=true, never a premature terminal "cancelled".
         #expect(!requested.summary.contains("\"state\":\"cancelled\""))
         #expect(requested.summary.contains("\"cancelling\":true"))
+        await gate.allowExit()
         let terminal = try await waitForTerminal(service, id: jobID)
         #expect(terminal.state == .cancelled)
         #expect(terminal.workKind == .job && terminal.serviceState == nil)
@@ -183,6 +190,122 @@ struct BackgroundJobTests {
         let service = BackgroundJobService(store: store, registry: ToolRunnerRegistry())
         #expect(try await service.reconcileInterruptedOnLaunch() == 1)
         #expect(try await store.job(id: orphaned.id)?.state == .interrupted)
+    }
+
+    @Test("A background Linux job reports the recovery steps for an unverified disk")
+    func residentDiskFailureReportsRecoveryGuidance() async throws {
+        let (db, _, run) = try await fixture()
+        let registry = ToolRunnerRegistry()
+        registry.register(AnyAgentTool(descriptor: .init(name: "exec.shell", toolDescription: "test shell",
+            parametersJSON: #"{"type":"object"}"#, riskLabels: [], isSideEffecting: true)) { _, _ in
+            throw LinuxResidentRecoveryError.identityChanged
+        })
+        let service = BackgroundJobService(store: BackgroundJobStore(database: db), registry: registry)
+        let job = try await service.submit(runID: run, toolCallID: "offline-pip", targetTool: "exec.shell",
+            payloadJSON: Data(#"{"command":"true"}"#.utf8), scope: .local, workspaceRootURL: nil,
+            allowedWorkspacePaths: [], waitForCompletion: false)
+        let terminal = try await waitForTerminal(service, id: job.id)
+        #expect(terminal.state == .failed)
+        #expect(terminal.lastError == LinuxResidentRecoveryError.identityChanged.localizedDescription)
+    }
+
+    @Test("Relaunch reconciliation tells the owning task its service is gone")
+    func reconcileInterruptedServiceDeliversTerminalEvidence() async throws {
+        let (db, conversation, run) = try await fixture()
+        let store = BackgroundJobStore(database: db)
+        let orphaned = try await store.save(BackgroundJob(
+            conversationID: conversation, runID: run,
+            kind: .tool, targetTool: "exec.localService",
+            payloadJSON: Data(#"{"runtime":"node","entry":"server.js","port":8321}"#.utf8),
+            state: .running,
+            progressJSON: Data(#"{"state":"running","runtime":"node","ready":true,"previewURL":"http://127.0.0.1:8321/","stdout":"","stderr":"","truncated":false}"#.utf8)
+        ))
+        let terminalJobs = TerminalJobCollector()
+        let service = BackgroundJobService(store: store, registry: ToolRunnerRegistry(),
+            onTerminal: { job in await terminalJobs.record(job.id) })
+        #expect(try await service.reconcileInterruptedOnLaunch() == 1)
+        let saved = try #require(await service.job(id: orphaned.id))
+        #expect(saved.state == .interrupted)
+        #expect(saved.workKind == .service)
+        #expect(saved.serviceState == .interrupted, "A relaunched-away service must not keep a ready serviceState")
+        #expect(saved.servicePreviewURL == nil)
+        // The durable evidence names the real cause so the model can correct
+        // the stale readiness receipt instead of quoting it.
+        let error = try #require(saved.lastError)
+        #expect(error.contains("no longer exists"))
+        #expect(error.contains("stale"))
+        #expect(error.contains("jobs.submit"))
+        // The terminal hook reaches the app: the owning conversation receives
+        // fresh evidence on re-entry (steer/queued input + notification).
+        let delivered = try await waitForCollector(terminalJobs, id: orphaned.id)
+        #expect(delivered)
+        // Ownership is preserved: the job still belongs to its conversation,
+        // so jobs.status remains answerable only from the owning task.
+        #expect(saved.conversationID == conversation)
+        #expect(saved.environmentID == orphaned.environmentID)
+    }
+
+    @Test("jobs.status separates the service process axis from HTTP readiness")
+    func serviceStatusExposesProcessAndHTTPAxes() async throws {
+        let (db, conversation, run) = try await fixture()
+        let store = BackgroundJobStore(database: db)
+        // Start command succeeded (process running) but the port has not answered.
+        let starting = try await store.save(BackgroundJob(
+            conversationID: conversation, runID: run,
+            kind: .tool, targetTool: "exec.localService",
+            payloadJSON: Data("{}".utf8), state: .running,
+            progressJSON: Data(#"{"state":"running","runtime":"node","ready":false,"stdout":"","stderr":"","truncated":false}"#.utf8)))
+        // Verified: the published loopback port really answers HTTP.
+        let ready = try await store.save(BackgroundJob(
+            conversationID: conversation, runID: run,
+            kind: .tool, targetTool: "exec.localService",
+            payloadJSON: Data("{}".utf8), state: .running,
+            progressJSON: Data(#"{"state":"running","runtime":"node","ready":true,"previewURL":"http://127.0.0.1:8321/","stdout":"","stderr":"","truncated":false}"#.utf8)))
+        // Record written before the explicit ready axis existed: previewURL is
+        // the legacy readiness proof and must keep decoding as ready.
+        let legacy = try await store.save(BackgroundJob(
+            conversationID: conversation, runID: run,
+            kind: .tool, targetTool: "exec.localService",
+            payloadJSON: Data("{}".utf8), state: .running,
+            progressJSON: Data(#"{"state":"running","runtime":"node","previewURL":"http://127.0.0.1:8322/","stdout":"","stderr":"","truncated":false}"#.utf8)))
+        let interrupted = BackgroundJob(conversationID: conversation, runID: run, kind: .tool, targetTool: "exec.localService", payloadJSON: Data("{}".utf8), state: .interrupted, progressJSON: legacy.progressJSON)
+        _ = try await store.save(interrupted)
+        let service = BackgroundJobService(store: store, registry: ToolRunnerRegistry())
+        let tool = JobsStatusTool(service: service)
+        let context = ToolContext(runID: run, cancellation: CancellationToken())
+
+        let startingSummary = try await tool.execute(.init(jobID: starting.id.uuidString), context: context).summary
+        #expect(startingSummary.contains(#""serviceState":"starting""#))
+        #expect(startingSummary.contains(#""serviceHTTPReady":false"#))
+        #expect(startingSummary.contains(#""serviceProcessState":"running""#))
+        // The jobs.result note for an unready service forbids reporting it as started.
+        let startingNote = try await JobsResultTool(service: service).execute(
+            .init(jobID: starting.id.uuidString), context: context).summary
+        #expect(startingNote.contains("NOT verified"))
+        #expect(startingNote.contains("Do NOT report the service as started"))
+
+        let readySummary = try await tool.execute(.init(jobID: ready.id.uuidString), context: context).summary
+        #expect(readySummary.contains(#""serviceState":"running""#))
+        #expect(readySummary.contains(#""serviceHTTPReady":true"#))
+        #expect(readySummary.contains(#""serviceProcessState":"running""#))
+
+        let interruptedSummary = try await tool.execute(.init(jobID: interrupted.id.uuidString), context: context).summary
+        #expect(interruptedSummary.contains(#""serviceHTTPReady":false"#))
+        #expect(!interruptedSummary.contains("127.0.0.1:8322"))
+        #expect(!interruptedSummary.contains(#""serviceProcessState":"running""#))
+        let legacySummary = try await tool.execute(.init(jobID: legacy.id.uuidString), context: context).summary
+        #expect(legacySummary.contains(#""serviceState":"running""#))
+        #expect(legacySummary.contains(#""serviceHTTPReady":true"#))
+    }
+
+    private func waitForCollector(_ collector: TerminalJobCollector, id: UUID,
+                                  timeout: TimeInterval = 5) async throws -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if await collector.contains(id) { return true }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        return false
     }
 
     @Test("Background Shell accepts long bodies without widening other job targets")
@@ -454,13 +577,18 @@ struct BackgroundJobTests {
         let store = BackgroundJobStore(database: db)
         let registry = ToolRunnerRegistry()
         let gate = ServiceExitGate()
-        registry.register(AnyAgentTool(descriptor: .init(name: "exec.localService", toolDescription: "test service",
-            parametersJSON: "{}", riskLabels: [], isSideEffecting: true)) { _, context in
+        // The synthetic environment belongs to this fixture's store.
+        let routing = ToolEnvironmentRouting()
+        registry.register(AnyAgentTool(
+            descriptor: .init(name: "exec.localService", toolDescription: "test service",
+                              parametersJSON: "{}", riskLabels: [], isSideEffecting: true),
+            run: { _, context in
                 await gate.enter()
                 while !context.cancellation.isCancelled { try await Task.sleep(for: .milliseconds(10)) }
                 while !(await gate.canExit) { try await Task.sleep(for: .milliseconds(10)) }
                 return ToolExecutionOutput(summary: "stopped", fullOutputSHA256: "stopped")
-            })
+            },
+            routing: routing))
         let dependencies = SQLiteRunDependencyStore(database: db)
         let service = BackgroundJobService(store: store, registry: registry,
             registerDependency: { jobID, runID, conversationID, kind in
@@ -473,11 +601,7 @@ struct BackgroundJobTests {
         let job = try await service.submit(runID: run, toolCallID: "service", targetTool: "exec.localService",
             payloadJSON: Data("{}".utf8), scope: .local, workspaceRootURL: nil, allowedWorkspacePaths: [],
             environmentID: "owner", submissionSource: .nativeService)
-        for _ in 0..<200 {
-            if await gate.entered { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(await gate.entered)
+        try #require(try await gate.waitForEntry())
         try await store.updateProgress(id: job.id,
             data: Data(#"{"state":"running","previewURL":"http://127.0.0.1:8123/"}"#.utf8))
         await service.resolveServiceReady(id: job.id, note: "Synthetic native HTTP readiness proof")
@@ -557,8 +681,16 @@ private actor TerminalJobCollector {
 }
 
 private actor ServiceExitGate {
-    private(set) var entered = false
+    private var entered = false
     private(set) var canExit = false
     func enter() { entered = true }
     func allowExit() { canExit = true }
+
+    func waitForEntry() async throws -> Bool {
+        let deadline = ContinuousClock.now + .seconds(15)
+        while !entered && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        return entered
+    }
 }

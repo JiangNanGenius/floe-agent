@@ -115,7 +115,8 @@ def package():
         if (source()/name).exists():shutil.copy2(source()/name,notices/('Netgen-'+name))
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('--platform',choices=[*PLATFORMS,'all']);p.add_argument('--phase',choices=['upstream','bridge'],default='bridge');p.add_argument('--package',action='store_true');a=p.parse_args();os.environ['DEVELOPER_DIR']='/Applications/Xcode.app/Contents/Developer'
+    p=argparse.ArgumentParser();p.add_argument('--platform',choices=[*PLATFORMS,'all']);p.add_argument('--phase',choices=['upstream','bridge'],default='bridge');p.add_argument('--package',action='store_true');a=p.parse_args()
+    os.environ.setdefault('DEVELOPER_DIR', '/Applications/Xcode.app/Contents/Developer')
     if a.package:package()
     elif a.platform:
         for platform in (PLATFORMS if a.platform=='all' else [a.platform]):build(platform,a.phase)

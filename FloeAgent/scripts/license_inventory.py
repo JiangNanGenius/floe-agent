@@ -132,6 +132,11 @@ CHECKOUT_EVIDENCE_PREFIX = ".build/checkouts/"
 APP_ONLY_NOTICES = {
     "whisperkit": "FloeApp/Resources/Whisper/WhisperKit-LICENSE.txt",
     "sparkle": "FloeApp/Resources/Licenses/Sparkle-LICENSE.txt",
+    "iroh-ffi": "FloeApp/Resources/Licenses/Iroh-FFI-MIT.txt",
+}
+IROH_FFI_NOTICE_HASHES = {
+    APP_ONLY_NOTICES["iroh-ffi"]: "f169adb8124d3b005416d8485d00777c9a7bdd9099982c52a4493f9732e6d050",
+    "FloeApp/Resources/Licenses/Iroh-FFI-APACHE.txt": "903131e2786f073a942fbf8fae122d9e576e4dad758c6da7f9f2ba58fd8611ab",
 }
 
 # Packages vendored under ThirdParty/ that replaced a formerly resolved remote
@@ -352,6 +357,7 @@ LICENSE_FILE_CANDIDATES = (
 ALLOWED_EXACT = {
     "MIT",
     "MIT AND PSF-2.0",
+    "MIT OR Apache-2.0",
     "Apache-2.0",
     "Apache-2.0 WITH Swift-exception",
     "BSD-2-Clause",
@@ -379,6 +385,7 @@ ALLOWED_EXACT = {
 FLOESLIRP_STACK_LICENSE = (
     "BSD-3-Clause + per-file MIT (libslirp); LGPL-2.1-or-later (GLib core); LGPL-2.0 (proxy-libintl stubs); BSD-3-Clause WITH PCRE2-exception (PCRE2) — static libraries linked via the FloeSlirp binaryTarget; pinned source, patches, rebuild and relink instructions recorded"
 )
+SHIORIKRKR_FFMPEG_LICENSE = "LGPL-2.1-or-later (FFmpeg 8.0.3 in ShioriKrkr; corresponding source and relink kit)"
 
 # The in-app note text for the slirp stack. The settings.licenses.note.slirp
 # catalog values equal this string (asserted by the bilingual alignment test).
@@ -386,6 +393,11 @@ NOTES_SLIRP_TEXT = 'Floe Agent statically links the FloeSlirp userspace network 
 
 # Explicit, individually reviewed exceptions. Each still prints a notice.
 EXCEPTIONS = {
+    SHIORIKRKR_FFMPEG_LICENSE: (
+        "FFmpeg n8.0.3 is linked into ShioriKrkr and built without GPL or nonfree code. "
+        "ThirdParty/FloeVisualNovelRuntime/Relink contains the pinned source archives, "
+        "checksums and build steps, and Licenses/ShioriKrkr-SOURCE-OFFER.txt ships with the full LGPL text."
+    ),
     FLOESLIRP_STACK_LICENSE: (
         "libslirp 4.9.7 (BSD-3-Clause with 9 per-file MIT sources) plus the "
         "trimmed GLib 2.90.1 core (LGPL-2.1-or-later), PCRE2 10.46 built with "
@@ -573,6 +585,17 @@ NOTES = (
 
 # (name, version, license, source, section, noteKey)
 STATIC_COMPONENTS = (
+    (
+        "ShioriKrkr (KiriKiri 2/Z)", "KiriKit 0.1.3",
+        "MPL-2.0; KiriKiri license; retained plug-in and dependency notices",
+        "https://github.com/OWCramer/KiriKit/tree/c1393f79f669cbe801c71af08ff6e8ed8ab5e72d",
+        "engines", None,
+    ),
+    (
+        "ShioriKrkr FFmpeg", "8.0.3",
+        SHIORIKRKR_FFMPEG_LICENSE, "https://github.com/FFmpeg/FFmpeg/tree/8ae0b34901ba60a802f183ee75a250a9fc3e09a5",
+        "engines", None,
+    ),
     (
         "libmaxminddb (offline IP database reader)", "1.14.1",
         "Apache-2.0; BSD-2-Clause; BSD-3-Clause",
@@ -1048,6 +1071,46 @@ STATIC_COMPONENTS = (
 # (id, repositoryPath, bundlePath, titleKey, title, titleArgument, license, kind, required, section)
 DOCUMENTS = (
     (
+        "kirikiri-license", "FloeApp/Resources/Licenses/KiriKiri-License.txt",
+        "Licenses/KiriKiri-License.txt", "settings.licenses.document.kirikiri.title",
+        "KiriKiri license", None, "KiriKiri license", "full_text", True, "engines",
+    ),
+    (
+        "kirikit-mpl", "FloeApp/Resources/Licenses/KiriKit-MPL-2.0.txt",
+        "Licenses/KiriKit-MPL-2.0.txt", "settings.licenses.document.kirikit_mpl.title",
+        "KiriKit (MPL-2.0)", None, "MPL-2.0", "full_text", True, "engines",
+    ),
+    (
+        "shiori-mpl", "FloeApp/Resources/Licenses/Shiori-MPL-2.0.txt",
+        "Licenses/Shiori-MPL-2.0.txt", "settings.licenses.document.shiori_mpl.title",
+        "Shiori (MPL-2.0)", None, "MPL-2.0", "full_text", True, "engines",
+    ),
+    (
+        "shiorikrkr-ffmpeg", "FloeApp/Resources/Licenses/ShioriKrkr-FFmpeg-LGPL-2.1.txt",
+        "Licenses/ShioriKrkr-FFmpeg-LGPL-2.1.txt", "settings.licenses.document.shiorikrkr_ffmpeg.title",
+        "ShioriKrkr FFmpeg (LGPL-2.1)", None, "LGPL-2.1-or-later", "full_text", True, "engines",
+    ),
+    (
+        "shiorikrkr-dependencies", "FloeApp/Resources/Licenses/ShioriKrkr-DEPENDENCY-NOTICES.txt",
+        "Licenses/ShioriKrkr-DEPENDENCY-NOTICES.txt", "settings.licenses.document.shiorikrkr_deps.title",
+        "ShioriKrkr dependency notices", None, "Retained third-party notices", "notices", True, "engines",
+    ),
+    (
+        "shiorikrkr-source-offer", "FloeApp/Resources/Licenses/ShioriKrkr-SOURCE-OFFER.txt",
+        "Licenses/ShioriKrkr-SOURCE-OFFER.txt", "settings.licenses.document.shiorikrkr_source.title",
+        "ShioriKrkr source and relinking", None, "MPL-2.0; LGPL-2.1-or-later", "notices", True, "engines",
+    ),
+    (
+        "iroh-ffi-mit", APP_ONLY_NOTICES["iroh-ffi"],
+        "Licenses/Iroh-FFI-MIT.txt", "settings.licenses.document.iroh_ffi_mit.title",
+        "Iroh FFI (MIT)", None, "MIT", "full_text", True, "swift",
+    ),
+    (
+        "iroh-ffi-apache", "FloeApp/Resources/Licenses/Iroh-FFI-APACHE.txt",
+        "Licenses/Iroh-FFI-APACHE.txt", "settings.licenses.document.iroh_ffi_apache.title",
+        "Iroh FFI (Apache-2.0)", None, "Apache-2.0", "full_text", True, "swift",
+    ),
+    (
         "libmaxminddb", "FloeApp/Resources/Licenses/libmaxminddb-LICENSES.txt",
         "Licenses/libmaxminddb-LICENSES.txt", "settings.licenses.document.libmaxminddb.title",
         "libmaxminddb — offline IP database reader", None,
@@ -1516,19 +1579,14 @@ def load_pins() -> list[dict]:
     # this is the same immutable pin. Emit the committed spelling so a cloud
     # checkout cannot spuriously change the recorded license source.
     #
-    # The local package closure (FloeCADKit's six pins) is validated against
-    # its committed locks above, but it is declared by resolve_cad_packages()
-    # with the reviewed linked-package rows and build-only exclusions. Keep
-    # this host inventory limited to pins carried by the committed host lock so
-    # those reviewed CAD rows are neither duplicated nor broadened here. The
-    # first-party FloeMacBridge sibling is accepted only as tracked, lock-free
-    # source with a reviewed manifest digest, so it contributes no pin and no
-    # license row of its own.
+    # CAD pins are inventoried by resolve_cad_packages(), including its
+    # build-only exclusions. App-only pins with bundled notices, such as Iroh
+    # in FloeDeviceLink's lock, also belong in this inventory.
     committed_by_identity = {pin["identity"]: pin for pin in committed_pins}
     pins = [
-        committed_by_identity[pin["identity"]]
+        committed_by_identity.get(pin["identity"], pin)
         for pin in verified_pins
-        if pin["identity"] in committed_by_identity
+        if pin["identity"] in committed_by_identity or pin["identity"] in APP_ONLY_NOTICES
     ]
     rows = []
     for pin in pins:
@@ -1608,6 +1666,8 @@ def detect_bundled_notice(
     path = root / relative
     if not path.is_file():
         return None, None, None
+    if identity == "iroh-ffi":
+        return "MIT OR Apache-2.0", relative, sha256_file(path)
     return (
         classify_license(path.read_text(encoding="utf-8", errors="replace")),
         relative,
@@ -2736,6 +2796,11 @@ def validate(
     # a later pin edit can never silently inherit another revision's license.
     evidence_by_identity = {row["identity"]: row for row in evidence_document["licenses"]}
     for pin in pins:
+        if pin["identity"] == "iroh-ffi":
+            for relative, digest in IROH_FFI_NOTICE_HASHES.items():
+                path = ROOT / relative
+                if not path.is_file() or sha256_file(path) != digest:
+                    problems.append(f"iroh-ffi: notice must match the pinned upstream text: {relative}")
         row = evidence_by_identity.get(pin["identity"])
         if row is None:
             problems.append(f"missing license evidence row: {pin['identity']}")

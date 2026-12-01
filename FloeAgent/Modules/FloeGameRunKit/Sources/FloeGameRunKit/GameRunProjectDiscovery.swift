@@ -28,7 +28,9 @@ public struct GameRunProjectDiscovery: Sendable {
     }
 
     public func discover(context: GameProjectContext, files: [GameProjectFile]) async throws -> [GameRunProjectRoot] {
-        try context.validate(current: await contexts.currentContext(for: context))
+        // Read-only currency fences use the host's metadata probe; the run
+        // preparation engine performs full-tree verification before planning.
+        try context.validate(current: await contexts.currentContextMetadata(for: context))
         let roots = try Self.candidateRoots(paths: files.map(\.path),
                                            maximum: maximumRoots,
                                            recognitionRoot: context.rootURL)
@@ -46,7 +48,7 @@ public struct GameRunProjectDiscovery: Sendable {
                 result.append(.init(root: root, engines: [], diagnostic: String(describing: error)))
             }
         }
-        try context.validate(current: await contexts.currentContext(for: context))
+        try context.validate(current: await contexts.currentContextMetadata(for: context))
         return result
     }
 
@@ -79,7 +81,7 @@ public struct GameRunProjectDiscovery: Sendable {
         guard (1...256).contains(maximum) else { throw GameProjectError.invalidContext }
         var names = Set<String>()
         let markers: Set<String> = ["package.json", "project.godot", "project.json", "game.json", "floe-game.json",
-            "main.lua", "conf.lua", "cart.wasm", "story.twine.json"]
+            "main.lua", "conf.lua", "cart.wasm", "story.twine.json", "startup.tjs", "data.xp3"]
         let extensions: Set<String> = ["rxproj", "rvproj", "rvproj2", "rpgproject", "rmmzproject",
             "html", "htm", "ink", "twee", "tic", "love", "ms", "wasm"]
         for path in paths {
@@ -94,7 +96,8 @@ public struct GameRunProjectDiscovery: Sendable {
             } else if parts.count >= 2, parts[parts.count - 2] == "Data", lower.hasPrefix("system."),
                       ["rxdata", "rvdata", "rvdata2"].contains((lower as NSString).pathExtension) {
                 parent = Array(parts.dropLast(2))
-            } else if parts.count >= 2, parts[parts.count - 2] == "game", lower.hasSuffix(".rpy") {
+            } else if parts.count >= 2, parts[parts.count - 2].lowercased() == "game",
+                      ["rpy", "rpyc", "rpa"].contains((lower as NSString).pathExtension) {
                 parent = Array(parts.dropLast(2))
             } else if !markers.contains(lower) && !extensions.contains((lower as NSString).pathExtension) {
                 continue

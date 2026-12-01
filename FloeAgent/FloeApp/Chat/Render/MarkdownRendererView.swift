@@ -13,6 +13,10 @@
 #if canImport(SwiftUI) && (canImport(UIKit) || os(macOS))
 import SwiftUI
 import FloeMarkdown
+#if canImport(UIKit) && canImport(SwiftMath)
+import UIKit
+import SwiftMath
+#endif
 
 /// Renders Markdown source as native SwiftUI blocks on the reading
 /// surface. All colors and fonts come from FloeTheme tokens.
@@ -85,7 +89,13 @@ private struct MarkdownBlockView: View {
         switch block {
         case .heading(let level, let text):
             Group {
-                #if FLOE_UNIFIED_MAC
+                #if canImport(UIKit) && canImport(SwiftMath)
+                if text.runs.contains(where: { $0[MarkdownMath.self] != nil }) {
+                    MarkdownMathText(text: text, font: Self.headingFont(level: level))
+                } else {
+                    Text(text).font(Self.headingFont(level: level)).textSelection(.enabled)
+                }
+                #elseif FLOE_UNIFIED_MAC
                 if text.runs.contains(where: { $0.link != nil }) {
                     MacChatLinkText(text, font: .systemFont(ofSize: NSFont.systemFontSize, weight: level < 4 ? .semibold : .medium))
                 } else {
@@ -129,6 +139,13 @@ private struct MarkdownBlockView: View {
     }
 
     @ViewBuilder static func bodyText(_ text: AttributedString) -> some View {
+        #if canImport(UIKit) && canImport(SwiftMath)
+        if text.runs.contains(where: { $0[MarkdownMath.self] != nil }) {
+            MarkdownMathText(text: text)
+        } else {
+            Text(text).font(FloeTheme.Typography.body).foregroundStyle(.primary).textSelection(.enabled)
+        }
+        #else
         #if FLOE_UNIFIED_MAC
         if text.runs.contains(where: { $0.link != nil }) {
             MacChatLinkText(text)
@@ -137,6 +154,7 @@ private struct MarkdownBlockView: View {
         }
         #else
         Text(text).font(FloeTheme.Typography.body).foregroundStyle(.primary).textSelection(.enabled)
+        #endif
         #endif
     }
 
@@ -152,6 +170,80 @@ private struct MarkdownBlockView: View {
         }
     }
 }
+
+#if canImport(UIKit) && canImport(SwiftMath)
+private struct MarkdownMathText: View {
+    let text: AttributedString
+    var font: Font = FloeTheme.Typography.body
+    @ScaledMetric(relativeTo: .body) private var fontSize: CGFloat = 17
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        if let formula = text.runs.first?[MarkdownMath.self], formula.display,
+           let rendered = MarkdownMathImageCache.image(for: formula, size: fontSize, scheme: colorScheme) {
+            ScrollView(.horizontal) {
+                Image(uiImage: rendered.image)
+                    .fixedSize()
+                    .accessibilityLabel(Text(verbatim: formula.latex))
+                    .padding(.vertical, 3)
+            }
+        } else {
+            inlineText
+                .font(font)
+                .foregroundStyle(.primary)
+                .textSelection(.enabled)
+                .accessibilityLabel(Text(verbatim: String(text.characters)))
+        }
+    }
+
+    private var inlineText: Text {
+        var result = Text(verbatim: "")
+        for run in text.runs {
+            if let formula = run[MarkdownMath.self],
+               let rendered = MarkdownMathImageCache.image(for: formula, size: fontSize, scheme: colorScheme),
+               rendered.image.size.width <= fontSize * 14 {
+                result = result + Text(Image(uiImage: rendered.image)).baselineOffset(-rendered.descent)
+            } else {
+                result = result + Text(AttributedString(text[run.range]))
+            }
+        }
+        return result
+    }
+}
+
+@MainActor
+private enum MarkdownMathImageCache {
+    final class Rendered {
+        let image: UIImage
+        let descent: CGFloat
+
+        init(image: UIImage, descent: CGFloat) {
+            self.image = image
+            self.descent = descent
+        }
+    }
+
+    private static let cache: NSCache<NSString, Rendered> = {
+        let cache = NSCache<NSString, Rendered>()
+        cache.countLimit = 128
+        cache.totalCostLimit = 16 * 1024 * 1024
+        return cache
+    }()
+
+    static func image(for formula: MarkdownMath, size: CGFloat, scheme: ColorScheme) -> Rendered? {
+        let key = "\(formula.display)|\(size)|\(scheme)|\(formula.latex)" as NSString
+        if let cached = cache.object(forKey: key) { return cached }
+        let color = UIColor.label.resolvedColor(with: UITraitCollection(userInterfaceStyle: scheme == .dark ? .dark : .light))
+        var source = MathImage(latex: formula.latex, fontSize: size, textColor: color,
+                               labelMode: formula.display ? .display : .text)
+        let (error, image, layout) = source.asImage()
+        guard error == nil, let image, let layout, let pixels = image.cgImage else { return nil }
+        let rendered = Rendered(image: image, descent: layout.descent)
+        cache.setObject(rendered, forKey: key, cost: pixels.bytesPerRow * pixels.height)
+        return rendered
+    }
+}
+#endif
 
 /// Bullet/numbered list with hanging indent and recursive children.
 private struct MarkdownListView: View {
@@ -192,7 +284,14 @@ private struct MarkdownTableView: View {
     let rows: [[AttributedString]]
 
     @ViewBuilder private func cellText(_ cell: AttributedString, isHeader: Bool) -> some View {
-        #if FLOE_UNIFIED_MAC
+        #if canImport(UIKit) && canImport(SwiftMath)
+        let font = isHeader ? FloeTheme.Typography.metadata.weight(.semibold) : FloeTheme.Typography.metadata
+        if cell.runs.contains(where: { $0[MarkdownMath.self] != nil }) {
+            MarkdownMathText(text: cell, font: font)
+        } else {
+            Text(cell).font(font).foregroundStyle(isHeader ? .primary : .secondary)
+        }
+        #elseif FLOE_UNIFIED_MAC
         if cell.runs.contains(where: { $0.link != nil }) {
             MacChatLinkText(cell, font: .systemFont(ofSize: NSFont.smallSystemFontSize, weight: isHeader ? .semibold : .regular))
         } else {

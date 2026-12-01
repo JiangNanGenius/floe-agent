@@ -11,6 +11,7 @@
 
 #if canImport(SwiftUI) && canImport(UIKit)
 import Foundation
+import Combine
 import UIKit
 import CryptoKit
 import FloeCore
@@ -28,6 +29,7 @@ import FloeExecution
 import GRDB
 import FloeLaTeXHostAdapter
 import FloeWorkspace
+import FloeGameCore
 #if canImport(NaturalLanguage)
 import NaturalLanguage
 #endif
@@ -91,6 +93,7 @@ extension ConversationCenter {
     /// requires the dedicated execution mode (which only the trusted ingress
     /// writes). The caller decides retention/retirement separately.
     nonisolated static func isInternalNoticeDelivery(_ input: PendingUserInput) -> Bool {
+        if input.executionMode == BrowserControlNotice.executionMode { return true }
         if [ConversationRunService.taskCoordinationExecutionMode, ConversationRunService.taskWaitCompletionExecutionMode].contains(input.executionMode) { return true }
         if input.executionMode == DesignConfirmationNoticeProjection.deliveryExecutionMode,
            DesignConfirmationNoticeProjection.parse(input.content) != nil {
@@ -289,6 +292,7 @@ struct ConversationSessionSnapshot: Sendable {
     let revision: Int
     let conversation: ConversationRecord
     let messages: [PersistedMessage]
+    let consumedSteers: [PersistedMessage]
     let earlierMessageCursor: ConversationMessageCursor?
     let hasEarlierMessages: Bool
     let runs: [RunRecord]
@@ -759,6 +763,7 @@ final class ConversationCenter: ObservableObject {
 
     /// Live run services keyed by run ID. The center is the single owner;
     /// thread view-models observe through it.
+    private var approvalDefaultObserver: AnyCancellable?
     private var runServices: [UUID: ConversationRunService] = [:]
     private var environmentMigrationWaitingLaunches: Set<UUID> = []
     /// Provider-loop tasks retained so destructive actions can cancel and
@@ -782,11 +787,6 @@ final class ConversationCenter: ObservableObject {
     private var sessionReconciliationTasks: [UUID: Task<Void, Never>] = [:]
     private var sessionContinuations: [UUID: [UUID: AsyncStream<ConversationSessionSnapshot>.Continuation]] = [:]
     private var pendingSessionPublishes: [UUID: Task<Void, Never>] = [:]
-    /// Reuses immutable historical event pages across live projections. A run
-    /// that is no longer newest cannot acquire more events, so repeatedly
-    /// decoding up to 1,000 rows for every visible historical run only makes
-    /// long conversations slower without changing the UI.
-    private var sessionSnapshotCache: [UUID: ConversationSessionSnapshot] = [:]
     /// Launch/delete coordination. A delete first closes the conversation to
     /// new launches, then waits for any transaction already in progress.
     private var launchCount = 0
@@ -1005,69 +1005,183 @@ final class ConversationCenter: ObservableObject {
     init(environment: AppEnvironment) {
         self.environment = environment
         self.launchRecoveryCutoff = Date()
-        environment.browserCenter.deliverHandoff = { [weak self] event, shouldContinue in
-            guard let self else { throw FloeError.invalidConfiguration("Task service unavailable") }
-            return try await self.deliverBrowserHandoff(event, shouldContinue: shouldContinue)
+        environment.browserCenter.deliverTakeover = { [weak self] event in
+            guard let self, let id = event.takeoverEventID else { throw CancellationError() }
+            return try await self.deliverBrowserControlNotice(.humanTookControl, id: id, event: event)
         }
+        environment.browserCenter.deliverHandoff = { [weak self] event, _ in
+            guard let self else { throw FloeError.invalidConfiguration("Task service unavailable") }
+            let notice: BrowserControlNotice = event.closedAfterRestart == true ? .sessionEnded : .returned
+            let delivered = try await self.deliverBrowserControlNotice(notice, id: event.id, event: event)
+            if let comment = event.comment {
+                try await self.deliverBrowserReturnComment(comment, event: event)
+            }
+            return !delivered
+        }
+        approvalDefaultObserver = environment.settingsCenter.$defaultAgentMode
+            .removeDuplicates().dropFirst()
+            .sink { [weak self] _ in
+                Task { @MainActor in await self?.refreshInheritedApproval() }
+            }
     }
 
-    /// Browser notifications remain attached to their original task and never
-    /// fall through the automatic queued-follow-up launcher.
-    private func deliverBrowserHandoff(_ event: BrowserSessionCenter.Handoff, shouldContinue: Bool) async throws -> Bool {
-        let store = environment.runningInputStore
-        var input = try await store.input(id: event.id)
-        if input == nil {
-            input = try await store.enqueue(PendingUserInput(
-                id: event.id, conversationID: event.conversationID, targetRunID: event.runID,
-                content: "Browser control was returned by the user. Session: \(event.sessionID). Tab: \(event.tabID?.uuidString ?? "none"). Page (without query or credentials): \(event.pageAddress ?? "unknown"). Re-observe the current page before acting; previous element references are invalid. This notification conveys no new permissions.",
-                mode: .steer, executionMode: "browserHandoff"))
-        }
-        guard let input else { throw FloeError.invalidConfiguration("Browser notification missing") }
-        if input.status == .consumed { return false }
-        if input.status == .steerPending {
-            if let id = event.runID, runServices[id] != nil { return false }
-            try await store.restoreQueued(id: input.id)
-        }
+    /// Only the receipt's original run can consume either phase. A disconnected or finished run
+    /// keeps its local notice. Reconstructing a view or recovering an outbox never starts a run.
+    private func deliverBrowserControlNotice(_ notice: BrowserControlNotice, id: UUID,
+        event: BrowserSessionCenter.Handoff) async throws -> Bool {
+        let owner = event.conversationID
         guard let runID = event.runID,
-              let record = try await environment.runStore.run(id: runID),
-              record.conversationID == event.conversationID else {
-            publishSession(event.conversationID)
-            return true
+              let record = try await runStore(for: owner).run(id: runID), record.conversationID == owner else { return false }
+        func checkOwner() throws {
+            guard !Task.isCancelled, !deletingConversationIDs.contains(owner),
+                  environment.browserCenter.handoff(for: owner)?.id == event.id else { throw CancellationError() }
         }
-        let waitingForBrowser: Bool
-        if record.state == "checkpointed",
-           let checkpoint = try await environment.checkpointStore.load(runID: runID),
-           case .checkpointed(let reference) = checkpoint.state {
-            let reason = (reference.reason ?? "").lowercased()
-            waitingForBrowser = reason.contains("browser") || reason.contains(FloeL10n.l("browser.title"))
-        } else { waitingForBrowser = false }
-        if (runServices[runID] == nil || waitingForBrowser), shouldContinue || waitingForBrowser {
-            _ = try await retry(runID: runID, startOrigin: .explicitUserAction)
+        try checkOwner()
+        let store = runningInputStore(for: owner)
+        let conversation = conversationStore(for: owner)
+        if notice == .sessionEnded, let arrived = event.takeoverEventID, let obsolete = try await store.input(id: arrived),
+           obsolete.executionMode == BrowserControlNotice.executionMode, obsolete.conversationID == owner,
+           obsolete.targetRunID == runID, obsolete.status.isPending {
+            if obsolete.status != .queued { try await store.restoreQueued(id: arrived) }
+            if try await store.input(id: arrived)?.status == .queued { try await store.cancel(id: arrived) }
         }
-        guard let service = runServices[runID] else {
-            publishSession(event.conversationID)
-            return true
+        var row = try await store.input(id: id)
+        if let existing = row {
+            guard existing.conversationID == owner,
+                  existing.executionMode == BrowserControlNotice.executionMode
+                    || (notice == .returned && existing.executionMode == "browserHandoff"),
+                  existing.targetRunID == runID
+                    || (existing.executionMode == "browserHandoff" && existing.targetRunID == nil) else {
+                throw FloeError.validationFailed("Browser notice belongs to a different run")
+            }
+            if existing.status == .consumed { return existing.consumedRunID == runID }
+            if existing.status == .cancelled { return false }
         }
-        guard try await store.beginSteerPromotion(id: input.id, expectedRunID: runID) != nil else {
-            throw FloeError.validationFailed("Browser notification delivery is already in progress")
+        let existingMessage = try await conversation.message(id: id, conversationID: owner)
+        try checkOwner()
+        if let mirror = existingMessage {
+            guard mirror.role == "system", mirror.runID == runID, mirror.content == notice.message,
+                  mirror.parts.contains(where: { $0.metadata[BrowserControlNotice.historyMarker] == "1" }) else {
+                throw FloeError.validationFailed("Browser notice identity is already in use")
+            }
+        } else {
+            try await conversation.appendMessage(PersistedMessage(id: id, conversationID: owner,
+                role: "system", content: notice.message, createdAt: row?.createdAt ?? Date(),
+                parts: [.init(messageID: id, partIndex: 0, kind: .text, text: notice.message,
+                    metadata: [BrowserControlNotice.historyMarker: "1"])], runID: runID))
         }
-        let acceptance = await service.steer(RuntimeSteerInput(id: input.id, content: input.content,
-            images: [], attachments: [], createdAt: input.createdAt), expectedRunID: runID)
+        try checkOwner()
+        if var legacy = row, legacy.executionMode == "browserHandoff" {
+            // A pre-upgrade undelivered return may contain a URL. Keep its ID and replace only
+            // this exact unconsumed receipt before it can reach any provider.
+            legacy.executionMode = BrowserControlNotice.executionMode
+            legacy.content = notice.message
+            legacy.targetRunID = runID
+            legacy.mode = .steer
+            legacy.status = .queued
+            try await store.upsert(legacy)
+            row = legacy
+        }
+        let ended = ["completed", "failed", "cancelled"].contains(record.state)
+        if ended {
+            if let row {
+                if row.status == .promoting || row.status == .steerPending { try await store.restoreQueued(id: row.id) }
+                if try await store.input(id: row.id)?.status == .queued { try await store.cancel(id: row.id) }
+            }
+            return false
+        }
+        try checkOwner()
+        guard let service = runServices[runID], service.conversationID == owner,
+              !(await service.snapshot()).isTerminal else { return false }
+
+        if row == nil {
+            row = try await store.enqueue(.init(id: id, conversationID: owner, targetRunID: runID,
+                content: notice.message, mode: .steer, executionMode: BrowserControlNotice.executionMode))
+        }
+        guard var current = row, current.content == notice.message else {
+            throw FloeError.validationFailed("Browser notice content did not match its receipt")
+        }
+        if current.status == .queued {
+            guard let promoted = try await store.beginSteerPromotion(id: id, expectedRunID: runID) else {
+                throw FloeError.validationFailed("Browser notification delivery is already in progress")
+            }
+            current = promoted
+        }
+        guard current.status == .promoting || current.status == .steerPending else { return false }
+        try checkOwner()
+        guard runServices[runID] === service else { return false }
+        let acceptance = await service.steer(.init(id: id, content: notice.message, createdAt: current.createdAt,
+            origin: .browserControl(notice)), expectedRunID: runID)
         switch acceptance {
         case .accepted, .alreadyAccepted:
-            try await store.markSteerAccepted(id: input.id, runID: runID)
+            try await store.markSteerAccepted(id: id, runID: runID)
         case .rejected(let reason):
-            try await store.restoreQueued(id: input.id)
-            if (await service.snapshot()).isTerminal { return true }
+            try await store.restoreQueued(id: id)
+            if (await service.snapshot()).isTerminal { return false }
             throw FloeError.validationFailed(reason)
         }
-        publishSession(event.conversationID)
-        return false
+        publishSession(owner)
+        return true
+    }
+
+    /// User guidance has its own message identity and ordinary user role.
+    /// Replaying a handoff cannot launch a follow-up or target a replacement run.
+    private func deliverBrowserReturnComment(_ comment: BrowserSessionCenter.ReturnComment,
+                                             event: BrowserSessionCenter.Handoff) async throws {
+        let owner = event.conversationID
+        guard let run = event.runID, try await runStore(for: owner).run(id: run)?.conversationID == owner else { return }
+        func checkOwner() throws {
+            guard !Task.isCancelled, !deletingConversationIDs.contains(owner),
+                  environment.browserCenter.handoff(for: owner)?.id == event.id else { throw CancellationError() }
+        }
+        try checkOwner()
+        let store = runningInputStore(for: owner)
+        let history = conversationStore(for: owner)
+        let id = comment.id
+        let row = try await store.input(id: id)
+        if let row {
+            guard row.conversationID == owner, row.targetRunID == run, row.content == comment.text,
+                  row.executionMode == "browserReturnComment" else { throw FloeError.validationFailed("Mismatched browser comment") }
+            if row.status == .consumed || row.status == .cancelled { return }
+        }
+        let priorComment = try await history.message(id: id, conversationID: owner)
+        try checkOwner()
+        if let existing = priorComment {
+            guard existing.role == "user", existing.runID == run, existing.content == comment.text else {
+                throw FloeError.validationFailed("Browser comment identity is already in use")
+            }
+        } else {
+            try await history.appendMessage(.init(id: id, conversationID: owner, role: "user", content: comment.text,
+                createdAt: Date(), parts: [.init(messageID: id, partIndex: 0, kind: .text, text: comment.text)], runID: run))
+        }
+        try checkOwner()
+        guard let service = runServices[run], service.conversationID == owner, !(await service.snapshot()).isTerminal else {
+            try await store.cancelPendingSteer(id: id, owner: owner, runID: run)
+            publishSession(owner)
+            return
+        }
+        if row == nil {
+            try await store.upsert(.init(id: id, conversationID: owner, targetRunID: run, content: comment.text,
+                mode: .steer, status: .steerPending, executionMode: "browserReturnComment"))
+        } else if row?.status == .queued {
+            guard try await store.beginSteerPromotion(id: id, expectedRunID: run) != nil else { return }
+        }
+        try checkOwner()
+        let result = await service.steer(.init(id: id, content: comment.text), expectedRunID: run)
+        if case .rejected(let reason) = result {
+            guard (await service.snapshot()).isTerminal else { throw FloeError.validationFailed(reason) }
+            try await store.cancelPendingSteer(id: id, owner: owner, runID: run)
+        } else if row != nil {
+            try await store.markSteerAccepted(id: id, runID: run)
+        }
+        publishSession(owner)
     }
 
     // MARK: - Loading
 
     private var localModelConfigurationRefresh: Task<Void, Never>?
+    private var isRefreshingForeground = false
+    private var isRefreshingForegroundConfiguration = false
     #if DEBUG
     var localModelDiscoveryOverrideForTesting: (@MainActor () async -> Void)?
     func finishLocalModelRefreshForTesting() async { await localModelConfigurationRefresh?.value }
@@ -1092,10 +1206,7 @@ final class ConversationCenter: ObservableObject {
             // so this same reload already projects it everywhere.
             try await reconcileFileAssistantOwnership()
             try await reconcileCanvasAssistantOwnership()
-            conversations = ConversationListOrdering.sorted(
-                try await environment.conversationStore.conversations().filter {
-                    !unavailableFileAssistantConversationIDs.contains($0.id)
-                })
+            try await refreshConversationList()
             // Entry state derives from DURABLE binding/envelope truth, so a
             // relaunch/restore republishes it without opening any page.
             await environment.designEntryState.refreshAll(
@@ -1116,6 +1227,46 @@ final class ConversationCenter: ObservableObject {
         }
     }
 
+    /// Keep the existing thread and sidebar visible during warm re-entry.
+    /// Ownership migration and model discovery belong to bootstrap and their
+    /// existing mutation paths, so a focus change need not revisit every file.
+    func refreshOnForeground() async {
+        guard !isRefreshingForeground, !isClearingHistory else { return }
+        isRefreshingForeground = true
+        defer { isRefreshingForeground = false }
+        Task { [weak self] in await self?.refreshForegroundConfiguration() }
+        do { try await refreshConversationList() }
+        catch is CancellationError { }
+        catch { FloeLogger(category: .app).warning("foregroundConversationRefreshFailed") }
+    }
+
+    private func refreshConversationList() async throws {
+        let previouslyPublished = conversations
+        let stored = try await environment.conversationStore.conversations()
+        try Task.checkCancellation()
+        // A mutation can publish a newer list while the read is in flight.
+        guard !isClearingHistory, conversations == previouslyPublished else { return }
+        let updated = ConversationListOrdering.sorted(stored.filter {
+            !unavailableFileAssistantConversationIDs.contains($0.id)
+        })
+        if conversations != updated { conversations = updated }
+    }
+
+    private func refreshForegroundConfiguration() async {
+        guard !isRefreshingForegroundConfiguration else { return }
+        isRefreshingForegroundConfiguration = true
+        defer { isRefreshingForegroundConfiguration = false }
+        guard await environment.configurationSync.synchronizationEnabled else { return }
+        try? await environment.configurationSync.synchronize()
+        guard !Task.isCancelled else { return }
+        await reloadPersistedModelConfiguration()
+    }
+
+    func loadPersistedModelsForThreadIfNeeded() async {
+        guard providers.isEmpty else { return }
+        await reloadPersistedModelConfiguration(localDiscoveryPending: localModelConfigurationRefresh != nil)
+    }
+
     private func reloadPersistedModelConfiguration(localDiscoveryPending: Bool = false) async {
         async let loadedProviders = environment.configurationStore.providers()
         async let loadedModels = environment.configurationStore.models()
@@ -1125,19 +1276,23 @@ final class ConversationCenter: ObservableObject {
         do {
             let allProviders = try await loadedProviders
             let allModels = try await loadedModels
-            configuredProviders = allProviders
+            if configuredProviders != allProviders { configuredProviders = allProviders }
             environment.webSearchSettingsCenter.refreshKimiDatasetAccounts()
-            configuredModelsByProvider = Dictionary(grouping: allModels, by: \.providerID)
-            providers = allProviders.filter(\.isEnabled)
-            let enabledProviderIDs = Set(providers.map(\.id))
+            let configuredGroups = Dictionary(grouping: allModels, by: \.providerID)
+            if configuredModelsByProvider != configuredGroups { configuredModelsByProvider = configuredGroups }
+            let enabledProviders = allProviders.filter(\.isEnabled)
+            if providers != enabledProviders { providers = enabledProviders }
+            let enabledProviderIDs = Set(enabledProviders.map(\.id))
             let models = allModels.filter {
                 $0.isEnabled && enabledProviderIDs.contains($0.providerID)
                     && ($0.providerID != ProviderProfile.onDeviceProviderID
                         || $0.remoteModelID != AppleFoundationModelIdentity.remoteModelID
                         || appleFoundationAvailable)
             }
-            modelsByProvider = Dictionary(grouping: models, by: \.providerID)
-            modelPreferences = try await loadedPreferences
+            let enabledGroups = Dictionary(grouping: models, by: \.providerID)
+            if modelsByProvider != enabledGroups { modelsByProvider = enabledGroups }
+            let preferences = try await loadedPreferences
+            if modelPreferences != preferences { modelPreferences = preferences }
         } catch {
             // Honest degradation: keep prior state; the list surfaces empty.
         }
@@ -1243,7 +1398,7 @@ final class ConversationCenter: ObservableObject {
             conversation = try await claimNativeEditorOwnership(conversationID, owner: owner)
         }
         if !isTemporary, conversation.editorOwnership != nil {
-            conversations.removeAll { $0.id == conversationID }
+            removeFromOrdinaryConversationList(conversationID)
         }
         let messagePage = try await conversationStore.messagePage(
             conversationID: conversationID, before: nil, limit: 20
@@ -1252,6 +1407,14 @@ final class ConversationCenter: ObservableObject {
         let runs = try await runStore.recentRuns(
             conversationID: conversationID, limit: 160
         )
+        let consumedSteers: [PersistedMessage]
+        if messagePage.hasEarlier, let cursor = messagePage.earlierCursor, let runID = runs.first?.id,
+           let sqlite = conversationStore as? SQLiteConversationStore {
+            consumedSteers = (try? await sqlite.consumedSteers(conversationID: conversationID,
+                                                              runID: runID, before: cursor)) ?? []
+        } else {
+            consumedSteers = []
+        }
         let taskPolicy = try await SQLiteWorkspaceStore(database: environment.database)
             .taskPolicy(conversationID: conversationID)
         var visibleRunIDs = Set(messages.compactMap(\.runID))
@@ -1289,10 +1452,11 @@ final class ConversationCenter: ObservableObject {
         // Updates can share the same persisted second. A terminal goal must
         // never hide the next unfinished goal in a streamed UI snapshot.
         let activeGoal = Self.presentedGoal(goals)
-        let snapshot = ConversationSessionSnapshot(
+        return ConversationSessionSnapshot(
             revision: revision,
             conversation: conversation,
             messages: messages,
+            consumedSteers: consumedSteers,
             earlierMessageCursor: messagePage.earlierCursor,
             hasEarlierMessages: messagePage.hasEarlier,
             runs: runs,
@@ -1304,10 +1468,6 @@ final class ConversationCenter: ObservableObject {
             taskPolicy: taskPolicy,
             pendingInputs: try await runningInputStore(for: conversationID).pending(conversationID: conversationID)
         )
-        if revision >= (sessionSnapshotCache[conversationID]?.revision ?? -1) {
-            sessionSnapshotCache[conversationID] = snapshot
-        }
-        return snapshot
     }
 
     func sessionEvents(conversationID: UUID) -> AsyncStream<ConversationSessionSnapshot> {
@@ -1319,7 +1479,6 @@ final class ConversationCenter: ObservableObject {
                     self?.sessionContinuations[conversationID]?[subscriberID] = nil
                     if self?.sessionContinuations[conversationID]?.isEmpty != false {
                         self?.sessionContinuations[conversationID] = nil
-                        self?.sessionSnapshotCache[conversationID] = nil
                         self?.sessionReconciliationTasks.removeValue(forKey: conversationID)?.cancel()
                     }
                 }
@@ -1512,13 +1671,37 @@ final class ConversationCenter: ObservableObject {
         await refreshConversationInList(conversationID)
     }
 
+    func deviceHistoryDidImport(_ conversationID: UUID) async {
+        await refreshConversationInList(conversationID)
+        NotificationCenter.default.post(name: .floeDeviceHistoryDidImport, object: conversationID)
+    }
+
+    func deviceWorkspaceIsBusy(conversations: Set<UUID>) -> Bool {
+        activeRuns.values.contains { conversations.contains($0.conversationID) }
+            || runServices.values.contains { conversations.contains($0.conversationID) }
+            || pendingRunPreparations.values.contains { $0.conversationID.map(conversations.contains) == true }
+    }
+
+    private func removeFromOrdinaryConversationList(_ conversationID: UUID) {
+        guard conversations.contains(where: { $0.id == conversationID }) else { return }
+        conversations.removeAll { $0.id == conversationID }
+    }
+
+    private func editorListReplacing(_ fresh: ConversationRecord, in rows: [ConversationRecord]) -> [ConversationRecord] {
+        var updated = rows.filter { $0.id != fresh.id && $0.editorOwnership != fresh.editorOwnership }
+        updated.append(fresh)
+        return ConversationListOrdering.sorted(updated)
+    }
+
     private func refreshConversationInList(_ conversationID: UUID) async {
         // Temporary conversations never enter the saved list projection.
         guard !isTemporaryConversation(conversationID) else { return }
         do { try await environment.studioCoordinator.requireAssistantAvailable(conversationID: conversationID, validateCanvasBinding: false) }
         catch {
-            conversations.removeAll { $0.id == conversationID }
-            fileAssistantConversations.removeAll { $0.id == conversationID }
+            removeFromOrdinaryConversationList(conversationID)
+            if fileAssistantConversations.contains(where: { $0.id == conversationID }) {
+                fileAssistantConversations.removeAll { $0.id == conversationID }
+            }
             return
         }
         guard var fresh = try? await environment.conversationStore.conversation(id: conversationID) else { return }
@@ -1530,45 +1713,49 @@ final class ConversationCenter: ObservableObject {
                     fresh = try await claimNativeEditorOwnership(conversationID, owner: owner)
                 }
             } catch {
-                conversations.removeAll { $0.id == conversationID }
+                removeFromOrdinaryConversationList(conversationID)
                 return // Unknown ownership cannot authorize ordinary publication.
             }
         }
         if let owner = fresh.editorOwnership, owner.kind == .file {
             guard (try? await environment.studioCoordinator.assistantProjectForOwnership(conversationID)) == owner.documentID,
                   currentFileAssistants[owner.documentID] == nil || currentFileAssistants[owner.documentID] == conversationID else {
-                conversations.removeAll { $0.id == conversationID }
-                fileAssistantConversations.removeAll { $0.id == conversationID }
+                removeFromOrdinaryConversationList(conversationID)
+                if fileAssistantConversations.contains(where: { $0.id == conversationID }) {
+                    fileAssistantConversations.removeAll { $0.id == conversationID }
+                }
                 return
             }
             currentFileAssistants[owner.documentID] = conversationID
             fileAssistantConversationIDs.insert(conversationID)
-            fileAssistantConversations.removeAll { $0.id == conversationID || $0.editorOwnership == fresh.editorOwnership }
-            fileAssistantConversations.append(fresh)
-            ConversationListOrdering.sort(&fileAssistantConversations)
+            let updated = editorListReplacing(fresh, in: fileAssistantConversations)
+            if updated != fileAssistantConversations { fileAssistantConversations = updated }
         } else if let owner = fresh.editorOwnership, owner.kind == .canvas {
             guard currentCanvasAssistants[owner] == conversationID else {
-                conversations.removeAll { $0.id == conversationID }
-                canvasAssistantConversations.removeAll { $0.id == conversationID }
+                removeFromOrdinaryConversationList(conversationID)
+                if canvasAssistantConversations.contains(where: { $0.id == conversationID }) {
+                    canvasAssistantConversations.removeAll { $0.id == conversationID }
+                }
                 return
             }
-            canvasAssistantConversations.removeAll { $0.id == conversationID || $0.editorOwnership == owner }
-            canvasAssistantConversations.append(fresh)
-            ConversationListOrdering.sort(&canvasAssistantConversations)
+            let updated = editorListReplacing(fresh, in: canvasAssistantConversations)
+            if updated != canvasAssistantConversations { canvasAssistantConversations = updated }
         }
         guard fresh.isVisibleInOrdinaryList else {
-            conversations.removeAll { $0.id == conversationID }
+            removeFromOrdinaryConversationList(conversationID)
             return
         }
-        if let index = conversations.firstIndex(where: { $0.id == conversationID }) {
+        var updated = conversations
+        if let index = updated.firstIndex(where: { $0.id == conversationID }) {
             guard conversations[index].updatedAt != fresh.updatedAt
                     || conversations[index].title != fresh.title
                     || conversations[index].pinnedAt != fresh.pinnedAt else { return }
-            conversations[index] = fresh
+            updated[index] = fresh
         } else {
-            conversations.insert(fresh, at: 0)
+            updated.insert(fresh, at: 0)
         }
-        ConversationListOrdering.sort(&conversations)
+        ConversationListOrdering.sort(&updated)
+        conversations = updated
     }
 
     /// One-shot cold-launch repair. iOS cannot keep a local provider loop
@@ -1716,27 +1903,41 @@ final class ConversationCenter: ObservableObject {
             .filter { seen.insert($0.id).inserted }
     }
 
+    private var isRecoveringForegroundRuns = false
+
     func resumeSafeRunsAfterForeground() async {
+        guard environment.persistenceReady, !isRecoveringForegroundRuns, !isClearingHistory else { return }
+        isRecoveringForegroundRuns = true
+        defer { isRecoveringForegroundRuns = false }
         await refreshRuntimeWaitRecovery()
         let workspaceStore = SQLiteWorkspaceStore(database: environment.database)
-        let candidates = foregroundRecoveryConversations()
-        for conversation in candidates {
-            guard !unavailableFileAssistantConversationIDs.contains(conversation.id),
-                  !deletingConversationIDs.contains(conversation.id) else { continue }
-            guard let loadedRuns = try? await environment.runStore.recentRuns(
-                    conversationID: conversation.id, limit: 1
-                  ),
-                  let run = loadedRuns.first,
-                  ["failed", "interrupted", "checkpointed"].contains(run.state) else { continue }
+        let candidateIDs = foregroundRecoveryConversations().map(\.id)
+        let recoverableStates: Set<String> = ["failed", "interrupted", "checkpointed"]
+        async let statusRead = environment.runStore.latestRunSummaries(conversationIDs: candidateIDs)
+        let goalIDs = (try? await environment.intelligenceStore.pendingGoalRecoveryConversationIDs()) ?? []
+        for id in candidateIDs where goalIDs.contains(id) {
+            guard !Task.isCancelled, !isClearingHistory,
+                  !unavailableFileAssistantConversationIDs.contains(id),
+                  !deletingConversationIDs.contains(id) else { continue }
+            await resumeQueuedGoal(conversationID: id)
+            await resumeUnfinishedGoalVerification(conversationID: id, workspaceStore: workspaceStore)
+        }
+        let latest = (try? await statusRead) ?? [:]
+        for id in candidateIDs where latest[id].map({ recoverableStates.contains($0.state) }) == true {
+            guard !Task.isCancelled, !isClearingHistory,
+                  !unavailableFileAssistantConversationIDs.contains(id),
+                  !deletingConversationIDs.contains(id),
+                  let run = try? await environment.runStore.recentRuns(conversationID: id, limit: 1).first,
+                  recoverableStates.contains(run.state) else { continue }
             // A run still owned by a live service/task is not a recovery
             // candidate; retrying it would duplicate an in-flight owner.
-            guard !hasLiveOwner(runID: run.id) else { continue }
+            guard !hasLiveOwner(runID: run.id), !attemptedForegroundRecovery.contains(run.id) else { continue }
             let errors = (try? await environment.runStore.errors(runID: run.id)) ?? []
             if run.state == "failed", errors.last?.recoverable != true { continue }
             let events = (try? await environment.runStore.events(runID: run.id)) ?? []
             guard !events.contains(where: { $0.kind == .toolRequest }) else { continue }
-            let policy = (try? await workspaceStore.taskPolicy(conversationID: conversation.id))
-                ?? TaskPolicy(conversationID: conversation.id)
+            let policy = (try? await workspaceStore.taskPolicy(conversationID: id))
+                ?? TaskPolicy(conversationID: id)
             guard policy.recoveryPolicy == .safePoint || policy.recoveryPolicy == .alwaysRetry else { continue }
             guard attemptedForegroundRecovery.insert(run.id).inserted else { continue }
             // Resume the existing durable run with its recorded provider and
@@ -1753,6 +1954,25 @@ final class ConversationCenter: ObservableObject {
                 // retryable instead of remembering a never-started attempt.
                 attemptedForegroundRecovery.remove(run.id)
             }
+        }
+    }
+
+    /// A round can settle durably before its verifier runs. Cold recovery
+    /// checks the existing receipt using the same stored model and task root.
+    private func resumeUnfinishedGoalVerification(conversationID: UUID, workspaceStore: SQLiteWorkspaceStore) async {
+        guard let goals = try? await environment.intelligenceStore.goals(conversationID: conversationID),
+              let goal = goals.first(where: { !$0.status.isTerminal }), goal.status == .verifying,
+              !goal.acceptanceCriteria.contains(where: \.requiresUserConfirmation),
+              let run = try? await environment.runStore.recentRuns(conversationID: conversationID, limit: 1).first,
+              run.goalID == goal.id, run.state == "completed", !hasLiveOwner(runID: run.id),
+              let modelID = run.modelID, let providerID = run.providerID,
+              let (provider, model) = providerAndModel(modelID: modelID),
+              model.id == modelID, provider.id == providerID,
+              let workspace = try? await workspaceStore.ownedWorkspace(conversationID: conversationID),
+              !isClearingHistory, !deletingConversationIDs.contains(conversationID) else { return }
+        Task { [weak self] in
+            await self?.evaluateAndContinueGoal(completedRunID: run.id, conversationID: conversationID,
+                provider: provider, model: model, workspaceID: workspace.kind == .project ? workspace.id : nil)
         }
     }
 
@@ -3650,7 +3870,30 @@ final class ConversationCenter: ObservableObject {
         }
         // A temporary conversation never owns a durable workspace: skip the
         // lease, the ownership lookup and every workspace-side effect.
-        let effectiveWorkspaceID: UUID? = isTemporary ? nil : workspaceID
+        // A game assistant's canonical workspace can be migrated while an
+        // older UI projection still holds its former private task ID. Use the
+        // persisted owner only after verifying the file binding and game ID.
+        var gameWorkspaceID: UUID?
+        if !isTemporary, let owner = conversationRecord?.editorOwnership,
+           owner.kind == .file,
+           let game = try? await PersonalContentService.shared.library().resolve(owner.documentID),
+           game.record.kind == .game {
+            let expected = GameWorkspaceRegistry.workspaceID(for: game.record.id)
+            let assigned = try await workspaceStore.workspaceID(conversationID: conversationID)
+            if assigned == expected {
+                gameWorkspaceID = expected
+            } else if try await runStore.run(id: runID) == nil {
+                // A fresh run can repair an idle assignment. A resumed run
+                // retains the workspace that owns its existing checkpoint.
+                try await environment.gameWorkspaces.bindAssistantWorkspace(record: game.record,
+                    conversationID: conversationID)
+                guard try await workspaceStore.workspaceID(conversationID: conversationID) == expected else {
+                    throw GameWorkspaceRegistryError.conversationBindingChanged
+                }
+                gameWorkspaceID = expected
+            }
+        }
+        let effectiveWorkspaceID: UUID? = isTemporary ? nil : (gameWorkspaceID ?? workspaceID)
         let canonicalWorkspaceID: UUID?
         if linuxCacheCleanupProfile != nil {
             // The durable owner wins over a not-yet-published/stale UI list.
@@ -3995,6 +4238,13 @@ final class ConversationCenter: ObservableObject {
             allowedToolNames = allowedToolNames.map { $0.intersection(nonWorkspace) }
                 ?? nonWorkspace
         }
+        if taskRootLease != nil, runSurface == .ordinary || gameWorkspaceID != nil {
+            // Workspace and Git own ordinary files even before game recognition
+            // has produced any native history. Frozen historical calls still decode.
+            let legacyFileTools: Set<String> = ["game.inspect", "game.read", "game.edit", "game.history", "game.rollback"]
+            allowedToolNames = (allowedToolNames ?? Set(availableDescriptors.map(\.name)))
+                .subtracting(legacyFileTools)
+        }
         if isNotesAssistant {
             // Reduced catalog for the document assistant: scoped handlers
             // only; external share/send and remote actions are not offered.
@@ -4163,6 +4413,14 @@ final class ConversationCenter: ObservableObject {
             let studioStores = await library.typedServiceStorePaths()
             serviceStorePaths.merge(studioStores) { _, actual in actual }
         }
+        if !isTemporary, runSurface == .ordinary, let workspaceID = canonicalWorkspaceID,
+           let root = runWorkspaceRoot {
+            // A stable host-derived target is frozen before any model call.
+            // Creating or opening a project still requires the native binding
+            // and filesystem identity checks in the workspace-video service.
+            let name = "Floe Studio " + String(workspaceID.uuidString.prefix(8))
+            serviceStorePaths[TypedMutationContract.workspaceStudioStoreKey] = root.appendingPathComponent(name, isDirectory: true).path
+        }
         for (key, path) in CadDocumentCenter.trustedNativeCanvasDocumentPaths(conversationID: conversationID) {
             serviceStorePaths[TypedMutationContract.cadCanvasBindingPrefix + key] = path
         }
@@ -4293,6 +4551,26 @@ final class ConversationCenter: ObservableObject {
                 return names
             }
         )
+        let subagentRegistry = environment.subagentRunnerRegistry
+        configuration.willExecuteToolBatch = { [weak environment] tools in
+            guard !tools.contains(where: { $0.hasPrefix("browser.") || $0.hasPrefix("preview.") }) else { return }
+            await environment?.browserCenter.releaseIdlePage(conversationID: conversationID, runID: runID)
+        }
+        configuration.settleBackgroundChildren = {
+            try await subagentRegistry.settleBackground(runID: runID, conversationID: conversationID)
+        }
+        configuration.markBackgroundChildrenDelivered = { childIDs in
+            try await subagentRegistry.markBackgroundDelivered(runID: runID, conversationID: conversationID, childIDs: childIDs)
+        }
+        configuration.cancelBackgroundChildren = {
+            await subagentRegistry.cancelBackground(runID: runID)
+        }
+        configuration.markBackgroundChildrenInterrupted = {
+            await subagentRegistry.markBackgroundInterrupted(runID: runID)
+        }
+        configuration.isBackgroundChild = { childID in
+            try await subagentRegistry.isBackgroundChild(runID: runID, conversationID: conversationID, childID: childID)
+        }
         configuration.offersCloudAgentBaseTools = offersCloudAgentBaseTools
         if effectiveExecutionMode.conversationMode == .goal, let activeGoal {
             configuration.goalBudgets = activeGoal.budgets
@@ -4323,6 +4601,7 @@ final class ConversationCenter: ObservableObject {
             ),
             for: runID
         )
+        if !isTemporary { await environment.subagentRunnerRegistry.enableBackground(for: runID) }
         preparationStage("end:subagent_registry")
         preparationStage("begin:document_contexts")
         let notesContext: String?
@@ -4426,6 +4705,9 @@ final class ConversationCenter: ObservableObject {
         let userInputProjection = modelInputProjection(for: runID, conversationID: conversationID)
         try Task.checkCancellation()
         preparationStage("begin:service_and_approval")
+        let receiptWorkspace: (id: UUID, root: URL)? = if let taskRootLease, let canonicalWorkspace {
+            (canonicalWorkspace.id, taskRootLease.url)
+        } else { nil }
         let service = ConversationRunService(
             configuration: configuration,
             adapter: providerAdapter(for: provider, ownerRunID: runID),
@@ -4435,6 +4717,7 @@ final class ConversationCenter: ObservableObject {
                 notesExecutionConfined: notesExecutionConfined
             ),
             executor: catalogExecutor,
+            executionConfined: notesExecutionConfined,
             credentials: credentials,
             gate: environment.catastrophicGate,
             // Temporary runs never write recovery checkpoints (payload holds
@@ -4463,6 +4746,7 @@ final class ConversationCenter: ObservableObject {
             runStore: runStore,
             runningInputStore: runningInputStore,
             runID: runID,
+            receiptWorkspace: receiptWorkspace,
             conversationHistory: conversationHistory,
             currentUserImages: currentUserImages,
             runContext: ConversationRunService.RunContext(
@@ -4559,12 +4843,15 @@ final class ConversationCenter: ObservableObject {
         primaryModel: ModelProfile,
         notesExecutionConfined: Bool = false
     ) async -> any ApprovalPolicy {
-        if (try? await environment.conversationStore.conversation(id: taskPolicy.conversationID))?.purpose == .notes,
-           let store = try? await NotesRepository.shared.store() {
+        let mode = EditorApprovalInheritance.effectiveMode(saved: taskPolicy.approvalMode,
+                                                         global: environment.settingsCenter.defaultAgentMode)
+        if (try? await environment.conversationStore.conversation(id: taskPolicy.conversationID))?.purpose == .notes {
+            guard let store = try? await NotesRepository.shared.store() else { return HumanApprovalPolicy() }
             return NotesDocumentApprovalPolicy(
                 conversationID: taskPolicy.conversationID,
                 store: store,
                 executionConfined: notesExecutionConfined,
+                askBeforeExecution: mode == .ask,
                 networkPermitted: taskPolicy.networkAllowed != false,
                 latexAuthorization:{[weak environment] action in
                     guard let environment else {return false}
@@ -4574,7 +4861,9 @@ final class ConversationCenter: ObservableObject {
         }
         let packageBackend = reviewBackend(modelID: modelPreferences.packageReviewModelID
             ?? generalAuxiliaryProviderAndModel()?.1.id)
-        let localBackend = await localApprovalBackend(primaryModel: primaryModel)
+        let localBackend = environment.networkStatusMonitor.isOffline
+            && primaryModel.providerID != ProviderProfile.onDeviceProviderID && taskPolicy.resolvedApprovalMode != .ask
+            ? await localApprovalBackend() : nil
         let primaryIsOnDevice = primaryModel.providerID == ProviderProfile.onDeviceProviderID
         let offline = environment.networkStatusMonitor.isOffline
         let usesConfiguredReviewer = taskPolicy.resolvedApprovalMode == .automatic && !primaryIsOnDevice
@@ -4589,15 +4878,17 @@ final class ConversationCenter: ObservableObject {
         let backend: ApprovalModelBackend
     }
 
-    private func localApprovalBackend(primaryModel: ModelProfile) async -> LocalApprovalRoute? {
-        let localModels = modelsByProvider[ProviderProfile.onDeviceProviderID] ?? []
+    private func localApprovalBackend() async -> LocalApprovalRoute? {
+        let permitsThinking = environment.settingsCenter.approvalModelThinkingEnabled
+        let localModels = (modelsByProvider[ProviderProfile.onDeviceProviderID] ?? []).filter {
+            $0.isEnabled && $0.capabilities.contains(.text)
+                && (permitsThinking || $0.remoteModelID != AppleFoundationModelIdentity.remoteModelID)
+        }
         let residentID = await environment.localModelRuntime.residentModelID()
-        let model: ModelProfile? = if primaryModel.providerID == ProviderProfile.onDeviceProviderID {
-            primaryModel
-        } else if let residentID {
+        let model: ModelProfile? = if let residentID {
             localModels.first(where: { $0.remoteModelID == residentID })
         } else {
-            localModels.first(where: { $0.isEnabled && $0.capabilities.contains(.text) })
+            localModels.first
         }
         guard let model,
               let provider = providers.first(where: { $0.id == ProviderProfile.onDeviceProviderID })
@@ -4608,7 +4899,10 @@ final class ConversationCenter: ObservableObject {
                 adapter: providerAdapter(for: provider),
                 provider: provider,
                 model: model,
-                credentials: ProviderCredentials()
+                credentials: ProviderCredentials(),
+                actionThinkingEnabled: { [weak settings = environment.settingsCenter] in
+                    settings?.approvalModelThinkingEnabled ?? false
+                }
             )
         )
     }
@@ -4825,6 +5119,32 @@ final class ConversationCenter: ObservableObject {
             resumeService: environment.childResumeService, runner: runner)
         publishSession(conversationID)
         return outcome
+    }
+
+    /// Cancels exactly one running background subagent of this conversation.
+    /// Ownership is revalidated against the durable child record (no
+    /// model-supplied run id); siblings and every other task's children are
+    /// untouched. The child settles as terminal `.cancelled` with a real
+    /// outcome, so its parent run finishes by reconciling the actual result.
+    func cancelBackgroundChild(childID: UUID, conversationID: UUID) async throws {
+        guard !isTemporaryConversation(conversationID) else {
+            throw FloeError.validationFailed(String(localized: "Subagents cannot be cancelled in a temporary chat."))
+        }
+        guard let owner = try await SQLiteChildRunStore(database: environment.database)
+            .backgroundOwner(childID: childID),
+            owner.conversationID == conversationID else {
+            throw FloeError.validationFailed(String(localized: "This subagent does not belong to the current task."))
+        }
+        do {
+            try await environment.subagentRunnerRegistry.cancelBackgroundChild(
+                runID: owner.parentRunID, conversationID: conversationID, childID: childID)
+        } catch FloeError.invalidConfiguration(_) {
+            // No live runner owns the parent run anymore (it finished or the
+            // process restarted): the durable record was already reconciled
+            // and there is nothing running to cancel.
+            throw FloeError.validationFailed(String(localized: "This subagent is no longer running."))
+        }
+        publishSession(conversationID)
     }
 
     /// The single live run for a conversation, when one exists.
@@ -6029,7 +6349,8 @@ final class ConversationCenter: ObservableObject {
         selectedModelID: UUID?,
         workspaceID: UUID?,
         executionMode: AgentExecutionMode,
-        attachments: [AttachmentRef]
+        attachments: [AttachmentRef],
+        goalDefinition: ConversationGoal? = nil
     ) async throws {
         guard planExecutionHandoffs[conversationID] == nil else { throw planHandoffBusy() }
         guard !isClearingHistory, !deletingConversationIDs.contains(conversationID) else { throw CancellationError() }
@@ -6050,7 +6371,7 @@ final class ConversationCenter: ObservableObject {
         let ingress = SecretIngressScanner.scan(trimmed)
         let temporary = isTemporaryConversation(conversationID)
         if !temporary { try await captureIngressSecrets(ingress.captures, owner: .conversation(conversationID)) }
-        let inputID = UUID()
+        let inputID = goalDefinition?.id ?? UUID()
         guard !deletingConversationIDs.contains(conversationID) else { throw CancellationError() }
         try await environment.studioCoordinator.requireAssistantAvailable(conversationID: conversationID)
         guard !deletingConversationIDs.contains(conversationID), launchPreparations.mayExecute(preparationID) else { throw CancellationError() }
@@ -6076,7 +6397,18 @@ final class ConversationCenter: ObservableObject {
         let input: PendingUserInput
         if executionMode == .goal {
             guard !temporary else { throw FloeError.unauthorized }
-            input = try await environment.intelligenceStore.enqueueGoalInput(candidate, expectedRunID: expectedRunID)
+            var definition = goalDefinition
+            if var clean = definition {
+                clean.objective = SecretRedactor.redact(clean.objective)
+                clean.blockingConditions = clean.blockingConditions?.map { SecretRedactor.redact($0) }
+                clean.stoppingConditions = clean.stoppingConditions?.map { SecretRedactor.redact($0) }
+                for index in clean.acceptanceCriteria.indices {
+                    clean.acceptanceCriteria[index].text = SecretRedactor.redact(clean.acceptanceCriteria[index].text)
+                }
+                definition = clean
+            }
+            input = try await environment.intelligenceStore.enqueueGoalInput(
+                candidate, expectedRunID: expectedRunID, definition: definition)
         } else {
             input = try await runningInputStore(for: conversationID).enqueue(candidate)
         }
@@ -6097,6 +6429,9 @@ final class ConversationCenter: ObservableObject {
                       let goal = try? await environment.intelligenceStore.goal(id: input.id),
                       goal.conversationID == conversationID else { throw error }
             }
+        } else if goalDefinition != nil, !hasLiveOwner(runID: expectedRunID) {
+            // The previous round can settle before the form's queue write.
+            await launchNextQueuedInput(conversationID: conversationID)
         }
         publishSession(conversationID)
     }
@@ -6391,13 +6726,13 @@ final class ConversationCenter: ObservableObject {
         content: String,
         attachments: [AttachmentRef],
         preparationID: UUID,
-        acceptedGoalInput: PendingUserInput? = nil
+        acceptedInput: PendingUserInput? = nil
     ) async throws -> StartedConversationRun {
-        if let acceptedGoalInput {
-            guard acceptedGoalInput.conversationID == record.conversationID,
-                  acceptedGoalInput.targetRunID == record.id,
-                  acceptedGoalInput.executionMode == AgentExecutionMode.goal.rawValue,
-                  acceptedGoalInput.content == content else { throw FloeError.unauthorized }
+        if let acceptedInput {
+            guard acceptedInput.conversationID == record.conversationID,
+                  acceptedInput.targetRunID == record.id,
+                  acceptedInput.mode == .steer,
+                  acceptedInput.content == content else { throw FloeError.unauthorized }
         }
         let resolvedPair: (ProviderProfile, ModelProfile)
         if let modelID = record.modelID, let resolved = providerAndModel(modelID: modelID) {
@@ -6409,9 +6744,9 @@ final class ConversationCenter: ObservableObject {
         try await captureIngressSecrets(ingress.captures, owner: .conversation(record.conversationID))
         guard launchPreparations.mayExecute(preparationID) else { throw CancellationError() }
         let safeContent = ingress.sanitizedText
-        let messageID = acceptedGoalInput?.id ?? UUID()
+        let messageID = acceptedInput?.id ?? UUID()
         try modelInputProjection(for: record.id, conversationID: record.conversationID).register(id: messageID, safe: safeContent, live: content, captures: ingress.captures)
-        let createdAt = acceptedGoalInput?.createdAt ?? Date()
+        let createdAt = acceptedInput?.createdAt ?? Date()
         try await conversationStore(for: record.conversationID).appendMessage(PersistedMessage(
             id: messageID,
             conversationID: record.conversationID,
@@ -6442,6 +6777,9 @@ final class ConversationCenter: ObservableObject {
     /// confirms acceptance; rejection restores it to queued.
     func promoteToSteer(inputID: UUID, expectedRunID: UUID) async throws {
         let store = await runningInputStore(containingInput: inputID)
+        if try await store.input(id: inputID)?.executionMode == BrowserControlNotice.executionMode {
+            throw FloeError.validationFailed("A browser control notice can only be delivered by its original handoff")
+        }
         guard let input = try await store.beginSteerPromotion(
             id: inputID,
             expectedRunID: expectedRunID
@@ -6484,7 +6822,7 @@ final class ConversationCenter: ObservableObject {
                     let started = try await resumeRunWithInput(
                         record, content: input.content, attachments: input.attachments,
                         preparationID: preparationID,
-                        acceptedGoalInput: input.executionMode == AgentExecutionMode.goal.rawValue ? input : nil)
+                        acceptedInput: input)
                     try await store.markConsumed(id: inputID, runID: started.runID)
                     FloeLogger(category: .app).info(
                         "steerTargetAwaitingDependencyResumed conversation=\(input.conversationID.uuidString) run=\(started.runID.uuidString) input=\(input.id.uuidString)")
@@ -7274,6 +7612,7 @@ final class ConversationCenter: ObservableObject {
         }
         if terminalState == "completed" || terminalState == "failed" {
             await launchNextQueuedInput(conversationID: service.conversationID)
+            await resumeQueuedGoal(conversationID: service.conversationID, settledRunID: runID)
         }
         await environment.subagentRunnerRegistry.remove(runID: runID)
         releaseServiceModelInputProjection(runID)
@@ -7564,6 +7903,7 @@ final class ConversationCenter: ObservableObject {
         guard unfinished == nil || unfinished?.id == goal.id else { throw goalControlConflict() }
         let revision = goal.revision ?? 1
         goal.status = .cancelled; goal.updatedAt = Date()
+        goal.progress.queuedResume = nil
         guard try await environment.intelligenceStore.saveGoalIfRevisionMatches(goal, expectedRevision: revision) else {
             throw goalControlConflict()
         }
@@ -7603,43 +7943,64 @@ final class ConversationCenter: ObservableObject {
     }
 
     func resumeGoal(conversationID: UUID, expectedGoalID: UUID, expectedRevision: Int,
-        provider: ProviderProfile, model: ModelProfile, workspaceID: UUID? = nil) async throws -> GoalResumeResult {
+        provider: ProviderProfile, model: ModelProfile, workspaceID: UUID? = nil,
+        settledRunID: UUID? = nil) async throws -> GoalResumeResult {
         guard !isTemporaryConversation(conversationID), goalControlConversations.insert(conversationID).inserted else {
             throw FloeError.validationFailed(IDELanguageRunText.t("目标正在更新，请稍后重试。", "The goal is updating. Try again shortly."))
         }
-        defer { goalControlConversations.remove(conversationID) }
+        var ownsGoalControl = true
+        defer { if ownsGoalControl { goalControlConversations.remove(conversationID) } }
         var goal = try await controlledGoal(conversationID: conversationID, id: expectedGoalID, revision: expectedRevision)
         let runs = try await environment.runStore.runs(conversationID: conversationID)
         guard try await environment.intelligenceStore.goals(conversationID: conversationID)
             .first(where: { !$0.status.isTerminal })?.id == expectedGoalID else { throw goalControlConflict() }
-        let currentRound = runs.first {
-            $0.goalID == expectedGoalID && $0.endedAt == nil
-                && !["completed", "failed", "cancelled", "cancelling"].contains($0.state)
+        let liveRound = runs.first {
+            $0.id != settledRunID && hasLiveOwner(runID: $0.id)
         }
-        guard currentRound != nil || !runs.contains(where: { hasLiveOwner(runID: $0.id) }) else {
-            throw FloeError.validationFailed(IDELanguageRunText.t("另一轮仍在执行或停止中，请稍后继续目标。", "Another round is running or stopping. Resume the Goal shortly."))
+        if goal.status == .verifying, liveRound == nil,
+           !goal.acceptanceCriteria.contains(where: \.requiresUserConfirmation),
+           let last = runs.first, last.goalID == goal.id, last.state == "completed" {
+            // A previous build could account for a restored round without
+            // calling the Goal evaluator. Re-evaluate its existing receipt.
+            goalControlConversations.remove(conversationID)
+            ownsGoalControl = false
+            await evaluateAndContinueGoal(completedRunID: last.id, conversationID: conversationID,
+                provider: provider, model: model, workspaceID: workspaceID)
+            let refreshed = try await environment.intelligenceStore.goal(id: goal.id) ?? goal
+            return GoalResumeResult(goal: refreshed, runID: nil, startedRun: nil)
         }
         guard goal.status != .verifying, !goalBudgetExhausted(goal) else {
             throw FloeError.validationFailed(goalBlockedReason(goal) ??
                 IDELanguageRunText.t("请先核对目标结果或预算。", "Review the goal results or budget first."))
         }
         let priorStatus = goal.status, priorProgress = goal.progress
-        goal.status = .active; goal.progress.repeatedBlockerKey = nil; goal.progress.repeatedBlockerCount = 0
+        let retainedRound = liveRound.flatMap { round in
+            round.goalID == goal.id && round.endedAt == nil && round.state != "cancelling" ? round : nil
+        }
+        let deferredRound = retainedRound == nil ? liveRound : nil
+        goal.status = .active
+        goal.progress.repeatedBlockerKey = nil
+        goal.progress.repeatedBlockerCount = 0
+        goal.progress.queuedResume = deferredRound.map { .init(afterRunID: $0.id, modelID: model.id) }
         goal.updatedAt = Date()
         guard try await environment.intelligenceStore.saveGoalIfRevisionMatches(goal, expectedRevision: expectedRevision) else {
             throw goalControlConflict()
         }
         goalContinuationReservations[goal.id] = nil
-        if let currentRound {
-            // Resuming the long-term goal does not restart or replace the
-            // already-running/parked round, and does not change its prompt.
-            let fresh = try await environment.runStore.run(id: currentRound.id)
-            if let fresh, fresh.endedAt == nil,
-               !["completed", "failed", "cancelled"].contains(fresh.state) {
-                goal.revision = expectedRevision + 1
-                publishSession(conversationID)
-                return GoalResumeResult(goal: goal, runID: fresh.id, startedRun: nil)
+        if let round = retainedRound ?? deferredRound {
+            goal.revision = expectedRevision + 1
+            publishSession(conversationID)
+            // The round can finish during the CAS above. The caller's
+            // continuation is durable, so reconcile its terminal state too.
+            if deferredRound != nil {
+                Task { await self.resumeQueuedGoal(conversationID: conversationID) }
+            } else if let fresh = try? await environment.runStore.run(id: round.id), fresh.state == "completed" {
+                Task {
+                    await self.evaluateAndContinueGoal(completedRunID: fresh.id, conversationID: conversationID,
+                        provider: provider, model: model, workspaceID: workspaceID)
+                }
             }
+            return GoalResumeResult(goal: goal, runID: retainedRound?.id, startedRun: nil)
         }
         do {
             let savedInput = try await environment.runningInputStore.input(id: goal.id)
@@ -7647,6 +8008,16 @@ final class ConversationCenter: ObservableObject {
                 guard input.conversationID == conversationID, input.executionMode == AgentExecutionMode.goal.rawValue,
                       input.consumedRunID == nil, [.queued, .promoting, .steerPending].contains(input.status) else { return nil }
                 return input
+            }
+            if pendingGoalInput == nil, let previous = runs.first, previous.goalID == goal.id,
+               ["failed", "interrupted", "checkpointed"].contains(previous.state),
+               let checkpoint = try await environment.checkpointStore.load(runID: previous.id),
+               checkpoint.conversationID == conversationID, checkpoint.runID == previous.id {
+                let started = try await retry(runID: previous.id, startOrigin: .explicitUserAction,
+                    conversationID: conversationID)
+                goal.revision = expectedRevision + 1
+                publishSession(conversationID)
+                return GoalResumeResult(goal: goal, runID: started.runID, startedRun: started)
             }
             let started = try await startRun(goal: pendingGoalInput?.content ?? "Continue the existing authorized task goal: \(goal.objective)",
                 in: conversationID, provider: provider, model: model, workspaceID: workspaceID,
@@ -7667,7 +8038,33 @@ final class ConversationCenter: ObservableObject {
         }
     }
 
+    private func resumeQueuedGoal(conversationID: UUID, settledRunID: UUID? = nil) async {
+        guard !isTemporaryConversation(conversationID),
+              !goalControlConversations.contains(conversationID),
+              !deletingConversationIDs.contains(conversationID),
+              planExecutionHandoffs[conversationID] == nil,
+              let goals = try? await environment.intelligenceStore.goals(conversationID: conversationID),
+              let goal = goals.first(where: { !$0.status.isTerminal }), goal.status == .active,
+              let queued = goal.progress.queuedResume,
+              let runs = try? await environment.runStore.runs(conversationID: conversationID),
+              runs.contains(where: { $0.id == queued.afterRunID && $0.endedAt != nil }),
+              !runs.contains(where: { $0.id != settledRunID && hasLiveOwner(runID: $0.id) }),
+              await awaitingDependencyRun(conversationID: conversationID) == nil,
+              let (provider, model) = providerAndModel(modelID: queued.modelID), model.id == queued.modelID else { return }
+        do {
+            _ = try await resumeGoal(conversationID: conversationID, expectedGoalID: goal.id,
+                expectedRevision: goal.revision ?? 1, provider: provider, model: model, settledRunID: settledRunID)
+        } catch is CancellationError {
+            // Pause, edit or a concurrent handoff superseded this request.
+        } catch {
+            FloeLogger(category: .runtime).warning("goalQueuedResumeFailed code=\((error as NSError).code)")
+        }
+    }
+
     func goalBlockedReason(_ goal: ConversationGoal) -> String? {
+        if goal.status == .active, goal.progress.queuedResume != nil {
+            return IDELanguageRunText.t("将继续目标", "Goal continuation queued")
+        }
         if goalBudgetExhausted(goal) || goal.status == .budgetLimited {
             return IDELanguageRunText.t("目标已达到预算限制，请先检查预算。", "The goal reached its budget. Review the budget first.")
         }
@@ -7718,7 +8115,7 @@ final class ConversationCenter: ObservableObject {
         conversationID: UUID,
         provider: ProviderProfile,
         model: ModelProfile,
-        workspaceID: UUID
+        workspaceID: UUID?
     ) async {
         guard !goalControlConversations.contains(conversationID),
               !runInvocationOwnership.isCancelled(completedRunID),
@@ -7828,6 +8225,7 @@ final class ConversationCenter: ObservableObject {
             reviewEvidence.append(evidence)
         }
         goal.progress.lastCheckpointAt = Date()
+        goal.progress.queuedResume = nil
 
         if definitionMatches && !reviewEvidence.isEmpty {
             let review = await reviewGoalEvidence(
@@ -7937,19 +8335,26 @@ final class ConversationCenter: ObservableObject {
 
         let nextPrompt = """
         Continue the active task goal: \(goal.objective)
-        This is a new execution cycle in the same task. Inspect prior messages and tool evidence, make concrete progress, and produce inspectable evidence. Do not repeat an unchanged attempt. End this cycle when no further safe action is available.
+        This is a new execution cycle in the same task. Read the current goal and its criteria, inspect prior messages and tool evidence, and make concrete progress. Before claiming completion, independently check every criterion against the actual deliverable using available inspection or test tools and produce evidence for each. Repair remaining authorized work when possible. Do not ask the user to decide ordinary completion; request their input only when the criterion requires their own judgment, permission, or information unavailable to you. Do not repeat an unchanged attempt. End this cycle when no further safe action is available.
         """
-        _ = try? await startRun(
-            goal: nextPrompt,
-            in: conversationID,
-            provider: provider,
-            model: model,
-            workspaceID: workspaceID,
-            executionMode: .goal,
-            isGoalContinuation: true,
-            expectedGoal: (goal.id, committedRevision),
-            startOrigin: .goalContinuation
-        )
+        goalContinuationReservations[goal.id] = nil
+        do {
+            _ = try await startRun(
+                goal: nextPrompt,
+                in: conversationID,
+                provider: provider,
+                model: model,
+                workspaceID: workspaceID,
+                executionMode: .goal,
+                isGoalContinuation: true,
+                expectedGoal: (goal.id, committedRevision),
+                startOrigin: .goalContinuation
+            )
+        } catch is CancellationError {
+            // The revision or the conversation changed before admission.
+        } catch {
+            FloeLogger(category: .runtime).warning("goalContinuationLaunchFailed code=\((error as NSError).code)")
+        }
     }
 
     private func commitGoal(
@@ -7992,7 +8397,17 @@ final class ConversationCenter: ObservableObject {
         provider: ProviderProfile,
         model: ModelProfile
     ) async -> GoalEvidenceReviewContract.Result {
-        guard let input = try? GoalEvidenceReviewContract.input(goal: goal, evidence: newEvidence) else {
+        // A criterion may depend on an earlier cycle as well as this one.
+        // Bound the projection and require actual new progress separately so
+        // old receipts cannot keep a stalled goal alive by themselves.
+        let current = Array(newEvidence.suffix(24))
+        let currentIDs = Set(current.map(\.id))
+        let allNewIDs = Set(newEvidence.map(\.id))
+        let previous = goal.evidence.filter { !allNewIDs.contains($0.id) }.suffix(24)
+        let visibleEvidence = Array(previous) + current
+        guard let input = try? GoalEvidenceReviewContract.input(
+            goal: goal, evidence: visibleEvidence, currentEvidenceIDs: currentIDs
+        ) else {
             return GoalEvidenceReviewContract.Result()
         }
         let request = ProviderStreamRequest(
@@ -8021,7 +8436,7 @@ final class ConversationCenter: ObservableObject {
                 }
             }
         } catch { return GoalEvidenceReviewContract.Result() }
-        return GoalEvidenceReviewContract.parse(output, goal: goal, evidence: newEvidence)
+        return GoalEvidenceReviewContract.parse(output, goal: goal, evidence: visibleEvidence, currentEvidenceIDs: currentIDs)
     }
 
     func persistActiveRecoveryPoints() async {
@@ -8474,13 +8889,13 @@ final class ConversationCenter: ObservableObject {
             let ownedWorkspace: WorkspaceRecord? = if let ownedWorkspaceID {
                 try await workspaceStore.workspace(id: ownedWorkspaceID)
             } else { nil }
-            let cloudTombstones: [CloudWorkspaceCleanupTombstone] = if ownedWorkspace?.kind == .privateTask, let ownedWorkspaceID {
+            let cloudTombstones: [CloudWorkspaceCleanupTombstone] = if ownedWorkspace?.isDisposableTaskWorkspace == true, let ownedWorkspaceID {
                 await environment.workspaceCenter.cloudCleanupTombstones(workspaceID: ownedWorkspaceID)
             } else { [] }
             try await environment.cloudWorkspaceCleanupQueue.enqueue(cloudTombstones)
             await waitForLaunches()
             try await stopRunsAndDelete(conversationIDs: [id])
-            if ownedWorkspace?.kind == .privateTask, let ownedWorkspaceID {
+            if ownedWorkspace?.isDisposableTaskWorkspace == true, let ownedWorkspaceID {
                 try await environment.workspaceCenter.deleteWorkspace(id: ownedWorkspaceID)
             }
             await environment.credentialVault.drainDeletionQueue()
@@ -8530,7 +8945,8 @@ final class ConversationCenter: ObservableObject {
         for service in liveServices {
             let nextPolicy = await approvalPolicy(
                 for: normalized,
-                primaryModel: service.primaryModel
+                primaryModel: service.primaryModel,
+                notesExecutionConfined: service.executionConfined
             )
             await service.updateApprovalPolicy(nextPolicy)
         }
@@ -8602,7 +9018,7 @@ final class ConversationCenter: ObservableObject {
             nil
         }
         try await store.assignConversation(workspaceID: workspaceID, conversationID: id)
-        if oldWorkspace?.kind == .privateTask, let oldID, oldID != workspaceID {
+        if oldWorkspace?.isDisposableTaskWorkspace == true, let oldID, oldID != workspaceID {
             try? await environment.workspaceCenter.deleteWorkspace(id: oldID)
         }
         await environment.workspaceCenter.reload()
@@ -8631,7 +9047,7 @@ final class ConversationCenter: ObservableObject {
             runCount += try await environment.runStore.runs(conversationID: id).count
             if let workspaceID = try? await workspaceStore.workspaceID(conversationID: id),
                let workspace = try? await workspaceStore.workspace(id: workspaceID),
-               workspace.kind == .privateTask {
+               workspace.isDisposableTaskWorkspace {
                 privateWorkspaceIDs.insert(workspaceID)
                 cloudTombstones += await environment.workspaceCenter.cloudCleanupTombstones(workspaceID: workspaceID)
             }
@@ -9295,7 +9711,8 @@ final class ConversationCenter: ObservableObject {
                     }
                     return await self.finishResumedService(
                         service,
-                        localModelID: usesResidentLocalModel ? model.remoteModelID : nil
+                        localModelID: usesResidentLocalModel ? model.remoteModelID : nil,
+                        goalReview: (provider, model)
                     )
                 } catch {
                     if !executionStarted, error is CancellationError {
@@ -9355,7 +9772,8 @@ final class ConversationCenter: ObservableObject {
         _ service: ConversationRunService,
         localModelID: String?,
         invocationError: Error? = nil,
-        cancelledBeforeStart: Bool = false
+        cancelledBeforeStart: Bool = false,
+        goalReview: (provider: ProviderProfile, model: ModelProfile)? = nil
     ) async -> Result<Void, Error> {
         var snapshot = await service.snapshot()
         if !cancelledBeforeStart, snapshot.stateName != "idle",
@@ -9430,6 +9848,15 @@ final class ConversationCenter: ObservableObject {
             await MacOriginalSkillsCenter.shared.releaseRun(service.runID)
         }
         await environment.subagentRunnerRegistry.remove(runID: service.runID)
+        if succeeded, let goalReview, !isTemporaryConversation(service.conversationID) {
+            await evaluateAndContinueGoal(completedRunID: service.runID, conversationID: service.conversationID,
+                provider: goalReview.provider, model: goalReview.model,
+                workspaceID: environment.workspaceCenter.workspaceID(for: service.conversationID))
+        }
+        if succeeded || conclusion == .failed {
+            await launchNextQueuedInput(conversationID: service.conversationID)
+            await resumeQueuedGoal(conversationID: service.conversationID, settledRunID: service.runID)
+        }
         publishSession(service.conversationID)
         return (succeeded || suspended)
             ? .success(())
@@ -10181,6 +10608,16 @@ final class ConversationCenter: ObservableObject {
         try await refreshActiveApprovalPolicies(ifDifferentFrom: previousReviewModels)
     }
 
+    private func refreshInheritedApproval() async {
+        let store = SQLiteWorkspaceStore(database: environment.database)
+        for service in Array(runServices.values) {
+            guard let policy = try? await store.taskPolicy(conversationID: service.conversationID),
+                  policy.approvalMode == nil else { continue }
+            let next = await approvalPolicy(for: policy, primaryModel: service.primaryModel, notesExecutionConfined: service.executionConfined)
+            await service.updateApprovalPolicy(next)
+        }
+    }
+
     private func refreshActiveApprovalPolicies(ifDifferentFrom previousReviewModels: [UUID?]) async throws {
         // An active run holds a stable DynamicApprovalPolicy. Updating only
         // model preferences left it using the old (or missing) classifier and
@@ -10192,7 +10629,7 @@ final class ConversationCenter: ObservableObject {
         let workspaceStore = SQLiteWorkspaceStore(database: environment.database)
         for service in Array(runServices.values) {
             let taskPolicy = try await workspaceStore.taskPolicy(conversationID: service.conversationID)
-            let nextPolicy = await approvalPolicy(for: taskPolicy, primaryModel: service.primaryModel)
+            let nextPolicy = await approvalPolicy(for: taskPolicy, primaryModel: service.primaryModel, notesExecutionConfined: service.executionConfined)
             await service.updateApprovalPolicy(nextPolicy)
         }
     }
@@ -10309,6 +10746,10 @@ final class ConversationCenter: ObservableObject {
                     guard !Task.isCancelled, self.runServices[runID] === service else { break trackLoop }
                     checklistChanged = false
                     switch lifecycle {
+                    case .executionFinished:
+                        // Presentation-only early signal; the durable result
+                        // remains authoritative for background state.
+                        break
                     case .requested(let call), .started(let call):
                         if ["checklist.updatePlan", "checklist.resetPlan"].contains(call.toolName) { checklistCalls.insert(call.id) }
                         toolNamesByCallID[call.id] = call.toolName

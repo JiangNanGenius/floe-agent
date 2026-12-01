@@ -44,6 +44,16 @@ struct ToolboxLocationPage: View {
             start: start, pause: pause, refresh: refresh,
             savePlace: { try await saved.save($0, $1) }, removePlace: { try await saved.remove($0) },
             saveNote: saveNote)
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    NavigationLink {
+                        ToolboxRouteNavigationView(places: saved.places)
+                    } label: {
+                        Label(t("路线导航", "Directions"), systemImage: "point.topleft.down.to.point.bottomright.curvepath")
+                    }
+                    .accessibilityIdentifier("toolbox.location.directions")
+                }
+            }
             .task {
                 location.refreshAuthorizationStatus()
                 if requested && scenePhase == .active { location.beginForegroundObservation(owner: owner) }

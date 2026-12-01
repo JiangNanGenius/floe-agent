@@ -27,17 +27,25 @@ public struct GameProjectOverviewContent: Sendable {
 
 /// Content for the existing Space editor container. The outer App retains its
 /// navigation, independent project assistant and presentation ownership.
-/// Follows the selected overview: preview -> four actions -> files/history.
+/// Hosts that run from their own toolbar can use the IDE as their file browser.
 public struct GameProjectOverviewView: View {
     public let content: GameProjectOverviewContent
     public let pendingAction: GameProjectOverviewAction?
     public let status: String?
+    public let onCreateStarter: (@MainActor () -> Void)?
+    public let usesWorkspaceIDE: Bool
+    public let showEngineSummary: Bool
     public let onAction: @MainActor (GameProjectOverviewAction) -> Void
     @Environment(\.locale) private var locale
 
     public init(content: GameProjectOverviewContent, pendingAction: GameProjectOverviewAction? = nil,
-                status: String? = nil, onAction: @escaping @MainActor (GameProjectOverviewAction) -> Void) {
-        self.content = content; self.pendingAction = pendingAction; self.status = status; self.onAction = onAction
+                status: String? = nil, showEngineSummary: Bool = true, usesWorkspaceIDE: Bool = false,
+                onCreateStarter: (@MainActor () -> Void)? = nil,
+                onAction: @escaping @MainActor (GameProjectOverviewAction) -> Void) {
+        self.usesWorkspaceIDE = usesWorkspaceIDE
+        self.onCreateStarter = onCreateStarter
+        self.content = content; self.pendingAction = pendingAction; self.status = status
+        self.showEngineSummary = showEngineSummary; self.onAction = onAction
     }
     private var zh: Bool { locale.language.languageCode?.identifier == "zh" }
     public var body: some View {
@@ -45,14 +53,18 @@ public struct GameProjectOverviewView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 header
-                preview(height: max(240, min(480, geometry.size.height * 0.36)))
+                if !content.hasFiles || content.previewPNG != nil {
+                    preview(height: content.hasFiles ? max(180, min(360, geometry.size.height * 0.32)) : 220)
+                }
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 12) { ForEach(primary, id: \.self) { actionButton($0) } }
                     LazyVGrid(columns: [.init(.flexible()), .init(.flexible())], spacing: 12) { ForEach(primary, id: \.self) { actionButton($0) } }
                 }
                 VStack(spacing: 0) {
-                    detailButton(.files)
-                    Divider().padding(.leading, 54)
+                    if !usesWorkspaceIDE {
+                        detailButton(.files)
+                        Divider().padding(.leading, 54)
+                    }
                     detailButton(.history)
                 }.background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 16))
                 if let status {
@@ -72,7 +84,10 @@ public struct GameProjectOverviewView: View {
         }
         }
     }
-    private var primary: [GameProjectOverviewAction] { [.aiModify, .simpleEdit, .ide, .play] }
+    private var primary: [GameProjectOverviewAction] {
+        guard content.hasFiles else { return [.ide, .aiModify] }
+        return usesWorkspaceIDE ? [.simpleEdit, .ide, .aiModify] : [.play, .simpleEdit, .ide, .aiModify]
+    }
     private var header: some View {
         HStack(alignment: .top, spacing: 18) {
             Group {
@@ -81,7 +96,7 @@ public struct GameProjectOverviewView: View {
             }.frame(width: 76, height: 76).clipShape(RoundedRectangle(cornerRadius: 18)).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 5) {
                 Text(content.title).font(.title2.weight(.semibold)).textSelection(.enabled)
-                Text(content.engineSummary).font(.subheadline).foregroundStyle(.secondary)
+                if showEngineSummary { Text(content.engineSummary).font(.subheadline).foregroundStyle(.secondary) }
                 if !content.description.isEmpty { Text(content.description).font(.subheadline).foregroundStyle(.secondary) }
             }
             Spacer(minLength: 0)
@@ -93,14 +108,22 @@ public struct GameProjectOverviewView: View {
                 ContentUnavailableView {
                     Label(zh ? "开始制作游戏" : "Start your game", systemImage: "gamecontroller")
                 } description: {
-                    Text(zh ? "导入已有工程，或让 AI 从零创建。" : "Import an existing project or create one with AI.")
+                    Text(zh ? "导入游戏文件夹或 ZIP，也可以创建新工程。" : "Import a game folder or ZIP, or create a new project.")
                 } actions: {
-                    Button(zh ? "导入文件" : "Import files", systemImage: "square.and.arrow.down") { onAction(.importProject) }.buttonStyle(.borderedProminent)
-                }.frame(minHeight: 240).frame(maxWidth: .infinity).background(.quaternary.opacity(0.5))
+                    Button { onAction(.importProject) } label: {
+                        Label(pendingAction == .importProject ? (zh ? "正在导入" : "Importing") : (zh ? "导入游戏" : "Import game"),
+                              systemImage: "square.and.arrow.down")
+                    }.buttonStyle(.borderedProminent).disabled(pendingAction != nil)
+                    .accessibilityIdentifier("game.overview.import")
+                    if let onCreateStarter {
+                        Button(zh ? "创建起始模板" : "Create starter", action: onCreateStarter)
+                            .disabled(pendingAction != nil)
+                    }
+                }.frame(maxWidth: .infinity, maxHeight: .infinity).background(.quaternary.opacity(0.5))
             } else if let bytes = content.previewPNG, let image = decodedImage(bytes) { image.resizable().scaledToFill().accessibilityLabel(zh ? "游戏预览" : "Game preview") }
             else {
                 Rectangle().fill(.quaternary.opacity(0.5))
-                    .overlay { Label(zh ? "试玩后显示游戏画面" : "Play to capture a preview", systemImage: "photo").foregroundStyle(.secondary) }
+                    .overlay { Label(zh ? "运行后显示游戏画面" : "Run to capture a preview", systemImage: "photo").foregroundStyle(.secondary) }
             }
         }.frame(height: height).clipShape(RoundedRectangle(cornerRadius: 18))
     }
@@ -111,8 +134,8 @@ public struct GameProjectOverviewView: View {
                 else { Image(systemName: symbol(action)) }
                 Text(title(action)).lineLimit(1).minimumScaleFactor(0.85)
             }.font(.headline).frame(minWidth: 140, maxWidth: .infinity, minHeight: 52)
-                .foregroundStyle(action == .aiModify ? Color.white : Color.primary)
-                .background(action == .aiModify ? Color.accentColor : Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 14))
+                .foregroundStyle(action == .play ? Color.white : Color.primary)
+                .background(action == .play ? Color.accentColor : Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 14))
                 .contentShape(RoundedRectangle(cornerRadius: 14))
         }.buttonStyle(.plain).disabled(pendingAction != nil).accessibilityIdentifier("game.overview." + action.rawValue)
     }
@@ -130,9 +153,9 @@ public struct GameProjectOverviewView: View {
         case .aiModify: zh ? "AI 修改" : "Edit with AI"
         case .simpleEdit: zh ? "简易编辑" : "Quick edit"
         case .ide: zh ? "打开 IDE" : "Open IDE"
-        case .play: zh ? "试玩" : "Play"
+        case .play: zh ? "运行" : "Run"
         case .files: zh ? "工程文件" : "Project files"
-        case .history: zh ? "版本记录" : "Version history"
+        case .history: zh ? "源码管理" : "Source control"
         case .importProject: zh ? "导入文件" : "Import files"
         }
     }

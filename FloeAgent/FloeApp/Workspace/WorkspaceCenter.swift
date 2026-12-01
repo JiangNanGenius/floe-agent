@@ -11,6 +11,7 @@
 // rebound to the currently opened workspace root.
 
 #if canImport(SwiftUI) && canImport(UIKit)
+import Darwin
 import Foundation
 import SwiftUI
 import FloeCore
@@ -19,6 +20,7 @@ import FloePersistence
 import FloeWorkspace
 import FloeExecution
 import FloeSync
+import FloeDeviceSync
 
 /// Coordinates workspaces for the UI layer. Views bind only to this center,
 /// never to WorkspaceStore or WorkspaceFileService directly.
@@ -97,7 +99,7 @@ final class WorkspaceCenter: ObservableObject {
     }
 
     let environment: AppEnvironment
-    private let store: any WorkspaceStore
+    private let store: SQLiteWorkspaceStore
     /// Settings browsing owns its own security scopes and never rebinds the
     /// active conversation's legacy tool root or process-wide mount registry.
     private let publishesSharedState: Bool
@@ -151,14 +153,9 @@ final class WorkspaceCenter: ObservableObject {
     /// Reloads the workspace list from the store.
     func reload() async {
         do {
-            workspaces = try await store.workspaces()
-            var ownership: [UUID: UUID] = [:]
-            for workspace in workspaces {
-                for conversationID in try await store.conversations(workspaceID: workspace.id) {
-                    ownership[conversationID] = workspace.id
-                }
-            }
-            conversationWorkspaceIDs = ownership
+            let index = try await store.workspaceIndex()
+            workspaces = index.records
+            conversationWorkspaceIDs = index.owners
             actionError = nil
         } catch is CancellationError {
             // SwiftUI cancels view-bound reload tasks during navigation. That
@@ -185,6 +182,12 @@ final class WorkspaceCenter: ObservableObject {
             return nil
         }
         return id
+    }
+
+    func readProjectWorkspaceID(for conversationID: UUID) async throws -> UUID? {
+        guard let workspace = try await store.ownedWorkspace(conversationID: conversationID),
+              workspace.kind == .project else { return nil }
+        return workspace.id
     }
 
     /// Ensures a Drawing Assistant review conversation has a canonical
@@ -356,6 +359,13 @@ final class WorkspaceCenter: ObservableObject {
     /// touched; app-owned private task directories are removed with the record.
     func deleteWorkspace(id: UUID) async throws {
         let deleting = try await store.workspace(id: id)
+        // Validate the cleanup target before removing its database record.
+        // Other app-owned workspaces can share the privateTask storage kind
+        // but do not belong to PrivateTasks and must never be deleted here.
+        if let deleting, deleting.kind == .privateTask,
+           let relative = deleting.internalRelativePath {
+            _ = try privateWorkspaceDirectory(relative: relative)
+        }
         if deleting?.kind == .privateTask, !(try await store.conversations(workspaceID: id)).isEmpty {
             throw FloeError.validationFailed(FloeL10n.l("workspace.workspace_center.delete_or_move_out_the_tasks"))
         }
@@ -421,6 +431,13 @@ final class WorkspaceCenter: ObservableObject {
     }
 
     private func removePrivateWorkspaceDirectory(relative: String) throws {
+        let target = try privateWorkspaceDirectory(relative: relative)
+        if FileManager.default.fileExists(atPath: target.path) {
+            try FileManager.default.removeItem(at: target)
+        }
+    }
+
+    private func privateWorkspaceDirectory(relative: String) throws -> URL {
         let components = relative.split(separator: "/", omittingEmptySubsequences: false)
         guard components.count == 2, components[0] == "PrivateTasks", UUID(uuidString: String(components[1])) != nil else {
             throw FloeError.validationFailed("Invalid private workspace path")
@@ -430,16 +447,21 @@ final class WorkspaceCenter: ObservableObject {
         )
         let managedRoot = support.appendingPathComponent("FloeAgent", isDirectory: true)
             .resolvingSymlinksInPath().appendingPathComponent("PrivateTasks", isDirectory: true).standardizedFileURL
-        guard managedRoot.resolvingSymlinksInPath() == managedRoot else {
+        // Foundation can spell the system data directory as /var or
+        // /private/var. Check each owned leaf without following links.
+        func isDirectoryOrMissing(_ url: URL) -> Bool {
+            var entry = stat()
+            if lstat(url.path, &entry) == 0 { return entry.st_mode & S_IFMT == S_IFDIR }
+            return errno == ENOENT
+        }
+        guard isDirectoryOrMissing(managedRoot) else {
             throw FloeError.validationFailed("Invalid private workspace root")
         }
         let target = managedRoot.appendingPathComponent(String(components[1]), isDirectory: true)
-        guard target.resolvingSymlinksInPath().deletingLastPathComponent() == managedRoot else {
+        guard isDirectoryOrMissing(target) else {
             throw FloeError.validationFailed("Invalid private workspace path")
         }
-        if FileManager.default.fileExists(atPath: target.path) {
-            try FileManager.default.removeItem(at: target)
-        }
+        return target
     }
 
     // MARK: - Opening
@@ -475,6 +497,7 @@ final class WorkspaceCenter: ObservableObject {
         currentRootUsesSecurityScope = true
         let mounts = try activateMounts(for: record, rootURL: url)
         await activateNetworkMounts(for: record, rootURL: url)
+        guard generation == openGeneration else { return }
         fileService = WorkspaceFileService(guard: WorkspacePathGuard(rootURL: url, mounts: mounts))
         var opened = record
         opened.lastOpenedAt = Date()
@@ -567,6 +590,107 @@ final class WorkspaceCenter: ObservableObject {
             release: { if scoped { root.stopAccessingSecurityScopedResource() } })
     }
 
+    /// Holds only the original workspace root/security scope. Document writes
+    /// must separately validate ownership and their exact file identity; this
+    /// lease deliberately does not register or unregister shared mounts.
+    func acquireDocumentRootOnly(_ record: WorkspaceRecord, ownerConversationID: UUID? = nil) async throws -> TaskRootLease {
+        if record.kind == .privateTask, record.internalRelativePath == nil {
+            guard let ownerConversationID, try await store.workspaceID(conversationID: ownerConversationID) == record.id else {
+                throw FloeError.unauthorized
+            }
+            let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                appropriateFor: nil, create: false)
+            let root = support.appendingPathComponent("FloeAgent/PrivateTasks", isDirectory: true)
+                .appendingPathComponent(ownerConversationID.uuidString, isDirectory: true)
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: root.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+                throw FloeError.notFound("Workspace root")
+            }
+            return TaskRootLease(url: root, release: {})
+        }
+        let rootLease = try await acquireMemorySourceRoot(record)
+        return TaskRootLease(url: rootLease.root, release: { Task { await rootLease.release() } })
+    }
+
+    /// The local binding is resolved independently of the visible file tree.
+    /// A sender or receiver can never choose a root supplied by the network.
+    func acquireDeviceWorkspaceRoot(conversationID: UUID, receiving: Bool) async throws -> DeviceWorkspaceRoot {
+        let record = try await deviceWorkspaceRecord(conversationID: conversationID, receiving: receiving)
+        let lease: TaskRootLease
+        if record.kind == .privateTask {
+            let relative = record.internalRelativePath ?? "PrivateTasks/\(conversationID.uuidString)"
+            let components = relative.split(separator: "/", omittingEmptySubsequences: false)
+            guard components.count == 2, components[0] == "PrivateTasks",
+                  UUID(uuidString: String(components[1])) == conversationID else {
+                throw DeviceHistorySyncError.unavailable
+            }
+            let support = URL.applicationSupportDirectory.appending(path: "FloeAgent", directoryHint: .isDirectory)
+                .resolvingSymlinksInPath()
+            let root = support.appending(path: relative, directoryHint: .isDirectory)
+            guard root.resolvingSymlinksInPath().path == root.path else { throw DeviceHistorySyncError.unavailable }
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            guard root.resolvingSymlinksInPath().path == root.path else { throw DeviceHistorySyncError.unavailable }
+            lease = TaskRootLease(url: root, release: {})
+        } else {
+            lease = try await acquireDocumentRootOnly(record, ownerConversationID: conversationID)
+        }
+        do {
+            let root = lease.url.resolvingSymlinksInPath()
+            guard let identity = DesignFreezeRegistry.fileIdentity(of: root) else { throw DeviceHistorySyncError.unavailable }
+            let checked = try await deviceWorkspaceRecord(conversationID: conversationID, receiving: receiving)
+            guard record.id == checked.id, record.kind == checked.kind,
+                  record.internalRelativePath == checked.internalRelativePath else {
+                throw DeviceHistorySyncError.notShared
+            }
+            if record.kind == .project && record.rootBookmark != checked.rootBookmark {
+                let refreshed = try await acquireDocumentRootOnly(checked, ownerConversationID: conversationID)
+                defer { refreshed.release() }
+                guard refreshed.url.resolvingSymlinksInPath() == root else { throw DeviceHistorySyncError.notShared }
+            }
+            let scope = FloeDigest.sha256Hex(Data("\(checked.id)\0\(root.path)\0\(identity.device):\(identity.inode)".utf8))
+            return DeviceWorkspaceRoot(scope: scope, url: root, guardCurrent: { [weak self] in
+                guard let self else { throw DeviceHistorySyncError.unavailable }
+                let current = try await self.deviceWorkspaceRecord(conversationID: conversationID, receiving: receiving)
+                guard current.id == checked.id, current.kind == checked.kind,
+                      current.internalRelativePath == checked.internalRelativePath,
+                      current.rootBookmark == checked.rootBookmark,
+                      let pinned = DesignFreezeRegistry.fileIdentity(of: root),
+                      pinned.device == identity.device, pinned.inode == identity.inode else {
+                    throw DeviceHistorySyncError.notShared
+                }
+            }, mutate: { url, operation in
+                let lock = ManagedFileMutationLock.shared
+                lock.lock()
+                defer { lock.unlock() }
+                guard DesignFreezeRegistry.shared.protection(for: url) == nil else { throw DeviceHistorySyncError.busy }
+                try operation()
+            }, release: lease.release)
+        } catch {
+            lease.release()
+            throw error
+        }
+    }
+
+    private func deviceWorkspaceRecord(conversationID: UUID, receiving: Bool) async throws -> WorkspaceRecord {
+        guard let conversation = try await environment.conversationStore.conversation(id: conversationID),
+              conversation.isVisibleInOrdinaryList,
+              let record = try await store.ownedWorkspace(conversationID: conversationID),
+              record.activeTarget == .local else { throw DeviceHistorySyncError.unavailable }
+        if receiving {
+            let owners = try await store.conversations(workspaceID: record.id)
+            guard !environment.conversationCenter.deviceWorkspaceIsBusy(conversations: Set(owners)) else {
+                throw DeviceHistorySyncError.busy
+            }
+        }
+        return record
+    }
+
+    func deviceWorkspaceDidImport(conversationID: UUID) async {
+        guard let workspaceID = try? await store.workspaceID(conversationID: conversationID) else { return }
+        await reload()
+        NotificationCenter.default.post(name: .floeWorkspaceFilesDidSync, object: workspaceID)
+    }
+
     /// Acquires the root belonging to a specific task. Private chats receive
     /// an app-owned directory; projects receive their security-scoped root.
     /// The caller must release the lease when the run becomes terminal.
@@ -625,86 +749,69 @@ final class WorkspaceCenter: ObservableObject {
     /// owner. It closes the previous tree immediately so switching tasks can
     /// never flash or operate on stale files.
     func openTaskWorkspace(conversationID: UUID) async throws {
-        if workspaces.isEmpty || conversationWorkspaceIDs[conversationID] == nil {
-            await reload()
-        }
-        var workspaceID = conversationWorkspaceIDs[conversationID]
-        var record = workspaceID.flatMap { id in workspaces.first(where: { $0.id == id }) }
-        if record == nil {
-            guard let conversation = try await environment.conversationStore
-                .conversation(id: conversationID) else {
+        openGeneration &+= 1
+        let generation = openGeneration
+        let record: WorkspaceRecord
+        if let owned = try await store.ownedWorkspace(conversationID: conversationID) {
+            record = owned
+        } else {
+            guard let conversation = try await environment.conversationStore.conversation(id: conversationID) else {
                 throw FloeError.notFound("conversation \(conversationID.uuidString)")
             }
-            // Repair legacy or partially-migrated tasks in one DB transaction.
-            // This is idempotent and never replaces an existing project owner.
-            record = try await store.ensureWorkspace(
-                conversationID: conversationID,
-                title: conversation.title
-            )
-            await reload()
-            workspaceID = record?.id
+            record = try await store.ensureWorkspace(conversationID: conversationID, title: conversation.title)
         }
-        guard let record, workspaceID != nil else {
-            throw FloeError.notFound("workspace for task \(conversationID.uuidString)")
-        }
-        if currentWorkspace?.id == record.id,
-           currentRootURL != nil,
-           fileService != nil {
-            return
+        guard generation == openGeneration else { throw CancellationError() }
+        conversationWorkspaceIDs[conversationID] = record.id
+        if let index = workspaces.firstIndex(where: { $0.id == record.id }) {
+            if workspaces[index] != record { workspaces[index] = record }
+        } else {
+            workspaces.append(record)
         }
         if record.kind == .project {
+            if isOpen(record) { return }
             try await openWorkspace(id: record.id)
             return
         }
-        closeCurrentWorkspace()
-        let support = try FileManager.default.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: true
-        )
         let relative = record.internalRelativePath ?? "PrivateTasks/\(conversationID.uuidString)"
-        let root = support.appendingPathComponent("FloeAgent", isDirectory: true)
-            .appendingPathComponent(relative, isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        currentRootURL = root
-        currentRootUsesSecurityScope = false
-        let mounts = try activateMounts(for: record, rootURL: root)
-        await activateNetworkMounts(for: record, rootURL: root)
-        fileService = WorkspaceFileService(guard: WorkspacePathGuard(rootURL: root, mounts: mounts))
-        currentWorkspace = record
-        if publishesSharedState { Self.sharedRootOverride = root }
-        await reloadRecentFiles()
-        await loadInstructions()
-        actionError = nil
+        try await openPrivateWorkspace(record, relative: relative, generation: generation)
     }
 
-    /// Opens an App-owned private workspace without a security-scoped bookmark.
-    /// The game project's `Game/Files` (or a game-created private task root) is
-    /// already inside the App container; treating it as an external project
-    /// would fail `startAccessingSecurityScopedResource` and misclassify the
-    /// owner. This sets the same file service/pin used by every existing IDE.
+    /// Opens the App-owned game files directly from their persisted workspace record.
     func openAppOwnedWorkspace(id: UUID) async throws {
-        guard let record = try await store.workspace(id: id),
-              record.kind == .privateTask,
+        openGeneration &+= 1
+        let generation = openGeneration
+        guard let record = try await store.workspace(id: id), record.kind == .privateTask,
               let relative = record.internalRelativePath, !relative.isEmpty else {
             throw FloeError.notFound("App-owned workspace \(id.uuidString)")
         }
-        if currentWorkspace?.id == id, currentRootURL != nil, fileService != nil { return }
-        closeCurrentWorkspace()
-        let support = try FileManager.default.url(for: .applicationSupportDirectory,
-            in: .userDomainMask, appropriateFor: nil, create: true)
+        guard generation == openGeneration else { throw CancellationError() }
+        try await openPrivateWorkspace(record, relative: relative, generation: generation)
+    }
+
+    private func isOpen(_ record: WorkspaceRecord) -> Bool {
+        guard let currentWorkspace, currentRootURL != nil, fileService != nil else { return false }
+        return currentWorkspace.id == record.id && currentWorkspace.kind == record.kind
+            && currentWorkspace.internalRelativePath == record.internalRelativePath
+            && currentWorkspace.rootBookmark == record.rootBookmark
+    }
+
+    private func openPrivateWorkspace(_ record: WorkspaceRecord, relative: String, generation: UInt64) async throws {
+        let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                 appropriateFor: nil, create: true)
         let root = support.appendingPathComponent("FloeAgent", isDirectory: true)
             .appendingPathComponent(relative, isDirectory: true)
+        if isOpen(record), currentRootURL?.standardizedFileURL == root.standardizedFileURL { return }
+        closeCurrentWorkspace(invalidatePendingOpen: false)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         currentRootURL = root
-        currentRootUsesSecurityScope = false
         let mounts = try activateMounts(for: record, rootURL: root)
         await activateNetworkMounts(for: record, rootURL: root)
+        guard generation == openGeneration else { throw CancellationError() }
         fileService = WorkspaceFileService(guard: WorkspacePathGuard(rootURL: root, mounts: mounts))
         currentWorkspace = record
         if publishesSharedState { Self.sharedRootOverride = root }
         await reloadRecentFiles()
+        guard generation == openGeneration else { throw CancellationError() }
         await loadInstructions()
         actionError = nil
     }
@@ -747,7 +854,8 @@ final class WorkspaceCenter: ObservableObject {
             recentFiles = []
             return
         }
-        recentFiles = (try? await store.recentFiles(workspaceID: workspaceID)) ?? []
+        let files = (try? await store.recentFiles(workspaceID: workspaceID)) ?? []
+        if currentWorkspace?.id == workspaceID { recentFiles = files }
     }
 
     // MARK: - FLOE.md instructions

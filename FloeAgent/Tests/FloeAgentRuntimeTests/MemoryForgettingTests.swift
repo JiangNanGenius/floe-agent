@@ -73,6 +73,37 @@ struct MemoryForgettingTests {
         #expect(try await store.memory(id: memory.id)?.content == memory.content)
     }
 
+    @Test("Deleted tasks stay visible and pending consolidation preserves its original task and review")
+    func pendingConsolidationKeepsTaskProvenanceAndApproval() async throws {
+        let db = try await database(), owner = try await source(db)
+        let store = SQLiteIntelligenceStore(database: db)
+        let review = SQLitePersonalizationStore(database: db)
+        let task = MemoryEntry(scope: .task(owner), status: .active, content: "Carry the original fixtures.",
+            confidence: 0.8, importance: 0.6, sourceKind: .automaticTurnReview)
+        try await store.saveMemory(task, evidence: [])
+        for text in ["Keep the original test report.", "Retain the original test report."] {
+            _ = try await review.saveCandidate(.init(candidate: .init(scope: .agentGlobal, content: text,
+                confidence: 0.7, stability: 0.7, importance: 0.6,
+                origin: .automaticTurnReview, evidence: [], originConversationID: owner), status: .pending))
+        }
+        let before = try await review.pendingReview().candidates
+        #expect(before.count == 2 && before.allSatisfy { $0.candidate.originConversationID == owner })
+        #expect(try await review.consolidatePending(before, summary: "Keep the original test report.") == true)
+        let pending = try #require(try await review.pendingReview().candidates.first)
+        #expect(try await review.pendingReview().candidates.count == 1)
+        #expect(try await store.memory(id: pending.id) == nil)
+        #expect(try await review.consolidatePending(before, summary: "Stale grouping") == false)
+        try await review.resolvePending(id: pending.id, activate: true)
+        #expect(try await store.memoriesFromDeletedTasks().isEmpty)
+        try await store.preserveMemoriesBeforeConversationDeletion(conversationID: owner, ownerLabel: "Source")
+        #expect(try await store.memoriesFromDeletedTasks().isEmpty)
+        try await SQLiteConversationStore(database: db).deleteConversation(id: owner)
+        let local = try #require(try await store.memoriesFromDeletedTasks().first)
+        #expect(local.id == task.id && local.isOriginTaskDeleted == true)
+        let global = try #require(try await store.memories(scope: .agentGlobal).first)
+        #expect(global.id == pending.id && global.originConversationID == owner && global.isOriginTaskDeleted == true)
+    }
+
     @Test("Older origin-only orphans are repaired without a fresh-use timestamp; unknown sources stay intact")
     func historicalOrphanRepairDoesNotRenewUse() async throws {
         let db = try await database(), store = SQLiteIntelligenceStore(database: db)
@@ -98,6 +129,41 @@ struct MemoryForgettingTests {
         #expect(try await store.memory(id: orphan.id)?.status == .superseded)
         #expect(try await store.memory(id: orphan.id)?.content == orphan.content)
         #expect(try await store.memory(id: unknown.id)?.status == .active)
+    }
+
+    @Test("The memory library follows the actual linked owner and forgetting policy")
+    func libraryAssociationTracksActualOwner() async throws {
+        let db = try await database()
+        let owner = try await source(db)
+        let registry = SQLiteIntelligenceStore(database: db)
+        let workspaceStore = SQLiteWorkspaceStore(database: db)
+        let workspace = try await workspaceStore.ensureWorkspace(conversationID: owner, title: "Memory source workspace")
+        let linked = MemoryEntry(scope: .task(owner), status: .active, content: "Project reference", confidence: 1,
+            importance: 1, sourceKind: .automaticTurnReview, createdAt: clock, updatedAt: clock)
+        let workspaceNote = MemoryEntry(scope: .workspace(workspace.id), status: .active, content: "Workspace convention",
+            confidence: 1, importance: 1, sourceKind: .automaticTurnReview, originConversationID: owner,
+            createdAt: clock, updatedAt: clock)
+        let pinned = MemoryEntry(scope: .userProfile, status: .active, content: "Pinned preference", confidence: 1,
+            importance: 1, isPinned: true, sourceKind: .explicitUserRequest, originConversationID: owner,
+            createdAt: clock, updatedAt: clock)
+        for entry in [linked, workspaceNote, pinned] { try await registry.saveMemory(entry, evidence: []) }
+        let before = try await registry.libraryMemories(workspaceID: workspace.id, conversationID: owner)
+        #expect(before.count == 3)
+        #expect(before.allSatisfy { MemoryForgettingPolicy.association(for: $0) == .linked })
+
+        try await registry.preserveMemoriesBeforeConversationDeletion(conversationID: owner, ownerLabel: "Source", now: clock)
+        try await SQLiteConversationStore(database: db).deleteConversation(id: owner)
+        let surviving = try await registry.libraryMemories(workspaceID: workspace.id, conversationID: nil)
+        let stillLinked = try #require(surviving.first { $0.id == workspaceNote.id })
+        #expect(MemoryForgettingPolicy.association(for: stillLinked) == .linked)
+        try await registry.preserveMemoriesBeforeWorkspaceDeletion(workspaceID: workspace.id, ownerLabel: "Workspace", now: clock)
+        try await workspaceStore.deleteWorkspace(id: workspace.id)
+        try await registry.maintainMemoryLifecycle(now: clock.addingTimeInterval(day))
+        let after = try await registry.libraryMemories(workspaceID: nil, conversationID: nil)
+        #expect(Set(after.map(\.id)) == [linked.id, workspaceNote.id, pinned.id])
+        #expect(MemoryForgettingPolicy.association(for: try #require(after.first { $0.id == linked.id })) == .forgetting)
+        #expect(MemoryForgettingPolicy.association(for: try #require(after.first { $0.id == workspaceNote.id })) == .forgetting)
+        #expect(MemoryForgettingPolicy.association(for: try #require(after.first { $0.id == pinned.id })) == .sourceDeleted)
     }
 
     @Test("Actual SQLite hybrid ranking weakens a deleted task's old fact before the archive boundary")

@@ -24,6 +24,12 @@ public struct LinuxResidentRecoveryReceipt: Codable, Equatable, Sendable {
     }
 }
 
+/// A path-free snapshot of the exact fenced tree shown to the user. This is
+/// never authority to adopt the old disk; it only bounds a preserving rebuild.
+public struct LinuxResidentRepairTicket: Equatable, Sendable {
+    fileprivate let fingerprint: String
+}
+
 /// Native-only admission guard held through an explicit task-pin CAS. It
 /// prevents another physical rebuild from changing the confirmed generation
 /// between verification and database commit. It grants no tool permission.
@@ -41,16 +47,22 @@ public final class LinuxResidentRecoveryGuard: @unchecked Sendable {
     deinit { finish() }
 }
 
-enum LinuxResidentRecoveryError: Error, LocalizedError, Equatable, Sendable {
+public enum LinuxResidentRecoveryError: Error, LocalizedError, Equatable, Sendable {
     case busy, invalidStorage, interrupted, identityChanged, persistence, unsupported
 
-    var errorDescription: String? {
+    public var errorDescription: String? {
         let zh = FloeL10n.isChinese
         switch self {
         case .busy:
             return zh ? "运行环境仍在使用中，请稍后重试。已有资料已保留。" : "The runtime is still in use. Try again later. Existing data was kept."
-        case .invalidStorage, .identityChanged:
+        case .invalidStorage:
             return zh ? "无法安全恢复运行环境，已有资料已保留。" : "The runtime could not be recovered safely. Existing data was kept."
+        case .identityChanged:
+            // An ambiguous or foreign disk identity keeps its explicit
+            // recovery route rather than a generic storage failure: point to
+            // the existing Settings / Execution Environment recovery flow
+            // that preserves user data.
+            return FloeL10n.l("execution.runtime_rebuild.verify_existing_disk")
         case .interrupted, .persistence:
             return zh ? "环境恢复尚未完成，请重试。已有资料已保留。" : "Runtime recovery is incomplete. Try again. Existing data was kept."
         case .unsupported:
@@ -119,7 +131,12 @@ enum LinuxResidentDiskBarrier {
                 let disk = try store.lockFile("disk-use.lock", operation: LOCK_EX | LOCK_NB)
                 defer { _ = close(disk) }
                 _ = try store.recoverPending()
-            } catch { _ = close(recoveryGate); throw error }
+            } catch {
+                if error as? LinuxResidentRecoveryError == .identityChanged {
+                    FloeLogger(category: .tools).error("residentRecoveryIdentityMismatch phase=pending")
+                }
+                _ = close(recoveryGate); throw error
+            }
             _ = close(recoveryGate)
         }
         throw LinuxResidentRecoveryError.busy
@@ -129,7 +146,12 @@ enum LinuxResidentDiskBarrier {
         let store = try LinuxResidentRecoveryStore(root: root)
         let gate = try admissionRead(store)
         do { return LinuxResidentRecoveryGuard(receipt: try store.currentCommittedReceipt(), descriptor: gate) }
-        catch { _ = close(gate); throw error }
+        catch {
+            if error as? LinuxResidentRecoveryError == .identityChanged {
+                FloeLogger(category: .tools).error("residentRecoveryIdentityMismatch phase=committed")
+            }
+            _ = close(gate); throw error
+        }
     }
 
     static func currentRecoveryReceipt(root: URL) throws -> LinuxResidentRecoveryReceipt? {
@@ -142,11 +164,24 @@ enum LinuxResidentDiskBarrier {
         return lease.receipt
     }
 
+    static func committedIdentityRepairTicket(root: URL) throws -> LinuxResidentRepairTicket? {
+        let store = try LinuxResidentRecoveryStore(root: root)
+        let gate = try store.lockFile("admission.lock", operation: LOCK_SH | LOCK_NB)
+        defer { _ = close(gate) }
+        return try store.committedIdentityRepairTicket()
+    }
+
     static func acquireUse(root: URL) throws -> Use {
         let store = try LinuxResidentRecoveryStore(root: root)
         let gate = try admissionRead(store)
         defer { _ = close(gate) }
         let disk = try store.lockFile("disk-use.lock", operation: LOCK_EX | LOCK_NB)
+        // Upgrade the receipt while the old device and inode still verify.
+        // Boot retains the existing explicit recovery path for disks whose
+        // identity was already ambiguous or whose receipt cannot be written.
+        do { try store.sealVerifiedLegacyVolumeIdentity() }
+        catch LinuxResidentRecoveryError.identityChanged { }
+        catch { FloeLogger(category: .tools).warning("residentRecoveryLegacyVolumeSealUnavailable") }
         let use = Use(descriptor: disk)
         retainer.retain(use)
         return use
@@ -166,6 +201,13 @@ struct LinuxResidentRecoveryStore {
         var size: Int64
         var modificationSeconds: Int64
         var modificationNanoseconds: Int64
+        /// Stable filesystem identity captured on Apple: the containing
+        /// volume's UUID does not change across host reboots or remounts,
+        /// unlike `st_dev`. `nil` on platforms without it, or when the query
+        /// fails; comparisons then fall back to the historical
+        /// device-plus-inode check. Old persisted receipts lack this field
+        /// and decode as `nil`, keeping their explicit-recovery semantics.
+        var volumeUUID: String? = nil
 
         static func read(_ url: URL) throws -> Node? {
             var info = stat()
@@ -180,14 +222,56 @@ struct LinuxResidentRecoveryStore {
             #endif
             return Node(device: UInt64(bitPattern: Int64(info.st_dev)), inode: UInt64(info.st_ino),
                 mode: UInt32(info.st_mode), size: Int64(info.st_size),
-                modificationSeconds: Int64(modified.tv_sec), modificationNanoseconds: Int64(modified.tv_nsec))
+                modificationSeconds: Int64(modified.tv_sec), modificationNanoseconds: Int64(modified.tv_nsec),
+                volumeUUID: LinuxResidentRecoveryStore.residentVolumeUUID(at: url.path))
         }
         var isDirectory: Bool { mode & UInt32(S_IFMT) == UInt32(S_IFDIR) }
         var isRegular: Bool { mode & UInt32(S_IFMT) == UInt32(S_IFREG) }
+        /// Original on-disk equality for pending-tree convergence: every
+        /// captured field except `volumeUUID`, which is deliberately excluded
+        /// so a legacy record without it still compares equal within the same
+        /// boot. Reboot tolerance is decided only by `sameFile`.
+        static func == (lhs: Node, rhs: Node) -> Bool {
+            lhs.device == rhs.device && lhs.inode == rhs.inode && lhs.mode == rhs.mode
+                && lhs.size == rhs.size && lhs.modificationSeconds == rhs.modificationSeconds
+                && lhs.modificationNanoseconds == rhs.modificationNanoseconds
+        }
+        /// Same filesystem object across host reboots. Requires the inode
+        /// plus at least one stable identity: when the receipt carries a
+        /// volume UUID the current observation must match (a renumbered `st_dev` after reboot is
+        /// accepted); otherwise (legacy receipts without a UUID) the
+        /// historical device identity decides, so an intact legacy receipt on
+        /// the same boot still passes while a renumbered one keeps its
+        /// explicit recovery. Never inode alone.
+        func sameFile(as other: Node) -> Bool {
+            guard inode == other.inode else { return false }
+            if let volumeUUID { return volumeUUID == other.volumeUUID }
+            return device == other.device
+        }
         func sameDirectory(as other: Node) -> Bool {
-            isDirectory && other.isDirectory && device == other.device && inode == other.inode
+            isDirectory && other.isDirectory && sameFile(as: other)
         }
     }
+
+    #if canImport(Darwin)
+    /// The containing volume's UUID via the public SDK `getattrlist`
+    /// `ATTR_VOL_UUID`, stable across reboots/remounts (unlike `st_dev`).
+    /// Measured layout: `u_int32` total length, then the 16-byte `guid_t`.
+    private static func residentVolumeUUID(at path: String) -> String? {
+        var attributes = attrlist()
+        attributes.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
+        attributes.volattr = UInt32(ATTR_VOL_UUID)
+        var buffer = [UInt8](repeating: 0, count: 64)
+        let status = buffer.withUnsafeMutableBytes { raw in
+            getattrlist(path, &attributes, raw.baseAddress, raw.count, 0)
+        }
+        guard status == 0, buffer.count >= 20 else { return nil }
+        let bytes = Array(buffer[(4..<20)])
+        return NSUUID(uuidBytes: bytes).uuidString
+    }
+    #else
+    private static func residentVolumeUUID(at path: String) -> String? { nil }
+    #endif
 
     struct Tree: Codable, Equatable {
         var directory: Node
@@ -269,13 +353,32 @@ struct LinuxResidentRecoveryStore {
 
     /// Acquires the admission fence before the owner awaits physical shutdown.
     /// The exclusive disk-use claim is acquired only after that shutdown joins.
-    func begin(imageID: String) throws -> Transaction {
+    func committedIdentityRepairTicket() throws -> LinuxResidentRepairTicket? {
+        // A pending exchange must be resolved by its own recovery protocol;
+        // it cannot authorize a fresh repair of the current pathname.
+        guard try Node.read(pending) == nil else { return nil }
+        do { _ = try currentCommittedReceipt(); return nil }
+        catch LinuxResidentRecoveryError.identityChanged {
+            // Do not offer to retain a disk that is absent or an unsafe node.
+            guard let tree = try Tree.read(current), tree.disk?.isRegular == true,
+                  tree.origin?.isRegular == true else { return nil }
+            let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+            return LinuxResidentRepairTicket(fingerprint: FloeDigest.sha256Hex(try encoder.encode(tree)))
+        }
+    }
+
+    func begin(imageID: String, repairTicket: LinuxResidentRepairTicket? = nil, requireExistingDisk: Bool = false) throws -> Transaction {
         guard !imageID.isEmpty, imageID.utf8.count <= 240,
               !imageID.contains("/"), !imageID.contains("\\"), !imageID.contains("\0") else {
             throw LinuxResidentRecoveryError.invalidStorage
         }
         let gate = try lockFile("admission.lock", operation: LOCK_EX | LOCK_NB)
         do {
+            if let repairTicket {
+                guard try committedIdentityRepairTicket() == repairTicket else {
+                    throw LinuxResidentRecoveryError.identityChanged
+                }
+            }
             let hasPending = try Node.read(pending) != nil
             if !hasPending {
                 let record = Record(id: UUID(), imageID: imageID, createdAt: Date())
@@ -283,7 +386,7 @@ struct LinuxResidentRecoveryStore {
                 try persist(record)
                 try write(Pending(id: record.id), to: pending)
             }
-            return Transaction(store: self, gate: gate, imageID: imageID, resumed: hasPending)
+            return Transaction(store: self, gate: gate, imageID: imageID, resumed: hasPending, repairTicket: repairTicket, requireExistingDisk: requireExistingDisk)
         } catch { _ = close(gate); throw error }
     }
 
@@ -292,8 +395,10 @@ struct LinuxResidentRecoveryStore {
         private var gate: Int32
         private let imageID: String
         private let resumed: Bool
-        fileprivate init(store: LinuxResidentRecoveryStore, gate: Int32, imageID: String, resumed: Bool) {
-            self.store = store; self.gate = gate; self.imageID = imageID; self.resumed = resumed
+        private let repairTicket: LinuxResidentRepairTicket?
+        private let requireExistingDisk: Bool
+        fileprivate init(store: LinuxResidentRecoveryStore, gate: Int32, imageID: String, resumed: Bool, repairTicket: LinuxResidentRepairTicket?, requireExistingDisk: Bool) {
+            self.store = store; self.gate = gate; self.imageID = imageID; self.resumed = resumed; self.repairTicket = repairTicket; self.requireExistingDisk = requireExistingDisk
         }
         deinit { endAdmission() }
         func endAdmission() {
@@ -306,6 +411,19 @@ struct LinuxResidentRecoveryStore {
                      prepare: (URL) throws -> URL) throws -> LinuxResidentRecoveryReceipt {
             let disk = try store.lockFile("disk-use.lock", operation: LOCK_EX | LOCK_NB)
             defer { _ = close(disk) }
+            if let repairTicket {
+                // begin() created our own pending record; validate the exact
+                // old tree here rather than treating that intent as foreign.
+                guard let observed = try Tree.read(store.current) else {
+                    _ = try store.recoverPending()
+                    throw LinuxResidentRecoveryError.identityChanged
+                }
+                let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+                guard FloeDigest.sha256Hex(try encoder.encode(observed)) == repairTicket.fingerprint else {
+                    _ = try store.recoverPending()
+                    throw LinuxResidentRecoveryError.identityChanged
+                }
+            }
             if resumed, let receipt = try store.recoverPending() { return receipt }
             var record: Record
             if let pointer: Pending = try store.read(Pending.self, from: store.pending) {
@@ -320,6 +438,10 @@ struct LinuxResidentRecoveryStore {
                 throw LinuxResidentRecoveryError.interrupted
             }
             record.old = try Tree.read(store.current)
+            if requireExistingDisk, record.old?.disk?.isRegular != true {
+                _ = try store.recoverPending()
+                throw LinuxResidentRecoveryError.invalidStorage
+            }
             record.oldObserved = true
             try store.persist(record)
             do {
@@ -440,6 +562,25 @@ struct LinuxResidentRecoveryStore {
     /// writes/growth. Only physical directory/disk identity is immutable;
     /// mtime and logical length deliberately change during actual use.
     func currentCommittedReceipt() throws -> LinuxResidentRecoveryReceipt? {
+        try checkedCommittedRuntime()?.record.receipt
+    }
+
+    /// Requires the shared admission and exclusive disk-use locks. Persist a
+    /// stable volume UUID only after the existing disk identity check passes.
+    func sealVerifiedLegacyVolumeIdentity() throws {
+        guard var checked = try checkedCommittedRuntime(),
+              var fresh = checked.record.fresh, var disk = fresh.disk,
+              fresh.directory.volumeUUID == nil || disk.volumeUUID == nil,
+              let volume = checked.tree.directory.volumeUUID,
+              checked.tree.disk?.volumeUUID == volume else { return }
+        fresh.directory.volumeUUID = volume
+        disk.volumeUUID = volume
+        fresh.disk = disk
+        checked.record.fresh = fresh
+        try persist(checked.record)
+    }
+
+    private func checkedCommittedRuntime() throws -> (record: Record, tree: Tree)? {
         guard let observed = try Tree.read(current) else { return nil }
         let path = current.appendingPathComponent(LinuxResidentDiskStorage.originFileName)
         guard let origin: LinuxGuestRuntimeDiskOrigin = try read(LinuxGuestRuntimeDiskOrigin.self, from: path),
@@ -450,10 +591,10 @@ struct LinuxResidentRecoveryStore {
               fresh.directory.sameDirectory(as: observed.directory),
               let originalDisk = fresh.disk, let currentDisk = observed.disk,
               originalDisk.isRegular, currentDisk.isRegular,
-              originalDisk.device == currentDisk.device, originalDisk.inode == currentDisk.inode else {
+              originalDisk.sameFile(as: currentDisk) else {
             throw LinuxResidentRecoveryError.identityChanged
         }
-        return record.receipt
+        return (record, observed)
     }
 
     private func requiredRecord(_ id: UUID) throws -> Record {

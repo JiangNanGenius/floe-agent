@@ -7,6 +7,7 @@ import FloeWorkspace
 import FloeCAD
 import FloeWorkbench
 import FloeCore
+import FloePrintCore
 
 /// Exact staged-document identity for a Canvas CAD drawing under edit. When
 /// a review capture carries this, the Drawing Assistant binds its durable
@@ -1544,7 +1545,7 @@ struct EngineeringWebView: UIViewRepresentable {
 /// keys used here are listed in the private HANDOFF for promotion.
 enum EngineeringSceneText {
     static var isChinese: Bool { FloeL10n.isChinese }
-    static func t(_ zh: String, _ en: String) -> String { isChinese ? zh : en }
+    static func t(_ zh: String, _ en: String) -> String { FloeL10n.bilingual(chinese: zh, english: en) }
 }
 
 /// Bilingual product text for source preflight issues. Kept in one place so
@@ -1553,35 +1554,27 @@ private enum EngineeringSceneIssueText {
     static func describe(_ issue: EngineeringPreviewIssue) -> String {
     switch issue.code {
             case .unsupportedRequiredExtension:
-                EngineeringSceneText.t("缺少必需扩展：\(issue.detail)",
-                                       "Required extension unavailable: \(issue.detail)")
+                FloeL10n.l("app.engineering_file_preview.required_extension_unavailable", issue.detail)
             case .missingBuffer:
-                EngineeringSceneText.t("缺少必需的缓冲区：\(issue.detail)",
-                                       "Required buffer missing: \(issue.detail)")
+                FloeL10n.l("app.engineering_file_preview.required_buffer_missing", issue.detail)
             case .unsupportedVersion:
-                EngineeringSceneText.t("不支持的 glTF 版本：\(issue.detail)",
-                                       "Unsupported glTF version: \(issue.detail)")
+                FloeL10n.l("app.engineering_file_preview.unsupported_gltf_version", issue.detail)
             case .unsupportedPrimitiveMode:
-                EngineeringSceneText.t("不支持的图元模式：\(issue.detail)",
-                                       "Unsupported primitive mode: \(issue.detail)")
+                FloeL10n.l("app.engineering_file_preview.unsupported_primitive_mode", issue.detail)
             case .invalidContainer:
                 EngineeringSceneText.t("文件容器或 JSON 已损坏。",
                                        "The file container or JSON is damaged.")
             case .externalResourceBlocked:
-                EngineeringSceneText.t("外部资源未被自动读取：\(issue.detail)",
-                                       "External resource was not fetched: \(issue.detail)")
+                FloeL10n.l("app.engineering_file_preview.external_resource_was_not_fetched", issue.detail)
             case .missingResource:
-                EngineeringSceneText.t("缺少引用资源：\(issue.detail)",
-                                       "Referenced resource missing: \(issue.detail)")
+                FloeL10n.l("app.engineering_file_preview.referenced_resource_missing", issue.detail)
             case .unsupportedExtension:
-                EngineeringSceneText.t("未支持的扩展：\(issue.detail)",
-                                       "Unsupported extension: \(issue.detail)")
+                FloeL10n.l("app.engineering_file_preview.unsupported_extension", issue.detail)
             case .sparseAccessor:
                 EngineeringSceneText.t("包含稀疏访问器（由查看器解码）。",
                                        "Contains sparse accessors (decoded by the viewer).")
             case .compressedAsset:
-                EngineeringSceneText.t("使用本地打包的压缩解码器：\(issue.detail)",
-                                       "Uses a locally bundled compression decoder: \(issue.detail)")
+                FloeL10n.l("app.engineering_file_preview.uses_a_locally_bundled_compression", issue.detail)
             case .packageTruncated:
                 EngineeringSceneText.t("预览包被资源上限截断。",
                                        "The preview package was truncated by its resource limit.")
@@ -2029,6 +2022,7 @@ struct EngineeringPreviewURLView: View {
     let source: EngineeringPreviewSource
     @Environment(\.dismiss) private var dismiss
     @State private var package: EngineeringPreviewPackage?
+    @State private var slicedPlateData: Data?
     @State private var error: String?
     @State private var isLoading = true
     @State private var largeSourceID: UUID?
@@ -2040,7 +2034,10 @@ struct EngineeringPreviewURLView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if let package {
+                if let slicedPlateData {
+                    PrintResultPreview(url: source.url.deletingLastPathComponent().appendingPathComponent((source.displayName as NSString).lastPathComponent),
+                                       sourceData: slicedPlateData)
+                } else if let package {
                     EngineeringFilePreview(package: package)
                 } else if let error {
                     ContentUnavailableView {
@@ -2077,18 +2074,31 @@ struct EngineeringPreviewURLView: View {
         let limits: EngineeringPreviewLimits = usesExpandedReadOnly ? .expandedReadOnly : .standard
         mayOpenLargeModel = false
         package = nil
+        slicedPlateData = nil
         error = nil
         isLoading = true
         let accessing = source.startsSecurityScope && source.url.startAccessingSecurityScopedResource()
         defer { if accessing { source.url.stopAccessingSecurityScopedResource() } }
         do {
             let worker = Task.detached(priority: .userInitiated) {
-                try EngineeringPreviewPackage.load(
+                let package = try EngineeringPreviewPackage.load(
                     fileURL: source.url,
                     displayName: source.displayName,
                     includeSiblingResources: source.includeSiblingResources, limits: limits)
+                var sliced: Data?
+                if package.name.lowercased().hasSuffix(".gcode.3mf"), package.provenance.sourceByteCount > PrintThreeMF.maximumArchiveBytes {
+                    throw PrintError.sizeLimit
+                }
+                if (package.name as NSString).pathExtension.lowercased() == "3mf",
+                   package.provenance.sourceByteCount <= PrintThreeMF.maximumArchiveBytes,
+                   let primary = package.files.first,
+                   let data = Data(base64Encoded: primary.base64),
+                   try !PrintThreeMF.plateEntries(in: data).isEmpty {
+                    sliced = data
+                }
+                return (package, sliced)
             }
-            let loaded = try await withTaskCancellationHandler {
+            let (loaded, sliced) = try await withTaskCancellationHandler {
                 try await worker.value
             } onCancel: {
                 worker.cancel()
@@ -2098,7 +2108,8 @@ struct EngineeringPreviewURLView: View {
                 throw EngineeringPreviewURLFailure.changed
             }
             guard !Task.isCancelled, loadID == attempt else { return }
-            package = loaded
+            if let sliced { slicedPlateData = sliced }
+            else { package = loaded }
         } catch is CancellationError {
         } catch {
             guard !Task.isCancelled, loadID == attempt else { return }

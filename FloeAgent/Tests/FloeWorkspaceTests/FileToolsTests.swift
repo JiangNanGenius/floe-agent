@@ -116,22 +116,25 @@ struct FileToolsTests {
     }
 
     @Test("Model-facing text contracts describe general plain text, not Markdown-only files")
-    func generalTextContracts() {
-        let create = ToolCatalog.descriptor(named: "workspace.createFile")
+    func generalTextContracts() throws {
+        let fixture = try makeFixture()
+        let registry = ToolRunnerRegistry()
+        registerWorkspaceTools(rootProvider: { fixture.root }, registry: registry)
+        let create = registry.descriptor(named: "workspace.createFile")
         #expect(create?.toolDescription.contains("Prefer the .md extension") == false)
         for phrase in ["plain-text", "source code", "scripts", "LaTeX", "extensionless"] {
             #expect(create?.toolDescription.localizedCaseInsensitiveContains(phrase) == true,
                     "createFile contract is missing \(phrase)")
         }
-        let read = ToolCatalog.descriptor(named: "workspace.readFile")
+        let read = registry.descriptor(named: "workspace.readFile")
         #expect(read?.toolDescription.localizedCaseInsensitiveContains("extensionless") == true)
-        let write = ToolCatalog.descriptor(named: "workspace.writeFile")
+        let write = registry.descriptor(named: "workspace.writeFile")
         #expect(write?.toolDescription.localizedCaseInsensitiveContains("source code") == true)
-        let append = ToolCatalog.descriptor(named: "workspace.appendFile")
+        let append = registry.descriptor(named: "workspace.appendFile")
         #expect(append?.toolDescription.localizedCaseInsensitiveContains("unknown-extension") == true)
-        let replace = ToolCatalog.descriptor(named: "workspace.replaceText")
+        let replace = registry.descriptor(named: "workspace.replaceText")
         #expect(replace?.toolDescription.localizedCaseInsensitiveContains("unknown-extension") == true)
-        let patch = ToolCatalog.descriptor(named: "workspace.applyPatch")
+        let patch = registry.descriptor(named: "workspace.applyPatch")
         #expect(patch?.toolDescription.localizedCaseInsensitiveContains("plain-text") == true)
     }
 
@@ -227,9 +230,9 @@ struct FileToolsTests {
         let service = try fixture.environment.makeService()
         let first = try service.listDirectory(".", pageToken: nil, nameContains: "keep")
         #expect(first.entries.count == 200)
-        #expect(first.entries.allSatisfy { $0.name.hasPrefix("keep-") })
+        #expect(first.entries.map(\.name) == (0..<200).map { String(format: "keep-%03d.txt", $0) })
         let second = try service.listDirectory(".", pageToken: first.nextPageToken, nameContains: "keep")
-        #expect(second.entries.count == 5)
+        #expect(second.entries.map(\.name) == (200..<205).map { String(format: "keep-%03d.txt", $0) })
         #expect(second.nextPageToken == nil)
     }
 
@@ -751,6 +754,59 @@ struct FileToolsTests {
         #expect(reapplied.summary.contains(" change=unchanged saved=true"))
     }
 
+    @Test("Git patch finds shifted exact context and preserves BOM and CRLF bytes")
+    func appliesGitPatchWithShiftedContext() async throws {
+        let fixture = try makeFixture()
+        let original = "\u{FEFF}new header\r\none\r\ntwo\r\nthree\r\n"
+        try fixture.write("sample.txt", original)
+        let patch = """
+        diff --git a/sample.txt b/sample.txt
+        index 1111111..2222222 100644
+        --- a/sample.txt
+        +++ b/sample.txt
+        @@ -1,3 +1,3 @@
+         one
+        -two
+        +TWO
+         three
+        """
+        let tool = WorkspaceApplyPatchTool(environment: fixture.environment)
+        let result = try await tool.execute(.init(path: "sample.txt", patch: patch,
+            expectedSHA256: WorkspaceFileService.sha256Hex(of: Data(original.utf8))), context: fixture.context)
+        #expect(result.summary.contains("change=modified saved=true"))
+        #expect(try fixture.readData("sample.txt") == Data("\u{FEFF}new header\r\none\r\nTWO\r\nthree\r\n".utf8))
+    }
+
+    @Test("Unified patch inserts into an empty file and honors a missing final newline")
+    func patchHandlesExactEndOfFile() async throws {
+        let fixture = try makeFixture()
+        try fixture.write("sample.txt", "")
+        let service = try fixture.environment.makeService()
+        try service.applyPatch("sample.txt", patch: "@@ -0,0 +1 @@\n+new\n")
+        #expect(try fixture.read("sample.txt") == "new\n")
+        let patch = "@@ -1 +1 @@\n-new\n+NEW\n" + #"\ No newline at end of file"#
+        try service.applyPatch("sample.txt", patch: patch)
+        #expect(try fixture.read("sample.txt") == "NEW")
+    }
+
+    @Test("A shifted ambiguous hunk and a stale revision both leave the file intact")
+    func patchRefusesAmbiguityAndStaleRevision() async throws {
+        let fixture = try makeFixture()
+        let original = "other\nmatch\nmatch\n"
+        try fixture.write("sample.txt", original)
+        let tool = WorkspaceApplyPatchTool(environment: fixture.environment)
+        let ambiguous = "@@ -1 +1 @@\n-match\n+replacement\n"
+        await #expect(throws: (any Error).self) {
+            _ = try await tool.execute(.init(path: "sample.txt", patch: ambiguous), context: fixture.context)
+        }
+        let exact = "@@ -2 +2 @@\n-match\n+replacement\n"
+        await #expect(throws: (any Error).self) {
+            _ = try await tool.execute(.init(path: "sample.txt", patch: exact,
+                expectedSHA256: String(repeating: "0", count: 64)), context: fixture.context)
+        }
+        #expect(try fixture.read("sample.txt") == original)
+    }
+
     @Test("applyPatch failure leaves the file untouched")
     func applyPatchAtomicity() async throws {
         let fixture = try makeFixture()
@@ -817,6 +873,12 @@ struct FileToolsTests {
         @@ -1 +1 @@
         -x
         +y
+        diff --git a/b.txt b/b.txt
+        --- a/b.txt
+        +++ b/b.txt
+        @@ -1 +1 @@
+        -b
+        +c
         """
         let tool = WorkspaceApplyPatchTool(environment: fixture.environment)
         do {

@@ -13,12 +13,21 @@ import FloeCore
 import FloeImages
 import FloeWorkspace
 import FloeCAD
+import FloePrintCore
 
 /// Unknown extensions are candidates, not a text verdict. Validate the
 /// complete stream with the existing reader codecs, using bounded chunks.
 /// Only a content/encoding refusal routes to Quick Look; read failures,
 /// permissions, size limits and cancellation keep their real errors.
 enum WorkspacePreviewContentProbe {
+    /// Mill programs may also use .gcode. Keep their existing source reader
+    /// unless the program contains a motion with an extruder coordinate.
+    nonisolated static func containsExtruderMotion(_ data: Data) -> Bool {
+        guard let text = String(data: data, encoding: .utf8) else { return false }
+        return text.range(of: #"(?m)^[ \t]*G0?[0-3][ \t]+(?:[^;\r\n]*?[ \t])?E[+-]?(?:[0-9]|\.[0-9])"#,
+                          options: .regularExpression) != nil
+    }
+
     static func usesTextReader(source: any ReaderByteSource, limits: ReaderLimits = .default,
                                cancellation: ReaderCancellation = .never) throws -> Bool {
         try cancellation.throwIfCancelled()
@@ -104,6 +113,15 @@ struct FilePreviewView: View {
     @State private var deletionGeneration = UUID()
     @State private var deletionPreparationTask: Task<Void, Never>?
     @State private var mediaEditorSource: URL?
+    private struct WorkspaceVideoOpen {
+        let record: PersonalContentRecord
+        let directory: URL
+        let workspaceID: UUID
+        let lease: WorkspaceCenter.TaskRootLease
+    }
+    @State private var workspaceVideoOpen: WorkspaceVideoOpen?
+    @State private var workspaceVideoGeneration = UUID()
+    @State private var workspaceVideoChecking = false
     /// Reading mode: a read-only alternate view of this same original file
     /// (never an editor, and never a conversion of the original bytes).
     @State private var isReadingModePresented = false
@@ -111,6 +129,7 @@ struct FilePreviewView: View {
     @State private var isArchiveBrowserPresented = false
     @State private var imageEditRequest: WorkspaceImageEditRequest?
     @State private var engineeringPackage: EngineeringPreviewPackage?
+    @State private var printFile: (url: URL, data: Data)?
     @State private var largePreviewPath: String?
     @State private var mayOpenLargeModel = false
     private var usesExpandedReadOnly: Bool { largePreviewPath == relativePath }
@@ -185,6 +204,14 @@ struct FilePreviewView: View {
                         Button("engineering.large_model.open") { largePreviewPath = displayedPath }
                     }
                 }
+            } else if let workspaceVideoOpen {
+                PersonalMediaEditorView(record: workspaceVideoOpen.record, directory: workspaceVideoOpen.directory,
+                    sessionProvider: {
+                        try await StudioWorkspaceVideoService.sessionForNativeUI(record: workspaceVideoOpen.record,
+                            directory: workspaceVideoOpen.directory, workspaceID: workspaceVideoOpen.workspaceID,
+                            workspaceRoot: workspaceVideoOpen.lease.url, environment: environment)
+                    })
+                    .id(workspaceVideoOpen.record.id)
             } else if let floecadDocument {
                 // The Canvas entry path (Apply to canvas / Make variant) is
                 // host-injected: FloeCADKit never sees app Canvas types. The
@@ -227,6 +254,8 @@ struct FilePreviewView: View {
                     floecadDocument=document
                     Task { await center.recordRecentFile(relativePath:path,displayName:(path as NSString).lastPathComponent) }
                 }.id(nativeModelImportPath)
+            } else if let printFile {
+                PrintResultPreview(url: printFile.url, sourceData: printFile.data)
             } else if let engineeringPackage {
                 if isEngineeringFullScreen {
                     Color.clear
@@ -296,9 +325,9 @@ struct FilePreviewView: View {
         .navigationTitle(embeddedInInspector ? "" : fileName)
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(embeddedInInspector)
-        .toolbar { if !embeddedInInspector { toolbarContent } }
+        .toolbar { if !embeddedInInspector && workspaceVideoOpen == nil && !workspaceVideoChecking { toolbarContent } }
         .safeAreaInset(edge: .top, spacing: 0) {
-            if embeddedInInspector {
+            if embeddedInInspector && workspaceVideoOpen == nil && !workspaceVideoChecking {
                 HStack { Spacer(minLength: 0); previewActions }
                     .labelStyle(.iconOnly).padding(.horizontal, 8).background(.bar)
             }
@@ -323,6 +352,7 @@ struct FilePreviewView: View {
         }
         .task(id: "\(relativePath)-\(usesExpandedReadOnly)-\(reloadGeneration)") { await load() }
         .onChange(of: relativePath) { _, _ in
+            releaseWorkspaceVideo()
             cancelDeletionPreparation()
             printPreparation = nil
             invalidateDrawingTransferRoute()
@@ -339,8 +369,14 @@ struct FilePreviewView: View {
             recoverySheet = nil
             recoveredCopyNotice = nil
         }
-        .onChange(of: center.currentWorkspace?.id) { _, _ in cancelDeletionPreparation(); printPreparation = nil; invalidateDrawingTransferRoute() }
-        .onChange(of: center.fileService?.guardResolver.rootURL) { _, _ in cancelDeletionPreparation(); printPreparation = nil; invalidateDrawingTransferRoute() }
+        .onChange(of: center.currentWorkspace?.id) { _, _ in
+            if WorkspaceFileRouter.isWorkspaceVideoProjectPath(relativePath) { releaseWorkspaceVideo(); loadError = WorkspaceFileDeletionError.changed.localizedDescription }
+            cancelDeletionPreparation(); printPreparation = nil; invalidateDrawingTransferRoute()
+        }
+        .onChange(of: center.fileService?.guardResolver.rootURL) { _, _ in
+            if WorkspaceFileRouter.isWorkspaceVideoProjectPath(relativePath) { releaseWorkspaceVideo(); loadError = WorkspaceFileDeletionError.changed.localizedDescription }
+            cancelDeletionPreparation(); printPreparation = nil; invalidateDrawingTransferRoute()
+        }
         .onChange(of: engineeringConversationID) { _, _ in printPreparation = nil; invalidateDrawingTransferRoute() }
         .fullScreenCover(isPresented: $isDrawingTransferPresented, onDismiss: finishDrawingTransferPresentation) {
             if let destination = drawingTransferDestination {
@@ -493,6 +529,7 @@ struct FilePreviewView: View {
                 .ignoresSafeArea()
         }
         .onDisappear {
+            releaseWorkspaceVideo()
             cancelDeletionPreparation()
             // This also runs for modal transitions. Only the source callback
             // epoch changes: an already accepted route keeps its operation.
@@ -549,7 +586,7 @@ struct FilePreviewView: View {
                 }.accessibilityIdentifier("file.preview.delete.confirm")
                 Button(IDELanguageRunText.t("取消", "Cancel"), role: .cancel) { deletionRequest = nil }
             } message: { request in
-                Text(IDELanguageRunText.t("“\(request.name)”将从当前工作区删除，此操作不能撤销。", "“\(request.name)” will be deleted from this workspace. This cannot be undone."))
+                Text(FloeL10n.l("app.file_preview_view.will_be_deleted_from_this", request.name))
             }
         .alert("inspector.preview.error", isPresented: Binding(
             get: { previewError != nil },
@@ -843,7 +880,7 @@ struct FilePreviewView: View {
                     }
                 }
                 Spacer(minLength: 8)
-                Button("Discard") {
+                Button("workspace.preview.discard_change") {
                     Task {
                         await environment.cadDocumentCenter
                             .rejectNativeCADProposal(proposal.id)
@@ -851,7 +888,7 @@ struct FilePreviewView: View {
                 }
                 .buttonStyle(.bordered)
                 .accessibilityIdentifier("cad.native.discard")
-                Button("Apply") {
+                Button("workspace.preview.apply_change") {
                     confirmNativeCADProposal(proposal.id)
                 }
                 .buttonStyle(.borderedProminent)
@@ -986,10 +1023,7 @@ struct FilePreviewView: View {
         }
         if center.isNetworkWorkspacePath(displayedPath) {
             if let mount = center.networkWorkspaceMount(for: displayedPath), mount.readOnly {
-                return .unavailable(OfficeInkText.t(
-                    "“\(mount.name)”是只读网络挂载，无法写回文件。",
-                    "“\(mount.name)” is a read-only network mount, so the file cannot be written back."
-                ))
+                return .unavailable(FloeL10n.l("app.file_preview_view.is_a_read_only_network", mount.name))
             }
             return .unavailable(OfficeInkText.t(
                 "网络挂载文件仅供只读预览，本版本不支持写回原文件。",
@@ -1078,10 +1112,7 @@ struct FilePreviewView: View {
         } catch let error as WorkspaceToolError {
             if case .tooLarge(let limit) = error {
                 let mebibytes = limit / (1024 * 1024)
-                throw ImageEditSaveFailure(message: OfficeInkText.t(
-                    "编辑后的图片超过工作区单次写入上限（\(mebibytes) MiB），请先压缩原图再编辑。",
-                    "The edited image exceeds the workspace write limit (\(mebibytes) MiB); compress the original before editing."
-                ))
+                throw ImageEditSaveFailure(message: FloeL10n.l("app.file_preview_view.the_edited_image_exceeds_the", mebibytes))
             }
             throw error
         }
@@ -1554,7 +1585,23 @@ struct FilePreviewView: View {
         }
     }
 
+    private var isWorkspaceVideoCandidate: Bool {
+        guard let id = center.currentWorkspace?.id else { return false }
+        return WorkspaceFileRouter.isWorkspaceVideoProjectPath(displayedPath, workspaceID: id)
+    }
+
+    @MainActor private func releaseWorkspaceVideo() {
+        workspaceVideoGeneration = UUID()
+        workspaceVideoChecking = false
+        if let opened = workspaceVideoOpen {
+            workspaceVideoOpen = nil
+            opened.lease.release()
+        }
+    }
+
     private func load() async {
+        releaseWorkspaceVideo()
+        let workspaceVideoTicket = workspaceVideoGeneration
         // A view retargeted to another file must not keep showing (or acting
         // on) the previous file's recovered copy.
         if recoveredCopyOrigin != relativePath {
@@ -1576,6 +1623,7 @@ struct FilePreviewView: View {
         binaryPreviewURL = nil
         nativeOfficeURL = nil
         engineeringPackage = nil
+        printFile = nil
         nativeModelImportPath = nil
         mayOpenLargeModel = false
         engineeringRoot = nil
@@ -1635,6 +1683,44 @@ struct FilePreviewView: View {
         guard center.fileService != nil else {
             loadError = String(localized: "inspector.no_workspace")
             return
+        }
+        if isWorkspaceVideoCandidate {
+            workspaceVideoChecking = true
+            do {
+                let scope = try WorkspaceFileActionScope(center: center)
+                let classification = try await StudioWorkspaceVideoService.classifyVideoPathForNativeUI(
+                    relativePath: path, center: center, expectedScope: scope, environment: environment)
+                try Task.checkCancellation()
+                try scope.validate(center)
+                guard workspaceVideoGeneration == workspaceVideoTicket, displayedPath == path else {
+                    throw WorkspaceFileDeletionError.changed
+                }
+                if classification == .verified {
+                    let opened = try await StudioWorkspaceVideoService.openForNativeUI(
+                        relativePath: path, center: center, expectedScope: scope, environment: environment)
+                    do {
+                        try Task.checkCancellation()
+                        try scope.validate(center)
+                        guard workspaceVideoGeneration == workspaceVideoTicket, displayedPath == path else {
+                            throw WorkspaceFileDeletionError.changed
+                        }
+                    } catch {
+                        opened.lease.release()
+                        throw error
+                    }
+                    workspaceVideoOpen = .init(record: opened.record, directory: opened.directory, workspaceID: scope.workspaceID, lease: opened.lease)
+                    workspaceVideoChecking = false
+                    return
+                }
+                if classification == .unavailableBound { throw PersonalContentError.changedDocument }
+                workspaceVideoChecking = false
+            } catch {
+                if workspaceVideoGeneration == workspaceVideoTicket, !Task.isCancelled {
+                    workspaceVideoChecking = false
+                    loadError = error.localizedDescription
+                }
+                return
+            }
         }
         if (path as NSString).pathExtension.lowercased() == "floecad" {
             // Native FloeCAD package: a directory with JSON metadata and
@@ -1734,11 +1820,49 @@ struct FilePreviewView: View {
             } catch { loadError=error.localizedDescription }
             return
         }
+        let fileExtension = (name as NSString).pathExtension.lowercased()
+        var modelSnapshot: Data?
+        if fileExtension == "3mf" || fileExtension == "gcode" {
+            do {
+                let scope = try WorkspaceFileActionScope(center: center)
+                let bytes = try await readingSource.makeBytes().source
+                let maximum = PrintThreeMF.maximumArchiveBytes
+                if bytes.byteLength <= maximum {
+                    let worker = Task.detached(priority: .userInitiated) {
+                        try Task.checkCancellation()
+                        let data = try (bytes as? ReaderDataByteSource)?.data ?? bytes.read(offset: 0, length: Int(bytes.byteLength))
+                        guard data.count == bytes.byteLength else { throw CocoaError(.fileReadCorruptFile) }
+                        let sliced = fileExtension == "gcode"
+                            ? WorkspacePreviewContentProbe.containsExtruderMotion(data)
+                            : try !PrintThreeMF.plateEntries(in: data).isEmpty
+                        return (data, sliced)
+                    }
+                    let (data, sliced) = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+                    try scope.validate(center)
+                    try Task.checkCancellation()
+                    guard displayedPath == path else { return }
+                    if sliced {
+                        printFile = (scope.root.appendingPathComponent(path), data)
+                        await center.recordRecentFile(relativePath: path, displayName: name)
+                        return
+                    }
+                    if center.isCloudWorkspacePath(path) || center.isNetworkWorkspacePath(path) { modelSnapshot = data }
+                } else if name.lowercased().hasSuffix(".gcode.3mf") {
+                    throw PrintError.sizeLimit
+                }
+            } catch is CancellationError { return }
+            catch {
+                if !Task.isCancelled, displayedPath == path { loadError = error.localizedDescription }
+                return
+            }
+        }
         if EngineeringPreviewKind.identify(path) != nil, let service = center.fileService {
             do {
                 let package: EngineeringPreviewPackage
                 if center.isCloudWorkspacePath(path) || center.isNetworkWorkspacePath(path) {
-                    let bytes = try await center.readRemotePreview(relativePath: path)
+                    let bytes: Data
+                    if let modelSnapshot { bytes = modelSnapshot }
+                    else { bytes = try await center.readRemotePreview(relativePath: path) }
                     package = try EngineeringPreviewPackage.single(name: name, bytes: bytes)
                 } else {
                     engineeringRoot = service.guardResolver.rootURL

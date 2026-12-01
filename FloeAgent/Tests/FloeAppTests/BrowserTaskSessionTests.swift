@@ -10,6 +10,8 @@
 
 #if canImport(SwiftUI) && canImport(WebKit) && canImport(UIKit) && DEBUG
 import Foundation
+import Network
+import os
 import Testing
 import WebKit
 import SwiftUI
@@ -19,6 +21,7 @@ import FloeModels
 import FloeTools
 import FloeEnvironments
 import FloeExecution
+import FloeAgentRuntime
 @testable import FloeApp
 
 @Suite("FloeApp.BrowserTaskIsolation", .serialized)
@@ -34,6 +37,52 @@ struct BrowserTaskSessionTests {
         let registry = ToolRunnerRegistry()
         registerBrowserTools(center: center, registry: registry)
         return registry
+    }
+
+    @Test("Scroll advertises the actual bounded delta arguments")
+    func scrollSchemaMatchesArguments() throws {
+        _ = makeRegistry(makeCenter())
+        let descriptor = try #require(ToolCatalog.descriptor(named: "browser.scroll"))
+        let schema = try #require(JSONSerialization.jsonObject(with: Data(descriptor.parametersJSON.utf8)) as? [String: Any])
+        let properties = try #require(schema["properties"] as? [String: [String: Any]])
+        #expect(Set(properties.keys) == Set(["tabID", "deltaX", "deltaY"]))
+        #expect(schema["required"] as? [String] == ["deltaY"])
+        #expect(schema["additionalProperties"] as? Bool == false)
+        for key in ["deltaX", "deltaY"] {
+            let delta = try #require(properties[key])
+            #expect(delta["type"] as? String == "number")
+            #expect(delta["minimum"] as? Int == -20_000)
+            #expect(delta["maximum"] as? Int == 20_000)
+        }
+    }
+
+    @Test("Browser download resolves a Unicode workspace consistently and still rejects escape")
+    func downloadAcceptsNormalizedWorkspaceBeforeTrustGate() async throws {
+        let container = FileManager.default.temporaryDirectory
+            .appendingPathComponent("BrowserDownload-\(UUID().uuidString)", isDirectory: true)
+        let workspace = container.appendingPathComponent("资料-é", isDirectory: true)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: container) }
+        let owner = UUID()
+        let ctx = ToolContext(runID: UUID(), workspaceRootURL: workspace,
+                              cancellation: CancellationToken(), conversationID: owner)
+        let registry = makeRegistry(makeCenter())
+        do {
+            _ = try await run(registry, "browser.download",
+                #"{"url":"https://example.com/fixture.png","path":"fixture.png"}"#, as: ctx)
+            Issue.record("An unbound run must never bypass browser data authorization")
+        } catch {
+            let message = error.localizedDescription
+            #expect(!message.contains("different workspace"), Comment(rawValue: message))
+            #expect(message.contains("browser") || message.contains("Browser"), Comment(rawValue: message))
+        }
+        do {
+            _ = try await run(registry, "browser.download",
+                #"{"url":"https://example.com/fixture.png","path":"../escape.png"}"#, as: ctx)
+            Issue.record("Download must reject an escape before authorization or network access")
+        } catch {
+            #expect(!error.localizedDescription.contains("Advanced browser features"))
+        }
     }
 
     private func context(
@@ -167,7 +216,16 @@ struct BrowserTaskSessionTests {
     /// can inject `WKWebsiteDataStore.nonPersistent()`.
     private func isolatedSession(
         owner: UUID,
-        center: BrowserSessionCenter
+        center: BrowserSessionCenter,
+        linkOpenBehavior: BrowserLinkOpenBehavior = .inApp,
+        usesWideLayout: @escaping @MainActor (URL?) -> Bool = { _ in false },
+        previewSnapshotTimeout: Duration = .seconds(2),
+        previewSnapshot: @escaping BrowserPreviewSnapshot = { webView, configuration, finish in
+            webView.takeSnapshot(with: configuration) { image, _ in finish(image) }
+        },
+        openSystemURL: @escaping @MainActor (URL) -> Void = { _ in
+            Issue.record("This isolated browser unexpectedly opened an external link")
+        }
     ) throws -> (session: BrowserTaskSession, tab: UUID, store: WKWebsiteDataStore) {
         let store = WKWebsiteDataStore.nonPersistent()
         let root = FileManager.default.temporaryDirectory
@@ -184,9 +242,14 @@ struct BrowserTaskSessionTests {
                 artifactDirectory: root,
                 maximumTabs: 6,
                 maximumEventsPerTab: 64,
-                websiteDataStoreProvider: { store }
+                websiteDataStoreProvider: { store },
+                linkOpenBehaviorProvider: { linkOpenBehavior },
+                usesWideLayout: usesWideLayout
             ),
-            host: center
+            host: center,
+            previewSnapshotTimeout: previewSnapshotTimeout,
+            previewSnapshot: previewSnapshot,
+            openSystemURL: openSystemURL
         )
         _ = session.createTab()
         let tab = try #require(session.activeTabID)
@@ -560,6 +623,208 @@ struct BrowserTaskSessionTests {
 
     // MARK: - Handoff and takeover
 
+    @Test("A cold receipt records the old page's end and cannot claim or unlock the replacement WebKit page")
+    func coldHandoffNeverClaimsTheReplacementPage() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("handoffs.json"), owner = UUID(), run = UUID()
+        var previous: BrowserSessionCenter? = BrowserSessionCenter(durableHandoffs: false, handoffStoreURL: url)
+        previous?.bind(to: owner)
+        previous?.takeControl(runID: run)
+        let original = try #require(previous?.handoff)
+        #expect(original.humanPresent && !original.returning)
+        previous = nil
+        let center = BrowserSessionCenter(durableHandoffs: false, handoffStoreURL: url)
+        center.bind(to: owner)
+        defer { center.discard(conversationID: owner) }
+        let newSession = try #require(center.visibleSession)
+        let lease = try center.beginModelControl(conversationID: owner, runID: run).lease
+        let newPage = try #require(newSession.activeWebView)
+        var closures: [UUID] = []
+        center.deliverTakeover = { _ in Issue.record("Replayed an arrival in a destroyed session"); return true }
+        center.deliverHandoff = { old, resume in
+            #expect(old.closedAfterRestart == true && !old.humanPresent && !resume)
+            closures.append(old.id)
+            return false
+        }
+        await center.recoverHandoff(conversationID: owner, runID: UUID())
+        #expect(closures.isEmpty)
+        await center.recoverHandoff(conversationID: owner, runID: run)
+        let persisted = try JSONDecoder().decode([BrowserSessionCenter.Handoff].self, from: Data(contentsOf: url))
+        #expect(persisted.first?.closedAfterRestart == true && closures == [original.id])
+        #expect(newSession.sessionID != original.sessionID && newSession.activeWebView === newPage)
+        #expect(newSession.isModelControlCurrent(lease) && !newSession.isUserControlling && !newPage.isUserInteractionEnabled)
+    }
+
+    @Test("A delayed handback freezes its original tab and restores interaction after success or failure", arguments: [false, true])
+    func handbackKeepsItsOriginalTabWhileDeliveryIsPending(fails: Bool) async throws {
+        let center = makeCenter(), owner = UUID()
+        center.bind(to: owner)
+        defer { center.discard(conversationID: owner) }
+        let session = try #require(center.visibleSession)
+        let original = try #require(session.activeTabID), other = try #require(session.createTab())
+        session.activate(original)
+        let page = try #require(session.activeWebView)
+        center.takeControl(runID: UUID())
+        let receipt = try #require(center.handoff)
+        let (entered, signal) = AsyncStream<Void>.makeStream()
+        let (unblock, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish(); signal.finish() }
+        center.deliverHandoff = { _, _ in
+            signal.yield(())
+            for await _ in unblock { break }
+            if fails { throw FloeError.validationFailed("Fixture delivery failed") }
+            return false
+        }
+        let returning = Task { await center.returnControlIfCurrent(for: session, handoffID: receipt.id) }
+        for await _ in entered { break }
+        #expect(session.returningToModel && !page.isUserInteractionEnabled)
+        session.activate(other)
+        session.close(original)
+        session.close(other)
+        #expect(session.createTab() == nil && !session.registerUserInput())
+        #expect(session.tabs.map(\.id) == [original, other] && session.activeWebView === page)
+        release.yield(())
+        #expect(await returning.value == !fails)
+        #expect(session.activeTabID == original && session.activeWebView === page && page.isUserInteractionEnabled)
+        #expect(session.isUserControlling == fails && !session.returningToModel)
+    }
+
+    @Test("Returning a browser preserves the parked checkpoint and a later terminal run, even for a legacy Continue request")
+    func returningABrowserNeverResumesOrRewritesTheOriginalCheckpoint() async throws {
+        let environment = AppEnvironment.preview(), center = environment.browserCenter
+        let conversations = ConversationCenter(environment: environment)
+        defer { withExtendedLifetime(conversations) {} }
+        try await environment.database.migrate()
+        let owner = UUID(), id = UUID()
+        try await environment.conversationStore.saveConversation(.init(id: owner, title: "Return checkpoint", createdAt: Date(), updatedAt: Date()))
+        try await environment.runStore.saveRun(.init(id: id, conversationID: owner, state: "checkpointed", goal: "Fixture",
+            startedAt: Date(), conversationMode: "chat"))
+        let checkpoint = AgentCheckpoint(runID: id, conversationID: owner, state: .checkpointed(.init(reason: "Waiting for the browser")),
+            messages: [.init(role: "user", content: "Fixture")], conversationMode: .chat)
+        try await environment.checkpointStore.save(checkpoint)
+        let saved = try #require(try await environment.checkpointStore.load(runID: id))
+        let parked = try #require(try await environment.runStore.run(id: id))
+        center.bind(to: owner)
+        defer { center.discard(conversationID: owner) }
+        let session = try #require(center.visibleSession)
+        center.takeControl(runID: id)
+        let receipt = try #require(center.handoff)
+        #expect(await center.returnControlIfCurrent(for: session, handoffID: receipt.id))
+        await center.returnToAgent(continueTask: true)
+        await center.recoverHandoff(conversationID: owner, runID: id)
+        #expect(center.handoffNeedsContinue && !center.handoffNotified && center.handoffError == nil)
+        #expect(try await environment.runStore.runs(conversationID: owner) == [parked])
+        #expect(try await environment.checkpointStore.load(runID: id) == saved)
+        try await environment.runStore.updateRunState(id: id, state: "completed", endedAt: Date())
+        let completed = try #require(try await environment.runStore.run(id: id))
+        await center.returnToAgent(continueTask: true)
+        #expect(try await environment.runStore.runs(conversationID: owner) == [completed])
+        #expect(try await environment.checkpointStore.load(runID: id) == saved)
+        #expect(try await environment.runStore.errors(runID: id).isEmpty)
+        let messages = try await environment.conversationStore.messages(conversationID: owner)
+        #expect(messages.map(\.content) == [BrowserControlNotice.humanTookControl.message, BrowserControlNotice.returned.message])
+        #expect(messages.allSatisfy { $0.role == "system" && $0.runID == id })
+        #expect(try await environment.runningInputStore.pending(conversationID: owner).isEmpty)
+    }
+
+    @Test("A finished run keeps private-free browser receipts without queuing or launching another turn")
+    func endedRunKeepsOnlyItsOwnBrowserNotices() async throws {
+        let environment = AppEnvironment.preview()
+        let conversations = ConversationCenter(environment: environment)
+        defer { withExtendedLifetime(conversations) {} }
+        try await environment.database.migrate()
+        let center = environment.browserCenter
+        let owner = UUID(), runID = UUID(), newerRun = UUID()
+        try await environment.conversationStore.saveConversation(.init(id: owner, title: "Browser notices", createdAt: Date(), updatedAt: Date()))
+        for id in [runID, newerRun] {
+            try await environment.runStore.saveRun(.init(id: id, conversationID: owner, state: "completed",
+                goal: "Fixture", startedAt: Date(), endedAt: Date()))
+        }
+        center.bind(to: owner)
+        defer { center.discard(conversationID: owner) }
+        let session = try #require(center.visibleSession)
+        try center.requestUserInteraction(reason: "private-canary-797", tabID: nil, runID: runID, in: owner)
+        let requested = try #require(center.handoff)
+        await center.recoverHandoff(conversationID: owner, runID: runID)
+        #expect(try await environment.conversationStore.messages(conversationID: owner).isEmpty)
+        center.recordOwnerRun(conversationID: owner, runID: newerRun)
+        #expect(session.registerUserInput())
+        #expect(await center.returnControlIfCurrent(for: session, handoffID: requested.id, comment: "Use the second result"))
+        await center.recoverHandoff(conversationID: owner, runID: newerRun)
+        await center.recoverHandoff(conversationID: owner, runID: runID)
+        let notices = try await environment.conversationStore.messages(conversationID: owner)
+        let controls = notices.filter { $0.role == "system" }
+        #expect(notices.filter { $0.role == "user" }.map(\.content) == ["Use the second result"])
+        #expect(controls.map(\.content) == [BrowserControlNotice.humanTookControl.message, BrowserControlNotice.returned.message])
+        #expect(notices.allSatisfy { $0.role != "assistant" && $0.runID == runID && !$0.content.contains("private-canary") })
+        #expect(Set(notices.map(\.id)).count == 3)
+        #expect(try await environment.runningInputStore.pending(conversationID: owner).isEmpty)
+        let runs = try await environment.runStore.runs(conversationID: owner)
+        #expect(Set(runs.map(\.id)) == [runID, newerRun] && runs.allSatisfy { $0.state == "completed" })
+    }
+
+    @Test("Only a real human arrival notifies the original run and a handback cannot close a different task")
+    func humanArrivalAndHandbackAreDistinctOwnerBoundEvents() async throws {
+        let center = makeCenter()
+        let owner = UUID(), other = UUID(), run = UUID()
+        center.bind(to: owner)
+        defer { center.discard(conversationID: other); center.discard(conversationID: owner) }
+        let session = try #require(center.visibleSession)
+        var events: [UUID] = []
+        center.deliverTakeover = { receipt in
+            #expect(receipt.runID == run && receipt.conversationID == owner && receipt.sessionID == session.sessionID)
+            events.append(try #require(receipt.takeoverEventID))
+            return true
+        }
+        center.deliverHandoff = { receipt, continueTask in
+            #expect(receipt.runID == run && !continueTask)
+            events.append(receipt.id)
+            return false
+        }
+
+        try center.requestUserInteraction(reason: "Synthetic private interaction", tabID: nil, runID: run, in: owner)
+        let request = try #require(center.handoff)
+        #expect(!request.humanPresent && session.isUserControlling)
+        await center.recoverHandoff(conversationID: owner, runID: run)
+        #expect(events.isEmpty)
+        #expect(throws: (any Error).self) {
+            try center.requestUserInteraction(reason: "Another run", tabID: nil, runID: UUID(), in: owner)
+        }
+        center.takeControl()
+        let arrival = try #require(center.handoff?.takeoverEventID)
+        #expect(arrival != request.id)
+        let initialActivity = session.humanActivitySequence
+        #expect(session.registerUserInput())
+        #expect(session.registerUserInput())
+        #expect(session.humanActivitySequence == initialActivity + 2)
+        center.takeControl()
+        await center.recoverHandoff(conversationID: owner, runID: run)
+        #expect(events == [arrival])
+        center.bind(to: other)
+        #expect(!(await center.returnControlIfCurrent(for: session, handoffID: request.id)))
+        #expect(session.isUserControlling)
+        center.bind(to: owner)
+        #expect(!(await center.returnControlIfCurrent(for: session, handoffID: UUID())))
+        #expect(!(await center.returnControlIfCurrent(for: session, handoffID: request.id, presentationID: UUID())))
+        #expect(await center.returnControlIfCurrent(for: session, handoffID: request.id))
+        #expect(events == [arrival, request.id] && !session.isUserControlling)
+        #expect(!(await center.returnControlIfCurrent(for: session, handoffID: request.id)))
+        let next = try center.beginModelControl(conversationID: owner, runID: run).lease
+        let document = try #require(session.activeTab?.documentID)
+        await center.recoverHandoff(conversationID: owner, runID: run)
+        await center.recoverHandoff()
+        #expect(session.modelControl == next && session.isModelControlCurrent(next))
+        #expect(session.activeTab?.documentID == document && session.usesFixedViewport)
+        #expect(session.activeWebView?.isUserInteractionEnabled == false)
+        _ = center.releaseModelControl(conversationID: owner, runID: run, controlID: next.id)
+        #expect(session.registerUserInput())
+        center.bind(to: other)
+        center.bind(to: owner)
+        await center.recoverHandoff(conversationID: owner, runID: run)
+        #expect(session.isUserControlling && center.handoff == nil)
+    }
+
     @Test("Takeover of one task neither blocks nor mutates another, and cannot hide its panel")
     func takeoverIsIsolated() async throws {
         let center = makeCenter()
@@ -584,7 +849,7 @@ struct BrowserTaskSessionTests {
             "{\"action\":\"requestUser\",\"reason\":\"Sign in to task A\"}",
             as: contextA
         )
-        #expect(panel.contains("The user controls this task's browser"), Comment(rawValue: panel))
+        #expect(panel.contains("Human interaction was requested for this task's browser"), Comment(rawValue: panel))
         #expect(center.presentationRequest?.conversationID == ownerA)
         #expect(center.presentationRequest?.show == true)
         #expect(sessionA.isUserControlling)
@@ -632,10 +897,10 @@ struct BrowserTaskSessionTests {
 
         // B cannot dismiss A's visible panel.
         let requestBeforeHide = center.presentationRequest
-        await #expect(throws: (any Error).self) {
-            _ = try await run(registry, "browser.panel", "{\"action\":\"hide\"}", as: contextB)
-        }
+        _ = try await run(registry, "browser.panel", "{\"action\":\"hide\"}", as: contextB)
         #expect(center.presentationRequest == requestBeforeHide)
+        #expect(sessionA.isUserControlling)
+        #expect(center.handoff(for: ownerA)?.runID == contextA.runID)
 
         center.deliverHandoff = { _, _ in false }
         await center.returnToAgent()
@@ -1038,6 +1303,432 @@ struct BrowserTaskSessionTests {
 
     // MARK: - Run-scoped browser control
 
+    private func awaitPreview(_ predicate: @MainActor () -> Bool) async throws {
+        let end = ContinuousClock.now.advanced(by: .seconds(5))
+        while !predicate(), ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(20)) }
+        try #require(predicate(), "The expected WebKit preview transition did not occur")
+    }
+
+    private let previewArticle = """
+        <!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">
+        <body style="margin:0;background:#164899">
+        <article><h1>Spatial measurements</h1><p>An ordinary article explains this diagram in freely written prose.</p>
+        <button style="margin:16px;padding:8px;background:white">30°</button></article></body>
+        """
+
+    private func acquirePreviewLease(_ session: BrowserTaskSession) throws -> BrowserControlLease {
+        if case .acquired(let lease) = try session.acquireModelControl(runID: UUID()) { return lease }
+        throw FloeError.validationFailed("The fixture's browser did not grant the test run control")
+    }
+
+    @Test("Wide legacy layout persists for exactly the opted-in HTTP origin")
+    func wideLayoutIsOffByDefaultAndRestoresOnlyTheSelectedOrigin() throws {
+        let key = "floe-wide-layout-tests-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: key))
+        defer { defaults.removePersistentDomain(forName: key) }
+        let settings = BrowserSettingsService(defaults: defaults)
+        let site = try #require(URL(string: "https://LEGACY.example:443/test?fixture=one"))
+        let same = try #require(URL(string: "https://legacy.example/another"))
+        let otherPort = try #require(URL(string: "https://legacy.example:8443/"))
+        #expect(!settings.usesWideLayout(for: site))
+        settings.setWideLayout(true, for: site)
+        let restored = BrowserSettingsService(defaults: defaults)
+        #expect(restored.usesWideLayout(for: same) && !restored.usesWideLayout(for: otherPort))
+        #expect(restored.wideLayoutOrigins == ["https://legacy.example"])
+        #expect(restored.userAgent == settings.userAgent)
+        restored.setWideLayout(false, for: same)
+        #expect(!BrowserSettingsService(defaults: defaults).usesWideLayout(for: site))
+    }
+
+    @Test("One real page retains its layout, form and history until release or explicit takeover", arguments: [false, true])
+    func fixedViewportRetainsPageWhenTheDisplayResizes(wide: Bool) async throws {
+        let center = makeCenter()
+        let (session, tab, _) = try isolatedSession(owner: UUID(), center: center, usesWideLayout: { _ in wide })
+        defer { session.release(); try? FileManager.default.removeItem(at: session.artifactDirectory) }
+        let web = try #require(session.activeWebView)
+        let presenter = UIView(frame: CGRect(x: 0, y: 0, width: 480, height: 640))
+        web.frame = presenter.bounds
+        web.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        presenter.addSubview(web)
+        try await loadIsolated("""
+            <meta name="viewport" content="width=device-width,initial-scale=1">
+            <input id="draft"><div style="height:2000px">Reading</div>
+            """, tab: tab, session: session)
+        _ = try await web.evaluateJavaScript("draft.value='Fixture draft'; history.pushState({},'', '#kept'); scrollTo(0,90); true")
+        let policy = web.configuration.preferences.inactiveSchedulingPolicy
+        let history = try await web.evaluateJavaScript("history.length") as? NSNumber
+        let model = try acquirePreviewLease(session)
+        let host = try #require(web.superview)
+        let size = web.bounds.size
+        #expect(session.usesFixedViewport && !web.isUserInteractionEnabled)
+        #expect(web.configuration.preferences.inactiveSchedulingPolicy == .none)
+        #expect(host !== presenter && size.width == (wide ? 1280 : 480))
+        let first = await session.execute(BrowserCommand(sessionID: session.sessionID, tabID: tab,
+                                                        action: .observe(cursor: nil)), control: model)
+        let firstPage = try #require(first.page)
+        presenter.frame.size = CGSize(width: 850, height: 260)
+        presenter.layoutIfNeeded()
+        let second = await session.execute(BrowserCommand(sessionID: session.sessionID, tabID: tab,
+                                                         action: .observe(cursor: nil)), control: model)
+        let secondPage = try #require(second.page)
+        #expect(web.bounds.size == size && web.superview === host)
+        #expect(firstPage.viewportWidth == secondPage.viewportWidth && firstPage.viewportHeight == secondPage.viewportHeight)
+        #expect(firstPage.documentID == secondPage.documentID)
+        if wide {
+            session.beginUserTakeover(reason: "Fixture takeover")
+        } else {
+            #expect(session.releaseModelControl(controlID: model.id, runID: model.runID) == .released)
+        }
+        #expect(!session.usesFixedViewport && session.activeWebView === web && web.isUserInteractionEnabled)
+        #expect(web.configuration.preferences.inactiveSchedulingPolicy == policy)
+        presenter.addSubview(web)
+        web.frame = presenter.bounds
+        let draft = try await web.evaluateJavaScript("draft.value") as? String
+        let finalHistory = try await web.evaluateJavaScript("history.length") as? NSNumber
+        #expect(draft == "Fixture draft" && finalHistory == history && web.url?.fragment == "kept")
+    }
+
+    @Test("Distinct presentations transfer the original WebKit page and stale owners cannot detach it")
+    func fixedViewportTransfersThePageBetweenPresentations() async throws {
+        let center = makeCenter()
+        let (session, id, _) = try isolatedSession(owner: UUID(), center: center)
+        defer { session.release(); try? FileManager.default.removeItem(at: session.artifactDirectory) }
+        try await loadIsolated(previewArticle, tab: id, session: session)
+        let tab = try #require(session.activeTab)
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let left = UIWindow(windowScene: scene)
+        let right = UIWindow(windowScene: scene)
+        func mount(in window: UIWindow, readOnly: Bool, priority: Int) -> BrowserPageMount {
+            let mount = BrowserPageMount(frame: CGRect(x: 0, y: 0, width: 500, height: 550))
+            window.addSubview(mount)
+            mount.configure(tab: tab, id: UUID(), readOnly: readOnly, priority: priority, active: true)
+            return mount
+        }
+        let original = mount(in: left, readOnly: false, priority: 0)
+        let waiting = mount(in: right, readOnly: false, priority: 0)
+        #expect(original.ownsPage && !waiting.ownsPage && tab.webView.superview === original)
+        let lease = try acquirePreviewLease(session)
+        let fixedBounds = tab.webView.bounds
+        let host = try #require(tab.webView.superview)
+        let spectator = mount(in: left, readOnly: true, priority: 1)
+        let larger = mount(in: right, readOnly: true, priority: 2)
+        #expect(host.superview === larger && !spectator.ownsPage && !original.ownsPage)
+        #expect(!tab.webView.isUserInteractionEnabled && tab.webView.accessibilityElementsHidden)
+        larger.transform = CGAffineTransform(scaleX: 1.7, y: 1.7)
+        #expect(tab.webView.bounds == fixedBounds && !host.isUserInteractionEnabled)
+        larger.removeFromSuperview()
+        #expect(host.superview === spectator)
+        larger.detach()
+        #expect(host.superview === spectator && tab.webView.superview === host)
+        tab.viewport.preferPresentation(waiting.presentationID)
+        #expect(session.releaseModelControl(controlID: lease.id, runID: lease.runID) == .released)
+        #expect(waiting.ownsPage && tab.webView.superview === waiting && tab.webView.isUserInteractionEnabled)
+        #expect(!tab.webView.accessibilityElementsHidden && !spectator.ownsPage)
+        original.detach()
+        spectator.detach()
+        #expect(tab.webView.superview === waiting)
+    }
+
+    @Test("A hung native tool screenshot drains on takeover and its late callback cannot issue a second frame")
+    func toolSnapshotDeadlineDrainsTakeoverAndFencesLateFrame() async throws {
+        let center = makeCenter()
+        var calls = 0
+        var first: (@MainActor (UIImage?) -> Void)?
+        let (session, tab, _) = try isolatedSession(owner: UUID(), center: center, previewSnapshotTimeout: .milliseconds(400),
+            previewSnapshot: { _, _, completion in calls += 1; first = completion })
+        defer { session.release(); try? FileManager.default.removeItem(at: session.artifactDirectory) }
+        try await loadIsolated(previewArticle, tab: tab, session: session)
+        let lease = try acquirePreviewLease(session)
+        let command = BrowserCommand(sessionID: session.sessionID, tabID: tab, action: .screenshot)
+        let pending = Task { @MainActor in await session.execute(command, control: lease) }
+        try await awaitPreview { first != nil }
+        session.beginUserTakeover(reason: "Fixture explicit takeover")
+        #expect(session.takeoverPending && session.usesFixedViewport)
+        let denied = await pending.value
+        #expect(denied.status == .needsUser && denied.page == nil)
+        #expect(!session.takeoverPending && !session.usesFixedViewport)
+        session.endUserControl()
+        let next = try acquirePreviewLease(session)
+        let noOverlap = await session.execute(command, control: next)
+        #expect(noOverlap.status == .timeout && calls == 1)
+        first?(UIImage())
+        #expect(session.modelControl == next && session.livePreviewFrame == nil)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: session.artifactDirectory.path).isEmpty)
+    }
+
+    @Test("Scrolling during the native capture discards both the stale receipt and the image file")
+    func modelSnapshotRejectsScrollDuringCapture() async throws {
+        let center = makeCenter()
+        var captured = false
+        let (session, tab, _) = try isolatedSession(owner: UUID(), center: center, previewSnapshot: { web, configuration, finish in
+            Task { @MainActor in
+                _ = try? await web.evaluateJavaScript("window.scrollTo(0,150); true")
+                web.takeSnapshot(with: configuration) { image, _ in captured = image != nil; finish(image) }
+            }
+        })
+        defer { session.release(); try? FileManager.default.removeItem(at: session.artifactDirectory) }
+        try await loadIsolated("<meta name='viewport' content='width=device-width,initial-scale=1'><body style='height:3000px'>Scroll fixture</body>", tab: tab, session: session)
+        let lease = try acquirePreviewLease(session)
+        let result = await session.execute(BrowserCommand(sessionID: session.sessionID, tabID: tab, action: .screenshot), control: lease)
+        #expect(captured && result.status == .stale && result.page == nil)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: session.artifactDirectory.path).isEmpty)
+    }
+
+    @Test("Old screenshots cannot dispatch after scrolling, and an input already sent is never replayed")
+    func viewportDriftRejectsOldPixelsAndNeverReplaysDispatchedClick() async throws {
+        let center = makeCenter()
+        let (session, tab, _) = try isolatedSession(owner: UUID(), center: center)
+        defer { session.release(); try? FileManager.default.removeItem(at: session.artifactDirectory) }
+        try await loadIsolated("""
+            <meta name="viewport" content="width=device-width,initial-scale=1">
+            <body style="margin:0"><canvas id="pad" style="position:fixed;inset:0;width:100%;height:100%" width="400" height="400"></canvas>
+            <div style="height:3000px"></div><script>
+            window.presses=0; pad.onclick=()=>{ window.presses++; scrollTo(0,window.scrollY+100); };
+            </script></body>
+            """, tab: tab, session: session)
+        let model = try acquirePreviewLease(session)
+        let web = try #require(session.activeWebView)
+        func screenshot() async throws -> (BrowserArtifactReference, String) {
+            let result = await session.execute(BrowserCommand(sessionID: session.sessionID, tabID: tab, action: .screenshot), control: model)
+            let page = try #require(result.page)
+            return (try #require(page.screenshotArtifact), page.documentID)
+        }
+        func click(_ image: BrowserArtifactReference, _ document: String) async -> BrowserResult {
+            await session.execute(BrowserCommand(sessionID: session.sessionID, tabID: tab, expectedDocumentID: document,
+                visualEvidenceSHA256: image.sha256, visualFallbackReason: "noStructuredTarget",
+                action: .click(.point(x: Double(image.pixelWidth) / 2, y: Double(image.pixelHeight) / 2))), control: model)
+        }
+        let first = try await screenshot()
+        let original = try #require(session.activeTab?.visualFallbackEvidence?.geometry)
+        _ = try await web.evaluateJavaScript("scrollTo(0,150); true")
+        let stale = await click(first.0, first.1)
+        #expect(stale.status == .stale)
+        let before = try await web.evaluateJavaScript("window.presses") as? NSNumber
+        #expect(before?.intValue == 0)
+
+        // scrollTo changes the DOM offset before WebKit delivers its scroll event and UIKit viewport update.
+        // Start the next independent capture only after both coordinate spaces stop changing.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(4))
+        var lastDOM: BrowserPageGeometry?
+        var lastNative: ImpeccableNativeViewSample?
+        var stableSince = ContinuousClock.now
+        var settled = false
+        while ContinuousClock.now < deadline {
+            let data = try await BrowserProbeRequest().run(deadline: deadline) { completion in
+                web.callAsyncJavaScript("return globalThis.__floeProtocol.geometry();",
+                    arguments: [:], in: nil, in: session.contentWorld, completionHandler: completion)
+            }
+            let dom = try JSONDecoder().decode(BrowserPageGeometry.self, from: data)
+            let native = ImpeccableNativeViewSample.current(of: web.scrollView)
+            if dom != lastDOM || native != lastNative { stableSince = .now }
+            lastDOM = dom
+            lastNative = native
+            if dom.page == original.page, dom.epoch > original.epoch, abs(dom.scrollY - 150) < 1,
+               abs(dom.pageTop - dom.top - dom.scrollY) < 1, stableSince.duration(to: .now) >= .milliseconds(120) {
+                settled = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try #require(settled, Comment(rawValue: "Scroll did not settle before capture: DOM \(String(describing: lastDOM)), native \(String(describing: lastNative))"))
+        let fresh = try await screenshot()
+        let once = await click(fresh.0, fresh.1)
+        #expect(once.error?.code == "dispatched-unconfirmed")
+        let after = try await web.evaluateJavaScript("window.presses") as? NSNumber
+        #expect(after?.intValue == 1)
+    }
+
+    @Test("A semantic ref can move without changing its control but cannot act on a repurposed button")
+    func semanticRefSurvivesLayoutAndRefusesRepurposedControl() async throws {
+        let center = makeCenter()
+        let (session, tab, _) = try isolatedSession(owner: UUID(), center: center)
+        defer { session.release(); try? FileManager.default.removeItem(at: session.artifactDirectory) }
+        try await loadIsolated("""
+            <meta name="viewport" content="width=device-width,initial-scale=1">
+            <button id="control" onclick="window.presses++">Original control</button><script>window.presses=0;</script>
+            """, tab: tab, session: session)
+        let model = try acquirePreviewLease(session)
+        let web = try #require(session.activeWebView)
+        let response = await session.execute(BrowserCommand(sessionID: session.sessionID, tabID: tab, action: .observe(cursor:nil)), control: model)
+        let page = try #require(response.page)
+        let button = try #require(page.nodes.first { $0.role == "button" })
+        let command = BrowserCommand(sessionID: session.sessionID, tabID: tab, expectedDocumentID: page.documentID,
+                                     action: .click(.element(ref: button.ref, documentID: page.documentID)))
+        _ = try await web.evaluateJavaScript("control.style.marginLeft='100px';true")
+        let moved = await session.execute(command, control: model)
+        #expect(moved.status == .ok)
+        _ = try await web.evaluateJavaScript("control.textContent='Different control';true")
+        let changed = await session.execute(command, control: model)
+        #expect(changed.status == .stale)
+        let count = try await web.evaluateJavaScript("window.presses") as? NSNumber
+        #expect(count?.intValue == 1)
+    }
+
+    @Test("The active task's real viewport and clicked control appear only in memory while watched")
+    func livePreviewShowsArticlePixelsAndConfirmedClickOnlyWhileObserved() async throws {
+        let center = makeCenter()
+        var captures = 0
+        let (session, tab, _) = try isolatedSession(owner: UUID(), center: center, previewSnapshot: { view, configuration, finish in
+            captures += 1
+            view.takeSnapshot(with: configuration) { image, _ in finish(image) }
+        })
+        defer { session.release(); try? FileManager.default.removeItem(at: session.artifactDirectory) }
+        try await loadIsolated(previewArticle, tab: tab, session: session)
+        let lease = try acquirePreviewLease(session)
+        let observed = await session.execute(BrowserCommand(sessionID: session.sessionID, tabID: tab, action: .observe(cursor: nil)), control: lease)
+        let page = try #require(observed.page)
+        let button = try #require(page.nodes.first(where: { $0.role == "button" }))
+        let clicked = await session.execute(BrowserCommand(sessionID: session.sessionID, tabID: tab,
+            action: .click(.element(ref: button.ref, documentID: page.documentID))), control: lease)
+        #expect(clicked.status == .ok)
+        #expect(session.livePreviewFrame == nil)
+        let watcher = UUID()
+        session.setLivePreviewObservation(watcher, visible: true)
+        guard #available(iOS 27.0, *) else {
+            await session.waitForCurrentPreviewUpdate()
+            #expect(captures == 0 && session.livePreviewFrame == nil && session.lastModelActivity?.kind == .clicking)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: session.artifactDirectory.path).isEmpty)
+            session.beginUserTakeover(reason: "Fixture user input")
+            #expect(session.livePreviewFrame == nil && session.isUserControlling)
+            return
+        }
+        try await awaitPreview { session.livePreviewFrame?.clickedLabel == "30°" }
+        #expect(captures == 1)
+        let frame = try #require(session.livePreviewFrame)
+        let pixels = try #require(frame.image.cgImage)
+        let marked = try #require(frame.normalizedTarget)
+        #expect(pixels.width > 120 && pixels.width <= 720 && pixels.height > 100)
+        #expect(marked.width > 0 && marked.width < 0.45 && marked.height < 0.45)
+        let sample = try #require(pixels.cropping(to: CGRect(x: pixels.width / 2, y: pixels.height / 2, width: 1, height: 1)))
+        var rgba = [UInt8](repeating: 0, count: 4)
+        rgba.withUnsafeMutableBytes { bytes in
+            let context = CGContext(data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+                bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            context?.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        }
+        #expect(Int(rgba[2]) > Int(rgba[0]) + 60 && rgba[3] == 255)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: session.artifactDirectory.path).isEmpty)
+        session.setLivePreviewObservation(watcher, visible: false)
+        #expect(session.livePreviewFrame == nil && session.modelControl == lease)
+        session.setLivePreviewObservation(watcher, visible: true)
+        try await awaitPreview { session.livePreviewFrame != nil }
+        let webView = try #require(session.activeWebView)
+        _ = try await webView.evaluateJavaScript("document.body.appendChild(Object.assign(document.createElement('input'), {type:'password'})) !== null")
+        try await awaitPreview { session.livePreviewFrame == nil }
+        session.beginUserTakeover(reason: "Fixture user input")
+        #expect(session.livePreviewFrame == nil && !session.isModelActive)
+        #expect(session.activeWebView === webView)
+    }
+
+    @Test("Private forms, opaque content and private action labels never reach a passive screenshot", arguments: [
+        "<input type='password'>", "<input autocomplete='one-time-code'>", "<textarea>private fixture</textarea>",
+        "<input value='private fixture'>", "<iframe srcdoc='<input>'></iframe>",
+        "<div id='opaque' style='width:120px;height:40px'>Harmless light DOM <b>fallback</b></div><script>opaque.attachShadow({mode:'closed'}).innerHTML='<input type=password>'</script>",
+        "<private-widget>Public fallback</private-widget><script>document.querySelector('private-widget').attachShadow({mode:'closed'}).innerHTML='<input type=password>'</script>"
+    ])
+    func livePreviewWithholdsPrivateSurfacesAndLabels(_ markup: String) async throws {
+        let center = makeCenter()
+        var captures = 0
+        let (session, tab, _) = try isolatedSession(owner: UUID(), center: center, previewSnapshot: { _, _, finish in
+            captures += 1
+            finish(nil)
+        })
+        defer { session.release(); try? FileManager.default.removeItem(at: session.artifactDirectory) }
+        try await loadIsolated("<meta name='viewport' content='width=device-width,initial-scale=1'><body><button>Private Client Case</button>" + markup + "</body>", tab: tab, session: session)
+        let lease = try acquirePreviewLease(session)
+        session.setLivePreviewObservation(UUID(), visible: true)
+        let observed = await session.execute(BrowserCommand(sessionID: session.sessionID, tabID: tab, action: .observe(cursor: nil)), control: lease)
+        let page = try #require(observed.page)
+        let button = try #require(page.nodes.first(where: { $0.role == "button" }))
+        let click = BrowserCommand(sessionID: session.sessionID, tabID: tab,
+                                   action: .click(.element(ref: button.ref, documentID: page.documentID)))
+        let clicked = await session.execute(click, control: lease)
+        #expect(clicked.status == .ok)
+        await session.waitForCurrentPreviewUpdate()
+        let webView = try #require(session.activeWebView)
+        if markup.contains("attachShadow") {
+            let exposed = try await webView.callAsyncJavaScript(
+                "return Array.from(document.querySelectorAll('*')).some(el => !!el.shadowRoot);",
+                arguments: [:], in: nil, contentWorld: session.contentWorld)
+            #expect(exposed as? Bool == false)
+        }
+        #expect(captures == 0 && session.livePreviewFrame == nil && session.lastModelActivity?.kind == .clicking)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: session.artifactDirectory.path).isEmpty)
+    }
+
+    @Test("A hanging snapshot never overlaps on its page or blocks another task tab; late pixels are withheld")
+    func livePreviewTimeoutFencesDelayedImageAndRecoversOnAnotherTab() async throws {
+        let center = makeCenter()
+        var waiting: (@MainActor (UIImage?) -> Void)?
+        var dispatched: [ObjectIdentifier] = []
+        let (session, first, _) = try isolatedSession(owner: UUID(), center: center,
+            previewSnapshotTimeout: .milliseconds(90), previewSnapshot: { view, config, finish in
+                dispatched.append(ObjectIdentifier(view))
+                if dispatched.count == 1 { waiting = finish } else { finish(UIImage(systemName: "rectangle")) }
+            })
+        defer { session.release(); try? FileManager.default.removeItem(at: session.artifactDirectory) }
+        try await loadIsolated(previewArticle, tab: first, session: session)
+        let second = try #require(session.createTab())
+        try await loadIsolated(previewArticle, tab: second, session: session)
+        session.activate(first)
+        let lease = try acquirePreviewLease(session)
+        session.setLivePreviewObservation(UUID(), visible: true)
+        _ = await session.execute(BrowserCommand(sessionID: session.sessionID, tabID: first, action: .observe(cursor: nil)), control: lease)
+        guard #available(iOS 27.0, *) else {
+            await session.waitForCurrentPreviewUpdate()
+            #expect(dispatched.isEmpty && waiting == nil && session.livePreviewFrame == nil)
+            session.activate(second)
+            let secondResult = await session.execute(BrowserCommand(sessionID: session.sessionID, tabID: second,
+                action: .observe(cursor: nil)), control: lease)
+            await session.waitForCurrentPreviewUpdate()
+            #expect(secondResult.status == .ok && session.lastModelActivity?.kind == .observing)
+            #expect(dispatched.isEmpty && waiting == nil && session.livePreviewFrame == nil)
+            return
+        }
+        try await awaitPreview { waiting != nil }
+        try await Task.sleep(for: .milliseconds(140))
+        _ = await session.execute(BrowserCommand(sessionID: session.sessionID, tabID: first, action: .observe(cursor: nil)), control: lease)
+        #expect(session.livePreviewFrame == nil)
+        session.activate(second)
+        _ = await session.execute(BrowserCommand(sessionID: session.sessionID, tabID: second, action: .observe(cursor: nil)), control: lease)
+        try await awaitPreview { session.livePreviewFrame != nil }
+        let fresh = try #require(session.livePreviewFrame?.image)
+        waiting?(UIImage())
+        #expect(dispatched.count == 2 && Set(dispatched).count == 2)
+        #expect(session.livePreviewFrame?.image === fresh)
+    }
+
+    @Test("Takeover requires the displayed task, document and route, and stale sheet dismissals leave the new presentation open")
+    func livePreviewInteractionPinsDocumentRouteAndPresentation() async throws {
+        let center = makeCenter()
+        center.deliverHandoff = { _, _ in false }
+        let owner = UUID()
+        center.bind(to: owner)
+        defer { center.discard(conversationID: owner) }
+        let session = try #require(center.visibleSession)
+        let tab = try #require(session.activeTabID)
+        try await loadIsolated(previewArticle, tab: tab, session: session)
+        let lease = try acquirePreviewLease(session)
+        let old = try #require(session.previewPageIdentity)
+        let webView = try #require(session.activeWebView)
+        _ = try await webView.evaluateJavaScript("history.pushState({}, '', '#detail'); true")
+        try await awaitPreview { session.previewPageIdentity != old }
+        #expect(!center.openPreviewInteraction(session: session, page: old, displayedLease: lease, presentationID: UUID()))
+        #expect(session.modelControl == lease)
+        let first = UUID()
+        #expect(center.openPreviewInteraction(session: session, page: session.previewPageIdentity, displayedLease: lease, presentationID: first))
+        center.closePreviewInteraction(first)
+        #expect(session.isUserControlling && session.activeWebView === webView)
+        let second = UUID()
+        #expect(center.openPreviewInteraction(session: session, page: session.previewPageIdentity, displayedLease: nil, presentationID: second))
+        center.closePreviewInteraction(first)
+        #expect(center.previewInteractionID == second)
+        center.closePreviewInteraction(second)
+        await center.returnToAgent()
+        try center.requestPanelDismissal(conversationID: owner)
+        #expect(center.presentationRequest?.show != false && center.visibleSession === session)
+    }
+
     private func controlID(in summary: String) throws -> String {
         let value = try object(summary)
         let control = try #require(value["control"] as? [String: Any], "missing control marker")
@@ -1076,12 +1767,20 @@ struct BrowserTaskSessionTests {
         // The preview strip's label comes from this action's own document.
         let documentID = try #require(page["documentID"] as? String)
         let ref = try #require(try button(in: page)["ref"] as? String)
+        let watcher = UUID()
+        session.setLivePreviewObservation(watcher, visible: true)
+        defer { session.setLivePreviewObservation(watcher, visible: false) }
         _ = try await run(
             registry, "browser.click",
             "{\"tabID\":\"\(tab)\",\"ref\":\"\(ref)\",\"documentID\":\"\(documentID)\"}",
             as: ctx)
         #expect(session.lastModelActivity?.kind == .clicking)
-        #expect(session.lastModelActivity?.detail == "Go control")
+        if #available(iOS 27.0, *) {
+            try await awaitPreview { session.livePreviewFrame?.clickedLabel == "Go control" }
+        } else {
+            await session.waitForCurrentPreviewUpdate()
+            #expect(session.livePreviewFrame == nil && session.modelControl == held)
+        }
 
         // Another run is refused and cannot take this page.
         let otherRegistry = makeRegistry(center)
@@ -1312,7 +2011,7 @@ struct BrowserTaskSessionTests {
         let tab = try #require(session.activeTabID)
         try await load(fixturePage("inflight"), tab: tab, in: session, registry: registry, context: ctx)
         let webView = try #require(session.activeWebView)
-        #expect(webView.isUserInteractionEnabled)
+        #expect(session.hasModelControlHolder && !webView.isUserInteractionEnabled)
 
         let waiting = Task {
             try await run(
@@ -1325,10 +2024,19 @@ struct BrowserTaskSessionTests {
             try await Task.sleep(for: .milliseconds(20))
         }
         #expect(session.activeExecutionCount > 0)
-        center.takeControl()
+        // The failure overlay and toolbar share this real reload path. It asks
+        // for control first and leaves the current page alone while WebKit drains.
+        #expect(!session.reloadFromUser())
         #expect(session.isUserControlling)
         #expect(session.takeoverPending)
         #expect(!webView.isUserInteractionEnabled)
+        #expect(center.handoff(for: owner)?.runID == runID)
+        session.finishTakeoverIfIdle()
+        await center.returnToAgent()
+        #expect(session.takeoverPending)
+        #expect(session.isUserControlling)
+        #expect(!session.registerUserInput())
+        #expect(session.activeTabID == tab && session.activeWebView === webView)
 
         let output = try await waiting.value
         #expect(output.contains("\"status\":\"needsUser\""), Comment(rawValue: output))
@@ -1340,6 +2048,571 @@ struct BrowserTaskSessionTests {
         #expect(!session.takeoverPending)
         #expect(webView.isUserInteractionEnabled)
         #expect(session.isUserControlling)
+        #expect(session.registerUserInput())
+    }
+
+    @Test("During handback, delayed links and popup callbacks cannot navigate or leave the app", arguments: BrowserLinkOpenBehavior.allCases)
+    func lateLinksDuringHandbackCannotNavigateOrOpenAnotherWindow(behavior: BrowserLinkOpenBehavior) throws {
+        let center = makeCenter()
+        var opened: [URL] = []
+        let (session, tab, _) = try isolatedSession(owner: UUID(), center: center, linkOpenBehavior: behavior,
+            openSystemURL: { opened.append($0) })
+        defer {
+            session.release()
+            try? FileManager.default.removeItem(at: session.artifactDirectory)
+        }
+        let page = try #require(session.activeWebView)
+        let destination = try #require(URL(string: "https://example.test/deferred"))
+        let blank = try #require(URL(string: "about:blank"))
+        session.beginUserTakeover(reason: nil)
+        session.returningToModel = true
+        #expect(session.navigationPolicy(for: destination, type: .linkActivated, from: page) == .cancel)
+        #expect(session.navigationPolicy(for: blank, type: .linkActivated, from: page) == .cancel)
+        #expect(session.openRequestedWindow(for: URLRequest(url: destination), from: page, configuration: page.configuration) == nil)
+        #expect(session.openRequestedWindow(for: nil, from: page, configuration: page.configuration) == nil)
+        #expect(session.navigationPolicy(for: destination, type: .other, from: page) == .allow)
+        #expect(opened.isEmpty && session.tabs.count == 1 && session.activeTabID == tab && session.activeWebView === page)
+    }
+
+    @Test("Deferred links and new windows open externally only for the settled user's current tab")
+    func deferredSystemLinksRequireSettledControlOfTheActiveTab() async throws {
+        let center = makeCenter()
+        var opened: [URL] = []
+        let (session, tab, _) = try isolatedSession(
+            owner: UUID(), center: center, linkOpenBehavior: .systemBrowser,
+            openSystemURL: { opened.append($0) })
+        defer {
+            session.release()
+            try? FileManager.default.removeItem(at: session.artifactDirectory)
+        }
+        let webView = try #require(session.activeWebView)
+        _ = try #require(session.createTab())
+        let background = try #require(session.activeWebView)
+        session.activate(tab)
+        try await loadIsolated("<html><body><input id='draft' value='keep this draft'></body></html>",
+                               tab: tab, session: session)
+        let originalURL = webView.url
+        let link = try #require(URL(string: "https://example.test/link"))
+        let popup = try #require(URL(string: "https://example.test/popup"))
+        guard case .acquired(let lease) = try session.acquireModelControl(runID: UUID()) else {
+            Issue.record("The offline fixture did not acquire model control")
+            return
+        }
+        #expect(session.navigationPolicy(for: link, type: .linkActivated, from: webView) == .allow)
+        #expect(opened.isEmpty)
+
+        let command = BrowserCommand(sessionID: session.sessionID, tabID: tab, timeoutMilliseconds: 5_000,
+                                     action: .wait(.text("never-appears")))
+        let waiting = Task { await session.execute(command, control: lease) }
+        defer { waiting.cancel() }
+        for _ in 0..<100 where session.activeExecutionCount == 0 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(session.activeExecutionCount > 0)
+        session.beginUserTakeover(reason: "Read the draft")
+        try #require(session.takeoverPending)
+
+        #expect(session.navigationPolicy(for: link, type: .linkActivated, from: webView) == .cancel)
+        #expect(session.openRequestedWindow(for: URLRequest(url: popup), from: webView, configuration: webView.configuration) == nil)
+        #expect(opened.isEmpty)
+        #expect(session.tabs.count == 2 && session.activeTabID == tab && session.activeWebView === webView)
+        let completion = await waiting.value
+        #expect(completion.status == .needsUser)
+        try #require(!session.takeoverPending && session.isUserControlling)
+        #expect(session.navigationPolicy(for: link, type: .linkActivated, from: background) == .cancel)
+        #expect(session.openRequestedWindow(for: URLRequest(url: popup), from: background, configuration: background.configuration) == nil)
+        #expect(opened.isEmpty)
+        #expect(session.navigationPolicy(for: link, type: .linkActivated, from: webView) == .cancel)
+        #expect(session.openRequestedWindow(for: URLRequest(url: popup), from: webView, configuration: webView.configuration) == nil)
+        #expect(opened == [link, popup])
+        #expect(webView.url == originalURL && session.activeTabID == tab && session.tabs.count == 2)
+        let draft = try await webView.evaluateJavaScript("document.getElementById('draft').value") as? String
+        #expect(draft == "keep this draft")
+    }
+
+    @Test("The first loopback navigation reports its own committed document and the preview stays readable")
+    func firstLoopbackNavigationObservesItsOwnCommit() async throws {
+        let center = makeCenter()
+        let (session, tabID, _) = try isolatedSession(owner: UUID(), center: center)
+        defer { session.release(); try? FileManager.default.removeItem(at: session.artifactDirectory) }
+        try await loadIsolated("<button>Previous document</button>", tab: tabID, session: session)
+        try Data("<!doctype html><button>Current preview document</button>".utf8)
+            .write(to: session.artifactDirectory.appendingPathComponent("index.html"))
+        let (server, site) = try await LocalPreviewServer.start(root: session.artifactDirectory, entry: "index.html")
+        defer { server.stop() }
+        let lease = try acquirePreviewLease(session)
+        let previousID = try #require(session.activeTab?.documentID)
+        let result = await session.execute(BrowserCommand(sessionID: session.sessionID, tabID: tabID,
+            action: .navigate(url: site.url.absoluteString)), control: lease)
+        try #require(result.status == .ok, Comment(rawValue: result.error?.message ?? "Navigation did not succeed"))
+        let page = try #require(result.page)
+        #expect(page.url == site.url.absoluteString && page.documentID != previousID && page.documentID == session.activeTab?.documentID)
+        #expect(!page.nodes.contains(where: { $0.text == "Previous document" }))
+        let loaded = await session.execute(BrowserCommand(sessionID: session.sessionID, tabID: tabID,
+            action: .wait(.text("Current preview document"))), control: lease)
+        #expect(loaded.status == .ok && loaded.page?.nodes.contains(where: { $0.text == "Current preview document" }) == true)
+    }
+
+    @Test("Submitted input may navigate, while an already stale target cannot submit")
+    func submittedInputNavigatesAndStaleTargetIsRejected() async throws {
+        let center = makeCenter()
+        let (session, tabID, _) = try isolatedSession(owner: UUID(), center: center)
+        defer { session.release(); try? FileManager.default.removeItem(at: session.artifactDirectory) }
+        try Data("""
+            <!doctype html><form action="done.html"><input name="query"><button>Submit</button></form>
+            """.utf8).write(to: session.artifactDirectory.appendingPathComponent("index.html"))
+        try Data("<!doctype html><p>Submission received</p>".utf8)
+            .write(to: session.artifactDirectory.appendingPathComponent("done.html"))
+        let (server, site) = try await LocalPreviewServer.start(root: session.artifactDirectory, entry: "index.html")
+        defer { server.stop() }
+        let lease = try acquirePreviewLease(session)
+        let opened = await session.execute(BrowserCommand(sessionID: session.sessionID, tabID: tabID,
+            action: .navigate(url: site.url.absoluteString)), control: lease)
+        let page = try #require(opened.page)
+        let input = try #require(page.nodes.first(where: { $0.role == "input" }))
+        let oldTarget = BrowserTarget.element(ref: input.ref, documentID: page.documentID)
+        let submitted = await session.execute(BrowserCommand(sessionID: session.sessionID, tabID: tabID,
+            expectedDocumentID: page.documentID, action: .type(oldTarget, text: "sample", submit: true)), control: lease)
+        #expect(submitted.status == .ok, Comment(rawValue: submitted.message ?? submitted.error?.message ?? ""))
+        let loaded = await session.execute(BrowserCommand(sessionID: session.sessionID, tabID: tabID,
+            action: .wait(.text("Submission received"))), control: lease)
+        #expect(loaded.status == .ok)
+        let stale = await session.execute(BrowserCommand(sessionID: session.sessionID, tabID: tabID,
+            expectedDocumentID: page.documentID, action: .type(oldTarget, text: "must-not-submit", submit: true)), control: lease)
+        #expect(stale.status == .stale && stale.error?.code == "document")
+    }
+
+    @Test("A dispatched navigation never reports another page or returns page data after takeover", arguments: [false, true])
+    func supersededOrTakenOverNavigationReturnsNoPage(takeover: Bool) async throws {
+        let center = makeCenter()
+        let (session, tabID, _) = try isolatedSession(owner: UUID(), center: center)
+        defer { session.release(); try? FileManager.default.removeItem(at: session.artifactDirectory) }
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        let listener = try NWListener(using: parameters), queue = DispatchQueue(label: "org.floeagent.test.pending-navigation")
+        let requests = OSAllocatedUnfairLock(initialState: [NWConnection]())
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: queue)
+            connection.receive(minimumIncompleteLength: 4, maximumLength: 8192) { bytes, _, _, _ in
+                if bytes?.starts(with: Data("GET ".utf8)) == true { requests.withLock { $0.append(connection) } }
+                else { connection.cancel() }
+            }
+        }
+        defer { listener.cancel(); requests.withLock { $0 }.forEach { $0.cancel() } }
+        let port = try await startLoopbackListener(listener, on: queue)
+        let lease = try acquirePreviewLease(session)
+        let web = try #require(session.activeWebView)
+        let navigating = Task {
+            await session.execute(BrowserCommand(sessionID: session.sessionID, tabID: tabID, timeoutMilliseconds: 5_000,
+                action: .navigate(url: "http://127.0.0.1:\(port.rawValue)/pending")), control: lease)
+        }
+        defer { navigating.cancel() }
+        try await awaitPreview { requests.withLock { !$0.isEmpty } }
+        if takeover {
+            session.beginUserTakeover(reason: nil)
+            #expect(session.takeoverPending && !web.isUserInteractionEnabled)
+            let connection = try #require(requests.withLock { $0.first })
+            let body = "<!doctype html><button>Original request</button>"
+            let response = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n" + body
+            connection.send(content: Data(response.utf8), contentContext: .finalMessage, isComplete: true,
+                            completion: .contentProcessed { _ in connection.cancel() })
+        } else {
+            web.loadHTMLString("<button>Replacement page</button>", baseURL: nil)
+        }
+        let result = await navigating.value
+        #expect(result.status == (takeover ? .needsUser : .stale) && result.page == nil)
+        #expect(requests.withLock { $0.count } == 1)
+        if takeover {
+            try await awaitPreview { !session.takeoverPending }
+            #expect(session.isUserControlling && web.isUserInteractionEnabled)
+        }
+    }
+
+    @Test("A withheld response cannot replace a human draft after navigation stops",
+          arguments: ["timeout", "cancel", "cancelAndTakeover", "release", "end", "missingDelegate"])
+    func cancelledOrTimedOutNavigationCannotReplaceHumanDraft(interruption: String) async throws {
+        let center = makeCenter()
+        let (session, tab, _) = try isolatedSession(owner: UUID(), center: center)
+        defer { session.release(); try? FileManager.default.removeItem(at: session.artifactDirectory) }
+        let original = try #require(session.activeWebView)
+        try await loadIsolated("<title>Draft</title><input id='draft' value='original'>", tab: tab, session: session)
+        try await awaitPreview { original.title == "Draft" && !original.isLoading }
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        let listener = try NWListener(using: parameters)
+        let connections = OSAllocatedUnfairLock(initialState: [NWConnection]())
+        let queue = DispatchQueue(label: "org.floeagent.test.late-response")
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: queue)
+            connection.receive(minimumIncompleteLength: 4, maximumLength: 8192) { bytes, _, _, _ in
+                if bytes?.starts(with: Data("GET ".utf8)) == true { connections.withLock { $0.append(connection) } }
+                else { connection.cancel() }
+            }
+        }
+        defer { listener.cancel(); connections.withLock { $0 }.forEach { $0.cancel() } }
+        let port = try await startLoopbackListener(listener, on: queue)
+        let lease = try acquirePreviewLease(session)
+        if interruption == "missingDelegate" { original.navigationDelegate = nil }
+        let timesOut = interruption == "timeout" || interruption == "missingDelegate"
+        let task = Task {
+            await session.execute(BrowserCommand(sessionID: session.sessionID, tabID: tab,
+                timeoutMilliseconds: timesOut ? 1_500 : 10_000,
+                action: .navigate(url: "http://127.0.0.1:\(port.rawValue)/withheld")), control: lease)
+        }
+        defer { task.cancel() }
+        try await awaitPreview { connections.withLock { !$0.isEmpty } }
+        switch interruption {
+        case "cancelAndTakeover":
+            session.beginUserTakeover(reason: nil)
+            #expect(session.takeoverPending && !original.isUserInteractionEnabled)
+            task.cancel()
+        case "cancel": task.cancel()
+        case "release": #expect(session.releaseModelControl(controlID: lease.id, runID: lease.runID) == .released)
+        case "end": #expect(session.endModelControl(runID: lease.runID))
+        default: break
+        }
+        let result = await task.value
+        #expect(result.page == nil)
+        if timesOut { #expect(result.status == .timeout) }
+        else if interruption == "cancelAndTakeover" { #expect(result.status == .needsUser) }
+        else if interruption == "cancel" { #expect(result.status == .failed && result.error?.code == "cancelled") }
+        else { #expect(result.status == .stale) }
+        if !session.isUserControlling { session.beginUserTakeover(reason: nil) }
+        let target: WKWebView
+        if interruption == "missingDelegate" {
+            let receipt = try #require(session.unresponsiveNavigationID)
+            session.finishTakeoverIfIdle()
+            session.closeUnresponsiveNavigation(UUID())
+            #expect(session.takeoverPending && session.activeWebView === original && !original.isUserInteractionEnabled)
+            session.closeUnresponsiveNavigation(receipt)
+            target = try #require(session.activeWebView)
+            try #require(target !== original && original.superview == nil && original.navigationDelegate == nil)
+            session.closeUnresponsiveNavigation(receipt)
+            #expect(session.activeWebView === target)
+            target.loadHTMLString("<title>New draft</title><input id='draft' value='original'>", baseURL: nil)
+            try await awaitPreview { target.title == "New draft" && !target.isLoading }
+        } else {
+            target = original
+        }
+        try await awaitPreview { !session.takeoverPending && target.isUserInteractionEnabled }
+        let humanDocument = try #require(session.activeTab?.documentID)
+        let edited = try await target.evaluateJavaScript("document.querySelector('#draft').value = 'edited after takeover'") as? String
+        try #require(edited == "edited after takeover")
+        let connection = try #require(connections.withLock { $0.first })
+        let body = "<!doctype html><title>Late replacement</title>"
+        let response = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n" + body
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            connection.send(content: Data(response.utf8), contentContext: .finalMessage, isComplete: true,
+                            completion: .contentProcessed { _ in connection.cancel(); done.resume() })
+        }
+        try await awaitPreview { !target.isLoading }
+        let draft = try await target.evaluateJavaScript("document.querySelector('#draft')?.value") as? String
+        #expect(draft == "edited after takeover" && session.activeTab?.documentID == humanDocument)
+        #expect(session.activeWebView === target && session.unresponsiveNavigationID == nil && connections.withLock { $0.count } == 1)
+    }
+
+    @Test("A real WebKit popup retains its opener and task, loads once, and inherits the isolated browser probe")
+    func webKitPopupKeepsItsOpenerAndLoadsTheChildOnce() async throws {
+        let center = makeCenter()
+        let (session, parentID, store) = try isolatedSession(owner: UUID(), center: center)
+        let root = session.artifactDirectory
+        defer {
+            session.release()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let parentHTML = """
+            <!doctype html><title>Popup source</title><input id="draft" value="Source draft">
+            <script>window.childLoads = 0;</script>
+            """
+        let childHTML = """
+            <!doctype html><title>Popup child</title><button>Child action</button>
+            <script>window.opener.childLoads++;</script>
+            """
+        try Data(parentHTML.utf8).write(to: root.appendingPathComponent("index.html"))
+        try Data(childHTML.utf8).write(to: root.appendingPathComponent("child.html"))
+        let (server, site) = try await LocalPreviewServer.start(root: root, entry: "index.html")
+        defer { server.stop() }
+        let parent = try #require(session.activeWebView)
+        parent.load(URLRequest(url: site.url))
+        try await awaitPreview { parent.title == "Popup source" && !parent.isLoading }
+        let idlePolicy = parent.configuration.preferences.inactiveSchedulingPolicy
+        let lease = try acquirePreviewLease(session)
+
+        // This runs in the page and enters WebKit's real WKUIDelegate callback.
+        let opened = try await parent.evaluateJavaScript("window.fixturePopup = window.open('child.html', 'floePopup'); !!window.fixturePopup") as? Bool
+        try #require(opened == true)
+        try await awaitPreview {
+            session.tabs.count == 2 && session.activeWebView?.title == "Popup child" && session.activeWebView?.isLoading == false
+        }
+        let childTab = try #require(session.activeTab)
+        let child = childTab.webView
+        #expect(childTab.id != parentID && child !== parent)
+        #expect(child.configuration.websiteDataStore === store)
+        #expect(child.navigationDelegate === session && child.uiDelegate === session)
+        let openerDraft = try await child.evaluateJavaScript("window.opener.document.getElementById('draft').value") as? String
+        #expect(openerDraft == "Source draft")
+        let loads = try await parent.evaluateJavaScript("window.childLoads") as? NSNumber
+        #expect(loads?.intValue == 1)
+        let siteProbe = try await child.evaluateJavaScript("typeof globalThis.__floeProtocol") as? String
+        #expect(siteProbe == "undefined")
+        let inheritedHandler = try await child.callAsyncJavaScript(
+            "return typeof globalThis.webkit?.messageHandlers?.floePreviewChanged?.postMessage",
+            arguments: [:], in: nil, contentWorld: session.contentWorld) as? String
+        #expect(inheritedHandler == "function")
+        let observed = await session.execute(BrowserCommand(sessionID: session.sessionID, tabID: childTab.id,
+            action: .observe(cursor: nil)), control: lease)
+        #expect(observed.status == .ok && observed.page?.nodes.contains(where: {
+            $0.role == "button" && $0.text == "Child action"
+        }) == true)
+
+        session.close(parentID)
+        #expect(session.openRequestedWindow(for: URLRequest(url: site.url), from: parent, configuration: parent.configuration) == nil)
+        #expect(session.openRequestedWindow(for: URLRequest(url: root), from: child, configuration: child.configuration) == nil)
+        #expect(session.tabs.count == 1)
+        #expect(session.activeWebView === child && child.configuration.preferences.inactiveSchedulingPolicy == .none)
+        #expect(session.releaseModelControl(controlID: lease.id, runID: lease.runID) == .released)
+        #expect(child.configuration.preferences.inactiveSchedulingPolicy == idlePolicy)
+        _ = try await parent.evaluateJavaScript("window.fixturePopup.eval('window.close()'); true")
+        try await awaitPreview { session.tabs.count == 1 && session.activeWebView !== child }
+        #expect(session.activeTab?.openerID == nil && session.activeWebView != nil)
+    }
+
+    @Test("Closing a real popup returns to its original tab, including when close arrives during handback")
+    func popupCloseReturnsToItsOpenerAfterHandback() async throws {
+        let center = makeCenter()
+        let (session, parentID, _) = try isolatedSession(owner: UUID(), center: center)
+        defer { session.release(); try? FileManager.default.removeItem(at: session.artifactDirectory) }
+        let parent = try #require(session.activeWebView)
+        try await loadIsolated("<input id='draft' value='Retained draft'>", tab: parentID, session: session)
+        let otherID = try #require(session.createTab())
+        session.activate(parentID)
+        let opened = try await parent.evaluateJavaScript("window.fixturePopup = window.open('about:blank', 'floeLogin'); !!window.fixturePopup") as? Bool
+        try #require(opened == true)
+        try await awaitPreview { session.tabs.count == 3 }
+        let child = try #require(session.activeWebView)
+        session.beginUserTakeover(reason: nil)
+        session.returningToModel = true
+        _ = try await parent.evaluateJavaScript("window.fixturePopup.close(); true")
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        var closed = false
+        while !closed && ContinuousClock.now < deadline {
+            closed = try await parent.evaluateJavaScript("window.fixturePopup.closed") as? Bool == true
+            if !closed { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        try #require(closed, "WebKit did not close the real child window")
+        session.webViewDidClose(child) // A duplicate confirmed callback inside the fence is harmless.
+        #expect(session.activeWebView === child && session.tabs.count == 3)
+        session.returningToModel = false
+        #expect(session.activeWebView === parent && session.tabs.map(\.id) == [parentID, otherID])
+        session.webViewDidClose(child)
+        session.webViewDidClose(parent)
+        #expect(session.activeWebView === parent && session.tabs.count == 2)
+        let draft = try await parent.evaluateJavaScript("document.getElementById('draft').value") as? String
+        #expect(draft == "Retained draft" && session.isUserControlling)
+    }
+
+    @Test("When a popup loses its opener, the existing tab becomes read-only under the same model lease")
+    func orphanedPopupRestoresFixedViewportOnTheExistingTab() async throws {
+        let center = makeCenter()
+        let (session, existingID, _) = try isolatedSession(owner: UUID(), center: center)
+        defer { session.release(); try? FileManager.default.removeItem(at: session.artifactDirectory) }
+        let existing = try #require(session.activeTab)
+        try await loadIsolated("<button>Existing page</button>", tab: existingID, session: session)
+        let sourceID = try #require(session.createTab())
+        let source = try #require(session.activeWebView)
+        try await loadIsolated("<title>Popup source</title>", tab: sourceID, session: session)
+        let lease = try acquirePreviewLease(session)
+        try #require(existing.viewport.fixedSize == nil && existing.webView.isUserInteractionEnabled)
+
+        let opened = try await source.evaluateJavaScript("window.fixturePopup = window.open('about:blank', 'floeOrphan'); !!window.fixturePopup") as? Bool
+        try #require(opened == true)
+        try await awaitPreview { session.tabs.count == 3 && session.activeTab?.openerID == sourceID }
+        session.close(sourceID)
+        _ = try await source.evaluateJavaScript("window.fixturePopup.close(); true")
+        try await awaitPreview { session.activeTabID == existingID && session.tabs.count == 1 }
+        #expect(session.activeWebView === existing.webView && session.isModelControlCurrent(lease))
+        #expect(existing.viewport.fixedSize == existing.webView.bounds.size && !existing.webView.isUserInteractionEnabled)
+        #expect(existing.webView.accessibilityElementsHidden)
+        #expect(session.releaseModelControl(controlID: lease.id, runID: lease.runID) == .released)
+        #expect(existing.viewport.fixedSize == nil && existing.webView.isUserInteractionEnabled)
+    }
+
+    @Test("Browsing another tab preserves the model target and prevents overlapping access")
+    func humanTabSelectionDoesNotRetargetModel() async throws {
+        let center = makeCenter()
+        let (session, modelTab, _) = try isolatedSession(owner: UUID(), center: center)
+        defer { session.release(); try? FileManager.default.removeItem(at: session.artifactDirectory) }
+        let other = try #require(session.createTab())
+        session.activate(modelTab)
+        let lease = try acquirePreviewLease(session)
+        session.browseWhileModelRuns(other)
+        #expect(session.activeTabID == modelTab && session.humanBrowsingTabID == other)
+        #expect(session.fixedViewportTab?.id == modelTab)
+        #expect(session.humanBrowsingTab?.viewport.fixedSize == nil)
+        let blocked = await session.execute(BrowserCommand(sessionID: session.sessionID, tabID: other,
+            action: .observe(cursor: nil)), control: lease)
+        #expect(blocked.status == .needsUser)
+        let newTab = try #require(session.createHumanBrowsingTab())
+        #expect(session.activeTabID == modelTab && session.humanBrowsingTabID == newTab)
+        #expect(session.releaseModelControl(controlID: lease.id, runID: lease.runID) == .released)
+        #expect(session.activeTabID == newTab && session.humanBrowsingTabID == nil)
+    }
+
+    private func startLoopbackListener(_ listener: NWListener, on queue: DispatchQueue) async throws -> NWEndpoint.Port {
+        let (startup, state) = AsyncStream<Bool>.makeStream()
+        listener.stateUpdateHandler = {
+            switch $0 {
+            case .ready: state.yield(true); state.finish()
+            case .failed, .cancelled: state.finish()
+            default: break
+            }
+        }
+        listener.start(queue: queue)
+        queue.asyncAfter(deadline: .now() + 5) { state.finish() }
+        var readiness = startup.makeAsyncIterator()
+        let started = await readiness.next()
+        try #require(started == true, "The loopback listener did not reach its ready state")
+        let port = try #require(listener.port)
+        try #require(port.rawValue > 0, "The ready listener did not receive an assigned port")
+        return port
+    }
+
+    @Test("System browsing opens an ordinary GET externally and keeps the real popup form method and body in WebKit")
+    func systemBrowserPreferencePreservesPopupFormPost() async throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        let listener = try NWListener(using: parameters)
+        let queue = DispatchQueue(label: "org.floeagent.test.popup-form")
+        let exchanges = OSAllocatedUnfairLock(initialState: [String]())
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: queue)
+            Self.echoPopupForm(connection, received: Data()) { entry in
+                exchanges.withLock { $0.append(entry) }
+            }
+        }
+        defer { listener.cancel() }
+        let port = try await startLoopbackListener(listener, on: queue)
+        let endpoint = try #require(URL(string: "http://127.0.0.1:\(port.rawValue)/form"))
+        let parentURL = endpoint.deletingLastPathComponent().appendingPathComponent("parent")
+
+        let center = makeCenter()
+        var external: [URL] = []
+        let (session, parentID, _) = try isolatedSession(owner: UUID(), center: center, linkOpenBehavior: .systemBrowser,
+                                                         openSystemURL: { external.append($0) })
+        defer { session.release(); try? FileManager.default.removeItem(at: session.artifactDirectory) }
+        let parent = try #require(session.activeWebView)
+        let windowScenes: [UIWindowScene] = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let foregroundScene: UIWindowScene? = windowScenes.first { candidate in
+            candidate.activationState == .foregroundActive || candidate.activationState == .foregroundInactive
+        }
+        let scene = try #require(foregroundScene)
+        let window = UIWindow(windowScene: scene)
+        let controller = UIViewController()
+        window.rootViewController = controller
+        window.isHidden = false
+        let mount = BrowserPageMount(frame: controller.view.bounds)
+        mount.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        controller.view.addSubview(mount)
+        let presentation = UUID()
+        let windows = PopupFormWindowObserver(session: session, mount: mount, presentation: presentation)
+        defer { mount.detach(); window.isHidden = true; withExtendedLifetime(windows) {} }
+        mount.configure(tab: session.activeTab, id: presentation, readOnly: false, priority: 0, active: true)
+        window.layoutIfNeeded()
+        try #require(parent.window === window && mount.ownsPage && !mount.bounds.isEmpty)
+        parent.uiDelegate = windows
+        @MainActor func waitFor(_ phase: String, _ condition: @MainActor () -> Bool) async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+            while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+            let tabs = session.tabs.map { tab in
+                let lifecycle = tab.events.filter { $0.method.hasPrefix("Page.") || $0.method == "Network.loadingFailed" }
+                    .map { $0.method + ($0.detail.map { ": " + $0 } ?? "") }
+                return "\(tab.webView.url?.path ?? "-") mounted=\(tab.webView.window === window) loading=\(tab.webView.isLoading) events=\(lifecycle)"
+            }
+            let wire = exchanges.withLock { $0 }
+            try #require(condition(), Comment(rawValue: "\(phase): windows=\(windows.entries) external=\(external.map(\.path)) wire=\(wire) tabs=\(tabs) surface=\(session.surfaceState)"))
+        }
+        parent.load(URLRequest(url: parentURL))
+        try await waitFor("loading the HTTP parent form") { parent.url == parentURL && parent.title == "Popup form" && !parent.isLoading }
+        session.beginUserTakeover(reason: nil)
+        _ = try await parent.evaluateJavaScript("window.open('/ordinary', 'floeGet'); true")
+        try await waitFor("opening the GET externally") { external.count == 1 }
+        #expect(external == [endpoint.deletingLastPathComponent().appendingPathComponent("ordinary")])
+        _ = try await parent.evaluateJavaScript("document.getElementById('submit-form').click(); true")
+        try await waitFor("creating the POST child") { session.tabs.count == 2 && session.activeTab?.openerID == parentID }
+        try await waitFor("receiving the POST body") { exchanges.withLock { $0.contains("received POST /form fixture=retain+this") } }
+        let child = try #require(session.activeWebView)
+        try #require(child.window === window && mount.ownsPage)
+        try await waitFor("sending the complete HTTP response") { exchanges.withLock { $0.contains("sent POST /form") } }
+        try await waitFor("loading the POST response in the child") {
+            child.url == endpoint && !child.isLoading && session.activeTab?.events.contains(where: { $0.method == "Page.loadEventFired" }) == true
+        }
+        let echoed = try await child.evaluateJavaScript("document.readyState === 'complete' && document.getElementById('receipt')?.textContent") as? String
+        #expect(echoed == "POST\nfixture=retain+this" && external.count == 1)
+    }
+
+    /// Observe the real callback and return the production delegate's exact decision.
+    @MainActor private final class PopupFormWindowObserver: NSObject, WKUIDelegate {
+        let session: BrowserTaskSession
+        let mount: BrowserPageMount
+        let presentation: UUID
+        var entries: [String] = []
+        init(session: BrowserTaskSession, mount: BrowserPageMount, presentation: UUID) {
+            self.session = session
+            self.mount = mount
+            self.presentation = presentation
+        }
+        func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                     for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+            let result = session.webView(webView, createWebViewWith: configuration, for: navigationAction, windowFeatures: windowFeatures)
+            let request = navigationAction.request
+            entries.append("\(request.httpMethod ?? "-") \(request.url?.path ?? "-") type=\(navigationAction.navigationType.rawValue) child=\(result != nil)")
+            if let result, let tab = session.activeTab, tab.webView === result {
+                mount.configure(tab: tab, id: presentation, readOnly: false, priority: 0, active: true)
+            }
+            return result
+        }
+    }
+
+    /// Serve the opener and the form response on the same HTTP origin.
+    private nonisolated static func echoPopupForm(_ connection: NWConnection, received: Data,
+                                                   record: @escaping @Sendable (String) -> Void) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { chunk, _, complete, error in
+            var data = received
+            if let chunk { data.append(chunk) }
+            guard data.count < 32_768, error == nil else { connection.cancel(); return }
+            if let end = data.range(of: Data("\r\n\r\n".utf8)),
+               let headers = String(data: data[..<end.lowerBound], encoding: .utf8) {
+                let lines = headers.components(separatedBy: "\r\n")
+                let length = lines.first(where: { $0.lowercased().hasPrefix("content-length:") })
+                    .flatMap { Int($0.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)) } ?? 0
+                let body = data[end.upperBound...]
+                let firstLine = lines.first?.split(separator: " ") ?? []
+                if length >= 0, body.count >= length, firstLine.count >= 2 {
+                    let method = firstLine[0], path = firstLine[1]
+                    let payload = String(decoding: body.prefix(length), as: UTF8.self)
+                    record("received \(method) \(path) \(payload)")
+                    let parent = method == "GET" && path == "/parent"
+                    let receipt = (String(method) + "\n" + payload)
+                        .replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
+                        .replacingOccurrences(of: ">", with: "&gt;")
+                    let text = parent ? """
+                        <!doctype html><title>Popup form</title>
+                        <form action="/form" method="post" target="floePost">
+                        <input name="fixture" value="retain this"><button id="submit-form" type="submit">Submit</button></form>
+                        """ : "<!doctype html><title>Form response</title><pre id='receipt'>\(receipt)</pre>"
+                    let response = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(text.utf8.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n" + text
+                    connection.send(content: Data(response.utf8), contentContext: .finalMessage, isComplete: true,
+                        completion: .contentProcessed { error in
+                            if let error { record("send failed \(method) \(path): \(error)") }
+                            else { record("sent \(method) \(path)") }
+                            connection.cancel()
+                        })
+                    return
+                }
+            }
+            if complete { connection.cancel() }
+            else { echoPopupForm(connection, received: data, record: record) }
+        }
     }
 
     @Test("An in-flight click taken over is withheld, never replayed, and the page settles once")
@@ -1377,6 +2650,10 @@ struct BrowserTaskSessionTests {
         center.takeControl()
         #expect(session.isUserControlling)
         #expect(session.takeoverPending)
+        session.finishTakeoverIfIdle()
+        #expect(session.takeoverPending)
+        #expect(!session.reloadFromUser())
+        #expect(session.activeWebView?.isUserInteractionEnabled == false)
 
         let output = try await clicking.value
         #expect(output.contains("\"status\":\"needsUser\""), Comment(rawValue: output))
@@ -1442,6 +2719,68 @@ struct BrowserTaskSessionTests {
         #expect(session.isUserControlling)
     }
 
+    @Test("Moving to other tools releases the current model lease and leaves the tab open")
+    func idleReleasePreservesOpenTabsAndHumanControl() async throws {
+        let center = makeCenter(), owner = UUID(), runID = UUID()
+        center.bind(to: owner)
+        defer { center.discard(conversationID: owner) }
+        let registry = makeRegistry(center)
+        let ctx = context(for: owner, runID: runID)
+        _ = try await run(registry, "browser.tabs", "{}", as: ctx)
+        let session = try #require(center.session(for: owner))
+        let tabs = session.tabs.map(\.id)
+        let lease = try #require(session.modelControl)
+        center.releaseIdlePage(conversationID: owner, runID: UUID())
+        #expect(session.modelControl == lease)
+        center.releaseIdlePage(conversationID: owner, runID: runID)
+        #expect(!session.isModelActive && session.tabs.map(\.id) == tabs)
+        _ = try await run(registry, "browser.tabs", "{}", as: ctx)
+        center.takeControl()
+        center.releaseIdlePage(conversationID: owner, runID: runID)
+        #expect(session.isUserControlling && session.tabs.map(\.id) == tabs)
+    }
+
+    @Test("Only in-flight browser work is presented, even while the run retains control")
+    func idleLeaseDoesNotDisplayActivity() async throws {
+        let center = makeCenter(), owner = UUID(), runID = UUID()
+        center.bind(to: owner)
+        defer { center.discard(conversationID: owner) }
+        let registry = makeRegistry(center)
+        _ = try await run(registry, "browser.tabs", "{}", as: context(for: owner, runID: runID))
+        let session = try #require(center.session(for: owner))
+        let lease = try #require(session.modelControl)
+        #expect(session.visibleModelActivity == nil)
+        let first = session.beginVisibleOperation(.scrolling, lease: lease)
+        let second = session.beginVisibleOperation(.downloading, lease: lease)
+        session.endVisibleOperation(first)
+        #expect(session.visibleModelActivity == .downloading)
+        session.endVisibleOperation(second)
+        #expect(session.visibleModelActivity == nil)
+        #expect(session.modelControl == lease)
+        let pending = session.beginVisibleOperation(.observing, lease: lease)
+        center.takeControl()
+        #expect(session.visibleModelActivity == nil)
+        session.endVisibleOperation(pending)
+    }
+
+    @Test("A recovered return comment cannot launch a new turn or enter a different run")
+    func recoveredBrowserCommentKeepsItsTargetRun() async throws {
+        let environment = AppEnvironment.preview(), owner = UUID(), run = UUID(), id = UUID()
+        try await environment.database.migrate()
+        try await environment.conversationStore.saveConversation(.init(id: owner, title: "Handoff", createdAt: Date(), updatedAt: Date()))
+        try await environment.runStore.saveRun(.init(id: run, conversationID: owner, state: "executing", goal: "Return", startedAt: Date()))
+        let store = environment.runningInputStore
+        try await store.upsert(.init(id: id, conversationID: owner, targetRunID: run, content: "Use this tab",
+            mode: .steer, status: .steerPending, executionMode: "browserReturnComment"))
+        try await store.recoverTransientInputs()
+        #expect(try await store.claimNextQueued(conversationID: owner) == nil)
+        #expect(try await store.beginSteerPromotion(id: id, expectedRunID: UUID()) == nil)
+        #expect(try await store.beginSteerPromotion(id: id, expectedRunID: run)?.targetRunID == run)
+        try await store.cancelPendingSteer(id: id, owner: owner, runID: run)
+        #expect(try await store.input(id: id)?.status == .cancelled)
+        try await environment.conversationStore.deleteConversation(id: owner)
+    }
+
     @Test("Repeated and stale release tokens never unlock a newer holding period")
     func staleReleaseCannotUnlockNewerHoldingPeriod() async throws {
         let center = makeCenter()
@@ -1491,7 +2830,7 @@ struct BrowserTaskSessionTests {
             "{\"action\":\"requestUser\",\"reason\":\"Enter the code shown on the page\"}",
             as: child
         )
-        #expect(panel.contains("The user controls this task's browser"), Comment(rawValue: panel))
+        #expect(panel.contains("Human interaction was requested for this task's browser"), Comment(rawValue: panel))
         let receipt = try #require(center.handoff(for: owner))
         #expect(receipt.runID == parentRun)
 
@@ -1908,6 +3247,437 @@ struct BrowserTaskSessionTests {
         ))
         #expect(text.status == .ok, Comment(rawValue: text.message ?? "text failed"))
         #expect(try #require(text.textPage).text.contains("Alpha beta gamma."))
+    }
+
+    // MARK: - Durable page restore (process relaunch)
+
+    private func makeRestoreFiles(directory: URL) throws -> (handoffURL: URL, snapshotURL: URL) {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return (
+            directory.appendingPathComponent("BrowserHandoffs.json"),
+            directory.appendingPathComponent("BrowserTaskSnapshots.json")
+        )
+    }
+
+    private func restoreCenter(_ files: (handoffURL: URL, snapshotURL: URL)) -> BrowserSessionCenter {
+        BrowserSessionCenter(durableHandoffs: false, handoffStoreURL: files.handoffURL, snapshotStoreURL: files.snapshotURL)
+    }
+
+    private func load(
+        _ html: String,
+        at baseURL: URL,
+        tab: UUID,
+        in session: BrowserTaskSession,
+        registry: ToolRunnerRegistry,
+        context: ToolContext
+    ) async throws -> [String: Any] {
+        let webView = try #require(session.tabs.first(where: { $0.id == tab })?.webView)
+        webView.loadHTMLString(html, baseURL: baseURL)
+        let waited = try await run(
+            registry,
+            "browser.wait",
+            "{\"tabID\":\"\(tab)\",\"condition\":\"load\",\"timeoutMilliseconds\":10000}",
+            as: context
+        )
+        #expect(waited.contains("\"status\":\"ok\""), Comment(rawValue: waited))
+        return try page(waited)
+    }
+
+    @Test("A rebuilt center restores committed GET pages in saved tab order and selection with a fresh identity")
+    func rebuiltCenterRestoresCommittedPagesOrderSelectionAndFreshIdentity() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("browser-restore-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let files = try makeRestoreFiles(directory: directory)
+        var center: BrowserSessionCenter? = restoreCenter(files)
+        let owner = UUID()
+        center?.bind(to: owner)
+        let session = try #require(center?.session(for: owner))
+        let registry = makeRegistry(center!)
+        let ctx = context(for: owner)
+        let tab1 = try #require(session.activeTabID)
+        let base1 = URL(string: "https://restore.fixture/first")!
+        try await load(fixturePage("alpha"), at: base1, tab: tab1, in: session, registry: registry, context: ctx)
+        let tab2 = try #require(center?.createTab())
+        let base2 = URL(string: "https://restore.fixture/second")!
+        try await load(fixturePage("beta"), at: base2, tab: tab2, in: session, registry: registry, context: ctx)
+        center?.activate(tab2)
+        let page = try await observe(tab: tab2, registry: registry, context: ctx)
+        let oldDocument = try #require(page["documentID"] as? String)
+        // A durable human-takeover receipt bound to the pre-restart session.
+        center?.takeControl(runID: UUID())
+        let oldReceipt = try #require(center?.handoff)
+        center?.flushBrowserSnapshots()
+        #expect(FileManager.default.fileExists(atPath: files.snapshotURL.path))
+        let oldSessionID = session.sessionID
+
+        // Process end: release the center and every process-local session.
+        center = nil
+
+        let rebuilt = restoreCenter(files)
+        rebuilt.bind(to: owner)
+        let restored = try #require(rebuilt.session(for: owner))
+        #expect(restored !== session)
+        #expect(restored.sessionID != oldSessionID)
+        #expect(restored.tabs.map(\.id) == [tab1, tab2])
+        #expect(restored.activeTabID == tab2)
+        #expect(restored.restoreInProgress)
+        // Each restored tab keeps its validated pageURL from the start.
+        #expect(restored.tabs.first(where: { $0.id == tab2 })?.restorableURL == base2)
+
+        // The pre-restart receipt can never claim the replacement session.
+        #expect(rebuilt.handoff?.sessionID == oldReceipt.sessionID)
+        #expect(rebuilt.handoff?.sessionID != restored.sessionID)
+        #expect(!restored.isUserControlling && restored.modelControl == nil)
+
+        // Recovery targets the exact original run and still cannot hand the
+        // new page to anyone.
+        var recovered = 0
+        rebuilt.deliverHandoff = { receipt, resume in
+            #expect(receipt.id == oldReceipt.id && !resume)
+            recovered += 1
+            return false
+        }
+        await rebuilt.recoverHandoff(conversationID: owner, runID: UUID())
+        #expect(recovered == 0)
+        await rebuilt.recoverHandoff(conversationID: owner, runID: oldReceipt.runID!)
+        #expect(recovered == 1)
+        #expect(!restored.isUserControlling && restored.modelControl == nil)
+
+        // An offline replay fails but must not erase the durable snapshot.
+        // (Very slow DNS can keep the replay pending past the bounded wait;
+        // the snapshot assertions below hold in either state.)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while restored.restoreInProgress && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        rebuilt.flushBrowserSnapshots()
+        let persisted = try JSONDecoder().decode(
+            [BrowserTaskPageSnapshot].self, from: Data(contentsOf: files.snapshotURL)
+        )
+        let entry = try #require(persisted.first(where: { $0.conversationID == owner }))
+        #expect(entry.tabs.map(\.id) == [tab1, tab2])
+        #expect(entry.selectedTabID == tab2)
+        #expect(entry.tabs.first(where: { $0.id == tab2 })?.pageURL == base2)
+
+        // Old DOM references and the old session identity are stale.
+        let staleSession = await rebuilt.execute(
+            BrowserCommand(sessionID: oldSessionID, tabID: tab1, expectedDocumentID: oldDocument, action: .observe(cursor: nil)),
+            in: owner)
+        #expect(staleSession.status == .stale && staleSession.error?.code == "session")
+        let staleDocument = await rebuilt.execute(
+            BrowserCommand(sessionID: restored.sessionID, tabID: tab1, expectedDocumentID: oldDocument, action: .observe(cursor: nil)),
+            in: owner)
+        #expect(staleDocument.status == .stale && staleDocument.error?.code == "document")
+
+        // The first real model call observes the page again after its commit.
+        let restoredWeb = try #require(restored.tabs.first(where: { $0.id == tab2 })?.webView)
+        restoredWeb.loadHTMLString(fixturePage("beta"), baseURL: base2)
+        let waited = await restored.execute(
+            BrowserCommand(sessionID: restored.sessionID, tabID: tab2, action: .wait(.load))
+        )
+        #expect(waited.status == .ok, Comment(rawValue: waited.message ?? "restored page did not load"))
+        let registry2 = makeRegistry(rebuilt)
+        let observed = try await run(registry2, "browser.observe", "{\"tabID\":\"\(tab2)\"}", as: context(for: owner))
+        #expect(observed.contains("ready-beta"), Comment(rawValue: observed))
+
+        // A fresh takeover binds to the restored session's identity.
+        rebuilt.takeControl(runID: UUID())
+        #expect(rebuilt.handoff?.sessionID == restored.sessionID)
+        rebuilt.discard(conversationID: owner)
+    }
+
+    @Test("Restored pages stay scoped to their exact task across a rebuild")
+    func restoredPagesStayScopedToTheirExactTask() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("browser-restore-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let files = try makeRestoreFiles(directory: directory)
+        var center: BrowserSessionCenter? = restoreCenter(files)
+        let ownerA = UUID(), ownerB = UUID()
+        center?.bind(to: ownerA)
+        let sessionA = try #require(center?.session(for: ownerA))
+        let registry = makeRegistry(center!)
+        let contextB = context(for: ownerB)
+        let baseA = URL(string: "https://restore.fixture/task-a")!
+        let a1 = try #require(sessionA.activeTabID)
+        try await load(fixturePage("alpha"), at: baseA, tab: a1, in: sessionA, registry: registry, context: context(for: ownerA))
+        _ = try await run(registry, "browser.tabs", "{}", as: contextB)
+        let sessionB = try #require(center?.session(for: ownerB))
+        let baseB = URL(string: "https://restore.fixture/task-b")!
+        let b1 = try #require(sessionB.activeTabID)
+        try await load(fixturePage("beta"), at: baseB, tab: b1, in: sessionB, registry: registry, context: contextB)
+        center?.flushBrowserSnapshots()
+        let persisted = try JSONDecoder().decode(
+            [BrowserTaskPageSnapshot].self, from: Data(contentsOf: files.snapshotURL)
+        )
+        #expect(Set(persisted.map(\.conversationID)) == [ownerA, ownerB])
+        center = nil
+
+        let rebuilt = restoreCenter(files)
+        rebuilt.bind(to: ownerA)
+        let restoredA = try #require(rebuilt.session(for: ownerA))
+        #expect(restoredA.tabs.map(\.id) == [a1])
+        // The other task is untouched until its own bind.
+        #expect(rebuilt.session(for: ownerB) == nil)
+        rebuilt.bind(to: ownerB)
+        let restoredB = try #require(rebuilt.session(for: ownerB))
+        #expect(restoredB !== restoredA)
+        #expect(restoredB.tabs.map(\.id) == [b1])
+        #expect(restoredA.tabs.map(\.id) == [a1])
+        #expect(restoredB.tabs.first?.restorableURL == baseB)
+        // A task that never browsed restores as the honest blank default.
+        let ownerC = UUID()
+        rebuilt.bind(to: ownerC)
+        let blankC = try #require(rebuilt.session(for: ownerC))
+        #expect(blankC.tabs.count == 1 && blankC.tabs[0].restorableURL == nil)
+        rebuilt.discard(conversationID: ownerA)
+        rebuilt.discard(conversationID: ownerB)
+        rebuilt.discard(conversationID: ownerC)
+    }
+
+    @Test("Deleting a task deletes its restorable pages before any rebuild")
+    func deletingTaskRemovesItsRestorablePages() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("browser-restore-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let files = try makeRestoreFiles(directory: directory)
+        var center: BrowserSessionCenter? = restoreCenter(files)
+        let owner = UUID()
+        center?.bind(to: owner)
+        let session = try #require(center?.session(for: owner))
+        let registry = makeRegistry(center!)
+        let tab = try #require(session.activeTabID)
+        try await load(
+            fixturePage("alpha"),
+            at: URL(string: "https://restore.fixture/delete-me")!,
+            tab: tab,
+            in: session,
+            registry: registry,
+            context: context(for: owner)
+        )
+        center?.flushBrowserSnapshots()
+        // Archive/delete path: the center drops the owner and its snapshot together.
+        center?.discard(conversationID: owner)
+        let afterDelete = try JSONDecoder().decode(
+            [BrowserTaskPageSnapshot].self, from: Data(contentsOf: files.snapshotURL)
+        )
+        #expect(!afterDelete.contains(where: { $0.conversationID == owner }))
+        center = nil
+
+        let rebuilt = restoreCenter(files)
+        rebuilt.bind(to: owner)
+        let blank = try #require(rebuilt.session(for: owner))
+        #expect(blank.tabs.count == 1 && blank.activeTabID != nil)
+        rebuilt.discard(conversationID: owner)
+    }
+
+    @Test("Closing tabs updates the persisted restore state on the same center")
+    func closingTabsUpdatesThePersistedRestoreState() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("browser-restore-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let files = try makeRestoreFiles(directory: directory)
+        let center = restoreCenter(files)
+        let owner = UUID()
+        center.bind(to: owner)
+        defer { center.discard(conversationID: owner) }
+        let session = try #require(center.session(for: owner))
+        let registry = makeRegistry(center)
+        let tab1 = try #require(session.activeTabID)
+        try await load(fixturePage("alpha"), at: URL(string: "https://restore.fixture/keep")!,
+                       tab: tab1, in: session, registry: registry, context: context(for: owner))
+        let tab2 = try #require(center.createTab())
+        try await load(fixturePage("beta"), at: URL(string: "https://restore.fixture/drop")!,
+                       tab: tab2, in: session, registry: registry, context: context(for: owner))
+        center.flushBrowserSnapshots()
+        center.close(tab2)
+        center.flushBrowserSnapshots()
+        var persisted = try JSONDecoder().decode(
+            [BrowserTaskPageSnapshot].self, from: Data(contentsOf: files.snapshotURL)
+        )
+        let entry = try #require(persisted.first(where: { $0.conversationID == owner }))
+        #expect(entry.tabs.map(\.id) == [tab1])
+        // Closing the last tab blanks it honestly and removes the restore entry.
+        center.close(tab1)
+        center.flushBrowserSnapshots()
+        persisted = try JSONDecoder().decode(
+            [BrowserTaskPageSnapshot].self, from: Data(contentsOf: files.snapshotURL)
+        )
+        #expect(!persisted.contains(where: { $0.conversationID == owner }))
+    }
+
+    @Test("Binding with prepareSession false selects only; the surface prepares the session")
+    func bindingWithoutPreparationSelectsOnlyUntilTheSurfacePrepares() async throws {
+        let center = makeCenter()
+        let owner = UUID()
+        center.bind(to: owner, prepareSession: false)
+        #expect(center.conversationID == owner)
+        #expect(center.session(for: owner) == nil)
+        #expect(center.tabs.isEmpty)
+        let session = center.prepareVisibleSession()
+        #expect(session != nil)
+        #expect(center.session(for: owner) === session)
+        #expect(session?.tabs.count == 1)
+        // The default path keeps preparing eagerly for existing callers.
+        let other = UUID()
+        center.bind(to: other)
+        #expect(center.session(for: other) != nil)
+        // Re-binding the prepared conversation is a no-op.
+        center.bind(to: owner, prepareSession: false)
+        #expect(center.session(for: owner) === session)
+        center.discard(conversationID: owner)
+        center.discard(conversationID: other)
+    }
+
+    @Test("A restored task with prepareSession false replays only when the surface prepares it")
+    func durableRestoreWaitsForTheSurfaceWithPrepareSessionFalse() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("browser-restore-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let files = try makeRestoreFiles(directory: directory)
+        var center: BrowserSessionCenter? = restoreCenter(files)
+        let owner = UUID()
+        center?.bind(to: owner)
+        let session = try #require(center?.session(for: owner))
+        let registry = makeRegistry(center!)
+        let tab = try #require(session.activeTabID)
+        let base = URL(string: "https://restore.fixture/deferred")!
+        try await load(fixturePage("alpha"), at: base, tab: tab, in: session, registry: registry, context: context(for: owner))
+        center?.flushBrowserSnapshots()
+        center = nil
+
+        let rebuilt = restoreCenter(files)
+        rebuilt.bind(to: owner, prepareSession: false)
+        #expect(rebuilt.conversationID == owner)
+        #expect(rebuilt.session(for: owner) == nil)
+        let restored = rebuilt.prepareVisibleSession()
+        #expect(restored?.tabs.map(\.id) == [tab])
+        #expect(restored?.restoreInProgress == true)
+        rebuilt.discard(conversationID: owner)
+    }
+
+    @Test("A resumed model can reopen saved tabs before the browser panel mounts")
+    func resumedRunRestoresSavedTabsBeforeUserOpensPanel() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("browser-restore-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let files = try makeRestoreFiles(directory: directory)
+        let owner = UUID()
+        let tabs = ["first", "second"].map {
+            BrowserTaskPageSnapshot.Tab(id: UUID(), pageURL: URL(string: "https://restore.invalid/\($0)")!)
+        }
+        let snapshot = BrowserTaskPageSnapshot(
+            conversationID: owner, tabs: tabs, selectedTabID: tabs[1].id, savedAt: Date()
+        )
+        try JSONEncoder().encode([snapshot]).write(to: files.snapshotURL, options: .atomic)
+
+        let center = restoreCenter(files)
+        center.bind(to: owner, prepareSession: false)
+        let control = try center.beginModelControl(conversationID: owner, runID: UUID())
+        #expect(control.session.tabs.map(\.id) == tabs.map(\.id))
+        #expect(control.session.activeTabID == tabs[1].id)
+        control.session.close(tabs[0].id)
+        center.flushBrowserSnapshots()
+        let saved = try JSONDecoder().decode([BrowserTaskPageSnapshot].self, from: Data(contentsOf: files.snapshotURL))
+        #expect(saved.first?.tabs == [tabs[1]])
+        center.discard(conversationID: owner)
+    }
+
+    @Test("Restore policy admits only plain public GET pages")
+    func restorePolicyAdmitsOnlyPlainPublicPages() {
+        #expect(BrowserURLPolicy.isRestorablePageURL(URL(string: "https://example.com/docs/page?lang=swift")!))
+        #expect(BrowserURLPolicy.isRestorablePageURL(URL(string: "http://example.com/")!))
+        #expect(!BrowserURLPolicy.isRestorablePageURL(URL(string: "https://user:pass@example.com/")!))
+        #expect(!BrowserURLPolicy.isRestorablePageURL(URL(string: "https://example.com/cb?code=secret&state=xyz")!))
+        #expect(!BrowserURLPolicy.isRestorablePageURL(URL(string: "https://example.com/cb#access_token=secret&token_type=bearer")!))
+        #expect(!BrowserURLPolicy.isRestorablePageURL(URL(string: "https://example.com/#/callback?%61ccess_token=secret")!))
+        #expect(!BrowserURLPolicy.isRestorablePageURL(URL(string: "https://example.com/file?X-Amz-Signature=secret")!))
+        #expect(!BrowserURLPolicy.isRestorablePageURL(URL(string: "http://127.0.0.1:8080/preview")!))
+        #expect(!BrowserURLPolicy.isRestorablePageURL(URL(string: "http://0x7f.0.0.1/preview")!))
+        #expect(!BrowserURLPolicy.isRestorablePageURL(URL(string: "http://service.internal./preview")!))
+        #expect(!BrowserURLPolicy.isRestorablePageURL(URL(string: "http://192.168.1.10/router")!))
+        #expect(!BrowserURLPolicy.isRestorablePageURL(URL(string: "http://intranet/dashboard")!))
+        #expect(!BrowserURLPolicy.isRestorablePageURL(URL(string: "http://[fd00::1]/local")!))
+        #expect(!BrowserURLPolicy.isRestorablePageURL(URL(string: "about:blank")!))
+        #expect(!BrowserURLPolicy.isRestorablePageURL(URL(string: "data:text/html,hi")!))
+        let long = "https://example.com/" + String(repeating: "a", count: 4096)
+        #expect(!BrowserURLPolicy.isRestorablePageURL(URL(string: long)!))
+    }
+
+    @Test("Form-committed documents never become restorable")
+    func formCommittedDocumentsNeverBecomeRestorable() {
+        let publicURL = URL(string: "https://example.com/form-result")!
+        #expect(BrowserTaskSession.restorableCommitURL(loadURL: publicURL, formSubmission: false) == publicURL)
+        #expect(BrowserTaskSession.restorableCommitURL(loadURL: publicURL, formSubmission: true) == nil)
+        #expect(BrowserTaskSession.restorableCommitURL(
+            loadURL: URL(string: "http://127.0.0.1:9000/x")!, formSubmission: false) == nil)
+        #expect(BrowserTaskSession.restorableCommitURL(loadURL: nil, formSubmission: false) == nil)
+    }
+
+    @Test("A corrupt snapshot file is ignored and replaced on the next flush")
+    func corruptSnapshotFileIsIgnored() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("browser-restore-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let files = try makeRestoreFiles(directory: directory)
+        try "not json".write(to: files.snapshotURL, atomically: true, encoding: .utf8)
+        let center = restoreCenter(files)
+        let owner = UUID()
+        center.bind(to: owner)
+        #expect(center.session(for: owner) != nil)
+        center.flushBrowserSnapshots()
+        let data = try Data(contentsOf: files.snapshotURL)
+        _ = try JSONDecoder().decode([BrowserTaskPageSnapshot].self, from: data)
+        center.discard(conversationID: owner)
+    }
+
+    @Test("Snapshot loading clamps tab counts, drops unsafe URLs and bounds the task set")
+    func snapshotLoadingClampsTabsAndDropsUnsafeURLs() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("browser-restore-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let files = try makeRestoreFiles(directory: directory)
+        let owner = UUID()
+        let longURL = URL(string: "https://example.com/" + String(repeating: "a", count: 5000))!
+        let crafted = BrowserTaskPageSnapshot(
+            conversationID: owner,
+            tabs: (0..<8).map {
+                BrowserTaskPageSnapshot.Tab(id: UUID(), pageURL: URL(string: "https://example.com/page/\($0)")!)
+            } + [
+                BrowserTaskPageSnapshot.Tab(id: UUID(), pageURL: longURL),
+                BrowserTaskPageSnapshot.Tab(id: UUID(), pageURL: URL(string: "http://192.168.1.1/")!),
+                BrowserTaskPageSnapshot.Tab(id: UUID(), pageURL: URL(string: "http://intranet/")!)
+            ],
+            selectedTabID: nil,
+            savedAt: Date()
+        )
+        try JSONEncoder().encode([crafted]).write(to: files.snapshotURL, options: .atomic)
+        let center = restoreCenter(files)
+        center.bind(to: owner)
+        let session = try #require(center.session(for: owner))
+        #expect(session.tabs.count == BrowserTaskPageSnapshot.maximumTabs)
+        center.discard(conversationID: owner)
+
+        // The on-disk store is bounded to the most recent tasks.
+        let many = (0..<BrowserTaskPageSnapshot.maximumSnapshots + 6).map { index in
+            BrowserTaskPageSnapshot(
+                conversationID: UUID(),
+                tabs: [BrowserTaskPageSnapshot.Tab(
+                    id: UUID(),
+                    pageURL: URL(string: "https://example.com/task/\(index)")!
+                )],
+                selectedTabID: nil,
+                savedAt: Date().addingTimeInterval(TimeInterval(-index))
+            )
+        }
+        try JSONEncoder().encode(many).write(to: files.snapshotURL, options: .atomic)
+        let bounded = restoreCenter(files)
+        bounded.flushBrowserSnapshots()
+        let stored = try JSONDecoder().decode(
+            [BrowserTaskPageSnapshot].self, from: Data(contentsOf: files.snapshotURL)
+        )
+        #expect(stored.count == BrowserTaskPageSnapshot.maximumSnapshots)
     }
 
 }

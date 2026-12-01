@@ -4,10 +4,12 @@ import SwiftUI
 import UniformTypeIdentifiers
 import FloeCore
 import FloeGameCore
+import FloeGameBuildKit
 import FloeGameAuthoring
 import FloeGameAuthoringUI
 import FloeGameIDEBridge
 import FloeGameProjectFlow
+import FloeGameRunKit
 import FloeGameStarterKit
 import FloeGameAppIntegration
 import FloeWorkspace
@@ -21,10 +23,12 @@ struct GameProjectSpaceScreen: View {
     @EnvironmentObject private var environment: AppEnvironment
     @Environment(\.dismiss) private var dismiss
     @State private var session: GameWorkspaceSession?
+    @State private var openedCopy: PersonalContentRecord?
     @State private var error: String?
     @State private var notice: String?
     @State private var loading = true
     @State private var pending: GameProjectOverviewAction?
+    @State private var playProgress = ""
     @State private var showingAssistant = false
     @State private var engineQuestion: ThreadComposerInput?
     @State private var showingQuickEdit = false
@@ -32,6 +36,12 @@ struct GameProjectSpaceScreen: View {
     @State private var showingDeploymentAssets = false
     @State private var showingHistory = false
     @State private var showingImporter = false
+    @State private var showingProjectSetup = false
+    @State private var requestedSetupAction: GameProjectOverviewAction?
+    @State private var confirmedSetupAction: GameProjectOverviewAction?
+    @State private var importAfterSetup = false
+    @State private var assistantAfterSetup = false
+    @State private var manualPromptAfterSetup: GameManualSelectionPrompt?
     @State private var showingEngineChange = false
     @State private var showingCreateStarter = false
     @State private var ideRequest: GameIDEOpenRequest?
@@ -62,19 +72,26 @@ struct GameProjectSpaceScreen: View {
                     }
                 }
             }
-            .navigationTitle(record.title)
+            .navigationTitle((openedCopy ?? record).title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(IDELanguageRunText.t("完成", "Done")) { dismiss() }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    if let session, !session.project.project.files.isEmpty {
+                        Button { perform(.play, session: session) } label: {
+                            Label(IDELanguageRunText.t("运行", "Run"), systemImage: "play.fill")
+                        }
+                        .disabled(pending != nil)
+                        .accessibilityIdentifier("game.overview.play")
+                    }
                     Button(IDELanguageRunText.t("构建／导出", "Build / export"), systemImage: "shippingbox") {
                         showingBuild = true
-                    }.disabled(session == nil)
-                    Button(IDELanguageRunText.t("助手", "Assistant"), systemImage: "sparkles") {
-                        showingAssistant = true
-                    }.disabled(session == nil)
+                    }.disabled(session == nil || pending != nil || snapshot?.selectedEngine?.isImportOnly == true)
+                    if session != nil {
+                        projectMenu
+                    }
                 }
             }
             .task { await load() }
@@ -88,13 +105,22 @@ struct GameProjectSpaceScreen: View {
                     environment.gameWorkspaces.navigation.handler = nil
                 }
             }
-            .sheet(isPresented: $showingAssistant, onDismiss: { engineQuestion = nil }) {
-                if let session, let record = session.record {
+            .inspector(isPresented: $showingAssistant) {
+                // SwiftUI can retain a closed inspector's NavigationStack
+                // toolbar in the surrounding navigation bar. Remove the
+                // assistant content when hidden so its close action does not
+                // remain visible or accessible after the panel is dismissed.
+                if showingAssistant, let session, let record = session.record {
                     StudioAssistantView(record: record, composerInput: engineQuestion, onInputConsumed: { id in
                         if engineQuestion?.id == id { engineQuestion = nil }
                     }, onClose: { showingAssistant = false })
+                        .id(record.id)
+                        .inspectorColumnWidth(min: 320, ideal: 420, max: 520)
                         .environmentObject(environment)
                 }
+            }
+            .onChange(of: showingAssistant) { _, visible in
+                if !visible { engineQuestion = nil }
             }
             .fullScreenCover(isPresented: $showingQuickEdit) {
                 if let session {
@@ -115,6 +141,48 @@ struct GameProjectSpaceScreen: View {
                 if let session {
                     GameProjectHistoryScreen(session: session)
                         .environmentObject(environment)
+                }
+            }
+            .sheet(isPresented: $showingProjectSetup, onDismiss: {
+                requestedSetupAction = nil
+                if let action = confirmedSetupAction, let session {
+                    confirmedSetupAction = nil
+                    perform(action, session: session)
+                } else if importAfterSetup {
+                    importAfterSetup = false
+                    showingImporter = true
+                } else if assistantAfterSetup {
+                    assistantAfterSetup = false
+                    showingAssistant = true
+                } else if let prompt = manualPromptAfterSetup {
+                    manualPromptAfterSetup = nil
+                    manualSelectionPrompt = prompt
+                }
+            }) {
+                if let session {
+                    NavigationStack {
+                        ScrollView {
+                            VStack(spacing: 0) {
+                                if let error { noticeBar(error, failed: true) }
+                                if pending == .simpleEdit {
+                                    ProgressView(IDELanguageRunText.t("正在保存引擎选择…", "Saving engine selection…"))
+                                        .padding(.vertical, 8)
+                                }
+                                runtimeBanner(session)
+                                setupPanel(session)
+                                    .disabled(pending != nil)
+                            }
+                        }
+                            .navigationTitle(requestedSetupAction == .play
+                                ? IDELanguageRunText.t("选择要运行的游戏", "Choose a game to run")
+                                : IDELanguageRunText.t("游戏引擎", "Game engine"))
+                            .navigationBarTitleDisplayMode(.inline)
+                            .toolbar {
+                                ToolbarItem(placement: .cancellationAction) {
+                                    Button(IDELanguageRunText.t("完成", "Done")) { showingProjectSetup = false }
+                                }
+                            }
+                    }
                 }
             }
             .fullScreenCover(isPresented: $showingPlay) {
@@ -174,10 +242,10 @@ struct GameProjectSpaceScreen: View {
                     }
                 } message: { prompt in
                     Text(prompt.createsStarter
-                        ? IDELanguageRunText.t("会用这个引擎创建真实的起始文件。没有识别依据时，试玩和构建保持关闭，直到工程出现可识别标记。",
-                            "Real starter files will be created with this engine. Without recognized evidence, play and build stay closed until a marker appears.")
-                        : IDELanguageRunText.t("当前文件里没有识别到这个引擎的依据。选择会保存为手动未验证；检查、读取、编辑和历史保持可用，试玩和构建保持关闭。",
-                            "No marker for this engine was recognized in these files. The choice is saved as manual/unverified; inspect, read, edit and history stay available, while play and build stay closed."))
+                        ? IDELanguageRunText.t("会用这个引擎创建真实的起始文件。没有识别依据时，运行和构建保持关闭，直到工程出现可识别标记。",
+                            "Real starter files will be created with this engine. Without recognized evidence, run and build stay closed until a marker appears.")
+                        : IDELanguageRunText.t("当前文件里没有识别到这个引擎的依据。选择会保存为手动未验证；检查、读取、编辑和历史保持可用，运行和构建保持关闭。",
+                            "No marker for this engine was recognized in these files. The choice is saved as manual/unverified; inspect, read, edit and history stay available, while run and build stay closed."))
                 }
             .fileImporter(isPresented: $showingImporter,
                 allowedContentTypes: [.folder, .zip, .archive, .data, .item],
@@ -196,66 +264,147 @@ struct GameProjectSpaceScreen: View {
     @State private var ideRequestBox: IDEOpenBox?
 
     @ViewBuilder private func overview(_ session: GameWorkspaceSession) -> some View {
+        let presentation = content(session)
         VStack(spacing: 0) {
             if let error { noticeBar(error, failed: true) }
-            if let notice { noticeBar(notice, failed: false) }
-            runtimeBanner(session)
-            GameProjectSetupPanel(
+            else if let notice { noticeBar(notice, failed: false) }
+            if let issue = session.project.recognitionIssue {
+                HStack {
+                    Text(IDELanguageRunText.t("引擎识别失败：", "Engine detection failed: ") + issue)
+                        .font(.callout)
+                    Spacer()
+                    Button(IDELanguageRunText.t("重新识别", "Retry detection")) {
+                        Task { await refresh(session) }
+                    }
+                    .disabled(pending != nil || session.project.operationInProgress)
+                }
+                .padding(.horizontal)
+            }
+            if pending == .importProject {
+                importProgress
+            }
+            engineSummary(presentation.engineSummary)
+            GameProjectOverviewView(content: presentation, pendingAction: pending,
+                status: operationStatus, showEngineSummary: false, usesWorkspaceIDE: true,
+                onCreateStarter: { starterEngine = nil; starterError = nil; showingCreateStarter = true }) { action in
+                    perform(action, session: session)
+                }
+        }
+    }
+
+    private func setupPanel(_ session: GameWorkspaceSession) -> some View {
+        GameProjectSetupPanel(
                 snapshot: snapshot,
                 library: environment.gameWorkspaces.library,
                 proposal: session.project.pendingSelectionProposal,
                 proposalIsStale: session.project.isPendingSelectionProposalStale,
                 onRecognized: { root, engine in
+                    guard pending == nil else { return }
+                    error = nil
                     await select(session, root: root, engine: engine)
+                    if error == nil {
+                        confirmedSetupAction = requestedSetupAction
+                        showingProjectSetup = false
+                    }
                 },
                 onManual: { root, engine in
-                    manualSelectionPrompt = GameManualSelectionPrompt(
+                    manualPromptAfterSetup = GameManualSelectionPrompt(
                         root: root, engine: engine, createsStarter: false)
+                    showingProjectSetup = false
                 },
                 onStarter: { engine in
-                    manualSelectionPrompt = GameManualSelectionPrompt(
+                    manualPromptAfterSetup = GameManualSelectionPrompt(
                         root: nil, engine: engine, createsStarter: true)
+                    showingProjectSetup = false
                 },
                 onConfirmProposal: { proposal in
+                    error = nil
                     await confirmProposal(session, proposal)
+                    if error == nil, session.project.selectionSnapshot?.runSelection != nil {
+                        confirmedSetupAction = requestedSetupAction
+                        showingProjectSetup = false
+                    }
                 },
                 onDismissProposal: {
                     session.project.discardSelectionProposal()
                 },
                 onAskAI: {
                     engineQuestion = ThreadComposerInput(text: IDELanguageRunText.t(
-                        "请检查我导入的游戏文件，判断使用了哪个引擎，以及哪个文件夹是游戏根目录。请列出判断依据，有不确定的地方请指出。",
-                        "Inspect my imported game files. Which engine and project root do they use? Show the evidence and explain any uncertainty."
-                    ), attachments: [])
-                    showingAssistant = true
+                        "请检查我导入的游戏文件，判断游戏引擎和根目录，列出文件依据并提出可供我确认的建议；有不确定的地方请说明。",
+                        "Inspect my imported game files to identify the engine and project root. Show the file evidence and propose a choice for me to confirm; explain any uncertainty."
+                    ), attachments: [], sendImmediately: true)
+                    assistantAfterSetup = true
+                    showingProjectSetup = false
                 },
                 onImport: {
-                    showingImporter = true
+                    importAfterSetup = true
+                    showingProjectSetup = false
                 })
-            GameProjectOverviewView(content: content(session), pendingAction: pending,
-                status: status(session)) { action in
-                    perform(action, session: session)
+    }
+
+    private func engineSummary(_ summary: String) -> some View {
+        Button { showingProjectSetup = true } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "gamecontroller")
+                    .font(.body.weight(.medium)).foregroundStyle(.tint)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(IDELanguageRunText.t("游戏引擎", "Game engine"))
+                        .font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                    Text(summary)
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 }
-            Divider()
-            secondaryActions(session)
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 14).frame(minHeight: 58)
+            .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 14))
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .disabled(pending != nil)
+        .padding(.horizontal, 16).padding(.top, 8)
+        .accessibilityIdentifier("game.setup.open")
+    }
+
+    private var importProgress: some View {
+        HStack(alignment: .center, spacing: 12) {
+            ProgressView()
+            VStack(alignment: .leading, spacing: 2) {
+                Text(IDELanguageRunText.t("正在导入游戏", "Importing game"))
+                    .font(.subheadline.weight(.semibold))
+                Text(IDELanguageRunText.t("正在复制并检查文件，大型游戏可能需要一些时间。", "Copying and checking files. Large games may take a while."))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.tint.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
+        .padding(.horizontal, 16).padding(.top, 8)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("game.import.progress")
     }
 
     @ViewBuilder private func runtimeBanner(_ session: GameWorkspaceSession) -> some View {
         if let engine = session.project.selectionSnapshot?.selectedEngine
             ?? session.project.project.engine,
            let readiness = environment.gameWorkspaces.runtimeResources.readiness(for: engine) {
+            let installing = if case .installing = readiness.state { true } else { false }
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
                     Image(systemName: readiness.isReady
                           ? "checkmark.seal.fill" : "shippingbox")
                         .foregroundStyle(readiness.isReady ? Color.green : Color.orange)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(readiness.displayName).font(.callout.weight(.medium))
-                        Text(readiness.statusText).font(.caption).foregroundStyle(.secondary)
+                        Text(IDELanguageRunText.t("可选运行资源", "Optional runtime resources"))
+                            .font(.callout.weight(.medium))
+                        Text(installing ? readiness.statusText : readiness.isReady ? readiness.displayName : IDELanguageRunText.t(
+                            "部分工程需要额外资源；已包含运行文件的游戏可以直接运行。",
+                            "Some projects need extra resources; games with their own runtime can run directly."))
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    if resourceBusy {
+                    if resourceBusy || installing {
                         ProgressView(value: environment.gameWorkspaces.runtimeResources
                             .progress[readiness.packID] ?? 0)
                             .progressViewStyle(.linear)
@@ -310,17 +459,22 @@ struct GameProjectSpaceScreen: View {
     private func content(_ session: GameWorkspaceSession) -> GameProjectOverviewContent {
         let state = session.project.selectionSnapshot
         let project = session.project.project
-        let engineName = state?.selectedEngine?.rawValue
+        let engineName = state?.selectedEngine.map { engine in
+            environment.gameWorkspaces.library?.entries.first { $0.engine == engine }?.displayName ?? engine.rawValue
+        }
             ?? IDELanguageRunText.t("尚未选择引擎", "No engine selected")
         let summary: String
-        if let state, state.selectedEngine != nil {
-            summary = engineName + " · " + (state.selectedRoot?.value ?? ".")
+        if session.project.pendingSelectionProposal != nil {
+            summary = session.project.isPendingSelectionProposalStale
+                ? IDELanguageRunText.t("工程已变化，请重新判断引擎", "Project changed. Recheck the engine")
+                : IDELanguageRunText.t("AI 建议待确认", "AI suggestion ready to review")
+        } else if let state, state.selectedEngine != nil {
+            summary = engineName + " · " + (state.selectedRoot?.value ?? IDELanguageRunText.t("工程根目录", "Project root"))
                 + (state.isManualUnverified
-                    ? " · " + IDELanguageRunText.t("手动未验证", "manual, unverified")
+                    ? " · " + IDELanguageRunText.t("尚未验证，暂无法运行", "unverified, run unavailable")
                     : "")
         } else if project.files.isEmpty {
-            summary = IDELanguageRunText.t("空工程 · 选择引擎、创建起始模板或导入",
-                                           "Empty project · choose an engine, create a starter or import")
+            summary = IDELanguageRunText.t("导入后自动识别", "Detected after import")
         } else if state?.state == .ambiguous {
             summary = IDELanguageRunText.t("发现多个工程根／引擎，请选择",
                                            "Multiple roots/engines found. Choose one.")
@@ -336,62 +490,38 @@ struct GameProjectSpaceScreen: View {
             hasFiles: !project.files.isEmpty)
     }
 
-    private func status(_ session: GameWorkspaceSession) -> String? {
-        if pending != nil { return IDELanguageRunText.t("正在处理…", "Working…") }
-        if let snapshot = session.project.selectionSnapshot {
-            if snapshot.state == .empty {
-                return IDELanguageRunText.t("选择引擎后创建真实的起始文件。",
-                                            "Choose an engine to create real starter files.")
-            }
-            if snapshot.state == .ambiguous {
-                return IDELanguageRunText.t("请先选择根目录和引擎。",
-                                            "Choose a root and engine first.")
-            }
-            if snapshot.state == .unresolved {
-                return IDELanguageRunText.t("没有识别到支持的引擎。可手动选择，或让当前工程 AI 读取依据后建议。",
-                                            "No supported engine was recognized. Choose manually or ask the project AI to inspect the evidence.")
-            }
-            if snapshot.isManualUnverified {
-                return IDELanguageRunText.t("引擎是手动选择，没有识别依据；试玩和构建保持关闭。",
-                                            "The engine was chosen manually without recognized evidence; play and build stay closed.")
-            }
-            if let recommendation = snapshot.aiRecommendation {
-                return IDELanguageRunText.t("AI 建议：\(recommendation.engine.rawValue)，可手动采用或覆盖。", "AI suggests \(recommendation.engine.rawValue). You can use or override it.")
-            }
-            if let heuristic = snapshot.heuristicRecommendation {
-                return IDELanguageRunText.t("识别结果：\(heuristic.engine.rawValue)（规则匹配，不是 AI）", "Recognized \(heuristic.engine.rawValue) (heuristic, not AI)")
-            }
+    private var operationStatus: String? {
+        switch pending {
+        case .play: playProgress
+        case .ide, .files: IDELanguageRunText.t("正在打开 IDE…", "Opening IDE…")
+        case .simpleEdit: IDELanguageRunText.t("正在打开编辑器…", "Opening editor…")
+        case .aiModify: IDELanguageRunText.t("正在打开工程助手…", "Opening project assistant…")
+        case .history: IDELanguageRunText.t("正在打开源码管理…", "Opening source control…")
+        case .importProject, nil: nil
         }
-        return nil
     }
 
-    private func secondaryActions(_ session: GameWorkspaceSession) -> some View {
-        HStack(spacing: 10) {
+    private var projectMenu: some View {
+        Menu {
             Button(IDELanguageRunText.t("切换引擎（新副本）", "Change engine (new copy)"),
                    systemImage: "arrow.triangle.branch") {
                 showingEngineChange = true
-            }.buttonStyle(.bordered)
+            }
+            Button(IDELanguageRunText.t("历史恢复点", "Earlier recovery points"),
+                   systemImage: "clock.arrow.circlepath") {
+                showingHistory = true
+            }
             if let engine = snapshot?.selectedEngine,
                [.rpgMakerXP, .rpgMakerVX, .rpgMakerVXAce, .rpgMakerMV, .rpgMakerMZ].contains(engine) {
                 Button(IDELanguageRunText.t("部署资源", "Deployment assets"), systemImage: "archivebox") {
                     showingDeploymentAssets = true
-                }.buttonStyle(.bordered)
+                }
             }
-            Button(IDELanguageRunText.t("导入文件", "Import files"),
-                   systemImage: "square.and.arrow.down") {
-                showingImporter = true
-            }.buttonStyle(.bordered)
-            if session.project.project.files.isEmpty {
-                Button(IDELanguageRunText.t("创建起始工程", "Create starter"),
-                       systemImage: "wand.and.stars") {
-                    // No default engine: the user must pick one in the sheet.
-                    starterEngine = nil
-                    starterError = nil
-                    showingCreateStarter = true
-                }.buttonStyle(.borderedProminent)
-            }
-            Spacer()
-        }.padding(16)
+        } label: {
+            Label(IDELanguageRunText.t("更多", "More"), systemImage: "ellipsis.circle")
+        }
+        .disabled(pending != nil)
+        .accessibilityIdentifier("game.project.menu")
     }
 
     /// Bind a real game environment before the assistant starts its first run.
@@ -418,7 +548,9 @@ struct GameProjectSpaceScreen: View {
             Task { await prepareForAI(session) }
         case .simpleEdit:
             if session.project.selectionSnapshot?.selectedEngine == nil {
-                notice = IDELanguageRunText.t("请先选择引擎。", "Choose an engine first.")
+                requestedSetupAction = .simpleEdit
+                notice = IDELanguageRunText.t("请选择要编辑的游戏。", "Choose the game to edit.")
+                showingProjectSetup = true
             } else {
                 showingQuickEdit = true
             }
@@ -429,7 +561,7 @@ struct GameProjectSpaceScreen: View {
         case .files:
             Task { await openIDE(session, destination: .files) }
         case .history:
-            showingHistory = true
+            Task { await openIDE(session, destination: .sourceControl) }
         case .importProject:
             showingImporter = true
         }
@@ -443,7 +575,7 @@ struct GameProjectSpaceScreen: View {
             // assistant run. The existing WorkspaceIDEView is shown first; its
             // optional Run extension resolves separately and reports any real
             // missing prerequisite there.
-            try await session.project.prepareForHandoff()
+            try await session.project.prepareForIDE()
             try Task.checkCancellation()
             guard let workspace = session.center.currentWorkspace else {
                 throw GameIDEBridgeError.workspaceChanged
@@ -458,29 +590,66 @@ struct GameProjectSpaceScreen: View {
     }
 
     private func play(_ session: GameWorkspaceSession) async {
+        guard pending == nil else { return }
+        let attempt = UUID()
+        let trace = ExecutionBreadcrumbs.shared
+        error = nil
+        playProgress = IDELanguageRunText.t("正在检查游戏目录…", "Checking the game folder…")
+        pending = .play
+        defer { pending = nil }
+        do {
+            // Normal workspace/Git edits may have changed the game since this
+            // overview last rendered; validate against the current tree.
+            trace.record(.gameSelection, .began, id: attempt)
+            try await session.project.refreshSelectionForPlay()
+            trace.record(.gameSelection, .completed, id: attempt)
+        } catch {
+            trace.record(.gameSelection, .failed, id: attempt, code: Int32(clamping: (error as NSError).code))
+            self.error = playErrorMessage(error)
+            return
+        }
         guard session.project.selectionSnapshot?.runSelection != nil else {
+            requestedSetupAction = .play
             if session.project.selectionSnapshot?.isManualUnverified == true {
                 notice = IDELanguageRunText.t(
-                    "当前引擎是手动选择，没有识别依据。工程出现可识别标记后才能试玩。",
-                    "The current engine is a manual choice without recognized evidence. Play opens after a real marker appears.")
+                    "当前目录没有识别到所选引擎，请在游戏引擎中选择已识别的游戏目录。",
+                    "The selected engine was not recognized in this folder. Choose a recognized game folder in Game Engine.")
+                showingProjectSetup = true
             } else {
                 notice = IDELanguageRunText.t("请先确认游戏目录和引擎。",
                                               "Choose and confirm a game folder and engine first.")
+                showingProjectSetup = true
             }
             return
         }
+        let stage = ExecutionBreadcrumbs.Operation.gameLaunch
+        playProgress = IDELanguageRunText.t("正在加载游戏文件…", "Loading game files…")
         do {
-            pending = .play
-            defer { pending = nil }
-            _ = try await environment.gameWorkspaces.ensurePlayableSession(for: session)
+            trace.record(stage, .began, id: attempt)
             let play = environment.gameWorkspaces.playCoordinator(for: session)
             _ = try await play.start()
             guard play.isRunning else { throw GameWorkspaceRegistryError.noSavedRun }
+            trace.record(stage, .completed, id: attempt)
             showingPlay = true
         } catch {
-            self.error = error.localizedDescription
+            trace.record(stage, .failed, id: attempt, code: Int32(clamping: (error as NSError).code))
+            self.error = playErrorMessage(error)
         }
     }
+    private func playErrorMessage(_ error: Error) -> String {
+        if case GameRunPreparationError.sourceChanged = error {
+            return IDELanguageRunText.t(
+                "游戏文件仍在更改。请等保存或同步完成后再运行。",
+                "Game files are still changing. Wait for saving or syncing to finish, then run again.")
+        }
+        if let projectError = error as? GameProjectError, projectError == .corruptStorage {
+            return IDELanguageRunText.t(
+                "校验游戏文件时发现内容不一致。请在工程文件中检查最近的修改，再重新运行。",
+                "Some game files did not match the saved project. Check recent changes in Project Files and run again.")
+        }
+        return error.localizedDescription
+    }
+
     @State private var showingPlay = false
     // Play is a full-screen presentation over the same owned session.
     // Declared here so the overview owns no second player.
@@ -495,14 +664,42 @@ struct GameProjectSpaceScreen: View {
 
     private func importSource(_ result: Result<[URL], Error>) async {
         do {
-            guard let url = try result.get().first, let session else { return }
+            guard pending == nil, let url = try result.get().first, let session else { return }
+            error = nil
+            notice = nil
             pending = .importProject
             defer { pending = nil }
             try await environment.gameWorkspaces.importSource(url, into: session)
-            notice = IDELanguageRunText.t("已导入完整工程文件。", "The complete project tree was imported.")
-            await refresh(session)
+            notice = session.project.importSummary
+            if session.project.selectionSnapshot?.requiresExplicitChoice == true {
+                showingProjectSetup = true
+            }
         } catch {
-            self.error = error.localizedDescription
+            let underlying = error as NSError
+            if error is CancellationError || (underlying.domain == NSCocoaErrorDomain && underlying.code == NSUserCancelledError) { return }
+            if case GameProjectError.limitExceeded(let detail) = error {
+                self.error = detail == "projectBytes"
+                    ? IDELanguageRunText.t("游戏文件总量过大，无法完成导入。", "The game files are too large to import.")
+                    : IDELanguageRunText.t("导入内容超出大小或数量限制。", "The import exceeds a size or item limit.")
+            } else if case GameProjectError.importDestinationNotEmpty = error {
+                self.error = IDELanguageRunText.t("此工程已有文件。要重新导入，请先新建一个空白游戏工程。",
+                    "This project already contains files. Create a new empty game project to import again.")
+            } else if case GameArchiveError.io("insufficient storage") = error {
+                self.error = IDELanguageRunText.t("存储空间不足，请清理空间后重试。", "Not enough storage space. Free up space and try again.")
+            } else if underlying.domain == NSCocoaErrorDomain && underlying.code == NSFileWriteOutOfSpaceError
+                        || underlying.domain == NSPOSIXErrorDomain && underlying.code == 28 {
+                self.error = IDELanguageRunText.t("存储空间不足，请清理空间后重试。", "Not enough storage space. Free up space and try again.")
+            } else if case WorkspaceToolError.escapesRoot = error {
+                self.error = IDELanguageRunText.t(
+                    "游戏文件中有无法安全访问的路径。请检查文件夹或压缩包中的链接后重试。",
+                    "The game contains a path that cannot be accessed safely. Check links in the folder or archive and try again.")
+            } else if case WorkspaceToolError.secretFile = error {
+                self.error = IDELanguageRunText.t(
+                    "游戏文件夹中包含受保护的文件，请检查所选文件后重试。",
+                    "The game folder contains a protected file. Check the selected files and try again.")
+            } else {
+                self.error = error.localizedDescription
+            }
         }
     }
 
@@ -511,8 +708,7 @@ struct GameProjectSpaceScreen: View {
             pending = .simpleEdit
             defer { pending = nil }
             try await session.project.select(root: root, engine: engine)
-            notice = IDELanguageRunText.t("已选择并保存 \(engine.rawValue)。",
-                                          "Selected and saved \(engine.rawValue).")
+            notice = nil
         } catch {
             self.error = error.localizedDescription
         }
@@ -525,9 +721,7 @@ struct GameProjectSpaceScreen: View {
             defer { pending = nil }
             try await session.project.selectManual(
                 root: root, engine: engine, acknowledgingUnverified: true)
-            notice = IDELanguageRunText.t(
-                "已保存手动选择 \(engine.rawValue)；试玩和构建保持关闭。",
-                "Saved the manual \(engine.rawValue) choice; play and build stay closed.")
+            notice = FloeL10n.l("app.game_project_space_screen.saved_the_manual_choice_run", engine.rawValue)
         } catch {
             self.error = error.localizedDescription
         }
@@ -540,12 +734,11 @@ struct GameProjectSpaceScreen: View {
             defer { pending = nil }
             let snapshot = try await session.project.confirmSelectionProposal(proposal)
             if snapshot.isManualUnverified {
-                notice = IDELanguageRunText.t("已保存手动选择；试玩和构建保持关闭。",
-                                              "Saved the manual choice; play and build stay closed.")
+                notice = IDELanguageRunText.t("已保存手动选择；运行和构建保持关闭。",
+                                              "Saved the manual choice; run and build stay closed.")
             } else {
                 let name = snapshot.selectedEngine?.rawValue ?? ""
-                notice = IDELanguageRunText.t("已采用并保存 \(name) 选择。",
-                                              "Confirmed and saved the \(name) choice.")
+                notice = FloeL10n.l("app.game_project_space_screen.confirmed_and_saved_the_choice", name)
             }
         } catch {
             self.error = error.localizedDescription
@@ -556,10 +749,9 @@ struct GameProjectSpaceScreen: View {
         do {
             pending = .simpleEdit
             defer { pending = nil }
-            if [GameEngineID.phaser, .kaplay, .babylon, .playcanvas].contains(engine) {
-                _ = try environment.gameWorkspaces.runtimeResources.requireReady(engine)
-            }
-            try await session.project.initializeStarter(engine: engine)
+            resourceBusy = true
+            defer { resourceBusy = false }
+            try await environment.gameWorkspaces.initializeStarter(for: engine, session: session)
             showingCreateStarter = false
             starterError = nil
             notice = IDELanguageRunText.t("已创建真实起始文件。", "Created real starter files.")
@@ -575,15 +767,20 @@ struct GameProjectSpaceScreen: View {
             defer { pending = nil }
             let converted = try await environment.gameWorkspaces.makeEngineConversionCopy(
                 source: session, title: session.record?.title ?? "Game", engine: engine)
-            notice = IDELanguageRunText.t("已创建新副本。原工程未改变。", "A new copy was created. The original is unchanged.")
-            _ = converted
+            showingAssistant = false
+            engineQuestion = nil
+            openedCopy = converted.record
+            self.session = converted
+            error = nil
+            resourceError = nil
+            notice = IDELanguageRunText.t("已打开新副本。", "Opened the new copy.")
         } catch {
             self.error = error.localizedDescription
         }
     }
 
     private func refresh(_ session: GameWorkspaceSession) async {
-        do { try await session.project.refresh() }
+        do { try await session.project.refresh(allowRecognitionFailure: true) }
         catch { self.error = error.localizedDescription }
     }
 
@@ -591,10 +788,10 @@ struct GameProjectSpaceScreen: View {
         loading = true
         defer { loading = false }
         do {
-            let value = try await environment.gameWorkspaces.openSpaceGame(record: record)
+            let (value, reused) = try await environment.gameWorkspaces.openSpaceGameSession(record: openedCopy ?? record)
             session = value
-            try await value.project.refresh()
             error = nil
+            if reused { await refresh(value) }
         } catch {
             self.error = error.localizedDescription
         }
@@ -605,6 +802,14 @@ struct GameProjectSpaceScreen: View {
             Image(systemName: failed ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
             Text(text).font(.callout)
             Spacer()
+            Button {
+                if failed { error = nil } else { notice = nil }
+            } label: {
+                Image(systemName: "xmark").font(.caption.weight(.semibold))
+                    .frame(width: 36, height: 36).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(IDELanguageRunText.t("关闭提示", "Dismiss message"))
         }
         .foregroundStyle(failed ? Color.red : Color.secondary)
         .padding(.horizontal, 16).padding(.vertical, 8)
@@ -643,7 +848,7 @@ struct GameStarterCreationSheet: View {
                     }
                 }
                 Section(IDELanguageRunText.t("引擎", "Engine")) {
-                    ForEach(environment.gameWorkspaces.library?.entries ?? []) { entry in
+                    ForEach(environment.gameWorkspaces.library?.creationChoices() ?? []) { entry in
                         Button {
                             selected = entry.engine
                         } label: {
@@ -659,7 +864,11 @@ struct GameStarterCreationSheet: View {
                                     }
                                 }
                             }
-                        }.buttonStyle(.plain)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .accessibilityIdentifier("game.starter.engine." + entry.engine.rawValue)
+                        .accessibilityAddTraits(selected == entry.engine ? .isSelected : [])
                     }
                 }
                 if let selected,
@@ -683,6 +892,7 @@ struct GameStarterCreationSheet: View {
                         onCreate(selected)
                     }
                     .disabled(selected == nil)
+                    .accessibilityIdentifier("game.starter.create")
                 }
             }
         }
@@ -743,10 +953,12 @@ struct GameProjectSetupPanel: View {
                        systemImage: "sparkles", action: onAskAI)
                     .buttonStyle(.bordered)
                     .accessibilityIdentifier("game.setup.askAI")
-                Button(IDELanguageRunText.t("导入文件", "Import files"),
-                       systemImage: "square.and.arrow.down", action: onImport)
-                    .buttonStyle(.bordered)
-                    .accessibilityIdentifier("game.setup.import")
+                if snapshot?.isEmptyProject == true {
+                    Button(IDELanguageRunText.t("导入游戏", "Import game"),
+                           systemImage: "square.and.arrow.down", action: onImport)
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("game.setup.import")
+                }
                 Spacer(minLength: 0)
             }
         }
@@ -796,8 +1008,8 @@ struct GameProjectSetupPanel: View {
                 Text(rootLabel(snapshot.selectedRoot))
                     .font(.caption).foregroundStyle(.secondary)
                 Text(snapshot.isManualUnverified
-                     ? IDELanguageRunText.t("手动选择 · 未验证，试玩和构建保持关闭",
-                                            "Manual choice · unverified, play and build stay closed")
+                     ? IDELanguageRunText.t("手动选择 · 未验证，运行和构建保持关闭",
+                                            "Manual choice · unverified, run and build stay closed")
                      : IDELanguageRunText.t("依据已识别标记确认",
                                             "Confirmed by recognized markers"))
                     .font(.caption2)
@@ -826,11 +1038,13 @@ struct GameProjectSetupPanel: View {
                                               "No game folders are available. Refresh or import again."))
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                ForEach(snapshot.choices) { choice in
+                ForEach(snapshot.choices.filter { !$0.engines.isEmpty }) { choice in
                     choiceSection(choice, selectedEngine: snapshot.selectedEngine,
                                   selectedRoot: snapshot.selectedRoot, snapshot: snapshot)
                 }
-                manualSection(snapshot)
+                DisclosureGroup(IDELanguageRunText.t("手动选择目录和引擎", "Choose a folder and engine manually")) {
+                    manualSection(snapshot)
+                }
             }
             if !snapshot.ambiguities.isEmpty {
                 VStack(alignment: .leading, spacing: 3) {
@@ -886,10 +1100,12 @@ struct GameProjectSetupPanel: View {
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 6) {
                                 Text(capability.displayName).font(.body.weight(.medium))
-                                if capability.engine == snapshot.aiRecommendation?.engine {
+                                if capability.engine == snapshot.aiRecommendation?.engine,
+                                   choice.root == snapshot.aiRecommendation?.root {
                                     badge(IDELanguageRunText.t("AI 建议", "AI suggestion"), color: .purple)
                                 }
-                                if capability.engine == snapshot.heuristicRecommendation?.engine {
+                                if capability.engine == snapshot.heuristicRecommendation?.engine,
+                                   choice.root == snapshot.heuristicRecommendation?.root {
                                     badge(IDELanguageRunText.t("识别建议", "Hint"), color: .orange)
                                 }
                             }
@@ -903,6 +1119,9 @@ struct GameProjectSetupPanel: View {
                         if selectedRoot == choice.root && selectedEngine == capability.engine {
                             Image(systemName: "checkmark.circle.fill")
                                 .foregroundStyle(.tint)
+                        } else {
+                            Label(IDELanguageRunText.t("选择", "Choose"), systemImage: "checkmark.circle")
+                                .font(.caption).foregroundStyle(.tint)
                         }
                     }
                     .contentShape(Rectangle())
@@ -925,8 +1144,8 @@ struct GameProjectSetupPanel: View {
             Text(IDELanguageRunText.t("手动选择", "Manual choice"))
                 .font(.subheadline.weight(.medium))
             Text(IDELanguageRunText.t(
-                "没有可靠依据时仍可人工选择。未识别到手头证据的选项会保存为手动未验证，试玩和构建不会开放。",
-                "You can still choose manually without reliable evidence. A choice without a recognized marker is saved as manual/unverified and does not unlock play or build."))
+                "没有可靠依据时仍可人工选择。未识别到手头证据的选项会保存为手动未验证，运行和构建不会开放。",
+                "You can still choose manually without reliable evidence. A choice without a recognized marker is saved as manual/unverified and does not unlock run or build."))
                 .font(.caption2).foregroundStyle(.secondary)
             if snapshot.choices.count > 1 {
                 Picker(IDELanguageRunText.t("游戏目录", "Game folder"), selection: $manualRootID) {
@@ -946,7 +1165,13 @@ struct GameProjectSetupPanel: View {
     private func engineMenu(title: String, root: GameRelativePath?) -> some View {
         Menu {
             ForEach(library?.entries ?? []) { entry in
-                Button(entry.displayName) { onManual(root, entry.engine) }
+                Button(entry.displayName) {
+                    if snapshot?.engines(forRoot: root).contains(where: { $0.engine == entry.engine }) == true {
+                        Task { await onRecognized(root, entry.engine) }
+                    } else {
+                        onManual(root, entry.engine)
+                    }
+                }
             }
         } label: {
             Label(title, systemImage: "slider.horizontal.3")
@@ -958,7 +1183,7 @@ struct GameProjectSetupPanel: View {
 
     private var starterMenu: some View {
         Menu {
-            ForEach(library?.entries ?? []) { entry in
+            ForEach(library?.creationChoices() ?? []) { entry in
                 Button(entry.displayName) { onStarter(entry.engine) }
             }
         } label: {
@@ -994,7 +1219,7 @@ struct GameProjectSetupPanel: View {
                                           "The project changed, so this proposal cannot be used. Inspect again before proposing."))
                     .font(.caption2).foregroundStyle(.red)
             } else if proposal.isManualUnverified {
-                Text(IDELanguageRunText.t("这个建议没有识别依据；确认后保存为手动未验证，试玩和构建保持关闭。",
+                Text(IDELanguageRunText.t("这个建议没有识别依据；确认后保存为手动未验证，运行和构建保持关闭。",
                                           "This suggestion has no recognized evidence; confirming saves it as manual/unverified and keeps play/build closed."))
                     .font(.caption2).foregroundStyle(.orange)
             }
@@ -1073,6 +1298,7 @@ struct GameProjectSetupPanel: View {
         case .sourceWithBuildTool: return IDELanguageRunText.t("源码 + 构建工具", "Source + build tool")
         case .sourceWithEditor: return IDELanguageRunText.t("源码 + 编辑器", "Source + editor")
         case .runtimePackRequired: return IDELanguageRunText.t("需要运行时包", "Runtime pack required")
+        case .importOnly: return IDELanguageRunText.t("导入现有作品", "Import an existing game")
         }
     }
 
@@ -1089,14 +1315,11 @@ struct GameProjectSetupPanel: View {
     private func ambiguityText(_ ambiguity: GameProjectSelectionAmbiguity) -> String {
         switch ambiguity {
         case .multipleRoots(let roots):
-            return IDELanguageRunText.t("发现 \(roots.count) 个游戏目录，需要明确选择。",
-                                        "\(roots.count) game folders need an explicit choice.")
+            return FloeL10n.l("app.game_project_space_screen.game_folders_need_an_explicit", roots.count)
         case .multipleEngines(let root, let engines):
-            return IDELanguageRunText.t("\(rootLabel(root)) 识别到 \(engines.count) 个引擎，需要明确选择。",
-                                        "\(engines.count) engines in \(rootLabel(root)); choose one.")
+            return FloeL10n.l("app.game_project_space_screen.engines_in_choose_one", engines.count, rootLabel(root))
         case .noEngineRecognized(let root):
-            return IDELanguageRunText.t("\(rootLabel(root)) 未识别到支持的引擎。",
-                                        "No supported engine in \(rootLabel(root)).")
+            return FloeL10n.l("app.game_project_space_screen.no_supported_engine_in", rootLabel(root))
         case .noEngineRecognizedAnywhere:
             return IDELanguageRunText.t("所有目录都未识别到支持的引擎。",
                                         "No supported engine was recognized in any folder.")
@@ -1104,8 +1327,7 @@ struct GameProjectSetupPanel: View {
             return IDELanguageRunText.t("上次选择已因内容变化失效。",
                                         "The previous choice no longer matches the project.")
         case .manualSelectionUnverified(let root, let engine):
-            return IDELanguageRunText.t("\(rootLabel(root)) 的 \(engine.rawValue) 是手动选择，没有识别依据。",
-                                        "\(engine.rawValue) in \(rootLabel(root)) is a manual choice without recognized evidence.")
+            return FloeL10n.l("app.game_project_space_screen.in_is_a_manual_choice", engine.rawValue, rootLabel(root))
         }
     }
 }

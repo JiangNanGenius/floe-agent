@@ -27,20 +27,57 @@ struct GameProjectPlayScreen: View {
     @State private var error: String?
 
     var body: some View {
+        Group {
+            if let presentation = play?.webPresentation {
+                GameProjectWebPlayerSurface(presentation: presentation,
+                    title: session.record?.title ?? "Game") { receipt in
+                    if receipt.closeAcknowledged { dismiss() }
+                }
+            } else if let presentation = session.visualNovelPresentation {
+                visualNovelScreen(presentation)
+            } else {
+                guestScreen
+            }
+        }
+        .task { await prepare() }
+        .onDisappear {
+            controls?.requestInputEnabled(false)
+            Task { await play?.detachViewer() }
+        }
+        .interactiveDismissDisabled()
+    }
+
+    private func visualNovelScreen(_ presentation: GameProjectVisualNovelRunPresentation) -> some View {
         NavigationStack {
             Group {
-                if let presentation = play?.webPresentation {
-                    GameProjectWebPlayerSurface(presentation: presentation,
-                        title: session.record?.title ?? "Game") { receipt in
-                        if receipt.closeAcknowledged { dismiss() }
+                if presentation.isRunning {
+                    GameVisualNovelViewport(presentation: presentation).id(presentation.request.id)
+                } else {
+                    ContentUnavailableView {
+                        Label(copy("游戏已结束", "Game ended"), systemImage: "gamecontroller")
                     }
-                } else if let controls {
+                }
+            }
+            .navigationTitle(session.record?.title ?? session.center.currentWorkspace?.name ?? "Game")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(copy("关闭", "Close")) { Task { await close() } }.disabled(stopping)
+                }
+            }
+        }
+    }
+
+    private var guestScreen: some View {
+        NavigationStack {
+            Group {
+                if let controls {
                     GameRGSSControlsViewport(presentation: controls, vnc: vnc)
                         .id(controls.jobID)
                 } else if let guest = play?.rgssPlay {
                     GameRGSSStartingView(guest: guest) { await prepare() }
                 } else {
-                    ProgressView(copy("正在准备试玩", "Preparing play"))
+                    ProgressView(copy("正在准备运行", "Preparing to run"))
                 }
             }
             .navigationTitle(session.record?.title ?? "Game")
@@ -64,11 +101,6 @@ struct GameProjectPlayScreen: View {
                     Text(error).font(.callout).foregroundStyle(.red).padding(10)
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
                 }
-            }
-            .task { await prepare() }
-            .onDisappear {
-                controls?.requestInputEnabled(false)
-                Task { await play?.detachViewer() }
             }
             .sheet(isPresented: $showSaves) {
                 if let controls { GameRGSSSavePanel(session: controls.play).id(controls.jobID) }
@@ -103,7 +135,6 @@ struct GameProjectPlayScreen: View {
                 Button(copy("取消", "Cancel"), role: .cancel) {}
             }
         }
-        .interactiveDismissDisabled(true)
     }
 
     private func copy(_ zh: String, _ en: String) -> String { IDELanguageRunText.t(zh, en) }
@@ -154,9 +185,9 @@ private struct GameRGSSStartingView: View {
         Group {
             if case .failed(let message) = guest.phase {
                 ContentUnavailableView {
-                    Label(IDELanguageRunText.t("无法启动试玩", "Could not start play"), systemImage: "exclamationmark.triangle")
+                    Label(IDELanguageRunText.t("无法启动运行", "Could not run game"), systemImage: "exclamationmark.triangle")
                 } description: { Text(message) }
-            } else { ProgressView(IDELanguageRunText.t("正在准备试玩", "Preparing play")) }
+            } else { ProgressView(IDELanguageRunText.t("正在准备运行", "Preparing to run")) }
         }
         .task(id: guest.phase) {
             if guest.phase == .running || guest.phase == .detached { await onReady() }
@@ -174,9 +205,10 @@ private struct GameRGSSControlsViewport: View {
     var body: some View {
         ZStack {
             Color.black
-            if let vnc { VNCViewer(session: vnc) }
+            if let vnc { VNCViewer(session: vnc).allowsHitTesting(!presentation.editingLayout) }
             else { ProgressView(copy("正在连接画面", "Connecting display")) }
             GameTouchControlsView(service: presentation.input, editingLayout: presentation.editingLayout,
+                layoutProfile: presentation.draftProfile,
                 onMove: { id, point in presentation.moveControl(id, to: point) },
                 onFinishLayout: { Task {
                     if await presentation.saveControls() { presentation.editingLayout = false }
@@ -206,6 +238,7 @@ private struct GameRGSSControlsViewport: View {
                 .inspectorColumnWidth(min: 320, ideal: 380, max: 520)
         }
         .onChange(of: presentation.draftProfile) { _, value in
+            guard !presentation.editingLayout else { return }
             Task { await presentation.previewControls(value) }
         }
         .onChange(of: showControls) { _, _ in updateInput() }
@@ -292,7 +325,7 @@ struct GameRGSSSavePanel: View {
                         }
                     }
                 } footer: {
-                    Text(copy("这里管理已收集的存档。停止游戏后更新列表；导入或恢复的存档在下次试玩时使用。",
+                    Text(copy("这里管理已收集的存档。停止游戏后更新列表；导入或恢复的存档在下次运行时使用。",
                               "These are the collected saves. The list updates after stopping. Imported or restored saves are used on the next run."))
                 }
                 if !rawBackups.isEmpty {
@@ -465,7 +498,7 @@ struct GameRGSSSavePanel: View {
             } else {
                 try requireCompletion(try await manager.importFile(from: url, policy: .rejectExisting))
             }
-            pendingImport = nil; status = copy("已导入，下次试玩生效。", "Imported. It will be used on the next run.")
+            pendingImport = nil; status = copy("已导入，下次运行生效。", "Imported. It will be used on the next run.")
             await refresh()
         } catch { self.error = error.localizedDescription }
     }
@@ -504,7 +537,7 @@ struct GameRGSSSavePanel: View {
             try requireStopped()
             let receipt = try await manager().restoreCheckpointTransaction()
             try requireCompletion(receipt)
-            status = copy("已恢复备份，下次试玩生效。", "Backup restored. It will be used on the next run.") + " (\(receipt.changedNames.count))"
+            status = copy("已恢复备份，下次运行生效。", "Backup restored. It will be used on the next run.") + " (\(receipt.changedNames.count))"
             await refresh()
         } catch { self.error = error.localizedDescription }
     }
@@ -517,7 +550,7 @@ struct GameRGSSSavePanel: View {
                                                                expectedSHA256: restoringRawExpectedSHA256)
             try requireCompletion(receipt)
             restoringRawBackup = nil
-            status = copy("已恢复文件备份，下次试玩生效。", "File backup restored. It will be used on the next run.")
+            status = copy("已恢复文件备份，下次运行生效。", "File backup restored. It will be used on the next run.")
             await refresh()
         } catch { self.error = error.localizedDescription }
     }

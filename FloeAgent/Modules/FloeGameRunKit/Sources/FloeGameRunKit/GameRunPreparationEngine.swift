@@ -185,15 +185,34 @@ struct GameRunPreparationEngine: Sendable {
         self.configuration = configuration
     }
 
+    private func webEntry(for engine: GameEngineID, selection: GameRunSelection,
+                          index: GameRunSourceIndex) throws -> GameRelativePath? {
+        if let entry = selection.entry ?? GameRunRoutePlanner.defaultEntry(index) { return entry }
+        guard engine == .twine else { return nil }
+        // Published stories often retain the author's title as their HTML filename.
+        let reader = try GameProjectReader(rootURL: index.rootURL, maximumFileBytes: configuration.limits.maximumFileBytes)
+        var story: GameRelativePath?
+        for file in index.files where !file.path.value.contains("/") {
+            let ext = (file.path.value as NSString).pathExtension.lowercased()
+            guard ext == "html" || ext == "htm" else { continue }
+            try Task.checkCancellation()
+            if try GameProjectInspector.isTwineHTML(reader: reader, path: file.path, maximumScanBytes: min(configuration.limits.maximumFileBytes, 16 * 1024 * 1024)) {
+                guard story == nil else { throw GameRunPreparationError.invalidProject("Choose a single published Twine story.") }
+                story = file.path
+            }
+        }
+        return story
+    }
+
     func plan(context: GameProjectContext, engine: GameEngineID,
               selection: GameRunSelection?) async throws -> GameRunRoutePlan {
         do {
             try await checkCurrent(context)
             let chosen = try resolvedSelection(context: context, provided: selection)
             let source = try scan(context: context, selection: chosen)
-            let entry = chosen.entry ?? GameRunRoutePlanner.defaultEntry(source.index)
+            let entry = try webEntry(for: engine, selection: chosen, index: source.index)
             let web = try GameRunWebProbe.evaluate(index: source.index, entry: entry,
-                                                   limits: configuration.limits)
+                                                   limits: configuration.limits, inspectTwine: engine == .twine)
             let availability = try await availability(engine: engine, web: web)
             return try GameRunRoutePlanner.evaluate(engine: engine, index: source.index,
                                                     web: web, availability: availability).plan
@@ -204,23 +223,57 @@ struct GameRunPreparationEngine: Sendable {
 
     func prepare(request: GameWebRunRequest, selection: GameRunSelection?) async throws -> GamePreparedWebRun {
         do {
-            return try await prepareOnce(request: request, selection: selection)
+            return try await prepareVerified(request: request, selection: selection)
         } catch is CancellationError {
             throw GameRunPreparationError.cancelled
         }
     }
 
-    private func prepareOnce(request: GameWebRunRequest,
-                             selection: GameRunSelection?) async throws -> GamePreparedWebRun {
+    /// Plan only: live revision validation, selection, bounded scan, route
+    /// evaluation and inspection. No build side effect has run at this point.
+    private struct Planned: Sendable {
+        let route: GameRunRoutePlan
+        let source: ScannedSource
+        let chosen: GameRunSelection
+        let entry: GameRelativePath?
+        let inspection: GameProjectInspection
+        let target: URL
+    }
+
+    private func prepareVerified(request: GameWebRunRequest,
+                                 selection: GameRunSelection?) async throws -> GamePreparedWebRun {
+        var retryRoute: GameRunRoutePlan?
+        while true {
+            try Task.checkCancellation()
+            let plan = try await preparePlanned(request: request, selection: selection)
+            if let retryRoute, plan.route.routeID != retryRoute.routeID || plan.route.action != retryRoute.action {
+                throw GameRunPreparationError.sourceChanged("")
+            }
+            do {
+                return try await prepareBuiltAndVerified(request: request, planned: plan)
+            } catch let change as GameWebArtifactSourceChanged {
+                // Only local staging can be repeated. Re-plan against the same
+                // saved revision before the one permitted second attempt.
+                guard retryRoute == nil,
+                      [.staticWeb, .narrativeAssembly, .runtimePackAssembly].contains(plan.route.action) else {
+                    throw GameRunPreparationError.sourceChanged(change.path?.value ?? "")
+                }
+                retryRoute = plan.route
+            }
+        }
+    }
+
+    private func preparePlanned(request: GameWebRunRequest,
+                                selection: GameRunSelection?) async throws -> Planned {
         try await checkCurrent(request.context)
         let chosen = try resolvedSelection(context: request.context, provided: selection)
         try validateArtifactLocation(request.context)
         try ensureArtifactDirectory()
         let source = try scan(context: request.context, selection: chosen)
         let index = source.index
-        let entry = chosen.entry ?? GameRunRoutePlanner.defaultEntry(index)
+        let entry = try webEntry(for: request.engine, selection: chosen, index: index)
         let web = try GameRunWebProbe.evaluate(index: index, entry: entry,
-                                               limits: configuration.limits)
+                                               limits: configuration.limits, inspectTwine: request.engine == .twine)
         let availability = try await availability(engine: request.engine, web: web)
         let evaluation = try GameRunRoutePlanner.evaluate(
             engine: request.engine, index: index, web: web, availability: availability)
@@ -234,6 +287,10 @@ struct GameRunPreparationEngine: Sendable {
                 route.prerequisites.first ?? .unsupportedRoute(id: route.routeID, detail: route.notes.first ?? route.routeID))
         case .staticWeb, .portableAssembly, .narrativeAssembly, .runtimePackAssembly, .externalBuild:
             break
+        case .nativeRuntime:
+            // Native routes never reach the Web artifact builder; the App's
+            // run dispatch owns the launch directly.
+            break
         }
         let inspection = try GameRunInspectionComposer.compose(
             context: request.context, selectedRoot: source.root.url,
@@ -243,48 +300,73 @@ struct GameRunPreparationEngine: Sendable {
         guard !FileManager.default.fileExists(atPath: target.path) else {
             throw GameProjectError.destinationExists
         }
+        return Planned(route: route, source: source, chosen: chosen, entry: entry,
+                       inspection: inspection, target: target)
+    }
+
+    /// Build, then verify the staged artifact and the live source once. The
+    /// staged read-back (`GameWebArtifactPackage.verify()`) proving corrupt is
+    /// an artifact-side failure, not a source race: it maps to the existing
+    /// `.invalidArtifact` and is never recovered by retrying the source.
+    private func prepareBuiltAndVerified(request: GameWebRunRequest,
+                                         planned: Planned) async throws -> GamePreparedWebRun {
         let staging = try makeStagingURL()
         var published = false
         defer {
             try? FileManager.default.removeItem(at: staging)
-            if !published { try? FileManager.default.removeItem(at: target) }
+            // The build publishes at `target` before it returns; a failure at
+            // any later point must not leave the owned artifact behind.
+            if !published { try? FileManager.default.removeItem(at: planned.target) }
         }
         let package: GameWebArtifactPackage
-        switch route.action {
+        switch planned.route.action {
         case .staticWeb:
             package = try buildStatic(context: request.context, engine: request.engine,
-                                      selectedRoot: source.root, entry: entry,
-                                      selection: chosen, target: target)
+                                      selectedRoot: planned.source.root,
+                                      entry: planned.entry,
+                                      selection: planned.chosen, target: planned.target)
         case .portableAssembly:
             package = try await buildPortable(context: request.context, engine: request.engine,
-                                              index: index, entry: entry, selection: chosen,
-                                              staging: staging, target: target)
+                                              index: planned.source.index,
+                                              entry: planned.entry,
+                                              selection: planned.chosen,
+                                              staging: staging, target: planned.target)
         case .narrativeAssembly:
             package = try buildNarrative(context: request.context, engine: request.engine,
-                                         selectedRoot: source.root.url, entry: entry,
-                                         selection: chosen, staging: staging, target: target)
+                                         selectedRoot: planned.source.root.url,
+                                         entry: planned.entry,
+                                         selection: planned.chosen,
+                                         staging: staging, target: planned.target)
         case .runtimePackAssembly:
             package = try await buildRuntimePack(context: request.context, engine: request.engine,
-                                                 source: source.index, entry: entry,
-                                                 selection: chosen, staging: staging, target: target)
+                                                 source: planned.source.index,
+                                                 entry: planned.entry,
+                                                 selection: planned.chosen,
+                                                 staging: staging, target: planned.target)
         case .externalBuild:
             package = try await buildExternal(context: request.context, engine: request.engine,
-                                              source: source.index, entry: entry,
-                                              selection: chosen, staging: staging, target: target,
-                                              route: route)
+                                              source: planned.source.index,
+                                              entry: planned.entry,
+                                              selection: planned.chosen,
+                                              staging: staging, target: planned.target,
+                                              route: planned.route)
         case .guestRuntime, .unavailable:
             throw GameRunPreparationError.unsupportedEngine(request.engine)
+        case .nativeRuntime:
+            throw GameRunPreparationError.unsupportedEngine(request.engine)
         }
-        // Hash readback and a final authoritative revision fence. The package
-        // already verified every copied byte; this catches a late context switch
-        // before the controller creates its player.
-        try package.verify()
+        do {
+            try package.verify()
+        } catch let error as GameProjectError where error == .corruptStorage {
+            throw GameRunPreparationError.invalidArtifact(
+                "the prepared game data failed read-back verification")
+        }
         try Task.checkCancellation()
-        try verifySourceUnchanged(index)
+        try verifySourceUnchanged(planned.source.index)
         try await checkCurrent(request.context)
-        let scoped = try package.scoped(toGameRoot: chosen.root)
+        let scoped = try package.scoped(toGameRoot: planned.chosen.root)
         published = true
-        return GamePreparedWebRun(inspection: inspection, package: scoped)
+        return GamePreparedWebRun(inspection: planned.inspection, package: scoped)
     }
 
     // MARK: - Static Web
@@ -325,7 +407,7 @@ struct GameRunPreparationEngine: Sendable {
                                target: URL) async throws -> GameWebArtifactPackage {
         let descriptor = try descriptor(context: context, index: index)
         if engine == .rpgMakerMV {
-            return try buildMV(context: context, descriptor: descriptor, index: index,
+            return try await buildMV(context: context, descriptor: descriptor, index: index,
                                entry: entry, selection: selection, staging: staging, target: target)
         }
         guard engine == .love || engine == .renpy else {
@@ -403,7 +485,7 @@ struct GameRunPreparationEngine: Sendable {
                          descriptor: GamePortableProjectDescriptor,
                          index: GameRunSourceIndex, entry: GameRelativePath?,
                          selection: GameRunSelection, staging: URL,
-                         target: URL) throws -> GameWebArtifactPackage {
+                         target: URL) async throws -> GameWebArtifactPackage {
         let adapter = GamePortableMVAdapter()
         let profile = try adapter.inspect(descriptor)
         if profile.readiness == .webReady {
@@ -416,7 +498,15 @@ struct GameRunPreparationEngine: Sendable {
             throw GameRunPreparationError.invalidProject("MV source has no index.html entry")
         }
         let modules = index.anyFile(prefix: "js/rpg_core/")
-        let resources = configuration.portableResources[.rpgMakerMV]
+        var resources = configuration.portableResources[.rpgMakerMV]
+        if !modules, resources == nil {
+            resources = try await configuration.preparePortableResource?(.rpgMakerMV)
+            try Task.checkCancellation()
+            try await checkCurrent(context)
+            if let resources, resources.engine != .rpgMakerMV {
+                throw GameRunPreparationError.invalidConfiguration("portable resource engine mismatch")
+            }
+        }
         if !modules && resources == nil {
             throw GameRunPreparationError.missingPrerequisite(
                 .preparedResourcePack(id: "rpg-maker-mv-corescript",
@@ -746,8 +836,7 @@ struct GameRunPreparationEngine: Sendable {
         guard after.files.map(\.path) == index.files.map(\.path),
               after.files.map(\.bytes) == index.files.map(\.bytes),
               after.files.map(\.executable) == index.files.map(\.executable) else {
-            throw GameRunPreparationError.invalidProject(
-                "the source tree changed during preparation; the saved revision must be retried")
+            throw GameWebArtifactSourceChanged()
         }
     }
 

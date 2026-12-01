@@ -4,6 +4,25 @@ import XCTest
 final class ChemistryNativePreviewUITests: XCTestCase {
     private let structureView = "chemistry.structureView"
 
+    func testClosingAssistantKeepsTheSpaceEditorOpenUntilDone() {
+        let app = launchApp()
+        createProject(newTitle("Assistant"), in: app)
+        let done = app.buttons["space.editor.done"]
+        tap(app.buttons["space.editor.assistant"])
+        let close = app.buttons["studio.assistant.close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 10))
+        XCTAssertEqual(close.label, "Close Assistant")
+        XCTAssertEqual(done.label, "Done")
+        XCTAssertTrue(done.isHittable)
+        XCTAssertLessThan(done.frame.midX, close.frame.midX)
+
+        tap(close)
+        XCTAssertTrue(close.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["New drawing"].firstMatch.isHittable)
+        tap(done)
+        XCTAssertTrue(app.segmentedControls["space.sections"].waitForExistence(timeout: 15))
+    }
+
     func testSpaceDrawingRegeneratesAndRestoresNativePreview() {
         let app = launchApp()
         let title = newTitle("ChemSpace")
@@ -32,6 +51,24 @@ final class ChemistryNativePreviewUITests: XCTestCase {
         showPreview(in: app)
         requireScene("cached", atoms: 9, bonds: 9, in: app)
         capture("Space-reopened-3D", in: app)
+    }
+
+    func testMolecularViewerResultRestoresWhenEditorReopensWithoutRelaunch() {
+        let app = launchApp()
+        let title = newTitle("ChemRestore")
+        createProject(title, in: app)
+        startDrawing(in: app)
+        drawRing(6, in: app)
+        showPreview(in: app)
+        requireScene("generated", atoms: 18, bonds: 18, in: app)
+        capture("Space-generated-3D", in: app)
+
+        tap(app.buttons["space.editor.done"])
+        XCTAssertTrue(app.segmentedControls["space.sections"].waitForExistence(timeout: 15))
+        openProject(title, in: app)
+        showPreview(in: app)
+        requireScene("cached", atoms: 18, bonds: 18, in: app)
+        capture("Space-editor-reopened-3D", in: app)
     }
 
     func testNotesLinkedProjectEditsAndReopensItsNativePreview() {

@@ -1753,6 +1753,8 @@ public actor SQLiteConversationStore: ConversationStore {
         )
     }
 
+    /// Import merging never rewrites an existing part row: the first import
+    /// and the attachment restore own their (message, index) slots.
     private static func insertPartIfAbsent(_ part: MessagePart, db: Database) throws {
         try db.execute(
             sql: """
