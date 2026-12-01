@@ -10,6 +10,7 @@ xcodebuild -version | grep -Fx 'Build version 27B52'
 test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.2
 
 export FLOE_SPM_CACHE_ROOT="$RUNNER_TEMP/floe-spm"
+export PYTHONDONTWRITEBYTECODE=1
 brew install xcodegen automake cmake ninja
 xcodebuild -downloadComponent MetalToolchain
 python3 scripts/prime_shell_artifact_cache.py --cache-dir "$FLOE_SPM_CACHE_ROOT/artifacts"
@@ -21,6 +22,7 @@ python3 scripts/fonts/fetch_fonts.py --check
 bash scripts/gen_project.sh
 python3 scripts/audit_native_runtime_free.py --project
 bash scripts/pin_check.sh
+python3 scripts/tests/test_dash_framework_provenance.py
 
 simulation=Modules/FloeSimulationKit
 if ! python3 "$simulation/Native/verify_apple.py" --check; then
@@ -45,7 +47,7 @@ bash scripts/resolve_xcode_dependencies.sh --project FloeAgent.xcodeproj --schem
 xcodebuild -packageCachePath "$FLOE_SPM_CACHE_ROOT" -onlyUsePackageVersionsFromResolvedFile \
     -project FloeAgent.xcodeproj -scheme FloeAgent -configuration Release -sdk iphoneos27.2 \
     -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/FloeCloudDeviceDerivedData" \
-    -jobs 6 ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+    -jobs 6 ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' \
     COMPILER_INDEX_STORE_ENABLE=NO DEBUG_INFORMATION_FORMAT=dwarf-with-dsym build
 
 python3 "$simulation/Native/verify_apple.py" --check
