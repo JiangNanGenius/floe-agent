@@ -318,4 +318,14 @@ enum ModelDiscovery {
         )
     }
 
+    /// Normalize HTTP errors and redact any credential echoed by the provider.
+    private static func ensureSuccess(_ response: URLResponse, data: Data, secret: String?) throws {
+        guard let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) else { return }
+        let rawBody = String(decoding: data.prefix(1024), as: UTF8.self)
+        let body = SecretRedactor.redact(rawBody, secret: secret)
+        if http.statusCode == 401 || http.statusCode == 403 {
+            throw FloeError.validationFailed(FloeL10n.l("providers.model_discovery.api_key_is_invalid_or_expired", body))
+        }
+        throw FloeError.internalError("Model discovery failed (HTTP \(http.statusCode)): \(body)")
+    }
 }
