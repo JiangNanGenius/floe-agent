@@ -1187,9 +1187,15 @@ final class ThreadDetailViewModel: ObservableObject {
     }
     private var cachedTimelineKey: TimelineKey?
     private var cachedTimeline: [ThreadTimelineItem] = []
+    private var cachedTimelineIDs: [String] = []
     private var cachedDecisionAnnotations: [ToolDecisionAnnotation] = []
     private(set) var timelineBuildCount = 0
     private var loadGeneration: UInt64 = 0
+
+    var timelineIDs: [String] {
+        _ = timeline
+        return cachedTimelineIDs
+    }
 
     /// The unified, sequence-ordered timeline for the selected run.
     var timeline: [ThreadTimelineItem] {
@@ -1228,6 +1234,7 @@ final class ThreadDetailViewModel: ObservableObject {
             suppressedDecisionNoticeIDs: ProposalDecisionPresentation.standaloneSuppressionIDs(in: notices)
         )
         cachedTimelineKey = key
+        cachedTimelineIDs = cachedTimeline.map(\.id)
         timelineBuildCount += 1
         return cachedTimeline
     }
