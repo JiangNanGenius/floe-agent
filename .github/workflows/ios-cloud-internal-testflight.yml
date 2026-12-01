@@ -1,0 +1,477 @@
+name: iOS cloud qualification and internal TestFlight
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/ios-cloud-internal-testflight.yml'
+      - 'FloeAgent/Sources/FloeMarkdown/**'
+      - 'FloeAgent/Modules/FloeToolbox/**'
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Qualify the source, check version availability, or upload to Floe QA
+        required: true
+        type: choice
+        default: qualify
+        options: [qualify, check-version, internal-testflight]
+      source_sha:
+        description: Full source commit SHA for qualification or upload
+        type: string
+      tag:
+        description: Candidate version tag, such as v1.8.81
+        type: string
+      build:
+        description: Candidate integer build number
+        type: string
+      secure_testflight:
+        description: JSON binding the workflow and source SHAs to the artifact recipient's public certificate
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: floe-ios-cloud-internal-${{ github.event_name == 'pull_request' && github.event.pull_request.number || 'internal' }}
+  cancel-in-progress: false
+
+jobs:
+  focused-tests:
+    if: github.event_name == 'pull_request' || inputs.operation != 'check-version'
+    runs-on: xcode-27
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || inputs.source_sha }}
+          persist-credentials: false
+      - name: Test Markdown, instrument math, route tracking, and conversation follow state
+        run: |
+          set -euo pipefail
+          xcodebuild -version | grep -Fx 'Build version 27B52'
+          bash FloeAgent/scripts/run_cloud_ios_focused_tests.sh
+
+  check-version:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'JiangNanGenius/floe-agent' && github.ref == 'refs/heads/main' && inputs.operation == 'check-version'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+      APP_BUILD: ${{ inputs.build }}
+      ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+      ASC_API_PRIVATE_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64 }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Check App Store Connect version and build availability
+        working-directory: FloeAgent
+        run: |
+          set -euo pipefail
+          umask 077
+          export ASC_PRIVATE_KEY_PATH="$RUNNER_TEMP/asc-version-check.p8"
+          printf '%s' "$ASC_API_PRIVATE_KEY_BASE64" | base64 --decode > "$ASC_PRIVATE_KEY_PATH"
+          python3 scripts/check_internal_testflight_version.py
+
+  device:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'JiangNanGenius/floe-agent' && github.ref == 'refs/heads/main' && inputs.operation != 'check-version'
+    needs: focused-tests
+    runs-on: xcode-27
+    timeout-minutes: 210
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      RELEASE_TAG: ${{ inputs.tag }}
+      APP_BUILD: ${{ inputs.build }}
+    defaults:
+      run:
+        working-directory: FloeAgent
+    steps:
+    - name: Check out the frozen application source
+      uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      with:
+        fetch-depth: 0
+        ref: ${{ inputs.source_sha }}
+        persist-credentials: false
+
+    - name: Require the frozen source and exact toolchain
+      run: |
+        set -euo pipefail
+        [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+        test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+        git merge-base --is-ancestor "$SOURCE_SHA" "$GITHUB_SHA"
+        test "$(uname -m)" = arm64
+        xcodebuild -version | grep -Fx 'Build version 27B52'
+        test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.2
+
+    - name: Validate the internal-only release request
+      if: inputs.operation == 'internal-testflight'
+      env:
+        SECURE_TESTFLIGHT: ${{ inputs.secure_testflight }}
+      run: |
+        set -euo pipefail
+        [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+        [[ "$APP_BUILD" =~ ^[0-9]+$ ]]
+        test "$GITHUB_RUN_ATTEMPT" = 1
+        test -n "$SECURE_TESTFLIGHT"
+        test "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" = "$SOURCE_SHA"
+        bash scripts/release_preflight.sh "$RELEASE_TAG"
+        test "$(python3 -c 'import re; print(re.search(r"CURRENT_PROJECT_VERSION: \"([0-9]+)\"", open("project.yml").read()).group(1))')" = "$APP_BUILD"
+
+    - name: Build native inputs and compile the device app
+      run: bash scripts/build_cloud_ios_device.sh
+
+    - name: Prepare the source-bound archive and validate the encrypted recovery recipient
+      if: inputs.operation == 'internal-testflight'
+      id: secure_recipient
+      env:
+        SECURE_TESTFLIGHT: ${{ inputs.secure_testflight }}
+      run: |
+        set -euo pipefail
+        mkdir -p ../Local/Artifacts
+        python3 scripts/package_local_device.py --products "$RUNNER_TEMP/FloeCloudDeviceDerivedData/Build/Products/Release-iphoneos" \
+          --source "$SOURCE_SHA" --qualification cloud-xcode-27.2-focused
+        transport="../Local/Artifacts/build$APP_BUILD/local-device.zip"
+        test -s "$transport"
+        ARTIFACT_SHA256="$(shasum -a 256 "$transport" | cut -d ' ' -f1)"
+        export ARTIFACT_SHA256
+        echo "ARTIFACT_SHA256=$ARTIFACT_SHA256" >> "$GITHUB_ENV"
+        ditto -x -k "$transport" "$RUNNER_TEMP/FloeSignedPayload"
+        cp "$RUNNER_TEMP/FloeSignedPayload/bundle-normalization.json" "$RUNNER_TEMP/bundle-normalization.json"
+        export APP_VERSION="${RELEASE_TAG#v}"
+        echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
+        python3 - <<'PY'
+        import json, os
+        from pathlib import Path
+        p = json.loads((Path(os.environ['RUNNER_TEMP']) / 'FloeSignedPayload/provenance.json').read_text())
+        assert (p['source_sha'], p['version'], p['build']) == tuple(os.environ[k] for k in ('SOURCE_SHA', 'APP_VERSION', 'APP_BUILD'))
+        assert p['xcode_build'] == '27B52' and p['sdk'] == 'iphoneos27.2'
+        PY
+        cp ../.github/scripts/secure_testflight_artifact.py "$RUNNER_TEMP/"
+        python3 "$RUNNER_TEMP/secure_testflight_artifact.py" validate
+        ditto -c -k --keepParent "$RUNNER_TEMP/native-input-manifests" "$RUNNER_TEMP/FloeNativeInputs.zip"
+        openssl cms -encrypt -binary -aes256 -outform DER -in "$transport" \
+          -out "$RUNNER_TEMP/FloeUnsignedDevice.cms" "$RUNNER_TEMP/FloeTestFlightRecipient/recipient.pem"
+        openssl cms -encrypt -binary -aes256 -outform DER -in "$RUNNER_TEMP/FloeNativeInputs.zip" \
+          -out "$RUNNER_TEMP/FloeNativeInputs.cms" "$RUNNER_TEMP/FloeTestFlightRecipient/recipient.pem"
+
+    - name: Retain encrypted device recovery before signing
+      if: inputs.operation == 'internal-testflight'
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: secure-device-${{ inputs.tag }}
+        retention-days: 14
+        if-no-files-found: error
+        path: |
+          ${{ runner.temp }}/FloeUnsignedDevice.cms
+          ${{ runner.temp }}/FloeNativeInputs.cms
+
+    - name: Install App Store Connect API key
+      if: inputs.operation == 'internal-testflight'
+      env:
+        ASC_API_PRIVATE_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64 }}
+        ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+      run: |
+        set -euo pipefail
+        test -n "$ASC_API_PRIVATE_KEY_BASE64"
+        test -n "$ASC_KEY_ID"
+        echo "$ASC_API_PRIVATE_KEY_BASE64" | base64 --decode > "$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
+        chmod 600 "$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
+        mkdir -p "$HOME/.appstoreconnect/private_keys"
+        cp "$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8" "$HOME/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8"
+
+    - name: Recheck version availability before installing signing credentials
+      if: inputs.operation == 'internal-testflight'
+      env:
+        ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+        ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+        ASC_PRIVATE_KEY_PATH: ${{ runner.temp }}/AuthKey_${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}.p8
+      run: python3 scripts/check_internal_testflight_version.py
+
+    - name: Install distribution identity and existing App Store profiles
+      if: inputs.operation == 'internal-testflight'
+      env:
+        DISTRIBUTION_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
+        DISTRIBUTION_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        HOST_PROVISIONING_PROFILE: ${{ secrets.APPLE_PROVISIONING_PROFILE_BASE64 }}
+        SCREENSHARE_PROVISIONING_PROFILE: ${{ secrets.APPLE_SCREENSHARE_PROVISIONING_PROFILE_BASE64 }}
+        ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+        ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+        ASC_PRIVATE_KEY_PATH: ${{ runner.temp }}/AuthKey_${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}.p8
+      run: |
+        set -euo pipefail
+        test -n "$DISTRIBUTION_CERTIFICATE"
+        test -n "$HOST_PROVISIONING_PROFILE"
+        test -n "$SCREENSHARE_PROVISIONING_PROFILE"
+        KEYCHAIN="$RUNNER_TEMP/floe-release.keychain-db"
+        KEYCHAIN_PASSWORD="$(uuidgen)$(uuidgen)"
+        echo "$DISTRIBUTION_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/distribution.p12"
+        echo "$HOST_PROVISIONING_PROFILE" | base64 --decode > "$RUNNER_TEMP/Floe.mobileprovision"
+        echo "$SCREENSHARE_PROVISIONING_PROFILE" | base64 --decode > "$RUNNER_TEMP/FloeScreenShare.mobileprovision"
+        APP_PATH="$(find "$RUNNER_TEMP/FloeSignedPayload/Payload" -maxdepth 1 -type d -name '*.app' -print -quit)"
+        test -n "$APP_PATH"
+        python3 scripts/ensure_apns_profile.py \
+          --profile "$RUNNER_TEMP/Floe.mobileprovision" --app "$APP_PATH" \
+          --source-root . --report "$RUNNER_TEMP/apns-signing-profile.json"
+        security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+        security set-keychain-settings -lut 21600 "$KEYCHAIN"
+        security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+        security import "$RUNNER_TEMP/distribution.p12" -P "$DISTRIBUTION_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+        security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
+        security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+        SIGN_IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN" | awk '/Apple Distribution/{print $2; exit}')"
+        test "${#SIGN_IDENTITY}" -eq 40
+        echo "SIGN_IDENTITY=$SIGN_IDENTITY" >> "$GITHUB_ENV"
+        validate_profile() {
+          PROFILE_PATH="$1"
+          EXPECTED_APP_ID="$2"
+          SOURCE_ENTITLEMENTS_PATH="$3"
+          ENTITLEMENTS_PATH="$4"
+          EXPECTED_HOMEKIT="${5:-false}"
+          PROFILE_PLIST="$RUNNER_TEMP/$(basename "$PROFILE_PATH").plist"
+          security cms -D -i "$PROFILE_PATH" > "$PROFILE_PLIST"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$PROFILE_PLIST")" = "$EXPECTED_APP_ID"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:get-task-allow' "$PROFILE_PLIST")" = false
+          test "$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:beta-reports-active' "$PROFILE_PLIST")" = true
+          test "$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:com.apple.security.application-groups:0' "$PROFILE_PLIST")" = group.org.floeagent.ios
+          if test "$EXPECTED_HOMEKIT" = true; then
+            test "$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:com.apple.developer.homekit' "$PROFILE_PLIST")" = true
+          fi
+          # Sign with the app's declared capabilities, not the profile's raw
+          # wildcard/development values. Xcode normally performs these exact
+          # App Store substitutions while exporting an archive.
+          cp "$SOURCE_ENTITLEMENTS_PATH" "$ENTITLEMENTS_PATH"
+          if test "$EXPECTED_APP_ID" = QYL72C43K6.org.floeagent.ios && \
+             /usr/libexec/PlistBuddy -c 'Print :aps-environment' "$ENTITLEMENTS_PATH" >/dev/null 2>&1; then
+            /usr/libexec/PlistBuddy -c 'Set :aps-environment production' "$ENTITLEMENTS_PATH"
+          fi
+          /usr/libexec/PlistBuddy \
+            -c "Add :application-identifier string $EXPECTED_APP_ID" \
+            -c 'Add :com.apple.developer.team-identifier string QYL72C43K6' \
+            -c 'Add :get-task-allow bool false' \
+            -c 'Add :beta-reports-active bool true' \
+            -c 'Add :keychain-access-groups array' \
+            -c "Add :keychain-access-groups:0 string $EXPECTED_APP_ID" \
+            "$ENTITLEMENTS_PATH"
+          plutil -lint "$ENTITLEMENTS_PATH"
+        }
+        validate_profile \
+          "$RUNNER_TEMP/Floe.mobileprovision" \
+          QYL72C43K6.org.floeagent.ios \
+          FloeApp/Entitlements/Floe.entitlements \
+          "$RUNNER_TEMP/Floe.entitlements" \
+          true
+        /usr/libexec/PlistBuddy \
+          -c 'Add :com.apple.developer.icloud-container-environment string Production' \
+          -c 'Add :com.apple.developer.ubiquity-kvstore-identifier string QYL72C43K6.org.floeagent.ios' \
+          "$RUNNER_TEMP/Floe.entitlements"
+        validate_profile \
+          "$RUNNER_TEMP/FloeScreenShare.mobileprovision" \
+          QYL72C43K6.org.floeagent.ios.screenshare \
+          FloeScreenShare/FloeScreenShare.entitlements \
+          "$RUNNER_TEMP/FloeScreenShare.entitlements"
+        test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.icloud-container-environment' "$RUNNER_TEMP/Floe.entitlements")" = Production
+        test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.ubiquity-kvstore-identifier' "$RUNNER_TEMP/Floe.entitlements")" = QYL72C43K6.org.floeagent.ios
+
+    - name: Sign, verify, and package for TestFlight
+      if: inputs.operation == 'internal-testflight'
+      env:
+        APPLE_SHARE_PROVISIONING_PROFILE_BASE64: ${{ secrets.APPLE_SHARE_PROVISIONING_PROFILE_BASE64 }}
+        APPLE_WIDGETS_PROVISIONING_PROFILE_BASE64: ${{ secrets.APPLE_WIDGETS_PROVISIONING_PROFILE_BASE64 }}
+        APPLE_FILEPROVIDER_PROVISIONING_PROFILE_BASE64: ${{ secrets.APPLE_FILEPROVIDER_PROVISIONING_PROFILE_BASE64 }}
+        ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+        ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$RUNNER_TEMP/TestFlightExport"
+        cp "$RUNNER_TEMP/bundle-normalization.json" "$RUNNER_TEMP/TestFlightExport/"
+        cp "$RUNNER_TEMP/apns-signing-profile.json" "$RUNNER_TEMP/TestFlightExport/"
+        APP_PATH="$(find "$RUNNER_TEMP/FloeSignedPayload/Payload" -maxdepth 1 -type d -name '*.app' -print -quit)"
+        test -n "$APP_PATH"
+        APPEX_PATH="$APP_PATH/PlugIns/Floe Screen Share.appex"
+        test -d "$APPEX_PATH"
+
+        cp "$RUNNER_TEMP/FloeScreenShare.mobileprovision" "$APPEX_PATH/embedded.mobileprovision"
+        cp "$RUNNER_TEMP/Floe.mobileprovision" "$APP_PATH/embedded.mobileprovision"
+
+        if test -d "$APP_PATH/Frameworks"; then
+          find "$APP_PATH/Frameworks" -depth \( -name '*.framework' -o -name '*.dylib' \) -print0 \
+            | while IFS= read -r -d '' CODE_PATH; do
+                codesign --force --sign "$SIGN_IDENTITY" --generate-entitlement-der "$CODE_PATH"
+              done
+        fi
+        python3 scripts/sign_app_store_extensions.py \
+          --app "$APP_PATH" --profiles-dir "$RUNNER_TEMP" --source-root .
+        codesign --force --sign "$SIGN_IDENTITY" \
+          --entitlements "$RUNNER_TEMP/Floe.entitlements" \
+          --generate-entitlement-der "$APP_PATH"
+        codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+
+        mkdir -p "$RUNNER_TEMP/TestFlightPayload/Payload"
+        ditto "$APP_PATH" "$RUNNER_TEMP/TestFlightPayload/Payload/$(basename "$APP_PATH")"
+        (
+          cd "$RUNNER_TEMP/TestFlightPayload"
+          ditto -c -k --sequesterRsrc --keepParent Payload "$RUNNER_TEMP/TestFlightExport/FloeAgent.ipa"
+        )
+        unzip -t "$RUNNER_TEMP/TestFlightExport/FloeAgent.ipa"
+        python3 scripts/audit_native_runtime_free.py --ipa "$RUNNER_TEMP/TestFlightExport/FloeAgent.ipa"
+
+    - name: Encrypt TestFlight export and symbols before upload
+      id: encrypt_export
+      if: ${{ inputs.operation == 'internal-testflight' && always() && inputs.secure_testflight != '' && steps.secure_recipient.outcome == 'success' }}
+      env:
+        SECURE_TESTFLIGHT: ${{ inputs.secure_testflight }}
+        SIGNING_JOB_STATUS: ${{ job.status }}
+      run: |
+        set -euo pipefail
+        umask 077
+        python3 "$RUNNER_TEMP/secure_testflight_artifact.py" encrypt-early
+
+    - name: Upload only encrypted TestFlight artifacts
+      if: ${{ inputs.operation == 'internal-testflight' && always() && inputs.secure_testflight != '' && steps.encrypt_export.outcome == 'success' }}
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: secure-testflight-${{ inputs.tag }}
+        path: |
+          ${{ runner.temp }}/FloeTestFlightExport.cms
+          ${{ runner.temp }}/FloeTestFlightEvidence.cms
+        if-no-files-found: error
+        compression-level: 0
+
+    - name: Validate package with Apple
+      if: inputs.operation == 'internal-testflight'
+      env:
+        ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+        ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+      run: |
+        set -euo pipefail
+        xcrun altool --validate-app \
+          --file "$RUNNER_TEMP/TestFlightExport/FloeAgent.ipa" \
+          --type ios \
+          --apiKey "$ASC_KEY_ID" \
+          --apiIssuer "$ASC_ISSUER_ID"
+
+    - name: Upload validated package to TestFlight
+      if: inputs.operation == 'internal-testflight'
+      env:
+        ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+        ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+      run: |
+        set -euo pipefail
+        xcrun altool --upload-app \
+          --file "$RUNNER_TEMP/TestFlightExport/FloeAgent.ipa" \
+          --type ios \
+          --apiKey "$ASC_KEY_ID" \
+          --apiIssuer "$ASC_ISSUER_ID" \
+          | tee "$RUNNER_TEMP/TestFlightExport/UPLOAD-RECEIPT.txt"
+        python3 - <<'SUMMARY'
+        import json, os, pathlib
+        root = pathlib.Path(os.environ['RUNNER_TEMP'])
+        provenance = json.loads((root / 'FloeSignedPayload/provenance.json').read_text())
+        summary = {
+            'tag': os.environ['RELEASE_TAG'],
+            'version': provenance['version'],
+            'build': provenance['build'],
+            'commit': provenance['source_sha'],
+            'local_build_toolchain': provenance['xcode_build'],
+            'sdk': provenance['sdk'],
+            'qualification_policy': provenance['qualification'],
+            'app_rebuilt': False,
+            'symbols_state': 'retained_local_and_private_artifact',
+            'testflight_upload': 'accepted_by_transport',
+            'apple_processing_state': 'not_verified',
+            'floe_qa_visibility': 'not_verified',
+        }
+        (root / 'TestFlightExport/TESTFLIGHT-SUMMARY.txt').write_text(
+            ''.join(key + '=' + str(value).replace('\r', '\\r').replace('\n', '\\n') + '\n'
+                    for key, value in summary.items()))
+        SUMMARY
+
+    - name: Encrypt TestFlight upload receipt
+      id: encrypt_upload
+      if: ${{ inputs.operation == 'internal-testflight' && always() && inputs.secure_testflight != '' && steps.secure_recipient.outcome == 'success' }}
+      env:
+        SECURE_TESTFLIGHT: ${{ inputs.secure_testflight }}
+        SIGNING_JOB_STATUS: ${{ job.status }}
+      run: |
+        set -euo pipefail
+        umask 077
+        python3 "$RUNNER_TEMP/secure_testflight_artifact.py" encrypt-upload
+
+    - name: Upload only encrypted TestFlight receipt
+      if: ${{ inputs.operation == 'internal-testflight' && always() && inputs.secure_testflight != '' && steps.encrypt_upload.outcome == 'success' }}
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: secure-testflight-${{ inputs.tag }}-upload
+        path: ${{ runner.temp }}/FloeTestFlightUpload.cms
+        if-no-files-found: error
+        compression-level: 0
+
+    - name: Confirm Apple processing and existing internal Floe QA availability
+      if: inputs.operation == 'internal-testflight'
+      env:
+        ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+        ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+        ASC_PRIVATE_KEY_PATH: ${{ runner.temp }}/AuthKey_${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}.p8
+      run: |
+        set -euo pipefail
+        python3 - <<'CHECK'
+        import json, os, pathlib, subprocess, sys, time, urllib.parse
+        sys.path.insert(0,'scripts')
+        from prepare_testflight import api, rows, prepare
+        last_token_refresh=0
+        def authenticated_api(method,path,body=None):
+            global last_token_refresh
+            if time.monotonic()-last_token_refresh>=300:
+                os.environ['ASC_TOKEN']=subprocess.check_output([sys.executable,'scripts/generate_asc_jwt.py'],text=True).strip()
+                last_token_refresh=time.monotonic()
+            return api(method,path,body)
+        version=os.environ['APP_VERSION']; number=os.environ['APP_BUILD']
+        series='.'.join(version.split('.')[:2])
+        notes=json.loads(pathlib.Path('../docs/releases/testflight/TESTFLIGHT_'+series+'_WHATS_NEW_BUILD_'+number+'.json').read_text())
+        for attempt in range(60):
+            os.environ['ASC_TOKEN']=subprocess.check_output([sys.executable,'scripts/generate_asc_jwt.py'],text=True).strip()
+            apps=rows('/v1/apps?'+urllib.parse.urlencode({'filter[bundleId]':'org.floeagent.ios'}))
+            assert len(apps)==1
+            builds=rows('/v1/builds?'+urllib.parse.urlencode({'filter[app]':apps[0]['id'],'filter[version]':number,'limit':200}))
+            assert len(builds)<=1
+            if builds:
+                build=builds[0]; state=build['attributes']['processingState']
+                print('Apple processing:',state,flush=True)
+                if state in ('FAILED','INVALID'): raise RuntimeError('Apple rejected build')
+                if state=='VALID':
+                    report=prepare(build['id'],'org.floeagent.ios',version,number,notes,call=authenticated_api)
+                    details=api('GET','/v1/builds/'+build['id']+'/buildBetaDetail')['data']['attributes']
+                    report['internalBuildState']=details.get('internalBuildState')
+                    report['expired']=build['attributes'].get('expired')
+                    assert report['internalBuildState']=='IN_BETA_TESTING' and report['expired'] is False
+                    pathlib.Path(os.environ['RUNNER_TEMP'],'APPLE-INTERNAL.json').write_text(json.dumps(report,indent=2))
+                    print('Apple confirmed internal Floe QA availability.'); break
+            time.sleep(20)
+        else: raise RuntimeError('Apple processing timeout; inspect before retrying any upload')
+        CHECK
+
+    - name: Encrypt Apple internal availability evidence
+      id: encrypt_apple
+      if: ${{ inputs.operation == 'internal-testflight' && always() && inputs.secure_testflight != '' && steps.secure_recipient.outcome == 'success' }}
+      env:
+        SECURE_TESTFLIGHT: ${{ inputs.secure_testflight }}
+        SIGNING_JOB_STATUS: ${{ job.status }}
+      run: |
+        set -euo pipefail
+        umask 077
+        python3 "$RUNNER_TEMP/secure_testflight_artifact.py" encrypt-apple
+
+    - name: Upload only encrypted Apple internal evidence
+      if: ${{ inputs.operation == 'internal-testflight' && always() && inputs.secure_testflight != '' && steps.encrypt_apple.outcome == 'success' }}
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: secure-testflight-${{ inputs.tag }}-apple
+        path: ${{ runner.temp }}/FloeTestFlightApple.cms
+        if-no-files-found: error
+        compression-level: 0

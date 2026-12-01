@@ -16,7 +16,8 @@ def main():
     build.mkdir(parents=True, exist_ok=True)
     if shutil.disk_usage(build).free < 3 * 1024 ** 3:
         raise SystemExit('At least 3 GiB of free build space is required.')
-    env = dict(os.environ, DEVELOPER_DIR='/Applications/Xcode.app/Contents/Developer', IPHONEOS_DEPLOYMENT_TARGET='26.0', MACOSX_DEPLOYMENT_TARGET='15.0')
+    env = dict(os.environ, IPHONEOS_DEPLOYMENT_TARGET='26.0', MACOSX_DEPLOYMENT_TARGET='15.0')
+    env.setdefault('DEVELOPER_DIR', '/Applications/Xcode.app/Contents/Developer')
     libraries = []
     source_files=[root/'Cargo.toml',root/'Cargo.lock',root/'src/lib.rs',root/'include/FloeRapierNative.h',root/'include/module.modulemap']
     source_hashes={str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest() for p in source_files}
