@@ -1,0 +1,4 @@
+{
+  "en-US": "Ask the model for an inline formula and a display equation. In the Toolbox level, zero the reading on a sloped surface, switch to landscape, and check that the reference is preserved. Restore the absolute reading. Open Directions from Location, search for a destination, and try walking and driving routes. Check the next turn, estimated arrival, and rerouting when you leave the route.",
+  "zh-Hans": "请模型分别输出一条行内公式和一条独立公式。在工具箱水平仪中，将手机放在斜面上置零，切换到横屏并确认基准保持，再恢复绝对读数。进入定位页面的路线导航，搜索目的地并试用步行和驾车路线，检查下一步指引、预计到达时间及偏航重算。"
+}
