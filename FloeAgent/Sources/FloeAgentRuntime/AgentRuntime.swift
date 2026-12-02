@@ -53,6 +53,7 @@ public protocol AgentEventSink: Sendable {
     func agentRuntime(_ runtime: FloeAgentRuntime, didTransitionTo state: AgentState) async
     func agentRuntime(_ runtime: FloeAgentRuntime, didChangeBackgroundApproval waiting: AgentState.WaitingApproval?) async
     func agentRuntime(_ runtime: FloeAgentRuntime, didEmit event: AgentEvent) async
+    func agentRuntime(_ runtime: FloeAgentRuntime, didDetermineMemoryIntent intent: ConversationMemoryIntent?) async
     /// Native, approved-call observations; never a provider AgentEvent.
     func agentRuntime(_ runtime: FloeAgentRuntime, didObserveNativeDiagnostic observation: TaskDiagnosticProgress, callID: String) async
     func agentRuntime(_ runtime: FloeAgentRuntime, didChangeLiveness snapshot: AgentLivenessSnapshot) async
@@ -156,6 +157,7 @@ public struct ToolTimingStamp: Sendable, Equatable {
 }
 
 public extension AgentEventSink {
+    func agentRuntime(_ runtime: FloeAgentRuntime, didDetermineMemoryIntent intent: ConversationMemoryIntent?) async {}
     func agentRuntime(_ runtime: FloeAgentRuntime, didChangeBackgroundApproval waiting: AgentState.WaitingApproval?) async {}
     func agentRuntime(_ runtime: FloeAgentRuntime, didObserveNativeDiagnostic observation: TaskDiagnosticProgress, callID: String) async {}
     func agentRuntime(
@@ -1015,6 +1017,10 @@ public actor FloeAgentRuntime {
     private var totalInputTokens = 0
     private var totalOutputTokens = 0
     private var streamText = ""
+    private let interpretsConversationMemory: Bool
+    private var providerMemoryTrailer: ConversationMemoryTrailer?
+    private var providerMemoryIntent: ConversationMemoryIntent?
+    private var sealedDraftMemoryIntent: ConversationMemoryIntent?
     private var responseReasoning = ""
     private var streamTextByteCount = 0
     // Per-response byte protection, not a cumulative task/event budget.
@@ -1267,6 +1273,7 @@ public actor FloeAgentRuntime {
         workspaceArtifactTools: Set<String> = [],
         sink: (any AgentEventSink)? = nil,
         runID: UUID = UUID(),
+        interpretsConversationMemory: Bool = false,
         runtimeAuthorities: RuntimeAuthorityStore = .shared,
         peerBus: SubagentPeerBus = .shared
     ) {
@@ -1302,6 +1309,7 @@ public actor FloeAgentRuntime {
         self.workspaceArtifactTools = workspaceArtifactTools
         self.sink = sink
         self.runID = runID
+        self.interpretsConversationMemory = interpretsConversationMemory
         self.runtimeAuthorities = runtimeAuthorities
         self.peerBus = peerBus
         self.forceCompactionOnNextTurn = configuration.forceInitialCompaction
@@ -3887,12 +3895,14 @@ public actor FloeAgentRuntime {
         modelRequestStartedAt = dispatchedAt
         providerLastProgressAt = dispatchedAt
         startProviderWatchdog(attempt: attempt)
+        providerMemoryTrailer = interpretsConversationMemory ? ConversationMemoryTrailer(runID: runID) : nil
+        providerMemoryIntent = nil
         let stream = adapter.stream(request: dispatchRequest, credentials: credentials)
         streamTask = Task { [weak self] in
             guard let self else { return }
             do {
                 for try await event in stream {
-                    await self.handleStreamEvent(event)
+                    await self.handleStreamEvent(event, attempt: attempt)
                     if await self.modelTurnContinuationRequested { return }
                     let currentState = await self.state
                     switch currentState {
@@ -4064,9 +4074,9 @@ public actor FloeAgentRuntime {
         }
     }
 
-    private func handleStreamEvent(_ rawEvent: AgentEvent) async {
+    private func handleStreamEvent(_ rawEvent: AgentEvent, attempt: Int, filtersMemory: Bool = true) async {
         // Never mutate after leaving streamingModel (cancel race safety).
-        guard case .streamingModel(var info) = state, !providerFailureClaimed,
+        guard attempt == providerAttemptNumber, case .streamingModel(var info) = state, !providerFailureClaimed,
               !Task.isCancelled, !cancellationToken.isCancelled else { return }
 
         // Any non-fragment outcome ends the pending argument phase. Text and
@@ -4124,6 +4134,15 @@ public actor FloeAgentRuntime {
         default:
             break
         }
+        providerPayloadBytes += filtersMemory ? Self.payloadSize(of: rawEvent) : 0
+        guard providerPayloadBytes <= max(16 * 1_024 * 1_024, configuration.model.limits.clientOutputSafetyBytes) else {
+            await failRun(
+                message: "A single provider response exceeded the memory safety allowance; resume from the saved checkpoint",
+                recoverable: true
+            )
+            return
+        }
+
         let event: AgentEvent
         if case .usage(var report) = rawEvent {
             if let startedAt = modelRequestStartedAt {
@@ -4143,26 +4162,31 @@ public actor FloeAgentRuntime {
                 }
             }
             event = .usage(report)
+        } else if filtersMemory, case .textDelta(var delta) = rawEvent, var trailer = providerMemoryTrailer {
+            delta.text = trailer.append(delta.text)
+            providerMemoryTrailer = trailer
+            guard !delta.text.isEmpty else { return }
+            event = .textDelta(delta)
         } else {
             event = rawEvent
-        }
-
-        providerPayloadBytes += Self.payloadSize(of: event)
-        // SSE fragmentation is provider-dependent: thousands of tiny deltas
-        // must not shorten a valid task. Only bound one response's allocation;
-        // every subsequent model dispatch starts a fresh byte allowance.
-        guard providerPayloadBytes <= max(16 * 1_024 * 1_024, configuration.model.limits.clientOutputSafetyBytes) else {
-            await failRun(
-                message: "A single provider response exceeded the memory safety allowance; resume from the saved checkpoint",
-                recoverable: true
-            )
-            return
         }
 
         // A provider completion is only terminal when no guidance is waiting.
         // Suppressing the terminal event here is essential: persistence must
         // not close the run before the steer is inserted.
         if case .completed(let completion) = event {
+            if var trailer = providerMemoryTrailer {
+                let parsed = trailer.finish()
+                providerMemoryTrailer = nil
+                if !parsed.text.isEmpty {
+                    await handleStreamEvent(.textDelta(.init(text: parsed.text)), attempt: attempt, filtersMemory: false)
+                }
+                guard attempt == providerAttemptNumber, case .streamingModel = state,
+                      !Task.isCancelled, !cancellationToken.isCancelled else { return }
+                if completion.stopReason == .endTurn || completion.stopReason == .stopSequence {
+                    providerMemoryIntent = parsed.intent
+                }
+            }
             // The provider turn is terminal here even though finalization can
             // still await resumed children, dependency facts, a verification
             // decision or durable completion writes. The stream idle watchdog
@@ -4662,6 +4686,11 @@ public actor FloeAgentRuntime {
                 )
                 return
             }
+            if interpretsConversationMemory {
+                let useSealedDraft = didVerifyFinalAnswer && Self.isBareVerificationResponse(streamText)
+                let intent = useSealedDraft ? sealedDraftMemoryIntent : providerMemoryIntent
+                await sink?.agentRuntime(self, didDetermineMemoryIntent: intent)
+            }
             await emit(.completed(.init(stopReason: stopReason)))
             await completeRun(stopReason: stopReason)
             return
@@ -4836,6 +4865,7 @@ public actor FloeAgentRuntime {
     /// correction without losing the original answer.
     private func beginFinalAnswerVerification(stopReason: AgentEvent.StopReason) async {
         didVerifyFinalAnswer = true
+        sealedDraftMemoryIntent = providerMemoryIntent
         forcedStopReason = stopReason
         isFinalizingWithoutTools = true
         let sealedDraft = streamText

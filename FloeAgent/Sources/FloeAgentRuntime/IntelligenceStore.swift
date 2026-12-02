@@ -1643,7 +1643,7 @@ public actor SQLiteIntelligenceStore: PlanDraftStore, ConversationGoalStore, Dur
         }
     }
 
-    private static func deleteMemory(
+    static func deleteMemory(
         _ id: UUID,
         revision: Int64,
         deletedAt: String,
