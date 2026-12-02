@@ -1,0 +1,4 @@
+{
+  "en-US": "Ask for a textbook-style explanation with inline and display equations, then ask for a copyable LaTeX code block. Ask for both formats in one reply. After a run fails, switch models and try Retry and Continue. Check that the new model continues the original task and uses completed tool results.",
+  "zh-Hans": "先请模型像教材一样解释一个数学问题，并显示行内公式和独立公式，再单独索要可复制的 LaTeX 代码块。也可在一条请求中同时索要两种格式。任务失败后切换模型，分别试用「重试」和「继续」，确认新模型接着处理原任务并复用已完成的工具结果。"
+}
