@@ -1,0 +1,23 @@
+name: Verify Floe Agent 410 version once
+on:
+  push:
+    branches: [codex/chat-model-recovery-qa]
+    paths: [.github/workflows/floe-410-version-check-once.yml]
+permissions:
+  actions: write
+  contents: read
+jobs:
+  check:
+    if: github.repository == 'JiangNanGenius/floe-agent' && github.event.before == 'd4fe8a83be3403ffb9b7163cf51da8abb61a2c48' && github.event.head_commit.message == 'Check App Store Connect availability for Floe Agent build 410'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_REPO: JiangNanGenius/floe-agent
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Dispatch the registered read-only Apple version check
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$(gh api 'repos/JiangNanGenius/floe-agent/git/ref/heads/main' --jq .object.sha)" = '6f61a97f47df4f2c727a199e9213f5c84b83590e'
+          gh workflow run ios-cloud-internal-testflight.yml --ref main -f operation=check-version -f tag=v1.8.89 -f build=410
