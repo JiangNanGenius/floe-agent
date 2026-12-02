@@ -36,7 +36,8 @@ final class SkillDreamService {
         guard let (provider, model) = environment.conversationCenter.generalAuxiliaryProviderAndModel() else {
             return
         }
-        let messages = (try? await environment.conversationStore.recentMessages(conversationID: conversationID, limit: 32)) ?? []
+        let messages = (try? await SQLiteConversationStore(database: environment.database)
+            .recentMemorySourceMessages(conversationID: conversationID, limit: 16)) ?? []
         let recent = Array(messages
             .filter { $0.role == "user" || $0.role == "assistant" }
             .suffix(16))
@@ -65,6 +66,10 @@ final class SkillDreamService {
         // proposal for review, but never inject it into future runs until the
         // user enables it in Skills.
         do {
+            let stillEligible = try await environment.database.reader { db in
+                try recent.allSatisfy { try ConversationMemorySources.isEligible(messageID: $0.id.uuidString, database: db) }
+            }
+            guard stillEligible else { return }
             _ = try await environment.skillsCenter.createSkill(skill, enabled: false)
             markDreamed()
         } catch {

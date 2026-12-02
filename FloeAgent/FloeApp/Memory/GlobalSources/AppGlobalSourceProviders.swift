@@ -51,7 +51,13 @@ import FloeAgentRuntime
         default:
             let providerID = id
             let values = try await environment.database.reader { db in
-                try Row.fetchAll(db, sql: "SELECT m.id,m.conversation_id,m.content,m.created_at,c.title,wc.workspace_id FROM messages m JOIN conversations c ON c.id=m.conversation_id LEFT JOIN conversation_workspace_ownership wc ON wc.conversation_id=c.id WHERE c.purpose='ordinary' AND c.is_searchable=1 AND m.role IN ('user','assistant') ORDER BY m.id LIMIT ? OFFSET ?", arguments: [limit, offset]).compactMap { row -> GlobalSourceDescriptor? in
+                try Row.fetchAll(db, sql: """
+                    SELECT m.id,m.conversation_id,m.content,m.created_at,c.title,wc.workspace_id FROM messages m
+                    JOIN conversations c ON c.id=m.conversation_id
+                    LEFT JOIN conversation_workspace_ownership wc ON wc.conversation_id=c.id
+                    WHERE c.purpose='ordinary' AND c.is_searchable=1 AND m.role IN ('user','assistant')
+                      AND (\(ConversationMemorySources.eligibleMessageSQL)) ORDER BY m.id LIMIT ? OFFSET ?
+                    """, arguments: [limit, offset]).compactMap { row -> GlobalSourceDescriptor? in
                     let key: String = row["id"], conversation: String = row["conversation_id"], body: String = row["content"], workspace: String? = row["workspace_id"], created: String = row["created_at"]
                     guard let messageID = UUID(uuidString: key), let conversationID = UUID(uuidString: conversation) else { return nil }
                     return .init(id: "message:" + key, providerID: providerID, kind: .conversationMessage, ownerID: conversation,
@@ -97,7 +103,9 @@ import FloeAgentRuntime
     nonisolated static func conversationSnapshot(_ source:GlobalSourceDescriptor,database:DatabaseManager) async throws -> GlobalSourceSnapshot {
         guard source.kind == .conversationMessage else { throw GlobalSourceJobError.unavailable }
         return try await database.reader { db in
-            guard let row = try Row.fetchOne(db, sql: "SELECT m.content,m.conversation_id FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE m.id=? AND c.purpose='ordinary' AND c.is_searchable=1", arguments: [source.locator]) else { throw GlobalSourceJobError.unavailable }
+            guard try ConversationMemorySources.isEligible(messageID: source.locator, database: db),
+                  let row = try Row.fetchOne(db, sql: "SELECT content,conversation_id FROM messages WHERE id=?",
+                    arguments: [source.locator]) else { throw GlobalSourceJobError.unavailable }
             let body: String = row["content"], owner: String = row["conversation_id"]
             guard owner == source.ownerID, MemoryContentDigest.make(body) == source.revision else { throw GlobalSourceJobError.sourceChanged }
             return .init(source:source,text:String(body.prefix(1_000_000)),truncated:body.count > 1_000_000)

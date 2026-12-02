@@ -37,6 +37,8 @@ nonisolated final class GlobalSourceIndexStore: Sendable {
     func touch(_ source: GlobalSourceDescriptor, token: String) async throws -> Bool {
         let descriptor = try JSONEncoder().encode(source)
         return try await database.writer { db in
+            if source.kind == .conversationMessage,
+               try !ConversationMemorySources.isEligible(messageID: source.locator, database: db) { return false }
             let current = try Row.fetchOne(db, sql: "SELECT revision,excluded FROM global_memory_sources WHERE id=?", arguments: [source.id])
             let excluded: Bool = current?["excluded"] ?? false, revision: String? = current?["revision"]
             try db.execute(sql: "INSERT INTO global_memory_sources(id,provider_id,owner_id,revision,descriptor,available,excluded,seen_token,indexed_at) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET descriptor=excluded.descriptor,seen_token=excluded.seen_token,available=excluded.available",
@@ -48,6 +50,10 @@ nonisolated final class GlobalSourceIndexStore: Sendable {
         guard chunks.count <= 1_000 else { throw GlobalSourceJobError.unavailable }
         let descriptor = try JSONEncoder().encode(snapshot.source)
         try await database.writer { db in
+            if snapshot.source.kind == .conversationMessage,
+               try !ConversationMemorySources.isEligible(messageID: snapshot.source.locator, database: db) {
+                throw GlobalSourceJobError.excluded
+            }
             guard (try Bool.fetchOne(db, sql: "SELECT excluded FROM global_memory_sources WHERE id=?", arguments: [snapshot.source.id])) != true else { throw GlobalSourceJobError.excluded }
             try db.execute(sql: "DELETE FROM global_memory_fts WHERE chunk_id IN (SELECT id FROM global_memory_chunks WHERE source_id=?)", arguments: [snapshot.source.id])
             try db.execute(sql: "DELETE FROM global_memory_chunks WHERE source_id=?", arguments: [snapshot.source.id])
@@ -137,6 +143,10 @@ nonisolated final class GlobalSourceIndexStore: Sendable {
     }
     func link(memoryID: UUID, source: GlobalSourceDescriptor, quote: String) async throws {
         try await database.writer { db in
+            if source.kind == .conversationMessage,
+               try !ConversationMemorySources.isEligible(messageID: source.locator, database: db) {
+                throw GlobalSourceJobError.excluded
+            }
             try db.execute(sql: "INSERT INTO global_memory_links(memory_id,source_id,source_revision,owner_id,locator,quote_digest) VALUES (?,?,?,?,?,?) ON CONFLICT(memory_id,source_id) DO UPDATE SET source_revision=excluded.source_revision,locator=excluded.locator,quote_digest=excluded.quote_digest", arguments: [memoryID.uuidString, source.id, source.revision, source.ownerID, source.locator, MemoryContentDigest.make(quote)])
             try db.execute(sql: "UPDATE memory_entries SET owner_deleted_at=NULL WHERE id=?", arguments: [memoryID.uuidString])
         }

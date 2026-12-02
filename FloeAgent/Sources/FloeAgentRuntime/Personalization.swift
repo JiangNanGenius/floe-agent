@@ -452,6 +452,15 @@ public actor SQLitePersonalizationStore: PersonalizationDocumentStore {
         expectedRevision: Int?,
         now: Date = Date()
     ) async throws -> PersonalizationApplyResult {
+        try await applyCurrent(kind: kind, workspaceID: workspaceID, content: content, source: source,
+            evidenceDigest: evidenceDigest, expectedRevision: expectedRevision, now: now, memoryEvidence: [])
+    }
+
+    fileprivate func applyCurrent(
+        kind: PersonalizationDocumentKind, workspaceID: UUID?, content: String,
+        source: PersonalizationDocumentSource, evidenceDigest: String,
+        expectedRevision: Int?, now: Date, memoryEvidence: Set<UUID>
+    ) async throws -> PersonalizationApplyResult {
         let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             throw FloeError.validationFailed("Personalization document must not be empty")
@@ -461,6 +470,12 @@ public actor SQLitePersonalizationStore: PersonalizationDocumentStore {
                 .contentTooLong(characterLimit: PersonalizationDocument.maxContentCharacters)
         }
         return try await database.writer { db in
+            for id in memoryEvidence {
+                guard try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM memory_entries WHERE id=? AND status='active')",
+                    arguments: [id.uuidString]) == true else {
+                    throw FloeError.validationFailed("Memory changed during personalization generation")
+                }
+            }
             let current = try Self.lifecycleDocument(db, kind: kind.rawValue,
                 workspaceID: workspaceID, slot: .current)
             if let expectedRevision, expectedRevision != (current?.revision ?? 0) {
@@ -584,6 +599,10 @@ public actor SQLitePersonalizationStore: PersonalizationDocumentStore {
         let evidence = try Self.json(redactedEvidence)
         let conflicts = try Self.json(record.candidate.conflictsWithEntryIDs)
         return try await database.writer { db in
+            guard try Self.hasEligibleConversationEvidence(record.candidate, in: db) else {
+                return DurableMemoryCandidate(candidate: record.candidate, status: .rejected,
+                    reviewReason: "source is excluded from memory")
+            }
             let capacity = try Self.preparePending(db)
             if let existing = try Row.fetchOne(db, sql: "SELECT * FROM memory_candidates WHERE id = ?",
                                                arguments: [record.id.uuidString]) {
@@ -669,6 +688,9 @@ public actor SQLitePersonalizationStore: PersonalizationDocumentStore {
             }
             let record = try Self.candidate(row)
             if activate {
+                guard try Self.hasEligibleConversationEvidence(record.candidate, in: db) else {
+                    throw FloeError.validationFailed("This conversation source is excluded from memory")
+                }
                 try SQLiteIntelligenceStore.saveMemory(Self.activeMemory(record.candidate), evidence: record.candidate.evidence, in: db)
             }
             try db.execute(sql: """
@@ -678,6 +700,17 @@ public actor SQLitePersonalizationStore: PersonalizationDocumentStore {
                                   Self.date(Date()), id.uuidString])
             guard db.changesCount == 1 else { throw FloeError.validationFailed("Pending memory candidate changed") }
         }
+    }
+
+    private static func hasEligibleConversationEvidence(_ candidate: MemoryCandidate, in db: Database) throws -> Bool {
+        guard candidate.origin == .automaticTurnReview, let owner = candidate.originConversationID else { return true }
+        if try Bool.fetchOne(db, sql: "SELECT paused FROM conversation_memory_policy WHERE conversation_id=?",
+                             arguments: [owner.uuidString]) == true { return false }
+        for reference in candidate.evidence {
+            if let id = reference.messageID,
+               try !ConversationMemorySources.isEligible(messageID: id.uuidString, database: db) { return false }
+        }
+        return true
     }
 
     /// Replaces a reviewed group with one pending proposal. The original
@@ -981,7 +1014,7 @@ public actor PersonalizationService {
         source: PersonalizationDocumentSource = .oneClick,
         now: Date = Date()
     ) async throws -> PersonalizationDocument {
-        let (result, current) = try await generationResult(kind: kind, workspaceID: workspaceID,
+        let (result, current, evidence) = try await generationResult(kind: kind, workspaceID: workspaceID,
             generator: generator)
         // CAS against the revision captured before the model call: a manual
         // save that lands while the generator is in flight wins, and this
@@ -989,7 +1022,7 @@ public actor PersonalizationService {
         let applied = try await documents.applyCurrent(kind: kind, workspaceID: workspaceID,
             content: result.content, source: source,
             evidenceDigest: result.evidenceDigest,
-            expectedRevision: current?.revision ?? 0, now: now)
+            expectedRevision: current?.revision ?? 0, now: now, memoryEvidence: evidence)
         try await resetCursor(kind: kind, workspaceID: workspaceID, now: now)
         return applied.document
     }
@@ -1008,13 +1041,13 @@ public actor PersonalizationService {
     ) async throws -> PersonalizationDocument? {
         let cursor = try await documents.cursor(kind: kind, workspaceID: workspaceID)
         guard cadence.isDue(cursor, now: now) else { return nil }
-        let (result, current) = try await generationResult(kind: kind,
+        let (result, current, evidence) = try await generationResult(kind: kind,
             workspaceID: workspaceID, generator: generator)
         do {
             let applied = try await documents.applyCurrent(kind: kind, workspaceID: workspaceID,
                 content: result.content, source: .automatic,
                 evidenceDigest: result.evidenceDigest,
-                expectedRevision: current?.revision ?? 0, now: now)
+                expectedRevision: current?.revision ?? 0, now: now, memoryEvidence: evidence)
             try await resetCursor(kind: kind, workspaceID: workspaceID, now: now)
             return applied.didCreateRevision ? applied.document : nil
         } catch let failure as PersonalizationLifecycleFailure {
@@ -1107,7 +1140,7 @@ public actor PersonalizationService {
         kind: PersonalizationDocumentKind,
         workspaceID: UUID?,
         generator: any PersonalizationGenerator
-    ) async throws -> (PersonalizationGenerationResult, PersonalizationDocument?) {
+    ) async throws -> (PersonalizationGenerationResult, PersonalizationDocument?, Set<UUID>) {
         var active = try await memories.memories(scope: .userProfile, status: .active)
         active += try await memories.memories(scope: .agentGlobal, status: .active)
         if let workspaceID {
@@ -1118,7 +1151,7 @@ public actor PersonalizationService {
             kind: kind, workspaceID: workspaceID, activeMemories: active,
             currentDocument: current
         ))
-        return (result, current)
+        return (result, current, Set(active.map(\.id)))
     }
 
     private func resetCursor(

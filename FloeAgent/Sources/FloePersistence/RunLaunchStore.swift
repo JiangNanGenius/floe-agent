@@ -432,8 +432,8 @@ public actor SQLiteRunLaunchStore: RunLaunchStore {
                 INSERT INTO runs (
                     id, conversation_id, state, goal, started_at, ended_at, goal_id,
                     provider_id, model_id, provider_name_snapshot, model_name_snapshot,
-                    conversation_mode
-                ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)
+                    conversation_mode, memory_capture
+                ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)
                 """,
             arguments: [
                 run.id.uuidString,
@@ -446,7 +446,10 @@ public actor SQLiteRunLaunchStore: RunLaunchStore {
                 run.modelID?.uuidString,
                 run.providerName,
                 run.modelName,
-                run.conversationMode
+                run.conversationMode,
+                conversation.purpose == .ordinary && conversation.visibility == .normal
+                    && conversation.editorOwnership == nil && request.messageRole == "user"
+                    && request.reusingUserMessageID == nil ? "pending" : nil
             ]
         )
 

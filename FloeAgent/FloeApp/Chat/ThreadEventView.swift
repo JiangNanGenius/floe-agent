@@ -758,8 +758,8 @@ private struct NoticeEventView: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "exclamationmark.triangle")
-                .foregroundStyle(FloeTheme.pending)
+            Image(systemName: machineMessage == "conversationMemorySaved" ? "checkmark.circle" : "exclamationmark.triangle")
+                .foregroundStyle(machineMessage == "conversationMemorySaved" ? FloeTheme.success : FloeTheme.pending)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 6) {
                 Text(titleKey)
@@ -790,6 +790,12 @@ private struct NoticeEventView: View {
 
     private var message: String {
         switch machineMessage {
+        case "conversationMemorySaved":
+            return FloeL10n.isChinese ? "已记住这一项。" : "Saved this memory."
+        case "conversationMemoryNotSaved":
+            return FloeL10n.isChinese ? "这项内容未保存到记忆。" : "This item was not saved to memory."
+        case "conversationMemoryChangeFailed":
+            return FloeL10n.isChinese ? "无法更新记忆设置，请重试。" : "Couldn't update memory. Please retry."
         case "outputTruncated":
             let received = Int(payload["receivedBytes"] ?? "") ?? 0
             let limit = Int(payload["limitBytes"] ?? "") ?? 0

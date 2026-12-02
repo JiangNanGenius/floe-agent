@@ -99,7 +99,8 @@ final class MemoryDreamService {
         }
         let messages: [PersistedMessage]
         do {
-            messages = try await environment.conversationStore.recentMessages(conversationID: conversationID, limit: 24)
+            messages = try await SQLiteConversationStore(database: environment.database)
+                .recentMemorySourceMessages(conversationID: conversationID, limit: 12)
         } catch {
             return
         }

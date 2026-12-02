@@ -1433,20 +1433,31 @@ public actor SQLiteConversationStore: ConversationStore {
     }
 
     public func recentMessages(conversationID: UUID, limit: Int) async throws -> [PersistedMessage] {
+        try await recentMessages(conversationID: conversationID, limit: limit, memoryOnly: false)
+    }
+
+    public func recentMemorySourceMessages(conversationID: UUID, limit: Int) async throws -> [PersistedMessage] {
+        try await recentMessages(conversationID: conversationID, limit: limit, memoryOnly: true)
+    }
+
+    private func recentMessages(conversationID: UUID, limit: Int, memoryOnly: Bool) async throws -> [PersistedMessage] {
         // The thread UI grows this window in bounded increments while the
         // user explicitly asks for older history. Capping this method at 500
         // made the UI believe another page had loaded while returning the
         // same rows forever, and orphaned the corresponding historical tool
         // events from the timeline.
         let bounded = min(10_000, max(1, limit))
+        let memoryFilter = memoryOnly
+            ? "AND m.role IN ('user', 'assistant') AND (\(ConversationMemorySources.eligibleMessageSQL))"
+            : ""
         return try await database.reader { db in
             let rows = try Row.fetchAll(
                 db,
                 sql: """
                     SELECT * FROM (
-                        SELECT messages.*, rowid AS stable_order FROM messages
-                        WHERE conversation_id = ?
-                        ORDER BY created_at DESC, rowid DESC
+                        SELECT m.*, m.rowid AS stable_order FROM messages m
+                        WHERE m.conversation_id = ? \(memoryFilter)
+                        ORDER BY m.created_at DESC, m.rowid DESC
                         LIMIT ?
                     ) ORDER BY created_at, stable_order
                     """,

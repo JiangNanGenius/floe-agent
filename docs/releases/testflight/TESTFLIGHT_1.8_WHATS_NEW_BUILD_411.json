@@ -1,0 +1,4 @@
+{
+  "en-US": "Start a chat by asking Floe to keep the entire conversation out of memory. Mention two preferences, then ask it to remember only one. Check that only that preference appears in Memory. Resume memory, switch models or reopen the app, and check that earlier private messages still stay out of Memory.",
+  "zh-Hans": "新建聊天，先要求整条对话不留记忆。说出两项偏好，再要求只记住其中一项，检查记忆里是否只出现该项。恢复记忆后换模型或重新打开 App，确认此前的私聊内容仍不会补录。"
+}

@@ -3859,6 +3859,18 @@ final class ConversationCenter: ObservableObject {
         // Read it BEFORE ordinary defaults can permanently bind a project.
         let linuxCacheCleanupProfile = try await LinuxCacheCleanupTaskStore(database: environment.database)
             .profile(conversationID: conversationID)
+        let memoryPolicy: ConversationMemoryPolicy?
+        let memoryPaused: Bool
+        if !isTemporary, runSurface == .ordinary, conversationRecord?.purpose == .ordinary,
+           conversationRecord?.visibility == .normal, conversationRecord?.editorOwnership == nil,
+           linuxCacheCleanupProfile == nil {
+            let policy = ConversationMemoryPolicy(database: environment.database)
+            memoryPolicy = try await policy.prepare(runID: runID, conversationID: conversationID) ? policy : nil
+            memoryPaused = try await policy.isPaused(conversationID: conversationID)
+        } else {
+            memoryPolicy = nil
+            memoryPaused = false
+        }
         if let profile = linuxCacheCleanupProfile {
             guard !isTemporary, runSurface == .ordinary, !isNotesAssistant,
                   profile.isValid, profile.conversationID == conversationID,
@@ -4237,6 +4249,11 @@ final class ConversationCenter: ObservableObject {
                 .filter { !$0.hasPrefix("memory.") || retainedMemory.contains($0) })
             allowedToolNames = allowedToolNames.map { $0.intersection(permittedNames) }
                 ?? permittedNames
+        }
+        if memoryPolicy != nil {
+            var unavailable: Set<String> = [MemoryRememberTool.name]
+            if memoryPaused { unavailable.formUnion(["memory.update", "memory.batchApply"]) }
+            allowedToolNames = (allowedToolNames ?? Set(availableDescriptors.map(\.name))).subtracting(unavailable)
         }
         if taskRootLease == nil && notesScratchRoot == nil {
             let nonWorkspace = Set(availableDescriptors.lazy
@@ -4800,6 +4817,8 @@ final class ConversationCenter: ObservableObject {
                 // Fast-chat voice context only; ignored by task-mode envelopes.
                 priorVoicePlayback: priorVoicePlayback
             ),
+            memoryPolicy: memoryPolicy,
+            memoryPaused: memoryPaused,
             personalizationProvider: Self.livePersonalizationProvider(
                 isTemporary: isTemporary,
                 store: environment.personalizationStore,

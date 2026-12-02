@@ -133,7 +133,7 @@ public actor DatabaseManager {
     /// v56 adds durable task-bound user questions; v57 adds the trusted
     /// conversation origin used by scheduled-task presentation; v59 adds the
     /// generic per-skill configuration store.
-    public static let currentSchemaVersion = 69
+    public static let currentSchemaVersion = 70
 
     public init(path: URL) throws {
         self.pool = try DatabasePool(path: path.path, configuration: Self.configuration())
@@ -226,6 +226,18 @@ public actor DatabaseManager {
         // repair here. Its pragma must finish above both shipped schemas.
         migrator.registerMigration("v69_reconciled_schema") { db in
             try db.execute(sql: "PRAGMA user_version = 69")
+        }
+        migrator.registerMigration("v70_conversation_memory") { db in
+            try db.execute(sql: """
+                ALTER TABLE runs ADD COLUMN memory_capture TEXT
+                    CHECK (memory_capture IN ('pending', 'excluded', 'eligible', 'userOnly'));
+                CREATE TABLE conversation_memory_policy (
+                    conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+                    paused INTEGER NOT NULL CHECK (paused IN (0, 1)),
+                    last_run_id TEXT NOT NULL
+                ) STRICT;
+                PRAGMA user_version = 70;
+                """)
         }
     }
 

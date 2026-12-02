@@ -163,6 +163,9 @@ public actor ConversationRunService {
     private let dynamicApprovalPolicy: DynamicApprovalPolicy
     private let logger = FloeLogger(category: .runtime)
     private var streamedText = ""
+    private let memoryPolicy: ConversationMemoryPolicy?
+    private var memoryIntentReceived = false
+    private var memoryIntent: ConversationMemoryIntent?
     /// True once a provider text delta was dropped or shortened because
     /// `streamedTextLimitBytes` was full. The completion path persists an
     /// explicit truncation notice before the terminal event so lost output
@@ -300,6 +303,7 @@ public actor ConversationRunService {
     /// Constructed per run; never persisted (see ARCHITECTURE_EXECUTION.md
     /// §3.3 / §7.4).
     public struct RunContext: Sendable, Hashable {
+        var memoryInstructions: String?
         /// Display name of the current workspace, if any.
         public var workspaceName: String?
         /// Selected file path relative to the workspace root, if any.
@@ -421,6 +425,8 @@ public actor ConversationRunService {
         conversationHistory: [ConversationMessage] = [],
         currentUserImages: [ConversationImagePart] = [],
         runContext: RunContext? = nil,
+        memoryPolicy: ConversationMemoryPolicy? = nil,
+        memoryPaused: Bool = false,
         personalizationProvider: (@Sendable () async throws -> LivePersonalizationSnapshot)? = nil,
         resourceAccessCleanup: (@Sendable () -> Void)? = nil
     ) {
@@ -443,8 +449,15 @@ public actor ConversationRunService {
         self.intelligenceStore = intelligenceStore
         self.conversationMode = configuration.conversationMode
         self.executionBinding = configuration.executionBinding
-        let trustedRunContext = Self.trustedRunContext(
+        let effectiveMemoryPolicy = configuration.temporaryReadOnly ? nil : memoryPolicy
+        self.memoryPolicy = effectiveMemoryPolicy
+        var mutableContext = Self.trustedRunContext(
             runContext, cleanupProfile: configuration.linuxCacheCleanupProfile)
+        if effectiveMemoryPolicy != nil {
+            if mutableContext == nil { mutableContext = RunContext() }
+            mutableContext?.memoryInstructions = ConversationMemoryTrailer.instructions(runID: runID, paused: memoryPaused)
+        }
+        let trustedRunContext = mutableContext
         self.runContext = trustedRunContext
         self.conversationHistory = conversationHistory
         self.currentUserImages = currentUserImages
@@ -503,13 +516,17 @@ public actor ConversationRunService {
             toolVisualEvidenceResolver: toolVisualEvidenceResolver,
             workspaceArtifactTools: receiptWorkspaceID == nil ? [] : workspaceArtifactTools,
             sink: forwarder,
-            runID: runID
+            runID: runID,
+            interpretsConversationMemory: effectiveMemoryPolicy != nil
         )
         forwarder.onTransition = { [weak self] state in
             await self?.handleTransition(state)
         }
         forwarder.onEvent = { [weak self] event in
             await self?.handleEvent(event)
+        }
+        forwarder.onMemoryIntent = { [weak self] intent in
+            await self?.recordMemoryIntent(intent)
         }
         forwarder.onToolDispatch = { [weak self] call, stamp in
             await self?.handleToolDispatch(call, at: stamp)
@@ -1532,6 +1549,34 @@ public actor ConversationRunService {
         eventChannel.yield(.nativeToolDiagnostic(callID: callID, observations: values))
     }
 
+    private func recordMemoryIntent(_ intent: ConversationMemoryIntent?) {
+        memoryIntentReceived = true
+        memoryIntent = intent
+    }
+
+    private func commitConversationMemoryIntent() async {
+        guard memoryIntentReceived, let memoryPolicy else { return }
+        let intent = memoryIntent
+        memoryIntentReceived = false
+        memoryIntent = nil
+        let notice: String
+        do {
+            switch try await memoryPolicy.commit(intent, runID: runID, conversationID: conversationID) {
+            case .none: return
+            case .saved: notice = "conversationMemorySaved"
+            case .rejected: notice = "conversationMemoryNotSaved"
+            }
+        } catch {
+            // A failed policy write leaves this run outside the memory corpus.
+            // The chat reply still has its normal persistence path.
+            guard intent?.remember != nil || intent?.action == .pauseThread || intent?.action == .resumeThread else { return }
+            notice = "conversationMemoryChangeFailed"
+        }
+        _ = await appendEventReliably(runID: runID, kind: .notice,
+            payloadJSON: Self.jsonPayload(["message": notice]),
+            boundary: "conversationMemoryDecision", completionCritical: false)
+    }
+
     private func handleEvent(_ event: AgentEvent) async {
         hasProviderActivity = true
         if case .reasoningSummary = event {
@@ -1905,6 +1950,7 @@ public actor ConversationRunService {
                 )
             }
             if durabilityFailure == nil {
+                if provenFinalReplyID != nil { await commitConversationMemoryIntent() }
                 if let recoveryFailure = recoveryPointFailure {
                     // Prefer the runtime's authoritative persisted boundary:
                     // a newer checkpoint (for example a dispatch boundary)
@@ -2674,6 +2720,7 @@ public actor ConversationRunService {
             )
         }
         var lines: [String] = ["# Run context"]
+        if let instructions = context?.memoryInstructions { lines.append(instructions) }
         if let profile = context?.linuxCacheCleanupProfile {
             lines.append(profile.isValid
                 ? LinuxCacheCleanupPrompt.systemGuidance(chinese: FloeL10n.isChinese)
@@ -2817,6 +2864,7 @@ public actor ConversationRunService {
         temporaryReadOnly: Bool = false
     ) -> String {
         var lines: [String] = ["# Conversation context"]
+        if let instructions = context?.memoryInstructions { lines.append(instructions) }
         if let profile = context?.linuxCacheCleanupProfile {
             lines.append(profile.isValid
                 ? LinuxCacheCleanupPrompt.systemGuidance(chinese: FloeL10n.isChinese)
@@ -3010,6 +3058,7 @@ public actor ConversationRunService {
 private final class SinkForwarder: AgentEventSink, @unchecked Sendable {
     var onTransition: (@Sendable (AgentState) async -> Void)?
     var onEvent: (@Sendable (AgentEvent) async -> Void)?
+    var onMemoryIntent: (@Sendable (ConversationMemoryIntent?) async -> Void)?
     var onLiveness: (@Sendable (AgentLivenessSnapshot) async -> Void)?
     var onProviderAttempt: (@Sendable (ProviderAttemptSnapshot) async -> Void)?
     var onAssistantStep: (@Sendable (String) async -> Void)?
@@ -3058,6 +3107,10 @@ private final class SinkForwarder: AgentEventSink, @unchecked Sendable {
 
     func agentRuntime(_ runtime: FloeAgentRuntime, didEmit event: AgentEvent) async {
         await onEvent?(event)
+    }
+
+    func agentRuntime(_ runtime: FloeAgentRuntime, didDetermineMemoryIntent intent: ConversationMemoryIntent?) async {
+        await onMemoryIntent?(intent)
     }
 
     func agentRuntime(_ runtime: FloeAgentRuntime, didChangeLiveness snapshot: AgentLivenessSnapshot) async {
