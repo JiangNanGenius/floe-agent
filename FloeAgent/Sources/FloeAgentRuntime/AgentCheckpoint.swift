@@ -271,6 +271,22 @@ public struct ProviderDispatchRequestSnapshot: Sendable, Codable, Hashable {
 /// Serializable snapshot of an agent run, written on cancellation, app
 /// suspension, or explicit user pause timeout.
 public struct AgentCheckpoint: Sendable, Codable, Hashable {
+    struct ModelBinding: Sendable, Codable, Hashable {
+        let providerID: UUID
+        let modelID: UUID
+        let remoteModelID: String
+        let providerKind: String
+        let wireProtocol: String
+
+        init(provider: ProviderProfile, model: ModelProfile) {
+            providerID = provider.id
+            modelID = model.id
+            remoteModelID = model.remoteModelID
+            providerKind = provider.kind.rawValue
+            wireProtocol = provider.wireProtocol.rawValue
+        }
+    }
+
     /// Checkpoint file format version. Current: 5.
     public var formatVersion: Int
     public var runID: UUID
@@ -343,6 +359,55 @@ public struct AgentCheckpoint: Sendable, Codable, Hashable {
 
     /// Trusted task.wait identities/deadlines/receipts. Optional for older checkpoints.
     public var runtimeWaits: [AgentWaitRecord]?
+
+    /// Pending calls still need the normal recovery checks before their
+    /// results can be projected as history for the replacement model.
+    var modelRebound: Bool?
+    var modelBinding: ModelBinding?
+
+    public var savedModelID: UUID? {
+        modelBinding?.modelID ?? providerDispatchEnvelope?.modelID ?? providerDispatchRequest?.model.id
+    }
+
+    public func matchesModel(provider: ProviderProfile, model: ModelProfile) -> Bool? {
+        if let modelBinding { return modelBinding == ModelBinding(provider: provider, model: model) }
+        if let envelope = providerDispatchEnvelope {
+            return envelope.providerID == provider.id && envelope.modelID == model.id
+                && envelope.remoteModelID == model.remoteModelID
+                && envelope.providerKind == provider.kind.rawValue
+                && envelope.wireProtocol == provider.wireProtocol.rawValue
+        }
+        if let request = providerDispatchRequest {
+            return ModelBinding(provider: request.provider, model: request.model)
+                == ModelBinding(provider: provider, model: model)
+        }
+        return nil
+    }
+
+    func rebindingModel(provider: ProviderProfile, model: ModelProfile) -> AgentCheckpoint {
+        var checkpoint = self
+        // Clearing a stale wire request cannot make a previously invalid
+        // approval eligible for dispatch on the new provider.
+        if case .waitingApproval = state, undispatchedApproval == nil {
+            checkpoint.state = .preparing(.init(goal: messages.last { $0.role == "user" }?.content ?? "",
+                                                  resumedFromCheckpoint: true))
+        }
+        checkpoint.providerDispatchEnvelope = nil
+        checkpoint.providerDispatchRequest = nil
+        checkpoint.pendingAssistantReasoning = nil
+        for index in checkpoint.messages.indices {
+            checkpoint.messages[index].reasoningContent = nil
+        }
+        checkpoint.replayedToolPairs = checkpoint.replayedToolPairs?.map { pair in
+            var portable = pair
+            portable.assistantReasoning = nil
+            portable.isPortableHistory = true
+            return portable
+        }
+        checkpoint.modelRebound = true
+        checkpoint.modelBinding = ModelBinding(provider: provider, model: model)
+        return checkpoint
+    }
 
     public var hasUnknownToolOutcome: Bool {
         let ledger = HarnessExecutionLedger(records: executionLedgerEntries ?? [])

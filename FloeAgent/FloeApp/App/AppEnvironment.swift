@@ -126,7 +126,7 @@ final class AppEnvironment: ObservableObject {
     /// provider work begins.
     let runLaunchStore: any RunLaunchStore
     let runningInputStore: any RunningInputStore
-    let checkpointStore: any CheckpointStore
+    let checkpointStore: SQLiteRunCheckpointStore
     let intelligenceStore: SQLiteIntelligenceStore
     let personalizationStore: SQLitePersonalizationStore
     let personalizationService: PersonalizationService

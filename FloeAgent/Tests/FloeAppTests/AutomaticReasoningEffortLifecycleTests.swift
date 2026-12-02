@@ -243,6 +243,59 @@ struct AutomaticReasoningEffortLifecycleTests {
         _ = await fixture.center.endTemporaryChat()
     }
 
+    @Test("Error-card Retry and recovery-bar Continue share the model selected at the tap",
+          arguments: [false, true])
+    func explicitRecoveryUsesSelectedModel(fastChat: Bool) async throws {
+        let fixture = try await makeFixture()
+        let store = ModelConfigurationStore(database: fixture.environment.database)
+        let deepSeek = ProviderProfile(kind: .custom, wireProtocol: .openAIChatCompletions,
+            baseURL: URL(string: "https://deepseek.example.invalid")!, displayName: "DeepSeek")
+        let kimi = ProviderProfile(kind: .custom, wireProtocol: .openAIChatCompletions,
+            baseURL: URL(string: "https://kimi.example.invalid")!, displayName: "Kimi")
+        let original = ModelProfile(providerID: deepSeek.id, remoteModelID: "deepseek-flash", displayName: "DeepSeek Flash",
+            limits: .init(contextTokens: 32_768, maxOutputTokens: 4_096), capabilities: [.text])
+        let next = ModelProfile(providerID: kimi.id, remoteModelID: "kimi-k3", displayName: "Kimi K3",
+            limits: .init(contextTokens: 32_768, maxOutputTokens: 4_096), capabilities: [.text])
+        for provider in [deepSeek, kimi] { try await store.saveProvider(provider) }
+        for model in [original, next] { try await store.saveModel(model) }
+        await fixture.center.reload()
+
+        let adapter = ScriptedRecoveryProvider()
+        fixture.center.providerAdapterTestOverride = { _, _ in adapter }
+        let conversation = try await fixture.center.createConversation(title: "Recovery fixture")
+        let started = try await fixture.center.startRun(goal: "Keep this original message",
+            in: conversation.id, provider: deepSeek, model: original,
+            executionMode: fastChat ? .chat : .agent, startOrigin: .explicitUserAction)
+        _ = await started.result.value
+        let view = ThreadDetailViewModel(conversationID: conversation.id, center: fixture.center)
+        await view.load()
+        try #require(view.canContinue)
+        view.selectedModelID = UUID()
+        view.retry()
+        #expect(view.actionError != nil)
+        #expect(adapter.requests.withLock { $0.filter { $0.diagnosticRunID == started.runID.uuidString }.count } == 1)
+
+        view.selectedModelID = next.id
+        #expect(view.continuationModelDetail?.contains("Kimi K3") == true)
+        view.retry()
+        view.retry()
+        view.selectedModelID = original.id
+        let completed = await pollUntil {
+            (try? await fixture.environment.runStore.run(id: started.runID))?.state == "completed"
+                && !view.isContinuing
+        }
+        #expect(completed)
+        let outbound = adapter.requests.withLock { $0.filter { $0.diagnosticRunID == started.runID.uuidString } }
+        #expect(outbound.map(\.model.id) == [original.id, next.id])
+        #expect(outbound.last?.provider.id == kimi.id)
+        let runs = try await fixture.environment.runStore.runs(conversationID: conversation.id)
+        #expect(runs.map(\.id) == [started.runID])
+        #expect(runs.first?.modelID == next.id)
+        let users = try await fixture.environment.conversationStore.messages(conversationID: conversation.id)
+            .filter { $0.role == "user" }
+        #expect(users.map(\.content) == ["Keep this original message"])
+    }
+
     @Test("An active-round steer reuses the frozen decision once and is delivered")
     func activeRoundSteerReusesFrozenDecision() async throws {
         let fixture = try await makeFixture()
@@ -309,6 +362,26 @@ struct AutomaticReasoningEffortLifecycleTests {
         #expect(messages.contains { $0.content == "FLOE-STEER-ONE" })
         _ = await fixture.center.endTemporaryChat()
     }
+}
+
+private final class ScriptedRecoveryProvider: ProviderAdapter {
+    let protocolKind: ModelProtocol = .openAIChatCompletions
+    let requests = Mutex<[ProviderStreamRequest]>([])
+
+    func stream(request: ProviderStreamRequest, credentials: ProviderCredentials) -> AsyncThrowingStream<AgentEvent, Error> {
+        requests.withLock { $0.append(request) }
+        return AsyncThrowingStream { continuation in
+            if request.model.remoteModelID == "deepseek-flash" {
+                continuation.yield(.error(.init(kind: .auth, providerMessage: "DeepSeek authentication failed", httpStatus: 401)))
+            } else {
+                continuation.yield(.textDelta(.init(text: "Kimi continued the original turn.")))
+                continuation.yield(.completed(.init(stopReason: .endTurn)))
+            }
+            continuation.finish()
+        }
+    }
+
+    func listModels(provider: ProviderProfile, credentials: ProviderCredentials) async throws -> [ModelProfile] { [] }
 }
 
 // MARK: - Scripted provider

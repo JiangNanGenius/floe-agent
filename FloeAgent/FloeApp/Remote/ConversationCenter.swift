@@ -223,6 +223,7 @@ struct ConversationRunInvocationOwnership: Sendable {
     private struct Entry: Sendable {
         let token: Token
         let conversationID: UUID?
+        let cancellation = CancellationToken()
         var cancelled = false
     }
     private var entries: [UUID: Entry] = [:]
@@ -245,7 +246,13 @@ struct ConversationRunInvocationOwnership: Sendable {
     func mayExecute(_ token: Token) -> Bool {
         entries[token.runID]?.token == token && entries[token.runID]?.cancelled == false
     }
-    mutating func cancel(_ runID: UUID) { entries[runID]?.cancelled = true }
+    func cancellation(for token: Token) -> CancellationToken? {
+        isCurrent(token) ? entries[token.runID]?.cancellation : nil
+    }
+    mutating func cancel(_ runID: UUID) {
+        entries[runID]?.cancelled = true
+        entries[runID]?.cancellation.cancel()
+    }
     @discardableResult mutating func finish(_ token: Token) -> Bool {
         guard entries[token.runID]?.token == token else { return false }
         entries[token.runID] = nil
@@ -4720,9 +4727,9 @@ final class ConversationCenter: ObservableObject {
             executionConfined: notesExecutionConfined,
             credentials: credentials,
             gate: environment.catastrophicGate,
-            // Temporary runs never write recovery checkpoints (payload holds
-            // the full transcript + wire snapshot).
-            checkpointStore: isTemporary ? nil : environment.checkpointStore,
+            checkpointStore: isTemporary
+                ? (runStore as? EphemeralRunStore).map { EphemeralRunCheckpointStore(runStore: $0) }
+                : environment.checkpointStore,
             contextEngine: makeContextEngine(provider: provider, model: model),
             toolCallNormalizer: credentialArgumentNormalizer,
             modelInputProjection: userInputProjection,
@@ -6640,9 +6647,6 @@ final class ConversationCenter: ObservableObject {
                     partIndex: 0, kind: .text, text: input.content)], runID: runID))
         }
         if input.status == .promoting { try await store.markSteerAccepted(id: input.id, runID: runID) }
-        let pair: (ProviderProfile, ModelProfile)
-        if let modelID = record.modelID, let resolved = providerAndModel(modelID: modelID) { pair = resolved }
-        else { pair = try await resolveProviderAndModel() }
         // Final await ordering is intentional: after every prior native,
         // provider, message and checkpoint await, reread the terminal/latest
         // run immediately before entering the existing resume ownership path.
@@ -6662,6 +6666,7 @@ final class ConversationCenter: ObservableObject {
               !deletingConversationIDs.contains(conversationID),
               !unavailableFileAssistantConversationIDs.contains(conversationID) else { throw CancellationError() }
         try Task.checkCancellation()
+        let pair = try await resolveResumeModel(for: latest)
         // Caller checks alone do NOT cover resumeExistingRun's first await.
         // Root also adds Task.checkCancellation immediately after its initial
         // requireAssistantAvailable and before claimRunInvocation. This same
@@ -6734,12 +6739,7 @@ final class ConversationCenter: ObservableObject {
                   acceptedInput.mode == .steer,
                   acceptedInput.content == content else { throw FloeError.unauthorized }
         }
-        let resolvedPair: (ProviderProfile, ModelProfile)
-        if let modelID = record.modelID, let resolved = providerAndModel(modelID: modelID) {
-            resolvedPair = resolved
-        } else {
-            resolvedPair = try await resolveProviderAndModel()
-        }
+        let resolvedPair = try await resolveResumeModel(for: record)
         let ingress = SecretIngressScanner.scan(content)
         try await captureIngressSecrets(ingress.captures, owner: .conversation(record.conversationID))
         guard launchPreparations.mayExecute(preparationID) else { throw CancellationError() }
@@ -9342,7 +9342,8 @@ final class ConversationCenter: ObservableObject {
     func retry(
         runID: UUID,
         startOrigin: ContinuedProcessingStartOrigin,
-        conversationID expectedConversationID: UUID? = nil
+        conversationID expectedConversationID: UUID? = nil,
+        selectedModelID: UUID? = nil
     ) async throws -> StartedConversationRun {
         let preparationID = beginLaunch(conversationID: expectedConversationID)
         defer { finishLaunch(preparationID) }
@@ -9377,14 +9378,7 @@ final class ConversationCenter: ObservableObject {
             throw FloeError.validationFailed(
                 FloeL10n.l("chat.thread_detail_view_model.waiting_for_background_work_continue"))
         }
-        let resolvedPair: (ProviderProfile, ModelProfile)
-        if let modelID = record.modelID,
-           let resolved = providerAndModel(modelID: modelID) {
-            resolvedPair = resolved
-        } else {
-            resolvedPair = try await resolveProviderAndModel()
-        }
-        let (provider, model) = resolvedPair
+        let (provider, model) = try await resolveResumeModel(for: record, selectedModelID: selectedModelID)
         // Continue the original durable run. The old implementation called
         // startRun(), duplicating the user's message and creating another
         // preparing row every time Continue was tapped.
@@ -9393,7 +9387,8 @@ final class ConversationCenter: ObservableObject {
             provider: provider,
             model: model,
             startOrigin: startOrigin,
-            preparationID: preparationID
+            preparationID: preparationID,
+            permitsModelChange: selectedModelID != nil
         )
     }
 
@@ -9478,6 +9473,7 @@ final class ConversationCenter: ObservableObject {
         model: ModelProfile,
         startOrigin: ContinuedProcessingStartOrigin,
         preparationID inheritedPreparationID: UUID? = nil,
+        permitsModelChange: Bool = false,
         /// Optional single resumption turn (dependency completion or a user
         /// message composed while the run waited). Injected into the resumed
         /// runtime at the exact checkpoint boundary so the SAME run continues
@@ -9502,6 +9498,8 @@ final class ConversationCenter: ObservableObject {
         let isTemporary = isTemporaryConversation(record.conversationID)
         let routedRunStore = self.runStore(for: record.conversationID)
         let routedConversationStore = self.conversationStore(for: record.conversationID)
+        let temporaryCheckpointStore = (routedRunStore as? EphemeralRunStore)
+            .map { EphemeralRunCheckpointStore(runStore: $0) }
         guard !compactingConversations.contains(record.conversationID) else {
             throw FloeError.validationFailed(FloeL10n.l("remote.conversation_center.the_context_is_compacting_continue_the"))
         }
@@ -9522,16 +9520,20 @@ final class ConversationCenter: ObservableObject {
         if inheritedPreparationID == nil { beginLaunch(conversationID: record.conversationID, id: workID) }
         defer { if inheritedPreparationID == nil { finishLaunch(workID) } }
         do {
-            // A checkpoint accelerates exact replay but is not the only durable
-            // authority. Older builds could leave a truncated or incompatible
-            // JSON file after suspension. Fall back to the persisted conversation
-            // so an original stalled task cannot fail on every Continue tap.
+            guard try await routedRunStore.run(id: record.id) == record else {
+                throw FloeError.validationFailed(IDELanguageRunText.t(
+                    "任务状态已更新，请重新打开后继续。", "The task changed. Reopen it to continue."))
+            }
+            // Same-model legacy recovery can use the persisted conversation.
+            // Model changes require an intact recovery boundary when one exists.
             let checkpoint: AgentCheckpoint?
             let checkpointWasUnreadable: Bool
             do {
-                // Temporary runs never write checkpoint files; the load simply
-                // misses and the durable-conversation fallback below serves.
-                let loaded = isTemporary ? nil : try await environment.checkpointStore.load(runID: record.id)
+                let loaded = if isTemporary {
+                    try await temporaryCheckpointStore?.load(runID: record.id)
+                } else {
+                    try await environment.checkpointStore.load(runID: record.id)
+                }
                 if let loaded,
                    (loaded.runID != record.id || loaded.conversationID != record.conversationID) {
                     FloeLogger(category: .runtime).warning(
@@ -9552,6 +9554,16 @@ final class ConversationCenter: ObservableObject {
                 checkpointWasUnreadable = true
             }
             try await validateResumeLaunch()
+            let matchesCheckpoint = checkpoint?.matchesModel(provider: provider, model: model)
+            let changesModel = permitsModelChange && (
+                (record.modelID ?? checkpoint?.savedModelID) != model.id
+                    || (record.providerID != nil && record.providerID != provider.id) || matchesCheckpoint == false
+            )
+            if matchesCheckpoint == false && !changesModel { throw Self.resumeModelUnavailable }
+            if changesModel && checkpointWasUnreadable {
+                throw FloeError.validationFailed(IDELanguageRunText.t(
+                    "恢复点无法读取，暂时不能为此任务切换模型。", "The recovery point is unreadable. The task's model could not be changed."))
+            }
             let restoredConversationMode: ConversationMode
             do {
                 restoredConversationMode = try RunConversationModeResolver.resolve(
@@ -9580,7 +9592,17 @@ final class ConversationCenter: ObservableObject {
                 compactionStore: isTemporaryConversation(record.conversationID) ? nil : environment.intelligenceStore
             ).build(conversationID: record.conversationID)
             try await validateResumeLaunch()
-            let current = assembled.last(where: { $0.role == "user" })
+            let originalUserMessage: PersistedMessage?
+            if changesModel && checkpoint == nil {
+                originalUserMessage = try await routedConversationStore.messages(conversationID: record.conversationID)
+                    .first { $0.runID == record.id && $0.role == "user" }
+            } else {
+                originalUserMessage = nil
+            }
+            let current = originalUserMessage.map { original in
+                assembled.first { $0.id == original.id } ?? ConversationMessage(
+                    id: original.id, role: original.role, content: original.content, createdAt: original.createdAt)
+            } ?? assembled.last(where: { $0.role == "user" })
             let history = current.map { item in assembled.filter { $0.id != item.id } } ?? assembled
             // A persisted `.chat` run resumes as `.agent` by the historical
             // mapping (chat never carried a durable fast-chat decision before
@@ -9669,7 +9691,47 @@ final class ConversationCenter: ObservableObject {
             try Task.checkCancellation()
             guard runInvocationOwnership.mayExecute(invocation), !isClearingHistory,
                   !deletingConversationIDs.contains(record.conversationID) else { throw CancellationError() }
-            try await routedRunStore.updateRunState(id: record.id, state: "preparing", endedAt: nil)
+            let resumeCheckpoint: AgentCheckpoint?
+            if changesModel {
+                guard let available = providerAndModel(modelID: model.id), available.0.id == provider.id else {
+                    throw Self.resumeModelUnavailable
+                }
+                let sourceCheckpoint: AgentCheckpoint
+                if let checkpoint {
+                    sourceCheckpoint = checkpoint
+                } else if let originalUserMessage, var user = current, user.id == originalUserMessage.id {
+                    user.images = resumedVisual.images
+                    sourceCheckpoint = AgentCheckpoint(
+                        runID: record.id, conversationID: record.conversationID,
+                        state: .preparing(.init(goal: record.goal, resumedFromCheckpoint: true)),
+                        messages: history + resumedVisual.context + [user],
+                        conversationMode: restoredConversationMode, executionBinding: record.executionBinding,
+                        goalID: record.goalID
+                    )
+                } else {
+                    throw FloeError.validationFailed(IDELanguageRunText.t(
+                        "找不到任务的原始消息，暂时不能切换模型。", "The original message is unavailable. The task's model could not be changed."))
+                }
+                guard let cancellation = runInvocationOwnership.cancellation(for: invocation) else {
+                    throw CancellationError()
+                }
+                resumeCheckpoint = try await withTaskCancellationHandler {
+                    if isTemporary {
+                        guard let temporaryCheckpointStore else { throw CancellationError() }
+                        return try await temporaryCheckpointStore.rebindModelForResume(
+                            record, checkpoint: sourceCheckpoint, replacingSavedCheckpoint: checkpoint != nil,
+                            provider: provider, model: model, cancellation: cancellation
+                        )
+                    }
+                    return try await environment.checkpointStore.rebindModelForResume(
+                        record, checkpoint: sourceCheckpoint, replacingSavedCheckpoint: checkpoint != nil,
+                        provider: provider, model: model, cancellation: cancellation
+                    )
+                } onCancel: { cancellation.cancel() }
+            } else {
+                resumeCheckpoint = checkpoint
+                try await routedRunStore.updateRunState(id: record.id, state: "preparing", endedAt: nil)
+            }
             preparingStateWritten = true
             _ = try? await routedRunStore.appendEvent(
                 runID: record.id,
@@ -9701,8 +9763,8 @@ final class ConversationCenter: ObservableObject {
                     try self.validateLaunchEpoch(launchToken, conversationID: record.conversationID)
                     guard self.runInvocationOwnership.mayExecute(invocation) else { throw CancellationError() }
                     executionStarted = true
-                    if let checkpoint {
-                        try await service.resumePrepared(from: checkpoint, resumption: resumption)
+                    if let resumeCheckpoint {
+                        try await service.resumePrepared(from: resumeCheckpoint, resumption: resumption)
                     } else {
                         // No checkpoint to replay (legacy/temporary fallback): the
                         // resumption's own content becomes the resumed goal so the
@@ -10676,6 +10738,27 @@ final class ConversationCenter: ObservableObject {
               let provider = providers.first(where: { $0.id == model.providerID })
         else { return nil }
         return (provider, model)
+    }
+
+    static var resumeModelUnavailable: FloeError {
+        .validationFailed(IDELanguageRunText.t(
+            "所选模型不可用，请重新选择。", "The selected model is unavailable. Choose another model."))
+    }
+
+    private func resolveResumeModel(
+        for run: RunRecord, selectedModelID: UUID? = nil
+    ) async throws -> (ProviderProfile, ModelProfile) {
+        var targetID = selectedModelID ?? run.modelID
+        if targetID == nil, !isTemporaryConversation(run.conversationID) {
+            // Older run headers may omit a binding that the checkpoint can
+            // still prove. Prefer it over today's default on an automatic wake.
+            targetID = try await environment.checkpointStore.load(runID: run.id)?.savedModelID
+        }
+        guard let pair = providerAndModel(modelID: targetID),
+              selectedModelID != nil || run.providerID == nil || run.providerID == pair.0.id else {
+            throw Self.resumeModelUnavailable
+        }
+        return pair
     }
 
     /// Resolves an explicitly selected media endpoint without routing it

@@ -4,6 +4,29 @@ import Testing
 @testable import FloeMarkdown
 
 struct MarkdownMathTests {
+    @Test func textbookMathAndRequestedSourceKeepTheirOwnFormats() throws {
+        let rendered = #"""
+        设 $f(x)$ 在区间 $[a,b]$ 上连续，则
+
+        \[
+        f'(\xi) = 0
+        \]
+        """#
+        let rawFormula = #"\frac{1}{2}"#
+        let source = "```latex\n\(rawFormula)\n```"
+        let textbook = MarkdownBlockParser.parse(rendered)
+        let sourceOnly = MarkdownBlockParser.parse(source)
+        let both = MarkdownBlockParser.parse(rendered + "\n\n" + source)
+
+        let math = textbook.flatMap { block -> [String] in
+            guard case .paragraph(let text) = block else { return [] }
+            return text.runs.compactMap { $0[MarkdownMath.self]?.latex }
+        }
+        #expect(math == ["f(x)", "[a,b]", #"f'(\xi) = 0"#])
+        #expect(sourceOnly == [.codeBlock(language: "latex", code: rawFormula)])
+        #expect(both == textbook + sourceOnly)
+    }
+
     @Test func preservesInlineSourceAndSkipsCodeCurrenciesAndLinkDestinations() throws {
         let source = #"**Use $a^2$ or \(\sqrt{x}\)**, `echo $a$`, prices $10 and $20, \$30, [link](https://example.invalid/$arg$)."#
         let blocks = MarkdownBlockParser.parse(source)

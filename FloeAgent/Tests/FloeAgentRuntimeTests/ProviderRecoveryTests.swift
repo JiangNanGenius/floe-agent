@@ -11,6 +11,63 @@ import FloeTestSupport
 
 @Suite("FloeAgentRuntime.ProviderRecovery")
 struct ProviderRecoveryTests {
+    @Test("Kimi resumes a DeepSeek authentication failure with the original tool result")
+    func replacementProviderReceivesSettledEvidenceWithoutDispatchingAgain() async throws {
+        let old = MockAdapter()
+        let new = MockAdapter()
+        let call = try TestFixtures.toolCall(id: "deepseek-original-call")
+        old.script = [
+            [.toolRequest(call)],
+            [.error(.init(kind: .auth, providerMessage: "DeepSeek authentication failed", httpStatus: 401))]
+        ]
+        new.script = [[.textDelta(.init(text: "continued with Kimi")), .completed(.init(stopReason: .endTurn))]]
+        let executor = MockExecutor()
+        executor.descriptors[call.toolName] = .init(name: call.toolName, riskLabels: [], isSideEffecting: false)
+        executor.results = [.init(callID: call.id, status: .ok, outputSummary: "settled fixture evidence", outputDigest: "fixture")]
+        let store = MockCheckpointStore()
+        let runID = UUID()
+        let userID = UUID()
+        var config = configuration()
+        config.model.remoteModelID = "deepseek-flash"
+        let failing = FloeAgentRuntime(configuration: config, adapter: old,
+            policy: HumanApprovalPolicy(), executor: executor, checkpointStore: store, runID: runID)
+        try await failing.start(goal: "Read once and explain the result", userMessageID: userID)
+        #expect(await failing.state.name == "failed")
+        var checkpoint = try #require(store.saved.last)
+        checkpoint.pendingAssistantReasoning = "old private reasoning"
+        let kimi = ProviderProfile(kind: .custom, wireProtocol: .openAIChatCompletions,
+            baseURL: URL(string: "https://kimi.example.invalid")!)
+        var kimiModel = TestFixtures.testModel(providerID: kimi.id)
+        kimiModel.remoteModelID = "kimi-k3"
+        config.provider = kimi
+        config.model = kimiModel
+        let rebound = checkpoint.rebindingModel(provider: kimi, model: kimiModel)
+        #expect(rebound.providerDispatchRequest == nil)
+        #expect(rebound.providerDispatchEnvelope == nil)
+        #expect(rebound.pendingAssistantReasoning == nil)
+        #expect(rebound.idempotencyKeys == checkpoint.idempotencyKeys)
+
+        // Decode at the restart boundary, with no reference to the original
+        // runtime or its in-memory retry request.
+        let restarted = FloeAgentRuntime(configuration: config, adapter: new,
+            policy: HumanApprovalPolicy(), executor: executor, checkpointStore: store, runID: runID)
+        try await restarted.resume(from: AgentCheckpoint.decoded(from: rebound.encoded()))
+
+        let request = try #require(new.requests.first)
+        #expect(new.requests.count == 1)
+        #expect(request.provider.id == kimi.id)
+        #expect(request.model.remoteModelID == "kimi-k3")
+        #expect(request.effectiveMessages.filter { $0.role == "user" }.count == 1)
+        let textParts = request.effectiveMessages.flatMap(\.content).compactMap { part -> String? in
+            if case .text(let text) = part { return text }
+            return nil
+        }
+        #expect(textParts.contains { $0.contains("settled fixture evidence") })
+        #expect(request.pendingToolCalls.isEmpty && request.replayedToolPairs.isEmpty)
+        #expect(executor.executedCalls.map(\.id) == [call.id])
+        #expect(store.saved.last?.messages.filter { $0.id == userID }.count == 1)
+    }
+
     @Test("Dispatch snapshots round-trip every reasoning field without changing the request")
     func reasoningSnapshotRoundTrip() throws {
         let provider = TestFixtures.localhostProvider()

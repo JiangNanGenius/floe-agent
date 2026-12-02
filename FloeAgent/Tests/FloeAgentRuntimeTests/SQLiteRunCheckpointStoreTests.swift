@@ -21,10 +21,69 @@ import FloeCore
 import FloeModels
 import FloePersistence
 import FloeAgentRuntime
+import FloeTools
 
 @Suite("SQLite run checkpoint store")
 struct SQLiteRunCheckpointStoreTests: Sendable {
     private static let baseDate = Date(timeIntervalSince1970: 1_761_400_000)
+
+    @Test("Model binding and checkpoint commit together, with cancellation and stale-read protection")
+    func replacementModelAndRecoveryPointAreAtomic() async throws {
+        let database = try await makeDatabase()
+        let (conversationID, runID) = try await makeConversationAndRun(database, binding: nil)
+        let runs = SQLiteRunStore(database: database)
+        let store = SQLiteRunCheckpointStore(database: database, legacyDirectory: nil)
+        let provider = ProviderProfile(kind: .custom, wireProtocol: .openAIChatCompletions,
+            baseURL: URL(string: "https://kimi.example.invalid")!)
+        let model = ModelProfile(providerID: provider.id, remoteModelID: "kimi-k3", displayName: "Kimi",
+            limits: .init(contextTokens: 32_768, maxOutputTokens: 4_096))
+        let configurations = ModelConfigurationStore(database: database)
+        try await configurations.saveProvider(provider)
+        try await configurations.saveModel(model)
+        try await runs.updateRunState(id: runID, state: "failed", endedAt: Self.baseDate)
+        let run = try #require(try await runs.run(id: runID))
+        let original = makeCheckpoint(runID: runID, conversationID: conversationID, marker: "Original message", binding: nil)
+        try await store.save(original)
+        let checkpoint = try #require(try await store.load(runID: runID))
+
+        let cancelled = CancellationToken()
+        cancelled.cancel()
+        await #expect(throws: (any Error).self) {
+            _ = try await store.rebindModelForResume(run, checkpoint: checkpoint, replacingSavedCheckpoint: true,
+                provider: provider, model: model, cancellation: cancelled)
+        }
+        var stale = checkpoint
+        stale.messages.removeAll()
+        let staleCheckpoint = stale
+        await #expect(throws: (any Error).self) {
+            _ = try await store.rebindModelForResume(run, checkpoint: staleCheckpoint, replacingSavedCheckpoint: true,
+                provider: provider, model: model, cancellation: CancellationToken())
+        }
+        try await database.writer { db in
+            try db.execute(sql: """
+                CREATE TRIGGER fail_rebind_checkpoint BEFORE UPDATE ON checkpoints
+                BEGIN SELECT RAISE(ABORT, 'simulated checkpoint write failure'); END
+                """)
+        }
+        await #expect(throws: (any Error).self) {
+            _ = try await store.rebindModelForResume(run, checkpoint: checkpoint, replacingSavedCheckpoint: true,
+                provider: provider, model: model, cancellation: CancellationToken())
+        }
+        #expect(try await runs.run(id: runID) == run)
+        #expect(try await store.load(runID: runID) == checkpoint)
+        try await database.writer { db in try db.execute(sql: "DROP TRIGGER fail_rebind_checkpoint") }
+
+        _ = try await store.rebindModelForResume(run, checkpoint: checkpoint, replacingSavedCheckpoint: true,
+            provider: provider, model: model, cancellation: CancellationToken())
+        let reopened = SQLiteRunCheckpointStore(database: database, legacyDirectory: nil)
+        let restoredRun = try await SQLiteRunStore(database: database).run(id: runID)
+        let restoredCheckpoint = try #require(try await reopened.load(runID: runID))
+        #expect(restoredRun?.modelID == model.id)
+        #expect(restoredRun?.providerID == provider.id)
+        #expect(restoredRun?.state == "preparing")
+        #expect(restoredCheckpoint.savedModelID == model.id)
+        #expect(restoredCheckpoint.messages == checkpoint.messages)
+    }
 
     @Test("Unavailable command locations still allow a native run's first durable dispatch")
     func nativeFallbackPinsPreparedRunBeforeCheckpoint() async throws {

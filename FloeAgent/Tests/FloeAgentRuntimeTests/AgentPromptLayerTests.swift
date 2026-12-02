@@ -12,6 +12,30 @@ import FloeModels
 
 @Suite("Agent prompt layers")
 struct AgentPromptLayerTests {
+    @Test func mathReplyRuleSurvivesEveryChatEnvelopeAndItsLocalBudget() throws {
+        for local in [false, true] {
+            for fast in [false, true] {
+                let prompt = AgentPromptComposer.compose(mode: .chat, runtimeContext: "",
+                    compactForLocal: local, chatFastMode: fast)
+                let rule = try #require(prompt.components(separatedBy: "\n\n").first { $0.contains("Explain mathematics") })
+                #expect(rule.contains(#"$…$ or \(…\)"#))
+                #expect(rule.contains(#"$$…$$ or \[…\]"#))
+                #expect(rule.contains("only when the user asks for LaTeX source"))
+                #expect(rule.contains("present the rendered explanation first"))
+                if local {
+                    let estimate = fast
+                        ? AgentPromptComposer.fastChatContractTokenEstimate(compactForLocal: true)
+                        : AgentPromptComposer.localContractTokenEstimate(mode: .chat, toolsAvailable: true)
+                    let estimator = ContextTokenEstimator()
+                    let lines = prompt.components(separatedBy: "\n\n")
+                    // Per-layer estimates round separately. Allow a few tokens
+                    // for the separators in the fully composed prompt.
+                    #expect(estimate + lines.count >= estimator.estimate(prompt))
+                }
+            }
+        }
+    }
+
     @Test func cloudLayersCarryDeliveryAndDisciplineContracts() {
         let prompt = AgentPromptComposer.compose(
             mode: .chat,

@@ -13206,9 +13206,10 @@ private struct SharedCanvasAgentConversation: View {
                     .buttonStyle(.bordered)
                 } else if viewModel.canContinue {
                     Button("chat.thread_detail_view.continue", systemImage: "arrow.clockwise") {
-                        Task { await viewModel.retry() }
+                        viewModel.retry()
                     }
                     .buttonStyle(.bordered)
+                    .disabled(viewModel.needsProvider || viewModel.isContinuing)
                 }
                 Spacer()
                 if !viewModel.isRunning {

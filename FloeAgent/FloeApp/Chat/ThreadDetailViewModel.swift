@@ -182,6 +182,7 @@ final class ThreadDetailViewModel: ObservableObject {
     @Published var attachments: [AttachmentRef] = []
     /// Whether a run is currently non-terminal (drives Stop vs Send).
     @Published private(set) var isRunning = false
+    @Published private(set) var isContinuing = false
     /// Honest error surface for the last failed action.
     @Published private(set) var actionError: String?
     /// The parent row may disappear through another scene or history clear.
@@ -552,6 +553,15 @@ final class ThreadDetailViewModel: ObservableObject {
         case "interrupted": FloeL10n.l("chat.thread_detail_view_model.task_interrupted")
         default: FloeL10n.l("runtime.conversation_run_service.task_checkpoint_saved")
         }
+    }
+
+    var continuationModelDetail: String? {
+        guard let model = center.providerAndModel(modelID: selectedModelID)?.1 else {
+            return IDELanguageRunText.t(
+                "所选模型不可用，请重新选择。", "The selected model is unavailable. Choose another model.")
+        }
+        guard model.id != selectedRun?.modelID else { return nil }
+        return IDELanguageRunText.t("将使用 \(model.displayName) 继续。", "Continue with \(model.displayName).")
     }
 
     var continuationDetail: String {
@@ -2133,14 +2143,27 @@ final class ThreadDetailViewModel: ObservableObject {
     }
 
     /// Resumes the selected durable run without duplicating its user message.
-    func retry() async {
-        guard canContinue, let runID = selectedRun?.id else { return }
+    func retry() {
+        guard canContinue, !isContinuing, let runID = selectedRun?.id else { return }
+        // Capture the model in the button action, before scheduling any
+        // asynchronous preparation or allowing the picker to change again.
+        guard let modelID = center.providerAndModel(modelID: selectedModelID)?.1.id else {
+            actionError = ConversationCenter.resumeModelUnavailable.localizedDescription
+            return
+        }
+        isContinuing = true
         actionError = nil
+        Task { await resumeSelectedRun(runID: runID, modelID: modelID) }
+    }
+
+    private func resumeSelectedRun(runID: UUID, modelID: UUID) async {
+        defer { isContinuing = false }
         do {
             let started = try await center.retry(
                 runID: runID,
                 startOrigin: .explicitUserAction,
-                conversationID: conversationID
+                conversationID: conversationID,
+                selectedModelID: modelID
             )
             mergeRunHeaders(try await center.runStore(for: conversationID).recentRuns(conversationID: conversationID, limit: ThreadHistoryPager.runHeaderWindow))
             locallyStoppedRunIDs.remove(started.runID)

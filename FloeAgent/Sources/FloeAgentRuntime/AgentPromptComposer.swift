@@ -65,6 +65,7 @@ public enum AgentPromptComposer {
                 ? [localRuntimeContract, envelope]
                 : [immutableRuntime, envelope, harnessMessages]
         }
+        layers.append(mathReplyFormat)
         // Keep user decisions in every ordinary tool-capable envelope,
         // including Plan, fast chat and local composition. Signed style or
         // delivery overlays cannot replace this compiled interaction contract.
@@ -292,6 +293,7 @@ public enum AgentPromptComposer {
         let estimator = ContextTokenEstimator()
         return estimator.estimate(localRuntimeContract)
             + estimator.estimate(localModeLayer(mode, toolsAvailable: toolsAvailable))
+            + estimator.estimate(mathReplyFormat)
             + (toolsAvailable ? estimator.estimate(userQuestionProtocol) : 0)
     }
 
@@ -310,13 +312,19 @@ public enum AgentPromptComposer {
         if compactForLocal {
             return estimator.estimate(localRuntimeContract)
                 + envelopeEstimate
+                + estimator.estimate(mathReplyFormat)
                 + estimator.estimate(userQuestionProtocol)
         }
         return estimator.estimate(immutableRuntime)
             + envelopeEstimate
+            + estimator.estimate(mathReplyFormat)
             + estimator.estimate(harnessMessages)
             + estimator.estimate(userQuestionProtocol)
     }
+
+    private static let mathReplyFormat = #"""
+    Explain mathematics in ordinary Markdown. Use $…$ or \(…\) inline and $$…$$ or \[…\] on separate lines for display equations. Use a ```latex code fence only when the user asks for LaTeX source, code examples, or copyable code. If the user asks for both, present the rendered explanation first, then give the fenced source separately.
+    """#
 
     private static func localModeLayer(_ mode: ConversationMode, toolsAvailable: Bool) -> String {
         let execution = toolsAvailable

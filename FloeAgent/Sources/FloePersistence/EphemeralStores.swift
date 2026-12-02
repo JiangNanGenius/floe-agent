@@ -491,6 +491,7 @@ public actor EphemeralRunStore: RunStore {
             throw FloeError.notFound("Temporary conversation has ended")
         }
         gate = .forwarded(durable: durable)
+        checkpoints.removeAll()
     }
 
     public func close() {
@@ -648,9 +649,40 @@ public actor EphemeralRunStore: RunStore {
     }
 
     public func saveCheckpoint(runID: UUID, conversationID: UUID, formatVersion: Int, state: String, bodyJSON: String) async throws {
-        // The SQLite checkpoints table is dormant in production; keep the
-        // payload in RAM so the temporary session never gains a durable copy.
-        checkpoints[runID] = bodyJSON
+        switch gate {
+        case .active, .promoting:
+            guard conversationID == hostedConversationID,
+                  runsByID[runID]?.conversationID == hostedConversationID else {
+                throw FloeError.notFound("Temporary task has ended")
+            }
+            checkpoints[runID] = bodyJSON
+        case .closed, .forwarded:
+            return
+        }
+    }
+
+    /// Change both halves of the temporary task's recovery boundary in the
+    /// same actor turn. Promotion and End fence this operation.
+    public func rebindRunForResume(
+        _ expected: RunRecord,
+        to replacement: RunRecord,
+        expectedCheckpointBody: String?,
+        replacementCheckpointBody: String,
+        validateOwner: @Sendable () throws -> Void
+    ) throws {
+        guard case .active = gate, expected.conversationID == hostedConversationID,
+              runsByID[expected.id] == expected,
+              replacement.id == expected.id, replacement.conversationID == expected.conversationID,
+              checkpoints[expected.id] == expectedCheckpointBody else {
+            throw FloeError.validationFailed("The temporary task changed before it could resume")
+        }
+        if expectedCheckpointBody == nil,
+           eventsByRun[expected.id]?.contains(where: { $0.kind == .toolRequest || $0.kind == .toolResult }) == true {
+            throw FloeError.validationFailed("A saved recovery point is required to change this task's model")
+        }
+        try validateOwner()
+        runsByID[expected.id] = replacement
+        checkpoints[expected.id] = replacementCheckpointBody
     }
 
     public func checkpointBody(runID: UUID) async throws -> String? {

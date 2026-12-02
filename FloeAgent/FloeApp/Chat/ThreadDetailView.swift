@@ -898,7 +898,7 @@ struct ThreadDetailView: View {
                 onRetry: viewModel.canContinue && viewModel.selectedRun.map {
                     $0.state == "failed" || $0.state == "interrupted"
                 } == true
-                    ? { Task { await viewModel.retry() } }
+                    ? { viewModel.retry() }
                     : nil,
                 decisionSummary: decisionSummary(for: event),
                 childRun: childRun(for: event),
@@ -1253,12 +1253,13 @@ struct ThreadDetailView: View {
                 .accessibilityLabel("action.stop")
             } else if viewModel.canContinue {
                 Button {
-                    Task { await viewModel.retry() }
+                    viewModel.retry()
                 } label: {
                     Label("chat.thread_detail_view.continue", systemImage: "play.fill")
                 }
                 .frame(minWidth: FloeTheme.minimumTarget, minHeight: FloeTheme.minimumTarget)
                 .accessibilityLabel("action.retry")
+                .disabled(viewModel.needsProvider || viewModel.isContinuing)
             }
         }
         if horizontalSizeClass != .compact {
@@ -1484,14 +1485,20 @@ struct ThreadDetailView: View {
                 Text(viewModel.continuationDetail)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                if let modelDetail = viewModel.continuationModelDetail {
+                    Text(modelDetail)
+                        .font(.caption)
+                        .foregroundStyle(viewModel.needsProvider ? FloeTheme.destructive : .secondary)
+                }
             }
             Spacer()
             Button {
-                Task { await viewModel.retry() }
+                viewModel.retry()
             } label: {
                 Label("chat.thread_detail_view.continue", systemImage: "play.fill")
             }
             .buttonStyle(.borderedProminent)
+            .disabled(viewModel.needsProvider || viewModel.isContinuing)
         }
         .padding(.horizontal)
         .padding(.vertical, 8)

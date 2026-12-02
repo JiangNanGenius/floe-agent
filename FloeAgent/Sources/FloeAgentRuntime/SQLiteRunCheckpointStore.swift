@@ -36,6 +36,72 @@ public actor SQLiteRunCheckpointStore: CheckpointStore {
 
     // MARK: - CheckpointStore
 
+    /// Commit the replacement route and the matching recovery boundary before
+    /// any request can go to the new model. The caller owns the run invocation
+    /// and passes the exact checkpoint it read under that ownership.
+    public func rebindModelForResume(
+        _ run: RunRecord,
+        checkpoint: AgentCheckpoint,
+        replacingSavedCheckpoint: Bool,
+        provider: ProviderProfile,
+        model: ModelProfile,
+        cancellation: CancellationToken
+    ) async throws -> AgentCheckpoint {
+        guard checkpoint.runID == run.id, checkpoint.conversationID == run.conversationID,
+              model.providerID == provider.id,
+              ["failed", "interrupted", "checkpointed"].contains(run.state) else {
+            throw FloeError.validationFailed("The task changed before it could resume")
+        }
+        _ = try AgentWaitRecovery.validatedRecords(in: checkpoint, runID: run.id,
+                                                   conversationID: run.conversationID)
+        let replacement = checkpoint.rebindingModel(provider: provider, model: model)
+        let encoded = String(decoding: try replacement.encoded(), as: UTF8.self)
+        return try await database.writer { db in
+            try cancellation.throwIfCancelled()
+            guard let row = try Row.fetchOne(db, sql: """
+                SELECT state, provider_id, model_id, execution_binding_json
+                FROM runs WHERE id = ? AND conversation_id = ?
+                """, arguments: [run.id.uuidString, run.conversationID.uuidString]),
+                  row["state"] as String == run.state,
+                  (row["provider_id"] as String?).flatMap(UUID.init(uuidString:)) == run.providerID,
+                  (row["model_id"] as String?).flatMap(UUID.init(uuidString:)) == run.modelID else {
+                throw FloeError.validationFailed("The task changed before it could resume")
+            }
+            let binding = try Self.decodeBinding(row["execution_binding_json"] as String?)
+            try Self.requireCanonicalPin(run.executionBinding, matches: binding)
+            try Self.requireCanonicalPin(checkpoint.executionBinding, matches: binding)
+            let canonical = try Self.readCanonical(db, runID: run.id)
+            if replacingSavedCheckpoint {
+                guard let canonical,
+                      try Self.validatedCanonical(canonical, runID: run.id,
+                          runConversationID: run.conversationID, trusted: binding) == checkpoint else {
+                    throw FloeError.validationFailed("The recovery point changed before the task could resume")
+                }
+            } else {
+                // A never-dispatched legacy/preparation failure can be
+                // rebuilt from its original message. Never guess the result
+                // of a former tool attempt when its checkpoint is absent.
+                guard canonical == nil,
+                      try Bool.fetchOne(db, sql: """
+                        SELECT EXISTS (SELECT 1 FROM run_events WHERE run_id = ?
+                          AND kind IN ('toolRequest', 'toolResult'))
+                        """, arguments: [run.id.uuidString]) == false else {
+                    throw FloeError.validationFailed("A saved recovery point is required to change this task's model")
+                }
+            }
+            try cancellation.throwIfCancelled()
+            try db.execute(sql: """
+                UPDATE runs SET provider_id = ?, model_id = ?, provider_name_snapshot = ?,
+                    model_name_snapshot = ?, state = 'preparing', ended_at = NULL
+                WHERE id = ?
+                """, arguments: [provider.id.uuidString, model.id.uuidString,
+                                  provider.displayName ?? provider.kind.rawValue, model.displayName, run.id.uuidString])
+            try Self.writeCanonical(db, checkpoint: replacement, encoded: encoded)
+            try cancellation.throwIfCancelled()
+            return replacement
+        }
+    }
+
     /// Recover only an original task's latest run with a real saved wait.
     /// Each load reuses canonical binding validation; stopped/deleted/replaced
     /// runs never become native wake candidates through an alarm-id lookup.
@@ -130,7 +196,7 @@ public actor SQLiteRunCheckpointStore: CheckpointStore {
         try await database.writer { db in
             guard let row = try Row.fetchOne(
                 db,
-                sql: "SELECT conversation_id, execution_binding_json FROM runs WHERE id = ?",
+                sql: "SELECT conversation_id, execution_binding_json, provider_id, model_id FROM runs WHERE id = ?",
                 arguments: [checkpoint.runID.uuidString]
             ) else {
                 throw FloeError.notFound("Task run")
@@ -141,32 +207,34 @@ public actor SQLiteRunCheckpointStore: CheckpointStore {
             }
             let trusted = try Self.decodeBinding(row["execution_binding_json"] as String?)
             try Self.requireCanonicalPin(checkpoint.executionBinding, matches: trusted)
-            let now = Self.encodeTimestamp(Date())
-            try db.execute(
-                sql: """
-                    INSERT INTO checkpoints (run_id, conversation_id, format_version, state, body_json, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(run_id) DO UPDATE SET
-                        conversation_id = excluded.conversation_id,
-                        format_version = excluded.format_version,
-                        state = excluded.state,
-                        body_json = excluded.body_json,
-                        updated_at = excluded.updated_at
-                    """,
-                arguments: [
-                    checkpoint.runID.uuidString,
-                    checkpoint.conversationID.uuidString,
-                    checkpoint.formatVersion,
-                    checkpoint.state.name,
-                    encoded,
-                    now,
-                    now,
-                ]
-            )
+            if let savedModel = checkpoint.modelBinding {
+                let runProvider = (row["provider_id"] as String?).flatMap(UUID.init(uuidString:))
+                let runModel = (row["model_id"] as String?).flatMap(UUID.init(uuidString:))
+                guard runProvider == nil || runProvider == savedModel.providerID,
+                      runModel == nil || runModel == savedModel.modelID else {
+                    throw FloeError.validationFailed("The checkpoint belongs to a previous model binding")
+                }
+            }
+            try Self.writeCanonical(db, checkpoint: checkpoint, encoded: encoded)
         }
         logger.info(
             "checkpointSaved run=\(checkpoint.runID.uuidString) bytes=\(encoded.utf8.count) replayPairs=\(checkpoint.replayedToolPairs?.count ?? 0) state=\(checkpoint.state.name) store=sqlite encodeMs=\((writeStart - encodeStart) / 1_000_000) writeMs=\((DispatchTime.now().uptimeNanoseconds - writeStart) / 1_000_000)"
         )
+    }
+
+    private static func writeCanonical(_ db: Database, checkpoint: AgentCheckpoint, encoded: String) throws {
+        let now = encodeTimestamp(Date())
+        try db.execute(sql: """
+            INSERT INTO checkpoints (run_id, conversation_id, format_version, state, body_json, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(run_id) DO UPDATE SET
+                conversation_id = excluded.conversation_id,
+                format_version = excluded.format_version,
+                state = excluded.state,
+                body_json = excluded.body_json,
+                updated_at = excluded.updated_at
+            """, arguments: [checkpoint.runID.uuidString, checkpoint.conversationID.uuidString,
+                              checkpoint.formatVersion, checkpoint.state.name, encoded, now, now])
     }
 
     /// Returns the canonical row first. Only when no row exists does it read
@@ -432,5 +500,57 @@ public actor SQLiteRunCheckpointStore: CheckpointStore {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return formatter.string(from: date)
+    }
+}
+
+/// Temporary recovery follows the session's existing RunStore lifecycle.
+/// The in-memory checkpoint never follows the run into promotion or disk.
+public struct EphemeralRunCheckpointStore: CheckpointStore {
+    private let runStore: EphemeralRunStore
+
+    public init(runStore: EphemeralRunStore) {
+        self.runStore = runStore
+    }
+
+    public func save(_ checkpoint: AgentCheckpoint) async throws {
+        try await runStore.saveCheckpoint(runID: checkpoint.runID,
+            conversationID: checkpoint.conversationID, formatVersion: checkpoint.formatVersion,
+            state: checkpoint.state.name, bodyJSON: String(decoding: try checkpoint.encoded(), as: UTF8.self))
+    }
+
+    public func load(runID: UUID) async throws -> AgentCheckpoint? {
+        guard let body = try await runStore.checkpointBody(runID: runID) else { return nil }
+        return try AgentCheckpoint.decoded(from: Data(body.utf8))
+    }
+
+    public func rebindModelForResume(
+        _ run: RunRecord,
+        checkpoint: AgentCheckpoint,
+        replacingSavedCheckpoint: Bool,
+        provider: ProviderProfile,
+        model: ModelProfile,
+        cancellation: CancellationToken
+    ) async throws -> AgentCheckpoint {
+        let body = try await runStore.checkpointBody(runID: run.id)
+        let saved = try body.map { try AgentCheckpoint.decoded(from: Data($0.utf8)) }
+        guard checkpoint.runID == run.id, checkpoint.conversationID == run.conversationID,
+              checkpoint.executionBinding == run.executionBinding, model.providerID == provider.id,
+              ["failed", "interrupted", "checkpointed"].contains(run.state),
+              saved == (replacingSavedCheckpoint ? checkpoint : nil) else {
+            throw FloeError.validationFailed("The temporary task changed before it could resume")
+        }
+        let replacement = checkpoint.rebindingModel(provider: provider, model: model)
+        var reboundRun = run
+        reboundRun.providerID = provider.id
+        reboundRun.providerName = provider.displayName ?? provider.kind.rawValue
+        reboundRun.modelID = model.id
+        reboundRun.modelName = model.displayName
+        reboundRun.state = "preparing"
+        reboundRun.endedAt = nil
+        try await runStore.rebindRunForResume(run, to: reboundRun, expectedCheckpointBody: body,
+            replacementCheckpointBody: String(decoding: try replacement.encoded(), as: UTF8.self)) {
+            try cancellation.throwIfCancelled()
+        }
+        return replacement
     }
 }

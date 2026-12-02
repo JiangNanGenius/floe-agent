@@ -308,6 +308,9 @@ public struct ReplayedToolPair: Sendable, Hashable, Codable {
     /// (DeepSeek) reject tool-bearing requests whose historical assistant
     /// turns omit `reasoning_content`; nil for pre-capture checkpoints.
     public var assistantReasoning: String?
+    /// This pair came from another model. Its result is portable evidence;
+    /// the original call ID and reasoning are not part of the new wire turn.
+    public var isPortableHistory: Bool? = nil
 
     public init(call: ToolCall, result: ToolResult, assistantReasoning: String? = nil) {
         self.call = call
