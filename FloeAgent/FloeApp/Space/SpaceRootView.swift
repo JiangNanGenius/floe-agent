@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #if canImport(UIKit)
 import SwiftUI
+import UIKit
 import FloeBuildingProject
 import FloeCore
 import FloeNotes
@@ -55,6 +56,8 @@ struct SpaceRootView: View {
     @State private var shareArtifact: PersonalShareArtifact?
     @State private var shareCleanup: PersonalShareArtifact?
     @State private var refreshGeneration = UUID()
+
+    private var isPhone: Bool { UIDevice.current.userInterfaceIdiom == .phone }
 
     private enum SpaceSection: String, CaseIterable, Identifiable {
         case overview, notes, files, toolbox
@@ -113,33 +116,27 @@ struct SpaceRootView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if openPhoneSidebar != nil {
-                // Space already owns this section row above Notes/library/
-                // Toolbox stacks. Share it instead of adding a second bar
-                // or nesting another root stack around those destinations.
-                HStack(spacing: 8) {
+            HStack(spacing: 8) {
+                if openPhoneSidebar != nil {
                     PhoneSidebarButton()
+                }
+                if isPhone && dynamicTypeSize.isAccessibilitySize {
+                    scrollingSections
+                } else {
                     Picker(IDELanguageRunText.t("空间", "Space"), selection: $section) {
                         ForEach(SpaceSection.allCases) { value in Text(value.title).tag(value) }
                     }
-                    .pickerStyle(.menu)
-                    .frame(maxWidth: .infinity, minHeight: FloeTheme.minimumTarget, alignment: .leading)
+                    .pickerStyle(.segmented)
+                    .frame(minHeight: FloeTheme.minimumTarget)
                     .accessibilityIdentifier("space.sections")
                 }
-                .padding(.horizontal).padding(.vertical, 10)
-            } else {
-                Picker(IDELanguageRunText.t("空间", "Space"), selection: $section) {
-                    ForEach(SpaceSection.allCases) { value in Text(value.title).tag(value) }
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal).padding(.vertical, 10)
-                .accessibilityIdentifier("space.sections")
             }
+            .padding(.horizontal).padding(.vertical, isPhone ? 6 : 10)
             Divider()
             if section == .notes {
                 NotesRootView()
             } else if section == .toolbox {
-                ToolboxRootView(center: environment.toolboxCenter)
+                ToolboxRootView(center: environment.toolboxCenter, usesPhoneLayout: isPhone)
             } else {
                 NavigationStack {
                     SpaceLibraryOpenBoundary(requestID: pendingLibraryOpen?.id, onReady: finishLibraryOpen) {
@@ -344,6 +341,32 @@ struct SpaceRootView: View {
             librarySearchPresented = presented && opening == nil && pendingLibraryOpen == nil
         })
     }
+
+    private var scrollingSections: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal) {
+                HStack(spacing: 4) {
+                    ForEach(SpaceSection.allCases) { value in
+                        Button { section = value } label: {
+                            Text(value.title)
+                                .font(.body.weight(section == value ? .semibold : .regular))
+                                .fixedSize()
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: FloeTheme.minimumTarget)
+                                .background(section == value ? Color.accentColor.opacity(0.14) : .clear, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(section == value ? .isSelected : [])
+                        .accessibilityIdentifier("space.sections.\(value.rawValue)")
+                        .id(value)
+                    }
+                }
+            }
+            .scrollIndicators(.hidden)
+            .accessibilityIdentifier("space.sections")
+            .onChange(of: section, initial: true) { _, value in proxy.scrollTo(value, anchor: .center) }
+        }
+    }
     private func presentWork(_ record: PersonalContentRecord) {
         searchFocused = false
         librarySearchPresented = false
@@ -398,8 +421,10 @@ struct SpaceRootView: View {
         }
     }
     private var recentEntries: [RecentEntry] {
-        let works = matchingRecords.filter { $0.lastOpenedAt != nil }.map(RecentEntry.work)
-        let noteEntries = noteVisits.filter { query.isEmpty || $0.document.title.localizedStandardContains(query) }.map(RecentEntry.note)
+        let works = matchingRecords.filter { $0.lastOpenedAt != nil && (!isPhone || !$0.isPinned) }.map(RecentEntry.work)
+        let noteEntries = noteVisits.filter {
+            (!isPhone || !$0.document.isFavorite) && (query.isEmpty || $0.document.title.localizedStandardContains(query))
+        }.map(RecentEntry.note)
         return Array((works + noteEntries).sorted {
             $0.date == $1.date ? $0.id < $1.id : $0.date > $1.date
         }.prefix(28))
@@ -538,14 +563,16 @@ struct SpaceRootView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 28) {
                 if busy { ProgressView(IDELanguageRunText.t("正在保存", "Saving")) }
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(IDELanguageRunText.t("常用入口", "Quick access")).font(.title3.weight(.semibold))
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 10) {
-                            ForEach(overviewQuickEntries) { overviewQuickEntryButton($0) }
-                        }.padding(.horizontal, 2)
-                    }
-                }.accessibilityIdentifier("space.quickEntries")
+                if !isPhone {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(IDELanguageRunText.t("常用入口", "Quick access")).font(.title3.weight(.semibold))
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 10) {
+                                ForEach(overviewQuickEntries) { overviewQuickEntryButton($0) }
+                            }.padding(.horizontal, 2)
+                        }
+                    }.accessibilityIdentifier("space.quickEntries")
+                }
                 let pinned = matchingRecords.filter(\.isPinned)
                 let favoriteNotes = notes.filter {
                     $0.isFavorite && (query.isEmpty || $0.title.localizedStandardContains(query))
@@ -575,9 +602,10 @@ struct SpaceRootView: View {
                         Spacer()
                         Text(IDELanguageRunText.t("按使用时间", "By last opened")).font(.caption).foregroundStyle(.secondary)
                     }
-                    if !recentEntries.isEmpty {
+                    let recent = recentEntries
+                    if !recent.isEmpty {
                         if wide { fileColumnsHeader(recent: true) }
-                        ForEach(recentEntries) { entry in
+                        ForEach(recent) { entry in
                             switch entry {
                             case .work(let work): workRow(work, wide: wide, openedAt: entry.date)
                             case .note(let visit): noteRow(visit.document, wide: wide, openedAt: visit.openedAt)

@@ -145,6 +145,12 @@ public enum InstrumentMath {
         attitude.rotated(InstrumentVec3(0, 0, 1))
     }
 
+    /// Core Motion's gravity points down in the device frame, in any units.
+    public static func upVector(gravity: InstrumentVec3) -> InstrumentVec3? {
+        guard gravity.magnitude.isFinite, let direction = gravity.normalized() else { return nil }
+        return InstrumentVec3(-direction.x, -direction.y, -direction.z)
+    }
+
     /// Apparent world-up relative to a zeroed reference orientation. When the device
     /// returns to the exact zero pose this returns +Z (perfectly level) by construction.
     public static func relativeUp(current: InstrumentQuaternion, reference: InstrumentQuaternion) -> InstrumentVec3? {
@@ -164,12 +170,8 @@ public enum InstrumentMath {
 
     /// Axis tilt straight from a gravity vector in device coordinates (any units).
     /// x: + = right edge raised; y: + = top edge raised; both 0 on a level face.
-    public static func levelAngles(gravity rawGravity: InstrumentVec3) -> InstrumentLevelAngles? {
-        guard let gravity = rawGravity.normalized() else { return nil }
-        let x = atan2(-gravity.x, -gravity.z) * degreesPerRadian
-        let y = atan2(-gravity.y, -gravity.z) * degreesPerRadian
-        let tilt = acos(min(max(-gravity.z, -1), 1)) * degreesPerRadian
-        return InstrumentLevelAngles(x: x, y: y, tilt: tilt)
+    public static func levelAngles(gravity: InstrumentVec3) -> InstrumentLevelAngles? {
+        upVector(gravity: gravity).flatMap(levelAngles(up:))
     }
 
     /// Bubble offset in a unit square: +x drifts toward the raised right edge,
@@ -211,8 +213,8 @@ public enum InstrumentMath {
     public static func barLevelAngle(gravity rawGravity: InstrumentVec3,
                                      referenceUp: InstrumentVec3? = nil,
                                      orientation: InstrumentScreenOrientation) -> Double? {
-        guard rawGravity.magnitude.isFinite, let gravity = rawGravity.normalized() else { return nil }
-        let up = screenVector(InstrumentVec3(-gravity.x, -gravity.y, -gravity.z), orientation: orientation)
+        guard let gravityUp = upVector(gravity: rawGravity) else { return nil }
+        let up = screenVector(gravityUp, orientation: orientation)
         let angle = asin(min(max(up.x, -1), 1)) * degreesPerRadian
         guard let referenceUp else { return angle }
         guard referenceUp.magnitude.isFinite, let reference = referenceUp.normalized() else { return nil }

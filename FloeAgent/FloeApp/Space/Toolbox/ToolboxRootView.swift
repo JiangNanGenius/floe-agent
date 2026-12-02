@@ -10,19 +10,29 @@ import FloeToolboxClients
 import FloeToolboxUtilities
 import FloeToolboxWorkbenches
 import FloeToolboxDiagnostics
-import UIKit
 
 struct ToolboxRootView: View {
     @EnvironmentObject private var environment: AppEnvironment
     @Environment(\.locale) private var locale
     @ObservedObject var center: ToolboxCenter
     @ObservedObject private var files: ToolboxFileAccess
+    private let usesPhoneLayout: Bool
     @State private var selection: ToolboxTool?
     @State private var exportArtifact: ToolboxExportArtifact?
     @State private var exportFailed = false
     @State private var diagnosticOpenFailed = false
     @State private var showingCaptures = false
-    init(center: ToolboxCenter) { self.center = center; files = center.files }
+    @State private var toolSearch = ""
+    @State private var showingSearch = false
+    @FocusState private var searchFocused: Bool
+    @State private var showingPhoneLevel = false
+    @State private var phoneLevel = ToolboxLevelPhonePresentation()
+
+    init(center: ToolboxCenter, usesPhoneLayout: Bool) {
+        self.center = center
+        self.usesPhoneLayout = usesPhoneLayout
+        files = center.files
+    }
     private var availability: [ToolboxTool: ToolboxAvailability] {
         var values: [ToolboxTool: ToolboxAvailability] = [:]
         for tool in ToolboxTool.allCases {
@@ -39,14 +49,40 @@ struct ToolboxRootView: View {
     }
     var body: some View {
         NavigationStack {
-            ToolboxHomeView(availability: availability) { selection = $0 }
-                .accessibilityIdentifier("toolbox.home")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar { Button(IDELanguageRunText.t("记录与抓包", "Captures"), systemImage: "list.bullet.rectangle") { showingCaptures = true } }
-                .task { await center.purgeStaleAssistantsIfNeeded() }
-                .navigationDestination(item: $selection) { tool in
-                    destination(tool).navigationTitle(tool.title(in: locale))
-                }
+            VStack(spacing: 0) {
+                if usesPhoneLayout { phoneDirectoryActions }
+                ToolboxHomeView(availability: availability, search: usesPhoneLayout ? $toolSearch : nil,
+                                showsFeaturedTools: !usesPhoneLayout, onOpen: openTool)
+            }
+            .accessibilityIdentifier("toolbox.home")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(usesPhoneLayout ? .hidden : .automatic, for: .navigationBar)
+            .toolbar {
+                if !usesPhoneLayout { ToolbarItem(placement: .topBarTrailing) { capturesButton } }
+            }
+            .task { await center.purgeStaleAssistantsIfNeeded() }
+            .navigationDestination(item: $selection) { tool in
+                destination(tool).navigationTitle(tool.title(in: locale))
+                    .toolbar(usesPhoneLayout ? .visible : .automatic, for: .navigationBar)
+            }
+        }
+        .background {
+            if usesPhoneLayout { phoneLevel.sourceWindowAnchor }
+        }
+        .fullScreenCover(isPresented: $showingPhoneLevel, onDismiss: phoneLevel.finish) {
+            NavigationStack {
+                ToolboxLevelView(phonePresentation: phoneLevel)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button(IDELanguageRunText.t("返回工具箱", "Back to Toolbox"), systemImage: "chevron.backward") {
+                                showingPhoneLevel = false
+                            }
+                            .accessibilityIdentifier("toolbox.level.close")
+                        }
+                    }
+                    .accessibilityIdentifier("toolbox.level.fullScreen")
+            }
         }
         .sheet(isPresented: $showingCaptures) { ToolboxCaptureBrowser() }
         .onChange(of: selection) { old, new in
@@ -82,6 +118,64 @@ struct ToolboxRootView: View {
         }
         .alert(IDELanguageRunText.t("未能导出", "Unable to export"), isPresented: $exportFailed) {
             Button(IDELanguageRunText.t("好", "OK"), role: .cancel) {}
+        }
+    }
+
+    private var capturesButton: some View {
+        Button(IDELanguageRunText.t("记录与抓包", "Captures"), systemImage: "list.bullet.rectangle") {
+            searchFocused = false
+            showingCaptures = true
+        }
+        .accessibilityIdentifier("toolbox.captures")
+    }
+
+    private var phoneDirectoryActions: some View {
+        HStack(spacing: 8) {
+            if showingSearch {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").accessibilityHidden(true)
+                    TextField(IDELanguageRunText.t("搜索工具", "Search tools"), text: $toolSearch)
+                        .focused($searchFocused)
+                        .submitLabel(.search)
+                        .onSubmit { searchFocused = false }
+                        .accessibilityIdentifier("toolbox.search.field")
+                    if !toolSearch.isEmpty {
+                        Button(IDELanguageRunText.t("清空搜索", "Clear search"), systemImage: "xmark.circle.fill") { toolSearch = "" }
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
+                }
+                .padding(.leading, 12)
+                .frame(minHeight: 44)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                Button(IDELanguageRunText.t("关闭搜索", "Close search"), systemImage: "xmark") {
+                    searchFocused = false
+                    toolSearch = ""
+                    showingSearch = false
+                }
+                .frame(minWidth: 44, minHeight: 44)
+            } else {
+                Spacer(minLength: 0)
+                Button(IDELanguageRunText.t("搜索工具", "Search tools"), systemImage: "magnifyingglass") {
+                    showingSearch = true
+                }
+                .frame(minWidth: 44, minHeight: 44)
+                .accessibilityIdentifier("toolbox.search.open")
+            }
+            capturesButton.frame(minWidth: 44, minHeight: 44)
+        }
+        .labelStyle(.iconOnly)
+        .padding(.horizontal, 12)
+        .onChange(of: showingSearch) { _, active in searchFocused = active }
+    }
+
+    private func openTool(_ tool: ToolboxTool) {
+        searchFocused = false
+        if usesPhoneLayout && tool == .level {
+            guard !showingPhoneLevel else { return }
+            phoneLevel.prepare()
+            showingPhoneLevel = true
+        } else {
+            selection = tool
         }
     }
     @ViewBuilder private func destination(_ tool: ToolboxTool) -> some View {

@@ -84,6 +84,7 @@ public struct InstrumentMotionPlotPoint: Sendable, Equatable {
     public private(set) var latest: InstrumentMotionSample?
     public private(set) var streamError: String?
     public private(set) var levelReference: InstrumentQuaternion?
+    public private(set) var levelReferenceGravityUp: InstrumentVec3?
     public private(set) var motionHistory = InstrumentSampleBuffer<InstrumentMotionPlotPoint>(capacity: 480)
 
     private var samplingLease: InstrumentMotionLease?
@@ -126,18 +127,27 @@ public struct InstrumentMotionPlotPoint: Sendable, Equatable {
 
     public func setLevelReference(_ quaternion: InstrumentQuaternion) {
         levelReference = quaternion
+        levelReferenceGravityUp = InstrumentMath.upVector(attitude: quaternion)
+    }
+
+    public func setLevelReference(from sample: InstrumentMotionSample) {
+        guard let referenceUp = InstrumentMath.upVector(gravity: sample.gravity),
+              let attitude = sample.attitude.normalized() else { return }
+        levelReference = attitude
+        levelReferenceGravityUp = referenceUp
     }
 
     public func clearLevelReference() {
         levelReference = nil
+        levelReferenceGravityUp = nil
     }
 
-    public func levelUpVector(for sample: InstrumentMotionSample) -> InstrumentVec3 {
-        if let reference = levelReference,
-           let relative = InstrumentMath.relativeUp(current: sample.attitude, reference: reference) {
-            return relative
+    public func levelUpVector(for sample: InstrumentMotionSample) -> InstrumentVec3? {
+        guard let gravityUp = InstrumentMath.upVector(gravity: sample.gravity) else { return nil }
+        if let reference = levelReference {
+            return InstrumentMath.relativeUp(current: sample.attitude, reference: reference)
         }
-        return sample.up
+        return gravityUp
     }
 }
 

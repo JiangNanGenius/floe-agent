@@ -11,6 +11,7 @@ enum InstrumentMotionSessionChecks {
         resumedHistoryKeepsOneTimeOriginUntilReset()
         staleLeasesCannotDeliverOrStopANewerLease()
         levelReferencesAndCompassReadingsStayLocal()
+        levelUsesGravityAndZerosBothDisplaysFromOneFrame()
         historyRemainsBounded()
         print("Instrument motion session checks passed: \(checks)")
     }
@@ -21,12 +22,35 @@ enum InstrumentMotionSessionChecks {
     }
 
     private static func sample(_ timestamp: TimeInterval, heading: Double? = nil,
-                               attitude: InstrumentQuaternion = InstrumentQuaternion(0, 0, 0, 1)) -> InstrumentMotionSample {
+                               attitude: InstrumentQuaternion = InstrumentQuaternion(0, 0, 0, 1),
+                               gravity: InstrumentVec3 = InstrumentVec3(0, 0, -9.80665)) -> InstrumentMotionSample {
         InstrumentMotionSample(
             timestamp: timestamp, receivedAt: Date(timeIntervalSince1970: timestamp), attitude: attitude,
-            up: InstrumentMath.upVector(attitude: attitude)!, gravity: InstrumentVec3(0, 0, -9.80665),
+            up: InstrumentMath.upVector(attitude: attitude)!, gravity: gravity,
             userAcceleration: InstrumentVec3(timestamp, 2, 3), rotationRate: InstrumentVec3(4, 5, 6),
             heading: heading)
+    }
+
+    @MainActor private static func levelUsesGravityAndZerosBothDisplaysFromOneFrame() {
+        let session = InstrumentMotionSession()
+        let gravity = InstrumentVec3(9, -3, -1)
+        let frame = sample(60, gravity: gravity)
+        expect(session.levelUpVector(for: frame) == InstrumentMath.upVector(gravity: gravity),
+               "An absolute reading must follow gravity even if attitude disagrees")
+        let invalid = sample(61, gravity: InstrumentVec3(0, 0, 0))
+        session.setLevelReference(from: invalid)
+        expect(session.levelReference == nil && session.levelUpVector(for: invalid) == nil,
+               "Invalid gravity cannot give a reading or establish a zero")
+        session.setLevelReference(from: frame)
+        let relative = session.levelUpVector(for: frame).flatMap(InstrumentMath.levelAngles(up:))
+        expect(relative?.tilt == 0, "The dual-axis zero must use the chosen frame's attitude")
+        for orientation in [InstrumentScreenOrientation.landscapeLeft, .landscapeRight] {
+            let edge = InstrumentMath.barLevelAngle(gravity: gravity,
+                referenceUp: session.levelReferenceGravityUp, orientation: orientation)
+            expect(edge.map { abs($0) < 1e-8 } == true, "The bar zero must use the chosen frame's own gravity")
+        }
+        session.clearLevelReference()
+        expect(session.levelReferenceGravityUp == nil, "Restoring absolute readings must clear the edge reference")
     }
 
     @MainActor private static func supersededSessionsKeepTheirOwnReadings() {
@@ -113,8 +137,8 @@ enum InstrumentMotionSessionChecks {
         level.endSampling(for: levelLease)
         compass.beginSampling(for: compassLease)
         compass.record(sample(31, heading: 123), kind: .compass, for: compassLease)
-        level.setLevelReference(level.latest!.attitude)
-        let zeroed = InstrumentMath.levelAngles(up: level.levelUpVector(for: level.latest!))!
+        level.setLevelReference(from: level.latest!)
+        let zeroed = level.levelUpVector(for: level.latest!).flatMap(InstrumentMath.levelAngles(up:))!
         expect(abs(zeroed.tilt) < 1e-6, "Zero after takeover must use the level's frozen pose")
         expect(compass.levelReference == nil, "Zero must not affect another session")
         expect(level.latest?.attitude == tilted, "Lock reads the level's own frozen sample")

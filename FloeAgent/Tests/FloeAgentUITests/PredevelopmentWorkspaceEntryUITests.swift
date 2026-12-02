@@ -1,8 +1,104 @@
 // SPDX-License-Identifier: MPL-2.0
 import XCTest
+import UIKit
 
 @MainActor
 final class PredevelopmentWorkspaceEntryUITests: XCTestCase {
+    func testPhoneSpaceSwitchesDirectlyAndLevelReturnsToToolSearch() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Exercises the iPhone Space layout")
+        let app = openPhoneSpace()
+        let sidebar = app.buttons["phone.sidebar.open"]
+        let sections = app.segmentedControls["space.sections"]
+        XCTAssertTrue(sections.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.descendants(matching: .any)["space.quickEntries"].firstMatch.exists)
+        for name in ["Notes", "Files", "Overview", "Toolbox"] {
+            let section = sections.buttons[name]
+            XCTAssertTrue(section.isHittable)
+            section.tap()
+            XCTAssertTrue(section.isSelected)
+        }
+
+        let captures = app.buttons["toolbox.captures"]
+        XCTAssertTrue(captures.isHittable)
+        XCTAssertFalse(app.descendants(matching: .any)["toolbox.featured"].firstMatch.exists)
+        captures.tap()
+        let done = app.navigationBars.buttons["Done"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 10))
+        done.tap()
+        app.buttons["toolbox.search.open"].tap()
+        let search = app.textFields["toolbox.search.field"]
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        search.tap()
+        search.typeText("level")
+        let levels = app.buttons.matching(identifier: "toolbox.tool.level")
+        XCTAssertTrue(levels.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(levels.count, 1)
+        levels.firstMatch.tap()
+
+        let close = app.buttons["toolbox.level.close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 10))
+        let levelWindow = app.windows.firstMatch
+        let landscape = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            levelWindow.frame.width > levelWindow.frame.height
+        }, object: levelWindow)
+        XCTAssertEqual(XCTWaiter.wait(for: [landscape], timeout: 10), .completed)
+        XCTAssertTrue(app.descendants(matching: .any)["toolbox.level.mainReading"].firstMatch.isHittable)
+        XCTAssertTrue(app.buttons["toolbox.level.zero"].isHittable)
+        XCTAssertFalse(sections.isHittable)
+        XCTAssertFalse(sidebar.isHittable)
+
+        close.tap()
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        XCTAssertEqual(search.value as? String, "level")
+        let portrait = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            levelWindow.frame.height > levelWindow.frame.width
+        }, object: levelWindow)
+        XCTAssertEqual(XCTWaiter.wait(for: [portrait], timeout: 10), .completed)
+    }
+
+    func testPhoneSpaceSectionsRemainReachableAtAccessibilitySize() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Exercises the iPhone Space layout")
+        let app = openPhoneSpace(additionalArguments: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        let sections = app.scrollViews["space.sections"].firstMatch
+        XCTAssertTrue(sections.waitForExistence(timeout: 10))
+        let toolbox = sections.buttons["space.sections.toolbox"]
+        for _ in 0..<6 where !toolbox.isHittable { sections.swipeLeft() }
+        XCTAssertTrue(toolbox.isHittable)
+        toolbox.tap()
+        XCTAssertTrue(app.buttons["toolbox.search.open"].waitForExistence(timeout: 10))
+    }
+
+    func testPadSpaceKeepsSidebarAndToolboxShowcase() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Exercises the iPad Space split view")
+        let app = application()
+        app.launchArguments += ["-floe.settings.language", "zh-Hans"]
+        app.launch()
+        let space = app.staticTexts["sidebar.notes"].firstMatch
+        XCTAssertTrue(space.waitForExistence(timeout: 25))
+        space.tap()
+        let toolbox = app.segmentedControls["space.sections"].buttons["工具箱"]
+        XCTAssertTrue(toolbox.waitForExistence(timeout: 10))
+        toolbox.tap()
+        XCTAssertTrue(space.isHittable)
+        XCTAssertTrue(app.descendants(matching: .any)["toolbox.featured"].firstMatch.waitForExistence(timeout: 10))
+    }
+
+    private func openPhoneSpace(additionalArguments: [String] = []) -> XCUIApplication {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication(bundleIdentifier: "org.floeagent.ios")
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US",
+                               "-ui-testing", "--ui-test-skip-onboarding", "-floe.settings.language", "en"] + additionalArguments
+        app.launch()
+        let sidebar = app.buttons["phone.sidebar.open"]
+        XCTAssertTrue(sidebar.waitForExistence(timeout: 25))
+        sidebar.tap()
+        let space = app.staticTexts["sidebar.notes"].firstMatch
+        XCTAssertTrue(space.waitForExistence(timeout: 10))
+        space.tap()
+        return app
+    }
+
     private func application() -> XCUIApplication {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .landscapeLeft

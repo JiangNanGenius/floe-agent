@@ -7,9 +7,13 @@ import UIKit
 
 /// A dual-axis level when flat, or a spirit-level tube when held upright.
 @MainActor public struct ToolboxLevelView: View {
-    public init() {}
-
     #if os(iOS)
+    private let phonePresentation: ToolboxLevelPhonePresentation?
+
+    public init(phonePresentation: ToolboxLevelPhonePresentation? = nil) {
+        self.phonePresentation = phonePresentation
+    }
+
     @Environment(\.locale) private var locale
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -18,34 +22,40 @@ import UIKit
     @State private var lease: InstrumentMotionLease?
     @State private var session = InstrumentMotionSession()
     @State private var userPaused = false
-    @State private var locked = false
-    @State private var frozenUp: InstrumentVec3?
-    @State private var frozenGravity: InstrumentVec3?
-    @State private var frozenReferenceUp: InstrumentVec3?
+    @State private var frozen: FrozenReading?
+    @State private var previousTimestamp: TimeInterval?
     @State private var displayMode: InstrumentLevelDisplayMode = .dualAxis
     @State private var window = LevelWindowOrientation()
+
+    private struct FrozenReading {
+        let sample: InstrumentMotionSample
+        let orientation: InstrumentScreenOrientation
+    }
 
     private var service: InstrumentMotionService { .shared }
 
     private var available: Bool { service.isAvailable(.level) }
     private var running: Bool { lease.map { service.isActive($0) } ?? false }
-    private var sample: InstrumentMotionSample? { locked ? nil : session.latest }
-    private var up: InstrumentVec3? {
-        if locked { return frozenUp }
-        guard let sample else { return nil }
-        return session.levelUpVector(for: sample)
+    private var locked: Bool { frozen != nil }
+    private var sample: InstrumentMotionSample? {
+        if let frozen { return frozen.sample }
+        guard let latest = session.latest, latest.timestamp != previousTimestamp else { return nil }
+        return latest
     }
-    private var gravity: InstrumentVec3? { locked ? frozenGravity : sample?.gravity }
-    private var screenOrientation: InstrumentScreenOrientation { .init(interfaceOrientation: window.orientation) }
+    private var gravity: InstrumentVec3? { sample?.gravity }
+    private var screenOrientation: InstrumentScreenOrientation? {
+        guard phonePresentation?.waiting != true, window.orientation != .unknown else { return nil }
+        return frozen?.orientation ?? .init(interfaceOrientation: window.orientation)
+    }
     private var screenUp: InstrumentVec3? {
-        up.map { InstrumentMath.screenVector($0, orientation: screenOrientation) }
+        guard canDisplayReading, let screenOrientation, let sample,
+              let up = session.levelUpVector(for: sample) else { return nil }
+        return InstrumentMath.screenVector(up, orientation: screenOrientation)
     }
     private var angles: InstrumentLevelAngles? { screenUp.flatMap { InstrumentMath.levelAngles(up: $0) } }
-    private var barReferenceUp: InstrumentVec3? {
-        locked ? frozenReferenceUp : session.levelReference.flatMap { InstrumentMath.upVector(attitude: $0) }
-    }
+    private var barReferenceUp: InstrumentVec3? { session.levelReferenceGravityUp }
     private var barAngle: Double? {
-        guard let gravity else { return nil }
+        guard canDisplayReading, let gravity, let screenOrientation else { return nil }
         return InstrumentMath.barLevelAngle(gravity: gravity, referenceUp: barReferenceUp, orientation: screenOrientation)
     }
     private var level: Bool {
@@ -54,6 +64,8 @@ import UIKit
 
     public var body: some View {
         GeometryReader { geometry in
+            let phoneLandscape = phonePresentation != nil && window.orientation.isLandscape && geometry.size.width > geometry.size.height
+                && !dynamicTypeSize.isAccessibilitySize
             let wide = geometry.size.width >= 540 && geometry.size.width > geometry.size.height
                 && !dynamicTypeSize.isAccessibilitySize
             let inset: CGFloat = geometry.size.width >= 680 ? 24 : 16
@@ -72,41 +84,52 @@ import UIKit
                 : tabletPortrait ? tabletGaugeHeight : max(180, min(panelWidth, compactLimit))
             ScrollView {
                 VStack(spacing: 12) {
-                    instrumentPanel(wide: wide, visualHeight: visualHeight)
+                    if phoneLandscape {
+                        phoneDashboard(gaugeHeight: min(156, max(84, geometry.size.height - 100)))
+                    } else {
+                        instrumentPanel(wide: wide, visualHeight: visualHeight)
+                    }
                     diagnostics
                 }
-                .padding(inset)
+                .padding(phoneLandscape ? 12 : inset)
                 .frame(maxWidth: 1100)
                 .frame(maxWidth: .infinity)
-                .frame(minHeight: geometry.size.height, alignment: wide ? .center : .top)
+                .frame(minHeight: geometry.size.height, alignment: wide && !phoneLandscape ? .center : .top)
             }
         }
         .background(.background)
-        .background { LevelWindowReader(update: window.update).allowsHitTesting(false) }
+        .background {
+            LevelWindowReader { scene, orientation in
+                window.update(scene, orientation: orientation)
+                phonePresentation?.updateCover(scene, orientation)
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
         .navigationTitle(workbenchText("水平仪", "Level", locale))
-        .onAppear(perform: startIfNeeded)
-        .onDisappear { stop(); window.restore() }
+        .onAppear {
+            phonePresentation?.appeared()
+            startIfNeeded()
+        }
+        .onDisappear {
+            stop()
+            if let phonePresentation { phonePresentation.finish() } else { window.restore() }
+        }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { startIfNeeded() } else { stop() }
+            if phase == .active {
+                phonePresentation?.requestIfReady()
+                startIfNeeded()
+            } else { stop() }
         }
         .onChange(of: gravity, initial: true) { _, gravity in
             guard let gravity else { return }
             displayMode = InstrumentMath.levelDisplayMode(gravity: gravity, previous: displayMode)
         }
-        .onChange(of: locked) { _, isLocked in
-            if isLocked {
-                frozenUp = session.latest.map { session.levelUpVector(for: $0) }
-                frozenGravity = session.latest?.gravity
-                frozenReferenceUp = session.levelReference.flatMap { InstrumentMath.upVector(attitude: $0) }
-                stop()
-            } else {
-                startIfNeeded()
-            }
-        }
     }
 
     private func startIfNeeded() {
-        guard available, !locked, !userPaused, !running else { return }
+        guard scenePhase == .active, available, !locked, !userPaused, !running else { return }
+        previousTimestamp = session.latest?.timestamp
         lease = service.acquire(.level, session: session)
     }
 
@@ -121,8 +144,8 @@ import UIKit
                 InstrumentLevelBarCanvas(position: barAngle.flatMap { InstrumentMath.barBubblePosition(angleDegrees: $0) },
                                          level: level, active: running)
                     .frame(maxWidth: 620)
-                    .frame(height: 140)
-                    .padding(.horizontal, 20)
+                    .frame(maxHeight: 140)
+                    .padding(.horizontal, phonePresentation == nil ? 20 : 8)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 GeometryReader { proxy in
@@ -168,6 +191,41 @@ import UIKit
         screenUp.flatMap { InstrumentMath.bubblePosition(up: $0) }
     }
 
+    private func phoneDashboard(gaugeHeight: CGFloat) -> some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 16) {
+                bubblePanel.frame(maxWidth: .infinity).frame(height: gaugeHeight)
+                VStack(spacing: 6) {
+                    mainReading(size: min(mainReadingSize, 58))
+                    if displayMode == .dualAxis { HStack(spacing: 16) { axisReadouts } }
+                    HStack(spacing: 12) {
+                        zeroButton
+                        Menu {
+                            Button(pauseTitle, systemImage: running ? "pause.fill" : "play.fill", action: togglePause)
+                                .disabled(!available || locked)
+                            Button(lockTitle, systemImage: locked ? "lock.open.fill" : "lock.fill", action: toggleLock)
+                                .disabled(!available || (!locked && mainAngle == nil))
+                            if session.levelReference != nil {
+                                Button(workbenchText("恢复绝对读数", "Restore absolute reading", locale), systemImage: "xmark.circle") {
+                                    session.clearLevelReference()
+                                }
+                                .disabled(locked)
+                            }
+                        } label: {
+                            Label(workbenchText("更多水平仪操作", "More level controls", locale), systemImage: "ellipsis.circle")
+                                .labelStyle(.iconOnly)
+                                .frame(minWidth: 44, minHeight: 44)
+                        }
+                        .accessibilityIdentifier("toolbox.level.controls")
+                    }
+                }
+                .frame(maxWidth: .infinity)
+            }
+            stateNote.multilineTextAlignment(.center)
+            rotationNotice
+        }
+    }
+
     private func instrumentPanel(wide: Bool, visualHeight: CGFloat) -> some View {
         VStack(spacing: 12) {
             if wide {
@@ -186,11 +244,12 @@ import UIKit
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                 controls
-                if window.requestFailed {
+                if phonePresentation == nil && window.requestFailed {
                     Text(workbenchText("此窗口暂时无法旋转。请尝试旋转设备。", "This window could not rotate. Try turning your device.", locale))
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
+                rotationNotice
             }
         }
         .frame(maxWidth: .infinity)
@@ -211,8 +270,22 @@ import UIKit
         }
     }
 
+    @ViewBuilder private var rotationNotice: some View {
+        if let phonePresentation, phonePresentation.failed {
+            Text(workbenchText("暂时无法横屏，仍可测量。", "Landscape is unavailable. You can keep measuring.", locale))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            Button(workbenchText("重试横屏", "Retry landscape", locale), systemImage: "iphone.landscape", action: phonePresentation.retry)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("toolbox.level.retryRotation")
+        }
+    }
+
     @ViewBuilder private var stateNote: some View {
-        if !available {
+        if phonePresentation?.waiting == true {
+            ProgressView(workbenchText("正在切换横屏…", "Switching to landscape…", locale))
+                .font(.footnote)
+        } else if !available {
             Label(workbenchText("此设备不支持动作传感器，无法使用水平仪。", "Motion sensors are unavailable on this device, so the level cannot measure tilt.", locale),
                   systemImage: "exclamationmark.triangle")
                 .font(.callout)
@@ -227,7 +300,7 @@ import UIKit
             Label(workbenchText("读数已锁定", "Reading locked", locale), systemImage: "lock.fill")
                 .font(.callout.weight(.medium))
                 .foregroundStyle(.secondary)
-        } else if !running {
+        } else if userPaused || (lease != nil && !running) {
             Label(workbenchText("已暂停", "Paused", locale), systemImage: "pause.circle")
                 .font(.callout.weight(.medium))
                 .foregroundStyle(.secondary)
@@ -246,7 +319,7 @@ import UIKit
 
     private var readouts: some View {
         VStack(spacing: 10) {
-            mainReading
+            mainReading(size: mainReadingSize)
             if displayMode == .bar {
                 Text(barReferenceUp == nil
                      ? workbenchText("竖直时，测量横向边缘是否水平。", "When upright, measures whether the horizontal edge is level.", locale)
@@ -273,20 +346,22 @@ import UIKit
 
     /// Presentation validity does not depend on running or sample: a locked
     /// reading uses frozenUp, and a paused one keeps its last sample.
-    private var canDisplayReading: Bool { available && session.streamError == nil }
+    private var canDisplayReading: Bool {
+        available && session.streamError == nil && (scenePhase == .active || userPaused || locked)
+    }
     private var mainAngle: Double? {
         guard canDisplayReading else { return nil }
         return displayMode == .bar ? barAngle : angles?.tilt
     }
 
-    private var mainReading: some View {
+    private func mainReading(size: CGFloat) -> some View {
         let title = displayMode == .bar
             ? workbenchText("横向倾角", "Edge angle", locale)
             : workbenchText("倾斜角", "Inclination", locale)
         let value = mainAngle.map { String(format: displayMode == .bar ? "%+.1f°" : "%.1f°", $0) } ?? "—"
         return VStack(spacing: 4) {
             ViewThatFits(in: .horizontal) {
-                Text(value).font(.system(size: mainReadingSize, weight: .medium, design: .rounded))
+                Text(value).font(.system(size: size, weight: .medium, design: .rounded))
                 Text(value).font(.system(.largeTitle, design: .rounded).weight(.medium))
             }
             .monospacedDigit()
@@ -326,13 +401,13 @@ import UIKit
     private var controls: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
-                orientationButton
+                if phonePresentation == nil { orientationButton }
                 lockButton
                 pauseButton
             }
             .fixedSize(horizontal: true, vertical: false)
             VStack(spacing: 8) {
-                orientationButton
+                if phonePresentation == nil { orientationButton }
                 lockButton
                 pauseButton
             }
@@ -349,29 +424,38 @@ import UIKit
             .accessibilityIdentifier("toolbox.level.orientation")
     }
 
+    private var pauseTitle: String { running ? workbenchText("暂停", "Pause", locale) : workbenchText("继续", "Resume", locale) }
+    private var lockTitle: String { locked ? workbenchText("解锁", "Unlock", locale) : workbenchText("锁定", "Lock", locale) }
+
+    private func togglePause() {
+        userPaused = running
+        if userPaused { stop() } else { startIfNeeded() }
+    }
+
     private var pauseButton: some View {
-        controlButton(title: running ? workbenchText("暂停", "Pause", locale) : workbenchText("继续", "Resume", locale),
-                              systemImage: running ? "pause.fill" : "play.fill",
-                              disabled: !available || locked) {
-                    if running {
-                        userPaused = true
-                        stop()
-                    } else {
-                        userPaused = false
-                        startIfNeeded()
-                    }
-                }
-                .accessibilityIdentifier("toolbox.level.pause")
+        controlButton(title: pauseTitle, systemImage: running ? "pause.fill" : "play.fill",
+                      disabled: !available || locked, action: togglePause)
+            .accessibilityIdentifier("toolbox.level.pause")
+    }
+
+    private func zeroSample(at date: Date) -> InstrumentMotionSample? {
+        guard running, !locked, mainAngle != nil, let sample,
+              abs(sample.receivedAt.timeIntervalSince(date)) <= 1 else { return nil }
+        return sample
+    }
+
+    private var zeroButton: some View {
+        TimelineView(.periodic(from: .now, by: 0.5)) { context in
+            controlButton(title: workbenchText("置零", "Zero", locale), systemImage: "record.circle",
+                          disabled: zeroSample(at: context.date) == nil) {
+                if let sample = zeroSample(at: .now) { session.setLevelReference(from: sample) }
+            }
+            .accessibilityIdentifier("toolbox.level.zero")
+        }
     }
 
     @ViewBuilder private var calibrationButtons: some View {
-        controlButton(title: workbenchText("置零", "Zero", locale), systemImage: "record.circle",
-                      disabled: !running || locked || sample == nil) {
-            if let sample, abs(sample.receivedAt.timeIntervalSinceNow) <= 1 {
-                session.setLevelReference(sample.attitude)
-            }
-        }
-        .accessibilityIdentifier("toolbox.level.zero")
+        zeroButton
         if session.levelReference != nil {
             controlButton(title: workbenchText("恢复绝对读数", "Restore absolute reading", locale), systemImage: "xmark.circle",
                           disabled: !available || locked) {
@@ -381,12 +465,20 @@ import UIKit
         }
     }
 
-    private var lockButton: some View {
-        controlButton(title: locked ? workbenchText("解锁", "Unlock", locale) : workbenchText("锁定", "Lock", locale),
-                      systemImage: locked ? "lock.open.fill" : "lock.fill",
-                      disabled: !available || (!locked && sample == nil)) {
-            locked.toggle()
+    private func toggleLock() {
+        if locked {
+            frozen = nil
+            startIfNeeded()
+        } else if let sample, let screenOrientation, mainAngle != nil {
+            frozen = FrozenReading(sample: sample, orientation: screenOrientation)
+            stop()
         }
+    }
+
+    private var lockButton: some View {
+        controlButton(title: lockTitle,
+                      systemImage: locked ? "lock.open.fill" : "lock.fill",
+                      disabled: !available || (!locked && mainAngle == nil), action: toggleLock)
         .accessibilityIdentifier("toolbox.level.lock")
     }
 
@@ -443,6 +535,8 @@ import UIKit
     #else
     @Environment(\.locale) private var locale
 
+    public init() {}
+
     public var body: some View {
         InstrumentUnavailableSurface(
             title: workbenchText("水平仪", "Level", locale),
@@ -474,20 +568,21 @@ extension InstrumentScreenOrientation {
 @MainActor @Observable
 private final class LevelWindowOrientation {
     private weak var scene: UIWindowScene?
+    private weak var originalScene: UIWindowScene?
     private var original: UIInterfaceOrientation?
     private(set) var orientation: UIInterfaceOrientation = .unknown
     private(set) var isAttached = false
     private(set) var requestFailed = false
 
-    func update(_ scene: UIWindowScene, orientation: UIInterfaceOrientation) {
+    func update(_ scene: UIWindowScene?, orientation: UIInterfaceOrientation) {
         self.scene = scene
-        isAttached = true
+        isAttached = scene != nil
         if self.orientation != orientation { self.orientation = orientation; requestFailed = false }
     }
 
     func toggle() {
         guard let scene, orientation != .unknown else { return }
-        if original == nil { original = orientation }
+        if original == nil { original = orientation; originalScene = scene }
         requestFailed = false
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: orientation.isLandscape ? .portrait : .landscape)) { [weak self] _ in
             Task { @MainActor in self?.requestFailed = true }
@@ -497,12 +592,165 @@ private final class LevelWindowOrientation {
     func restore() {
         guard let original else { return }
         self.original = nil
-        scene?.requestGeometryUpdate(.iOS(interfaceOrientations: .init(rawValue: 1 << original.rawValue)))
+        originalScene?.requestGeometryUpdate(.iOS(interfaceOrientations: .init(rawValue: 1 << original.rawValue)))
+        originalScene = nil
+    }
+}
+
+/// The phone's full-screen level owns a landscape mask only in its presenting
+/// window scene. Keep the source window and the cover's lifetime independent.
+@MainActor @Observable
+public final class ToolboxLevelPhonePresentation {
+    private enum Phase { case idle, waiting, landscape, unavailable }
+    private static let owners = NSMapTable<UIWindowScene, ToolboxLevelPhonePresentation>.weakToWeakObjects()
+    private weak var sourceScene: UIWindowScene?
+    private weak var coverScene: UIWindowScene?
+    private weak var presentationScene: UIWindowScene?
+    private var original: UIInterfaceOrientation = .unknown
+    private var phase = Phase.idle
+    private var coverVisible = false
+    private var requestID: UUID?
+    private var timeout: Task<Void, Never>?
+
+    public init() {}
+
+    public static func orientationMask(for window: UIWindow?) -> UIInterfaceOrientationMask? {
+        guard let scene = window?.windowScene, owners.object(forKey: scene) != nil else { return nil }
+        return .landscape
+    }
+
+    public var sourceWindowAnchor: some View {
+        LevelWindowReader { [weak self] scene, _ in self?.sourceScene = scene }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    public func prepare() {
+        guard phase == .idle else { return }
+        presentationScene = sourceScene
+        original = sourceScene?.effectiveGeometry.interfaceOrientation ?? .unknown
+        phase = .waiting
+    }
+
+    fileprivate var waiting: Bool { phase == .waiting }
+    fileprivate var failed: Bool { phase == .unavailable }
+
+    fileprivate func appeared() {
+        coverVisible = true
+        requestIfReady()
+    }
+
+    fileprivate func updateCover(_ scene: UIWindowScene?, _ orientation: UIInterfaceOrientation) {
+        coverScene = scene
+        guard let scene, phase != .idle else { return }
+        if presentationScene == nil {
+            presentationScene = scene
+            original = orientation
+        }
+        guard scene === presentationScene else { return }
+        if original == .unknown, requestID == nil, orientation != .unknown { original = orientation }
+        if coverVisible, orientation.isLandscape {
+            cancelRequest()
+            phase = .landscape
+            claimMask(in: scene)
+        } else if phase == .landscape && orientation.isPortrait {
+            phase = .unavailable
+            releaseMask(in: scene)
+        } else {
+            requestIfReady()
+        }
+    }
+
+    fileprivate func retry() {
+        guard phase == .unavailable else { return }
+        phase = .waiting
+        requestIfReady()
+    }
+
+    fileprivate func requestIfReady() {
+        guard coverVisible, phase == .waiting, requestID == nil,
+              let scene = presentationScene, coverScene === scene,
+              scene.activationState == .foregroundActive else { return }
+        let orientation = scene.effectiveGeometry.interfaceOrientation
+        if original == .unknown { original = orientation }
+        claimMask(in: scene)
+        if orientation.isLandscape {
+            phase = .landscape
+            return
+        }
+        let id = UUID()
+        requestID = id
+        timeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled else { return }
+            self?.resolveRequest(id)
+        }
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape)) { [weak self] _ in
+            Task { @MainActor in self?.resolveRequest(id) }
+        }
+    }
+
+    private func resolveRequest(_ id: UUID) {
+        guard requestID == id, phase == .waiting, let scene = presentationScene else { return }
+        cancelRequest()
+        if scene.effectiveGeometry.interfaceOrientation.isLandscape {
+            phase = .landscape
+        } else {
+            phase = .unavailable
+            releaseMask(in: scene)
+        }
+    }
+
+    public func finish() {
+        guard phase != .idle else { return }
+        let wasRequesting = requestID != nil
+        cancelRequest()
+        coverVisible = false
+        phase = .idle
+        let restore = original == .unknown ? .portrait : original
+        original = .unknown
+        coverScene = nil
+        guard let scene = presentationScene else { return }
+        presentationScene = nil
+        let owner = Self.owners.object(forKey: scene)
+        guard owner == nil || owner === self else { return }
+        releaseMask(in: scene)
+        if wasRequesting || scene.effectiveGeometry.interfaceOrientation != restore {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .init(rawValue: 1 << restore.rawValue)))
+        }
+    }
+
+    private func cancelRequest() {
+        timeout?.cancel()
+        timeout = nil
+        requestID = nil
+    }
+
+    private func claimMask(in scene: UIWindowScene) {
+        guard Self.owners.object(forKey: scene) !== self else { return }
+        Self.owners.setObject(self, forKey: scene)
+        Self.invalidateControllers(in: scene)
+    }
+
+    private func releaseMask(in scene: UIWindowScene) {
+        guard Self.owners.object(forKey: scene) === self else { return }
+        Self.owners.removeObject(forKey: scene)
+        Self.invalidateControllers(in: scene)
+    }
+
+    private static func invalidateControllers(in scene: UIWindowScene) {
+        for window in scene.windows where !window.isHidden {
+            var controller = window.rootViewController
+            while let current = controller {
+                current.setNeedsUpdateOfSupportedInterfaceOrientations()
+                controller = current.presentedViewController
+            }
+        }
     }
 }
 
 private struct LevelWindowReader: UIViewRepresentable {
-    let update: @MainActor (UIWindowScene, UIInterfaceOrientation) -> Void
+    let update: @MainActor (UIWindowScene?, UIInterfaceOrientation) -> Void
 
     func makeUIView(context: Context) -> Probe { Probe() }
     func updateUIView(_ view: Probe, context: Context) {
@@ -511,20 +759,30 @@ private struct LevelWindowReader: UIViewRepresentable {
     }
 
     final class Probe: UIView {
-        var update: (@MainActor (UIWindowScene, UIInterfaceOrientation) -> Void)?
+        var update: (@MainActor (UIWindowScene?, UIInterfaceOrientation) -> Void)?
         private weak var lastScene: UIWindowScene?
         private var lastOrientation: UIInterfaceOrientation = .unknown
+        private var observation: NSKeyValueObservation?
 
         override func didMoveToWindow() { super.didMoveToWindow(); report() }
         override func layoutSubviews() { super.layoutSubviews(); report() }
 
         func report() {
-            guard let update, let scene = window?.windowScene else { return }
-            let orientation = scene.effectiveGeometry.interfaceOrientation
-            guard scene !== lastScene || orientation != lastOrientation else { return }
+            let scene = window?.windowScene
+            let orientation = scene?.effectiveGeometry.interfaceOrientation ?? .unknown
+            let changedScene = scene !== lastScene
+            guard let update, changedScene || orientation != lastOrientation else { return }
+            if changedScene {
+                observation = scene?.observe(\.effectiveGeometry, options: [.new]) { [weak self] _, _ in
+                    Task { @MainActor in self?.report() }
+                }
+            }
             lastScene = scene
             lastOrientation = orientation
-            Task { @MainActor in update(scene, orientation) }
+            Task { @MainActor [weak self] in
+                guard let self, scene === lastScene, orientation == lastOrientation else { return }
+                update(scene, orientation)
+            }
         }
     }
 }

@@ -187,14 +187,17 @@ public struct ToolboxHomeView: View {
     private let showsAssistantAvailability: Bool
     private let externalSearch: Binding<String>?
     private let featuredTools: [ToolboxTool]
+    private let showsFeaturedTools: Bool
     private let onOpen: (ToolboxTool) -> Void
     public init(availability: [ToolboxTool: ToolboxAvailability], showsAssistantAvailability: Bool = true,
                 search: Binding<String>? = nil, featuredTools: [ToolboxTool] = [.location, .level, .measure, .calculator, .roaming, .http],
+                showsFeaturedTools: Bool = true,
                 onOpen: @escaping (ToolboxTool) -> Void) {
         self.availability = availability
         self.showsAssistantAvailability = showsAssistantAvailability
         self.externalSearch = search
         self.featuredTools = featuredTools
+        self.showsFeaturedTools = showsFeaturedTools
         self.onOpen = onOpen
     }
 
@@ -214,7 +217,7 @@ public struct ToolboxHomeView: View {
             let wide = geometry.size.width >= 700 && !dynamicTypeSize.isAccessibilitySize
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 24) {
-                    if search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    if showsFeaturedTools && !featured.isEmpty && search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         featuredShelf(wide: wide, width: geometry.size.width)
                     }
                     VStack(alignment: .leading, spacing: 16) {

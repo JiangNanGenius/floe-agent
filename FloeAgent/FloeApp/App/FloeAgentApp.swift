@@ -26,11 +26,18 @@ import FloeManufacturingUI
 import FloeGameDeveloperUI
 import FloeGameWebKit
 import FloeExecution
+import FloeToolboxWorkbenches
 #if canImport(AppIntents)
 import AppIntents
 #endif
 
 final class FloeApplicationDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        if let levelMask = ToolboxLevelPhonePresentation.orientationMask(for: window) { return levelMask }
+        let idiom = window?.traitCollection.userInterfaceIdiom ?? UIDevice.current.userInterfaceIdiom
+        return idiom == .pad ? .all : .allButUpsideDown
+    }
+
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         MacMetalCacheLocation.prepare()
         RuntimeDiagnostics.shared.start()
