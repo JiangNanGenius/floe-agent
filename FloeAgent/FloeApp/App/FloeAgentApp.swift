@@ -281,6 +281,7 @@ struct FloeAgentApp: App {
             RootView(entryBeforeAgreement: entryBeforeAgreement)
             #endif
         }
+            .modifier(ToolboxNavigationPresenter())
             .environmentObject(environment)
             .environment(\.gameIDERunExtensionProvider,
                          GameIDERunExtensionProvider(environment: environment))

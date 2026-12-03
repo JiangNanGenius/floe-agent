@@ -188,16 +188,18 @@ public struct ToolboxHomeView: View {
     private let externalSearch: Binding<String>?
     private let featuredTools: [ToolboxTool]
     private let showsFeaturedTools: Bool
+    private let onOpenNavigation: (() -> Void)?
     private let onOpen: (ToolboxTool) -> Void
     public init(availability: [ToolboxTool: ToolboxAvailability], showsAssistantAvailability: Bool = true,
                 search: Binding<String>? = nil, featuredTools: [ToolboxTool] = [.location, .level, .measure, .calculator, .roaming, .http],
-                showsFeaturedTools: Bool = true,
+                showsFeaturedTools: Bool = true, onOpenNavigation: (() -> Void)? = nil,
                 onOpen: @escaping (ToolboxTool) -> Void) {
         self.availability = availability
         self.showsAssistantAvailability = showsAssistantAvailability
         self.externalSearch = search
         self.featuredTools = featuredTools
         self.showsFeaturedTools = showsFeaturedTools
+        self.onOpenNavigation = onOpenNavigation
         self.onOpen = onOpen
     }
 
@@ -222,15 +224,20 @@ public struct ToolboxHomeView: View {
                     }
                     VStack(alignment: .leading, spacing: 16) {
                         Text(search.isEmpty ? text("全部工具", "All tools") : text("搜索结果", "Results")).font(.title2.bold())
-                        if matchingTools.isEmpty {
+                        if matchingTools.isEmpty && !showsNavigationLink {
                             ContentUnavailableView.search(text: search)
                         }
-                        ForEach(ToolboxGroup.allCases.filter { group in matchingTools.contains { $0.group == group } }, id: \.self) { group in
+                        ForEach(ToolboxGroup.allCases.filter { group in
+                            matchingTools.contains { $0.group == group } || (group == .instruments && showsNavigationLink)
+                        }, id: \.self) { group in
                             VStack(alignment: .leading, spacing: 8) {
                                 Text(group.title(in: toolboxLocale))
                                     .font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
                                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 24), count: wide ? 2 : 1),
                                           alignment: .leading, spacing: 0) {
+                                    if group == .instruments, showsNavigationLink, let onOpenNavigation {
+                                        navigationRow(action: onOpenNavigation)
+                                    }
                                     ForEach(matchingTools.filter { $0.group == group }) { tool in
                                         directoryRow(tool)
                                     }
@@ -263,6 +270,37 @@ public struct ToolboxHomeView: View {
             let searchable = [tool.title(in: toolboxLocale), summary(tool), tool.rawValue,
                               tool.group.title(in: toolboxLocale), aliases].joined(separator: " ")
             return searchable.localizedStandardContains(query)
+        }
+    }
+
+    private var showsNavigationLink: Bool {
+        guard onOpenNavigation != nil else { return false }
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return query.isEmpty || "路线导航 驾车 步行 骑行 公交 地图 Directions Navigation Driving Walking Cycling Transit"
+            .localizedStandardContains(query)
+    }
+
+    private func navigationRow(action: @escaping () -> Void) -> some View {
+        VStack(spacing: 0) {
+            Button(action: action) {
+                HStack(spacing: 12) {
+                    Image(systemName: "point.topleft.down.to.point.bottomright.curvepath")
+                        .foregroundStyle(.tint).frame(width: 28).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(text("路线导航", "Directions")).font(.body).foregroundStyle(.primary)
+                        Text(text("规划驾车、步行和骑行路线", "Plan driving, walking and cycling routes"))
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary).accessibilityHidden(true)
+                }
+                .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+                .padding(.vertical, 6).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("toolbox.tool.navigation")
+            Divider()
         }
     }
 

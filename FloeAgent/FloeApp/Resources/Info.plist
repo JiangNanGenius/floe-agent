@@ -165,7 +165,7 @@
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Floe uses the local network to check for nearby devices on request and to sync selected conversations with devices you pair.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Floe uses your location when you open the location toolbox or request weather and nearby places. Wi-Fi diagnostics needs precise-location permission to show the connected network and access point. Running tasks may continue using approximate location in the background.</string>
+	<string>Floe uses your location for directions, the location toolbox, weather, and nearby places. Active navigation uses precise location while your screen is locked. Wi-Fi diagnostics needs precise location to show the connected network and access point. Running tasks may use approximate location in the background.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Floe uses the microphone when you dictate, record music or meetings, or start sound analysis.</string>
 	<key>NSMotionUsageDescription</key>

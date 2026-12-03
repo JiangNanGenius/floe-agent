@@ -125,19 +125,19 @@
       "en": {
         "stringUnit": {
           "state": "translated",
-          "value": "Floe uses your location when you open the location toolbox or request weather and nearby places. Wi-Fi diagnostics needs precise-location permission to show the connected network and access point. Running tasks may continue using approximate location in the background."
+          "value": "Floe uses your location for directions, the location toolbox, weather, and nearby places. Active navigation uses precise location while your screen is locked. Wi-Fi diagnostics needs precise location to show the connected network and access point. Running tasks may use approximate location in the background."
         }
       },
       "zh-Hans": {
         "stringUnit": {
           "state": "translated",
-          "value": "Floe 在你打开定位工具或请求天气与附近地点时使用位置。Wi-Fi 诊断需要精确位置授权，才能显示当前网络与接入点。运行中的任务可能在后台继续使用大致位置。"
+          "value": "Floe 在你使用导航、定位工具、天气或附近地点时使用位置。导航期间，锁屏后仍会使用精确位置。Wi-Fi 诊断需要精确位置来显示当前网络与接入点。运行中的任务可能在后台使用大致位置。"
         }
       },
       "zh-Hant": {
         "stringUnit": {
           "state": "translated",
-          "value": "Floe 在你開啟定位工具或請求天氣與附近地點時使用位置。Wi-Fi 診斷需要精確位置授權，才能顯示當前網路與接入點。執行中的任務可能在後臺繼續使用大致位置。"
+          "value": "Floe 在你使用導航、定位工具、天氣或附近地點時使用位置。導航期間，鎖定螢幕後仍會使用精確位置。Wi-Fi 診斷需要精確位置來顯示目前網路與存取點。執行中的任務可能在背景使用大致位置。"
         }
       },
       "ja": {

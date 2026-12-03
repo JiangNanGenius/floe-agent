@@ -381,7 +381,7 @@ targets:
         NSSpeechRecognitionUsageDescription: Floe converts your speech into text for the message composer.
         NSCalendarsFullAccessUsageDescription: Floe accesses calendars only when you ask the agent to read or edit events.
         NSRemindersFullAccessUsageDescription: Floe accesses reminders only when you ask the agent to read or edit them.
-        NSLocationWhenInUseUsageDescription: Floe uses your location when you open the location toolbox or request weather and nearby places. Wi-Fi diagnostics needs precise-location permission to show the connected network and access point. Running tasks may continue using approximate location in the background.
+        NSLocationWhenInUseUsageDescription: Floe uses your location for directions, the location toolbox, weather, and nearby places. Active navigation uses precise location while your screen is locked. Wi-Fi diagnostics needs precise location to show the connected network and access point. Running tasks may use approximate location in the background.
         NSCameraUsageDescription: Floe opens the camera when you capture an image or use measurement, magnifier, or scanning tools.
         NSMotionUsageDescription: Floe uses motion and pressure sensors when you open the corresponding instruments in the toolbox.
         NSFaceIDUsageDescription: Floe uses Face ID only to confirm when you enable unrestricted task access or unlock protected settings.
@@ -806,8 +806,8 @@ targets:
         # Xcode's debug dylib moves those callbacks out of that image.
         ENABLE_DEBUG_DYLIB: NO
         SWIFT_STRICT_CONCURRENCY: complete
-        MARKETING_VERSION: "1.8.91"
-        CURRENT_PROJECT_VERSION: "412"
+        MARKETING_VERSION: "1.8.92"
+        CURRENT_PROJECT_VERSION: "413"
         FLOE_GITHUB_OAUTH_CLIENT_ID: "Ov23litEyLPjXVLEDzWW"
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGN_ENTITLEMENTS: FloeApp/Entitlements/Floe.entitlements
@@ -890,8 +890,8 @@ targets:
         PRODUCT_MODULE_NAME: FloeScreenShare
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "6.0"
-        MARKETING_VERSION: "1.8.91"
-        CURRENT_PROJECT_VERSION: "412"
+        MARKETING_VERSION: "1.8.92"
+        CURRENT_PROJECT_VERSION: "413"
         GENERATE_INFOPLIST_FILE: NO
         ENABLE_USER_SCRIPT_SANDBOXING: YES
       configs:
@@ -941,8 +941,8 @@ targets:
         PRODUCT_MODULE_NAME: FloeShare
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "6.0"
-        MARKETING_VERSION: "1.8.91"
-        CURRENT_PROJECT_VERSION: "412"
+        MARKETING_VERSION: "1.8.92"
+        CURRENT_PROJECT_VERSION: "413"
         GENERATE_INFOPLIST_FILE: NO
         ENABLE_USER_SCRIPT_SANDBOXING: YES
       configs:
@@ -985,8 +985,8 @@ targets:
         PRODUCT_MODULE_NAME: FloeWidgets
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "6.0"
-        MARKETING_VERSION: "1.8.91"
-        CURRENT_PROJECT_VERSION: "412"
+        MARKETING_VERSION: "1.8.92"
+        CURRENT_PROJECT_VERSION: "413"
         GENERATE_INFOPLIST_FILE: NO
         ENABLE_USER_SCRIPT_SANDBOXING: YES
       configs:
@@ -1038,8 +1038,8 @@ targets:
         PRODUCT_MODULE_NAME: FloeFileProvider
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "6.0"
-        MARKETING_VERSION: "1.8.91"
-        CURRENT_PROJECT_VERSION: "412"
+        MARKETING_VERSION: "1.8.92"
+        CURRENT_PROJECT_VERSION: "413"
         GENERATE_INFOPLIST_FILE: NO
         ENABLE_USER_SCRIPT_SANDBOXING: YES
       configs:

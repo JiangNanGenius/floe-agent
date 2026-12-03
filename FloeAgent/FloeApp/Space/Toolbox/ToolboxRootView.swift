@@ -14,6 +14,7 @@ import FloeToolboxDiagnostics
 struct ToolboxRootView: View {
     @EnvironmentObject private var environment: AppEnvironment
     @Environment(\.locale) private var locale
+    @Environment(\.openToolboxNavigation) private var openNavigation
     @ObservedObject var center: ToolboxCenter
     @ObservedObject private var files: ToolboxFileAccess
     private let usesPhoneLayout: Bool
@@ -52,7 +53,10 @@ struct ToolboxRootView: View {
             VStack(spacing: 0) {
                 if usesPhoneLayout { phoneDirectoryActions }
                 ToolboxHomeView(availability: availability, search: usesPhoneLayout ? $toolSearch : nil,
-                                showsFeaturedTools: !usesPhoneLayout, onOpen: openTool)
+                                showsFeaturedTools: !usesPhoneLayout, onOpenNavigation: {
+                                    searchFocused = false
+                                    openNavigation()
+                                }, onOpen: openTool)
             }
             .accessibilityIdentifier("toolbox.home")
             .navigationBarTitleDisplayMode(.inline)
