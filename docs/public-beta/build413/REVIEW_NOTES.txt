@@ -1,0 +1,7 @@
+Floe Agent 1.8.92 (413)
+
+No Floe account or subscription is required to test the Toolbox.
+
+On iPhone, open Space, choose Toolbox, and select Directions. Allow location access while using the app. Search for a nearby destination, preview driving and walking routes, and start walking guidance. Check the next instruction, remaining distance, and estimated arrival. Use the speaker button to mute or unmute guidance. Close the map and use the return-to-navigation banner to reopen the active route. The Transit mode opens directions in Apple Maps.
+
+In Space, switch between the sections using the top selector. In Toolbox, open Level, check that it opens in landscape, and tap Zero on a stable surface before tilting the iPhone slightly.
