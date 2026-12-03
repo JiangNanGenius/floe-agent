@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import XCTest
+import UIKit
 
 /// These tests run only through the canonical Simulator wrapper. They never
 /// send host mouse/keyboard input or select a physical device in Device Hub.
@@ -34,7 +35,55 @@ import XCTest
             app.launchArguments += ["--ui-test-skip-onboarding", "-ui-testing", "-ui-testing-ipad"]
             XCUIDevice.shared.orientation = .landscapeLeft
         }
+        if name.contains("testToolboxDirectionsOpensMapAndSelectsTravelMode") {
+            app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US",
+                                   "-floe.settings.language", "en", "-ui-testing", "--ui-test-skip-onboarding"]
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                app.launchArguments.append("-ui-testing-ipad")
+                XCUIDevice.shared.orientation = .landscapeLeft
+            } else {
+                XCUIDevice.shared.orientation = .portrait
+            }
+        }
         app.launch()
+    }
+
+    func testToolboxDirectionsOpensMapAndSelectsTravelMode() {
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            let sidebar = app.buttons["phone.sidebar.open"]
+            XCTAssertTrue(sidebar.waitForExistence(timeout: 25))
+            sidebar.tap()
+        }
+        let space = app.collectionViews["sidebar.list"].cells.containing(.staticText, identifier: "sidebar.notes").firstMatch
+        XCTAssertTrue(space.waitForExistence(timeout: 25))
+        space.tap()
+        // The native segments expose their labels on both idioms. In the
+        // compact phone shell the container inherits the shell's identifier.
+        let toolbox = app.buttons.matching(NSPredicate(format: "label == %@", "Toolbox")).firstMatch
+        XCTAssertTrue(toolbox.waitForExistence(timeout: 10))
+        XCTAssertTrue(toolbox.isHittable)
+        toolbox.tap()
+        let entry = app.buttons["toolbox.tool.navigation"]
+        for _ in 0..<4 where !entry.isHittable { app.swipeUp() }
+        XCTAssertTrue(entry.isHittable)
+        entry.tap()
+
+        let search = app.textFields["toolbox.navigation.search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        for mode in ["driving", "walking", "cycling", "transit"] {
+            let button = app.buttons["toolbox.navigation.mode.\(mode)"]
+            XCTAssertTrue(button.isHittable)
+            button.tap()
+            XCTAssertTrue(button.isSelected)
+        }
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            XCUIDevice.shared.orientation = .landscapeLeft
+            XCTAssertTrue(search.isHittable)
+            XCTAssertTrue(app.buttons["toolbox.navigation.mode.transit"].isSelected)
+            XCUIDevice.shared.orientation = .portrait
+        }
+        app.buttons["toolbox.navigation.close"].tap()
+        XCTAssertTrue(entry.waitForExistence(timeout: 10))
     }
     func testDiagnosticsRefreshExpandAndFeedbackAreIndependent() {
         let settings = app.buttons["sidebar.settings"].firstMatch

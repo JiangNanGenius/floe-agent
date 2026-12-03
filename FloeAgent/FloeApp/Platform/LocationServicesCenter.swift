@@ -143,11 +143,24 @@ protocol ForegroundLocationDriving: LocationServiceDriving {
     func stopForegroundUpdates(id: UUID)
 }
 
+enum NavigationLocationEvent: Sendable {
+    case fix(SendableLocation)
+    case waiting
+    case permissionLost
+}
+
+@MainActor
+protocol NavigationLocationDriving: LocationServiceDriving {
+    func startNavigationUpdates(id: UUID, driving: Bool,
+                                receive: @escaping @MainActor (NavigationLocationEvent) -> Void) -> Bool
+    func stopNavigationUpdates(id: UUID)
+}
+
 /// Production driver. Managers are created lazily on first use — never from a
 /// static initializer or the launch path — so app startup does not block on a
 /// location XPC connection.
 @MainActor
-final class CoreLocationDriver: NSObject, ForegroundLocationDriving {
+final class CoreLocationDriver: NSObject, ForegroundLocationDriving, NavigationLocationDriving {
     var onEvent: (@MainActor (LocationDriverEvent) -> Void)?
 
     private var _authorizationManager: CLLocationManager?
@@ -155,6 +168,49 @@ final class CoreLocationDriver: NSObject, ForegroundLocationDriving {
     private var _updatesManager: CLLocationManager?
     private var activitySession: CLBackgroundActivitySession?
     private var foregroundRequest: (id: UUID, manager: CLLocationManager, delegate: ForegroundDelegate)?
+    private var navigationRequest: (id: UUID, manager: CLLocationManager, delegate: NavigationDelegate)?
+
+    @MainActor
+    private final class NavigationDelegate: NSObject, @preconcurrency CLLocationManagerDelegate {
+        let receive: @MainActor (NavigationLocationEvent) -> Void
+        init(receive: @escaping @MainActor (NavigationLocationEvent) -> Void) { self.receive = receive }
+
+        func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+            for location in locations { receive(.fix(.init(systemLocation: location))) }
+        }
+
+        func locationManager(_ manager: CLLocationManager, didFailWithError error: any Error) {
+            receive((error as? CLError)?.code == .denied ? .permissionLost : .waiting)
+        }
+    }
+
+    func startNavigationUpdates(id: UUID, driving: Bool,
+                                receive: @escaping @MainActor (NavigationLocationEvent) -> Void) -> Bool {
+        guard navigationRequest == nil,
+              (Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String])?.contains("location") == true else {
+            return false
+        }
+        let manager = CLLocationManager()
+        let delegate = NavigationDelegate(receive: receive)
+        manager.delegate = delegate
+        manager.activityType = driving ? .automotiveNavigation : .fitness
+        manager.desiredAccuracy = driving ? kCLLocationAccuracyBestForNavigation : kCLLocationAccuracyBest
+        manager.distanceFilter = kCLDistanceFilterNone
+        manager.pausesLocationUpdatesAutomatically = false
+        manager.showsBackgroundLocationIndicator = true
+        manager.allowsBackgroundLocationUpdates = true
+        navigationRequest = (id, manager, delegate)
+        manager.startUpdatingLocation()
+        return true
+    }
+
+    func stopNavigationUpdates(id: UUID) {
+        guard let request = navigationRequest, request.id == id else { return }
+        navigationRequest = nil
+        request.manager.stopUpdatingLocation()
+        request.manager.allowsBackgroundLocationUpdates = false
+        request.manager.delegate = nil
+    }
 
     @MainActor
     private final class ForegroundDelegate: NSObject, @preconcurrency CLLocationManagerDelegate {
@@ -439,6 +495,7 @@ final class LocationServicesCenter: ObservableObject {
     @Published private(set) var foregroundPrecise = false
     private var foregroundOwners: Set<UUID> = []
     private var foregroundGeneration: UUID?
+    private var navigationLease: (id: UUID, receive: @MainActor (NavigationLocationEvent) -> Void)?
     /// Memory-only recent background fix, consumed by the same explicit
     /// location tool as a one-shot. Accuracy remains the system's real value.
     /// Reduced-accuracy reads request a fresh fix so a previous precise fix
@@ -542,6 +599,45 @@ final class LocationServicesCenter: ObservableObject {
         // re-evaluate the honest state on every explicit status read.
         reconcileBackgroundLifecycle()
         reconcileForegroundObservation()
+        reconcileNavigationAuthorization()
+    }
+
+    private var navigationAuthorized: Bool {
+        allowsSystemLocation && driver.locationServicesEnabled && driver.accuracyAuthorization == .fullAccuracy
+            && (driver.authorizationStatus == .authorizedWhenInUse || driver.authorizationStatus == .authorizedAlways)
+    }
+
+    func beginNavigationObservation(owner: UUID, driving: Bool,
+                                    receive: @escaping @MainActor (NavigationLocationEvent) -> Void) -> Bool {
+        refreshAuthorizationStatus()
+        guard navigationAuthorized, navigationLease == nil,
+              let navigationDriver = driver as? any NavigationLocationDriving else { return false }
+        navigationLease = (owner, receive)
+        let started = navigationDriver.startNavigationUpdates(id: owner, driving: driving) { [weak self] event in
+            guard let self, self.navigationLease?.id == owner else { return }
+            if case .permissionLost = event {
+                self.endNavigationObservation(owner: owner)
+                receive(.permissionLost)
+            } else if self.navigationAuthorized {
+                receive(event)
+            } else {
+                self.reconcileNavigationAuthorization()
+            }
+        }
+        if !started { navigationLease = nil }
+        return started
+    }
+
+    func endNavigationObservation(owner: UUID) {
+        guard navigationLease?.id == owner else { return }
+        navigationLease = nil
+        (driver as? any NavigationLocationDriving)?.stopNavigationUpdates(id: owner)
+    }
+
+    private func reconcileNavigationAuthorization() {
+        guard let lease = navigationLease, !navigationAuthorized else { return }
+        endNavigationObservation(owner: lease.id)
+        lease.receive(.permissionLost)
     }
 
     // MARK: - Explicit, visible Toolbox observation
@@ -826,6 +922,7 @@ final class LocationServicesCenter: ObservableObject {
         guard changed else { return }
         reconcileBackgroundLifecycle()
         if !foregroundOwners.isEmpty { reconcileForegroundObservation() }
+        reconcileNavigationAuthorization()
     }
 
     private func reconcileBackgroundLifecycle() {

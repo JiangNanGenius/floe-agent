@@ -6,7 +6,7 @@ import FloeToolboxUtilities
 import FloeToolboxWorkbenches
 
 @MainActor
-private final class ToolboxSavedPlacesCenter: ObservableObject {
+final class ToolboxSavedPlacesCenter: ObservableObject {
     static let shared = ToolboxSavedPlacesCenter()
     @Published private(set) var places: [ToolboxSavedLocation] = []
     @Published private(set) var loadFailed = false
@@ -33,6 +33,7 @@ private final class ToolboxSavedPlacesCenter: ObservableObject {
 struct ToolboxLocationPage: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.locale) private var locale
+    @Environment(\.openToolboxNavigation) private var openNavigation
     @ObservedObject private var location = LocationServicesCenter.shared
     @ObservedObject private var saved = ToolboxSavedPlacesCenter.shared
     @State private var owner = UUID()
@@ -46,11 +47,8 @@ struct ToolboxLocationPage: View {
             saveNote: saveNote)
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
-                    NavigationLink {
-                        ToolboxRouteNavigationView(places: saved.places)
-                    } label: {
-                        Label(t("路线导航", "Directions"), systemImage: "point.topleft.down.to.point.bottomright.curvepath")
-                    }
+                    Button(t("路线导航", "Directions"), systemImage: "point.topleft.down.to.point.bottomright.curvepath",
+                           action: openNavigation)
                     .accessibilityIdentifier("toolbox.location.directions")
                 }
             }
