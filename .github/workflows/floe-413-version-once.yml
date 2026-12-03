@@ -1,0 +1,34 @@
+name: Check Floe 413 version
+
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/floe-413-version-once.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  check-version:
+    if: github.repository == 'JiangNanGenius/floe-agent' && github.event.before == '69a97e0ed2697248c95cc48d4d5297487a1bd72d' && github.event.head_commit.message == 'Check Floe 413 version in App Store Connect'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      RELEASE_TAG: v1.8.92
+      APP_BUILD: '413'
+      ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+      ASC_API_PRIVATE_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64 }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Check unused version and build number
+        working-directory: FloeAgent
+        run: |
+          set -euo pipefail
+          umask 077
+          export ASC_PRIVATE_KEY_PATH="$RUNNER_TEMP/asc-version-check.p8"
+          trap 'rm -f "$ASC_PRIVATE_KEY_PATH"' EXIT
+          printf '%s' "$ASC_API_PRIVATE_KEY_BASE64" | base64 --decode > "$ASC_PRIVATE_KEY_PATH"
+          python3 scripts/check_internal_testflight_version.py
