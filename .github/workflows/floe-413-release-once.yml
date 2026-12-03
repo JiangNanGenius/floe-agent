@@ -1,0 +1,74 @@
+name: Floe Agent 413 release
+
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/floe-413-release-once.yml]
+
+permissions:
+  contents: read
+
+
+jobs:
+  launch-once:
+    if: github.event_name == 'push' && github.repository == 'JiangNanGenius/floe-agent' && github.event.before == 'cb8c146df7c97c7012e2f5a3d08f3d166dc417df' && github.event.head_commit.message == 'Start the authorized Floe Agent 413 release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    permissions:
+      actions: write
+      contents: write
+    env:
+      GH_REPO: JiangNanGenius/floe-agent
+      GH_TOKEN: ${{ github.token }}
+      APP_SOURCE: a216878d309fd10452ba712ecaea8557d72c2e8f
+      SOURCE_PREREQUISITE: cb8c146df7c97c7012e2f5a3d08f3d166dc417df
+      TAG_OBJECT: e509875ea6a425e436bc39a37e8855ff30168f3a
+      SOURCE_BLOB: ebb439fed93d72c58590860ea6361028d271ccdf
+      BUNDLE_SHA256: d25b11856b49fb9947a4b2feb85efb2483f8beffab1bf4635ae8c6395cf6ac1d
+      PUBLIC_RECIPIENT_CERTIFICATE: MIIEOTCCAqGgAwIBAgIUH2JDsaehiG41aPcHUDh7DzmkNpMwDQYJKoZIhvcNAQELBQAwLDEqMCgGA1UEAwwhRmxvZSBidWlsZCA0MTMgYXJ0aWZhY3QgcmVjaXBpZW50MB4XDTI2MTIwMzEyMTY0NloXDTI2MTIxNzEyMTY0NlowLDEqMCgGA1UEAwwhRmxvZSBidWlsZCA0MTMgYXJ0aWZhY3QgcmVjaXBpZW50MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEA3Mhdrau8QWh9PLFcQDaUUu0gHWOMEAt0wGi/tOPeCIYGwD1gRl+LOXxkCFwOoiULLALLvRHYeKqRnB+kY17lHNNnTSlblJAb5GkaZI/DbPp6Lb2AIo4BwJqZlFMVu+4eS33A+MacZrUZ4+yll6XHh7/OPk2rWfTUEqP0KLNK+g+01/IqynGh78RUgv0Mz3mvfyvWLTbgmiUzVQPAruJLbBzCW5sC2NfCn+wt87xxqVXbgNogEe41Th1JRpp0J8CdCjWo8bHtIZX+WgxAEduKfMiLRjQ9flNoxNO/85cEB20ybRJcU+MgUL4ZVaWcTHXg1z8oDmleGwC1mMgq7uPLaOcT7jkMLlS7fQCGdRvjAcsggRTJgNIaBw8PJ+vgarQZvLJaiKHKGs2E2K8+gSU5BiRaDpdHFdD7FiFLmGjysYRRZqKOxFmus1GmdUqD2D12xsxj1Jo9QUlmYRnTNtyhqHxrU7yI8aVUxJcJi76fMrs+X1oP+m42SLIdTFxHUNKnAgMBAAGjUzBRMB0GA1UdDgQWBBSOt5m7ZTfYB/wCn5NtzXAaSt4TYjAfBgNVHSMEGDAWgBSOt5m7ZTfYB/wCn5NtzXAaSt4TYjAPBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4IBgQAI3FWcXQnY6X95Mlelea+UKIyGf2iB8sCK+uGfxRnJ/A7eZdjrdY426cZ678i74GHjOaAM5dd/N/gtCC7DzzHqI8aY3fd8WV53mmzFhfdDSTCOETCNChUcpjs3s9XQJoYOUXTTbOgedvXf8QlM1dWP1IoXHjl0wAgmWLqAC3FNNtuYJFO6m+Oml+Ay5VC1xYeb8kFFZhZkDbXBrIJAr35s0N3bLqFzCJYx9qxLuf0tQVl/21kD7tz90F4ENwO/vv0kNYl0I5VpTjFUtIphOYWY0Odjs7l4jlZ2M70HMmaI0zgHLsgySly0zXwizJh8gzF5Ecad0ud5R9wCnZ4nuQTImOMaK/mhTnvlXPJBsp2KA4rEXJ/XgsUMy0HN99LPU8gXJI07SqlCHH2MDqAlcKQhP/InWnACEHEnZnOs9l8HXgbKxFPhbD8gtmeRDYNyEIh1ebKyvzYvq/jpaTiKc0StJGt1lhXPk5G0OA/zdCeKqYfpqyLY1EUs/9MtrjcNiTg=
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 0
+      - name: Publish and dispatch only the verified 1.8.92 build 413 source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "$SOURCE_PREREQUISITE"
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          test -z "$(git ls-remote origin refs/tags/v1.8.92)"
+          bundle="$RUNNER_TEMP/floe-413-source.bundle"
+          gh api "repos/$GH_REPO/git/blobs/$SOURCE_BLOB" --jq .content | base64 --decode > "$bundle"
+          printf '%s  %s\n' "$BUNDLE_SHA256" "$bundle" | sha256sum --check --status
+          git bundle verify "$bundle"
+          git fetch "$bundle" refs/heads/main:refs/floe-release/413-source refs/tags/v1.8.92:refs/tags/v1.8.92
+          test "$(git rev-parse refs/floe-release/413-source)" = "$APP_SOURCE"
+          test "$(git rev-parse "$APP_SOURCE^" )" = "$SOURCE_PREREQUISITE"
+          test "$(git rev-parse refs/tags/v1.8.92)" = "$TAG_OBJECT"
+          test "$(git rev-parse 'refs/tags/v1.8.92^{commit}')" = "$APP_SOURCE"
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' merge --no-ff --no-edit "$APP_SOURCE"
+          git diff --quiet "$APP_SOURCE" HEAD -- . ':(exclude).github/workflows/floe-413-release-once.yml'
+          infra="$(git rev-parse HEAD)"
+          git push --atomic origin HEAD:refs/heads/main refs/tags/v1.8.92:refs/tags/v1.8.92
+          for attempt in {1..12}; do
+            if [[ "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" == "$infra" ]]; then break; fi
+            sleep 2
+          done
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "$infra"
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/v1.8.92" --jq 'select(.object.type == "tag") | .object.sha')" = "$TAG_OBJECT"
+          INFRA_SHA="$infra" python3 - <<'PY' | gh workflow run ios-cloud-internal-testflight.yml --ref main --json
+          import base64, hashlib, json, os
+          certificate = os.environ["PUBLIC_RECIPIENT_CERTIFICATE"]
+          source = os.environ["APP_SOURCE"]
+          binding = {
+              "source_sha": source,
+              "infra_sha": os.environ["INFRA_SHA"],
+              "recipient_sha256": hashlib.sha256(base64.b64decode(certificate, validate=True)).hexdigest(),
+              "recipient_certificate_base64": certificate,
+          }
+          print(json.dumps({"operation": "internal-testflight", "tag": "v1.8.92", "build": "413",
+                           "source_sha": source, "secure_testflight": json.dumps(binding)}))
+          PY
+
