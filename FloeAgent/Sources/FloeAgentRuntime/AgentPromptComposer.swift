@@ -334,6 +334,7 @@ public enum AgentPromptComposer {
         switch mode {
         case .chat:
             modeText = "Chat mode: answer or execute the current request within its scope."
+                + (toolsAvailable ? "\n" + mapChatGuidance : "")
         case .plan:
             modeText = "Plan mode: investigate read-only; do not implement. "
                 + (toolsAvailable
@@ -344,6 +345,10 @@ public enum AgentPromptComposer {
         }
         return "# Current mode\n\(modeText)\n\(execution)"
     }
+
+    private static let mapChatGuidance = """
+    When offered, use apple.maps.search for places, apple.maps.route for actual route estimates, apple.maps.activeTrip for live trip questions, and apple.maps.guide for sourced landmark narration. Use device location only when the user explicitly asks for it. Preserve waypoint order and mark visits as stops. Long itineraries use route begin, edit in batches, then preview. For a change to a live trip, begin with the active trip revision; the draft starts with all remaining stops. Ask the user to resolve ambiguous places. A route card requires user confirmation; initial estimates cover only the first leg.
+    """
 
     private static let immutableRuntime = """
     # Floe runtime contract
@@ -471,6 +476,7 @@ public enum AgentPromptComposer {
         switch mode {
         case .chat:
             return "# Chat mode\nAnswer or execute the current request. Tools may be used only within the active capability and approval policy."
+                + (toolsAvailable ? "\n" + mapChatGuidance : "")
         case .plan:
             guard toolsAvailable else {
                 return "# Plan mode\nAsk concise choices for material missing goal, scope, acceptance or costly tradeoff decisions before finalizing a plan; do not guess to produce a complete plan. Skip redundant questions for clear tasks. Once clarified, prepare ordered executable steps with deliverables, verification and dependencies. No execution or native plan submission is available in this request."

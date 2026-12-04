@@ -28,6 +28,8 @@ final class ContinuousVoiceScreenSession: ObservableObject {
     @Published private(set) var answerText = ""
     @Published private(set) var spokenText = ""
     @Published private(set) var muted = false
+    @Published private(set) var latestMapResult: ToolboxMapResult?
+    @Published private(set) var navigationSpeechInterrupted = false
     @Published private(set) var consumedAttachmentIDs = Set<UUID>()
     /// Orb smoother + count-only cadence aggregates, owned by the session so
     /// they survive the text/voice panel toggles and can be flushed ONCE at
@@ -106,6 +108,8 @@ final class ContinuousVoiceScreenSession: ObservableObject {
             speechNormalizer: { text in projection.normalize(text) },
             supportsStreamingSpeech: { projection.current.provider == .deepSeek })
         coordinator.allowBargeIn = environment.ttsSettingsService.snapshot.allowBargeIn
+        driver.$latestMapResult.sink { [weak self] in self?.latestMapResult = $0 }.store(in: &subscriptions)
+        coordinator.$navigationSpeechInterrupted.sink { [weak self] in self?.navigationSpeechInterrupted = $0 }.store(in: &subscriptions)
         driver.onAttachmentsConsumed = { [weak self] files in
             guard let self, self.isActive else { return }
             let ids = Set(files.map(\.id))
@@ -274,6 +278,7 @@ final class ContinuousVoiceScreenSession: ObservableObject {
         guard isActive, !Task.isCancelled else { return }
         bridge?.connect()
         refreshHistory()
+        ToolboxNavigationVoice.shared.attach(coordinator)
         await coordinator.start()
     }
 
@@ -311,6 +316,7 @@ final class ContinuousVoiceScreenSession: ObservableObject {
         preserveDraft()
         ended = true
         bridge?.stop()
+        ToolboxNavigationVoice.shared.detach(coordinator)
         coordinator.end()
         historyTask?.cancel()
         subscriptions.removeAll()
@@ -380,13 +386,23 @@ struct ContinuousVoiceSessionHost: View {
     let environment: AppEnvironment
     @StateObject private var session: ContinuousVoiceScreenSession
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.toolboxNavigationPresentation) private var navigation
 
     init(request: ContinuousVoiceRequest, presentation: ContinuousVoicePresentation, environment: AppEnvironment) {
         self.request = request; self.presentation = presentation; self.environment = environment
         _session = StateObject(wrappedValue: ContinuousVoiceScreenSession(request: request, presentation: presentation, environment: environment))
     }
     var body: some View {
-        VoiceConversationView(session: session, environment: environment)
+        Group {
+            if let navigation {
+                ToolboxNavigationSurface(presentation: navigation, session: .shared, enabled: true) {
+                    VoiceConversationView(session: session, environment: environment)
+                }
+            } else {
+                VoiceConversationView(session: session, environment: environment)
+            }
+        }
+            .environment(\.continuousVoiceActive, true)
             .task { await session.start() }
             .onChange(of: scenePhase) { _, phase in session.pauseForScene(phase) }
             .onDisappear { session.close() }
@@ -411,6 +427,7 @@ struct VoiceConversationView: View {
     @State private var viewportHeight: CGFloat?
     @State private var editorSelection: NSRange?
     @State private var composerUndoManager = UndoManager()
+    @Environment(\.locale) private var locale
 
     init(session: ContinuousVoiceScreenSession, environment: AppEnvironment) {
         self.session = session
@@ -441,6 +458,16 @@ struct VoiceConversationView: View {
                                       maximumHeight: viewportHeight.map { $0 * 0.45 })
                         .environment(\.continuousVoiceActive, true)
                         .padding(.horizontal)
+                }
+                if session.navigationSpeechInterrupted {
+                    Text(navigationText("转向播报打断了刚才的话，请再说一遍。", "The turn prompt interrupted your speech. Please say it again.", locale))
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                if let result = session.latestMapResult {
+                    ScrollView {
+                        ToolboxMapResultCard(result: result, conversationID: session.conversationID, compact: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }.frame(maxHeight: 160).padding(.horizontal)
                 }
                 if let failure = session.failureKey ?? stateFailureKey {
                     VStack(spacing: 8) {

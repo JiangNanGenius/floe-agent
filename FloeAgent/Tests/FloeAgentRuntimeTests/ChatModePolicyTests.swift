@@ -119,6 +119,11 @@ struct ChatModePolicyTests {
                                               effect: .readOnly),
             "apple.location.current": descriptor("apple.location.current", riskLabels: [],
                                                  effect: .readOnly),
+            "apple.maps.search": descriptor("apple.maps.search", riskLabels: [.networkAccess], effect: .readOnly),
+            "apple.maps.route": descriptor("apple.maps.route", riskLabels: [.networkAccess], effect: .readOnly),
+            "apple.maps.activeTrip": descriptor("apple.maps.activeTrip", riskLabels: [], effect: .readOnly),
+            "apple.maps.guide": descriptor("apple.maps.guide", riskLabels: [.networkAccess], effect: .readOnly),
+            "apple.maps.open": descriptor("apple.maps.open", riskLabels: [], isSideEffecting: true, effect: .mutating),
             "tools.search": descriptor("tools.search", riskLabels: []),
             "tools.list": descriptor("tools.list", riskLabels: []),
             "delegate.collaborate": descriptor("delegate.collaborate", riskLabels: [],
@@ -161,6 +166,45 @@ struct ChatModePolicyTests {
     }
 
     // MARK: - Ordinary chat runs the full authorized toolchain
+
+    @Test("Ordinary chat runs map lookups with user and model context, while app launches stay outside Chat")
+    func ordinaryChatRunsMapLookups() async throws {
+        let executor = RecordingExecutor(descriptors: catalog())
+        let adapter = MockAdapter()
+        let calls = try ["search", "route", "activeTrip", "guide", "open"].map {
+            try TestFixtures.toolCall(id: $0, toolName: "apple.maps.\($0)", arguments: "{}")
+        }
+        adapter.script = [calls.map { .toolRequest($0) }, completionEvents()]
+        let runtime = makeRuntime(adapter: adapter, executor: executor, allowedToolNames: Set(executor.allDescriptors.map(\.name)))
+        try await runtime.start(goal: "从当前位置出发，沿途停一下博物馆")
+        let entries = executor.entries
+        #expect(entries.map(\.call.id) == ["search", "route", "activeTrip", "guide"])
+        #expect(entries.filter { $0.context.mapCurrentLocationRequested }.map(\.call.id) == ["search", "route"])
+        let route = try #require(entries.first { $0.call.id == "route" })
+        let guide = try #require(entries.first { $0.call.id == "guide" })
+        #expect(route.context.mapModelID != nil && route.context.mapModelID == guide.context.mapModelID)
+    }
+
+    @Test("Temporary map search retains public places and rejects its new location argument")
+    func temporaryMapSearchProjection() throws {
+        var search = try #require(catalog()["apple.maps.search"])
+        search.parametersJSON = #"{"type":"object","properties":{"query":{"type":"string"},"nearCurrentLocation":{"type":"boolean"}}}"#
+        let visible = try #require(TemporaryChatToolPolicy.readOnlyDescriptor(search))
+        #expect(!visible.parametersJSON.contains("nearCurrentLocation"))
+        #expect(visible.parametersJSON.contains("query"))
+        #expect(TemporaryChatToolPolicy.denialReason(descriptor: search, arguments: Data(#"{"query":"museum"}"#.utf8)) == nil)
+        #expect(TemporaryChatToolPolicy.denialReason(descriptor: search,
+                arguments: Data(#"{"query":"museum","nearCurrentLocation":true}"#.utf8)) != nil)
+        for name in ["apple.maps.route", "apple.maps.activeTrip", "apple.maps.guide"] {
+            #expect(TemporaryChatToolPolicy.readOnlyDescriptor(try #require(catalog()[name])) == nil)
+        }
+    }
+
+    @Test("Map location context requires an affirmative request in the latest user turn",
+          arguments: ["不要用当前位置，从上海站出发", "Do not use my current location", "Plan a walk from the art gallery"])
+    func positionIsNotImplicit(_ text: String) {
+        #expect(!FloeAgentRuntime.explicitMapLocationRequest(text))
+    }
 
     @Test("chat allows public web and denies file writes, shell and device reads")
     func chatRunsOnlyPermittedLookups() async throws {

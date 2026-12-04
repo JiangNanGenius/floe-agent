@@ -281,7 +281,6 @@ struct FloeAgentApp: App {
             RootView(entryBeforeAgreement: entryBeforeAgreement)
             #endif
         }
-            .modifier(ToolboxNavigationPresenter())
             .environmentObject(environment)
             .environment(\.gameIDERunExtensionProvider,
                          GameIDERunExtensionProvider(environment: environment))
@@ -805,6 +804,10 @@ struct RootView: View {
         .modifier(ContinuousVoiceRootModifier(
             presentation: environment.continuousVoicePresentation,
             environment: environment, windowID: sceneID
+        ))
+        .modifier(ToolboxNavigationPresenter(
+            voice: environment.continuousVoicePresentation, windowID: sceneID,
+            openVoice: openNavigationVoice, openConversation: openNavigationConversation
         ))
         .onReceive(environment.conversationCenter.$conversations) { conversations in
             // The durable list is SQLite-only by design; the ACTIVE temporary
@@ -1362,6 +1365,35 @@ struct RootView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(FloeTheme.readingSurface)
         }
+    }
+
+    private func openNavigationConversation(_ id: UUID) -> Bool {
+        guard environment.conversationCenter.conversations.contains(where: { $0.id == id }) else { return false }
+        let voice = environment.continuousVoicePresentation
+        if let request = voice.request, request.windowID == sceneID, voice.activeConversationID != id {
+            voice.dismiss(request.id)
+        }
+        router.openConversation(id)
+        return true
+    }
+
+    private func openNavigationVoice(conversationID: UUID?, modelID: UUID?) -> Bool {
+        let center = environment.conversationCenter
+        let voice = environment.continuousVoicePresentation
+        if let request = voice.request { return request.windowID == sceneID }
+        guard let (_, model) = center.providerAndModel(modelID: modelID) else { return false }
+        let existing = conversationID.flatMap { id in
+            center.conversations.contains { $0.id == id } || center.isTemporaryConversation(id) ? id : nil
+        } ?? router.selectedConversationID
+        let request = ContinuousVoiceRequest(
+            windowID: sceneID, conversationID: existing, modelID: model.id,
+            workspaceID: nil, attachments: [], onConversationCreated: { id in router.openConversation(id) },
+            preferredModeForNewConversation: .chat
+        )
+        guard voice.present(request) else { return false }
+        environment.voiceInput.stop()
+        environment.speechService.stop()
+        return true
     }
 
     /// Presents first-run onboarding until a provider+model is configured.

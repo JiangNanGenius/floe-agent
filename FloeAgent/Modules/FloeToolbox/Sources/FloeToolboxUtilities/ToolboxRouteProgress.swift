@@ -102,6 +102,18 @@ public struct ToolboxRouteProgress: Sendable {
         return nearest(to: point, within: lower...upper, expected: expected)?.offset
     }
 
+    public func corridorOffset(of point: Point, between offsets: ClosedRange<Double>, maxDistance: Double) -> Double? {
+        nearest(to: point, within: offsets, maxError: maxDistance)?.offset
+    }
+
+    public func point(at offset: Double) -> Point? {
+        let offset = min(totalDistance, max(0, offset))
+        guard let segment = segments.first(where: { $0.offset + $0.distance >= offset }) ?? segments.last else { return nil }
+        let fraction = (offset - segment.offset) / segment.distance
+        return .init(x: segment.start.x + (segment.end.x - segment.start.x) * fraction,
+                     y: segment.start.y + (segment.end.y - segment.start.y) * fraction)
+    }
+
     private func nearest(to point: Point, within window: ClosedRange<Double>, course: Double? = nil,
                          expected: Double? = nil, maxError: Double = .infinity) -> (offset: Double, error: Double)? {
         var best: (offset: Double, error: Double, score: Double)?

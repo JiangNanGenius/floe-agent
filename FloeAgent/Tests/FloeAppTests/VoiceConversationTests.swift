@@ -103,6 +103,7 @@ final class VoiceTestStack: VoiceConversationStack, @unchecked Sendable {
     private var scheduled = 0
     private var completed = 0
     private var recoveringRecognition = false
+    private var navigationPlayback: (id: UUID, complete: @Sendable (Bool) -> Void)?
 
     /// Scripted replacement for the live stack's bounded reconnect/replay
     /// flag. The coordinator must pause only the speech-without-text clock.
@@ -200,6 +201,25 @@ final class VoiceTestStack: VoiceConversationStack, @unchecked Sendable {
     func endQueuedAudio() {}
     func pausePlayback() { increment("pause") }
     func resumePlayback() { increment("resume") }
+
+    func playNavigationAudio(_ pcm: Data, id: UUID, completion: @escaping @Sendable (Bool) -> Void) -> Bool {
+        lock.withLock {
+            guard navigationPlayback == nil else { return false }
+            navigationPlayback = (id, completion)
+            return true
+        }
+    }
+
+    func stopNavigationAudio(id: UUID?) { finishNavigationAudio(id: id, played: false) }
+
+    func finishNavigationAudio(id: UUID?, played: Bool) {
+        let completion = lock.withLock { () -> (@Sendable (Bool) -> Void)? in
+            guard let playback = navigationPlayback, id == nil || id == playback.id else { return nil }
+            navigationPlayback = nil
+            return playback.complete
+        }
+        completion?(played)
+    }
 
     func stopPlayback() {
         lock.lock()
@@ -808,6 +828,79 @@ struct VoiceConversationTests {
         await rig.settle()
         #expect(rig.driving.starts.count == 1)
         #expect(rig.driving.starts[0].request.text.contains("继续说下去"))
+    }
+
+    @Test("A navigation turn interrupts playback and resumes its remaining audio exactly once")
+    func navigationTurnResumesAnswer() async throws {
+        let rig = VoiceRig()
+        await rig.coordinator.start()
+        await rig.say("介绍下一站")
+        rig.clock.advance(by: 0.95)
+        await rig.settle()
+        await rig.confirmFinal("下一站是博物馆。")
+        await rig.playQueued()
+        let turn = try #require(rig.coordinator.currentRound)
+        let id = UUID()
+        let pcm = Data([0, 0])
+        let guideAccepted = rig.coordinator.playNavigationAudio(pcm, id: UUID(), interruptReply: false) { _ in }
+        #expect(!guideAccepted)
+        var completed = false
+        let turnAccepted = rig.coordinator.playNavigationAudio(pcm, id: id, interruptReply: true) { completed = $0 }
+        #expect(turnAccepted)
+        rig.clock.advance(by: 24)
+        await rig.settle()
+        #expect(rig.coordinator.currentRound == turn)
+        #expect(rig.driving.receipts.isEmpty)
+        #expect(rig.driving.cancelled.isEmpty)
+        #expect(rig.stack.count("resume") == 0)
+        rig.stack.finishNavigationAudio(id: id, played: true)
+        rig.stack.finishNavigationAudio(id: id, played: true)
+        #expect(await rig.waitUntil(1_000) { completed })
+        #expect(rig.stack.count("resume") == 1)
+        rig.stack.stepPlayed(frames: 100)
+        #expect(await rig.waitUntil(1_000) { rig.driving.receipts.last?.status == .completed })
+        #expect(rig.driving.receipts.last?.spokenText == "下一站是博物馆。")
+        #expect(rig.driving.cancelled == [turn])
+    }
+
+    @Test("Navigation audio never sends the partial speech that the prompt interrupted")
+    func navigationTurnFencesInterruptedSpeech() async {
+        let rig = VoiceRig()
+        await rig.coordinator.start()
+        await rig.say("帮我查一下")
+        let id = UUID()
+        let accepted = rig.coordinator.playNavigationAudio(Data([0, 0]), id: id, interruptReply: true) { _ in }
+        #expect(accepted && rig.coordinator.navigationSpeechInterrupted)
+        await rig.say("帮我查一下右转")
+        rig.stack.finishNavigationAudio(id: id, played: true)
+        await rig.settle()
+        rig.clock.advance(by: 3)
+        await rig.settle()
+        #expect(rig.driving.starts.isEmpty)
+        #expect(rig.coordinator.stagedTranscript.isEmpty)
+        rig.stack.yieldLevel(0.4, speech: true, duration: 0.1)
+        #expect(await rig.waitUntil(1_000) { !rig.coordinator.navigationSpeechInterrupted })
+        await rig.say("帮我查一下右转下一站还有几分钟")
+        #expect(rig.coordinator.stagedTranscript == "下一站还有几分钟")
+    }
+
+    @Test("Lock releases capture and navigation audio before cancelling the model round")
+    func navigationLockReleasesVoiceCapture() async {
+        let rig = VoiceRig()
+        await rig.coordinator.start()
+        await rig.say("下一站还有多远")
+        rig.clock.advance(by: 0.95)
+        await rig.settle()
+        let stack = rig.stack
+        let nav = rig.coordinator.playNavigationAudio(Data([0, 0]), id: UUID(), interruptReply: true) { _ in }
+        #expect(nav)
+        rig.coordinator.pauseForScene(.inactive)
+        #expect(stack.count("stopCapture") == 1)
+        #expect(stack.count("deactivate") == 1)
+        #expect(!rig.coordinator.hasNavigationAudioSession)
+        #expect(rig.driving.cancelled.isEmpty)
+        #expect(await rig.waitUntil(1_000) { rig.coordinator.state == .paused })
+        #expect(rig.driving.cancelled.count == 1)
     }
 
     @Test("Route loss pauses, cancels generation and never reroutes silently")

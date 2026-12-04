@@ -92,6 +92,13 @@ final class VoiceConversationLiveStack: VoiceConversationStack, @unchecked Senda
     // Engine graph
     private let engine = AVAudioEngine()
     private let playerNode = AVAudioPlayerNode()
+    private let navigationNode = AVAudioPlayerNode()
+    private let navigationLock = NSLock()
+    private var navigationPlayback: (id: UUID, completion: @Sendable (Bool) -> Void)?
+    private var navigationPlaying: Bool { navigationLock.withLock { navigationPlayback != nil } }
+    private static var navigationFormat: AVAudioFormat? {
+        AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1)
+    }
     /// Shared playback rate/intonation unit, inserted ONLY on the duplex
     /// OUTPUT edge (player → timePitch → mixer). The microphone/VPIO input
     /// path never touches it, so echo cancellation still references the real
@@ -206,6 +213,7 @@ final class VoiceConversationLiveStack: VoiceConversationStack, @unchecked Senda
         (engineEvents, engineEventContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(64))
         (systemEvents, systemEventContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(16))
         engine.attach(playerNode)
+        engine.attach(navigationNode)
     }
 
     // MARK: - Activation
@@ -297,6 +305,9 @@ final class VoiceConversationLiveStack: VoiceConversationStack, @unchecked Senda
             // against the ACTUAL output and the level tap stays post-effect.
             speechEffect.install(in: engine, from: playerNode,
                                  to: engine.mainMixerNode, format: playerFmt)
+            stopNavigationAudio(id: nil)
+            engine.disconnectNodeOutput(navigationNode)
+            engine.connect(navigationNode, to: engine.mainMixerNode, format: Self.navigationFormat)
             graphLock.withLock { playerConnected = true }
         case .installOutputTap:
             guard let playerFmt = graphLock.withLock({ playerFormat }) else {
@@ -379,6 +390,7 @@ final class VoiceConversationLiveStack: VoiceConversationStack, @unchecked Senda
         ) { [weak self] buffer, time in
             guard buffer.frameLength > 0 else { return }
             self?.markCaptureBuffer()
+            guard self?.navigationPlaying != true else { return }
             self?.publishMicLevel(of: buffer)
             self?.feedBackend(buffer, at: time)
         }
@@ -401,6 +413,8 @@ final class VoiceConversationLiveStack: VoiceConversationStack, @unchecked Senda
         if hadTap { engine.inputNode.removeTap(onBus: 0) }
         if hadOutputTap { engine.mainMixerNode.removeTap(onBus: 0) }
         if connected { engine.disconnectNodeInput(playerNode) }
+        stopNavigationAudio(id: nil)
+        engine.disconnectNodeOutput(navigationNode)
         if started { engine.stop() }
         // A failed bring-up may already have inserted the shared unit; detach
         // it so a later activation starts from a clean graph (the engine,
@@ -1037,7 +1051,45 @@ final class VoiceConversationLiveStack: VoiceConversationStack, @unchecked Senda
     /// the veto read and the command. Tests exercise the real gate and the
     /// stack seam; the simulator cannot run the AVAudio graph.
     func mayAutoStartPlayback() -> Bool {
-        playbackLock.withLock { playbackIntent.mayAutoStartPlayback(currentEpoch: epoch) }
+        !navigationPlaying && playbackLock.withLock { playbackIntent.mayAutoStartPlayback(currentEpoch: epoch) }
+    }
+
+    func playNavigationAudio(_ pcm: Data, id: UUID, completion: @escaping @Sendable (Bool) -> Void) -> Bool {
+        guard !navigationPlaying, graphLock.withLock({ engineStarted }), let format = Self.navigationFormat,
+              !pcm.isEmpty, pcm.count.isMultiple(of: 2), pcm.count <= 24_000 * 2 * 40,
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(pcm.count / 2)),
+              let output = buffer.floatChannelData?[0] else { return false }
+        buffer.frameLength = buffer.frameCapacity
+        pcm.withUnsafeBytes { data in
+            for frame in 0..<Int(buffer.frameLength) {
+                let value = data.loadUnaligned(fromByteOffset: frame * 2, as: Int16.self)
+                output[frame] = Float(Int16(littleEndian: value)) / 32_768
+            }
+        }
+        navigationLock.withLock { navigationPlayback = (id, completion) }
+        playerNode.pause()
+        navigationNode.scheduleBuffer(buffer, at: nil, options: [], completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            Task { @MainActor in
+                // Retain the recognition gate briefly for the acoustic tail.
+                try? await Task.sleep(for: .milliseconds(120))
+                self?.finishNavigationAudio(id: id, played: true)
+            }
+        }
+        navigationNode.play()
+        return true
+    }
+
+    func stopNavigationAudio(id: UUID?) { finishNavigationAudio(id: id, played: false) }
+
+    private func finishNavigationAudio(id: UUID?, played: Bool) {
+        let completion = navigationLock.withLock { () -> (@Sendable (Bool) -> Void)? in
+            guard let playback = navigationPlayback, id == nil || playback.id == id else { return nil }
+            navigationPlayback = nil
+            return playback.completion
+        }
+        guard let completion else { return }
+        navigationNode.stop()
+        completion(played)
     }
 
     func pausePlayback() {
@@ -1061,7 +1113,7 @@ final class VoiceConversationLiveStack: VoiceConversationStack, @unchecked Senda
         // seam, not by a claim this signature cannot honor.
         playbackLock.withLock { playbackIntent.resume(epoch: epoch) }
         #if !targetEnvironment(simulator)
-        if graphLock.withLock({ engineStarted }) { playerNode.play() }
+        if graphLock.withLock({ engineStarted }), !navigationPlaying { playerNode.play() }
         #endif
     }
 
@@ -1290,6 +1342,7 @@ final class VoiceConversationLiveStack: VoiceConversationStack, @unchecked Senda
     /// Counts frames (never sample content): silent stretches are legitimate
     /// and must not be mistaken for a finished/absent tail.
     private nonisolated func countRenderedOutput(of buffer: AVAudioPCMBuffer) {
+        guard !navigationPlaying else { return }
         let frames = Int(buffer.frameLength)
         guard frames > 0 else { return }
         let rate = buffer.format.sampleRate
@@ -1369,6 +1422,7 @@ final class VoiceConversationLiveStack: VoiceConversationStack, @unchecked Senda
 
     func deactivate() {
         stopCapture()
+        stopNavigationAudio(id: nil)
         #if !targetEnvironment(simulator)
         let hadOutputTap = graphLock.withLock {
             let value = outputTapInstalled

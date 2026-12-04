@@ -1,0 +1,4 @@
+{
+  "en-US": "On iPad in landscape, open Space > Toolbox > Navigation, then search with the keyboard open. Check that search stays at the top of the right sidebar. In a regular chat, ask Floe to plan a route with several stops and a visit. Open it from the chat, edit the stops, and save it in My Routes. Check that you can return to the original chat and resume the trip after relaunching. With a paired device, check that a saved route follows the shared chat. If you choose to record a track, check that it appears in Trip History on the device that recorded it.",
+  "zh-Hans": "在 iPad 横屏打开「空间 → 工具箱 → 导航」，弹出键盘搜索地点，确认搜索框留在右侧栏顶部。在普通聊天中请 Floe 规划含多个途经点和停留站的路线，从会话打开、编辑站点并保存到「我的路线」。检查能否返回原会话，以及重启应用后能否继续行程。配对设备上检查已保存的路线能否随授权会话同步。开启轨迹记录后，可检查轨迹是否出现在记录设备的「行程记录」中。"
+}

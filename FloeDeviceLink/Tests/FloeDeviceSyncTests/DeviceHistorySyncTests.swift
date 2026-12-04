@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import FloeDeviceLink
-import FloeDeviceSync
+@testable import FloeDeviceSync
 import Foundation
 import Testing
 
@@ -55,6 +55,63 @@ private actor DeliveredHistory {
     func receive(_ delivery: DeviceHistoryDelivery) {
         pages.append(delivery)
     }
+}
+
+@Test(.timeLimit(.minutes(1)))
+func routePlansUseTheConversationShareAndRecheckRevocationBetweenPages() async throws {
+    let originIdentity = FloeDeviceLinkIdentity.generate()
+    let receiverIdentity = FloeDeviceLinkIdentity.generate()
+    let shared = UUID(), privateChat = UUID()
+    let first = Data(repeating: 0x81, count: 11_640)
+    let second = Data(repeating: 0x61, count: 27_320)
+    let originEndpoint = try await FloeDeviceLink.bind(identity: originIdentity,
+        trustedEndpointIDs: [receiverIdentity.endpointID], relay: .disabled, bindAddress: "127.0.0.1:0")
+    let receiverEndpoint = try await FloeDeviceLink.bind(identity: receiverIdentity,
+        trustedEndpointIDs: [originIdentity.endpointID], relay: .disabled, bindAddress: "127.0.0.1:0")
+    let address = originEndpoint.address()
+    let origin = DeviceHistorySync(link: originEndpoint, shares: [receiverIdentity.endpointID: [shared]], source: .init(
+        list: { _ in [.init(id: shared, title: "Shared itinerary"), .init(id: privateChat, title: "Private itinerary")] },
+        export: { _, _ in Data([4]) },
+        routePlanPage: { id, cursor in
+            #expect(id == shared)
+            return cursor == nil ? .init(bytes: first, nextCursor: "next") : .init(bytes: second, nextCursor: nil)
+        }
+    ))
+    let receiver = DeviceHistorySync(link: receiverEndpoint, shares: [:], source: .init(list: { _ in [] }, export: { _ in Data([0]) }))
+    await origin.start()
+    await receiver.start()
+    do {
+        try await receiver.withReceiveSession(to: address) { session in
+            let capabilities = try await session.capabilities()
+            #expect(capabilities.routePlans)
+            await #expect(throws: DeviceHistorySyncError.notShared) {
+                try await session.transferRoutePlans(privateChat, capabilities: capabilities) { _ in
+                    Issue.record("A route from an unshared chat was delivered")
+                }
+            }
+            let received = DeliveredHistory()
+            try await session.transferRoutePlans(shared, capabilities: capabilities) { bytes in
+                await received.receive(.archive(bytes))
+            }
+            let pages = await received.pages.compactMap { value -> Data? in
+                if case .archive(let bytes) = value { return bytes }
+                return nil
+            }
+            #expect(pages == [first, second])
+            await #expect(throws: DeviceHistorySyncError.notShared) {
+                try await session.transferRoutePlans(shared, capabilities: capabilities) { bytes in
+                    #expect(bytes == first)
+                    try await origin.replaceShares([receiverIdentity.endpointID: []])
+                }
+            }
+        }
+    } catch {
+        await origin.stop()
+        await receiver.stop()
+        throw error
+    }
+    await origin.stop()
+    await receiver.stop()
 }
 
 @Test(.timeLimit(.minutes(1)))

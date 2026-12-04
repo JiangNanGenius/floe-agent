@@ -9204,6 +9204,9 @@ final class ConversationCenter: ObservableObject {
             ) { [environment] in
                 try await environment.conversationStore.deleteConversation(id: id)
             }
+            #if canImport(UIKit) && canImport(MapKit)
+            await ToolboxNavigationSession.shared.detachConversation(id)
+            #endif
             environment.browserCenter.discard(conversationID: id)
             environment.skillsCenter.discardHubReview(conversationID: id)
             // Captured tool results are optional task-owned retention. The

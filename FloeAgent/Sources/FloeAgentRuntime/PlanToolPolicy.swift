@@ -6,10 +6,13 @@ import FloeTools
 public enum ConversationToolAccess: String, Sendable, Codable {
     case task, chat, plan
 
-    public static let chatNames: Set<String> = ToolSchemaOfferPlanner.baseMemoryToolNames.union([
+    private static let conversationReads: Set<String> = ToolSchemaOfferPlanner.baseMemoryToolNames.union([
         "user.ask", "web.search", "web.fetch", "workspace.listDirectory", "workspace.searchFiles", "workspace.readFile"
     ])
-    static let planBaseNames = chatNames.union([
+    public static let chatNames = conversationReads.union([
+        "apple.maps.search", "apple.maps.route", "apple.maps.activeTrip", "apple.maps.guide"
+    ])
+    static let planBaseNames = conversationReads.union([
         "workspace.inspectFileMetadata", "conversation.list", "conversation.search", "conversation.read",
         "goal.read", "checklist.readPlan", "skill.list", "skill.search"
     ]) // Three runtime helpers and plan.submit complete the 24.
