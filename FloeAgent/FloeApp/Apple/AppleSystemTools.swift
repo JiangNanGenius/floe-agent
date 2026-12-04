@@ -861,30 +861,6 @@ struct AppleReminderUpdateTool: AgentTool {
     }
 }
 
-struct AppleMapsSearchTool: AgentTool {
-    struct Arguments: Decodable, Sendable { var query: String; var latitude: Double?; var longitude: Double? }
-    static let name = "apple.maps.search"
-    static let toolDescription = "Search places with Apple MapKit and return structured names, addresses, and coordinates."
-    static let parametersJSON = #"{"type":"object","properties":{"query":{"type":"string"},"latitude":{"type":"number"},"longitude":{"type":"number"}},"required":["query"],"additionalProperties":false}"#
-    static let riskLabels: Set<RiskLabel> = [.networkAccess]
-    static let isSideEffecting = false
-    func validate(_ args: Arguments) throws { if args.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { throw FloeError.validationFailed("query is required") } }
-    func execute(_ args: Arguments, context: ToolContext) async throws -> ToolExecutionOutput {
-        try context.cancellation.throwIfCancelled()
-        let request = MKLocalSearch.Request()
-        request.naturalLanguageQuery = args.query
-        if let lat = args.latitude, let lon = args.longitude {
-            request.region = MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: lat, longitude: lon), latitudinalMeters: 50_000, longitudinalMeters: 50_000)
-        }
-        let response = try await MKLocalSearch(request: request).start()
-        let lines = response.mapItems.prefix(20).map { item in
-            let coordinate = item.location.coordinate
-            return "name=\(item.name ?? "") address=\(item.addressRepresentations?.fullAddress(includingRegion: true, singleLine: true) ?? "") latitude=\(coordinate.latitude) longitude=\(coordinate.longitude)"
-        }
-        return AppleToolOutput.make("status=ok count=\(lines.count)\n" + lines.joined(separator: "\n"))
-    }
-}
-
 struct AppleMapsOpenTool: AgentTool {
     struct Arguments: Decodable, Sendable {
         var name: String?
@@ -1434,6 +1410,7 @@ struct AppleCameraCaptureTool: AgentTool {
 func registerAppleSystemTools(
     database: DatabaseManager,
     registry: ToolRunnerRegistry = .shared,
+    mapGuideModel: ToolboxGuideModel? = nil,
     scheduleBindingResolver: TaskScheduleBindingResolver? = nil,
     onScheduleDue: (@Sendable () async -> Void)? = nil
 ) {
@@ -1442,6 +1419,9 @@ func registerAppleSystemTools(
     ToolCatalog.register(AppleReminderListTool.self); registry.register(AppleReminderListTool())
     ToolCatalog.register(AppleReminderUpdateTool.self); registry.register(AppleReminderUpdateTool())
     ToolCatalog.register(AppleMapsSearchTool.self); registry.register(AppleMapsSearchTool())
+    ToolCatalog.register(AppleMapsRouteTool.self); registry.register(AppleMapsRouteTool())
+    ToolCatalog.register(AppleMapsActiveTripTool.self); registry.register(AppleMapsActiveTripTool())
+    ToolCatalog.register(AppleMapsGuideTool.self); registry.register(AppleMapsGuideTool(guide: mapGuideModel))
     ToolCatalog.register(AppleMapsOpenTool.self); registry.register(AppleMapsOpenTool())
     ToolCatalog.register(AppleMailComposeTool.self); registry.register(AppleMailComposeTool())
     ToolCatalog.register(AppleHomeListTool.self); registry.register(AppleHomeListTool())

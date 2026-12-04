@@ -527,12 +527,19 @@ protocol VoiceConversationStack: AnyObject, Sendable {
     /// BEFORE the player queue is flushed (see `playbackEpoch`).
     func stopPlayback()
 
+    /// An auxiliary navigation prompt on the same AEC graph. Its frames
+    /// never earn an assistant playback receipt or reach recognition.
+    func playNavigationAudio(_ pcm: Data, id: UUID, completion: @escaping @Sendable (Bool) -> Void) -> Bool
+    func stopNavigationAudio(id: UUID?)
+
     /// Full teardown. A superseded stack instance must NEVER deactivate an
     /// audio session a newer owner already claimed (generation-guarded).
     func deactivate()
 }
 
 extension VoiceConversationStack {
+    func playNavigationAudio(_ pcm: Data, id: UUID, completion: @escaping @Sendable (Bool) -> Void) -> Bool { false }
+    func stopNavigationAudio(id: UUID?) {}
     /// Existing doubles/tests drain as before; the live stack overrides with
     /// an immediate cancel on teardown.
     func cancelTranscription() async { await finishTranscription() }

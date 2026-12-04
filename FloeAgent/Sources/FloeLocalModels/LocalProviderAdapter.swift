@@ -3701,6 +3701,8 @@ public struct LocalProviderAdapter: ProviderAdapter {
               "source control", "repository", "repo", "branch", "commit", "stage", "clone", "fetch", "pull", "push"],
              ["git.", "github.", "cloudworkspace.git"]),
             (["位置", "定位", "地址", "我在哪", "where am i", "current location", "location"], ["apple.location."]),
+            (["路线", "途经", "景点", "沿途", "步行", "骑行", "导航", "附近", "怎么去", "地图",
+              "direction", "route", "waypoint", "nearby", "near me", "sightseeing", "navigation", "landmark"], ["apple.maps."]),
             (["自动化", "快捷指令", "automation", "shortcut"], ["apple.automation."]),
             (["日历", "提醒", "邮件", "地图", "家庭", "calendar", "reminder", "mail", "map", "home"], ["apple."]),
             (["表格", "图表", "网页预览", "table", "chart", "preview", "presentation"], ["presentation."]),

@@ -285,6 +285,7 @@ public struct AutomaticApprovalPolicy: ApprovalPolicy, ApprovalReviewRouting {
             "network.scanLAN",
             "ssh.taskStatus", "ssh.bootstrapFloeRemoteAgent",
             "apple.calendar.list", "apple.reminders.list", "apple.maps.search",
+            "apple.maps.route", "apple.maps.activeTrip", "apple.maps.guide",
             "apple.home.list", "apple.watch.status", "apple.location.current",
             "apple.automation.list",
             "font.list", "font.install",

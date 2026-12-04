@@ -53,6 +53,8 @@ import UIKit
             let sidebar = app.buttons["phone.sidebar.open"]
             XCTAssertTrue(sidebar.waitForExistence(timeout: 25))
             sidebar.tap()
+        } else {
+            XCUIDevice.shared.orientation = .landscapeLeft
         }
         let space = app.collectionViews["sidebar.list"].cells.containing(.staticText, identifier: "sidebar.notes").firstMatch
         XCTAssertTrue(space.waitForExistence(timeout: 25))
@@ -81,6 +83,22 @@ import UIKit
             XCTAssertTrue(search.isHittable)
             XCTAssertTrue(app.buttons["toolbox.navigation.mode.transit"].isSelected)
             XCUIDevice.shared.orientation = .portrait
+        } else {
+            let before = search.frame
+            XCTAssertGreaterThan(before.minX, app.frame.midX)
+            search.tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8))
+            search.typeText("Zurich")
+            XCTAssertEqual(search.value as? String, "Zurich")
+            XCTAssertTrue(search.isHittable)
+            XCTAssertEqual(search.frame.minX, before.minX, accuracy: 4,
+                           "The iPad search field must stay in its side column when the keyboard appears.")
+            XCTAssertEqual(search.frame.minY, before.minY, accuracy: 4,
+                           "The iPad search field must stay at the top of its side column.")
+            let screenshot = XCTAttachment(screenshot: app.screenshot())
+            screenshot.name = "iPad Directions with the keyboard open"
+            screenshot.lifetime = .keepAlways
+            add(screenshot)
         }
         app.buttons["toolbox.navigation.close"].tap()
         XCTAssertTrue(entry.waitForExistence(timeout: 10))

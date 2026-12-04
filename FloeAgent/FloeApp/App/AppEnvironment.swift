@@ -2284,12 +2284,19 @@ final class AppEnvironment: ObservableObject {
         // through the live pinned Office editor session, with a UI-minted
         // confirmation grant and saved-package verification.
         registerOfficeEditTools(center: officeCommandCenter)
+        let mapGuideModel = ToolboxGuideModel { [weak self] modelID in
+            guard let center = self?.conversationCenter, let (provider, model) = center.providerAndModel(modelID: modelID) else { return nil }
+            return .init(adapter: center.providerAdapter(for: provider), provider: provider, model: model,
+                         credentials: center.resolveCredentials(for: provider))
+        }
+        ToolboxNavigationSession.shared.installGuideModel(mapGuideModel)
         // Public Apple-framework integrations. Device-local settings filter
         // these descriptors before each provider request. The automation
         // editor freezes the SAME trusted bindings as `task.schedule` and can
         // trigger one real due pass, so both creation paths behave identically.
         registerAppleSystemTools(
             database: database,
+            mapGuideModel: mapGuideModel,
             scheduleBindingResolver: { [weak self] context in
                 await self?.taskScheduleBinding(for: context)
             },

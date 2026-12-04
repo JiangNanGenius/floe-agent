@@ -185,6 +185,9 @@ final class VoiceConversationCoordinator: ObservableObject, VoiceConversationSpe
     /// Real measured amplitude 0...1; static at silence, never timer-driven.
     @Published private(set) var audioLevel: Float = 0
     @Published private(set) var isSpeechDetected = false
+    @Published private(set) var navigationSpeechInterrupted = false
+    private var navigationAudioID: UUID?
+    private var waitingForSpeechAfterNavigation = false
     /// REAL played-output amplitude 0...1 (PCM that actually reached the
     /// speaker through the shared AEC output). The orb animates from this
     /// while answering — never a timer, never a synthesis claim.
@@ -776,15 +779,15 @@ final class VoiceConversationCoordinator: ObservableObject, VoiceConversationSpe
     }
 
     private func pauseSession(reason: VoiceConversationFailure) {
-        guard state.hasSession || state == .requestingPermission, state != .ending else { return }
+        guard !teardownInFlight, (state.hasSession || state == .requestingPermission), state != .ending else { return }
         teardownInFlight = true
         // Fence synchronously: a route loss arriving mid-preparation or
         // mid-round must stop every stale async path immediately.
         activeAttempt = nextAttemptValue()
         clearEndpointTimer()
         preparationTimer?.cancel(); preparationTimer = nil
-        observationTasks.forEach { $0.cancel() }
-        observationTasks = []
+        // Release the microphone and audio lease before awaiting provider cancellation.
+        teardownStack()
         report("paused", reason.rawValue)
         Task { [weak self] in
             guard let self else { return }
@@ -794,7 +797,6 @@ final class VoiceConversationCoordinator: ObservableObject, VoiceConversationSpe
             guard self.state == .paused || self.state == .ending || self.state.hasSession
                 || self.state == .requestingPermission else { return }
             guard self.state != .idle else { return }
-            self.teardownStack()
             self.audioLevel = 0
             self.isSpeechDetected = false
             self.suspectingSpeech = false
@@ -808,6 +810,10 @@ final class VoiceConversationCoordinator: ObservableObject, VoiceConversationSpe
         observationTasks.forEach { $0.cancel() }
         observationTasks = []
         guard let stack else { return }
+        navigationAudioID = nil
+        waitingForSpeechAfterNavigation = false
+        navigationSpeechInterrupted = false
+        stack.stopNavigationAudio(id: nil)
         stack.stopCapture()
         stack.stopPlayback()
         self.stack = nil
@@ -816,6 +822,47 @@ final class VoiceConversationCoordinator: ObservableObject, VoiceConversationSpe
         // final transcript may be manufactured into a retired session.
         Task { [stack] in await stack.cancelTranscription() }
         stack.deactivate()
+    }
+
+    var hasNavigationAudioSession: Bool { stack != nil && state.hasSession }
+
+    func playNavigationAudio(_ pcm: Data, id: UUID, interruptReply: Bool,
+                             completion: @escaping @MainActor (Bool) -> Void) -> Bool {
+        guard let stack, state.hasSession, !teardownInFlight, navigationAudioID == nil else { return false }
+        if !interruptReply && (state != .listening || round != nil || isSpeechDetected || !stagedTranscript.isEmpty) { return false }
+        let attempt = activeAttempt
+        guard stack.playNavigationAudio(pcm, id: id, completion: { [weak self] played in
+            Task { @MainActor in
+                guard let self, self.isCurrent(attempt), self.navigationAudioID == id else {
+                    completion(false)
+                    return
+                }
+                self.navigationAudioID = nil
+                self.transcriptBaseline = self.rawTranscript
+                if let round = self.round, !round.appPaused, !round.outputPausedByBarge, !self.teardownInFlight {
+                    self.stack?.resumePlayback()
+                    self.recheckPlaybackProgress()
+                }
+                completion(played)
+            }
+        }) else { return false }
+        navigationAudioID = id
+        if isSpeechDetected || !stagedTranscript.isEmpty {
+            navigationSpeechInterrupted = true
+            waitingForSpeechAfterNavigation = true
+            stagedTranscript = ""
+            resumePrefix = nil
+        }
+        clearEndpointTimer()
+        isSpeechDetected = false
+        audioLevel = 0
+        round?.outputDrainBaseline = nil
+        bargeGate.reset()
+        return true
+    }
+
+    func stopNavigationAudio(_ id: UUID) {
+        if navigationAudioID == id { stack?.stopNavigationAudio(id: id) }
     }
 
     private func failCurrentSession(_ failure: VoiceConversationFailure) {
@@ -1083,6 +1130,11 @@ final class VoiceConversationCoordinator: ObservableObject, VoiceConversationSpe
     }
 
     private func consume(_ level: VoiceConversationLevel) {
+        guard navigationAudioID == nil else { return }
+        if level.isSpeech {
+            waitingForSpeechAfterNavigation = false
+            navigationSpeechInterrupted = false
+        }
         audioLevel = level.level
         isSpeechDetected = level.isSpeech
         // Recognition-health clocks. Silence contributes ONLY to the stream-
@@ -1299,6 +1351,11 @@ final class VoiceConversationCoordinator: ObservableObject, VoiceConversationSpe
     }
 
     private func consumeTranscript(_ raw: String) {
+        if navigationAudioID != nil || waitingForSpeechAfterNavigation {
+            rawTranscript = raw
+            transcriptBaseline = raw
+            return
+        }
         // ANY backend text proves the recognizer path is producing output:
         // re-arm the speech-without-recognition clocks.
         if !raw.isEmpty {
@@ -1949,7 +2006,7 @@ final class VoiceConversationCoordinator: ObservableObject, VoiceConversationSpe
             armDrainWatchdog(token)
             return
         }
-        if r.appPaused || r.outputPausedByBarge {
+        if r.appPaused || r.outputPausedByBarge || navigationAudioID != nil {
             // A deliberate pause is not a stall: paused render frames are
             // silence by design. Keep watching without failing the round.
             round = r
@@ -2069,7 +2126,7 @@ final class VoiceConversationCoordinator: ObservableObject, VoiceConversationSpe
             // mixer renders silence and the unit cannot advance; resume paths
             // re-enter this check instead of burning the bound.
             if let current = round {
-                if current.appPaused || current.outputPausedByBarge {
+                if current.appPaused || current.outputPausedByBarge || navigationAudioID != nil {
                     return
                 }
                 let rendered = stack.outputRenderedFrames

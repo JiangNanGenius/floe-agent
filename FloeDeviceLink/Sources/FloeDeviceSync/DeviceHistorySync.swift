@@ -50,6 +50,16 @@ public enum DeviceHistoryDelivery: Sendable {
     case page(Data, nextCursor: String?)
 }
 
+public struct DeviceRoutePlanPage: Sendable {
+    public let bytes: Data?
+    public let nextCursor: String?
+
+    public init(bytes: Data?, nextCursor: String?) {
+        self.bytes = bytes
+        self.nextCursor = nextCursor
+    }
+}
+
 /// App-owned endpoints for a single native conversation store. The wire only
 /// reads through this boundary. The recipient explicitly imports verified
 /// bytes from its own UI after selecting an offered conversation.
@@ -63,16 +73,19 @@ public struct DeviceHistorySource: Sendable {
     /// workspace share. Offset/count reads must return exactly `count`
     /// bytes or throw.
     let attachment: (@Sendable (UUID, UUID, Int64, Int) async throws -> Data)?
+    let routePlanPage: (@Sendable (UUID, String?) async throws -> DeviceRoutePlanPage)?
 
     /// Versioned producer used by current builds.
     public init(list: @escaping @Sendable (Set<UUID>) async throws -> [DeviceHistoryOffer],
                 export: @escaping @Sendable (UUID, Int) async throws -> Data,
                 exportPage: (@Sendable (UUID, String?, Int64?, Int) async throws -> DeviceHistoryPage)? = nil,
-                attachment: (@Sendable (UUID, UUID, Int64, Int) async throws -> Data)? = nil) {
+                attachment: (@Sendable (UUID, UUID, Int64, Int) async throws -> Data)? = nil,
+                routePlanPage: (@Sendable (UUID, String?) async throws -> DeviceRoutePlanPage)? = nil) {
         self.list = list
         self.export = export
         self.exportPage = exportPage
         self.attachment = attachment
+        self.routePlanPage = routePlanPage
     }
 
     /// Original whole-archive producer, preserved so existing hosts, test
@@ -90,6 +103,7 @@ public struct DeviceHistorySource: Sendable {
             self.exportPage = nil
         }
         self.attachment = nil
+        self.routePlanPage = nil
     }
 }
 
@@ -99,12 +113,13 @@ public actor DeviceHistorySync {
     private static let chunkSize = 384 * 1_024
     private static let maximumSessions = 4
     private static let maximumCursorBytes = 160
+    private static let maximumRoutePlanPageBytes = 64 * 1_024
 
     private struct Request: Codable {
         enum Operation: String, Codable {
             case offers, prepare, chunk, preparePage
             case prepareWorkspace, workspaceManifest, workspaceFile, confirmWorkspace
-            case attachmentFile
+            case attachmentFile, routePlanPage
 
             var isWorkspace: Bool {
                 switch self {
@@ -146,6 +161,7 @@ public actor DeviceHistorySync {
         var bytes: Data? = nil
         var historyPages: Bool? = nil
         var attachmentTransfer: Bool? = nil
+        var routePlans: Bool? = nil
         var nextCursor: String? = nil
         var through: Int64? = nil
         var hasMore: Bool? = nil
@@ -358,6 +374,34 @@ public actor DeviceHistorySync {
             }
         }
 
+        func transferRoutePlans(_ taskID: UUID, capabilities: PeerCapabilities,
+                                receive: @Sendable (Data) async throws -> Void) async throws {
+            guard capabilities.routePlans, capabilities.offers.contains(where: { $0.id == taskID }) else {
+                throw DeviceHistorySyncError.notShared
+            }
+            var cursor: String?
+            var seen = Set<String>()
+            while true {
+                try Task.checkCancellation()
+                let reply = try await DeviceHistorySync.request(.init(operation: .routePlanPage, taskID: taskID, after: cursor),
+                                                                on: connection)
+                let next = reply.nextCursor
+                guard DeviceHistorySync.validCursor(next), next.map({ seen.insert($0).inserted }) != false else {
+                    throw DeviceHistorySyncError.invalidResponse
+                }
+                guard let bytes = reply.bytes else {
+                    guard next == nil, reply.digest == nil else { throw DeviceHistorySyncError.invalidResponse }
+                    return
+                }
+                guard !bytes.isEmpty, bytes.count <= DeviceHistorySync.maximumRoutePlanPageBytes,
+                      reply.digest == ContentDigest.compute(Array(bytes)).description else { throw DeviceHistorySyncError.invalidResponse }
+                try Task.checkCancellation()
+                try await receive(bytes)
+                guard let next else { return }
+                cursor = next
+            }
+        }
+
         func transferWorkspace(
             _ taskID: UUID, convergence: DeviceWorkspaceConvergence = .v1,
             onProgress: @escaping @Sendable (DeviceWorkspaceReceiveProgress) async -> Void
@@ -417,6 +461,7 @@ public actor DeviceHistorySync {
         let offers: [DeviceHistoryOffer]
         let historyPages: Bool
         let attachmentTransfer: Bool
+        var routePlans = false
     }
 
     private static func fetchOffers(on connection: FloeDeviceLinkConnection) async throws -> PeerCapabilities {
@@ -425,11 +470,12 @@ public actor DeviceHistorySync {
               Set(offers.map(\.id)).count == offers.count,
               offers.allSatisfy({ !$0.title.isEmpty && $0.title.utf8.count <= 1_024 }),
               offers.allSatisfy({ $0.workspaceSyncVersion == nil || $0.workspaceSyncVersion == 2 }),
-              reply.attachmentTransfer == nil || reply.attachmentTransfer == true else {
+              reply.attachmentTransfer == nil || reply.attachmentTransfer == true,
+              reply.routePlans == nil || reply.routePlans == true else {
             throw DeviceHistorySyncError.invalidResponse
         }
         return PeerCapabilities(offers: offers, historyPages: reply.historyPages == true,
-                                attachmentTransfer: reply.attachmentTransfer == true)
+                                attachmentTransfer: reply.attachmentTransfer == true, routePlans: reply.routePlans == true)
     }
 
     private static func validCursor(_ cursor: String?) -> Bool {
@@ -541,7 +587,8 @@ public actor DeviceHistorySync {
                                        ? $0.attachmentTransfer : nil)
             }
             return (Reply(offers: safe, historyPages: source.exportPage == nil ? nil : true,
-                          attachmentTransfer: source.attachment != nil ? true : nil), nil)
+                          attachmentTransfer: source.attachment != nil ? true : nil,
+                          routePlans: source.routePlanPage != nil ? true : nil), nil)
         }
         guard let taskID = request.taskID, allowed.contains(taskID) else { throw DeviceHistorySyncError.notShared }
         let archiveScope: String?
@@ -557,6 +604,20 @@ public actor DeviceHistorySync {
         switch request.operation {
         case .offers, .prepareWorkspace, .workspaceManifest, .workspaceFile, .confirmWorkspace, .attachmentFile:
             throw DeviceHistorySyncError.invalidResponse
+        case .routePlanPage:
+            guard let pageSource = source.routePlanPage else { throw DeviceHistorySyncError.unsupportedVersion }
+            guard Self.validCursor(request.after) else { throw DeviceHistorySyncError.invalidResponse }
+            let page = try await pageSource(taskID, request.after)
+            guard !stopped, shares[peer]?.contains(taskID) == true else { throw DeviceHistorySyncError.notShared }
+            guard Self.validCursor(page.nextCursor), page.nextCursor.map({ $0 != request.after }) != false else {
+                throw DeviceHistorySyncError.invalidResponse
+            }
+            guard let bytes = page.bytes else {
+                guard page.nextCursor == nil else { throw DeviceHistorySyncError.invalidResponse }
+                return (Reply(), nil)
+            }
+            guard !bytes.isEmpty, bytes.count <= Self.maximumRoutePlanPageBytes else { throw DeviceHistorySyncError.tooLarge }
+            return (Reply(digest: ContentDigest.compute(Array(bytes)).description, bytes: bytes, nextCursor: page.nextCursor), nil)
         case .prepare:
             let data = try await source.export(taskID, request.historyVersion == 2 ? 2 : 1)
             guard !stopped, shares[peer]?.contains(taskID) == true else { throw DeviceHistorySyncError.notShared }

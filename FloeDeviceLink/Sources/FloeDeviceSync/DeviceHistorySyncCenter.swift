@@ -154,6 +154,7 @@ public final class DeviceHistorySyncCenter: ObservableObject {
     private let pagedHistory: DeviceHistoryPageDestination?
     private let workspaceHost: DeviceWorkspaceSyncHost?
     private let attachmentRestore: DeviceAttachmentRestore?
+    private let importRoutePlanPage: (@MainActor (UUID, Data) async throws -> Void)?
     private let didImport: @MainActor (UUID) async -> Void
     private var service: DeviceHistorySync?
     private var receiveTask: Task<Void, Never>?
@@ -171,6 +172,7 @@ public final class DeviceHistorySyncCenter: ObservableObject {
                 workspaceHost: DeviceWorkspaceSyncHost? = nil,
                 attachmentRestore: DeviceAttachmentRestore? = nil,
                 requiresAttachmentConsent: Bool = false,
+                importRoutePlanPage: (@MainActor (UUID, Data) async throws -> Void)? = nil,
                 didImport: @escaping @MainActor (UUID) async -> Void = { _ in }) {
         self.settingsURL = settingsURL
         self.identityStorage = identityStorage
@@ -181,6 +183,7 @@ public final class DeviceHistorySyncCenter: ObservableObject {
         self.workspaceHost = workspaceHost
         self.attachmentRestore = attachmentRestore
         self.requiresAttachmentConsent = requiresAttachmentConsent
+        self.importRoutePlanPage = importRoutePlanPage
         self.didImport = didImport
         do {
             let data = try Data(contentsOf: settingsURL)
@@ -436,7 +439,7 @@ public final class DeviceHistorySyncCenter: ObservableObject {
         var capabilities: DeviceHistorySync.PeerCapabilities?
         var importsAttachments = false
         do {
-            if pagedHistory != nil || includeWorkspace { capabilities = try await session.capabilities() }
+            if pagedHistory != nil || includeWorkspace || importRoutePlanPage != nil { capabilities = try await session.capabilities() }
             importsAttachments = includeWorkspace && attachmentRestore != nil && capabilities?.attachmentTransfer == true
                 && capabilities?.offers.contains(where: { $0.id == taskID && $0.attachmentTransfer == true }) == true
             let version = importsAttachments ? 2 : 1
@@ -453,6 +456,12 @@ public final class DeviceHistorySyncCenter: ObservableObject {
             } else {
                 let data = try await session.history(taskID, version: version)
                 try await commit(.archive(data), conversationID: taskID, peerID: peerID, revision: revision)
+            }
+            if importRoutePlanPage != nil, let capabilities, capabilities.routePlans {
+                try await session.transferRoutePlans(taskID, capabilities: capabilities) { [weak self] data in
+                    guard let self else { throw CancellationError() }
+                    try await self.commitRoutePage(data, conversationID: taskID, peerID: peerID, revision: revision)
+                }
             }
             outcome = .received(receiveProgress?.addedMessages ?? 0)
         } catch is CancellationError {
@@ -613,6 +622,13 @@ public final class DeviceHistorySyncCenter: ObservableObject {
             progress.committedPages += 1
             receiveProgress = progress
         }
+    }
+
+    private func commitRoutePage(_ data: Data, conversationID: UUID, peerID: String, revision: Int) async throws {
+        try Task.checkCancellation()
+        guard self.revision == revision, enabled, peers.contains(where: { $0.id == peerID }),
+              let importRoutePlanPage else { throw CancellationError() }
+        try await importRoutePlanPage(conversationID, data)
     }
 
     private static func failureStatus(_ error: any Error) -> Status {

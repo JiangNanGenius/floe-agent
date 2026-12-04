@@ -84,6 +84,7 @@ final class VoiceConversationRunDriver: VoiceConversationTurnDriving, Observable
 
     /// The voice-launched run currently owned, for the UI badge / history.
     @Published private(set) var activeRunID: UUID?
+    @Published private(set) var latestMapResult: ToolboxMapResult?
 
     private let center: ConversationCenter
     private let resolveModel: ModelResolver
@@ -699,9 +700,16 @@ final class VoiceConversationRunDriver: VoiceConversationTurnDriving, Observable
         // no live segment or joined round text is ever substituted as the
         // spoken body. An unconfirmed final fails visibly instead.
         var finalAnswer: String?
+        var mapResult: ToolboxMapResult?
         do {
             let events = try await center.runStore(for: conversationID).events(runID: runID)
             finalAnswer = FinalAnswerSpeech.answer(runID: runID, events: events, messages: messages)?.text
+            mapResult = events.reversed().lazy.compactMap { event -> ToolboxMapResult? in
+                guard event.kind == .toolResult,
+                      let fields = try? JSONDecoder().decode([String: String].self, from: Data(event.payloadJSON.utf8)),
+                      let name = fields["tool"], let status = fields["status"] else { return nil }
+                return ToolboxMapResult.fromTool(name, status: status, summary: fields["summary"])
+            }.first
         } catch {
             finalAnswer = nil
             // Losing observers and explicit stops can cancel their reads
@@ -719,6 +727,7 @@ final class VoiceConversationRunDriver: VoiceConversationTurnDriving, Observable
         guard !launch.terminalHandled else { return }
         launch.terminalHandled = true
         launch.terminal = true
+        if let mapResult { latestMapResult = mapResult }
         if activeRunID == runID { activeRunID = nil }
         let state = stateHint ?? "completed"
         if state == "completed", finalAnswer == nil {

@@ -213,6 +213,11 @@ struct ThreadDetailView: View {
                     )
                     Divider()
                 }
+                #if canImport(UIKit) && canImport(MapKit)
+                if !documentAssistant, !embedded, !viewModel.isTemporary, !search.isActive {
+                    ToolboxConversationRoutesBar(conversationID: viewModel.conversationID)
+                }
+                #endif
                 threadScroll
                 if let progress = parallelSubtaskProgress {
                     ParallelSubtaskProgressLine(active: progress.active, completed: progress.completed) {

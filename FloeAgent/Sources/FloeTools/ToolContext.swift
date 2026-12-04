@@ -117,6 +117,11 @@ public struct ToolContext: Sendable {
     /// A restricted mode reads installed Skill instructions without staging resources.
     public var readsInstructionsOnly = false
     public var recallsDurableMemoryOnly = false
+    /// Set from the current user turn by the runtime. A tool argument, page,
+    /// or previous assistant message cannot grant a new device-location read.
+    public var mapCurrentLocationRequested = false
+    /// The configured model identity for a short, native map-guide decision.
+    public var mapModelID: UUID?
     /// Restricted investigation can page evidence from the current run.
     public var readsCurrentRunResultsOnly = false
     /// Outbound web calls may only retrieve public sources without credentials.

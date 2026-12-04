@@ -72,6 +72,12 @@ final class DeviceHistorySyncHost {
                 }
                 return bytes
             }
+        }, routePlanPage: { id, cursor in
+            guard try await store.conversation(id: id)?.isVisibleInOrdinaryList == true else {
+                throw DeviceHistorySyncError.notShared
+            }
+            let page = try await ToolboxRouteLibrary.archive.routePlanPage(conversationID: id, after: cursor)
+            return .init(bytes: page.data, nextCursor: page.next)
         })
         let attachments = DeviceAttachmentRestore(pending: { id in
             try await store.deviceHistoryUserAttachments(conversationID: id, storage: .none).compactMap { value in
@@ -97,7 +103,15 @@ final class DeviceHistorySyncHost {
             try await store.deviceHistoryCursor(from: peerID, conversationID: id)
         }, commit: { peerID, id, data, cursor in
             try await Self.importMessages(id, data, store: store, peerID: peerID, cursor: cursor)
-        }), workspaceHost: workspaceHost, attachmentRestore: workspaceHost == nil ? nil : attachments, didImport: didImport)
+        }), workspaceHost: workspaceHost, attachmentRestore: workspaceHost == nil ? nil : attachments,
+              importRoutePlanPage: { id, data in
+            guard try await store.conversation(id: id)?.isVisibleInOrdinaryList == true else {
+                throw DeviceHistorySyncError.notShared
+            }
+            if try await ToolboxRouteLibrary.archive.importRoutePage(data, conversationID: id) {
+                NotificationCenter.default.post(name: .floeSavedRoutesChanged, object: nil)
+            }
+        }, didImport: didImport)
     }
 
     private nonisolated static var attachmentRoot: URL {

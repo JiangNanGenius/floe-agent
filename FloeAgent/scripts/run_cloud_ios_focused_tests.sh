@@ -8,8 +8,8 @@ mkdir -p "$test_package"/{Markdown,MarkdownTests,Utilities,UtilitiesTests,Core,C
 cp "$app_root"/Sources/FloeMarkdown/*.swift "$test_package/Markdown/"
 cp "$app_root"/Tests/FloeMarkdownTests/*.swift "$test_package/MarkdownTests/"
 toolbox="$app_root/Modules/FloeToolbox"
-cp "$toolbox"/Sources/FloeToolboxUtilities/{InstrumentMath,ToolboxRouteProgress}.swift "$test_package/Utilities/"
-cp "$toolbox"/Tests/FloeToolboxUtilitiesTests/{InstrumentMathTests,ToolboxRouteProgressTests}.swift "$test_package/UtilitiesTests/"
+cp "$toolbox"/Sources/FloeToolboxUtilities/{InstrumentMath,ToolboxRouteProgress,ToolboxTrip,ToolboxRouteArchive}.swift "$test_package/Utilities/"
+cp "$toolbox"/Tests/FloeToolboxUtilitiesTests/{InstrumentMathTests,ToolboxRouteProgressTests,ToolboxTripTests,ToolboxRouteArchiveTests}.swift "$test_package/UtilitiesTests/"
 cp "$app_root"/Sources/FloeCore/LatestMessageFollowState.swift "$test_package/Core/"
 cp "$app_root"/Tests/FloeCoreTests/LatestMessageFollowStateTests.swift "$test_package/CoreTests/"
 

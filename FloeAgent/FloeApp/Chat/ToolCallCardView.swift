@@ -167,6 +167,9 @@ struct ToolCallCardView: View {
             }
             #if canImport(UIKit)
             if let gitHubSource { GitHubSourceCard(reference: gitHubSource, inputSummary: inputSummary) }
+            if let mapResult = ToolboxMapResult.fromTool(name, status: status, summary: resultSummary) {
+                ToolboxMapResultCard(result: mapResult, conversationID: outputContext?.conversationID)
+            }
             if name.hasPrefix("studio."), ["ok", "success", "succeeded"].contains(status), let resultSummary {
                 StudioToolResultView(toolName: name, summary: resultSummary)
             }

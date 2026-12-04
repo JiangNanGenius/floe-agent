@@ -381,7 +381,8 @@ public struct CatalogToolExecutor: ToolExecutor {
                 outputFiles: output.outputFiles,
                 // These tools enforce their own bounded JSON pages. A second 4K
                 // cut here destroys the JSON and its continuation cursor.
-                maximumSummaryCharacters: ["workspace.readFile", "workspace_readFile", "notes.read", "notes.search", "studio.create", "studio.list", "studio.library", "studio.read", "studio.edit", "studio.run", "studio.media", "studio.chemistry", "studio.machining", "studio.chemistry.environment"].contains(call.toolName) ? 196_608 :
+                maximumSummaryCharacters: ["apple.maps.search", "apple.maps.route", "apple.maps.activeTrip", "apple.maps.guide"].contains(call.toolName) ? 20_000 :
+                    ["workspace.readFile", "workspace_readFile", "notes.read", "notes.search", "studio.create", "studio.list", "studio.library", "studio.read", "studio.edit", "studio.run", "studio.media", "studio.chemistry", "studio.machining", "studio.chemistry.environment"].contains(call.toolName) ? 196_608 :
                     (["user.ask", "skill.read", "skill.list", "skill.search", "checklist.readPlan", "checklist.updatePlan", "image.models"].contains(call.toolName) ? 262_144 :
                         (["electronics.library", "conversation.search", "conversation.read", "skill.config", "ios.bridge.observe", "ios.bridge.control", "chat.content.list", "latex.create", "latex.inspect", "latex.edit", "latex.typeset", "latex.restore", "latex.export"].contains(call.toolName) ? 98_304 : 4096)),
                 capturedOutput: output.capturedOutput ?? output.summary,
@@ -4968,9 +4969,29 @@ public actor FloeAgentRuntime {
         context.readsInstructionsOnly = configuration.toolAccess != .task
         context.readsCurrentRunResultsOnly = configuration.toolAccess != .task
         context.recallsDurableMemoryOnly = configuration.toolAccess == .chat
+        if !context.temporaryReadOnly && !context.publicWebOnly
+            && ["apple.maps.search", "apple.maps.route"].contains(call.toolName) {
+            let userTurn = messages.last { $0.role == "user" }?.content ?? ""
+            context.mapCurrentLocationRequested = Self.explicitMapLocationRequest(userTurn)
+        }
+        if ["apple.maps.route", "apple.maps.guide", "apple.maps.search"].contains(call.toolName) {
+            context.mapModelID = configuration.model.id
+        }
         if context.readsInstructionsOnly && ["web.fetch", "web.search"].contains(call.toolName) {
             context.publicWebOnly = true
         }
+    }
+
+    static func explicitMapLocationRequest(_ text: String) -> Bool {
+        let normalized = text.lowercased().replacingOccurrences(of: "’", with: "'")
+        if ["不要定位", "不需要定位", "不使用当前位置", "不使用我的当前位置", "别用当前位置",
+            "不要用当前位置", "不要读取当前位置", "不用我的位置", "不读取我的位置",
+            "don't use my location", "do not use my location", "without using my location",
+            "don't use my current location", "do not use my current location", "without using my current location",
+            "without location"].contains(where: { normalized.contains($0) }) { return false }
+        return ["当前位置", "我附近", "这附近", "从这里", "从这儿", "我周围", "我现在的位置", "从我这",
+                "near me", "around me", "around here", "from here", "my current location",
+                "from my location", "from where i am"].contains { normalized.contains($0) }
     }
 
     /// Keep the general shell's workspace-relative cwd contract unchanged.

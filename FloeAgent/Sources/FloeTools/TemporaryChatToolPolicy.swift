@@ -225,6 +225,16 @@ public enum TemporaryChatToolPolicy {
     public static func readOnlyDescriptor(
         _ descriptor: ToolCatalog.Descriptor
     ) -> ToolCatalog.Descriptor? {
+        if isSafeBasicDeviceDescriptor(descriptor), descriptor.name == "apple.maps.search",
+           var schema = (try? JSONSerialization.jsonObject(with: Data(descriptor.parametersJSON.utf8))) as? [String: Any],
+           var properties = schema["properties"] as? [String: Any], properties.removeValue(forKey: "nearCurrentLocation") != nil {
+            schema["properties"] = properties
+            guard let data = try? JSONSerialization.data(withJSONObject: schema, options: [.sortedKeys]) else { return nil }
+            var restricted = descriptor
+            restricted.parametersJSON = String(decoding: data, as: UTF8.self)
+            restricted.toolDescription = "Search public places by name, address or city."
+            return restricted
+        }
         if isReadOnlySafe(descriptor) || isSafeBasicDeviceDescriptor(descriptor) {
             return descriptor
         }
@@ -316,6 +326,9 @@ public enum TemporaryChatToolPolicy {
         // validate their own arguments inside the compiled tool.
         if descriptor.name == "apple.location.current", !object.isEmpty {
             return "apple.location.current takes no arguments; the temporary chat refuses extra fields."
+        }
+        if descriptor.name == "apple.maps.search", object["nearCurrentLocation"] != nil {
+            return "Temporary chat map search takes a public place or an explicit search region."
         }
         return nil
     }
