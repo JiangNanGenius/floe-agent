@@ -1,9 +1,9 @@
-<!-- docs-updated: 2026-11-25 -->
+<!-- docs-updated: 2026-12-04 -->
 # 当前版本与验证状态 / Current release and verification status
 
 这是带核实日期的渠道快照。各渠道独立更新；源码版本、公开下载、Apple 审核与测试组可用性分别核对。 / This is a dated channel snapshot. Source versions, public downloads, Apple review and beta-group availability are separate states.
 
-内部 TestFlight 的 Floe QA 可安装 1.8.79（400）。本版优化长会话渲染、任务列表刷新、工具查找和目录筛选。 / Floe QA can install 1.8.79 (400), which improves long-conversation rendering, task-list refreshes, tool lookup, and directory filtering. [400 交付记录 / Delivery](releases/builds/FLOE_1.8.79_BUILD400_DELIVERY.md)
+2026-12-04 核实，内部 TestFlight 的 Floe QA 可安装 1.8.93（414）。本版支持长路线、行程保存与恢复，并修复 iPad 横屏导航搜索布局。 / On December 4, 2026, Floe QA availability was verified for 1.8.93 (414). This build adds long routes, saved and resumable trips, and a fix for landscape navigation search on iPad. [414 交付记录 / Delivery](releases/builds/FLOE_1.8.93_BUILD414_DELIVERY.md)
 
 399 于 2026-11-24 加入 `publictest1` 并提交公开 TestFlight 审核。当日回读为「等待 Beta 审核」，通过后自动通知。 / Build 399 was submitted for external TestFlight review on 2026-11-24. At readback it was awaiting review, with automatic notification enabled after approval. [公开测试 / Public beta](https://testflight.apple.com/join/nz6qeT2J)
 
