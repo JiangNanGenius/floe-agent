@@ -29,7 +29,7 @@ class WebSearchProviderModelsTest {
     fun allSupportedKindsDecode() {
         val expected = listOf(
             "bochaWeb", "bochaAI", "tencentWSA", "volcengine", "brave",
-            "tavily", "exa", "jina", "googleProgrammable", "searxng", "custom",
+            "tavily", "exa", "jina", "googleProgrammable", "googleVertexAISearch", "searxng", "custom",
         )
         expected.forEach { raw ->
             val decoded = WebSearchProviderConfiguration.fromJson(providerJson(raw))
@@ -199,5 +199,18 @@ class WebSearchProviderModelsTest {
             "web-search.bochaWeb",
             WebSearchProviderPresets.credentialAccount(WebSearchProviderKind.BOCHA_WEB),
         )
+    }
+
+    @Test
+    fun newGooglePresetUsesVertexWhileSavedProgrammableSearchStillDecodes() {
+        val legacy = WebSearchProviderKind.GOOGLE_PROGRAMMABLE
+        val vertex = WebSearchProviderKind.GOOGLE_VERTEX_AI_SEARCH
+        assertFalse(legacy in WebSearchProviderPresets.kinds)
+        assertEquals(legacy, WebSearchProviderConfiguration.fromJson(providerJson(legacy.raw))?.kind)
+        val draft = WebSearchProviderPresets.all().first { it.kind == vertex }
+        assertEquals(mapOf("location" to "global"), draft.options)
+        assertEquals("web-search.googleVertexAISearch", draft.credentialAccount)
+        assertFalse(draft.enabled)
+        assertEquals(listOf(WebSearchCredentialField.API_KEY), vertex.requiredCredentialFields)
     }
 }

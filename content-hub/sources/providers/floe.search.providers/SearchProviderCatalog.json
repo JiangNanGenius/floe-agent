@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "floe.search.providers",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "entries": [
     {
       "presetID": "bocha",
@@ -315,9 +315,10 @@
     {
       "presetID": "google-programmable",
       "adapterKind": "googleProgrammable",
+      "legacyOnly": true,
       "name": {
-        "en": "Google Programmable Search",
-        "zh-Hans": "Google 可编程搜索"
+        "en": "Google Programmable Search (Legacy)",
+        "zh-Hans": "Google 可编程搜索（旧版）"
       },
       "blurb": {
         "en": "Google Custom Search JSON API.",
@@ -343,7 +344,66 @@
           }
         }
       ],
-      "optionFields": []
+      "optionFields": [],
+      "authNote": {
+        "en": "Google will retire this service on January 1, 2027. Add Vertex AI Search to switch.",
+        "zh-Hans": "Google 将于 2027 年 1 月 1 日停用此服务。请添加 Vertex AI Search 切换。"
+      }
+    },
+    {
+      "presetID": "google-vertex-ai-search",
+      "adapterKind": "googleVertexAISearch",
+      "name": {
+        "en": "Google Vertex AI Search",
+        "zh-Hans": "Google Vertex AI Search"
+      },
+      "blurb": {
+        "en": "Search the public websites configured in your Google Cloud search app.",
+        "zh-Hans": "搜索 Google Cloud 应用已配置的公开网站。"
+      },
+      "endpointRequired": false,
+      "credentialFields": [
+        {
+          "key": "apiKey",
+          "required": true,
+          "label": {
+            "en": "Google Cloud API Key",
+            "zh-Hans": "Google Cloud API 密钥"
+          }
+        }
+      ],
+      "optionFields": [
+        {
+          "key": "projectId",
+          "kind": "text",
+          "label": {
+            "en": "Google Cloud project ID",
+            "zh-Hans": "Google Cloud 项目 ID"
+          }
+        },
+        {
+          "key": "appId",
+          "kind": "text",
+          "label": {
+            "en": "Search app ID",
+            "zh-Hans": "搜索应用 ID"
+          }
+        },
+        {
+          "key": "location",
+          "kind": "option",
+          "defaultValue": "global",
+          "allowedValues": ["global", "us", "eu"],
+          "label": {
+            "en": "Search app location",
+            "zh-Hans": "搜索应用位置"
+          }
+        }
+      ],
+      "authNote": {
+        "en": "Use a Google Cloud API key and the search app details shown in AI Applications.",
+        "zh-Hans": "请使用 Google Cloud API 密钥，并填写 AI Applications 中的搜索应用信息。"
+      }
     },
     {
       "presetID": "searxng",

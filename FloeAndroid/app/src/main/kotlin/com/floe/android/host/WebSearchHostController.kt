@@ -465,6 +465,10 @@ class WebSearchHostController internal constructor(
 
     fun updateRegion(value: String) = updateDraft { it.copy(regionText = value) }
 
+    fun updateVertexOption(option: VertexSearchOption, value: String) = updateDraft {
+        it.copy(options = it.options + (option.key to value))
+    }
+
     fun updateEnabled(value: Boolean) = updateDraft { it.copy(enabled = value) }
 
     fun updateSummaryEnabled(value: Boolean) = updateDraft {
@@ -739,6 +743,14 @@ class WebSearchHostController internal constructor(
         }
         if (!webSearchOptionsCarryNoSecrets(draft.options)) {
             failEditor("optionsNotAllowed")
+            return null
+        }
+        if (draft.kind == WebSearchProviderKind.GOOGLE_VERTEX_AI_SEARCH && draft.enabled &&
+            (draft.options[VertexSearchOption.PROJECT_ID.key].isNullOrBlank() ||
+                draft.options[VertexSearchOption.APP_ID.key].isNullOrBlank() ||
+                draft.options[VertexSearchOption.LOCATION.key]?.trim() !in listOf(null, "", "global", "us", "eu"))
+        ) {
+            failEditor("vertexSettingsRequired")
             return null
         }
         val configuration = WebSearchProviderConfiguration(

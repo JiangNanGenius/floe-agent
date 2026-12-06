@@ -124,8 +124,8 @@ struct SearchProviderCatalogTests {
     func bundledCatalogMatchesCompiledAdapters() throws {
         let index = try Self.bundledIndex()
         #expect(index.document.id == "floe.search.providers")
-        #expect(index.document.version == "1.4.0")
-        #expect(index.entries.count == 12)
+        #expect(index.document.version == "1.5.0")
+        #expect(index.entries.count == 13)
         let mapping = Dictionary(uniqueKeysWithValues: index.entries.map { ($0.presetID, $0.adapterKind) })
         #expect(mapping == [
             "bocha": "bochaWeb",
@@ -138,6 +138,7 @@ struct SearchProviderCatalogTests {
             "exa": "exa",
             "jina": "jina",
             "google-programmable": "googleProgrammable",
+            "google-vertex-ai-search": "googleVertexAISearch",
             "searxng": "searxng",
             "custom-interface": "custom"
         ])
@@ -161,6 +162,23 @@ struct SearchProviderCatalogTests {
         #expect(index.entry(presetID: "searxng")?.credentialKeys.isEmpty == true)
         #expect(index.entry(presetID: "google-programmable")?.credentialKeys == ["apiKey", "engineId"])
         #expect(index.entry(presetID: "jina")?.credentialFields.first?.required == true)
+    }
+
+    @Test("Vertex replaces the old Google preset while its saved account metadata stays readable")
+    func vertexReplacesTheLegacyGooglePreset() throws {
+        let index = try Self.bundledIndex()
+        let legacy = try #require(index.entry(presetID: "google-programmable"))
+        #expect(legacy.supportedAdapter == .googleProgrammable)
+        #expect(legacy.credentialKeys == ["apiKey", "engineId"])
+        #expect(SearchProviderDraftFactory.draftInstance(for: legacy, localePrimary: "en") == nil)
+        let found = index.search(query: "Google", localePrimary: "en")
+        #expect(found.map(\.presetID) == ["google-vertex-ai-search"])
+        let entry = try #require(found.first)
+        let draft = try #require(SearchProviderDraftFactory.draftInstance(for: entry, localePrimary: "en"))
+        #expect(draft.configuration.kind == .googleVertexAISearch)
+        #expect(draft.configuration.options == ["location": "global"])
+        #expect(!draft.configuration.enabled)
+        #expect(entry.credentialKeys == ["apiKey"])
     }
 
     @Test("Local catalog search is deterministic and bilingual")
@@ -247,7 +265,7 @@ struct SearchProviderCatalogTests {
         let filtered = try SearchProviderCatalogDocument.validated(
             from: JSONSerialization.data(withJSONObject: object)
         )
-        #expect(filtered.entries.count == 12)
+        #expect(filtered.entries.count == 13)
         #expect(!filtered.entries.contains { $0.presetID == "quantum-search" })
 
         object["entries"] = [future]
@@ -269,7 +287,7 @@ struct SearchProviderCatalogTests {
         )
         #expect(envelope["id"] as? String == "floe.search.providers")
         #expect(envelope["kind"] as? String == "providers")
-        #expect(envelope["version"] as? String == "1.4.0")
+        #expect(envelope["version"] as? String == "1.5.0")
         #expect(envelope["minimumAppVersion"] as? String == "1.8.94")
         #expect(envelope["containsScripts"] as? Bool == false)
         #expect((envelope["releaseNotes"] as? [String: String])?["en"]?.isEmpty == false)

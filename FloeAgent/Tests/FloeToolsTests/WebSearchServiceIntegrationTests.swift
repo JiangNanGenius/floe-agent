@@ -33,7 +33,7 @@ final class WebSearchServiceIntegrationTests: XCTestCase {
                     allowTransientTunnelAddresses: allowTransient,
                     resolve: { host in
                         switch host {
-                        case "api.bochaai.com", "api.tavily.com", "s.jina.ai",
+                        case "api.bochaai.com", "api.tavily.com", "s.jina.ai", "eu-discoveryengine.googleapis.com",
                              "wsa.tencentcloudapi.com", "redirected.example.org",
                              "open.feedcoopapi.com", "ark.cn-beijing.volces.com",
                              "api.search.brave.com", "search.example.com":
@@ -220,6 +220,52 @@ final class WebSearchServiceIntegrationTests: XCTestCase {
         XCTAssertTrue(try WebSearchService.parse(
             Data(#"{"code":200,"status":20000,"data":[]}"#.utf8), provider: .jina, limit: 5
         ).isEmpty)
+    }
+
+    func testVertexSearchToolUsesTheConfiguredAppAndReturnsWebsiteCitations() async throws {
+        MockURLProtocol.state.stub(host: "eu-discoveryengine.googleapis.com") { _ in
+            .ok(Data(#"{"results":[{"document":{"derivedStructData":{"title":"Example page","link":"https://example.org/reference","snippets":[{"snippet":"Example <b>snippet</b>","snippet_status":"SUCCESS"}]}}},{"document":{"derivedStructData":{"title":"Private object","link":"gs://example/hidden"}}}]}"#.utf8))
+        }
+        var configuration = provider(.googleVertexAISearch)
+        configuration.options = ["projectId": "website-project", "appId": "public-demos_123", "location": "eu"]
+        let credential = WebSearchCredential(values: ["apiKey": "fixture-google-key"])
+        XCTAssertFalse(WebSearchService.isConfigured(provider(.googleVertexAISearch), credential: credential))
+        let tool = WebSearchTool(service: makeService([(configuration, credential)]))
+        let output = try await tool.execute(
+            try decodeArguments(#"{"query":"查找公开文档","provider":"googleVertexAISearch","maxResults":8}"#),
+            context: ToolContext(runID: UUID(), cancellation: CancellationToken())
+        )
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(output.summary.utf8)) as? [String: Any])
+        let rows = try XCTUnwrap(payload["results"] as? [[String: Any]])
+        XCTAssertEqual(payload["providers"] as? [String], ["googleVertexAISearch"])
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows.first?["url"] as? String, "https://example.org/reference")
+        XCTAssertEqual(rows.first?["snippet"] as? String, "Example snippet")
+        XCTAssertEqual(rows.first?["contentState"] as? String, "searchMetadataOnly")
+
+        let sent = try XCTUnwrap(MockURLProtocol.state.captured.first)
+        XCTAssertEqual(sent.url?.absoluteString, "https://eu-discoveryengine.googleapis.com/v1/projects/website-project/locations/eu/collections/default_collection/engines/public-demos_123/servingConfigs/default_search:searchLite")
+        XCTAssertTrue(WebSearchService.requestURLIsCanonical(sent.url, configuration: configuration))
+        XCTAssertEqual(sent.httpMethod, "POST")
+        XCTAssertEqual(sent.value(forHTTPHeaderField: "X-Goog-Api-Key"), "fixture-google-key")
+        let body = try requestBody(of: sent)
+        XCTAssertEqual(Set(body.keys), ["query", "pageSize", "contentSearchSpec"])
+        XCTAssertEqual(body["query"] as? String, "查找公开文档")
+        XCTAssertEqual(body["pageSize"] as? Int, 8)
+        let spec = body["contentSearchSpec"] as? [String: [String: Bool]]
+        XCTAssertEqual(spec?["snippetSpec"]?["returnSnippet"], true)
+    }
+
+    func testLegacyGoogleCredentialsAreNotVertexSettings() throws {
+        let credential = WebSearchCredential(values: ["apiKey": "fixture-google-key", "engineId": "legacy-engine"])
+        let legacy = provider(.googleProgrammable)
+        let request = try WebSearchService.makeRequest(legacy, credential: credential, query: .init(text: "q"))
+        XCTAssertEqual(request.url?.host, "customsearch.googleapis.com")
+        XCTAssertEqual(request.httpMethod, "GET")
+        XCTAssertFalse(WebSearchService.isConfigured(provider(.googleVertexAISearch), credential: credential))
+        XCTAssertThrowsError(try GoogleVertexSearchOptions(options: [
+            "projectId": "wrong/path", "appId": "test-app", "location": "global"
+        ]))
     }
 
     // MARK: - Failover and aggregate failure

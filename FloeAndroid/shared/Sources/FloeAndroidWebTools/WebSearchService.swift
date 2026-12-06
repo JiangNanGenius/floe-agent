@@ -234,7 +234,23 @@ public actor WebSearchService {
     /// and fragment are deliberately ignored: some canonical requests (Brave,
     /// Google) carry generated query parameters, and fragments are not sent.
     static func requestURLIsCanonical(_ url: URL?, kind: WebSearchProviderKind) -> Bool {
-        guard let url, let canonical = canonicalEndpoints[kind] else { return false }
+        matchesCanonicalEndpoint(url, expected: canonicalEndpoints[kind])
+    }
+
+    static func requestURLIsCanonical(_ url: URL?, configuration: WebSearchProviderConfiguration) -> Bool {
+        matchesCanonicalEndpoint(url, expected: canonicalEndpoint(for: configuration))
+    }
+
+    private static func canonicalEndpoint(for configuration: WebSearchProviderConfiguration) -> URL? {
+        guard configuration.endpoint == nil else { return nil }
+        if configuration.kind == .googleVertexAISearch {
+            return try? GoogleVertexSearchOptions(options: configuration.options).endpoint
+        }
+        return canonicalEndpoints[configuration.kind]
+    }
+
+    private static func matchesCanonicalEndpoint(_ url: URL?, expected canonical: URL?) -> Bool {
+        guard let url, let canonical else { return false }
         guard let actual = URLComponents(url: url, resolvingAgainstBaseURL: false),
               let expected = URLComponents(url: canonical, resolvingAgainstBaseURL: false) else {
             return false
@@ -252,9 +268,7 @@ public actor WebSearchService {
     ///    explicit endpoint override forfeits the relaxation;
     /// 3. the scheme is HTTPS and the port is absent or 443.
     static func allowsTransientTunnel(for configuration: WebSearchProviderConfiguration) -> Bool {
-        guard let canonical = canonicalEndpoints[configuration.kind] else { return false }
-        // An override always forfeits; makeRequest would use it verbatim.
-        guard configuration.endpoint == nil else { return false }
+        guard let canonical = canonicalEndpoint(for: configuration) else { return false }
         guard let components = URLComponents(url: canonical, resolvingAgainstBaseURL: false) else {
             return false
         }
@@ -283,7 +297,7 @@ public actor WebSearchService {
             // (Brave/Google encode parameters in the query), but scheme, host,
             // port and path must equal the canonical contract.
             let allowsTransient = Self.allowsTransientTunnel(for: configuration)
-                && Self.requestURLIsCanonical(request.url, kind: configuration.kind)
+                && Self.requestURLIsCanonical(request.url, configuration: configuration)
             try validateDestination(request.url!, allowsTransient)
             #if os(Linux) || os(Android)
             // Delta 3: same (Data, URLResponse) tuple as the original line
@@ -408,6 +422,15 @@ public actor WebSearchService {
                 query: [URLQueryItem(name: "key", value: apiKey), URLQueryItem(name: "cx", value: engineID),
                         URLQueryItem(name: "q", value: query.text), URLQueryItem(name: "num", value: String(min(count, 10)))]
             )
+
+        case .googleVertexAISearch:
+            guard !apiKey.isEmpty else { throw WebRetrievalError.missingCredential("apiKey") }
+            let options = try GoogleVertexSearchOptions(options: configuration.options)
+            request = try post(configuration.endpoint ?? options.endpoint, json: [
+                "query": query.text, "pageSize": count,
+                "contentSearchSpec": ["snippetSpec": ["returnSnippet": true]]
+            ])
+            request.setValue(apiKey, forHTTPHeaderField: "X-Goog-Api-Key")
 
         case .searxng:
             guard let endpoint = configuration.endpoint else {
@@ -582,6 +605,12 @@ public actor WebSearchService {
     }
 
     private static func resultDictionaries(_ root: Any, provider: WebSearchProviderKind) throws -> [[String: Any]] {
+        if provider == .googleVertexAISearch {
+            guard let object = root as? [String: Any] else {
+                throw WebRetrievalError.invalidResponse("response root is not a JSON object")
+            }
+            return try vertexWebsiteResults(object)
+        }
         if provider == .jina {
             guard let object = root as? [String: Any], let results = object["data"] as? [[String: Any]] else {
                 throw WebRetrievalError.invalidResponse("Jina Search response is missing the data array.")
@@ -613,6 +642,34 @@ public actor WebSearchService {
             if valid, let values = cursor as? [[String: Any]] { return values }
         }
         return []
+    }
+
+    private static func vertexWebsiteResults(_ object: [String: Any]) throws -> [[String: Any]] {
+        // Google omits the repeated field for a successful search with no hits.
+        guard let value = object["results"] else { return [] }
+        guard let results = value as? [[String: Any]] else {
+            throw WebRetrievalError.invalidResponse("Vertex AI Search returned an invalid results list.")
+        }
+        return results.compactMap { result in
+            guard let document = result["document"] as? [String: Any],
+                  let metadata = document["derivedStructData"] as? [String: Any],
+                  let link = optionalString(metadata, keys: ["link", "url"]),
+                  let url = URL(string: link), let host = url.host, !host.isEmpty,
+                  ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+                  url.user == nil, url.password == nil else { return nil }
+            let snippets = metadata["snippets"] as? [[String: Any]] ?? []
+            let availableSnippet = snippets.first {
+                optionalString($0, keys: ["snippet"]) != nil
+                    && (optionalString($0, keys: ["snippet_status", "snippetStatus"]) ?? "SUCCESS") == "SUCCESS"
+            }
+            let snippet = availableSnippet.flatMap { optionalString($0, keys: ["snippet"]) }
+                ?? optionalString(metadata, keys: ["description"]) ?? ""
+            return [
+                "title": optionalString(metadata, keys: ["title"]) ?? host,
+                "url": link,
+                "snippet": snippet.replacingOccurrences(of: "<b>", with: "").replacingOccurrences(of: "</b>", with: "")
+            ]
+        }
     }
 
     private static func string(_ dictionary: [String: Any], keys: [String]) -> String {

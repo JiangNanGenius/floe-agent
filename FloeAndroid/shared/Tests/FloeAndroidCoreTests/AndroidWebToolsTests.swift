@@ -692,6 +692,34 @@ final class AndroidWebToolsTests: XCTestCase {
         XCTAssertEqual(body["site"] as? [String], ["example.org"])
     }
 
+    func testVertexSearchUsesProjectAndAppAndDecodesWebsiteResults() async throws {
+        let server = try startFixture()
+        server.register(path: "/vertex") { connection in
+            connection.sendHead(status: 200, headers: ["content-type": "application/json"])
+            connection.sendRaw(Data(#"{"results":[{"document":{"derivedStructData":{"title":"Example page","link":"https://example.org/reference","snippets":[{"snippet":"Example <b>snippet</b>","snippet_status":"SUCCESS"}]}}}]}"#.utf8))
+        }
+        let options = ["projectId": "website-project", "appId": "public-app_123", "location": "us"]
+        let configuration = providerConfig(.googleVertexAISearch, "/vertex", server: server, options: options)
+        let key = WebSearchCredential(values: ["apiKey": "fixture-google-key"])
+        let canonical = providerConfig(.googleVertexAISearch, nil, server: server, options: options)
+        let actual = try WebSearchService.makeRequest(canonical, credential: key, query: .init(text: "q"))
+        XCTAssertEqual(actual.url?.absoluteString, "https://us-discoveryengine.googleapis.com/v1/projects/website-project/locations/us/collections/default_collection/engines/public-app_123/servingConfigs/default_search:searchLite")
+        XCTAssertTrue(WebSearchService.requestURLIsCanonical(actual.url, configuration: canonical))
+        XCTAssertFalse(WebSearchService.allowsTransientTunnel(for: configuration))
+        XCTAssertFalse(WebSearchService.isConfigured(providerConfig(.googleVertexAISearch, nil, server: server), credential: key))
+        let service = fixtureSearchService { [(configuration, key)] }
+        let response = try await service.search(.init(text: "查找公开文档", maxResults: 8, requestedProvider: "googleVertexAISearch"))
+        XCTAssertEqual(response.providersUsed, [.googleVertexAISearch])
+        XCTAssertEqual(response.results.first?.url.absoluteString, "https://example.org/reference")
+        XCTAssertEqual(response.results.first?.snippet, "Example snippet")
+        let sent = try XCTUnwrap(server.requests.first)
+        XCTAssertEqual(sent.method, "POST")
+        XCTAssertEqual(sent.headers["x-goog-api-key"], "fixture-google-key")
+        let request = try XCTUnwrap(JSONSerialization.jsonObject(with: sent.body) as? [String: Any])
+        XCTAssertEqual(Set(request.keys), ["query", "pageSize", "contentSearchSpec"])
+        XCTAssertEqual(request["pageSize"] as? Int, 8)
+    }
+
     func testSearchFailoverDeduplicateAndNormalize() async throws {
         let first = try startFixture()
         let second = try startFixture()

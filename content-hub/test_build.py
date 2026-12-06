@@ -40,7 +40,7 @@ STAGED_IDS = set()
 # same-version rewrite is rejected.
 STAGED_VERSIONS = {
     "floe.providers.compatibility": ("1.1.2", "1.1.6"),
-    "floe.search.providers": ("1.1.0", "1.4.0"),
+    "floe.search.providers": ("1.1.0", "1.5.0"),
 }
 
 # The immutable provider archives that must survive this staging step
@@ -59,6 +59,7 @@ IMMUTABLE_PROVIDER_PACKAGE_SHA256 = {
 IMMUTABLE_SEARCH_PACKAGE_SHA256 = {
     "1.0.0": "5d85ea6f3804c6108a273f229c613e947307c0cef1b0de6aaf18f3af53a6543c",
     "1.1.0": "4cc46189a235f3e33408e8916edb98466822b6922d5ab82ca4d0e4f91aa9fab6",
+    "1.4.0": "61bbb5585fe3d552803779bf2322707ef7cd6eb7c07de8c337aeedf1acdc13b9",
 }
 
 # The pinned content-hub trust root. A local fixture key must never be passed
@@ -79,14 +80,14 @@ PROVIDER_CANDIDATE = {
     "contentDigest": "d3964cea8ec4b2ee0283e41be5f85e2f13088c967674e7b847ea775f39a13691"
 }
 
-# Exact staged search-catalog candidate. The Jina adapter requires a compatible app.
+# Exact staged search-catalog candidate for the new Vertex AI Search adapter.
 # Both the immutable old feed and this exact promoted entry are checked.
 SEARCH_CATALOG_CANDIDATE = {
-    "version": "1.4.0",
+    "version": "1.5.0",
     "minimumAppVersion": "1.8.94",
-    "size": 11220,
-    "sha256": "61bbb5585fe3d552803779bf2322707ef7cd6eb7c07de8c337aeedf1acdc13b9",
-    "contentDigest": "08063207f20074d126e35bdbbd1283fabe92a9cae787a55283e7e85745c314c4"
+    "size": 13213,
+    "sha256": "94fada62cc64d3b33bd148dc81d0c2b99f7c64a501edac1e51f4e80ec64a8970",
+    "contentDigest": "a2dc2704b6125afe70f99088d3c26726ba9b56cfb08186ab9378cfa44be0de04"
 }
 
 SEARCH_CATALOG_ADAPTERS = {
@@ -100,6 +101,7 @@ SEARCH_CATALOG_ADAPTERS = {
     "exa": "exa",
     "jina": "jina",
     "google-programmable": "googleProgrammable",
+    "google-vertex-ai-search": "googleVertexAISearch",
     "searxng": "searxng",
     "custom-interface": "custom",
 }
@@ -455,7 +457,7 @@ class ContentHubBuildTests(unittest.TestCase):
         self.assertEqual(envelope["id"], "floe.search.providers")
         self.assertEqual(envelope["kind"], "providers")
         self.assertEqual(envelope["version"], SEARCH_CATALOG_CANDIDATE["version"])
-        # Require an app with the Jina adapter.
+        # Require an app with the Vertex AI Search adapter.
         self.assertEqual(
             envelope["minimumAppVersion"], SEARCH_CATALOG_CANDIDATE["minimumAppVersion"]
         )
@@ -492,6 +494,11 @@ class ContentHubBuildTests(unittest.TestCase):
         self.assertEqual(jina["defaultEndpoint"], "https://s.jina.ai/search")
         self.assertEqual([(field["key"], field["required"]) for field in jina["credentialFields"]],
                          [("apiKey", True)])
+        legacy = next(entry for entry in entries if entry["presetID"] == "google-programmable")
+        self.assertTrue(legacy["legacyOnly"])
+        vertex = next(entry for entry in entries if entry["presetID"] == "google-vertex-ai-search")
+        self.assertEqual([field["key"] for field in vertex["credentialFields"]], ["apiKey"])
+        self.assertEqual([field["key"] for field in vertex["optionFields"]], ["projectId", "appId", "location"])
         for entry in entries:
             # Entries describe adapters and defaults only: no source switch,
             # no enablement and no secret may exist in catalog data.

@@ -1,0 +1,5 @@
+Floe Agent 1.8.94 (415)
+
+Open Settings, choose Web Search, and select Add Provider. The directory includes Google Vertex AI Search and Jina Search. Open Google Vertex AI Search to review its project ID, search app ID, location, and secure Google Cloud API key fields. A live Vertex test uses the tester's own Google Cloud search app with public website data. Jina uses the tester's own Jina API key.
+
+To review the setup screens, open Floe directly and leave the key fields empty. After configuring a provider, use Test Search in Settings and confirm that results show a title, link, and excerpt. Enable the provider and ask for a search in a regular chat with a configured chat model.

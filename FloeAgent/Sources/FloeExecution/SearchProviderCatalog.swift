@@ -144,6 +144,8 @@ public struct SearchProviderCatalogEntry: Codable, Hashable, Sendable, Identifia
     /// the fake-IP tunnel grant tied to `endpoint == nil`) must never change
     /// implicitly. Absent decodes as false.
     public let managesEndpoint: Bool?
+    /// Retain the metadata for saved instances without offering new instances.
+    public let legacyOnly: Bool?
     public let credentialFields: [CredentialField]
     public let optionFields: [OptionField]
     /// Localized note shown next to the credential section (auth style).
@@ -159,6 +161,7 @@ public struct SearchProviderCatalogEntry: Codable, Hashable, Sendable, Identifia
         defaultEndpoint: String?,
         endpointRequired: Bool,
         managesEndpoint: Bool? = nil,
+        legacyOnly: Bool? = nil,
         credentialFields: [CredentialField],
         optionFields: [OptionField],
         authNote: [String: String]? = nil
@@ -170,6 +173,7 @@ public struct SearchProviderCatalogEntry: Codable, Hashable, Sendable, Identifia
         self.defaultEndpoint = defaultEndpoint
         self.endpointRequired = endpointRequired
         self.managesEndpoint = managesEndpoint
+        self.legacyOnly = legacyOnly
         self.credentialFields = credentialFields
         self.optionFields = optionFields
         self.authNote = authNote
@@ -446,9 +450,10 @@ public struct SearchProviderCatalogIndex: Sendable {
     /// order preserved. Empty query returns every entry.
     public func search(query: String, localePrimary: String) -> [SearchProviderCatalogEntry] {
         let needle = Self.normalize(query)
-        guard !needle.isEmpty else { return entries }
         return entries.filter { entry in
-            Self.normalize(entry.displayName(localePrimary: localePrimary)).contains(needle)
+            guard entry.legacyOnly != true else { return false }
+            return needle.isEmpty
+                || Self.normalize(entry.displayName(localePrimary: localePrimary)).contains(needle)
                 || Self.normalize(entry.localizedBlurb(localePrimary: localePrimary)).contains(needle)
                 || Self.normalize(entry.presetID).contains(needle)
         }
@@ -479,6 +484,7 @@ public enum SearchProviderPresets {
     public static let exa = "exa"
     public static let jina = "jina"
     public static let googleProgrammable = "google-programmable"
+    public static let googleVertexAISearch = "google-vertex-ai-search"
     public static let searxng = "searxng"
     public static let custom = "custom-interface"
 
@@ -494,6 +500,7 @@ public enum SearchProviderPresets {
         case .exa: exa
         case .jina: jina
         case .googleProgrammable: googleProgrammable
+        case .googleVertexAISearch: googleVertexAISearch
         case .searxng: searxng
         case .custom: custom
         }
@@ -513,6 +520,7 @@ public enum SearchProviderPresets {
         case .exa: "Exa"
         case .jina: "Jina Search"
         case .googleProgrammable: "Google Programmable Search"
+        case .googleVertexAISearch: "Google Vertex AI Search"
         case .searxng: "SearXNG"
         case .custom: "Custom"
         }
@@ -553,7 +561,7 @@ public enum SearchProviderDraftFactory {
             "web-search.volcengine.\(id.uuidString.lowercased()).agentPlan"
         }
     ) -> WebSearchProviderInstance? {
-        guard let kind = entry.supportedAdapter else { return nil }
+        guard entry.legacyOnly != true, let kind = entry.supportedAdapter else { return nil }
         let id = UUID()
         var options: [String: String] = [:]
         for field in entry.optionFields {

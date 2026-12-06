@@ -13,6 +13,7 @@ public enum WebSearchProviderKind: String, Codable, CaseIterable, Identifiable, 
     case exa
     case jina
     case googleProgrammable
+    case googleVertexAISearch
     case searxng
     case custom
 
@@ -22,6 +23,54 @@ public enum WebSearchProviderKind: String, Codable, CaseIterable, Identifiable, 
     /// commercial adapter currently requires credentials; custom endpoints
     /// default to bearer authentication.
     public var requiresCredential: Bool { self != .searxng }
+}
+
+public struct GoogleVertexSearchOptions: Sendable {
+    public enum Key {
+        public static let projectID = "projectId"
+        public static let appID = "appId"
+        public static let location = "location"
+    }
+
+    public enum Location: String, Sendable {
+        case global, us, eu
+
+        var host: String {
+            switch self {
+            case .global: "discoveryengine.googleapis.com"
+            case .us: "us-discoveryengine.googleapis.com"
+            case .eu: "eu-discoveryengine.googleapis.com"
+            }
+        }
+    }
+
+    public let endpoint: URL
+
+    public init(options: [String: String]) throws {
+        let project = try Self.resourceID(options[Key.projectID], label: "project ID")
+        let app = try Self.resourceID(options[Key.appID], label: "search app ID")
+        let locationValue = options[Key.location]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard let location = Location(rawValue: locationValue.isEmpty ? Location.global.rawValue : locationValue) else {
+            throw WebRetrievalError.invalidResponse("Choose global, us, or eu for the Vertex AI Search location.")
+        }
+        var url = URLComponents()
+        url.scheme = "https"
+        url.host = location.host
+        url.path = "/v1/projects/\(project)/locations/\(location.rawValue)/collections/default_collection/engines/\(app)/servingConfigs/default_search:searchLite"
+        guard let endpoint = url.url else {
+            throw WebRetrievalError.invalidResponse("Invalid Vertex AI Search endpoint.")
+        }
+        self.endpoint = endpoint
+    }
+
+    private static func resourceID(_ raw: String?, label: String) throws -> String {
+        let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
+        guard !value.isEmpty, value.unicodeScalars.allSatisfy(allowed.contains) else {
+            throw WebRetrievalError.invalidResponse("Enter a valid Google Cloud \(label) for Vertex AI Search.")
+        }
+        return value
+    }
 }
 
 public enum WebSearchMode: String, Codable, CaseIterable, Sendable {
