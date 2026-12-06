@@ -17,7 +17,7 @@ concurrency:
   group: floe-skill-hub-signing
   cancel-in-progress: false
 env:
-  TOOLING_COMMIT: 7936236c679a3bffff2a3277c6fa22c55ddbf4ed
+  TOOLING_COMMIT: 64a0a30dbaaae63a76ad3937e4c1e25ddac92ca0
   PYTHONDONTWRITEBYTECODE: '1'
 jobs:
   sign:
