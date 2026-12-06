@@ -1,11 +1,14 @@
-<!-- docs-updated: 2026-12-04 -->
+Warning: truncated output (original token count: 22187)
+Total output lines: 466
+
+<!-- docs-updated: 2026-12-06 -->
 # 当前版本与验证状态 / Current release and verification status
 
 这是带核实日期的渠道快照。各渠道独立更新；源码版本、公开下载、Apple 审核与测试组可用性分别核对。 / This is a dated channel snapshot. Source versions, public downloads, Apple review and beta-group availability are separate states.
 
-2026-12-04 核实，内部 TestFlight 的 Floe QA 可安装 1.8.93（414）。本版支持长路线、行程保存与恢复，并修复 iPad 横屏导航搜索布局。 / On December 4, 2026, Floe QA availability was verified for 1.8.93 (414). This build adds long routes, saved and resumable trips, and a fix for landscape navigation search on iPad. [414 交付记录 / Delivery](releases/builds/FLOE_1.8.93_BUILD414_DELIVERY.md)
+2026-12-06 核实，内部 TestFlight 的 Floe QA 可安装 1.8.94（415）。本版新增 Google Vertex AI Search 和 Jina Search。 / On December 6, 2026, Floe QA availability was verified for 1.8.94 (415). The build adds Google Vertex AI Search and Jina Search. [415 交付记录 / Delivery](releases/builds/FLOE_1.8.94_BUILD415_DELIVERY.md)
 
-399 于 2026-11-24 加入 `publictest1` 并提交公开 TestFlight 审核。当日回读为「等待 Beta 审核」，通过后自动通知。 / Build 399 was submitted for external TestFlight review on 2026-11-24. At readback it was awaiting review, with automatic notification enabled after approval. [公开测试 / Public beta](https://testflight.apple.com/join/nz6qeT2J)
+415 已加入公开测试组 `publictest1`。2026-12-06 读回为「等待 Beta 审核」，通过后自动通知。 / Build 415 is attached to publictest1 and awaiting external TestFlight review. Automatic notification was verified. [公开测试 / Public beta](https://testflight.apple.com/join/nz6qeT2J)
 
 GitHub 无签名包和在线 Feather 源已核对至 1.8.79（400）。 / The GitHub unsigned IPA and live Feather feed have been verified for 1.8.79 (400). [GitHub Release](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.8.79)
 
@@ -255,43 +258,7 @@ Build 301 is available internally and as a verified stable unsigned Release with
 
 Android 通道独立于 iOS。当前公开预发布为 Alpha16／构建18；Alpha15／构建17 保留为前一回退版本。[0.1.0-alpha.16](https://github.com/JiangNanGenius/floe-agent/releases/tag/android/v0.1.0-alpha.16)（构建 18，网络工作台首批，源码 `aaeb0a4a`）的唯一签名 ARM64 APK（444,671,339 字节，SHA-256 `404d9da5…`）、对应源码与两行校验文件已在本地独立核验，状态 **PUBLISHED_VERIFIED**；已公开发布，实际公开下载、哈希、标签、源码与版本均已独立读回；三个附件一致，非 draft、prerelease=true、latest=false。Android 预发布不占用 iOS Latest；iOS latest 按实际 Releases 读回（本次 `v1.7.64`／build 305）。
 
-能力现状（Alpha16）：自备云端 Key（BYOK）的 AI 对话与任务、历史与附件、服务商与凭据管理、MCP 连接与单次授权、设备端 Linux 环境与终端／作业、文件工作区、带补全与运行输出的代码 IDE、Git、浏览器、内置 Office 查看与 DOCX／XLSX／PPTX 基础编辑（工作副本另存，保护原文件），以及手机网络工作台（Wi‑Fi 扫描／信道／信号变化、DNS、Ping、TCP、HTTPS 与六个共用 Agent 工具）、手机列表优先与文本／代码全窗口、PDF／图片只读全窗口、终端分阶段计时。不含本地模型；完整 G07 的局域网发现、测速、持续监测／通知、报告／覆盖与抓包分析，以及画布、语音与 Skill Hub 商店仍未进入本版。代表性验证：三星 Android 13 实机与 API37／16 KiB 平板模拟器覆盖安装并保留历史与模型配置，完成手机文档全窗口／PDF／PNG、平板展开布局、原生网络 DNS／TCP／HTTPS／ICMP 检查，以及原生 Wi‑Fi 扫描验收（status ok，`06:17:25Z`，26 个 AP、2.4GHz／5GHz、11 个唯一信道 1／6／7／8／9／11／36／40／48／100／132、RSSI −92..−21 dBm、测量时缓存 157ms、未截断；精确定位经系统对话框授予，Nearby 未被要求，无后台定位）。已知限制：平板为模拟器，未声称 RF 平板、实体压感笔或受保护 PDF 全矩阵；Office 编辑矩阵沿用 G06 已接受证据。详见 [FloeAndroid/README.md](../FloeAndroid/README.md) 与[实施记录](FLOE_ANDROID_PROGRESS.zh-CN.md)。
-
-The Android channel is separate from iOS. The latest Android prerelease is 0.1.0-alpha.16 (build18); Alpha15 remains the preceding rollback version. The 0.1.0-alpha.16 release (build 18, first network-workbench batch, source aaeb0a4a) has its single signed ARM64 APK (444,671,339 bytes, SHA-256 404d9da5…), corresponding source and two-line checksum published and verified (PUBLISHED_VERIFIED). Public download bytes and SHA-256, immutable tag/source, version and the exact three assets have now been read back successfully; draft=false, prerelease=true, latest=false. The prerelease does not occupy iOS Latest; iOS latest is read from actual Releases (v1.7.64/build 305 at this check). Release coverage: BYOK cloud chat and tasks, history and attachments, providers and credentials, MCP with single-grant approvals, the on-device Linux environment with terminal and jobs, the file workspace, the code IDE with completion and run output, Git, browser, built-in Office viewing and basic DOCX/XLSX/PPTX editing, plus the phone network workbench (Wi‑Fi scan, channels and signal history, DNS, Ping, TCP, HTTPS and six shared agent tools), list-first phone files with full-window text/code and read-only PDF/image previews, and terminal phase timing. No local model; full G07 networking (LAN discovery, speed tests, continuous monitoring and notifications, reports and coverage, capture analysis), Canvas, voice and the Skill Hub store are not in this build. Representative verification used a Samsung Android 13 phone and an API 37/16 KiB tablet emulator with data-preserving installs; the native phone Wi‑Fi scan passed (status ok, 06:17:25Z, 26 APs on 2.4GHz and 5GHz, 11 unique channels 1/6/7/8/9/11/36/40/48/100/132, RSSI -92..-21 dBm, cache age 157 ms at measurement, not truncated; precise location was granted through the system dialog, Nearby was not required and no background location is claimed). Known limits: tablet evidence is emulator-only; no RF tablet, physical stylus or full protected-PDF matrix is claimed; Office editing retains the accepted G06 evidence. See [FloeAndroid/README.md](../FloeAndroid/README.md) and the [implementation record](FLOE_ANDROID_PROGRESS.zh-CN.md).
-
-## 1.7.57（298）内部与无签名已交付，公测待审 / Delivered; external review pending
-
-语音结束判断、暂停与恢复、中心图标及工具记录滚动加载已更新，专业数据集统一到搜索入口。完整 Swift 6 编译、259 项相关测试（0 失败、0 跳过）和设备归档通过；模拟器图标最大间隔 67 ms，真机听感与打断质量仍单独判断。[298 修复与交付记录](releases/repairs/FLOE_VOICE_INTERACTION_SEARCH_BUILD298_20261025.md)。
-
-Floe QA 已独立确认 `VALID`、未过期、`IN_BETA_TESTING`；publictest1 只提交一次，重开后为“正在等待审核”。[稳定无签名 Release](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.7.57)与同次 Feather 已独立核验。授权 iPad 已实际启动 298，两类 Skill 的正式安装与调用继续验收。
-
-Build 298 passed all 259 focused tests, full Swift 6 compilation and the device archive. Internal and verified unsigned/Feather delivery are available; external review is pending. The authorized iPad launched 298. Physical speech quality and real Skill installation retain their separate evidence boundaries.
-
-## 1.7.56（297）内部与无签名已交付，公测待审 / Delivered; external review pending
-
-连续语音共享播放路径已修复转换器重复创建、实际输出帧数记账和失败重试分类。完整 Swift 6 编译、83 项相关测试（0 失败、0 跳过）与设备归档通过；真机听感、语音界面帧率和麦克风打断效果不以模拟器结果替代。[297 修复与交付记录](releases/repairs/FLOE_VOICE_PLAYBACK_BUILD297_20261025.md)。
-
-Floe QA 已独立核验 `VALID`、未过期、`IN_BETA_TESTING`。publictest1 提交一次，重新打开后为“正在等待审核”。[稳定无签名 Release](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.7.56)及同次 Feather 已核验实际文件、摘要、源码和链接。源码已合并 main，本轮分支及无用产物已清理，实测释放 11.84 GiB。
-
-Build 297 repairs shared continuous-voice resampling, played-frame accounting and refusal handling. All 83 focused tests and the device archive passed. Internal installation and verified unsigned/Feather delivery are available; publictest1 awaits review. Physical voice-screen performance and acoustic interruption remain separate acceptance boundaries.
-
-## 1.7.55（296）内部与无签名已交付，公测待审 / Delivered; external review pending
-
-本轮修复连续语音收尾导致回答未播报，以及增强语音朗读生成预算不足的问题。Swift 6 完整 App 编译、115 项相关测试（0 失败、0 跳过）和单次设备版归档通过；真实 Mac CoreML 数字朗读反例已完成前后对照，本轮未使用真机。[296 修复与交付记录](releases/repairs/FLOE_CONTINUOUS_VOICE_BUILD296_20261025.md)保留失败、验证和清理边界。
-
-Floe QA 已核验 `VALID`、未过期和 `IN_BETA_TESTING`；publictest1 只提交一次，重新打开后为“正在等待审核”。[稳定无签名 Release](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.7.55)及同次 Feather 已完成独立文件、摘要、源码和链接核验。正式 App Store 275 保留原状。
-
-Build 296 repairs continuous-voice finalization and enhanced read-aloud frame budgeting. All 115 focused App-host tests and full Swift 6 compilation passed; native Mac inference and the device archive are recorded separately from physical-device acceptance. Internal testing and verified unsigned/Feather delivery are available; publictest1 is waiting for Apple review. [295 记录](releases/repairs/FLOE_VOICE_SEARCH_BUILD295_20261025.md)保留上一批八项范围及本次重新打开的问题。
-
-## 1.7.49（290）内部与无签名已交付，公测待审 / Delivered; external review pending
-
-后台位置短修复已合并 main：首次授权、按需后台位置工具、天气／附近查询链路及取消／超时保护已完成。Swift 6 完整 App／测试编译、80 项定向测试、既有 iPad 模拟器检查和设备归档通过；真实 GPS 与后台时长未冒充已验收。[290 交付记录](releases/testflight/BUILD_290_DELIVERY.md)保留完整渠道、验证与清理边界。
-
-内部 Floe QA 已独立核验可安装；[稳定无签名 Release](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.7.49)和 Feather 实际文件／在线订阅回读一致。publictest1 已提交一次，独立回查为 `WAITING_FOR_BETA_REVIEW`、一条 `pending_review`，外部可安装仍待 Apple 批准。源码与完成记录已推送，本轮分支和无用产物已清理。[本轮完成记录](FLOE_LOCATION_SHORTFIX_20261023.md)。
-
-The location short fix is delivered internally and as a verified stable unsigned Release with matching Feather data. Publictest1 has one submission waiting for review. Qualification used the existing iPad Simulator; physical GPS and background duration are not claimed. Source integration and scoped cleanup are complete.
-
-## 1.7.48（289）内部与无签名已交付，公测待审 / Delivered; external review pending
+能力现状（Alpha16）：自备云端 Key（BYOK）的 AI 对话与任务、历史与附件、服务商与凭据管理、MCP 连接…2187 tokens truncated…ivered; external review pending
 
 [289 完成记录](FLOE_VOICE_CLOSURE_20261023.md#build-289-completed-delivery)保留连续语音、小语音包、个性化、更新管理及外部导入的交付证据。内部 Floe QA 可安装，稳定无签名 Release 与 Feather 已回读；现有 publictest1 已送审一次，记录时为 `WAITING_FOR_BETA_REVIEW`，不代表外部已批准。原活动计划已经完成，不再列作未交付批次。
 
