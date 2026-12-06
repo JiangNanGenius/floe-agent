@@ -32,6 +32,7 @@ enum class WebSearchProviderKind(val raw: String) {
     EXA("exa"),
     JINA("jina"),
     GOOGLE_PROGRAMMABLE("googleProgrammable"),
+    GOOGLE_VERTEX_AI_SEARCH("googleVertexAISearch"),
     SEARXNG("searxng"),
     CUSTOM("custom");
 
@@ -86,6 +87,12 @@ enum class WebSearchCredentialField(val key: String) {
     SECRET_ID("secretId"),
     SECRET_KEY("secretKey"),
     ENGINE_ID("engineId"),
+}
+
+enum class VertexSearchOption(val key: String) {
+    PROJECT_ID("projectId"),
+    APP_ID("appId"),
+    LOCATION("location"),
 }
 
 /** Typed credential presence projected by the native get reply. */
@@ -236,7 +243,7 @@ object WebSearchProviderPresets {
         WebSearchProviderKind.BRAVE,
         WebSearchProviderKind.TAVILY,
         WebSearchProviderKind.EXA,
-        WebSearchProviderKind.GOOGLE_PROGRAMMABLE,
+        WebSearchProviderKind.GOOGLE_VERTEX_AI_SEARCH,
         WebSearchProviderKind.SEARXNG,
         WebSearchProviderKind.JINA,
     )
@@ -255,6 +262,7 @@ object WebSearchProviderPresets {
         WebSearchProviderKind.EXA -> "Exa"
         WebSearchProviderKind.JINA -> "Jina Search"
         WebSearchProviderKind.GOOGLE_PROGRAMMABLE -> "Google Programmable Search"
+        WebSearchProviderKind.GOOGLE_VERTEX_AI_SEARCH -> "Google Vertex AI Search"
         WebSearchProviderKind.SEARXNG -> "SearXNG"
         WebSearchProviderKind.CUSTOM -> "Custom"
     }
@@ -268,6 +276,11 @@ object WebSearchProviderPresets {
             credentialAccount = credentialAccount(kind),
             enabled = false,
             priority = priority,
+            options = if (kind == WebSearchProviderKind.GOOGLE_VERTEX_AI_SEARCH) {
+                mapOf(VertexSearchOption.LOCATION.key to "global")
+            } else {
+                emptyMap()
+            },
         )
 
     fun all(): List<WebSearchProviderConfiguration> =

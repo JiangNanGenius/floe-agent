@@ -158,6 +158,8 @@ DeepSeek Search is available as a separate provider with its own key and an opti
 
 Settings → Web Search lists only providers you have added. Use **Add Provider** to choose a service or a compatible custom interface, configure an account and test a search. Each saved account has its own switch and priority. Refresh the provider directory from the add screen or **Settings → Updates**; downloaded directory updates preserve saved accounts and keys. Preset provider names follow directory updates automatically; names you edit yourself are preserved. Review other available changes before applying them to an existing account.
 
+**Google Vertex AI Search.** Create a search app with a public website data store in Google Cloud AI Applications. In Floe, enter the Google Cloud API key, project ID, search app ID and its location (`global`, `us` or `eu`). Test the provider before enabling it in chat. Searches cover the public websites configured in that app. Saved Google Programmable Search entries stay editable as legacy accounts. Add Vertex AI Search and switch before Google's January 1, 2027 shutdown. [Google Cloud setup](https://docs.cloud.google.com/generative-ai-app-builder/docs/migrate-from-cse)
+
 Search returns five results when no count is specified and keeps the interface summary concise. Enabled professional datasets use the same search tool and selected account when the current task permits them. Ordinary text and voice chat discover and call enabled, authorized tools; professional datasets still require their configured account and permissions. Temporary chat keeps its read boundary. Leaving continuous voice preserves the original conversation mode.
 
 In the Volcengine editor, choose the account that matches your key:

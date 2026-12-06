@@ -340,7 +340,14 @@
     <string name="websearch_kind_exa">Exa</string>
     <string name="websearch_kind_jina">Jina Search</string>
     <string name="websearch_jina_api_key_note">You can get a free API key from Jina AI.</string>
-    <string name="websearch_kind_google">Google Programmable Search</string>
+    <string name="websearch_kind_google">Google Programmable Search (Legacy)</string>
+    <string name="websearch_kind_vertex">Google Vertex AI Search</string>
+    <string name="websearch_vertex_project_id">Google Cloud project ID</string>
+    <string name="websearch_vertex_app_id">Search app ID</string>
+    <string name="websearch_vertex_location">Search app location</string>
+    <string name="websearch_vertex_note">Searches the public websites in your Google Cloud search app. Use its location (global, us, or eu) and a Google Cloud API key.</string>
+    <string name="websearch_vertex_settings_required">Enter the project ID and search app ID, and choose global, us, or eu as the location.</string>
+    <string name="websearch_google_legacy_note">Google will retire this service on January 1, 2027. Add Vertex AI Search to switch.</string>
     <string name="websearch_kind_searxng">SearXNG</string>
     <string name="websearch_kind_custom">Custom</string>
     <string name="providers_open_waiting_models">Models couldn\'t be confirmed yet. Try again in a moment.</string>

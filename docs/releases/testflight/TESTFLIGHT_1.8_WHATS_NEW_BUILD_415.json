@@ -1,0 +1,4 @@
+{
+  "en-US": "Open Settings > Web Search > Add Provider. Google Vertex AI Search now takes a Google Cloud API key, project ID, search app ID and location. If you have an app with public website data, use Test Search, then enable it and ask for a web search in a regular chat. Check the result links and excerpts. Existing Google Programmable Search accounts are still listed as legacy. Jina Search is also available with a Jina API key.",
+  "zh-Hans": "打开「设置 → 联网搜索 → 添加供应商」。Google Vertex AI Search 使用 Google Cloud API 密钥、项目 ID、搜索应用 ID 和位置。已有公开网站搜索应用的测试者，可以先用「测试搜索」，再启用服务并在普通聊天里试一次网页搜索，确认链接和摘要正常。已保存的 Google 可编程搜索显示为旧版。也可使用自己的 Jina API 密钥启用 Jina 搜索。"
+}

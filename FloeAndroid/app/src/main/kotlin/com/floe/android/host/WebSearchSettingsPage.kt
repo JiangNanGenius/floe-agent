@@ -300,26 +300,49 @@ private fun WebSearchEditorSheet(
                             title = stringResource(R.string.websearch_kind),
                             value = stringResource(webSearchKindLabel(editor.draft.kind)),
                         )
-                        FloeFormTextField(
-                            label = stringResource(R.string.websearch_endpoint),
-                            value = editor.draft.endpointText,
-                            onValueChange = controller::updateEndpoint,
-                            enabled = !inFlight,
-                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                                keyboardType = KeyboardType.Uri,
-                            ),
-                        )
-                        FloeSectionRow(title = {
-                            FloeText(
-                                if (editor.draft.kind.requiresEndpoint) {
-                                    stringResource(R.string.websearch_endpoint_required_note)
-                                } else {
-                                    stringResource(R.string.websearch_endpoint_optional)
-                                },
-                                style = Floe.typography.metadata,
-                                color = Floe.colors.secondaryLabel,
+                        if (editor.draft.kind == WebSearchProviderKind.GOOGLE_VERTEX_AI_SEARCH) {
+                            VertexSearchOption.entries.forEach { option ->
+                                FloeFormTextField(
+                                    label = stringResource(when (option) {
+                                        VertexSearchOption.PROJECT_ID -> R.string.websearch_vertex_project_id
+                                        VertexSearchOption.APP_ID -> R.string.websearch_vertex_app_id
+                                        VertexSearchOption.LOCATION -> R.string.websearch_vertex_location
+                                    }),
+                                    value = editor.draft.options[option.key].orEmpty(),
+                                    onValueChange = { controller.updateVertexOption(option, it) },
+                                    enabled = !inFlight,
+                                )
+                            }
+                            FloeSectionRow(title = {
+                                FloeText(
+                                    stringResource(R.string.websearch_vertex_note),
+                                    style = Floe.typography.metadata,
+                                    color = Floe.colors.secondaryLabel,
+                                )
+                            })
+                        } else {
+                            FloeFormTextField(
+                                label = stringResource(R.string.websearch_endpoint),
+                                value = editor.draft.endpointText,
+                                onValueChange = controller::updateEndpoint,
+                                enabled = !inFlight,
+                                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                    keyboardType = KeyboardType.Uri,
+                                ),
                             )
-                        })
+                            FloeSectionRow(title = {
+                                FloeText(
+                                    stringResource(when {
+                                        editor.draft.kind == WebSearchProviderKind.GOOGLE_PROGRAMMABLE ->
+                                            R.string.websearch_google_legacy_note
+                                        editor.draft.kind.requiresEndpoint -> R.string.websearch_endpoint_required_note
+                                        else -> R.string.websearch_endpoint_optional
+                                    }),
+                                    style = Floe.typography.metadata,
+                                    color = Floe.colors.secondaryLabel,
+                                )
+                            })
+                        }
                         FloeFormTextField(
                             label = stringResource(R.string.websearch_priority),
                             value = editor.draft.priorityText,
@@ -329,12 +352,14 @@ private fun WebSearchEditorSheet(
                                 keyboardType = KeyboardType.Number,
                             ),
                         )
-                        FloeFormTextField(
-                            label = stringResource(R.string.websearch_region),
-                            value = editor.draft.regionText,
-                            onValueChange = controller::updateRegion,
-                            enabled = !inFlight,
-                        )
+                        if (editor.draft.kind != WebSearchProviderKind.GOOGLE_VERTEX_AI_SEARCH) {
+                            FloeFormTextField(
+                                label = stringResource(R.string.websearch_region),
+                                value = editor.draft.regionText,
+                                onValueChange = controller::updateRegion,
+                                enabled = !inFlight,
+                            )
+                        }
                         FloeSectionRow(title = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 FloeText(
@@ -528,6 +553,7 @@ private fun webSearchKindLabel(kind: WebSearchProviderKind): Int = when (kind) {
     WebSearchProviderKind.EXA -> R.string.websearch_kind_exa
     WebSearchProviderKind.JINA -> R.string.websearch_kind_jina
     WebSearchProviderKind.GOOGLE_PROGRAMMABLE -> R.string.websearch_kind_google
+    WebSearchProviderKind.GOOGLE_VERTEX_AI_SEARCH -> R.string.websearch_kind_vertex
     WebSearchProviderKind.SEARXNG -> R.string.websearch_kind_searxng
     WebSearchProviderKind.CUSTOM -> R.string.websearch_kind_custom
 }
@@ -554,6 +580,7 @@ private fun webSearchCredentialFieldLabel(field: WebSearchCredentialField): Int 
 private fun webSearchFailureText(code: String): String = when (code) {
     "staleRevision", "baseRevisionConflict" -> stringResource(R.string.websearch_stale_revision)
     "credentialFieldsRequired" -> stringResource(R.string.websearch_credential_required)
+    "vertexSettingsRequired" -> stringResource(R.string.websearch_vertex_settings_required)
     "endpointRequired" -> stringResource(R.string.websearch_endpoint_required)
     "endpointInvalid" -> stringResource(R.string.websearch_endpoint_invalid)
     "displayNameRequired" -> stringResource(R.string.websearch_display_name_required)

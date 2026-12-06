@@ -340,7 +340,14 @@
     <string name="websearch_kind_exa">Exa</string>
     <string name="websearch_kind_jina">Jina 搜索</string>
     <string name="websearch_jina_api_key_note">可在 Jina AI 申请免费 API 密钥。</string>
-    <string name="websearch_kind_google">Google 可编程搜索</string>
+    <string name="websearch_kind_google">Google 可编程搜索（旧版）</string>
+    <string name="websearch_kind_vertex">Google Vertex AI Search</string>
+    <string name="websearch_vertex_project_id">Google Cloud 项目 ID</string>
+    <string name="websearch_vertex_app_id">搜索应用 ID</string>
+    <string name="websearch_vertex_location">搜索应用位置</string>
+    <string name="websearch_vertex_note">搜索 Google Cloud 应用已配置的公开网站。请填写应用所在位置（global、us 或 eu）和 Google Cloud API 密钥。</string>
+    <string name="websearch_vertex_settings_required">请填写项目 ID 和搜索应用 ID，并选择 global、us 或 eu 作为应用位置。</string>
+    <string name="websearch_google_legacy_note">Google 将于 2027 年 1 月 1 日停用此服务。请添加 Vertex AI Search 切换。</string>
     <string name="websearch_kind_searxng">SearXNG</string>
     <string name="websearch_kind_custom">自定义</string>
     <string name="providers_open_waiting_models">尚未确认模型列表，请稍后重试。</string>

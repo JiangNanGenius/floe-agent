@@ -185,7 +185,7 @@ enum WebSearchCredentialValidator {
         case .tencentWSA:
             _ = try require("secretId")
             _ = try require("secretKey")
-        case .brave, .tavily, .exa, .jina:
+        case .brave, .tavily, .exa, .jina, .googleVertexAISearch:
             _ = try require("apiKey")
         case .googleProgrammable:
             _ = try require("apiKey")

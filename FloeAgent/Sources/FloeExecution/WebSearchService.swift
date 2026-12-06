@@ -266,6 +266,9 @@ public actor WebSearchService {
         if configuration.kind == .moonshot {
             return try? MoonshotSearchOptions(options: configuration.options).endpoint
         }
+        if configuration.kind == .googleVertexAISearch {
+            return try? GoogleVertexSearchOptions(options: configuration.options).endpoint
+        }
         guard configuration.kind == .volcengine else {
             return canonicalEndpoints[configuration.kind]
         }
@@ -485,6 +488,15 @@ public actor WebSearchService {
                 query: [URLQueryItem(name: "key", value: apiKey), URLQueryItem(name: "cx", value: engineID),
                         URLQueryItem(name: "q", value: query.text), URLQueryItem(name: "num", value: String(min(count, 10)))]
             )
+
+        case .googleVertexAISearch:
+            guard !apiKey.isEmpty else { throw WebRetrievalError.missingCredential("apiKey") }
+            let options = try GoogleVertexSearchOptions(options: configuration.options)
+            request = try post(configuration.endpoint ?? options.endpoint, json: [
+                "query": query.text, "pageSize": count,
+                "contentSearchSpec": ["snippetSpec": ["returnSnippet": true]]
+            ])
+            request.setValue(apiKey, forHTTPHeaderField: "X-Goog-Api-Key")
 
         case .searxng:
             guard let endpoint = configuration.endpoint else {
@@ -1021,7 +1033,7 @@ public actor WebSearchService {
             throw WebRetrievalError.invalidResponse("response is not valid JSON")
         }
         guard let object = root as? [String: Any] else {
-            if provider == .volcengine || provider == .deepseek || provider == .moonshot || provider == .jina {
+            if [.volcengine, .deepseek, .moonshot, .jina, .googleVertexAISearch].contains(provider) {
                 throw WebRetrievalError.invalidResponse("response root is not a JSON object")
             }
             // Preserve the existing tolerant behavior for providers whose
@@ -1404,6 +1416,9 @@ public actor WebSearchService {
     private static func resultDictionaries(
         _ object: [String: Any], provider: WebSearchProviderKind
     ) throws -> [[String: Any]] {
+        if provider == .googleVertexAISearch {
+            return try vertexWebsiteResults(object)
+        }
         if provider == .jina {
             guard let results = object["data"] as? [[String: Any]] else {
                 throw WebRetrievalError.invalidResponse("Jina Search response is missing the data array.")
@@ -1443,6 +1458,34 @@ public actor WebSearchService {
             if valid, let values = cursor as? [[String: Any]] { return values }
         }
         return []
+    }
+
+    private static func vertexWebsiteResults(_ object: [String: Any]) throws -> [[String: Any]] {
+        // Google omits the repeated field for a successful search with no hits.
+        guard let value = object["results"] else { return [] }
+        guard let results = value as? [[String: Any]] else {
+            throw WebRetrievalError.invalidResponse("Vertex AI Search returned an invalid results list.")
+        }
+        return results.compactMap { result in
+            guard let document = result["document"] as? [String: Any],
+                  let metadata = document["derivedStructData"] as? [String: Any],
+                  let link = optionalString(metadata, keys: ["link", "url"]),
+                  let url = URL(string: link), let host = url.host, !host.isEmpty,
+                  ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+                  url.user == nil, url.password == nil else { return nil }
+            let snippets = metadata["snippets"] as? [[String: Any]] ?? []
+            let availableSnippet = snippets.first {
+                optionalString($0, keys: ["snippet"]) != nil
+                    && (optionalString($0, keys: ["snippet_status", "snippetStatus"]) ?? "SUCCESS") == "SUCCESS"
+            }
+            let snippet = availableSnippet.flatMap { optionalString($0, keys: ["snippet"]) }
+                ?? optionalString(metadata, keys: ["description"]) ?? ""
+            return [
+                "title": optionalString(metadata, keys: ["title"]) ?? host,
+                "url": link,
+                "snippet": snippet.replacingOccurrences(of: "<b>", with: "").replacingOccurrences(of: "</b>", with: "")
+            ]
+        }
     }
 
     private static func string(_ dictionary: [String: Any], keys: [String]) -> String {
