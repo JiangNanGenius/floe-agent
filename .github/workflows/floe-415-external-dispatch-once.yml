@@ -1,10 +1,10 @@
 name: Dispatch Floe 415 external TestFlight once
 
 on:
-  workflow_run:
-    workflows: [iOS cloud qualification and internal TestFlight]
+  push:
     branches: [main]
-    types: [completed]
+    paths:
+      - .github/workflows/floe-415-external-dispatch-once.yml
 
 permissions:
   contents: read
@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   dispatch:
-    if: github.repository == 'JiangNanGenius/floe-agent' && github.event.workflow_run.id == 47601879266 && github.event.workflow_run.head_sha == '62d2428689045f9f6cdc536add986afa634c3d1b' && github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow_run.run_attempt == 1 && github.event.workflow_run.conclusion == 'success'
+    if: github.repository == 'JiangNanGenius/floe-agent' && github.event.before == 'bd5f874e00b76a4969349d770b32449b57204232' && github.event.head_commit.message == 'Dispatch authorized external TestFlight review for build 415 once'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -24,6 +24,10 @@ jobs:
         run: |
           set -euo pipefail
           test "$GITHUB_RUN_ATTEMPT" = "1"
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          gh api "repos/$GH_REPO/actions/runs/47601879266" --jq '
+            select(.head_sha == "62d2428689045f9f6cdc536add986afa634c3d1b" and .event == "workflow_dispatch" and .run_attempt == 1 and .conclusion == "success") | .id
+          ' | grep -Fx '47601879266'
           tag_object="$(gh api "repos/$GH_REPO/git/ref/tags/v1.8.94" --jq 'select(.object.type == "tag") | .object.sha')"
           test "$tag_object" = "5f7af0ea79bd70bdfc1dfb3b0eeb831094c40bed"
           source="$(gh api "repos/$GH_REPO/git/tags/$tag_object" --jq 'select(.object.type == "commit") | .object.sha')"
@@ -92,3 +96,72 @@ jobs:
           dispatch submit submission || submit_status=$?
           dispatch inspect readback
           test "$submit_status" = "0"
+
+      - name: Check out frozen Apple API helper
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: f6428093241f60cbbc22736eb0ada604f52dac73
+          persist-credentials: false
+          sparse-checkout: FloeAgent/scripts
+
+      - name: Confirm automatic delivery through the existing public testing group
+        shell: bash
+        env:
+          ASC_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64 }}
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          export ASC_PRIVATE_KEY_PATH="$RUNNER_TEMP/Floe415AuthKey.p8"
+          trap 'rm -f "$ASC_PRIVATE_KEY_PATH"' EXIT
+          printf '%s' "$ASC_PRIVATE_KEY" | base64 --decode > "$ASC_PRIVATE_KEY_PATH"
+          unset ASC_PRIVATE_KEY
+          export ASC_TOKEN="$(python3 FloeAgent/scripts/generate_asc_jwt.py)"
+          echo "::add-mask::$ASC_TOKEN"
+          PYTHONPATH=FloeAgent/scripts python3 - <<'PY'
+          import json, re
+          from prepare_testflight import api, build_groups
+
+          build_id = 'c4c1b730-b61a-408a-90d6-36f0e17291a5'
+          response = api('GET', f'/v1/builds/{build_id}?include=app,preReleaseVersion')
+          build = response['data']
+          included = {(row['type'], row['id']): row['attributes'] for row in response['included']}
+          refs = {key: build['relationships'][key]['data'] for key in ('app', 'preReleaseVersion')}
+          app = included[(refs['app']['type'], refs['app']['id'])]
+          release = included[(refs['preReleaseVersion']['type'], refs['preReleaseVersion']['id'])]
+          actual = build['attributes']
+          if (build['id'], actual.get('version'), actual.get('processingState'), actual.get('expired'),
+              actual.get('buildAudienceType'), app.get('bundleId'), release.get('version')) != (
+                  build_id, '415', 'VALID', False, 'APP_STORE_ELIGIBLE', 'org.floeagent.ios', '1.8.94'):
+              raise RuntimeError('Apple build identity or processing state did not match')
+          groups = [row['attributes'] for row in build_groups(build_id) if row['attributes']['name'] == 'publictest1']
+          if len(groups) != 1 or groups[0]['isInternalGroup'] or groups[0].get('publicLinkEnabled') is not True:
+              raise RuntimeError('Apple did not confirm the existing public group association')
+
+          path = f'/v1/builds/{build_id}/buildBetaDetail'
+          detail = api('GET', path)['data']
+          status = detail['attributes']
+          state = status['externalBuildState']
+          if status['internalBuildState'] != 'IN_BETA_TESTING' or state not in (
+                  'WAITING_FOR_BETA_REVIEW', 'IN_BETA_REVIEW', 'BETA_APPROVED',
+                  'READY_FOR_BETA_TESTING', 'IN_BETA_TESTING'):
+              raise RuntimeError(f'Unexpected external testing state: {state}')
+          if status.get('autoNotifyEnabled') not in (True, False):
+              raise RuntimeError('Automatic notification state is unavailable')
+          changed = state != 'IN_BETA_TESTING' and status['autoNotifyEnabled'] is False
+          if changed:
+              detail_id = detail['id']
+              if detail['type'] != 'buildBetaDetails' or not re.fullmatch(r'[a-zA-Z0-9_-]+', detail_id):
+                  raise RuntimeError('Invalid Apple build beta detail ID')
+              api('PATCH', f'/v1/buildBetaDetails/{detail_id}', {'data': {
+                  'type': 'buildBetaDetails', 'id': detail_id, 'attributes': {'autoNotifyEnabled': True},
+              }})
+              status = api('GET', path)['data']['attributes']
+              if status.get('autoNotifyEnabled') is not True:
+                  raise RuntimeError('Apple readback did not confirm automatic delivery')
+          print('External delivery readback: ' + json.dumps({
+              'version': '1.8.94', 'build': '415', 'externalBuildState': status['externalBuildState'],
+              'autoNotifyEnabled': status['autoNotifyEnabled'], 'autoNotifyChanged': changed,
+          }, sort_keys=True))
+          PY
