@@ -437,6 +437,15 @@ private fun WebSearchEditorSheet(
                         if (editor.credentialIntent ==
                             WebSearchHostController.CredentialIntent.SET
                         ) {
+                            if (editor.draft.kind == WebSearchProviderKind.JINA) {
+                                FloeSectionRow(title = {
+                                    FloeText(
+                                        stringResource(R.string.websearch_jina_api_key_note),
+                                        style = Floe.typography.metadata,
+                                        color = Floe.colors.secondaryLabel,
+                                    )
+                                })
+                            }
                             editor.draft.kind.editableCredentialFields.forEach { field ->
                                 val value = editor.draft.credentialValues[field.key] ?: ""
                                 FloeSecureFormField(
@@ -517,6 +526,7 @@ private fun webSearchKindLabel(kind: WebSearchProviderKind): Int = when (kind) {
     WebSearchProviderKind.BRAVE -> R.string.websearch_kind_brave
     WebSearchProviderKind.TAVILY -> R.string.websearch_kind_tavily
     WebSearchProviderKind.EXA -> R.string.websearch_kind_exa
+    WebSearchProviderKind.JINA -> R.string.websearch_kind_jina
     WebSearchProviderKind.GOOGLE_PROGRAMMABLE -> R.string.websearch_kind_google
     WebSearchProviderKind.SEARXNG -> R.string.websearch_kind_searxng
     WebSearchProviderKind.CUSTOM -> R.string.websearch_kind_custom

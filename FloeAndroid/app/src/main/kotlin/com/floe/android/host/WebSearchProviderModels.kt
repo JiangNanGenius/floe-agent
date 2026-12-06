@@ -13,8 +13,8 @@ import kotlinx.serialization.json.longOrNull
 
 /**
  * Secret-free mirror of the ORIGINAL FloeAgent web-search metadata
- * (`FloeAgent/Sources/FloeExecution/WebRetrievalModels.swift`). All ten
- * persisted kinds are decodable, including the legacy `bochaAI`; the
+ * (`FloeAgent/Sources/FloeExecution/WebRetrievalModels.swift`). Persisted
+ * kinds remain decodable, including the legacy `bochaAI`; the
  * settings/runtime boundary normalizes Bocha AI and Web into one provider,
  * exactly like `WebSearchSettingsCenter.normalizedProviders`.
  *
@@ -30,6 +30,7 @@ enum class WebSearchProviderKind(val raw: String) {
     BRAVE("brave"),
     TAVILY("tavily"),
     EXA("exa"),
+    JINA("jina"),
     GOOGLE_PROGRAMMABLE("googleProgrammable"),
     SEARXNG("searxng"),
     CUSTOM("custom");
@@ -223,7 +224,7 @@ data class WebSearchProviderRow(
 )
 
 /**
- * The eight original iOS presets. IDs are deterministic so an unsaved preset
+ * Built-in search presets. IDs are deterministic so an unsaved preset
  * edited on this device is the same identity on the next list recomposition;
  * a saved row keeps whatever UUID the native store returns.
  */
@@ -237,6 +238,7 @@ object WebSearchProviderPresets {
         WebSearchProviderKind.EXA,
         WebSearchProviderKind.GOOGLE_PROGRAMMABLE,
         WebSearchProviderKind.SEARXNG,
+        WebSearchProviderKind.JINA,
     )
 
     fun presetId(kind: WebSearchProviderKind): String =
@@ -251,6 +253,7 @@ object WebSearchProviderPresets {
         WebSearchProviderKind.BRAVE -> "Brave Search"
         WebSearchProviderKind.TAVILY -> "Tavily"
         WebSearchProviderKind.EXA -> "Exa"
+        WebSearchProviderKind.JINA -> "Jina Search"
         WebSearchProviderKind.GOOGLE_PROGRAMMABLE -> "Google Programmable Search"
         WebSearchProviderKind.SEARXNG -> "SearXNG"
         WebSearchProviderKind.CUSTOM -> "Custom"

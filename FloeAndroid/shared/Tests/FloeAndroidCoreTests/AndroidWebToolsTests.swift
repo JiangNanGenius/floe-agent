@@ -656,6 +656,42 @@ final class AndroidWebToolsTests: XCTestCase {
 
     // MARK: - 6. WebSearchService end-to-end over loopback fixtures
 
+    func testJinaSearchToolUsesBearerAndReturnsCitations() async throws {
+        let server = try startFixture()
+        server.register(path: "/search") { connection in
+            connection.sendHead(status: 200, headers: ["content-type": "application/json"])
+            connection.sendRaw(Data(#"{"code":200,"status":20000,"data":[{"title":"Example page","url":"https://example.org/reference","description":"Search excerpt"}]}"#.utf8))
+        }
+        let configuration = providerConfig(.jina, "/search", server: server)
+        XCTAssertFalse(WebSearchService.isConfigured(configuration, credential: .init(values: [:])))
+        let service = fixtureSearchService {
+            [(configuration, WebSearchCredential(values: ["apiKey": "fixture-key"]))]
+        }
+        let tool = WebSearchTool(service: service)
+        let arguments = try JSONDecoder().decode(WebSearchTool.Arguments.self, from: Data(
+            #"{"query":"中文与 symbols + &","provider":"jina","domains":["example.org"],"maxResults":50}"#.utf8
+        ))
+        let output = try await tool.execute(arguments, context: context())
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(output.summary.utf8)) as? [String: Any])
+        XCTAssertEqual(output.exitStatus, 0)
+        XCTAssertEqual(payload["providers"] as? [String], ["jina"])
+        let results = try XCTUnwrap(payload["results"] as? [[String: Any]])
+        XCTAssertEqual(results.first?["url"] as? String, "https://example.org/reference")
+        XCTAssertEqual(results.first?["snippet"] as? String, "Search excerpt")
+        XCTAssertEqual(results.first?["contentState"] as? String, "searchMetadataOnly")
+
+        let sent = try XCTUnwrap(server.requests.first)
+        XCTAssertEqual(sent.path, "/search")
+        XCTAssertEqual(sent.method, "POST")
+        XCTAssertEqual(sent.headers["authorization"], "Bearer fixture-key")
+        XCTAssertEqual(sent.headers["x-respond-with"], "no-content")
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: sent.body) as? [String: Any])
+        XCTAssertEqual(Set(body.keys), ["q", "count", "site"])
+        XCTAssertEqual(body["q"] as? String, "中文与 symbols + &")
+        XCTAssertEqual(body["count"] as? Int, 20)
+        XCTAssertEqual(body["site"] as? [String], ["example.org"])
+    }
+
     func testSearchFailoverDeduplicateAndNormalize() async throws {
         let first = try startFixture()
         let second = try startFixture()

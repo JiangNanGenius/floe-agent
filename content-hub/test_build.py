@@ -40,7 +40,7 @@ STAGED_IDS = set()
 # same-version rewrite is rejected.
 STAGED_VERSIONS = {
     "floe.providers.compatibility": ("1.1.2", "1.1.6"),
-    "floe.search.providers": ("1.1.0", "1.2.1"),
+    "floe.search.providers": ("1.1.0", "1.4.0"),
 }
 
 # The immutable provider archives that must survive this staging step
@@ -79,15 +79,14 @@ PROVIDER_CANDIDATE = {
     "contentDigest": "d3964cea8ec4b2ee0283e41be5f85e2f13088c967674e7b847ea775f39a13691"
 }
 
-# Exact reviewed search-catalog candidate. It includes the Moonshot adapter
-# and requires the current compatible app; older clients retain their catalog.
+# Exact staged search-catalog candidate. The Jina adapter requires a compatible app.
 # Both the immutable old feed and this exact promoted entry are checked.
 SEARCH_CATALOG_CANDIDATE = {
-    "version": "1.2.1",
-    "minimumAppVersion": "1.7.69",
-    "size": 10149,
-    "sha256": "efa933d9629bcfaf364a76c7a5f3276e57a1ddd14127bea4fe4be0ef89600007",
-    "contentDigest": "3d24fadff9959b8c2c4325650d9fc1fd3eae5968a03959206566acf04248b17e"
+    "version": "1.4.0",
+    "minimumAppVersion": "1.8.94",
+    "size": 11220,
+    "sha256": "61bbb5585fe3d552803779bf2322707ef7cd6eb7c07de8c337aeedf1acdc13b9",
+    "contentDigest": "08063207f20074d126e35bdbbd1283fabe92a9cae787a55283e7e85745c314c4"
 }
 
 SEARCH_CATALOG_ADAPTERS = {
@@ -99,6 +98,7 @@ SEARCH_CATALOG_ADAPTERS = {
     "brave": "brave",
     "tavily": "tavily",
     "exa": "exa",
+    "jina": "jina",
     "google-programmable": "googleProgrammable",
     "searxng": "searxng",
     "custom-interface": "custom",
@@ -455,7 +455,7 @@ class ContentHubBuildTests(unittest.TestCase):
         self.assertEqual(envelope["id"], "floe.search.providers")
         self.assertEqual(envelope["kind"], "providers")
         self.assertEqual(envelope["version"], SEARCH_CATALOG_CANDIDATE["version"])
-        # Require the complete compiled adapter set, including Moonshot.
+        # Require an app with the Jina adapter.
         self.assertEqual(
             envelope["minimumAppVersion"], SEARCH_CATALOG_CANDIDATE["minimumAppVersion"]
         )
@@ -483,10 +483,15 @@ class ContentHubBuildTests(unittest.TestCase):
             [field["key"] for field in deepseek["credentialFields"]], ["apiKey"]
         )
         self.assertEqual(
-            [field["key"] for field in deepseek["optionFields"]], ["needContent"]
+            [field["key"] for field in deepseek["optionFields"]], ["searchWhileThinking", "needContent"]
         )
-        self.assertEqual(deepseek["optionFields"][0]["kind"], "bool")
-        self.assertEqual(deepseek["optionFields"][0]["defaultValue"], "false")
+        for field in deepseek["optionFields"]:
+            self.assertEqual(field["kind"], "bool")
+            self.assertEqual(field["defaultValue"], "false")
+        jina = next(entry for entry in entries if entry["presetID"] == "jina")
+        self.assertEqual(jina["defaultEndpoint"], "https://s.jina.ai/search")
+        self.assertEqual([(field["key"], field["required"]) for field in jina["credentialFields"]],
+                         [("apiKey", True)])
         for entry in entries:
             # Entries describe adapters and defaults only: no source switch,
             # no enablement and no secret may exist in catalog data.

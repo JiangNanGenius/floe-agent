@@ -33,7 +33,7 @@ final class WebSearchServiceIntegrationTests: XCTestCase {
                     allowTransientTunnelAddresses: allowTransient,
                     resolve: { host in
                         switch host {
-                        case "api.bochaai.com", "api.tavily.com",
+                        case "api.bochaai.com", "api.tavily.com", "s.jina.ai",
                              "wsa.tencentcloudapi.com", "redirected.example.org",
                              "open.feedcoopapi.com", "ark.cn-beijing.volces.com",
                              "api.search.brave.com", "search.example.com":
@@ -179,6 +179,47 @@ final class WebSearchServiceIntegrationTests: XCTestCase {
         XCTAssertTrue(
             (sent.value(forHTTPHeaderField: "Authorization") ?? "").hasPrefix("TC3-HMAC-SHA256"))
         XCTAssertNotNil(sent.value(forHTTPHeaderField: "X-TC-Timestamp"))
+    }
+
+    func testJinaSearchToolUsesBearerAndReturnsCitations() async throws {
+        MockURLProtocol.state.stub(host: "s.jina.ai") { _ in
+            .ok(Data(#"{"code":200,"status":20000,"data":[{"title":"Example page","url":"https://example.org/reference","description":"Search excerpt"}]}"#.utf8))
+        }
+        let configuration = provider(.jina)
+        let credential = WebSearchCredential(values: ["apiKey": "fixture-key"])
+        XCTAssertFalse(WebSearchService.isConfigured(configuration, credential: .init(values: [:])))
+        let tool = WebSearchTool(service: makeService([(configuration, credential)]))
+        let output = try await tool.execute(
+            try decodeArguments(#"{"query":"中文与 symbols + &","provider":"jina","domains":["example.org"],"maxResults":50}"#),
+            context: ToolContext(runID: UUID(), cancellation: CancellationToken())
+        )
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(output.summary.utf8)) as? [String: Any])
+        XCTAssertEqual(output.exitStatus, 0)
+        XCTAssertEqual(payload["providers"] as? [String], ["jina"])
+        let results = try XCTUnwrap(payload["results"] as? [[String: Any]])
+        XCTAssertEqual(results.first?["url"] as? String, "https://example.org/reference")
+        XCTAssertEqual(results.first?["snippet"] as? String, "Search excerpt")
+        XCTAssertEqual(results.first?["contentState"] as? String, "searchMetadataOnly")
+
+        let sent = try XCTUnwrap(MockURLProtocol.state.captured.first)
+        XCTAssertEqual(sent.url?.absoluteString, "https://s.jina.ai/search")
+        XCTAssertEqual(sent.httpMethod, "POST")
+        XCTAssertEqual(sent.value(forHTTPHeaderField: "Authorization"), "Bearer fixture-key")
+        XCTAssertEqual(sent.value(forHTTPHeaderField: "X-Respond-With"), "no-content")
+        let body = try requestBody(of: sent)
+        XCTAssertEqual(Set(body.keys), ["q", "count", "site"])
+        XCTAssertEqual(body["q"] as? String, "中文与 symbols + &")
+        XCTAssertEqual(body["count"] as? Int, 20)
+        XCTAssertEqual(body["site"] as? [String], ["example.org"])
+    }
+
+    func testJinaMissingResultEnvelopeIsAnError() throws {
+        XCTAssertThrowsError(try WebSearchService.parse(
+            Data(#"{"code":200,"status":20000}"#.utf8), provider: .jina, limit: 5
+        ))
+        XCTAssertTrue(try WebSearchService.parse(
+            Data(#"{"code":200,"status":20000,"data":[]}"#.utf8), provider: .jina, limit: 5
+        ).isEmpty)
     }
 
     // MARK: - Failover and aggregate failure
@@ -559,7 +600,7 @@ final class WebSearchServiceIntegrationTests: XCTestCase {
 
     func testTransientTunnelGrantForCanonicalBuiltInKinds() {
         for kind in [WebSearchProviderKind.bochaWeb, .bochaAI, .tencentWSA,
-                     .brave, .tavily, .exa, .googleProgrammable] {
+                     .brave, .tavily, .exa, .jina, .googleProgrammable] {
             XCTAssertTrue(
                 WebSearchService.allowsTransientTunnel(for: provider(kind)),
                 kind.rawValue)
@@ -621,6 +662,7 @@ final class WebSearchServiceIntegrationTests: XCTestCase {
             (.brave, ["apiKey": "k"]),
             (.tavily, ["apiKey": "k"]),
             (.exa, ["apiKey": "k"]),
+            (.jina, ["apiKey": "k"]),
             (.googleProgrammable, ["apiKey": "k", "engineId": "e"])
         ]
         for (kind, credential) in cases {

@@ -240,6 +240,7 @@ public actor WebSearchService {
         .brave: URL(string: "https://api.search.brave.com/res/v1/web/search")!,
         .tavily: URL(string: "https://api.tavily.com/search")!,
         .exa: URL(string: "https://api.exa.ai/search")!,
+        .jina: URL(string: "https://s.jina.ai/search")!,
         .googleProgrammable: URL(string: "https://customsearch.googleapis.com/customsearch/v1")!
     ]
 
@@ -465,6 +466,14 @@ public actor WebSearchService {
                 "query": query.text, "numResults": count, "useAutoprompt": true
             ])
             request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+
+        case .jina:
+            guard !apiKey.isEmpty else { throw WebRetrievalError.missingCredential("apiKey") }
+            var body: [String: Any] = ["q": query.text, "count": min(count, 20)]
+            if !query.domains.isEmpty { body["site"] = query.domains }
+            request = try post(configuration.endpoint ?? canonicalEndpoints[.jina]!, json: body)
+            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+            request.setValue("no-content", forHTTPHeaderField: "X-Respond-With")
 
         case .googleProgrammable:
             guard !apiKey.isEmpty else { throw WebRetrievalError.missingCredential("apiKey") }
@@ -1012,7 +1021,7 @@ public actor WebSearchService {
             throw WebRetrievalError.invalidResponse("response is not valid JSON")
         }
         guard let object = root as? [String: Any] else {
-            if provider == .volcengine || provider == .deepseek || provider == .moonshot {
+            if provider == .volcengine || provider == .deepseek || provider == .moonshot || provider == .jina {
                 throw WebRetrievalError.invalidResponse("response root is not a JSON object")
             }
             // Preserve the existing tolerant behavior for providers whose
@@ -1043,7 +1052,7 @@ public actor WebSearchService {
             }
         }
         return WebSearchProviderOutput(
-            results: parseGenericResults(object, provider: provider, limit: limit),
+            results: try parseGenericResults(object, provider: provider, limit: limit),
             generatedAnswer: nil
         )
     }
@@ -1205,11 +1214,11 @@ public actor WebSearchService {
     }
 
     private static func parseGenericResults(
-        _ root: Any,
+        _ object: [String: Any],
         provider: WebSearchProviderKind,
         limit: Int
-    ) -> [WebSearchResult] {
-        let dictionaries = resultDictionaries(root, provider: provider)
+    ) throws -> [WebSearchResult] {
+        let dictionaries = try resultDictionaries(object, provider: provider)
         return dictionaries.prefix(max(1, limit)).compactMap { item in
             let title = string(item, keys: ["title", "name", "Title"])
             let rawURL = string(item, keys: ["url", "link", "Url"])
@@ -1233,7 +1242,7 @@ public actor WebSearchService {
                 // Brave's `page_age` (published OR modified) and `age`
                 // (relative) are surfaced separately and never relabeled.
                 publishedAt: optionalString(item, keys: [
-                    "date", "published_date", "publishedAt", "PublishTime"
+                    "date", "published_date", "publishedAt", "PublishTime", "publishedTime"
                 ]),
                 score: (item["score"] as? Double) ?? (item["RankScore"] as? Double),
                 provider: provider,
@@ -1392,8 +1401,15 @@ public actor WebSearchService {
         return bounded.isEmpty ? nil : bounded
     }
 
-    private static func resultDictionaries(_ root: Any, provider: WebSearchProviderKind) -> [[String: Any]] {
-        guard let object = root as? [String: Any] else { return [] }
+    private static func resultDictionaries(
+        _ object: [String: Any], provider: WebSearchProviderKind
+    ) throws -> [[String: Any]] {
+        if provider == .jina {
+            guard let results = object["data"] as? [[String: Any]] else {
+                throw WebRetrievalError.invalidResponse("Jina Search response is missing the data array.")
+            }
+            return results
+        }
         if provider == .tencentWSA,
            let response = object["Response"] as? [String: Any],
            let pages = response["Pages"] as? [String] {

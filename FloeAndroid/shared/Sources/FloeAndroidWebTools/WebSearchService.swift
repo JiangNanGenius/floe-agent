@@ -225,6 +225,7 @@ public actor WebSearchService {
         .brave: URL(string: "https://api.search.brave.com/res/v1/web/search")!,
         .tavily: URL(string: "https://api.tavily.com/search")!,
         .exa: URL(string: "https://api.exa.ai/search")!,
+        .jina: URL(string: "https://s.jina.ai/search")!,
         .googleProgrammable: URL(string: "https://customsearch.googleapis.com/customsearch/v1")!
     ]
 
@@ -389,6 +390,14 @@ public actor WebSearchService {
             ])
             request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
 
+        case .jina:
+            guard !apiKey.isEmpty else { throw WebRetrievalError.missingCredential("apiKey") }
+            var body: [String: Any] = ["q": query.text, "count": min(count, 20)]
+            if !query.domains.isEmpty { body["site"] = query.domains }
+            request = try post(configuration.endpoint ?? canonicalEndpoints[.jina]!, json: body)
+            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+            request.setValue("no-content", forHTTPHeaderField: "X-Respond-With")
+
         case .googleProgrammable:
             guard !apiKey.isEmpty else { throw WebRetrievalError.missingCredential("apiKey") }
             guard let engineID = credential["engineId"], !engineID.isEmpty else {
@@ -515,7 +524,7 @@ public actor WebSearchService {
 
     static func parse(_ data: Data, provider: WebSearchProviderKind, limit: Int) throws -> [WebSearchResult] {
         let root = try JSONSerialization.jsonObject(with: data)
-        let dictionaries = resultDictionaries(root, provider: provider)
+        let dictionaries = try resultDictionaries(root, provider: provider)
         return dictionaries.prefix(max(1, limit)).compactMap { item in
             let title = string(item, keys: ["title", "name"])
             let rawURL = string(item, keys: ["url", "link"])
@@ -533,7 +542,7 @@ public actor WebSearchService {
                 // Only explicit provider publication fields feed publishedAt.
                 // Brave's `page_age` (published OR modified) and `age`
                 // (relative) are surfaced separately and never relabeled.
-                publishedAt: optionalString(item, keys: ["date", "published_date", "publishedAt"]),
+                publishedAt: optionalString(item, keys: ["date", "published_date", "publishedAt", "publishedTime"]),
                 score: item["score"] as? Double,
                 provider: provider,
                 citationID: String(sha256Hex(Data(seed.utf8)).prefix(12)),
@@ -572,7 +581,13 @@ public actor WebSearchService {
         return bounded.isEmpty ? nil : bounded
     }
 
-    private static func resultDictionaries(_ root: Any, provider: WebSearchProviderKind) -> [[String: Any]] {
+    private static func resultDictionaries(_ root: Any, provider: WebSearchProviderKind) throws -> [[String: Any]] {
+        if provider == .jina {
+            guard let object = root as? [String: Any], let results = object["data"] as? [[String: Any]] else {
+                throw WebRetrievalError.invalidResponse("Jina Search response is missing the data array.")
+            }
+            return results
+        }
         guard let object = root as? [String: Any] else { return [] }
         if provider == .tencentWSA,
            let response = object["Response"] as? [String: Any],

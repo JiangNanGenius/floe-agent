@@ -4,7 +4,7 @@
 // Pure and deterministic: no network, no Keychain, no app target. The bundled
 // catalog is read from the checkout so the shipped defaults are part of the
 // contract, and the staged content-hub envelope is checked for the
-// catalog-aware minimum app version (1.8.34).
+// minimum app version that supports its adapters.
 
 import Foundation
 import Testing
@@ -124,8 +124,8 @@ struct SearchProviderCatalogTests {
     func bundledCatalogMatchesCompiledAdapters() throws {
         let index = try Self.bundledIndex()
         #expect(index.document.id == "floe.search.providers")
-        #expect(index.document.version == "1.3.0")
-        #expect(index.entries.count == 11)
+        #expect(index.document.version == "1.4.0")
+        #expect(index.entries.count == 12)
         let mapping = Dictionary(uniqueKeysWithValues: index.entries.map { ($0.presetID, $0.adapterKind) })
         #expect(mapping == [
             "bocha": "bochaWeb",
@@ -136,6 +136,7 @@ struct SearchProviderCatalogTests {
             "brave": "brave",
             "tavily": "tavily",
             "exa": "exa",
+            "jina": "jina",
             "google-programmable": "googleProgrammable",
             "searxng": "searxng",
             "custom-interface": "custom"
@@ -159,15 +160,17 @@ struct SearchProviderCatalogTests {
         }
         #expect(index.entry(presetID: "searxng")?.credentialKeys.isEmpty == true)
         #expect(index.entry(presetID: "google-programmable")?.credentialKeys == ["apiKey", "engineId"])
+        #expect(index.entry(presetID: "jina")?.credentialFields.first?.required == true)
     }
 
     @Test("Local catalog search is deterministic and bilingual")
     func searchIsDeterministicAndLocalized() throws {
         let index = try Self.bundledIndex()
-        #expect(index.search(query: "", localePrimary: "en").count == 11)
+        #expect(index.search(query: "", localePrimary: "en").count == 12)
         #expect(index.search(query: "deepseek", localePrimary: "en").map(\.presetID) == ["deepseek"])
         #expect(index.search(query: "DeepSeek", localePrimary: "zh-Hans").map(\.presetID) == ["deepseek"])
         #expect(index.search(query: "brave", localePrimary: "en").map(\.presetID) == ["brave"])
+        #expect(index.search(query: "Jina 搜索", localePrimary: "zh-Hans").map(\.presetID) == ["jina"])
         #expect(index.search(query: "博查", localePrimary: "zh-Hans").map(\.presetID) == ["bocha"])
         #expect(index.search(query: "  BOCHA  ", localePrimary: "en").map(\.presetID) == ["bocha"])
         #expect(index.search(query: "no-such-provider", localePrimary: "en").isEmpty)
@@ -244,7 +247,7 @@ struct SearchProviderCatalogTests {
         let filtered = try SearchProviderCatalogDocument.validated(
             from: JSONSerialization.data(withJSONObject: object)
         )
-        #expect(filtered.entries.count == 11)
+        #expect(filtered.entries.count == 12)
         #expect(!filtered.entries.contains { $0.presetID == "quantum-search" })
 
         object["entries"] = [future]
@@ -266,10 +269,8 @@ struct SearchProviderCatalogTests {
         )
         #expect(envelope["id"] as? String == "floe.search.providers")
         #expect(envelope["kind"] as? String == "providers")
-        #expect(envelope["version"] as? String == "1.3.0")
-        // The updated catalog requires this app's full compiled adapter set,
-        // including the DeepSeek Responses route.
-        #expect(envelope["minimumAppVersion"] as? String == "1.8.34")
+        #expect(envelope["version"] as? String == "1.4.0")
+        #expect(envelope["minimumAppVersion"] as? String == "1.8.94")
         #expect(envelope["containsScripts"] as? Bool == false)
         #expect((envelope["releaseNotes"] as? [String: String])?["en"]?.isEmpty == false)
         #expect((envelope["releaseNotes"] as? [String: String])?["zh-Hans"]?.isEmpty == false)
@@ -349,6 +350,7 @@ struct SearchProviderCatalogTests {
         #expect(SearchProviderPresets.presetID(for: .tencentWSA) == "tencent-wsa")
         #expect(SearchProviderPresets.presetID(for: .volcengine) == "volcengine")
         #expect(SearchProviderPresets.presetID(for: .deepseek) == "deepseek")
+        #expect(SearchProviderPresets.presetID(for: .jina) == "jina")
         #expect(SearchProviderPresets.presetID(for: .custom) == "custom-interface")
         #expect(SearchProviderPresets.presetID(for: .searxng) == "searxng")
         #expect(WebSearchProviderInstance.credentialAccount(for: UUID(uuidString: "00112233-4455-6677-8899-AABBCCDDEEFF")!)

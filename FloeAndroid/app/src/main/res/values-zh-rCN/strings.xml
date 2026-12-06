@@ -338,6 +338,8 @@
     <string name="websearch_kind_brave">Brave 搜索</string>
     <string name="websearch_kind_tavily">Tavily</string>
     <string name="websearch_kind_exa">Exa</string>
+    <string name="websearch_kind_jina">Jina 搜索</string>
+    <string name="websearch_jina_api_key_note">可在 Jina AI 申请免费 API 密钥。</string>
     <string name="websearch_kind_google">Google 可编程搜索</string>
     <string name="websearch_kind_searxng">SearXNG</string>
     <string name="websearch_kind_custom">自定义</string>

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "floe.search.providers",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "entries": [
     {
       "presetID": "bocha",
@@ -282,6 +282,35 @@
         }
       ],
       "optionFields": []
+    },
+    {
+      "presetID": "jina",
+      "adapterKind": "jina",
+      "name": {
+        "en": "Jina Search",
+        "zh-Hans": "Jina 搜索"
+      },
+      "blurb": {
+        "en": "Web results with links and excerpts.",
+        "zh-Hans": "返回网页链接和摘要。"
+      },
+      "defaultEndpoint": "https://s.jina.ai/search",
+      "endpointRequired": false,
+      "credentialFields": [
+        {
+          "key": "apiKey",
+          "required": true,
+          "label": {
+            "en": "API Key",
+            "zh-Hans": "API 密钥"
+          }
+        }
+      ],
+      "optionFields": [],
+      "authNote": {
+        "en": "You can get a free API key from Jina AI.",
+        "zh-Hans": "可在 Jina AI 申请免费 API 密钥。"
+      }
     },
     {
       "presetID": "google-programmable",

@@ -52,7 +52,7 @@ What the provider does with that data is governed by that provider's terms and p
 
 Floe Agent can connect to other services only when you enable, configure, or direct them:
 
-- **Web search:** searches go to the search provider you enable (such as Brave, Tavily, Exa, Google Programmable Search, Bocha, or Tencent WSA), using the key you supply.
+- **Web search:** searches go to the search provider you enable (such as Brave, Tavily, Exa, Jina Search, Google Programmable Search, Bocha, or Tencent WSA), using the key you supply.
 - **Embedded browser and downloads:** the in-app browser opens addresses you or the task enter. Its cookies, cache and website storage use WebKit's persistent per-app data store inside the app container; Floe has no separate editor or export for that store, and individual websites keep their own sign-in/account controls. Separately, when an agent task uses the browser or an HTTP tool, the page text, DOM or screenshots the task reads, together with downloaded files, become task content: they can be stored in the task's local workspace, included in model requests to the AI provider you configured, or kept as task artifacts. Agent tasks may also make HTTPS requests and downloads you ask for, so only direct the agent at pages and files you are comfortable being handled this way.
 - **Remote servers and the Linux environment:** SSH/VNC/SMB/WebDAV connections and paired remote helpers use only hosts and credentials you provide, over SSH, mutual TLS, or the protocols you configure. The on-device Linux environment downloads its guest image from the project's GitHub releases when you start it, and packages installed inside it are downloaded from the package registries (such as PyPI and npm) that the task uses.
 - **Local network:** with your permission, the app can discover devices and services on your local network (for example terminals, printers, or Home Assistant).
@@ -153,7 +153,7 @@ Floe Agent **没有 Floe 账号体系**，也无需注册。应用不要求你�
 
 只有在你启用、配置或主动指示时，Floe Agent 才会连接以下服务：
 
-- **联网搜索：**搜索请求发送到你启用的搜索服务商（如 Brave、Tavily、Exa、Google 可编程搜索、博查或腾讯 WSA），并使用你提供的密钥。
+- **联网搜索：**搜索请求发送到你启用的搜索服务商（如 Brave、Tavily、Exa、Jina 搜索、Google 可编程搜索、博查或腾讯 WSA），并使用你提供的密钥。
 - **内置浏览器与下载：**应用内浏览器打开你或任务输入的网址。其 Cookie、缓存与网站存储使用 WebKit 在应用容器内的持久化数据存储，Floe 没有单独查看或导出该存储的界面；各网站的登录/账号管理仍由对应网站自身控制。另有一点需要区分：当代理任务消费网页时（浏览器或 HTTP 工具），任务读取的网页文本、DOM 或截图以及下载的文件会成为任务内容——它们可能保存在任务的本地工作区、作为模型请求的一部分发送给你配置的 AI 服务商，或作为任务产物保留。代理任务也可按你的要求发起 HTTPS 请求与下载；因此，只应让代理访问与下载你同意按上述方式处理的页面和文件。
 - **远程服务器与 Linux 环境：**SSH/VNC/SMB/WebDAV 连接及配对的远程助手，仅连接你提供的主机与凭据，通过 SSH、双向 TLS 或你配置的协议通信。设备本地 Linux 环境在你启动时从项目的 GitHub Releases 下载镜像；其中安装的软件包来自任务使用的软件源（如 PyPI、npm）。
 - **本地网络：**经你许可后，应用可发现本地网络中的设备与服务（如终端、打印机、Home Assistant）。

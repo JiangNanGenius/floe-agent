@@ -28,7 +28,7 @@ public actor FloeMacOfficialCatalogs {
         var bundledVersion: String {
             switch self {
             case .models: "1.1.5"
-            case .webSearch: "1.3.0"
+            case .webSearch: "1.4.0"
             }
         }
     }

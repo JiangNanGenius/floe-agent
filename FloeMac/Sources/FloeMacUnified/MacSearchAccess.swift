@@ -20,7 +20,7 @@ public final class MacSearchAccess: @unchecked Sendable {
 
     static func supported(_ kind: WebSearchProviderKind?) -> Bool {
         switch kind {
-        case .brave, .tavily, .exa, .bochaWeb, .tencentWSA, .googleProgrammable, .deepseek, .volcengine, .moonshot: true
+        case .brave, .tavily, .exa, .jina, .bochaWeb, .tencentWSA, .googleProgrammable, .deepseek, .volcengine, .moonshot: true
         default: false
         }
     }

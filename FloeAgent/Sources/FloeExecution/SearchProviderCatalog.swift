@@ -477,6 +477,7 @@ public enum SearchProviderPresets {
     public static let brave = "brave"
     public static let tavily = "tavily"
     public static let exa = "exa"
+    public static let jina = "jina"
     public static let googleProgrammable = "google-programmable"
     public static let searxng = "searxng"
     public static let custom = "custom-interface"
@@ -491,6 +492,7 @@ public enum SearchProviderPresets {
         case .brave: brave
         case .tavily: tavily
         case .exa: exa
+        case .jina: jina
         case .googleProgrammable: googleProgrammable
         case .searxng: searxng
         case .custom: custom
@@ -509,6 +511,7 @@ public enum SearchProviderPresets {
         case .brave: "Brave Search"
         case .tavily: "Tavily"
         case .exa: "Exa"
+        case .jina: "Jina Search"
         case .googleProgrammable: "Google Programmable Search"
         case .searxng: "SearXNG"
         case .custom: "Custom"

@@ -26,10 +26,10 @@ class WebSearchProviderModelsTest {
     ) as JsonObject
 
     @Test
-    fun allTenOriginalKindsDecode() {
+    fun allSupportedKindsDecode() {
         val expected = listOf(
             "bochaWeb", "bochaAI", "tencentWSA", "volcengine", "brave",
-            "tavily", "exa", "googleProgrammable", "searxng", "custom",
+            "tavily", "exa", "jina", "googleProgrammable", "searxng", "custom",
         )
         expected.forEach { raw ->
             val decoded = WebSearchProviderConfiguration.fromJson(providerJson(raw))
@@ -179,13 +179,18 @@ class WebSearchProviderModelsTest {
     }
 
     @Test
-    fun presetsAreTheEightOriginalKindsWithStableIdentity() {
-        assertEquals(8, WebSearchProviderPresets.kinds.size)
+    fun presetsHaveStableIdentityAndJinaIsDisabledByDefault() {
+        assertEquals(9, WebSearchProviderPresets.kinds.size)
         assertEquals(
             "bochaWeb",
             WebSearchProviderPresets.kinds.first().raw,
         )
-        assertEquals("searxng", WebSearchProviderPresets.kinds.last().raw)
+        assertEquals("searxng", WebSearchProviderPresets.kinds[7].raw)
+        val jina = WebSearchProviderPresets.all().last()
+        assertEquals(WebSearchProviderKind.JINA, jina.kind)
+        assertFalse(jina.enabled)
+        assertEquals("web-search.jina", jina.credentialAccount)
+        assertEquals(listOf(WebSearchCredentialField.API_KEY), jina.kind.requiredCredentialFields)
         val ids = WebSearchProviderPresets.kinds.map { WebSearchProviderPresets.presetId(it) }
         assertEquals(ids.size, ids.toSet().size)
         assertEquals(ids, WebSearchProviderPresets.kinds.map { WebSearchProviderPresets.presetId(it) })

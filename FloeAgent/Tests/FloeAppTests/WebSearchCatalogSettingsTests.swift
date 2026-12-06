@@ -165,11 +165,17 @@ final class WebSearchCatalogSettingsTests: XCTestCase {
         XCTAssertEqual(ContentUpdateCenter.searchProviderPackageID, "floe.search.providers")
         XCTAssertEqual(SearchProviderCatalog.packageID, "floe.search.providers")
         XCTAssertEqual(ContentUpdateCenter.searchProviderCatalogPath, "SearchProviderCatalog.json")
-        XCTAssertEqual(ContentUpdateCenter.builtInSearchProvidersVersion, "1.3.0")
+        XCTAssertEqual(ContentUpdateCenter.builtInSearchProvidersVersion, "1.4.0")
         let bundled = try XCTUnwrap(SearchProviderCatalogIndex.loadBundled(bundle: .main))
         XCTAssertEqual(bundled.version, ContentUpdateCenter.builtInSearchProvidersVersion)
-        XCTAssertEqual(bundled.entries.count, 11)
+        XCTAssertEqual(bundled.entries.count, 12)
         XCTAssertNotNil(bundled.entry(presetID: "moonshot"))
+        let jina = try XCTUnwrap(bundled.entry(presetID: SearchProviderPresets.jina))
+        let draft = try XCTUnwrap(SearchProviderDraftFactory.draftInstance(for: jina, localePrimary: "en"))
+        XCTAssertEqual(draft.configuration.kind, .jina)
+        XCTAssertFalse(draft.configuration.enabled)
+        XCTAssertNil(draft.configuration.endpoint)
+        XCTAssertEqual(jina.credentialKeys, ["apiKey"])
     }
 
     func testDeepSeekCatalogEntryConfiguresAndSavesDisabledOwnedInstance() throws {

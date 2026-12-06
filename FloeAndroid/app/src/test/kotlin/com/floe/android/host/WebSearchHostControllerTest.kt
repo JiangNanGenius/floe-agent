@@ -204,24 +204,24 @@ class WebSearchHostControllerTest {
         val state = host.webSearch.state.value
         assertEquals("rev-1", state.revision)
         assertEquals(3, state.configurations.size)
-        assertEquals(8, state.rows.size) // 3 persisted + 5 missing presets
+        assertEquals(9, state.rows.size) // 3 persisted + 6 missing presets
         assertTrue(state.rows.any {
             it.configuration.id == BRAVE_ID &&
                 it.credentialState == WebSearchCredentialState.AVAILABLE &&
                 it.configured
         })
-        assertTrue(state.rows.count { !it.configured } == 5)
+        assertEquals(6, state.rows.count { !it.configured })
         assertTrue(state.native.getHandler)
     }
 
     @Test
-    fun emptyGetShowsTheEightOriginalPresetsInOrder() = runBlocking {
+    fun emptyGetShowsTheBuiltInPresetsInOrder() = runBlocking {
         val exchange = Exchange()
         exchange.getValue = """{"revision":{"resourceID":"settings.websearch","version":"empty-rev"},"providers":[]}"""
         val host = host(exchange)
         load(host)
         val rows = host.webSearch.state.value.rows
-        assertEquals(8, rows.size)
+        assertEquals(9, rows.size)
         assertEquals(
             WebSearchProviderPresets.kinds,
             rows.map { it.configuration.kind },

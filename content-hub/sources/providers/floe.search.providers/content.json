@@ -1,16 +1,16 @@
 {
   "schemaVersion": 1,
   "id": "floe.search.providers",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "kind": "providers",
-  "minimumAppVersion": "1.8.34",
+  "minimumAppVersion": "1.8.94",
   "sourceRevision": "",
   "containsScripts": false,
   "requiredCapabilities": [],
   "dependencies": [],
   "releaseNotes": {
-    "en": "Adds an optional DeepSeek search-while-thinking mode.",
-    "zh-Hans": "DeepSeek 搜索新增可选的深度思考模式。"
+    "en": "Adds Jina Search as an optional provider and retains DeepSeek's search-while-thinking mode.",
+    "zh-Hans": "新增可选的 Jina 搜索服务，继续提供 DeepSeek 搜索的深度思考模式。"
   },
   "privacy": {
     "zh-Hans": "本包仅包含声明式目录数据，不含密钥、令牌或可执行代码。",

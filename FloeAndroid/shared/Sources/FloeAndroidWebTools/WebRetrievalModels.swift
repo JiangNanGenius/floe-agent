@@ -11,6 +11,7 @@ public enum WebSearchProviderKind: String, Codable, CaseIterable, Identifiable, 
     case brave
     case tavily
     case exa
+    case jina
     case googleProgrammable
     case searxng
     case custom

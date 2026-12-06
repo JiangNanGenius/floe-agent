@@ -338,6 +338,8 @@
     <string name="websearch_kind_brave">Brave Search</string>
     <string name="websearch_kind_tavily">Tavily</string>
     <string name="websearch_kind_exa">Exa</string>
+    <string name="websearch_kind_jina">Jina Search</string>
+    <string name="websearch_jina_api_key_note">You can get a free API key from Jina AI.</string>
     <string name="websearch_kind_google">Google Programmable Search</string>
     <string name="websearch_kind_searxng">SearXNG</string>
     <string name="websearch_kind_custom">Custom</string>
