@@ -1,1 +1,1 @@
-{"keyID":"official-2026-09","signature":"KxgfEYb4HkS3M3jVqGAblJCIO+Bl3T2rxxPuQfi6fLaMeHHk4elY3smwjtA1Jsj5ueL208mIsCOE/KZHZEa2CA=="}
+{"keyID":"official-2026-09","signature":"dFbCQ4QW30qBKowbtW8NeJ0S7KvLvxHM7ODE375SPKqNUq83yMvSEpk8K9LIKud6wus7mCc7Y8C5maHBAeKdCA=="}
