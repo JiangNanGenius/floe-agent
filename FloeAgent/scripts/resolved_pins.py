@@ -310,7 +310,7 @@ RETIRED_HOST_GRAPH_PINS = {
         "packageName": "Citadel",
         "manifestSHA256": "9f7a1d6c40a6cabfc61c3b0cfb724b3d33a49e00044d89f62b07a5c599959892",
         "provenance": "PROVENANCE.json",
-        "provenanceSHA256": "3310a2ffd7eaf1e75561766851071f13fa39b5200bc099264417bbe994fe266b",
+        "provenanceSHA256": "7d24c7fe936c70018a441977bbcbb6b46235d6c3679cf623f2840456d98e4960",
     },
     "libgit2": {
         "path": "ThirdParty/FloeNativeGit",

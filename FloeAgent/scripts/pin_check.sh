@@ -6,6 +6,8 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+python3 ThirdParty/Citadel/floe_vendor_check.py
+
 if [ ! -f Package.resolved ]; then
     echo "error: Package.resolved missing; run 'swift package resolve' and commit it" >&2
     exit 1
