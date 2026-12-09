@@ -17,6 +17,51 @@ func imageSupportsOnlineMemory(_ image: LinuxGuestImage) -> Bool {
     image.deviceCapabilities?.onlineMemory == true
 }
 
+/// Retains only known init markers from the serial boot console. The guest's
+/// raw output, filesystem paths, and overlong lines are never retained.
+actor ARM64ResidentBootObservation {
+    private(set) var stage: LinuxGuestStartupFailure.BootStage?
+    private var line: [UInt8] = []
+    private var discarding = false
+
+    func consume(_ chunk: Data) -> LinuxGuestStartupFailure.BootStage? {
+        for byte in chunk {
+            if byte == 0x0a {
+                if !discarding { readLine() }
+                line.removeAll(keepingCapacity: true)
+                discarding = false
+                if let stage, stage != .ready { return stage }
+            } else if line.count < 256 {
+                line.append(byte)
+            } else {
+                discarding = true
+            }
+        }
+        return nil
+    }
+
+    private func readLine() {
+        let text = String(decoding: line.last == 0x0d ? line.dropLast() : line[...], as: UTF8.self)
+        if text == "FLOE_PROJECT_READY" {
+            stage = .ready
+        } else if text.hasPrefix("FLOE_PROJECT_BOOT_FAILED ") {
+            let phase = text.dropFirst("FLOE_PROJECT_BOOT_FAILED ".count)
+            stage = switch phase {
+            case "proc": .proc
+            case "sys": .sys
+            case "dev": .dev
+            case "devpts": .devpts
+            case "memory-online-policy": .memoryOnlinePolicy
+            case "disk": .disk
+            case "bind-base": .bindBase
+            case "readonly-base": .readonlyBase
+            case "control-tty": .controlTTY
+            default: phase.hasPrefix("/lib/modules/") ? .kernelModule : .other
+            }
+        }
+    }
+}
+
 /// The conservative online-memory decision for a live budget change. Pure and
 /// total so the policy is unit-testable without a machine.
 enum SharedMemoryChange: Equatable {
@@ -406,7 +451,7 @@ private actor ARM64ResidentGuestOwner {
             memoryMB: descriptor.ramMB ?? 512,
             gpuMemoryMB: savedPreference?.resolvedGPUMemoryMB ?? 1024,
             videoNativeSoftware: savedPreference?.videoNativeSoftware)
-        if let machine, machine.state == .running {
+        if let machine, machine.state == .running, capacity > 0, supervisor != nil {
             guard imageID == image.id, shape == requested else {
                 throw LinuxGuestError.invalidConfiguration("Stop active projects before changing the shared runtime")
             }
@@ -425,11 +470,15 @@ private actor ARM64ResidentGuestOwner {
         func asset(_ role: LinuxGuestImageArtifact.Role, _ path: String?) throws -> ARM64VerifiedBootAsset? {
             guard let path else { return nil }
             guard let declared = image.artifactDigest(role: role) else {
-                throw LinuxGuestError.invalidConfiguration("The runtime is missing a boot artifact digest")
+                throw LinuxGuestStartupFailure(reason: .imageVerification, imageID: image.id)
             }
-            let bytes = try LinuxGuestRuntimeImagePreparer.loadVerifiedArtifact(declared,
-                imageDirectory: directory, role: role.rawValue)
-            return ARM64VerifiedBootAsset(path: path, sha256: FloeDigest.sha256Hex(bytes))
+            do {
+                let bytes = try LinuxGuestRuntimeImagePreparer.loadVerifiedArtifact(declared,
+                    imageDirectory: directory, role: role.rawValue)
+                return ARM64VerifiedBootAsset(path: path, sha256: FloeDigest.sha256Hex(bytes))
+            } catch {
+                throw LinuxGuestStartupFailure(reason: .imageVerification, imageID: image.id)
+            }
         }
         guard let firmware = try asset(.bios, prepared.biosPath), let disk = prepared.diskPath else {
             throw LinuxGuestError.invalidConfiguration("The runtime image is incomplete")
@@ -449,37 +498,136 @@ private actor ARM64ResidentGuestOwner {
             videoEnabled: image.deviceCapabilities?.videoAcceleration == true,
             videoAllowNativeSoftware: requested.resolvedVideoNativeSoftware,
             virtioConsoles: 9, networkEnabled: true)
-        let created = try ARM64GuestMachine(ownership: .init(label: "resident"), config: config)
-        machine = created; diskUse = use; publishedMachine = true
-        imageID = image.id; shape = requested
-        ResidentMemoryReservations.set(id: "linux-resident-arm64", bytes: Int64(config.ramMiB) * 1_048_576)
-        do {
-            try created.start()
-            let deadline = Date().addingTimeInterval(15)
-            while created.state == .starting, Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
-            guard created.state == .running else {
-                if case .failed(let detail) = created.state { throw LinuxGuestError.startFailed(detail) }
-                throw ARM64MachineError.notRunning
+        var artifactHashes = ["bios": firmware.sha256]
+        artifactHashes["kernel"] = config.kernel?.sha256
+        artifactHashes["initrd"] = config.initrd?.sha256
+        let deadline = ContinuousClock.now.advanced(by: .seconds(195))
+        var attempt = 1
+        while true {
+            try Task.checkCancellation()
+            let began = ContinuousClock.now
+            let observation = ARM64ResidentBootObservation()
+            let bootID = UUID()
+            let created = try ARM64GuestMachine(ownership: .init(label: "resident"), config: config)
+            machine = created; diskUse = use; publishedMachine = true
+            imageID = image.id; shape = requested
+            capacity = 0
+            ResidentMemoryReservations.set(id: "linux-resident-arm64", bytes: Int64(config.ramMiB) * 1_048_576)
+            do {
+                try created.start()
+                let engineDeadline = min(deadline, began.advanced(by: .seconds(15)))
+                while created.state == .starting, ContinuousClock.now < engineDeadline {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                guard created.state == .running else { throw created.startupError ?? ARM64MachineError.notRunning }
+                let serial = try created.consoleTransport(channel: 0)
+                let client = LinuxGuestProjectSupervisor(transport: try created.consoleTransport(channel: 1), limits: limits)
+                supervisor = client
+                let caps = try await Self.awaitBoot(client: client, serial: serial, observation: observation,
+                    deadline: min(deadline, ContinuousClock.now.advanced(by: .seconds(180))))
+                try Task.checkCancellation()
+                guard created.state == .running else { throw LinuxGuestSupervisorHandshakeFailure.consoleInterrupted }
+                guard caps.baseRootfs == "/mnt/base" else { throw LinuxGuestSupervisorHandshakeFailure.malformedResponse }
+                try requested.save(to: root)
+                capacity = caps.maximumProjects
+                FloeLogger(category: .tools).info("Linux resident ready image=\(image.id) boot=\(bootID) generation=\(created.currentGeneration) attempt=\(attempt) protocol=\(caps.protocolVersion)")
+                return
+            } catch {
+                let stage = await observation.stage
+                let failedEarly = began.duration(to: .now) < .seconds(30)
+                await supervisor?.close()
+                // A cancelled startup still requests stop and waits for its
+                // worker. The disk remains excluded if the join is uncertain.
+                let stopped = await Task { await created.stop() }.value
+                if case .stopped = stopped {
+                    machine = nil; supervisor = nil; imageID = nil; shape = nil; capacity = 0
+                    diskUse = nil; publishedMachine = false
+                    ResidentMemoryReservations.set(id: "linux-resident-arm64", bytes: 0)
+                }
+                try Task.checkCancellation()
+                let failure = Self.startupFailure(error, stage: stage, stop: stopped, imageID: image.id,
+                    generation: created.currentGeneration, bootID: bootID, attempt: attempt,
+                    artifacts: artifactHashes, shape: requested)
+                guard let failure else { throw error }
+                FloeLogger(category: .tools).warning("Linux resident startup image=\(image.id) boot=\(bootID) generation=\(created.currentGeneration) attempt=\(attempt) reason=\(failure.reason.rawValue) stage=\(stage?.rawValue ?? "unknown")")
+                if attempt == 1, failedEarly, failure.reason == .controlInterrupted,
+                   case .stopped(.stopped) = stopped, projects.isEmpty, ContinuousClock.now < deadline {
+                    attempt += 1
+                    continue
+                }
+                throw failure
             }
-            let client = LinuxGuestProjectSupervisor(transport: try created.consoleTransport(channel: 1), limits: limits)
-            supervisor = client
-            // This timeout covers a real cold Linux boot. The first probe is
-            // sent once; it is not a timer that kills a long user command.
-            let caps = try await client.capabilities(timeout: 180)
-            capacity = min(8, caps.maximumProjects)
-            guard capacity > 0, caps.baseRootfs == "/mnt/base" else {
-                throw LinuxGuestError.invalidConfiguration("The runtime supervisor reported an incompatible layout")
-            }
-            try requested.save(to: root)
-        } catch {
-            await supervisor?.close()
-            if case .stopped = await created.stop() {
-                machine = nil; supervisor = nil; imageID = nil; shape = nil
-                diskUse?.releaseAfterConfirmedClose(); diskUse = nil
-                ResidentMemoryReservations.set(id: "linux-resident-arm64", bytes: 0)
-            }
-            throw error
         }
+    }
+
+    private static func awaitBoot(
+        client: LinuxGuestProjectSupervisor, serial: ARM64ConsoleTransport,
+        observation: ARM64ResidentBootObservation, deadline: ContinuousClock.Instant
+    ) async throws -> LinuxGuestProjectSupervisorCapabilities {
+        try await withThrowingTaskGroup(of: LinuxGuestProjectSupervisorCapabilities?.self) { group in
+            group.addTask {
+                for await chunk in await serial.output() {
+                    if await observation.consume(chunk) != nil { throw BootMarkerFailure() }
+                }
+                return nil
+            }
+            group.addTask {
+                let remaining = ContinuousClock.now.duration(to: deadline).components
+                let seconds = Double(remaining.seconds) + Double(remaining.attoseconds) / 1e18
+                guard seconds >= 1 else { throw LinuxGuestSupervisorHandshakeFailure.noResponse }
+                return try await client.capabilities(timeout: seconds)
+            }
+            defer { group.cancelAll() }
+            while let result = try await group.next() {
+                if let result { return result }
+            }
+            throw LinuxGuestSupervisorHandshakeFailure.consoleInterrupted
+        }
+    }
+
+    private struct BootMarkerFailure: Error {}
+
+    private static func startupFailure(
+        _ error: Error, stage: LinuxGuestStartupFailure.BootStage?, stop: ARM64StopOutcome,
+        imageID: String, generation: UInt64, bootID: UUID, attempt: Int,
+        artifacts: [String: String], shape: LinuxGuestLifecycleConfig
+    ) -> LinuxGuestStartupFailure? {
+        let reason: LinuxGuestStartupFailure.Reason
+        var reportedProtocol: Int?
+        var responseExit: Int32?
+        var engineCode: Int32?
+        if let stage, stage != .ready {
+            reason = .bootFailed
+        } else if case .stopped(.guestFault(let code)) = stop {
+            reason = .engineStartup; engineCode = code
+        } else if case .stopped(.createFailed(let code)) = stop {
+            reason = .engineStartup; engineCode = code
+        } else if let handshake = error as? LinuxGuestSupervisorHandshakeFailure {
+            switch handshake {
+            case .noResponse: reason = .noResponse
+            case .incompleteResponse: reason = .incompleteResponse
+            case .rejected(let exit): reason = .rejectedResponse; responseExit = exit
+            case .malformedResponse: reason = .malformedResponse
+            case .protocolMismatch(let version): reason = .protocolMismatch; reportedProtocol = version
+            case .consoleInterrupted: reason = .controlInterrupted
+            }
+        } else if let engine = error as? ARM64MachineError {
+            switch engine {
+            case .assetDigestMismatch: reason = .imageVerification
+            case .notRunning: reason = .engineStartup
+            case .consoleFailed, .writeIncomplete: reason = .controlInterrupted
+            default: reason = .engineStartup
+            }
+        } else if generation == 0 {
+            reason = .engineStartup
+        } else {
+            return nil
+        }
+        return LinuxGuestStartupFailure(reason: reason, imageID: imageID, attempt: attempt,
+            bootID: bootID, generation: generation, bootStage: stage, reportedProtocol: reportedProtocol,
+            responseExit: responseExit, engineCode: engineCode, stopConfirmed: stop != .timeoutStillRunning,
+            bootArtifactSHA256: artifacts, vcpus: shape.vcpus,
+            memoryMiB: shape.memoryMB, gpuMemoryMiB: shape.resolvedGPUMemoryMB)
     }
 
     func isRunning(_ lease: ARM64ResidentProjectLease) -> Bool {

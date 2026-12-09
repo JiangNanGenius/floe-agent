@@ -5,9 +5,16 @@
   "sourceArchiveSHA256": "920523e8ac8711e6ec7f339669fddeb1022bf15dc32d78fee605c5d45d4374cf",
   "upstreamFiles": 58,
   "licenseSHA256": "580a39b7c09cba3cd18a5b1e0d4376e9d1ac200d241bda87e95ed74917bc3b31",
-  "packageManifestUnchanged": true,
+  "packageManifestUnchanged": false,
   "additions": {
-    "Sources/Citadel/FloeFileChannels.swift": "db59a4ea380fc92591e6c4bd8905ac20efd65f5e8203d7f71a28564bc8d9d2c0"
+    "Sources/Citadel/FloeFileChannels.swift": "db59a4ea380fc92591e6c4bd8905ac20efd65f5e8203d7f71a28564bc8d9d2c0",
+    "Sources/Citadel/FloeConnectionAttempt.swift": "69421d590b4dd8352d37242e324823b99e609dc09aa8318321fd66b1454cc326"
   },
-  "omitted": "Only upstream root examples/docs/CI/docker and Package.resolved; all declared Sources/Tests targets and complete licenses remain. Root Floe lock remains transitive pin authority."
+  "omitted": "Only upstream root examples/docs/CI/docker and Package.resolved; all declared Sources/Tests targets and complete licenses remain. Root Floe lock remains transitive pin authority.",
+  "patch": "patches/floe-citadel.patch",
+  "patchedUpstreamFiles": [
+    "Package.swift",
+    "Sources/Citadel/ClientSession.swift",
+    "Sources/Citadel/DirectTCPIP/Client/DirectTCPIP+Client.swift"
+  ]
 }

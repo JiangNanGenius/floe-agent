@@ -112,7 +112,8 @@ public actor InteractiveShellSessionService {
             } else {
                 throw RemotePythonError.noHostConfigured
             }
-            let pty = try await directFactory(resolvedID, term, columns, rows)
+            let openDirect = directFactory
+            let pty = try await withSSHOperationCancellation(cancellation) { try await openDirect(resolvedID, term, columns, rows) }
             do { try cancellation?.throwIfCancelled(); try Task.checkCancellation() }
             catch { await pty.close(); throw error }
             var entry = Entry(

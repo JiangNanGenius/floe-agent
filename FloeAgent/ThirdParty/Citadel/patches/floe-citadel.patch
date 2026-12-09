@@ -1,0 +1,101 @@
+--- a/Package.swift
++++ b/Package.swift
+@@ -21,7 +21,7 @@
+         .package(url: "https://github.com/apple/swift-nio.git", from: "2.81.0"),
+         .package(url: "https://github.com/apple/swift-log.git", from: "1.0.0"),
+         .package(url: "https://github.com/attaswift/BigInt.git", from: "5.2.0"),
+-        .package(url: "https://github.com/apple/swift-crypto.git", from: "3.12.3"),
++        .package(path: "../swift-crypto"),
+         .package(url: "https://github.com/mtynior/ColorizeSwift.git", from: "1.5.0"),
+     ],
+     targets: [
+@@ -32,8 +32,8 @@
+                 .target(name: "CCitadelBcrypt"),
+                 .product(name: "NIOSSH", package: "swift-nio-ssh"),
+                 .product(name: "NIO", package: "swift-nio"),
++                .product(name: "NIOFoundationCompat", package: "swift-nio"),
+                 .product(name: "Crypto", package: "swift-crypto"),
+-                .product(name: "_CryptoExtras", package: "swift-crypto"),
+                 .product(name: "BigInt", package: "BigInt"),
+                 .product(name: "Logging", package: "swift-log"),
+             ]
+--- a/Sources/Citadel/ClientSession.swift
++++ b/Sources/Citadel/ClientSession.swift
+@@ -73,18 +73,22 @@
+         promise.futureResult
+     }
+ 
+-    init(eventLoop: EventLoop, loginTimeout: TimeAmount) {
++    init(eventLoop: EventLoop, loginTimeout: TimeAmount?) {
+         let promise = eventLoop.makePromise(of: Void.self)
+         self.promise = promise
+ 
+-        eventLoop.scheduleTask(deadline: .now() + loginTimeout) {
+-            promise.fail(ChannelError.connectTimeout(loginTimeout))
++        if let loginTimeout {
++            eventLoop.scheduleTask(deadline: .now() + loginTimeout) {
++                promise.fail(ChannelError.connectTimeout(loginTimeout))
++            }
+         }
+     }
+ 
+     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+         if event is UserAuthSuccessEvent {
+             self.promise.succeed(())
++        } else if let event = event as? ChannelEvent, case .inputClosed = event {
++            self.promise.fail(ChannelError.eof)
+         }
+     }
+ 
+@@ -93,8 +97,7 @@
+     }
+     
+     deinit {
+-        struct Disconnected: Error {}
+-        self.promise.fail(Disconnected())
++        self.promise.fail(ChannelError.eof)
+     }
+ }
+ 
+@@ -165,9 +168,10 @@
+     static func addHandlers(
+         on channel: Channel,
+         inboundChannelHandler: SSHClientInboundChannelHandler,
+-        settings: SSHClientSettings
++        settings: SSHClientSettings,
++        handshake: ClientHandshakeHandler? = nil
+     ) -> EventLoopFuture<Void> {
+-        let handshakeHandler = ClientHandshakeHandler(
++        let handshakeHandler = handshake ?? ClientHandshakeHandler(
+             eventLoop: channel.eventLoop,
+             loginTimeout: .seconds(10)
+         )
+--- a/Sources/Citadel/DirectTCPIP/Client/DirectTCPIP+Client.swift
++++ b/Sources/Citadel/DirectTCPIP/Client/DirectTCPIP+Client.swift
+@@ -40,7 +40,17 @@
+         using settings: SSHChannelType.DirectTCPIP,
+         initialize: @escaping (Channel) -> EventLoopFuture<Void>
+     ) async throws -> Channel {
+-        return try await eventLoop.flatSubmit { [eventLoop, sshHandler = self.session.sshHandler] in
++        try await Self.directTCPIPChannelFuture(eventLoop: eventLoop, sshHandler: session.sshHandler,
++            using: settings, initialize: initialize).get()
++    }
++
++    static func directTCPIPChannelFuture(
++        eventLoop: EventLoop,
++        sshHandler: NIOLoopBoundBox<NIOSSHHandler>,
++        using settings: SSHChannelType.DirectTCPIP,
++        initialize: @escaping (Channel) -> EventLoopFuture<Void>
++    ) -> EventLoopFuture<Channel> {
++        return eventLoop.flatSubmit {
+             let createdChannel = eventLoop.makePromise(of: Channel.self)
+             sshHandler.value.createChannel(
+                 createdChannel,
+@@ -60,6 +70,6 @@
+             }
+             
+             return createdChannel.futureResult
+-        }.get()
++        }
+     }
+ }

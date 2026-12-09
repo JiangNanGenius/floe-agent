@@ -914,7 +914,7 @@ final class RemoteSessionCenter: ObservableObject {
         from error: SSHConnectionError,
         endpoint: VNCEndpoint
     ) -> VNCConnectionFailure {
-        switch error {
+        switch error.cause {
         case .hostKeyRejected, .hostKeyChanged:
             return VNCConnectionFailure(
                 category: .handshakeFailed,
@@ -969,7 +969,7 @@ final class RemoteSessionCenter: ObservableObject {
                 port: endpoint.port,
                 message: error.localizedDescription
             )
-        case .sshNotConfigured, .invalidHostKey, .unsupportedKeyType, .transport:
+        case .sshNotConfigured, .invalidHostKey, .unsupportedKeyType, .transport, .attemptFailed, .protocolNegotiationFailed:
             return VNCConnectionFailure(
                 category: .handshakeFailed,
                 stage: .handshake,

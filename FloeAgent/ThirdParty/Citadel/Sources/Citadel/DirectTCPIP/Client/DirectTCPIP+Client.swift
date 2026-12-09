@@ -40,7 +40,17 @@ extension SSHClient {
         using settings: SSHChannelType.DirectTCPIP,
         initialize: @escaping (Channel) -> EventLoopFuture<Void>
     ) async throws -> Channel {
-        return try await eventLoop.flatSubmit { [eventLoop, sshHandler = self.session.sshHandler] in
+        try await Self.directTCPIPChannelFuture(eventLoop: eventLoop, sshHandler: session.sshHandler,
+            using: settings, initialize: initialize).get()
+    }
+
+    static func directTCPIPChannelFuture(
+        eventLoop: EventLoop,
+        sshHandler: NIOLoopBoundBox<NIOSSHHandler>,
+        using settings: SSHChannelType.DirectTCPIP,
+        initialize: @escaping (Channel) -> EventLoopFuture<Void>
+    ) -> EventLoopFuture<Channel> {
+        return eventLoop.flatSubmit {
             let createdChannel = eventLoop.makePromise(of: Channel.self)
             sshHandler.value.createChannel(
                 createdChannel,
@@ -60,6 +70,6 @@ extension SSHClient {
             }
             
             return createdChannel.futureResult
-        }.get()
+        }
     }
 }

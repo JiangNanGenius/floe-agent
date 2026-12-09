@@ -193,6 +193,7 @@ public struct LinuxGuestLifecycleReceipt: Sendable, Equatable, Codable {
     /// verified SMP image; no speedup claimed).
     public var capability: String
     public var detail: String
+    public var startupFailure: LinuxGuestStartupFailure?
 
     public init(
         phase: LinuxGuestLifecyclePhase,
@@ -207,7 +208,8 @@ public struct LinuxGuestLifecycleReceipt: Sendable, Equatable, Codable {
         servicesStopped: Int = 0,
         operationID: String? = nil,
         capability: String,
-        detail: String
+        detail: String,
+        startupFailure: LinuxGuestStartupFailure? = nil
     ) {
         self.phase = phase
         self.environmentID = environmentID
@@ -222,6 +224,7 @@ public struct LinuxGuestLifecycleReceipt: Sendable, Equatable, Codable {
         self.operationID = operationID
         self.capability = capability
         self.detail = detail
+        self.startupFailure = startupFailure
     }
 }
 
@@ -898,7 +901,8 @@ public actor LinuxGuestLifecycleManager: LinuxGuestLifecycleControlling {
             reused: false,
             imageID: status.imageID,
             capability: Self.capabilitySummary,
-            detail: detail
+            detail: detail,
+            startupFailure: status.startupFailure
         )
     }
 

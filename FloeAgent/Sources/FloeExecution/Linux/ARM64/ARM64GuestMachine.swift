@@ -148,6 +148,7 @@ public final class ARM64GuestMachine: @unchecked Sendable {
     /// Monotonic start/stop generation; fences operations and callbacks.
     private var generation: UInt64 = 0
     private var workerExit: ARM64MachineExit?
+    private var workerStartupError: ARM64MachineError?
     /// Live engine handle while the worker runs; only the worker writes it.
     private var engineHandle: floe_ae_handle = 0
 
@@ -188,6 +189,12 @@ public final class ARM64GuestMachine: @unchecked Sendable {
         return generation
     }
 
+    /// The worker's typed failure for this boot, before the control console
+    /// could be used. Keep this separate from the user-facing state string.
+    var startupError: ARM64MachineError? {
+        stateLock.withLock { workerStartupError }
+    }
+
     /// Sticky stop; also delivered to the engine via request_stop so a
     /// parked worker wakes immediately.
     public func requestStop() {
@@ -220,6 +227,7 @@ public final class ARM64GuestMachine: @unchecked Sendable {
         ioQueue.begin(generation: myGeneration)
         stopRequestedFlag = false
         workerExit = nil
+        workerStartupError = nil
         consoleTransports.removeAll(keepingCapacity: false)
         consoleEpochs.removeAll(keepingCapacity: false)
         diagnosticsTap = nil
@@ -842,6 +850,12 @@ public final class ARM64GuestMachine: @unchecked Sendable {
                 let policyCode = floe_ae_video_set_native_software(
                     handle, config.videoAllowNativeSoftware ? 1 : 0)
                 guard policyCode == FLOE_AE_OK else {
+                    let cleanup = floe_ae_destroy(handle)
+                    if cleanup != FLOE_AE_OK && cleanup != FLOE_AE_STALE {
+                        // A live native handle must prevent a confirmed stop.
+                        stateLock.withLock { engineHandle = handle }
+                        throw ARM64MachineError.destroyFailed(code: cleanup)
+                    }
                     throw ARM64MachineError.createFailed(
                         code: policyCode,
                         detail: "video policy could not be applied at create")
@@ -869,6 +883,7 @@ public final class ARM64GuestMachine: @unchecked Sendable {
             }
         } catch let error as ARM64MachineError {
             stateLock.lock()
+            workerStartupError = error
             if case .createFailed(let code, _) = error {
                 exit = .createFailed(code: code)
             }

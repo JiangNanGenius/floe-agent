@@ -95,6 +95,12 @@ public struct SSHShellOpenTool: AgentTool {
             var summary = "status=ok sessionID=\(opened.sessionID.uuidString) environment=\(environment.rawValue)"
             if !opened.output.isEmpty { summary += "\noutput:\n\(opened.output)" }
             return SSHShellSupport.output(summary)
+        } catch is CancellationError {
+            throw FloeError.cancelled
+        } catch FloeError.cancelled {
+            throw FloeError.cancelled
+        } catch let error as RemotePythonError {
+            return SSHShellSupport.output(error.toolFailureSummary, exitStatus: 2)
         } catch let error as FloeError {
             return SSHShellSupport.output("status=error error=\(error.localizedDescription)", exitStatus: 2)
         }

@@ -200,9 +200,6 @@ public struct LinuxGuestProjectWorkspaceMount: Sendable, Equatable {
 public enum LinuxGuestProjectSupervisorError: Error, LocalizedError, Sendable, Equatable {
     case invalidIdentity(field: String, detail: String)
     case invalidRoot(field: String, detail: String)
-    /// The console did not answer HELLO/CAPS, or the CAPS answer is not
-    /// protocol 4 (this is a data-channel runner or an old supervisor).
-    case supervisorUnavailable(foundCapabilities: String?)
     /// The guest answered positively but the bounded text cannot be parsed.
     case malformedResponse(exchange: String, detail: String)
     /// A positive ack named a different project/generation than requested;
@@ -224,9 +221,6 @@ public enum LinuxGuestProjectSupervisorError: Error, LocalizedError, Sendable, E
             return "Invalid supervisor \(field): \(detail)"
         case .invalidRoot(let field, let detail):
             return "Invalid supervisor \(field): \(detail)"
-        case .supervisorUnavailable(let found):
-            let detail = found.map { " (guest reported: \($0))" } ?? " (the guest did not answer capability negotiation)"
-            return "This Linux guest console does not speak supervisor protocol 4\(detail). Use the control console (/dev/hvc0) of a guest image with floe-supervisord."
         case .malformedResponse(let exchange, let detail):
             return "The supervisor \(exchange) answer could not be parsed: \(detail)"
         case .responseIdentityMismatch(let exchange, let expectedProject, let expectedGeneration, let found):
@@ -245,6 +239,15 @@ public enum LinuxGuestProjectSupervisorError: Error, LocalizedError, Sendable, E
             return "PROJOPEN for \(projectID) generation \(generation) did not reach a definite outcome (\(reason)). The project may exist; run PROJSTAT and PROJDROP to reconcile before reopening."
         }
     }
+}
+
+enum LinuxGuestSupervisorHandshakeFailure: Error, Sendable, Equatable {
+    case noResponse
+    case incompleteResponse
+    case rejected(Int32)
+    case malformedResponse
+    case protocolMismatch(Int)
+    case consoleInterrupted
 }
 
 // MARK: - Structured results
@@ -390,14 +393,7 @@ extension LinuxGuestCommandChannel {
         guard !closed else {
             throw LinuxGuestError.consoleUnavailable("the guest channel is closed")
         }
-        try await ensureNegotiated()
-        guard let capabilityPayload = negotiatedRunnerCapabilityPayload,
-              let capabilities = LinuxGuestProjectSupervisor.parseCapabilities(capabilityPayload),
-              capabilities.protocolVersion == LinuxGuestProjectSupervisor.requiredProtocol else {
-            throw LinuxGuestProjectSupervisorError.supervisorUnavailable(
-                foundCapabilities: negotiatedRunnerCapabilityPayload
-            )
-        }
+        _ = try await ensureSupervisorNegotiated(timeout: timeout)
         try Task.checkCancellation()
         if cancellation?.isCancelled == true { throw FloeError.cancelled }
         let token = "sup-" + UUID().uuidString
@@ -593,18 +589,7 @@ public actor LinuxGuestProjectSupervisor {
     /// derives from `maximumProjects`, never a host constant.
     public func capabilities(timeout: TimeInterval = 10) async throws -> LinuxGuestProjectSupervisorCapabilities {
         await ensureEventObserverInstalled()
-        guard let payload = try await channel.probeCapabilities(
-            timeout: limits.clampedTimeout(timeout), requireCurrentProtocol: false
-        ) else {
-            throw LinuxGuestProjectSupervisorError.supervisorUnavailable(foundCapabilities: nil)
-        }
-        guard let capabilities = Self.parseCapabilities(payload) else {
-            throw LinuxGuestProjectSupervisorError.supervisorUnavailable(foundCapabilities: payload)
-        }
-        guard capabilities.protocolVersion == Self.requiredProtocol else {
-            throw LinuxGuestProjectSupervisorError.supervisorUnavailable(foundCapabilities: payload)
-        }
-        return capabilities
+        return try await channel.ensureSupervisorNegotiated(timeout: limits.clampedTimeout(timeout))
     }
 
     static func parseCapabilities(_ payload: String) -> LinuxGuestProjectSupervisorCapabilities? {
@@ -620,7 +605,8 @@ public actor LinuxGuestProjectSupervisor {
         for field in payload.split(separator: " ") {
             if field.hasPrefix("runner=") {
                 runner = String(field.dropFirst("runner=".count))
-            } else if field.hasPrefix("protocol="), let value = Int(field.dropFirst("protocol=".count)) {
+            } else if field.hasPrefix("protocol=") {
+                guard protocolVersion == nil, let value = Int(field.dropFirst("protocol=".count)) else { return nil }
                 protocolVersion = value
             } else if field.hasPrefix("projects="), let value = Int(field.dropFirst("projects=".count)) {
                 projects = value
@@ -992,12 +978,9 @@ public actor LinuxGuestProjectSupervisor {
     /// Adjust the physical guest's online CPUs without changing its boot or
     /// project identity. Old images refuse immediately rather than timing out.
     public func setOnlineCPUs(_ count: Int, timeout: TimeInterval = 30) async throws {
-        try await channel.ensureNegotiated()
-        guard (1...4).contains(count),
-              let payload = await channel.negotiatedRunnerCapabilityPayload,
-              let capabilities = Self.parseCapabilities(payload),
-              capabilities.protocolVersion == Self.requiredProtocol,
-              capabilities.supportsCPUHotplug else {
+        let timeout = limits.clampedTimeout(timeout)
+        let capabilities = try await channel.ensureSupervisorNegotiated(timeout: timeout)
+        guard (1...4).contains(count), capabilities.supportsCPUHotplug else {
             throw LinuxGuestError.invalidConfiguration("This runtime image cannot adjust CPUs while running; update the runtime first")
         }
         let outcome = try await channel.supervisorControlExchange(

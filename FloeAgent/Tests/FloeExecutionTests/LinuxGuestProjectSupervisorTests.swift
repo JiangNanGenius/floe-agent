@@ -59,9 +59,8 @@ private final class SupervisorTestConsole: LinuxGuestConsoleTransport, @unchecke
     func output() async -> AsyncStream<Data> { stream }
 
     func write(_ bytes: [UInt8]) async throws {
-        let replies = record(bytes)
-        for reply in replies {
-            for chunk in reply {
+        if let (build, token) = record(bytes) {
+            for chunk in build(token) {
                 continuation.yield(chunk)
             }
         }
@@ -74,15 +73,15 @@ private final class SupervisorTestConsole: LinuxGuestConsoleTransport, @unchecke
         for chunk in chunks { continuation.yield(chunk) }
     }
 
-    private func record(_ bytes: [UInt8]) -> [[Data]] {
+    private func record(_ bytes: [UInt8]) -> (((String) -> [Data]), String)? {
         lock.lock()
         defer { lock.unlock() }
         writtenBytes.append(contentsOf: bytes)
         guard let frame = Self.lastFrame(in: bytes),
-              var queue = queues[frame.name], !queue.isEmpty else { return [] }
+              var queue = queues[frame.name], !queue.isEmpty else { return nil }
         let build = queue.removeFirst()
         queues[frame.name] = queue
-        return [build(frame.token)]
+        return (build, frame.token)
     }
 
     /// Name and token of the LAST FLOE frame in `bytes` (chunked transfers
@@ -103,8 +102,9 @@ private final class SupervisorTestConsole: LinuxGuestConsoleTransport, @unchecke
 
 // MARK: - Reply builders (guest wire shapes)
 
-private func supervisorCaps(_ token: String, protocolVersion: Int = 4) -> [Data] {
-    [Data("\u{1e}FLOE-CAPS \(token) runner=floe-supervisor/1.0.0 protocol=\(protocolVersion) projects=8 tasks=8 sessions=4 base=/mnt/base state=/mnt/state net=up\u{1e}\u{1e}FLOE-END \(token) 0\u{1e}".utf8)]
+private func supervisorCaps(_ token: String, protocolVersion: Int = 4, network: String = "up") -> [Data] {
+    [Data("\u{1e}FLOE-CAPS \(token) runner=floe-supervisor/1.0.0 protocol=\(protocolVersion) projects=8 tasks=8 sessions=4 base=/mnt/base state=/mnt/state net=\(network)\u{1e}".utf8),
+     Data("\u{1e}FLOE-END \(token) 0\u{1e}".utf8)]
 }
 
 private func runner3Caps(_ token: String) -> [Data] {
@@ -284,9 +284,69 @@ final class LinuxGuestProjectSupervisorTests: XCTestCase {
         do {
             _ = try await supervisor.capabilities(timeout: 5)
             XCTFail("a protocol-3 CAPS answer must not be accepted as a supervisor")
-        } catch LinuxGuestProjectSupervisorError.supervisorUnavailable {
+        } catch LinuxGuestSupervisorHandshakeFailure.protocolMismatch(3) {
             // expected
         }
+    }
+
+    func testIncompleteCapabilitiesAreNotReady() async throws {
+        let console = SupervisorTestConsole()
+        console.enqueue("HELLO") { token in [supervisorCaps(token)[0]] }
+        let supervisor = LinuxGuestProjectSupervisor(transport: console)
+        do {
+            _ = try await supervisor.capabilities(timeout: 1)
+            XCTFail("A complete CAPS without END must never establish readiness")
+        } catch LinuxGuestSupervisorHandshakeFailure.incompleteResponse { }
+        await supervisor.close()
+    }
+
+    func testRetryIgnoresOlderTokenAndAllowsAnOfflineGuest() async throws {
+        let console = SupervisorTestConsole()
+        console.enqueue("HELLO") { token in [supervisorCaps(token)[0]] }
+        console.enqueue("HELLO") { token in
+            // A late successful END for a previous token must not qualify
+            // this boot. The current reply is complete and reports no network.
+            let text = console.writtenText
+            let old = text.range(of: "\u{1e}FLOE-HELLO ").map { range in
+                String(text[range.upperBound...].prefix { $0 != " " && $0 != "\u{1e}" && $0 != "\n" })
+            } ?? "absent"
+            return [Data("\u{1e}FLOE-END \(old) 0\u{1e}".utf8)] + supervisorCaps(token, network: "down")
+        }
+        let supervisor = LinuxGuestProjectSupervisor(transport: console)
+        let capabilities = try await supervisor.capabilities(timeout: 8)
+        XCTAssertEqual(capabilities.network, .down)
+        XCTAssertEqual(console.writtenText.components(separatedBy: "FLOE-HELLO").count - 1, 2)
+        await supervisor.close()
+    }
+
+    func testSupervisorSeparatesSilenceFromConsoleClosure() async throws {
+        let console = SupervisorTestConsole()
+        let supervisor = LinuxGuestProjectSupervisor(transport: console)
+        do {
+            _ = try await supervisor.capabilities(timeout: 1)
+            XCTFail("A silent console must time out")
+        } catch LinuxGuestSupervisorHandshakeFailure.noResponse { }
+        await console.close()
+        do {
+            _ = try await supervisor.capabilities(timeout: 5)
+            XCTFail("EOF must report a closed control channel")
+        } catch LinuxGuestSupervisorHandshakeFailure.consoleInterrupted { }
+        await supervisor.close()
+    }
+
+    func testSerialStartupMarkersAreBoundedAndDoNotExposePaths() async {
+        let observation = ARM64ResidentBootObservation()
+        let data = Data((String(repeating: "x", count: 400) + "FLOE_PROJECT_READY\nFLOE_PROJECT_").utf8)
+        _ = await observation.consume(data)
+        let initial = await observation.stage
+        XCTAssertNil(initial)
+        let ready = await observation.consume(Data("READY\r\n".utf8))
+        XCTAssertNil(ready)
+        let stage = await observation.stage
+        XCTAssertEqual(stage, .ready)
+        let failure = ARM64ResidentBootObservation()
+        let failed = await failure.consume(Data("FLOE_PROJECT_BOOT_FAILED /lib/modules/virtio_console.ko\n".utf8))
+        XCTAssertEqual(failed, .kernelModule)
     }
 
     // MARK: PROJOPEN wire + ack
@@ -642,7 +702,7 @@ final class LinuxGuestProjectSupervisorTests: XCTestCase {
         do {
             try await supervisor.ping(timeout: 5)
             XCTFail("A protocol-3 runner is not a project supervisor")
-        } catch LinuxGuestProjectSupervisorError.supervisorUnavailable { }
+        } catch LinuxGuestSupervisorHandshakeFailure.protocolMismatch(3) { }
         XCTAssertFalse(console.writtenText.contains("FLOE-PING"))
     }
 

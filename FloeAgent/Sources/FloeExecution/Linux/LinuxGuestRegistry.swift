@@ -439,6 +439,7 @@ public actor LinuxGuestRegistry {
     /// publication, so a start can never observe a half-published hook.
     private let startupImageDecision: LinuxGuestStartupImageDecisionHandler?
     private var lastErrors: [String: String] = [:]
+    private var startupFailures: [String: LinuxGuestStartupFailure] = [:]
     private var lastImpacts: [String: String] = [:]
     /// Per-environment failure of the in-guest ext4 resize after the host
     /// grew the raw container. The guest still runs at its previous
@@ -847,7 +848,8 @@ public actor LinuxGuestRegistry {
             reservedGuestRAMMB: reservedRAM,
             diskResizeFailure: diskResizeFailures[environmentID],
             queuedGuestCount: queued,
-            diskRepairRequired: diskRepairRequired
+            diskRepairRequired: diskRepairRequired,
+            startupFailure: startupFailures[environmentID]
         )
     }
 
@@ -1442,6 +1444,7 @@ public actor LinuxGuestRegistry {
         guard startingEnvironments.insert(environmentID).inserted else {
             throw LinuxGuestError.guestBusy(environmentID: environmentID)
         }
+        startupFailures[environmentID] = nil
         pendingStops.remove(environmentID)
         var sessionRegistered = false
         var quarantinedByFailure = false
@@ -1718,6 +1721,7 @@ public actor LinuxGuestRegistry {
         // is rejected here, before any VM is created.
         if let failure = await images.linuxGuestImageVerificationFailure(id: descriptor.imageID) {
             lastErrors[environmentID] = failure
+            startupFailures[environmentID] = .init(reason: .imageVerification, imageID: descriptor.imageID)
             throw LinuxGuestError.imageNotQualified(environmentID: environmentID, reason: failure)
         }
 
@@ -1732,6 +1736,7 @@ public actor LinuxGuestRegistry {
         }
         if let failure = image.qualificationFailure(imageDirectory: imageDirectory) {
             lastErrors[environmentID] = failure
+            startupFailures[environmentID] = .init(reason: .imageVerification, imageID: descriptor.imageID)
             throw LinuxGuestError.imageNotQualified(environmentID: environmentID, reason: failure)
         }
 
@@ -1811,6 +1816,7 @@ public actor LinuxGuestRegistry {
             try await handle.start()
         } catch {
             lastErrors[environmentID] = error.localizedDescription
+            startupFailures[environmentID] = error as? LinuxGuestStartupFailure
             quarantinedByFailure = await abandonFailedStart(
                 environmentID: environmentID,
                 descriptor: bootDescriptor,

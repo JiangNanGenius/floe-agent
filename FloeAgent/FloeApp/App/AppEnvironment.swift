@@ -2965,7 +2965,13 @@ final class AppEnvironment: ObservableObject {
                     },
                     hostKeyDecision: { _ in false }
                 )
-                return try await connection.openPTY(term: term, columns: columns, rows: rows)
+                do {
+                    try Task.checkCancellation()
+                    return try await connection.openPTY(term: term, columns: columns, rows: rows)
+                } catch {
+                    await connection.close()
+                    throw error
+                }
             } catch let error as SSHConnectionError {
                 throw RemotePythonError.sshConnection(error)
             }

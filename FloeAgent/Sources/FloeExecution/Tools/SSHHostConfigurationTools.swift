@@ -1232,7 +1232,8 @@ public struct SSHVerifyHostTool: AgentTool {
 
         let startedAt = Date()
         do {
-            try await probe(profile, decision)
+            try await withSSHOperationCancellation(context.cancellation) { try await probe(profile, decision) }
+            try context.cancellation.throwIfCancelled()
             let state = await recorder.state
             let pinnedFingerprint: String? = {
                 if case .pinned(let fingerprint) = profile.hostKeyPolicy { return fingerprint }
@@ -1324,35 +1325,27 @@ public struct SSHVerifyHostTool: AgentTool {
         var detail = error.localizedDescription
         var expectedFingerprint: String?
         var receivedFingerprint: String?
+        var attemptDetails: SSHConnectionAttemptDetails?
 
         if let sshError = error as? SSHConnectionError {
-            switch sshError {
-            case .sshNotConfigured:
-                category = "configurationMissing"; stage = "configuration"; retryable = false
+            category = sshError.category.rawValue
+            stage = sshError.stage.rawValue
+            retryable = sshError.retryable
+            attemptDetails = sshError.attemptDetails
+            switch sshError.cause {
             case .hostKeyRejected:
-                category = "hostKeyRejected"; stage = "hostKeyVerification"; retryable = false
                 requiresUserAction = true
             case .hostKeyChanged(let expected, let received):
-                category = "hostKeyChanged"; stage = "hostKeyVerification"; retryable = false
                 requiresUserAction = true
                 expectedFingerprint = expected
                 receivedFingerprint = received
-            case .invalidCredential, .authenticationFailed:
-                category = "authenticationFailed"; stage = "authentication"; retryable = false
-            case .invalidHostKey:
-                category = "protocolIncompatible"; stage = "hostKeyVerification"; retryable = false
+            case .invalidCredential:
+                category = "authenticationFailed"; stage = "authentication"
             case .unsupportedKeyType:
-                category = "protocolIncompatible"; stage = "authentication"; retryable = false
-            case .connectionRefused:
-                category = "connectionRefused"; stage = "transport"
-            case .hostNotFound:
-                category = "networkUnreachable"; stage = "transport"
-            case .timedOut:
-                category = "timedOut"; stage = "transport"
-            case .networkUnreachable:
-                category = "networkUnreachable"; stage = "transport"
-            case .transport:
-                category = "transportFailed"; stage = "transport"
+                stage = "authentication"
+            case .transport where attemptDetails == nil:
+                stage = "transport"
+            default: break
             }
             detail = sshError.localizedDescription
         } else if error is CancellationError {
@@ -1399,6 +1392,11 @@ public struct SSHVerifyHostTool: AgentTool {
         response["hostKeyType"] = state.challenge?.keyType ?? NSNull()
         response["expectedFingerprint"] = expectedFingerprint ?? NSNull()
         response["receivedFingerprint"] = receivedFingerprint ?? NSNull()
+        if let attemptDetails {
+            response["attempts"] = attemptDetails.attempts
+            response["target"] = attemptDetails.target
+            response["authenticationStarted"] = attemptDetails.authenticationStarted
+        }
         let data = (try? JSONSerialization.data(withJSONObject: response, options: [.sortedKeys]))
             ?? Data(#"{"status":"connectionFailed"}"#.utf8)
         return ToolExecutionOutput(

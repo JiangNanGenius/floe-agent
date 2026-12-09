@@ -1,4 +1,5 @@
 import Foundation
+import Citadel
 import Testing
 @testable import FloeSSH
 
@@ -62,11 +63,7 @@ struct RemoteDeviceProfileTests {
 
     @Test("Connection failures preserve actionable authentication reasons")
     func authenticationFailureReason() {
-        let error = NSError(
-            domain: "Citadel",
-            code: 1,
-            userInfo: [NSLocalizedDescriptionKey: "Permission denied (publickey,password)"]
-        )
+        let error = SSHClientError.allAuthenticationOptionsFailed
         let normalized = SSHConnectionService.normalizedConnectionError(error, profile: profile())
 
         guard case .authenticationFailed(let user, let address) = normalized else {
@@ -85,11 +82,11 @@ struct RemoteDeviceProfileTests {
     @Test("Connection failures preserve timeout and refusal reasons")
     func transportFailureReasons() {
         let timeout = SSHConnectionService.normalizedConnectionError(
-            NSError(domain: NSPOSIXErrorDomain, code: 60),
+            POSIXError(.ETIMEDOUT),
             profile: profile()
         )
         let refused = SSHConnectionService.normalizedConnectionError(
-            NSError(domain: NSPOSIXErrorDomain, code: 61),
+            POSIXError(.ECONNREFUSED),
             profile: profile()
         )
 

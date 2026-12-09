@@ -9,6 +9,29 @@ import FloeCore
 import FloeTools
 import FloeSSH
 
+/// Bridge tool cancellation into NIO connection setup. The operation owns
+/// its result even if cancellation races with a successful connection.
+func withSSHOperationCancellation<Value: Sendable>(
+    _ cancellation: CancellationToken?, operation: @escaping @Sendable () async throws -> Value
+) async throws -> Value {
+    guard let cancellation else { return try await operation() }
+    try cancellation.throwIfCancelled()
+    try Task.checkCancellation()
+    let running = Task { try await operation() }
+    let watcher = Task {
+        do {
+            while !cancellation.isCancelled { try await Task.sleep(for: .milliseconds(50)) }
+            running.cancel()
+        } catch { return }
+    }
+    defer { watcher.cancel() }
+    return try await withTaskCancellationHandler {
+        try await running.value
+    } onCancel: {
+        running.cancel()
+    }
+}
+
 /// Executes arbitrary commands on a paired SSH host. Reuses the same
 /// session/host closures as RemotePythonService so production wires them
 /// from the shared host store; tests inject fakes.
@@ -45,7 +68,7 @@ public struct SSHCommandService: Sendable {
         if cancellation?.isCancelled == true { throw SSHExecError.cancelled }
 
         let resolvedID = try await resolveHostID(hostID)
-        let session = try await makeSession(hostID: resolvedID)
+        let session = try await makeSession(hostID: resolvedID, cancellation: cancellation)
         do {
             let result = try await session.execute(
                 command,
@@ -70,7 +93,7 @@ public struct SSHCommandService: Sendable {
         cancellation: CancellationToken? = nil
     ) async throws -> RemoteTargetInspection {
         let resolvedID = try await resolveHostID(hostID)
-        let session = try await makeSession(hostID: resolvedID)
+        let session = try await makeSession(hostID: resolvedID, cancellation: cancellation)
         do {
             let inspection = try await inspectTarget(
                 using: session,
@@ -157,7 +180,30 @@ public struct SSHCommandService: Sendable {
         maxOutputBytes: Int,
         cancellation: CancellationToken? = nil
     ) async throws -> RoutedSSHResult {
-        let inspection = try await inspectTarget(hostID: hostID, cancellation: cancellation)
+        try cancellation?.throwIfCancelled()
+        let resolvedID = try await resolveHostID(hostID)
+        let session = try await makeSession(hostID: resolvedID, cancellation: cancellation)
+        do {
+            let inspection = try await inspectTarget(using: session, hostID: resolvedID, cancellation: cancellation)
+            let result = try await routeCommand(command, using: session, inspection: inspection, mode: mode,
+                containerNetwork: containerNetwork, taskID: taskID, networkChangePlan: networkChangePlan,
+                networkRollbackCommand: networkRollbackCommand, timeout: timeout,
+                maxOutputBytes: maxOutputBytes, cancellation: cancellation)
+            await closeOwnedSession(session)
+            return result
+        } catch {
+            await closeOwnedSession(session)
+            throw error
+        }
+    }
+
+    private func routeCommand(
+        _ command: String, using session: any RemotePythonSession, inspection: RemoteTargetInspection,
+        mode: RemoteExecutionMode, containerNetwork: Bool, taskID: UUID, networkChangePlan: String?,
+        networkRollbackCommand: String?, timeout: TimeInterval, maxOutputBytes: Int, cancellation: CancellationToken?
+    ) async throws -> RoutedSSHResult {
+        try cancellation?.throwIfCancelled()
+        try Task.checkCancellation()
         let effectiveMode: RemoteExecutionMode
         switch mode {
         case .automatic:
@@ -236,18 +282,16 @@ public struct SSHCommandService: Sendable {
                 networkEnabled: containerNetwork,
                 taskID: taskID
             )
-            let result = try await run(
-                command: wrapped,
-                hostID: inspection.hostID,
+            let result = try await session.execute(
+                wrapped,
                 timeout: timeout,
                 maxOutputBytes: maxOutputBytes,
                 cancellation: cancellation
             )
             return RoutedSSHResult(inspection: inspection, mode: effectiveMode, result: result)
         }
-        let result = try await run(
-            command: command,
-            hostID: inspection.hostID,
+        let result = try await session.execute(
+            command,
             timeout: timeout,
             maxOutputBytes: maxOutputBytes,
             cancellation: cancellation
@@ -261,12 +305,25 @@ public struct SSHCommandService: Sendable {
         throw RemotePythonError.noHostConfigured
     }
 
-    private func makeSession(hostID: UUID) async throws -> any RemotePythonSession {
+    private func makeSession(hostID: UUID, cancellation: CancellationToken? = nil) async throws -> any RemotePythonSession {
         guard try await hostResolver(hostID) != nil else {
             throw RemotePythonError.hostNotFound(hostID)
         }
-        do { return try await sessionFactory(hostID) }
+        do {
+            let session = try await withSSHOperationCancellation(cancellation) { try await sessionFactory(hostID) }
+            do {
+                try cancellation?.throwIfCancelled()
+                try Task.checkCancellation()
+                return session
+            } catch {
+                await closeOwnedSession(session)
+                throw error
+            }
+        }
+        catch is CancellationError { throw FloeError.cancelled }
+        catch FloeError.cancelled { throw FloeError.cancelled }
         catch let error as RemotePythonError { throw error }
+        catch let error as SSHConnectionError { throw RemotePythonError.sshConnection(error) }
         catch {
             throw RemotePythonError.connectionFailed(SecretRedactor.redact(error.localizedDescription))
         }

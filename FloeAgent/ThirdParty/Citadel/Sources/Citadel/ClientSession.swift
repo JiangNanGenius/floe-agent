@@ -73,18 +73,22 @@ final class ClientHandshakeHandler: ChannelInboundHandler, Sendable {
         promise.futureResult
     }
 
-    init(eventLoop: EventLoop, loginTimeout: TimeAmount) {
+    init(eventLoop: EventLoop, loginTimeout: TimeAmount?) {
         let promise = eventLoop.makePromise(of: Void.self)
         self.promise = promise
 
-        eventLoop.scheduleTask(deadline: .now() + loginTimeout) {
-            promise.fail(ChannelError.connectTimeout(loginTimeout))
+        if let loginTimeout {
+            eventLoop.scheduleTask(deadline: .now() + loginTimeout) {
+                promise.fail(ChannelError.connectTimeout(loginTimeout))
+            }
         }
     }
 
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
         if event is UserAuthSuccessEvent {
             self.promise.succeed(())
+        } else if let event = event as? ChannelEvent, case .inputClosed = event {
+            self.promise.fail(ChannelError.eof)
         }
     }
 
@@ -93,8 +97,7 @@ final class ClientHandshakeHandler: ChannelInboundHandler, Sendable {
     }
     
     deinit {
-        struct Disconnected: Error {}
-        self.promise.fail(Disconnected())
+        self.promise.fail(ChannelError.eof)
     }
 }
 
@@ -165,9 +168,10 @@ final class SSHClientSession: Sendable {
     static func addHandlers(
         on channel: Channel,
         inboundChannelHandler: SSHClientInboundChannelHandler,
-        settings: SSHClientSettings
+        settings: SSHClientSettings,
+        handshake: ClientHandshakeHandler? = nil
     ) -> EventLoopFuture<Void> {
-        let handshakeHandler = ClientHandshakeHandler(
+        let handshakeHandler = handshake ?? ClientHandshakeHandler(
             eventLoop: channel.eventLoop,
             loginTimeout: .seconds(10)
         )

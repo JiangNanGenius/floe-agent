@@ -46,10 +46,14 @@ enum LinuxLifecycleRendering {
     }
 
     static func failure(status: String, error: Error) -> String {
-        "status=\(status)\n\(error.localizedDescription)"
+        var summary = "status=\(status)\n\(error.localizedDescription)"
+        if let failure = error as? LinuxGuestStartupFailure, let json = encode(failure) {
+            summary += "\nstartupFailure=\(json)"
+        }
+        return summary
     }
 
-    static func encode(_ receipt: LinuxGuestLifecycleReceipt) -> String? {
+    static func encode(_ receipt: some Encodable) -> String? {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         guard let data = try? encoder.encode(receipt) else { return nil }
@@ -110,6 +114,8 @@ enum LinuxLifecycleToolSupport {
             )
         } catch let pending as LinuxGuestImageUpgradePending where allowDeferredStartup {
             throw ToolPreDispatchRetry(expectedLinuxImageID: pending.currentImageID)
+        } catch is CancellationError {
+            return ToolExecutionOutput(digesting: "status=cancelled", exitStatus: 130)
         } catch FloeError.cancelled {
             return ToolExecutionOutput(digesting: "status=cancelled", exitStatus: 130)
         } catch let error as LinuxGuestLifecycleError {

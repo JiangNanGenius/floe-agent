@@ -479,6 +479,15 @@ struct ExecutionEnvironmentView: View {
             } label: { Label("execution.runtime.manage", systemImage: "ellipsis.circle") }
             .disabled(linuxBusy || linuxImageModel?.running == true || packageJobs.running.contains("linux-runtime-reset"))
         }
+        if let failure = linuxGuestStatus?.startupFailure {
+            DisclosureGroup(FloeL10n.bilingual(chinese: "启动诊断", english: "Startup Diagnostics")) {
+                let encoder = JSONEncoder()
+                let diagnostic = (try? encoder.encode(failure)).map { String(decoding: $0, as: UTF8.self) }
+                Text(verbatim: diagnostic ?? failure.reason.rawValue)
+                    .font(.caption.monospaced())
+                    .textSelection(.enabled)
+            }
+        }
         if let environmentID = linuxEnvironmentID, let status = linuxGuestStatus, status.running {
             LabeledContent("environment.backend.status", value: String(localized: "environment.backend.status.running"))
             if let network = status.networkStatus {

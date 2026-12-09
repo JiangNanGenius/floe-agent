@@ -1457,6 +1457,50 @@ public enum LinuxGuestNetworkStatus: String, Sendable, Equatable, CaseIterable {
 }
 
 /// Runtime status for diagnostics and honest UI states.
+public struct LinuxGuestStartupFailure: Error, LocalizedError, Sendable, Equatable, Codable {
+    public enum Reason: String, Sendable, Codable {
+        case imageVerification, engineStartup, bootFailed, controlInterrupted
+        case noResponse, incompleteResponse, rejectedResponse, malformedResponse, protocolMismatch
+    }
+
+    public enum BootStage: String, Sendable, Codable {
+        case proc, sys, dev, devpts, memoryOnlinePolicy, kernelModule, disk
+        case bindBase, readonlyBase, controlTTY, other, ready
+    }
+
+    public let reason: Reason
+    public let imageID: String
+    public var attempt: Int?
+    public var bootID: UUID?
+    public var generation: UInt64?
+    public var bootStage: BootStage?
+    public var reportedProtocol: Int?
+    public var responseExit: Int32?
+    public var engineCode: Int32?
+    public var stopConfirmed: Bool?
+    public var bootArtifactSHA256: [String: String]?
+    public var vcpus: Int?
+    public var memoryMiB: Int?
+    public var gpuMemoryMiB: Int?
+
+    public var errorDescription: String? {
+        switch reason {
+        case .imageVerification:
+            FloeL10n.bilingual(chinese: "Linux 镜像校验失败。请在‘管理运行环境’中修复镜像。", english: "Linux image verification failed. Repair the image in Manage Runtime Environment.")
+        case .engineStartup, .bootFailed:
+            FloeL10n.bilingual(chinese: "Linux 启动失败。请查看启动诊断。", english: "Linux failed to boot. See the startup diagnostics for details.")
+        case .controlInterrupted:
+            FloeL10n.bilingual(chinese: "Linux 启动时连接中断。请重试启动。", english: "The connection to Linux closed during startup. Try starting it again.")
+        case .noResponse:
+            FloeL10n.bilingual(chinese: "Linux 启动超时。请重试启动。", english: "Linux did not respond before the startup deadline. Try starting it again.")
+        case .incompleteResponse, .rejectedResponse, .malformedResponse:
+            FloeL10n.bilingual(chinese: "Linux 未能完成启动确认。请查看启动诊断。", english: "Linux did not complete its startup check. See the startup diagnostics for details.")
+        case .protocolMismatch:
+            FloeL10n.bilingual(chinese: "当前 Linux 镜像与此版本不兼容。请在‘管理运行环境’中检查镜像更新。", english: "This Linux image is incompatible with the app. Check for an image update in Manage Runtime Environment.")
+        }
+    }
+}
+
 public struct LinuxGuestStatus: Sendable, Equatable {
     public var environmentID: String
     public var running: Bool
@@ -1495,6 +1539,8 @@ public struct LinuxGuestStatus: Sendable, Equatable {
     /// Recorded disk-recovery exclusion, independent of whether Linux is
     /// powered on. nil means the backend cannot inspect this fact.
     public var diskRepairRequired: Bool?
+    /// Structured startup evidence, separate from image and disk repair state.
+    public var startupFailure: LinuxGuestStartupFailure?
 
     public init(
         environmentID: String,
@@ -1512,7 +1558,8 @@ public struct LinuxGuestStatus: Sendable, Equatable {
         networkStatus: LinuxGuestNetworkStatus? = nil,
         diskResizeFailure: String? = nil,
         queuedGuestCount: Int? = nil,
-        diskRepairRequired: Bool? = nil
+        diskRepairRequired: Bool? = nil,
+        startupFailure: LinuxGuestStartupFailure? = nil
     ) {
         self.environmentID = environmentID
         self.running = running
@@ -1530,6 +1577,7 @@ public struct LinuxGuestStatus: Sendable, Equatable {
         self.diskResizeFailure = diskResizeFailure
         self.queuedGuestCount = queuedGuestCount
         self.diskRepairRequired = diskRepairRequired
+        self.startupFailure = startupFailure
     }
 }
 

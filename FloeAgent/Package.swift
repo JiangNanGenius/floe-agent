@@ -519,6 +519,7 @@ let package = Package(
                 .product(name: "NIOFoundationCompat", package: "swift-nio"),
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
                 .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOPosix", package: "swift-nio"),
                 .product(name: "NIOSSH", package: "swift-nio-ssh"),
                 .product(name: "Crypto", package: "swift-crypto")
             ],
@@ -845,7 +846,9 @@ let package = Package(
 
         .testTarget(
             name: "FloeSSHTests",
-            dependencies: ["FloeSSH"],
+            dependencies: ["FloeSSH", "FloePersistence", .product(name: "Citadel", package: "Citadel"),
+                .product(name: "Crypto", package: "swift-crypto"), .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOPosix", package: "swift-nio"), .product(name: "NIOSSH", package: "swift-nio-ssh")],
             path: "Tests/FloeSSHTests",
             swiftSettings: [
                 .swiftLanguageMode(.v6),

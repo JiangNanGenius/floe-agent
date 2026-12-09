@@ -1773,9 +1773,6 @@ public actor LinuxGuestCommandChannel {
         return routerGeneration
     }
 
-    /// Read-only negotiated payload for typed control clients.
-    var negotiatedRunnerCapabilityPayload: String? { negotiatedCapabilities }
-
     /// The HELLO argument the next negotiation advertises, nil when no
     /// handler is installed (or its argument is empty).
     var advertisedHostRequestArgument: String? {
@@ -1802,7 +1799,6 @@ public actor LinuxGuestCommandChannel {
         negotiationTask = task
         defer { negotiationTask = nil }
         _ = try await task.value
-        negotiated = true
     }
 
     /// One HELLO attempt's outcome. `unanswered` keeps whatever the attempt's
@@ -1810,7 +1806,7 @@ public actor LinuxGuestCommandChannel {
     /// previous single-send probe.
     private enum HelloAttemptOutcome {
         case answered(exit: Int32, capabilities: String?, protocolVersion: Int?)
-        case unanswered(capabilities: String?, protocolVersion: Int?)
+        case unanswered(capabilities: String?)
     }
 
     /// How long one HELLO attempt waits before the probe re-sends it. A guest
@@ -1833,7 +1829,79 @@ public actor LinuxGuestCommandChannel {
         timeout: TimeInterval = 10,
         requireCurrentProtocol: Bool = false
     ) async throws -> String? {
-        guard !closed else {
+        switch try await exchangeHello(timeout: timeout) {
+        case .answered(exit: 0, capabilities: let payload?, protocolVersion: let version)
+            where !requireCurrentProtocol || (version ?? 0) >= LinuxGuestFraming.requiredProtocol:
+            negotiatedCapabilities = payload
+            if requireCurrentProtocol { negotiated = true }
+            return payload
+        case .answered(_, let payload, _) where requireCurrentProtocol,
+             .unanswered(let payload) where requireCurrentProtocol:
+            throw LinuxGuestError.runnerUpgradeRequired(
+                required: "protocol \(LinuxGuestFraming.requiredProtocol)", found: payload
+            )
+        case .answered:
+            return nil
+        case .unanswered(let payload):
+            return payload
+        }
+    }
+
+    /// The supervisor carries project ownership. A CAPS frame alone cannot
+    /// establish that this boot's control channel is ready to own projects.
+    private var supervisorCapabilities: LinuxGuestProjectSupervisorCapabilities?
+    private var supervisorNegotiationTask: Task<LinuxGuestProjectSupervisorCapabilities, Error>?
+
+    func ensureSupervisorNegotiated(timeout: TimeInterval) async throws -> LinuxGuestProjectSupervisorCapabilities {
+        try Task.checkCancellation()
+        guard !closed, !consoleOutputEnded else { throw LinuxGuestSupervisorHandshakeFailure.consoleInterrupted }
+        if let supervisorCapabilities { return supervisorCapabilities }
+        if let supervisorNegotiationTask {
+            let capabilities = try await supervisorNegotiationTask.value
+            try Task.checkCancellation()
+            return capabilities
+        }
+        // Allow a startup caller to cancel its own negotiation promptly.
+        let probe = Task { try await probeSupervisorCapabilities(timeout: timeout) }
+        supervisorNegotiationTask = probe
+        defer { supervisorNegotiationTask = nil }
+        return try await withTaskCancellationHandler {
+            try await probe.value
+        } onCancel: {
+            probe.cancel()
+        }
+    }
+
+    private func probeSupervisorCapabilities(timeout: TimeInterval) async throws -> LinuxGuestProjectSupervisorCapabilities {
+        let outcome: HelloAttemptOutcome
+        do {
+            outcome = try await exchangeHello(timeout: timeout)
+        } catch LinuxGuestError.consoleUnavailable {
+            throw LinuxGuestSupervisorHandshakeFailure.consoleInterrupted
+        }
+        guard !closed, !consoleOutputEnded else { throw LinuxGuestSupervisorHandshakeFailure.consoleInterrupted }
+        switch outcome {
+        case .unanswered(let payload):
+            throw payload == nil ? LinuxGuestSupervisorHandshakeFailure.noResponse : .incompleteResponse
+        case .answered(let exit, let payload, let version):
+            guard exit >= 0 else { throw LinuxGuestSupervisorHandshakeFailure.malformedResponse }
+            guard exit == 0 else { throw LinuxGuestSupervisorHandshakeFailure.rejected(exit) }
+            if let version, version != LinuxGuestProjectSupervisor.requiredProtocol {
+                throw LinuxGuestSupervisorHandshakeFailure.protocolMismatch(version)
+            }
+            guard let payload, let caps = LinuxGuestProjectSupervisor.parseCapabilities(payload) else {
+                throw LinuxGuestSupervisorHandshakeFailure.malformedResponse
+            }
+            negotiatedCapabilities = payload
+            negotiated = true
+            supervisorCapabilities = caps
+            return caps
+        }
+    }
+
+    private func exchangeHello(timeout: TimeInterval) async throws -> HelloAttemptOutcome {
+        let generation = routerGeneration
+        guard !closed, !consoleOutputEnded else {
             throw LinuxGuestError.consoleUnavailable("the guest channel is closed")
         }
         try await ensureRouter()
@@ -1851,7 +1919,10 @@ public actor LinuxGuestCommandChannel {
             // A cancelled caller must not open another attempt: fail with the
             // cancellation before the HELLO write (no token is registered for
             // this iteration yet, so nothing leaks).
-            if Task.isCancelled { throw CancellationError() }
+            try Task.checkCancellation()
+            guard generation == routerGeneration, !closed, !consoleOutputEnded else {
+                throw LinuxGuestError.consoleUnavailable("the guest console changed during capability negotiation")
+            }
             let remaining = ContinuousClock.now.duration(to: deadline)
             if remaining <= .zero { break }
             let window = min(remaining, .seconds(Self.helloRetryInterval))
@@ -1871,38 +1942,18 @@ public actor LinuxGuestCommandChannel {
                 throw error
             }
             unregisterToken(token)
+            try Task.checkCancellation()
+            guard generation == routerGeneration, !closed else {
+                throw LinuxGuestError.consoleUnavailable("the guest console changed during capability negotiation")
+            }
             switch outcome {
-            case .unanswered(let capabilities, _):
+            case .unanswered(let capabilities):
                 lastSeenCapabilities = capabilities ?? lastSeenCapabilities
-                continue
-            case .answered(let exit, let capabilities, let protocolVersion):
-                guard exit == 0, let capabilities else {
-                    if requireCurrentProtocol {
-                        throw LinuxGuestError.runnerUpgradeRequired(
-                            required: "protocol \(LinuxGuestFraming.requiredProtocol)",
-                            found: capabilities
-                        )
-                    }
-                    return nil
-                }
-                if requireCurrentProtocol,
-                   (protocolVersion ?? 0) < LinuxGuestFraming.requiredProtocol {
-                    throw LinuxGuestError.runnerUpgradeRequired(
-                        required: "protocol \(LinuxGuestFraming.requiredProtocol)",
-                        found: capabilities
-                    )
-                }
-                negotiatedCapabilities = capabilities
-                return capabilities
+            case .answered:
+                return outcome
             }
         }
-        if requireCurrentProtocol {
-            throw LinuxGuestError.runnerUpgradeRequired(
-                required: "protocol \(LinuxGuestFraming.requiredProtocol)",
-                found: lastSeenCapabilities
-            )
-        }
-        return lastSeenCapabilities
+        return .unanswered(capabilities: lastSeenCapabilities)
     }
 
     /// One bounded HELLO attempt. A silent guest must not hang the probe: the
@@ -1915,9 +1966,17 @@ public actor LinuxGuestCommandChannel {
         arguments: [String],
         window: Duration
     ) async throws -> HelloAttemptOutcome {
-        try await send([LinuxGuestFraming.controlLine("HELLO", token: token, arguments: arguments)])
-        var parser = LinuxGuestFraming.ControlParser(token: token)
         let deadline = ContinuousClock.now.advanced(by: window)
+        let frame = LinuxGuestFraming.controlLine("HELLO", token: token, arguments: arguments)
+        let sent = try await withThrowingTaskGroup(of: Bool.self) { group in
+            group.addTask { try await self.send([frame]); return true }
+            group.addTask { try await ContinuousClock().sleep(until: deadline); return false }
+            defer { group.cancelAll() }
+            return try await group.next() ?? false
+        }
+        try Task.checkCancellation()
+        guard sent else { return .unanswered(capabilities: nil) }
+        var parser = LinuxGuestFraming.ControlParser(token: token)
         while true {
             // A cancelled caller must leave the attempt now, not parse another
             // chunk: the probe is over and every later step would only prolong
@@ -1948,7 +2007,7 @@ public actor LinuxGuestCommandChannel {
                 )
             }
         }
-        return .unanswered(capabilities: parser.capabilities, protocolVersion: parser.protocolVersion)
+        return .unanswered(capabilities: parser.capabilities)
     }
 
     /// Waits for one console chunk but never longer than `timeout`; the
@@ -2102,6 +2161,7 @@ public actor LinuxGuestCommandChannel {
         await acquireSend()
         defer { releaseSend() }
         for frame in frames {
+            try Task.checkCancellation()
             try await transport.write(Array(frame))
         }
     }
@@ -2110,6 +2170,7 @@ public actor LinuxGuestCommandChannel {
     /// concurrent callers would each start a router and both iterate the
     /// same AsyncStream, splitting frames between two consumers.
     private var routerStarting = false
+    private var consoleOutputEnded = false
 
     /// Starts the single long-lived console router. Exactly one reader ever
     /// iterates the transport stream; concurrent callers wait for it.
@@ -2119,7 +2180,7 @@ public actor LinuxGuestCommandChannel {
             if closed {
                 throw LinuxGuestError.consoleUnavailable("the guest channel is closed")
             }
-            try? await Task.sleep(for: .milliseconds(2))
+            try await Task.sleep(for: .milliseconds(2))
         }
         if consoleReader != nil { return }
         routerStarting = true
@@ -2441,6 +2502,7 @@ public actor LinuxGuestCommandChannel {
     }
 
     private func routerDidFinish() async {
+        consoleOutputEnded = true
         let streams = tokenStreams
         tokenStreams.removeAll()
         for (_, stream) in streams {
@@ -3207,6 +3269,7 @@ public actor LinuxGuestCommandChannel {
         legacySerialMode = true
         negotiated = false
         negotiatedCapabilities = nil
+        supervisorCapabilities = nil
     }
 
     /// Returns to protocol-3 mode after the guest rebooted into the new
@@ -3225,6 +3288,8 @@ public actor LinuxGuestCommandChannel {
         sectionOwner = nil
         routerDiagnosticsState = RouterDiagnostics()
         negotiatedCapabilities = nil
+        negotiated = false
+        supervisorCapabilities = nil
         // Reboot boundary: host work captured before the reset belongs to the
         // old boot's tokens and its reply must never be written into the new
         // runner's console. The generation bump makes a completion that is
