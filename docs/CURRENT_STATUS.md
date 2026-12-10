@@ -3,6 +3,12 @@
 
 这是带核实日期的渠道快照。各渠道独立更新；源码版本、公开下载、Apple 审核与测试组可用性分别核对。 / This is a dated channel snapshot. Source versions, public downloads, Apple review and beta-group availability are separate states.
 
+2026-12-10（UTC）核实，内部 TestFlight 的 Floe QA 可安装 1.8.96（417）。本版支持从设置直接启动共享 Linux，改进慢启动等待与任务接续。 / On December 10, 2026 (UTC), Floe QA availability was verified for 1.8.96 (417). This build adds shared Linux startup from Settings and improves slow startup and task recovery. [417 交付记录 / Delivery](releases/builds/FLOE_1.8.96_BUILD417_DELIVERY.md)
+
+417 已加入现有 `publictest1` 并提交 Beta 审核，Apple 状态为「等待 Beta 审核」，审核通过后的自动通知已启用。 / Build 417 is attached to publictest1 and awaiting external TestFlight review. Automatic notification is enabled. [Apple 状态 / Apple readback](https://github.com/JiangNanGenius/floe-agent/actions/runs/48582870702)
+
+## 2026-12-10 TestFlight 快照 / TestFlight snapshot
+
 2026-12-10（UTC）核实，内部 TestFlight 的 Floe QA 可安装 1.8.95（416）。本版改进 Linux 启动诊断、恢复及 SSH 连接。 / On December 10, 2026 (UTC), Floe QA availability was verified for 1.8.95 (416). The build improves Linux startup diagnostics, recovery, and SSH connections. [416 交付记录 / Delivery](releases/builds/FLOE_1.8.95_BUILD416_DELIVERY.md)
 
 416 已加入现有 `publictest1` 并提交 Beta 审核，Apple 状态为「等待 Beta 审核」，已启用审核通过后的自动通知。 / Build 416 is attached to publictest1 and awaiting external TestFlight review. Automatic notification is enabled. [Apple 状态 / Apple readback](https://github.com/JiangNanGenius/floe-agent/actions/runs/48475468689)
