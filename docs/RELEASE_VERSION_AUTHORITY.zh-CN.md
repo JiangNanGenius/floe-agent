@@ -1,9 +1,9 @@
-<!-- docs-updated: 2026-12-06 -->
+<!-- docs-updated: 2026-12-10 -->
 # iOS 发布版本依据
 
 本文是 iOS／iPadOS 下一版版本选择的唯一维护入口；各渠道实际交付状态见[当前状态](CURRENT_STATUS.md)与[逐版交付记录](releases/README.md)。Android 版本独立管理。
 
-**最近已核验的 iOS 内部构建为 1.8.94（415）。** Apple 确认可在 Floe QA 安装。公开测试组 `publictest1` 已送审，等待 Apple Beta 审核。 [415 交付记录](releases/builds/FLOE_1.8.94_BUILD415_DELIVERY.md)
+**最近已核验的 iOS 内部构建为 1.8.95（416）。** Apple 确认可在 Floe QA 安装。公开测试组 `publictest1` 已送审，等待 Apple Beta 审核。 [416 交付记录](releases/builds/FLOE_1.8.95_BUILD416_DELIVERY.md)
 
 ## 依据与判定
 
@@ -12,6 +12,8 @@
 标签、源提交、候选目录、版本说明、构建／归档成功和签名流程启动，都不能单独证明上传、审核通过或可安装。不得从最高标签自动推算下一版，也不得把未交付尝试称为上一已交付版本。
 
 ## 本轮版本记录
+
+1.8.95（416）固定于 `e771fa81274b80bc35a05cde45a87f4300965963`／`v1.8.95`。本版改进 Linux 启动诊断、恢复及 SSH 连接。Apple 已确认 Floe QA 可安装，现有 `publictest1` 已送审且启用审核通过后的自动通知。 [416 交付记录](releases/builds/FLOE_1.8.95_BUILD416_DELIVERY.md)
 
 1.8.94（415）固定于 `f6428093241f60cbbc22736eb0ada604f52dac73`／`v1.8.94`。本版新增 Google Vertex AI Search 和 Jina Search。Apple 已确认 Floe QA 可安装，现有 `publictest1` 已送审且启用审核通过后的自动通知。 [415 交付记录](releases/builds/FLOE_1.8.94_BUILD415_DELIVERY.md)
 

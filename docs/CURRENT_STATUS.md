@@ -1,11 +1,19 @@
-<!-- docs-updated: 2026-12-06 -->
+<!-- docs-updated: 2026-12-10 -->
 # 当前版本与验证状态 / Current release and verification status
 
 这是带核实日期的渠道快照。各渠道独立更新；源码版本、公开下载、Apple 审核与测试组可用性分别核对。 / This is a dated channel snapshot. Source versions, public downloads, Apple review and beta-group availability are separate states.
 
+2026-12-10（UTC）核实，内部 TestFlight 的 Floe QA 可安装 1.8.95（416）。本版改进 Linux 启动诊断、恢复及 SSH 连接。 / On December 10, 2026 (UTC), Floe QA availability was verified for 1.8.95 (416). The build improves Linux startup diagnostics, recovery, and SSH connections. [416 交付记录 / Delivery](releases/builds/FLOE_1.8.95_BUILD416_DELIVERY.md)
+
+416 已加入现有 `publictest1` 并提交 Beta 审核，Apple 状态为「等待 Beta 审核」，已启用审核通过后的自动通知。 / Build 416 is attached to publictest1 and awaiting external TestFlight review. Automatic notification is enabled. [Apple 状态 / Apple readback](https://github.com/JiangNanGenius/floe-agent/actions/runs/48475468689)
+
+## 2026-12-06 TestFlight 快照 / TestFlight snapshot
+
 2026-12-06 核实，内部 TestFlight 的 Floe QA 可安装 1.8.94（415）。本版新增 Google Vertex AI Search 和 Jina Search。 / On December 6, 2026, Floe QA availability was verified for 1.8.94 (415). The build adds Google Vertex AI Search and Jina Search. [415 交付记录 / Delivery](releases/builds/FLOE_1.8.94_BUILD415_DELIVERY.md)
 
 415 已加入公开测试组 `publictest1`。2026-12-06 读回为「等待 Beta 审核」，通过后自动通知。 / Build 415 is attached to publictest1 and awaiting external TestFlight review. Automatic notification was verified. [公开测试 / Public beta](https://testflight.apple.com/join/nz6qeT2J)
+
+## 其他渠道 / Other channels
 
 GitHub 无签名包和在线 Feather 源已核对至 1.8.79（400）。 / The GitHub unsigned IPA and live Feather feed have been verified for 1.8.79 (400). [GitHub Release](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.8.79)
 
