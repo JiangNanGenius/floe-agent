@@ -21,7 +21,7 @@
 
 ## 其他渠道 / Other channels
 
-GitHub 无签名包和在线 Feather 源已核对至 1.8.79（400）。 / The GitHub unsigned IPA and live Feather feed have been verified for 1.8.79 (400). [GitHub Release](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.8.79)
+GitHub 稳定最新版和在线 Feather 源均已核对至 **1.8.96（417）**。 / GitHub Latest and the live Feather feed both point to the verified unsigned IPA for **1.8.96 (417)**. [GitHub Release](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.8.96) · [补发记录 / Backfill](releases/repairs/FLOE_GITHUB_RELEASE_BACKFILL_20261210.md)
 
 1.8.72（393）于 2026-11-23 带新版 iPad 宣传图重新提交 App Store 正式审核，当日回读为「等待审核」，设置为审核通过后自动发布。 / Build 393 was submitted again on 2026-11-23 with the updated iPad screenshot. Apple reported Waiting for Review that day, with automatic release after approval. [审核记录 / Review](releases/builds/FLOE_1.8.72_BUILD393_DELIVERY.md#app-store-正式审核)
 

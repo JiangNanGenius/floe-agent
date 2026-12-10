@@ -16,3 +16,7 @@
 ## 公开 TestFlight
 
 2026-12-10 15:42 UTC，Apple 独立读回确认同一构建已加入现有 `publictest1`，有一条等待中的 Beta 审核提交，状态为 `WAITING_FOR_BETA_REVIEW`。审核备注和双语测试说明已核对，审核通过后的自动通知已启用。 [送审](https://github.com/JiangNanGenius/floe-agent/actions/runs/48583264624) · [Apple 独立读回](https://github.com/JiangNanGenius/floe-agent/actions/runs/48583521177) · [自动通知核验](https://github.com/JiangNanGenius/floe-agent/actions/runs/48582870702) · [公开测试入口](https://testflight.apple.com/join/nz6qeT2J)
+
+## GitHub 与 Feather / GitHub and Feather
+
+2026-12-10（UTC），GitHub 稳定最新版和在线 Feather 源指向同一公开无签名 IPA。发布工作流从封存的原始设备构建打包，回读核对了源码、资产大小和 SHA-256。 / GitHub Latest and the live Feather feed point to the same public unsigned IPA, packaged from the original device build. Source, asset size and SHA-256 were verified after publication. [GitHub Release](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.8.96) · [发布与回读 / Publication and readback](https://github.com/JiangNanGenius/floe-agent/actions/runs/48651540289)
