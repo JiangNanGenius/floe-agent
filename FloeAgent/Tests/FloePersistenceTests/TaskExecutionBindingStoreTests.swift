@@ -83,7 +83,7 @@ struct TaskExecutionBindingStoreTests: Sendable {
         let next = try await store.acceptResidentRebuild(linux, target: target,
             committedRecoveryID: recovery, notice: "Resumed on the same device")
 
-        let runs = RunStore(database: database)
+        let runs = SQLiteRunStore(database: database)
         #expect(try await runs.run(id: localRun)?.executionBinding == next)
         #expect(try await runs.run(id: remoteRun)?.executionBinding == remote)
         #expect(try await runs.run(id: unbound)?.executionBinding == nil)
@@ -116,7 +116,7 @@ struct TaskExecutionBindingStoreTests: Sendable {
         let (observed, next) = try await (startup, reset)
         #expect(observed == linux || observed == next)
         #expect(try await store.pinRetainedBinding(runID: run, conversationID: task) == next)
-        #expect(try await RunStore(database: database).run(id: run)?.executionBinding == next)
+        #expect(try await SQLiteRunStore(database: database).run(id: run)?.executionBinding == next)
         #expect(try await store.pinRetainedBinding(runID: UUID(), conversationID: task, allowMissingRun: true) == nil)
     }
 
