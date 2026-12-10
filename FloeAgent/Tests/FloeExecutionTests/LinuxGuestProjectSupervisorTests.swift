@@ -349,6 +349,59 @@ final class LinuxGuestProjectSupervisorTests: XCTestCase {
         XCTAssertEqual(failed, .kernelModule)
     }
 
+    func testRetainedDiskProgressWaitsForTheSameSupervisor() async throws {
+        let control = SupervisorTestConsole()
+        let serial = SupervisorTestConsole()
+        let supervisor = LinuxGuestProjectSupervisor(transport: control)
+        let observation = ARM64ResidentBootObservation()
+        let (extensions, signal) = AsyncStream<Void>.makeStream()
+        serial.push([Data("[ 42.0] EXT4-fs (vda): recovery complete\n".utf8)])
+        control.enqueue("HELLO") { _ in [] }
+        control.enqueue("HELLO") { supervisorCaps($0) }
+
+        let caps = try await ARM64ResidentBootObservation.waitForSupervisor(client: supervisor, serial: serial,
+            observation: observation, deadline: .now.advanced(by: .milliseconds(1500)),
+            retainedDisk: true, disk: "", previousDiskStamp: nil) { _ = signal.yield(()) }
+
+        XCTAssertEqual(caps.protocolVersion, 4)
+        XCTAssertEqual(control.writtenText.components(separatedBy: "\u{1e}FLOE-HELLO ").count - 1, 2)
+        let extended = await boundedFirst(extensions)
+        XCTAssertNotNil(extended)
+        signal.finish()
+        await supervisor.close()
+    }
+
+    func testSlowBootAllowanceRequiresRetainedDiskAndRealProgress() async {
+        let observation = ARM64ResidentBootObservation()
+        _ = await observation.consume(Data("arbitrary repeated serial output\n".utf8))
+        let quiet = await observation.canWaitForDisk(retained: true, wroteDisk: false)
+        let writes = await observation.canWaitForDisk(retained: true, wroteDisk: true)
+        let fresh = await observation.canWaitForDisk(retained: false, wroteDisk: true)
+        XCTAssertFalse(quiet)
+        XCTAssertTrue(writes)
+        XCTAssertFalse(fresh)
+        _ = await observation.consume(Data("FLOE_PROJECT_BOOT_FAILED disk\n".utf8))
+        let failed = await observation.canWaitForDisk(retained: true, wroteDisk: true)
+        XCTAssertFalse(failed)
+    }
+
+    func testCompatibilityBootRequiresAConfirmedStopAndOnlyRetriesOnce() {
+        let stopped: ARM64StopOutcome = .stopped(.stopped)
+        let retry = LinuxGuestStartupFailure(reason: .noResponse, imageID: "metal", attempt: 1)
+        XCTAssertEqual(ARM64ResidentBootMode.retry(after: retry, stopped: stopped, failedEarly: false,
+            accelerationEnabled: true, hasProjects: false), .compatibility)
+        XCTAssertNil(ARM64ResidentBootMode.retry(after: retry, stopped: .timeoutStillRunning, failedEarly: false,
+            accelerationEnabled: true, hasProjects: false))
+        XCTAssertNil(ARM64ResidentBootMode.retry(after: retry, stopped: stopped, failedEarly: false,
+            accelerationEnabled: true, hasProjects: true))
+        let second = LinuxGuestStartupFailure(reason: .noResponse, imageID: "metal", attempt: 2)
+        XCTAssertNil(ARM64ResidentBootMode.retry(after: second, stopped: stopped, failedEarly: false,
+            accelerationEnabled: true, hasProjects: false))
+        let mismatch = LinuxGuestStartupFailure(reason: .protocolMismatch, imageID: "metal", attempt: 1)
+        XCTAssertNil(ARM64ResidentBootMode.retry(after: mismatch, stopped: stopped, failedEarly: true,
+            accelerationEnabled: true, hasProjects: false))
+    }
+
     // MARK: PROJOPEN wire + ack
 
     func testOpenUsesChunkedWireAndReturnsConsoleOnlyAfterAck() async throws {

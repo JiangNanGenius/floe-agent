@@ -8,6 +8,22 @@ public enum LinuxSharedMachinePhase: String, Sendable, Codable {
     case poweredOff, starting, running, stopping, failed
 }
 
+/// The physical boot is shared even if no project has attached yet.
+public struct LinuxSharedStartupStatus: Sendable, Codable, Equatable {
+    public var attempt: Int?
+    public var compatibilityMode: Bool
+    public var waitingForSlowBoot: Bool
+    public var failure: LinuxGuestStartupFailure?
+
+    public init(attempt: Int? = nil, compatibilityMode: Bool = false, waitingForSlowBoot: Bool = false,
+                failure: LinuxGuestStartupFailure? = nil) {
+        self.attempt = attempt
+        self.compatibilityMode = compatibilityMode
+        self.waitingForSlowBoot = waitingForSlowBoot
+        self.failure = failure
+    }
+}
+
 public enum LinuxSharedPowerAction: String, Sendable, Codable {
     case shutdown, restart
 }
@@ -27,6 +43,7 @@ public struct LinuxSharedPowerSnapshot: Sendable, Codable {
     public var memoryMB: Int?
     public var activities: [LinuxGuestActivityDetail]
     public var activeRuns: [LinuxSharedRuntimeOwner]
+    public var startup: LinuxSharedStartupStatus?
 }
 
 public struct LinuxSharedPowerReceipt: Sendable, Codable {
@@ -67,7 +84,8 @@ public actor LinuxSharedPowerService {
         let activities = await controller.guestActivityDetails()
         return LinuxSharedPowerSnapshot(phase: phase, vcpus: resources?.vcpus,
             memoryMB: resources?.memoryMB, activities: activities,
-            activeRuns: await activeRuns(Set(activities.map(\.environmentID))))
+            activeRuns: await activeRuns(Set(activities.map(\.environmentID))),
+            startup: await controller.sharedStartupStatus())
     }
 
     public func perform(_ action: LinuxSharedPowerAction, environmentID: String,

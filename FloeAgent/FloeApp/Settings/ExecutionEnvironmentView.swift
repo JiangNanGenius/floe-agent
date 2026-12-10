@@ -18,8 +18,8 @@ import FloePersistence
 struct ExecutionEnvironmentView: View {
     @ObservedObject var center: SettingsCenter
 
-    /// Deep links from a Linux session/service notification focus one
-    /// environment instead of whichever Linux environment happens to be first.
+    /// Deep links focus project details. Machine controls use the shared
+    /// runtime and its own maintenance workspace.
     var initialEnvironmentID: String? = nil
 
     /// Explicit Linux component state for the top-level execution screen: the
@@ -67,6 +67,8 @@ struct ExecutionEnvironmentView: View {
     /// runtime owner; nil while stopped or when the backend has no device.
     @State private var sharedMemoryStatus: LinuxSharedMemoryStatus?
     @State private var sharedRuntimeRunning = false
+    @State private var sharedPhase: LinuxSharedMachinePhase?
+    @State private var sharedStartup: LinuxSharedStartupStatus?
     @State private var sharedRunningIDs: Set<String> = []
 
     enum GraphicsStatus {
@@ -100,8 +102,12 @@ struct ExecutionEnvironmentView: View {
         packageJobs.running.contains(FloePlatformServices.residentRecoveryJobID)
     }
 
+    private var sharedStartRunning: Bool {
+        packageJobs.running.contains(FloePlatformServices.sharedLinuxStartJobID) || sharedPhase == .starting
+    }
+
     private enum RuntimeRecovery: Equatable {
-        case restore, redownload, stopShared
+        case restore, redownload, stopShared([LinuxGuestActivityDetail])
         var titleKey: String {
             switch self { case .restore: "execution.runtime_reset.title"; case .redownload: "execution.runtime_redownload.title"; case .stopShared: "execution.shared.stop" }
         }
@@ -205,7 +211,6 @@ struct ExecutionEnvironmentView: View {
                     }
                     if sharedRuntimeRunning {
                         LabeledContent("execution.shared.projects", value: String(sharedRunningIDs.count))
-                        Button("execution.shared.stop", role: .destructive) { runtimeRecovery = .stopShared }
                     }
                     if sharedConfiguration != proposedSharedConfiguration
                         || (graphicsStatus == .active && sharedGPUStatus?.clamped == true) {
@@ -284,7 +289,7 @@ struct ExecutionEnvironmentView: View {
                 // the controls are removed until they take real effect.
             }
         }
-        .confirmationDialog(IDELanguageRunText.t("停止虚拟机？", "Stop virtual machine?"), isPresented: Binding(get: { stopEnvironmentID != nil }, set: { if !$0 { stopEnvironmentID = nil } })) {
+        .confirmationDialog(FloeL10n.bilingual(chinese: "关闭此工作区的 Linux 会话？", english: "Close this workspace’s Linux session?"), isPresented: Binding(get: { stopEnvironmentID != nil }, set: { if !$0 { stopEnvironmentID = nil } })) {
             Button(IDELanguageRunText.t("停止", "Stop"), role: .destructive) {
                 if let id = stopEnvironmentID { Task { await stopLinuxEnvironment(id: id) } }
                 stopEnvironmentID = nil
@@ -454,12 +459,7 @@ struct ExecutionEnvironmentView: View {
     private var linuxComponentSection: some View {
         // The card is always mounted and derives the real state itself:
         // storageInitializing/storageUnavailable render in-card with a real
-        // retry action instead of an early guard that hid every recovery
-        // control. A verified installed/running component never renders the
-        // download entry. Settings offers no manual guest start: running
-        // Python, Node or Shell prepares and leases this conversation's
-        // environment automatically, so a standalone Start control only
-        // misleads.
+        // retry action instead of hiding the shared runtime controls.
         if let model = linuxImageModel {
             LinuxImageInstallCard(
                 model: model,
@@ -479,7 +479,7 @@ struct ExecutionEnvironmentView: View {
             } label: { Label("execution.runtime.manage", systemImage: "ellipsis.circle") }
             .disabled(linuxBusy || linuxImageModel?.running == true || packageJobs.running.contains("linux-runtime-reset"))
         }
-        if let failure = linuxGuestStatus?.startupFailure {
+        if let failure = sharedStartup?.failure {
             DisclosureGroup(FloeL10n.bilingual(chinese: "启动诊断", english: "Startup Diagnostics")) {
                 let encoder = JSONEncoder()
                 let diagnostic = (try? encoder.encode(failure)).map { String(decoding: $0, as: UTF8.self) }
@@ -488,8 +488,33 @@ struct ExecutionEnvironmentView: View {
                     .textSelection(.enabled)
             }
         }
-        if let environmentID = linuxEnvironmentID, let status = linuxGuestStatus, status.running {
+        if sharedRuntimeRunning {
             LabeledContent("environment.backend.status", value: String(localized: "environment.backend.status.running"))
+            if sharedStartup?.compatibilityMode == true {
+                Label(FloeL10n.bilingual(chinese: "当前为兼容模式，图形与视频加速已停用。",
+                                        english: "Compatibility mode is active. Graphics and video acceleration are off."),
+                      systemImage: "info.circle")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            Button("execution.shared.stop", systemImage: "stop", role: .destructive) {
+                Task { await confirmSharedStop() }
+            }
+            .disabled(linuxBusy)
+        } else if sharedStartRunning {
+            if sharedStartup?.waitingForSlowBoot == true {
+                ProgressView(FloeL10n.bilingual(chinese: "检测到启动进展，继续等待…", english: "Linux is making progress. Waiting for it to start…"))
+            } else if sharedStartup?.attempt == 2, sharedStartup?.compatibilityMode == true {
+                ProgressView(FloeL10n.bilingual(chinese: "正在尝试兼容启动…", english: "Trying a compatibility startup…"))
+            } else {
+                ProgressView(FloeL10n.bilingual(chinese: "正在启动 Linux…", english: "Starting Linux…"))
+            }
+        } else if sharedConfiguration != nil, sharedPhase != .stopping {
+            Button("environment.backend.start", systemImage: "play") {
+                Task { await startLinuxEnvironment() }
+            }
+            .disabled(linuxBusy || linuxImageModel?.running == true)
+        }
+        if let environmentID = linuxEnvironmentID, let status = linuxGuestStatus, status.running {
             if let network = status.networkStatus {
                 LabeledContent("environment.backend.network", value: networkLabel(network))
             }
@@ -521,36 +546,50 @@ struct ExecutionEnvironmentView: View {
                     .foregroundStyle(FloeTheme.pending)
                     .textSelection(.enabled)
             }
-            Button("environment.backend.stop", systemImage: "stop") {
-                Task {
-                    let terminalIDs = await center.environment.shellSessionCenter.activeSessionIDs(environmentID: environmentID)
-                    let count = terminalIDs.count
-                    let jobs = (try? await BackgroundJobStore(database: center.environment.database).jobs(environmentID: environmentID, targetTool: "exec.localService")) ?? []
-                    let services = jobs.filter { !$0.state.isTerminal }.count
-                    stopImpact = FloeL10n.l("app.execution_environment_view.this_stops_terminals_web_services", count, services)
-                    let serviceNames = jobs.filter { !$0.state.isTerminal }.map { job in
-                        (try? JSONDecoder().decode(LocalServiceTool.Arguments.self, from: job.payloadJSON))?.entry ?? String(job.id.uuidString.prefix(8))
-                    }
-                    let affected = terminalIDs.map { "Terminal " + String($0.prefix(8)) } + serviceNames
-                    if !affected.isEmpty { stopImpact += "\n\n" + affected.joined(separator: "\n") }
-                    stopEnvironmentID = environmentID
+            if environmentID == initialEnvironmentID, environmentID != EnvironmentRegistry.sharedContainerID {
+                Button {
+                    Task { await confirmSessionStop(environmentID: environmentID) }
+                } label: {
+                    Label(FloeL10n.bilingual(chinese: "关闭此会话", english: "Close this session"), systemImage: "stop")
                 }
+                .disabled(linuxBusy)
             }
-            .disabled(linuxBusy)
         }
         if packageJobs.running.contains("linux-runtime-reset") {
             ProgressView("execution.runtime_reset.progress")
-        } else if linuxBusy { ProgressView("environment.backend.checking") }
+        } else if linuxBusy && !sharedStartRunning { ProgressView("environment.backend.checking") }
         if let runtimeRecoveryNotice {
             Label(runtimeRecoveryNotice, systemImage: "checkmark.circle")
                 .font(.footnote).foregroundStyle(.secondary)
         }
-        if let linuxError, !runtimeRecoveryRunning {
-            Label(linuxError, systemImage: "exclamationmark.triangle")
+        if !sharedStartRunning, !runtimeRecoveryRunning,
+           let message = linuxError ?? sharedStartup?.failure?.localizedDescription {
+            Label(message, systemImage: "exclamationmark.triangle")
                 .font(.caption)
                 .foregroundStyle(FloeTheme.destructive)
                 .textSelection(.enabled)
         }
+    }
+
+    @MainActor private func confirmSharedStop() async {
+        guard !linuxBusy, let service = center.environment.linuxGuestService else { return }
+        let observed = await service.guestActivityDetails()
+        guard !linuxBusy, sharedRuntimeRunning else { return }
+        runtimeRecovery = .stopShared(observed)
+    }
+
+    @MainActor private func confirmSessionStop(environmentID: String) async {
+        let terminalIDs = await center.environment.shellSessionCenter.activeSessionIDs(environmentID: environmentID)
+        let jobs = (try? await BackgroundJobStore(database: center.environment.database)
+            .jobs(environmentID: environmentID, targetTool: "exec.localService")) ?? []
+        let services = jobs.filter { !$0.state.isTerminal }
+        stopImpact = FloeL10n.l("app.execution_environment_view.this_stops_terminals_web_services", terminalIDs.count, services.count)
+        let serviceNames = services.map { job in
+            (try? JSONDecoder().decode(LocalServiceTool.Arguments.self, from: job.payloadJSON))?.entry ?? String(job.id.uuidString.prefix(8))
+        }
+        let affected = terminalIDs.map { "Terminal " + String($0.prefix(8)) } + serviceNames
+        if !affected.isEmpty { stopImpact += "\n\n" + affected.joined(separator: "\n") }
+        stopEnvironmentID = environmentID
     }
 
     @MainActor private func performRuntimeRecovery(_ action: RuntimeRecovery) async {
@@ -566,12 +605,12 @@ struct ExecutionEnvironmentView: View {
                 let imageID = try await FloePlatformServices.shared.linuxImageIDForRedownload()
                 try await FloePlatformServices.shared.redownloadLinuxImage(imageID: imageID)
                 runtimeRecoveryNotice = String(localized: "execution.runtime_redownload.complete")
-            case .stopShared:
-                try await FloePlatformServices.shared.stopSharedLinuxRuntime()
+            case .stopShared(let observed):
+                try await FloePlatformServices.shared.stopSharedLinuxRuntime(allowing: observed)
                 runtimeRecoveryNotice = String(localized: "execution.shared.stopped")
             }
+            await refreshLinux(force: true)
         } catch { linuxError = error.localizedDescription }
-        await refreshLinux(force: true)
     }
 
     @MainActor private func saveSharedConfiguration() async {
@@ -614,6 +653,8 @@ struct ExecutionEnvironmentView: View {
 
     @MainActor private func refreshSharedResources(_ service: LinuxGuestCommandService) async {
         let phase = await service.sharedMachinePhase()
+        sharedPhase = phase
+        sharedStartup = await service.sharedStartupStatus()
         let runningIDs = phase == nil || phase == .running
             ? Set(await service.runtimeStates().filter(\.running).map(\.environmentID)) : []
         sharedRuntimeRunning = phase.map { $0 == .running } ?? !runningIDs.isEmpty
@@ -700,14 +741,15 @@ struct ExecutionEnvironmentView: View {
         let linuxReports = reports.filter {
             $0.record.effectiveExecutionBackend == .linuxVM && $0.record.state != .deleting
         }
-        // A notification deep link focuses its own environment; otherwise the
-        // first Linux environment is the only honest choice (never a temporary
-        // directory or a native fallback).
+        // Device controls and their maintenance session use a stable
+        // identity. A notification can explicitly focus its own project.
         let linux = linuxReports.first { $0.id == initialEnvironmentID }
-            ?? linuxReports.first { sharedRunningIDs.contains($0.id) } ?? linuxReports.first
+            ?? linuxReports.first { $0.id == EnvironmentRegistry.sharedContainerID }
         linuxEnvironmentID = linux?.id
-        if let name = linux?.record.name, !name.isEmpty {
+        if let name = linux?.record.name, !name.isEmpty, linux?.id != EnvironmentRegistry.sharedContainerID {
             linuxEnvironmentTitle = name
+        } else {
+            linuxEnvironmentTitle = String(localized: "exec.linux.env_title")
         }
         linuxGuestStatus = await FloePlatformServices.shared.linuxGuestStatus(id: linux?.id)
         await refreshGuestVCPUs(environmentID: linux?.id, running: linuxGuestStatus?.running == true)
@@ -756,42 +798,24 @@ struct ExecutionEnvironmentView: View {
         guestRuntimes = versions
     }
 
-    private func startLinuxEnvironment() async {
+    @MainActor private func startLinuxEnvironment() async {
         guard !linuxBusy else { return }
         linuxBusy = true
         linuxError = nil
         defer { linuxBusy = false }
         do {
-            var id = linuxEnvironmentID
-            if id == nil {
-                let reports = try? await FloePlatformServices.shared.environmentReports()
-                id = reports?.first(where: {
-                    $0.record.effectiveExecutionBackend == .linuxVM && $0.record.state != .deleting
-                })?.id
-            }
-            guard let id else {
-                linuxError = String(localized: "environment.backend.image_missing")
-                return
-            }
-            linuxEnvironmentID = id
-            try await FloePlatformServices.shared.activateLinuxGuestWithPreparation(id: id)
+            try await FloePlatformServices.shared.startSharedLinuxRuntime()
             await refreshLinux(force: true)
-            // A user who already enabled background operation keeps it when
-            // the environment starts again: refresh the work record and the
-            // system continued-processing request against the live guest.
-            if center.environment.backgroundRunCoordinator
-                .linuxBackgroundSessionIsEnabled(environmentID: id) {
-                center.environment.backgroundRunCoordinator.setLinuxBackgroundSessionEnabled(
-                    true,
-                    environmentID: id,
-                    title: linuxEnvironmentTitle
-                )
-            } else {
-                // A started VM still restores its persisted port-forward rules.
-                await LinuxPortForwardCenter.shared.applyRules(environmentID: id)
+            let id = EnvironmentRegistry.sharedContainerID
+            let coordinator = center.environment.backgroundRunCoordinator
+            if coordinator.linuxBackgroundSessionIsEnabled(environmentID: id),
+               await center.environment.linuxGuestService?.guestIsRunning(environmentID: id) == true {
+                coordinator.setLinuxBackgroundSessionEnabled(true, environmentID: id,
+                    title: String(localized: "exec.linux.env_title"))
             }
         } catch {
             linuxError = error.localizedDescription
+            if let service = center.environment.linuxGuestService { await refreshSharedResources(service) }
         }
     }
 

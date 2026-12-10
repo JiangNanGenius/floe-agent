@@ -1248,14 +1248,38 @@ final class FloePlatformServices: @unchecked Sendable {
         }
     }
 
-    func stopSharedLinuxRuntime() async throws {
+    static let sharedLinuxStartJobID = "linux-shared-start"
+
+    /// A native device control owns the maintenance session. Task sessions
+    /// join the same physical boot and attach their own workspaces separately.
+    func startSharedLinuxRuntime() async throws {
+        guard let registry = lock.withLock({ registry }),
+              let guests = currentLinuxCommandService() as? any LinuxGuestControlling else {
+            throw FloeError.invalidConfiguration(String(localized: "environment.backend.image_store_unavailable"))
+        }
+        _ = try await EnvironmentPackageJobs.shared.runShared(id: Self.sharedLinuxStartJobID,
+            title: String(localized: "environment.backend.start"), cancellation: CancellationToken()) { _, cancellation in
+            try await registry.prepare()
+            try cancellation.throwIfCancelled()
+            if await guests.sharedMachinePhase() != .running {
+                try await self.activateLinuxGuestWithPreparation(id: EnvironmentRegistry.sharedContainerID,
+                                                                  cancellation: cancellation)
+            }
+            try cancellation.throwIfCancelled()
+            guard await guests.sharedMachinePhase() == .running else {
+                throw LinuxGuestError.notRunning(environmentID: EnvironmentRegistry.sharedContainerID)
+            }
+            return String(localized: "environment.backend.started")
+        }
+    }
+
+    func stopSharedLinuxRuntime(allowing observedActivities: [LinuxGuestActivityDetail]) async throws {
         guard let guests = currentLinuxCommandService() as? any LinuxGuestControlling else {
             throw FloeError.invalidConfiguration(String(localized: "execution.runtime_reset.unavailable"))
         }
         _ = try await EnvironmentPackageJobs.shared.runShared(id: "linux-shared-stop",
             title: String(localized: "execution.shared.stopping"), cancellation: CancellationToken()) { _, _ in
-            let observed = await guests.guestActivityDetails()
-            let stopped = try await guests.stopSharedGuest(allowing: observed)
+            let stopped = try await guests.stopSharedGuest(allowing: observedActivities)
             guard await guests.runtimeStates().allSatisfy({ !$0.running }) else {
                 throw FloeError.validationFailed(String(localized: "execution.shared.stop_failed"))
             }

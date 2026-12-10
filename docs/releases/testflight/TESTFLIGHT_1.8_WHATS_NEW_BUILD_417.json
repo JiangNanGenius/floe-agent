@@ -1,0 +1,4 @@
+{
+  "en-US": "Open Settings, then Execution Environment, and start the on-device Linux runtime. Try this with an existing Linux installation. If startup takes longer, check the status for continued startup progress or compatibility mode. Reopen a task and verify that its workspace files are still there. If you use SSH, verify a saved test host while Linux is stopped.",
+  "zh-Hans": "在「设置 → 执行环境」启动本机 Linux，优先使用已有的 Linux 安装。启动较慢时，查看界面是否显示正在继续等待或尝试兼容模式。重新打开原任务，确认工作区文件仍可用。如果使用 SSH，也可以在 Linux 停止时验证一个已保存的测试主机。"
+}

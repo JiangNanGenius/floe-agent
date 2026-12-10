@@ -8,6 +8,7 @@ import Testing
 import UserNotifications
 import FloeCore
 import FloeExecution
+import FloeEnvironments
 import FloeModels
 import FloePersistence
 import FloeTools
@@ -16,6 +17,100 @@ import FloeSkills
 
 @Suite("FloeApp.LocalLinuxStaticServiceRealVM", .serialized)
 @MainActor struct LocalLinuxStaticServiceRealVMTests {
+    @Test("shared settings boot reuses one guest and works with a populated project disk",
+          .enabled(if: ProcessInfo.processInfo.environment["FLOE_REALVM_SHARED_BOOT_QUALIFICATION"] == "1"))
+    func sharedSettingsBootRetainsPopulatedDisk() async throws {
+        let app = AppEnvironment.live()
+        await app.bootstrap()
+        try #require(app.persistenceReady)
+        let services = FloePlatformServices.shared
+        let controller = try #require(services.linuxGuestController())
+        try #require(await controller.sharedMachinePhase() == .poweredOff)
+        try #require(await controller.guestActivityDetails().isEmpty)
+        let previousShape = try #require(await controller.sharedGuestConfiguration())
+        try await controller.configureSharedGuest(.init(vcpus: 4, memoryMB: 1024, gpuMemoryMB: 1024))
+        let sharedID = EnvironmentRegistry.sharedContainerID
+        let fixture = UUID().uuidString
+        let firstRoot = URL.applicationSupportDirectory.appendingPathComponent("FloeAgent/QualificationWorkspaces/\(fixture)/first")
+        let secondRoot = firstRoot.deletingLastPathComponent().appendingPathComponent("second")
+        let marker = "package-record-900"
+        let guestDirectory = "/var/lib/floe/qa-shared-boot-\(fixture)"
+        var owned = Set([sharedID])
+
+        func stopOwnedMachine() async throws {
+            let observed = await controller.guestActivityDetails()
+            try #require(Set(observed.map(\.environmentID)).isSubset(of: owned))
+            try await services.stopSharedLinuxRuntime(allowing: observed)
+            try #require(await controller.sharedMachinePhase() == .poweredOff)
+        }
+
+        do {
+            // No task or project workspace exists when the native start is used.
+            async let first: Void = services.startSharedLinuxRuntime()
+            async let joined: Void = services.startSharedLinuxRuntime()
+            _ = try await (first, joined)
+            try #require(await controller.sharedMachinePhase() == .running)
+            let initial = await controller.runtimeStates().filter(\.running)
+            try #require(initial.map(\.environmentID) == [sharedID])
+            try #require(initial.first?.vcpus == 4 && initial.first?.ramMB == 1024)
+            let image = await controller.guestStatus(environmentID: sharedID)
+            try #require(image.imageID == LinuxGuestImageDistributionCatalog.defaultImageID)
+            print("FLOE_SHARED_BOOT_SETTINGS_READY shape=4x1024 image=\(image.imageID ?? "missing")")
+
+            for root in [firstRoot, secondRoot] { try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true) }
+            try Data("first-only".utf8).write(to: firstRoot.appendingPathComponent(marker))
+            let firstOwner = FloeDigest.sha256Hex(Data(firstRoot.resolvingSymlinksInPath().standardizedFileURL.path.utf8))
+            let secondOwner = FloeDigest.sha256Hex(Data(secondRoot.resolvingSymlinksInPath().standardizedFileURL.path.utf8))
+            let project = try await app.environmentRegistry.ensureProjectContainer(workspaceID: firstOwner,
+                workspaceRootPath: firstRoot.path, executionBackend: .linuxVM)
+            let other = try await app.environmentRegistry.ensureProjectContainer(workspaceID: secondOwner,
+                workspaceRootPath: secondRoot.path, executionBackend: .linuxVM)
+            owned.formUnion([project.id, other.id])
+            let populate = """
+            from pathlib import Path
+            import sys
+            root = Path(sys.argv[1]); root.mkdir(parents=True)
+            for number in range(1024):
+                (root / f'package-record-{number}').write_text('retained-' + str(number))
+            """
+            let write = try await services.runLinuxCommand(id: project.id,
+                argv: ["python3", "-c", populate, guestDirectory], timeout: 90)
+            try #require(write.exitCode == 0, Comment(rawValue: write.stderr))
+            let isolated = try await services.runLinuxCommand(id: other.id,
+                argv: ["/bin/sh", "-c", "test ! -e /workspace/\(marker) && test ! -e \(guestDirectory)"])
+            try #require(isolated.exitCode == 0)
+            let concurrent = await controller.runtimeStates().filter(\.running)
+            try #require(Set(concurrent.map(\.environmentID)) == owned)
+            try #require(concurrent.allSatisfy { $0.vcpus == 4 && $0.ramMB == 1024 })
+
+            let root = try FloeArtifactStore.root().appendingPathComponent("LinuxGuest/ResidentARM64", isDirectory: true)
+            let directory = LinuxResidentDiskStorage.directory(in: root)
+            let disk = directory.appendingPathComponent(LinuxResidentDiskStorage.diskFileName)
+            let origin = directory.appendingPathComponent(LinuxResidentDiskStorage.originFileName)
+            let before = try FileManager.default.attributesOfItem(atPath: disk.path)
+            let inode = try #require(before[.systemFileNumber] as? NSNumber).uint64Value
+            let provenance = try Data(contentsOf: origin)
+            print("FLOE_SHARED_BOOT_PROJECTS_ISOLATED retainedFiles=1024")
+            try await stopOwnedMachine()
+            try await services.startSharedLinuxRuntime()
+
+            let after = try FileManager.default.attributesOfItem(atPath: disk.path)
+            try #require((after[.systemFileNumber] as? NSNumber)?.uint64Value == inode)
+            try #require(try Data(contentsOf: origin) == provenance)
+            let saved = try await services.runLinuxCommand(id: project.id, argv: ["cat", "\(guestDirectory)/\(marker)"])
+            try #require(saved.exitCode == 0 && saved.stdout == "retained-900")
+            let workspace = try await services.runLinuxCommand(id: project.id, argv: ["cat", "/workspace/\(marker)"])
+            try #require(workspace.exitCode == 0 && workspace.stdout == "first-only")
+            try await stopOwnedMachine()
+            try await controller.configureSharedGuest(previousShape)
+            print("FLOE_SHARED_BOOT_SAME_DISK_RECONNECTED")
+        } catch {
+            try? await stopOwnedMachine()
+            try? await controller.configureSharedGuest(previousShape)
+            throw error
+        }
+    }
+
     @Test("preserving recovery replaces a legacy Linux identity in a disposable App sandbox",
           .enabled(if: ProcessInfo.processInfo.environment["FLOE_REALVM_RECOVERY_FIXTURE"] != nil))
     func recoverDisposableResidentLinux() async throws {

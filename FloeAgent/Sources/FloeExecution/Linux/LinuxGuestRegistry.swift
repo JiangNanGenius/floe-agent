@@ -88,6 +88,7 @@ public protocol LinuxGuestSessionCreating: Sendable {
                      imageDirectory: URL?, limits: LinuxGuestLimits) throws -> LinuxGuestSessionHandle
     func shutdown() async
     func sharedMachinePhase() async -> LinuxSharedMachinePhase?
+    func sharedStartupStatus() async -> LinuxSharedStartupStatus?
     /// Live online-memory truth (desired/effective/plugged) for the settings
     /// surface; nil when the runtime has no shared online-memory device.
     func sharedMemoryStatus() async -> LinuxSharedMemoryStatus?
@@ -118,6 +119,7 @@ public extension LinuxGuestSessionCreating {
     }
     func shutdown() async {}
     func sharedMachinePhase() async -> LinuxSharedMachinePhase? { nil }
+    func sharedStartupStatus() async -> LinuxSharedStartupStatus? { nil }
     func sharedMemoryStatus() async -> LinuxSharedMemoryStatus? { nil }
     func sharedGPUStatus() async -> ARM64GPUBudget? { nil }
     func sharedVideoStatus() async -> ARM64VideoStatus? { nil }
@@ -3058,6 +3060,10 @@ public actor LinuxGuestRegistry {
         await factory.sharedMachinePhase()
     }
 
+    public func sharedStartupStatus() async -> LinuxSharedStartupStatus? {
+        await factory.sharedStartupStatus()
+    }
+
     public func sharedMemoryStatus() async -> LinuxSharedMemoryStatus? {
         await factory.sharedMemoryStatus()
     }
@@ -4523,6 +4529,10 @@ public struct LinuxGuestCommandService: LinuxCommandRunning, LinuxGuestControlli
 
     public func sharedMachinePhase() async -> LinuxSharedMachinePhase? {
         await registry.sharedMachinePhase()
+    }
+
+    public func sharedStartupStatus() async -> LinuxSharedStartupStatus? {
+        await registry.sharedStartupStatus()
     }
 
     public func sharedMemoryStatus() async -> LinuxSharedMemoryStatus? {

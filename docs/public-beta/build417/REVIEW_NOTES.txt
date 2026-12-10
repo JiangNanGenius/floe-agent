@@ -1,0 +1,3 @@
+Floe Agent 1.8.96 (417)
+
+Open Settings and select Execution Environment to start the optional on-device Linux runtime. Install the offered Linux image if prompted. Existing installations use their saved disk and may show startup progress or compatibility mode. Open a task workspace to test file access after startup. SSH verification uses the tester’s own saved host and credentials.

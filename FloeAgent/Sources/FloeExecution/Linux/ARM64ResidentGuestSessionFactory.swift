@@ -21,6 +21,7 @@ func imageSupportsOnlineMemory(_ image: LinuxGuestImage) -> Bool {
 /// raw output, filesystem paths, and overlong lines are never retained.
 actor ARM64ResidentBootObservation {
     private(set) var stage: LinuxGuestStartupFailure.BootStage?
+    private var sawBootProgress = false
     private var line: [UInt8] = []
     private var discarding = false
 
@@ -44,6 +45,7 @@ actor ARM64ResidentBootObservation {
         let text = String(decoding: line.last == 0x0d ? line.dropLast() : line[...], as: UTF8.self)
         if text == "FLOE_PROJECT_READY" {
             stage = .ready
+            sawBootProgress = true
         } else if text.hasPrefix("FLOE_PROJECT_BOOT_FAILED ") {
             let phase = text.dropFirst("FLOE_PROJECT_BOOT_FAILED ".count)
             stage = switch phase {
@@ -58,6 +60,82 @@ actor ARM64ResidentBootObservation {
             case "control-tty": .controlTTY
             default: phase.hasPrefix("/lib/modules/") ? .kernelModule : .other
             }
+        } else if text.hasPrefix("FLOE_INSMOD /lib/modules/")
+                    || text.contains("EXT4-fs (vda):")
+                    || text.hasPrefix("floe-supervisor: recovered stale project state for ") {
+            sawBootProgress = true
+        }
+    }
+
+    /// A retained image can spend extra time mounting/recovering its disk
+    /// and reaping old project state, before it accepts HELLO. Only the
+    /// caller's single bounded grace window may follow the usual deadline.
+    func canWaitForDisk(retained: Bool, wroteDisk: Bool) -> Bool {
+        retained && (stage == nil || stage == .ready) && (sawBootProgress || wroteDisk)
+    }
+
+    static func diskModificationDate(at path: String) -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate]) as? Date
+    }
+
+    static func waitForSupervisor(
+        client: LinuxGuestProjectSupervisor, serial: any LinuxGuestConsoleTransport,
+        observation: ARM64ResidentBootObservation, deadline: ContinuousClock.Instant,
+        retainedDisk: Bool, disk: String, previousDiskStamp: Date?,
+        onSlowBoot: @escaping @Sendable () async -> Void
+    ) async throws -> LinuxGuestProjectSupervisorCapabilities {
+        try await withThrowingTaskGroup(of: LinuxGuestProjectSupervisorCapabilities?.self) { group in
+            group.addTask {
+                for await chunk in await serial.output() {
+                    if await observation.consume(chunk) != nil { throw BootMarkerFailure() }
+                }
+                return nil
+            }
+            group.addTask {
+                let remaining = ContinuousClock.now.duration(to: deadline).components
+                let seconds = Double(remaining.seconds) + Double(remaining.attoseconds) / 1e18
+                guard seconds >= 1 else { throw LinuxGuestSupervisorHandshakeFailure.noResponse }
+                do {
+                    return try await client.capabilities(timeout: seconds)
+                } catch let error as LinuxGuestSupervisorHandshakeFailure {
+                    guard error == .noResponse || error == .incompleteResponse else { throw error }
+                    try Task.checkCancellation()
+                    let wroteDisk: Bool
+                    if let previousDiskStamp, let current = diskModificationDate(at: disk) {
+                        wroteDisk = current > previousDiskStamp
+                    } else {
+                        wroteDisk = false
+                    }
+                    guard await observation.canWaitForDisk(retained: retainedDisk, wroteDisk: wroteDisk) else {
+                        throw error
+                    }
+                    await onSlowBoot()
+                    // Keep this exact worker, control console and disk. The
+                    // second probe uses fresh tokens and its own hard deadline.
+                    return try await client.capabilities(timeout: 90)
+                }
+            }
+            defer { group.cancelAll() }
+            while let result = try await group.next() {
+                if let result { return result }
+            }
+            throw LinuxGuestSupervisorHandshakeFailure.consoleInterrupted
+        }
+    }
+
+    private struct BootMarkerFailure: Error {}
+}
+
+enum ARM64ResidentBootMode: Equatable {
+    case normal, compatibility
+
+    static func retry(after failure: LinuxGuestStartupFailure, stopped: ARM64StopOutcome,
+                      failedEarly: Bool, accelerationEnabled: Bool, hasProjects: Bool) -> Self? {
+        guard failure.attempt == 1, stopped == .stopped(.stopped), !hasProjects else { return nil }
+        switch failure.reason {
+        case .noResponse where accelerationEnabled: return .compatibility
+        case .controlInterrupted where failedEarly: return .normal
+        default: return nil
         }
     }
 }
@@ -122,6 +200,7 @@ public final class ARM64ResidentGuestSessionFactory: LinuxGuestSessionCreating, 
 
     public func shutdown() async { await resident.shutdown() }
     public func sharedMachinePhase() async -> LinuxSharedMachinePhase? { await resident.machinePhase() }
+    public func sharedStartupStatus() async -> LinuxSharedStartupStatus? { await resident.startup }
     public func sharedMemoryStatus() async -> LinuxSharedMemoryStatus? { await resident.memoryStatus() }
     public func sharedGPUStatus() async -> ARM64GPUBudget? { await resident.gpuStatus() }
     public func sharedVideoStatus() async -> ARM64VideoStatus? { await resident.videoStatus() }
@@ -191,6 +270,10 @@ private actor ARM64ResidentGuestOwner {
         var mayBeRunning: Bool = false
         var forwards = Set<LinuxGuestServiceForward>()
     }
+    private struct StartupGroup {
+        var waiters = 0
+        var failure: LinuxGuestStartupFailure?
+    }
     private let root: URL
     private var machine: ARM64GuestMachine?
     /// Held from before disk preparation/open through the real worker join.
@@ -203,6 +286,9 @@ private actor ARM64ResidentGuestOwner {
     private var cacheRoot: URL?
     private var nextGeneration: UInt64 = 0
     private var capacity = 0
+    private(set) var startup = LinuxSharedStartupStatus()
+    private var pendingStartup: UUID?
+    private var startupGroups: [UUID: StartupGroup] = [:]
     private var lifecycleLocked = false
     private var lifecycleWaiters: [(UUID, CheckedContinuation<Void, Error>)] = []
     /// A persisted lower memory target (MiB) that is deliberately NOT applied
@@ -381,15 +467,6 @@ private actor ARM64ResidentGuestOwner {
 
     func open(_ lease: ARM64ResidentProjectLease, descriptor: LinuxGuestEnvironmentDescriptor,
               image: LinuxGuestImage, imageDirectory: URL, limits: LinuxGuestLimits) async throws {
-        try await acquireLifecycle()
-        defer { releaseLifecycle() }
-        try Task.checkCancellation()
-        if let existing = projects[descriptor.id] {
-            guard existing.lease.id == lease.id, existing.mayBeRunning else {
-                throw LinuxGuestError.guestBusy(environmentID: descriptor.id)
-            }
-            return
-        }
         // The resident supervisor cannot open any project without this 9P
         // share. Check before booting the machine so a missing Settings
         // maintenance workspace does not leave a needless running guest.
@@ -400,7 +477,29 @@ private actor ARM64ResidentGuestOwner {
                     : "The project folder is unavailable"
             )
         }
-        try await ensureMachine(descriptor: descriptor, image: image, directory: imageDirectory, limits: limits)
+        let group = joinStartupGroup()
+        defer { leaveStartupGroup(group) }
+        try await acquireLifecycle()
+        defer { releaseLifecycle() }
+        try Task.checkCancellation()
+        if let existing = projects[descriptor.id] {
+            guard existing.lease.id == lease.id, existing.mayBeRunning else {
+                throw LinuxGuestError.guestBusy(environmentID: descriptor.id)
+            }
+            return
+        }
+        if let group, let failure = startupGroups[group]?.failure { throw failure }
+        do {
+            try await ensureMachine(descriptor: descriptor, image: image, directory: imageDirectory, limits: limits)
+            if let group, pendingStartup == group { pendingStartup = nil }
+        } catch let failure as LinuxGuestStartupFailure {
+            startup.failure = failure
+            if let group {
+                startupGroups[group]?.failure = failure
+                if pendingStartup == group { pendingStartup = nil }
+            }
+            throw failure
+        }
         guard let machine, let supervisor else { throw ARM64MachineError.notRunning }
         guard let slot = (0..<capacity).first(where: { index in !projects.values.contains { $0.slot == index } }) else {
             throw LinuxGuestError.capacityReached(detail: "All project sessions are in use")
@@ -444,6 +543,27 @@ private actor ARM64ResidentGuestOwner {
         }
     }
 
+    // The first owner boots under the lifecycle lock. Requests already queued
+    // for that physical boot receive its failure instead of rebooting for
+    // every project. A later explicit retry gets a new group.
+    private func joinStartupGroup() -> UUID? {
+        guard machinePhase() != .running else { return nil }
+        let id = pendingStartup ?? UUID()
+        pendingStartup = id
+        startupGroups[id, default: StartupGroup()].waiters += 1
+        return id
+    }
+
+    private func leaveStartupGroup(_ id: UUID?) {
+        guard let id, let group = startupGroups[id] else { return }
+        if group.waiters > 1 {
+            startupGroups[id]?.waiters -= 1
+        } else {
+            startupGroups.removeValue(forKey: id)
+            if pendingStartup == id { pendingStartup = nil }
+        }
+    }
+
     private func ensureMachine(descriptor: LinuxGuestEnvironmentDescriptor, image: LinuxGuestImage,
                                directory: URL, limits: LinuxGuestLimits) async throws {
         let savedPreference = LinuxGuestLifecycleConfig.load(from: root)
@@ -459,12 +579,20 @@ private actor ARM64ResidentGuestOwner {
         }
         guard projects.isEmpty else { throw LinuxGuestError.guestBusy(environmentID: descriptor.id) }
         if machine != nil { try await stopPhysicalMachine() }
+        startup = LinuxSharedStartupStatus(attempt: 1)
+        defer {
+            startup.attempt = nil
+            startup.waitingForSlowBoot = false
+        }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let use = try LinuxResidentDiskBarrier.acquireUse(root: root)
         var publishedMachine = false
         defer { if !publishedMachine { use.releaseAfterConfirmedClose() } }
         // Reuse the existing verified, sparse/COW disk preparer. All overlays
         // live on this one private disk, never one physical disk per task.
+        let existingDisk = LinuxResidentDiskStorage.directory(in: root)
+            .appendingPathComponent(LinuxResidentDiskStorage.diskFileName)
+        let retainedDisk = FileManager.default.fileExists(atPath: existingDisk.path)
         let prepared = try LinuxGuestRuntimeImagePreparer().prepare(image: image, imageDirectory: directory,
             environmentID: LinuxResidentDiskStorage.environmentID, writableDirectory: root)
         func asset(_ role: LinuxGuestImageArtifact.Role, _ path: String?) throws -> ARM64VerifiedBootAsset? {
@@ -501,14 +629,24 @@ private actor ARM64ResidentGuestOwner {
         var artifactHashes = ["bios": firmware.sha256]
         artifactHashes["kernel"] = config.kernel?.sha256
         artifactHashes["initrd"] = config.initrd?.sha256
-        let deadline = ContinuousClock.now.advanced(by: .seconds(195))
         var attempt = 1
+        var mode: ARM64ResidentBootMode = .normal
         while true {
             try Task.checkCancellation()
             let began = ContinuousClock.now
+            let deadline = began.advanced(by: .seconds(195))
             let observation = ARM64ResidentBootObservation()
             let bootID = UUID()
-            let created = try ARM64GuestMachine(ownership: .init(label: "resident"), config: config)
+            startup.attempt = attempt
+            startup.compatibilityMode = mode == .compatibility
+            startup.waitingForSlowBoot = false
+            var bootConfiguration = config
+            if mode == .compatibility {
+                bootConfiguration.gpuEnabled = false
+                bootConfiguration.videoEnabled = false
+            }
+            let diskStamp = retainedDisk ? ARM64ResidentBootObservation.diskModificationDate(at: disk) : nil
+            let created = try ARM64GuestMachine(ownership: .init(label: "resident"), config: bootConfiguration)
             machine = created; diskUse = use; publishedMachine = true
             imageID = image.id; shape = requested
             capacity = 0
@@ -523,13 +661,17 @@ private actor ARM64ResidentGuestOwner {
                 let serial = try created.consoleTransport(channel: 0)
                 let client = LinuxGuestProjectSupervisor(transport: try created.consoleTransport(channel: 1), limits: limits)
                 supervisor = client
-                let caps = try await Self.awaitBoot(client: client, serial: serial, observation: observation,
-                    deadline: min(deadline, ContinuousClock.now.advanced(by: .seconds(180))))
+                let caps = try await ARM64ResidentBootObservation.waitForSupervisor(client: client, serial: serial, observation: observation,
+                    deadline: min(deadline, ContinuousClock.now.advanced(by: .seconds(180))),
+                    retainedDisk: retainedDisk, disk: disk, previousDiskStamp: diskStamp) {
+                        await self.noteSlowBoot()
+                    }
                 try Task.checkCancellation()
                 guard created.state == .running else { throw LinuxGuestSupervisorHandshakeFailure.consoleInterrupted }
                 guard caps.baseRootfs == "/mnt/base" else { throw LinuxGuestSupervisorHandshakeFailure.malformedResponse }
                 try requested.save(to: root)
                 capacity = caps.maximumProjects
+                startup.failure = nil
                 FloeLogger(category: .tools).info("Linux resident ready image=\(image.id) boot=\(bootID) generation=\(created.currentGeneration) attempt=\(attempt) protocol=\(caps.protocolVersion)")
                 return
             } catch {
@@ -547,12 +689,15 @@ private actor ARM64ResidentGuestOwner {
                 try Task.checkCancellation()
                 let failure = Self.startupFailure(error, stage: stage, stop: stopped, imageID: image.id,
                     generation: created.currentGeneration, bootID: bootID, attempt: attempt,
-                    artifacts: artifactHashes, shape: requested)
+                    artifacts: artifactHashes, shape: requested, mode: mode,
+                    extendedForDiskProgress: startup.waitingForSlowBoot)
                 guard let failure else { throw error }
                 FloeLogger(category: .tools).warning("Linux resident startup image=\(image.id) boot=\(bootID) generation=\(created.currentGeneration) attempt=\(attempt) reason=\(failure.reason.rawValue) stage=\(stage?.rawValue ?? "unknown")")
-                if attempt == 1, failedEarly, failure.reason == .controlInterrupted,
-                   case .stopped(.stopped) = stopped, projects.isEmpty, ContinuousClock.now < deadline {
+                if let next = ARM64ResidentBootMode.retry(after: failure, stopped: stopped,
+                    failedEarly: failedEarly, accelerationEnabled: config.gpuEnabled || config.videoEnabled,
+                    hasProjects: !projects.isEmpty) {
                     attempt += 1
+                    mode = next
                     continue
                 }
                 throw failure
@@ -560,37 +705,13 @@ private actor ARM64ResidentGuestOwner {
         }
     }
 
-    private static func awaitBoot(
-        client: LinuxGuestProjectSupervisor, serial: ARM64ConsoleTransport,
-        observation: ARM64ResidentBootObservation, deadline: ContinuousClock.Instant
-    ) async throws -> LinuxGuestProjectSupervisorCapabilities {
-        try await withThrowingTaskGroup(of: LinuxGuestProjectSupervisorCapabilities?.self) { group in
-            group.addTask {
-                for await chunk in await serial.output() {
-                    if await observation.consume(chunk) != nil { throw BootMarkerFailure() }
-                }
-                return nil
-            }
-            group.addTask {
-                let remaining = ContinuousClock.now.duration(to: deadline).components
-                let seconds = Double(remaining.seconds) + Double(remaining.attoseconds) / 1e18
-                guard seconds >= 1 else { throw LinuxGuestSupervisorHandshakeFailure.noResponse }
-                return try await client.capabilities(timeout: seconds)
-            }
-            defer { group.cancelAll() }
-            while let result = try await group.next() {
-                if let result { return result }
-            }
-            throw LinuxGuestSupervisorHandshakeFailure.consoleInterrupted
-        }
-    }
-
-    private struct BootMarkerFailure: Error {}
+    private func noteSlowBoot() { startup.waitingForSlowBoot = true }
 
     private static func startupFailure(
         _ error: Error, stage: LinuxGuestStartupFailure.BootStage?, stop: ARM64StopOutcome,
         imageID: String, generation: UInt64, bootID: UUID, attempt: Int,
-        artifacts: [String: String], shape: LinuxGuestLifecycleConfig
+        artifacts: [String: String], shape: LinuxGuestLifecycleConfig, mode: ARM64ResidentBootMode,
+        extendedForDiskProgress: Bool
     ) -> LinuxGuestStartupFailure? {
         let reason: LinuxGuestStartupFailure.Reason
         var reportedProtocol: Int?
@@ -627,7 +748,9 @@ private actor ARM64ResidentGuestOwner {
             bootID: bootID, generation: generation, bootStage: stage, reportedProtocol: reportedProtocol,
             responseExit: responseExit, engineCode: engineCode, stopConfirmed: stop != .timeoutStillRunning,
             bootArtifactSHA256: artifacts, vcpus: shape.vcpus,
-            memoryMiB: shape.memoryMB, gpuMemoryMiB: shape.resolvedGPUMemoryMB)
+            memoryMiB: shape.memoryMB, gpuMemoryMiB: shape.resolvedGPUMemoryMB,
+            compatibilityMode: mode == .compatibility ? true : nil,
+            extendedForDiskProgress: extendedForDiskProgress ? true : nil)
     }
 
     func isRunning(_ lease: ARM64ResidentProjectLease) -> Bool {
@@ -709,6 +832,7 @@ private actor ARM64ResidentGuestOwner {
         diskUse?.releaseAfterConfirmedClose(); diskUse = nil
         pendingMemoryTarget = nil
         capacity = 0
+        startup = LinuxSharedStartupStatus()
         ResidentMemoryReservations.set(id: "linux-resident-arm64", bytes: 0)
     }
 
@@ -718,11 +842,13 @@ private actor ARM64ResidentGuestOwner {
     }
 
     func machinePhase() -> LinuxSharedMachinePhase {
-        guard let machine else { return .poweredOff }
+        guard let machine else { return startup.attempt == nil ? .poweredOff : .starting }
         switch machine.state {
         case .idle, .stopped: return .poweredOff
         case .starting: return .starting
-        case .running: return .running
+        case .running:
+            if startup.attempt != nil { return .starting }
+            return capacity > 0 ? .running : .failed
         case .stopping: return .stopping
         case .failed: return .failed
         }

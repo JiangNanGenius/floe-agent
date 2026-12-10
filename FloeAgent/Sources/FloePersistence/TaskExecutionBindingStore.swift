@@ -64,19 +64,7 @@ public struct TaskExecutionBindingStore: Sendable {
             try db.execute(sql: "UPDATE task_execution_bindings SET generation=?,body_json=? WHERE conversation_id=? AND generation=?",
                 arguments: [next.generation, body, next.conversationID.uuidString, expected.generation])
             guard db.changesCount == 1 else { throw FloeError.validationFailed("The task environment changed") }
-            try db.execute(sql: "UPDATE runs SET execution_binding_json=? WHERE conversation_id=? AND \(Self.rebindableRunFilter)",
-                arguments: [body, next.conversationID.uuidString])
-            let pin = try JSONSerialization.jsonObject(with: Data(body.utf8))
-            for row in try Row.fetchAll(db, sql: "SELECT c.run_id,c.body_json FROM checkpoints c JOIN runs r ON r.id=c.run_id WHERE r.conversation_id=? AND r.\(Self.rebindableRunFilter)",
-                arguments: [next.conversationID.uuidString]) {
-                let source: String = row["body_json"]
-                guard var object = try JSONSerialization.jsonObject(with: Data(source.utf8)) as? [String: Any] else {
-                    throw FloeError.storageCorrupted("The task recovery point is unreadable")
-                }
-                object["executionBinding"] = pin
-                let updated = String(decoding: try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), as: UTF8.self)
-                try db.execute(sql: "UPDATE checkpoints SET body_json=? WHERE run_id=?", arguments: [updated, row["run_id"] as String])
-            }
+            try Self.refreshLinuxRunPins(db, source: expected, replacement: body)
             return next
         }
     }
@@ -133,26 +121,54 @@ public struct TaskExecutionBindingStore: Sendable {
             try db.execute(sql: "UPDATE task_execution_bindings SET generation=?,body_json=? WHERE conversation_id=? AND generation=?",
                 arguments: [next.generation, body, next.conversationID.uuidString, expected.generation])
             guard db.changesCount == 1 else { throw FloeError.validationFailed("The task environment changed") }
-            let newPin = try JSONSerialization.jsonObject(with: Data(body.utf8))
-            for row in try Row.fetchAll(db, sql: "SELECT c.run_id,c.body_json FROM checkpoints c JOIN runs r ON r.id=c.run_id WHERE r.conversation_id=? AND r.\(Self.rebindableRunFilter)",
-                arguments: [expected.conversationID.uuidString]) {
-                let original: String = row["body_json"]
-                try db.execute(sql: "INSERT INTO task_environment_migration_checkpoints(migration_id,run_id,body_json) VALUES(?,?,?)",
-                    arguments: [receipt.id.uuidString, row["run_id"] as String, original])
-                guard var object = try JSONSerialization.jsonObject(with: Data(original.utf8)) as? [String: Any] else {
-                    throw FloeError.storageCorrupted("The task recovery point is unreadable")
-                }
-                object["executionBinding"] = newPin
-                let updated = String(decoding: try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), as: UTF8.self)
-                try db.execute(sql: "UPDATE checkpoints SET body_json=? WHERE run_id=?", arguments: [updated, row["run_id"] as String])
-            }
-            try db.execute(sql: "UPDATE runs SET execution_binding_json=? WHERE conversation_id=? AND \(Self.rebindableRunFilter)",
-                arguments: [body, expected.conversationID.uuidString])
+            try Self.refreshLinuxRunPins(db, source: expected, replacement: body, receiptID: receipt.id)
             try db.execute(sql: "INSERT INTO messages(id,conversation_id,role,content,created_at,run_id) VALUES(?,?,'assistant',?,?,NULL)",
                 arguments: [receipt.id.uuidString, expected.conversationID.uuidString, notice, PersistenceCodec.encode(receipt.updatedAt)])
             try db.execute(sql: "UPDATE conversations SET updated_at=? WHERE id=?",
                 arguments: [PersistenceCodec.encode(receipt.updatedAt), expected.conversationID.uuidString])
             return try TaskExecutionBinding.decoded(body)
+        }
+    }
+
+    /// A machine recovery can refresh a workspace pin, but does not move a
+    /// run to that workspace. Unpinned runs resolve their location on launch.
+    private static func refreshLinuxRunPins(_ db: Database, source: TaskExecutionBinding,
+                                            replacement: String, receiptID: UUID? = nil) throws {
+        let newPin = try JSONSerialization.jsonObject(with: Data(replacement.utf8))
+        let rows = try Row.fetchAll(db, sql: """
+            SELECT r.id, r.execution_binding_json, c.body_json AS checkpoint
+            FROM runs r LEFT JOIN checkpoints c ON c.run_id=r.id
+            WHERE r.conversation_id=? AND r.\(rebindableRunFilter) AND r.execution_binding_json IS NOT NULL
+            """, arguments: [source.conversationID.uuidString])
+        for row in rows {
+            guard let runPin = try decode(TaskExecutionBinding.self, row["execution_binding_json"] as String?),
+                  runPin.conversationID == source.conversationID else {
+                throw FloeError.storageCorrupted("The task execution binding is unreadable")
+            }
+            var workspace = runPin.target
+            workspace.runtimeGeneration = source.target.runtimeGeneration
+            guard workspace == source.target else { continue }
+            let runID: String = row["id"]
+            if let checkpoint: String = row["checkpoint"] {
+                guard var object = try JSONSerialization.jsonObject(with: Data(checkpoint.utf8)) as? [String: Any] else {
+                    throw FloeError.storageCorrupted("The task recovery point is unreadable")
+                }
+                if let saved = object["executionBinding"], !(saved is NSNull) {
+                    let old = String(decoding: try JSONSerialization.data(withJSONObject: saved, options: [.fragmentsAllowed]),
+                                     as: UTF8.self)
+                    guard try TaskExecutionBinding.decoded(old) == runPin else {
+                        throw FloeError.storageCorrupted("The task recovery point has a different execution binding")
+                    }
+                }
+                if let receiptID {
+                    try db.execute(sql: "INSERT INTO task_environment_migration_checkpoints(migration_id,run_id,body_json) VALUES(?,?,?)",
+                        arguments: [receiptID.uuidString, runID, checkpoint])
+                }
+                object["executionBinding"] = newPin
+                let updated = String(decoding: try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), as: UTF8.self)
+                try db.execute(sql: "UPDATE checkpoints SET body_json=? WHERE run_id=?", arguments: [updated, runID])
+            }
+            try db.execute(sql: "UPDATE runs SET execution_binding_json=? WHERE id=?", arguments: [replacement, runID])
         }
     }
 
@@ -198,17 +214,17 @@ public struct TaskExecutionBindingStore: Sendable {
         }
     }
 
-    /// Retain a saved location when its command backend is temporarily
-    /// unavailable. Native chat/search/document work may still proceed, but
-    /// the runtime and its durable run must carry the SAME pin before the
-    /// first dispatch checkpoint. This does not validate a backend, start it
-    /// or grant any access. An existing run pin always wins; a conversation
-    /// pin can only fill an unpinned run belonging to that conversation.
-    public func pinRetainedBinding(runID: UUID, conversationID: UUID) async throws -> TaskExecutionBinding? {
+    /// Read the authoritative run pin or fill an unpinned run with the current
+    /// saved location in one transaction. An editor preparing a job before
+    /// inserting its run can ask for nil. Backend and permission checks still
+    /// belong to the caller.
+    public func pinRetainedBinding(runID: UUID, conversationID: UUID, initialEnvironmentID: String? = nil,
+                                   allowMissingRun: Bool = false) async throws -> TaskExecutionBinding? {
         try await database.writer { db in
             guard let row = try Row.fetchOne(db,
                 sql: "SELECT conversation_id,execution_binding_json FROM runs WHERE id=?",
                 arguments: [runID.uuidString]) else {
+                if allowMissingRun { return nil }
                 throw FloeError.notFound("Task run")
             }
             guard row["conversation_id"] as String == conversationID.uuidString else {
@@ -229,6 +245,11 @@ public struct TaskExecutionBindingStore: Sendable {
                 throw FloeError.storageCorrupted("The task execution binding is unreadable")
             }
             if existing == nil {
+                if let initialEnvironmentID, retained.target.environmentID != initialEnvironmentID {
+                    throw FloeError.validationFailed(FloeL10n.bilingual(
+                        chinese: "计划与任务的运行位置不同，请先迁移任务。",
+                        english: "The plan and task use different environments. Move the task first."))
+                }
                 try db.execute(sql: "UPDATE runs SET execution_binding_json=? WHERE id=? AND execution_binding_json IS NULL",
                     arguments: [try Self.encode(retained), runID.uuidString])
                 guard db.changesCount == 1 else {

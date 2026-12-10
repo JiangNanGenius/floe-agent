@@ -62,6 +62,64 @@ struct TaskExecutionBindingStoreTests: Sendable {
         }
     }
 
+    @Test("retained Linux recovery refreshes only the matching workspace's resumable pins")
+    func residentRecoveryKeepsOtherWorkspacePins() async throws {
+        let database = try await makeDatabase()
+        let task = UUID(), localRun = UUID(), remoteRun = UUID(), unbound = UUID(), recovery = UUID()
+        try await insertConversation(database, id: task)
+        let linux = makeBinding(task, target: .init(environmentID: "owned-linux", backend: .linuxVM,
+            operatingSystem: "linux", architecture: "arm64"))
+        let remote = makeBinding(task, target: makeTarget("separate-host"))
+        let store = TaskExecutionBindingStore(database: database)
+        _ = try await store.bindInitial(linux)
+        try await insertRun(database, id: localRun, conversationID: task, state: "failed", binding: linux)
+        try await insertRun(database, id: remoteRun, conversationID: task, state: "failed", binding: remote)
+        try await insertRun(database, id: unbound, conversationID: task, state: "preparing", binding: nil)
+        let remoteCheckpoint = "{\"marker\":\"remote recovery\"}"
+        try await insertCheckpoint(database, runID: localRun, conversationID: task, body: "{\"kept\":true}")
+        try await insertCheckpoint(database, runID: remoteRun, conversationID: task, body: remoteCheckpoint)
+        var target = linux.target
+        target.runtimeGeneration = LinuxResidentRuntimeGeneration.value(recoveryID: recovery)
+        let next = try await store.acceptResidentRebuild(linux, target: target,
+            committedRecoveryID: recovery, notice: "Resumed on the same device")
+
+        let runs = RunStore(database: database)
+        #expect(try await runs.run(id: localRun)?.executionBinding == next)
+        #expect(try await runs.run(id: remoteRun)?.executionBinding == remote)
+        #expect(try await runs.run(id: unbound)?.executionBinding == nil)
+        #expect(try await store.pinRetainedBinding(runID: unbound, conversationID: task) == next)
+        let checkpoint = try await database.reader { db in
+            try String.fetchOne(db, sql: "SELECT body_json FROM checkpoints WHERE run_id=?",
+                arguments: [remoteRun.uuidString])
+        }
+        #expect(checkpoint == remoteCheckpoint)
+    }
+
+    @Test("concurrent preparation reuses one run pin while a retaining reset updates the workspace")
+    func resolvingRunPinUsesCurrentSQLiteBinding() async throws {
+        let database = try await makeDatabase()
+        let task = UUID(), run = UUID()
+        try await insertConversation(database, id: task)
+        let linux = makeBinding(task, target: .init(environmentID: "retained-linux", backend: .linuxVM,
+            operatingSystem: "linux", architecture: "arm64"))
+        let store = TaskExecutionBindingStore(database: database)
+        _ = try await store.bindInitial(linux)
+        try await insertRun(database, id: run, conversationID: task, state: "preparing", binding: nil)
+        await #expect(throws: FloeError.self) {
+            _ = try await store.pinRetainedBinding(runID: run, conversationID: task, initialEnvironmentID: "another-environment")
+        }
+        var target = linux.target
+        target.runtimeGeneration = "retained-reset"
+        let resetTarget = target
+        async let startup = store.pinRetainedBinding(runID: run, conversationID: task)
+        async let reset = store.refreshResetLinuxBinding(linux, target: resetTarget)
+        let (observed, next) = try await (startup, reset)
+        #expect(observed == linux || observed == next)
+        #expect(try await store.pinRetainedBinding(runID: run, conversationID: task) == next)
+        #expect(try await RunStore(database: database).run(id: run)?.executionBinding == next)
+        #expect(try await store.pinRetainedBinding(runID: UUID(), conversationID: task, allowMissingRun: true) == nil)
+    }
+
     @Test("preserving rebuild cannot silently use the reset auto-rebind path")
     func preservingRebuildRejectsAutomaticResetRefresh() async throws {
         let database = try await makeDatabase(), conversation = UUID(), run = UUID()

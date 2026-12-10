@@ -200,17 +200,14 @@ final class TaskExecutionEnvironmentCenter: ObservableObject {
         if let migration = try await store.activeMigration(conversationID: conversationID), !migration.phase.isCommitted {
             throw FloeError.validationFailed(copy("请先完成或取消此任务的迁移。", "Finish or cancel this task’s move before continuing."))
         }
-        if let run = try await environment.runStore.run(id: runID), let pin = run.executionBinding {
+        if let pin = try await store.pinRetainedBinding(runID: runID, conversationID: conversationID,
+                                                        initialEnvironmentID: override, allowMissingRun: true) {
             let current = try await refreshedResetBinding(pin)
             try await validate(current.target)
             return current
         }
         if let pin = try await store.binding(conversationID: conversationID) {
-            let pin = try await refreshedResetBinding(pin)
-            if let override, override != pin.target.environmentID {
-                throw FloeError.validationFailed(copy("计划与任务的运行位置不同，请先迁移任务。", "The plan and task use different environments. Move the task first."))
-            }
-            try await validate(pin.target); if try await environment.runStore.run(id: runID) != nil { try await store.pinRun(runID: runID, binding: pin) }; return pin
+            return try await resolvePreparedBinding(pin, runID: runID, initialEnvironmentID: override)
         }
         let target: TaskExecutionTarget
         var targetPrepared = false
@@ -259,9 +256,20 @@ final class TaskExecutionEnvironmentCenter: ObservableObject {
             resolvedTarget = try self.target(current)
         }
         let pin = try await store.bindInitial(TaskExecutionBinding(conversationID: conversationID, target: resolvedTarget))
-        try await validate(pin.target)
-        if try await environment.runStore.run(id: runID) != nil { try await store.pinRun(runID: runID, binding: pin) }
-        return pin
+        return try await resolvePreparedBinding(pin, runID: runID,
+            initialEnvironmentID: override == nil ? nil : resolvedTarget.environmentID)
+    }
+
+    private func resolvePreparedBinding(_ prepared: TaskExecutionBinding, runID: UUID,
+                                        initialEnvironmentID: String?) async throws -> TaskExecutionBinding {
+        let saved = try await store.pinRetainedBinding(runID: runID, conversationID: prepared.conversationID,
+            initialEnvironmentID: initialEnvironmentID, allowMissingRun: true)
+        if saved == nil, let initialEnvironmentID, initialEnvironmentID != prepared.target.environmentID {
+            throw FloeError.validationFailed(copy("计划与任务的运行位置不同，请先迁移任务。", "The plan and task use different environments. Move the task first."))
+        }
+        let current = try await refreshedResetBinding(saved ?? prepared)
+        try await validate(current.target)
+        return current
     }
 
     func target(_ record: ContainerRecord) throws -> TaskExecutionTarget {

@@ -1108,6 +1108,7 @@ public protocol LinuxGuestControlling: Sendable {
     func configureSharedGuest(_ configuration: LinuxGuestLifecycleConfig) async throws
     func stopSharedGuest() async
     func sharedMachinePhase() async -> LinuxSharedMachinePhase?
+    func sharedStartupStatus() async -> LinuxSharedStartupStatus?
     /// Live online-memory truth (desired/effective/plugged) for the settings
     /// surface; nil when the runtime has no shared online-memory device.
     func sharedMemoryStatus() async -> LinuxSharedMemoryStatus?
@@ -1275,6 +1276,7 @@ public extension LinuxGuestControlling {
     func sharedGuestConfiguration() async -> LinuxGuestLifecycleConfig? { nil }
     func stopSharedGuest() async {}
     func sharedMachinePhase() async -> LinuxSharedMachinePhase? { nil }
+    func sharedStartupStatus() async -> LinuxSharedStartupStatus? { nil }
     func sharedMemoryStatus() async -> LinuxSharedMemoryStatus? { nil }
     func sharedGPUStatus() async -> ARM64GPUBudget? { nil }
     func sharedVideoStatus() async -> ARM64VideoStatus? { nil }
@@ -1482,6 +1484,8 @@ public struct LinuxGuestStartupFailure: Error, LocalizedError, Sendable, Equatab
     public var vcpus: Int?
     public var memoryMiB: Int?
     public var gpuMemoryMiB: Int?
+    public var compatibilityMode: Bool?
+    public var extendedForDiskProgress: Bool?
 
     public var errorDescription: String? {
         switch reason {
