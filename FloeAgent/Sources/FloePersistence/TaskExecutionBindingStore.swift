@@ -65,7 +65,7 @@ public struct TaskExecutionBindingStore: Sendable {
                 arguments: [next.generation, body, next.conversationID.uuidString, expected.generation])
             guard db.changesCount == 1 else { throw FloeError.validationFailed("The task environment changed") }
             try Self.refreshLinuxRunPins(db, source: expected, replacement: body)
-            return next
+            return try TaskExecutionBinding.decoded(body)
         }
     }
 
@@ -230,17 +230,11 @@ public struct TaskExecutionBindingStore: Sendable {
             guard row["conversation_id"] as String == conversationID.uuidString else {
                 throw FloeError.validationFailed("The run does not belong to this task")
             }
-            let existing = try Self.decode(TaskExecutionBinding.self,
-                row["execution_binding_json"] as String?)
-            let retained: TaskExecutionBinding?
-            if let existing {
-                retained = existing
-            } else {
-                retained = try Self.decode(TaskExecutionBinding.self, String.fetchOne(db,
-                    sql: "SELECT body_json FROM task_execution_bindings WHERE conversation_id=?",
-                    arguments: [conversationID.uuidString]))
-            }
-            guard let retained else { return nil }
+            let existing: String? = row["execution_binding_json"]
+            guard let body = try existing ?? String.fetchOne(db,
+                sql: "SELECT body_json FROM task_execution_bindings WHERE conversation_id=?",
+                arguments: [conversationID.uuidString]) else { return nil }
+            let retained = try TaskExecutionBinding.decoded(body)
             guard retained.conversationID == conversationID, retained.generation > 0 else {
                 throw FloeError.storageCorrupted("The task execution binding is unreadable")
             }
@@ -251,7 +245,7 @@ public struct TaskExecutionBindingStore: Sendable {
                         english: "The plan and task use different environments. Move the task first."))
                 }
                 try db.execute(sql: "UPDATE runs SET execution_binding_json=? WHERE id=? AND execution_binding_json IS NULL",
-                    arguments: [try Self.encode(retained), runID.uuidString])
+                    arguments: [body, runID.uuidString])
                 guard db.changesCount == 1 else {
                     throw FloeError.validationFailed("This run is bound to another execution environment")
                 }
