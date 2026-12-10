@@ -1,0 +1,3 @@
+Floe Agent 1.8.95 (416)
+
+Open Settings and choose Execution Environment to start the optional on-device Linux guest. Install the offered Linux image if prompted. If the guest fails to start, expand Startup Diagnostics to see the stage that failed. Testers with an existing SSH host can also verify its saved connection, run a read-only command, and open an interactive shell. SSH live testing uses the tester's own host and credentials.

@@ -1,0 +1,4 @@
+{
+  "en-US": "Test Linux startup and SSH connections. In Settings, open Execution Environment and start Linux. If startup fails, open Startup Diagnostics. With an SSH host you already use, verify the host, run a read-only command, and open an interactive shell. If you use a jump host, test that connection too.",
+  "zh-Hans": "请测试 Linux 启动和 SSH 连接。在「设置 → 执行环境」启动 Linux，若启动失败，请打开「启动诊断」。使用已有的 SSH 主机验证连接、运行一条只读命令并打开交互终端。如果平时通过跳板连接，也请测试该连接。"
+}
