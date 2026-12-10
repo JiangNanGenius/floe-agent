@@ -20,9 +20,7 @@ import FloeSkills
     @Test("shared settings boot reuses one guest and works with a populated project disk",
           .enabled(if: ProcessInfo.processInfo.environment["FLOE_REALVM_SHARED_BOOT_QUALIFICATION"] == "1"))
     func sharedSettingsBootRetainsPopulatedDisk() async throws {
-        let app = AppEnvironment.live()
-        await app.bootstrap()
-        try #require(app.persistenceReady)
+        let app = try await appQualificationEnvironment()
         let services = FloePlatformServices.shared
         let controller = try #require(services.linuxGuestController())
         try #require(await controller.sharedMachinePhase() == .poweredOff)
