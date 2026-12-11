@@ -299,7 +299,7 @@ public struct SSHCommandService: Sendable {
         return RoutedSSHResult(inspection: inspection, mode: effectiveMode, result: result)
     }
 
-    private func resolveHostID(_ requested: UUID?) async throws -> UUID {
+    func resolveHostID(_ requested: UUID?) async throws -> UUID {
         if let requested { return requested }
         if let fallback = try await defaultHostProvider() { return fallback }
         throw RemotePythonError.noHostConfigured

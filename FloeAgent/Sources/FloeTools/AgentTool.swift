@@ -146,6 +146,7 @@ public struct ToolExecutionOutput: Sendable {
     /// the complete output and its SHA-256 remain unchanged. Never derive
     /// this metadata by interpreting provider/tool-output text or JSON.
     public var nativeShellOutcomeDigest: String? = nil
+    public var remoteGuardianTask: RemoteGuardianTaskReceipt? = nil
     /// Optional already-sanitized capture for runtime paging, separate from
     /// the short display summary. Producers must never supply raw logs here.
     public var capturedOutput: String?

@@ -1,7 +1,6 @@
 // FloeExecution — ssh.execute agent tool.
 
 import Foundation
-import Crypto
 import FloeCore
 import FloeTools
 import FloeSSH
@@ -114,13 +113,7 @@ public struct SSHExecTool: AgentTool {
                     maxOutputBytes: min(args.maxOutputBytes ?? Self.defaultMaxOutputBytes, Self.maxOutputBytesCap),
                     cancellation: context.cancellation
                 )
-                var summary = "transport=remoteGuardian taskID=\(durable.taskID) state=\(durable.state) exitCode=\(durable.exitCode)"
-                if let duration = durable.duration {
-                    let formattedDuration = String(format: "%.2f", duration)
-                    summary += " duration=\(formattedDuration)s"
-                }
-                if !durable.output.isEmpty { summary += "\noutput:\n\(durable.output)" }
-                return Self.output(summary, exitStatus: durable.exitCode)
+                return Self.guardianOutput(durable)
             }
             let routed = try await service.runRouted(
                 command: args.command,
@@ -154,6 +147,22 @@ public struct SSHExecTool: AgentTool {
 
     private static func output(_ text: String, exitStatus: Int32) -> ToolExecutionOutput {
         return ToolExecutionOutput(digesting: text, exitStatus: exitStatus)
+    }
+
+    static func guardianOutput(_ result: RemoteAgentTaskService.Result) -> ToolExecutionOutput {
+        var summary = "transport=remoteGuardian taskID=\(result.taskID) state=\(result.state)"
+        let running = result.state == "running" || result.state == "awaitingStatus"
+        if !running { summary += " exitCode=\(result.exitCode)" }
+        if let duration = result.duration {
+            summary += " duration=\(String(format: "%.2f", duration))s"
+        }
+        if !result.output.isEmpty { summary += "\noutput:\n\(result.output)" }
+        let exitStatus: Int32? = if running { nil }
+            else if result.state != "succeeded", result.exitCode == 0 { 1 }
+            else { result.exitCode }
+        var output = ToolExecutionOutput(digesting: summary, exitStatus: exitStatus)
+        output.remoteGuardianTask = result.taskReceipt
+        return output
     }
 }
 
@@ -228,19 +237,7 @@ public struct SSHRemoteTaskStatusTool: AgentTool {
             maxOutputBytes: min(args.maxOutputBytes ?? SSHExecTool.defaultMaxOutputBytes, SSHExecTool.maxOutputBytesCap),
             cancellation: context.cancellation
         )
-        var summary = "transport=remoteGuardian taskID=\(result.taskID) state=\(result.state) exitCode=\(result.exitCode)"
-        if let duration = result.duration {
-            let formattedDuration = String(format: "%.2f", duration)
-            summary += " duration=\(formattedDuration)s"
-        }
-        if !result.output.isEmpty { summary += "\noutput:\n\(result.output)" }
-        let digest = SHA256.hash(data: Data(summary.utf8))
-            .map { String(format: "%02x", $0) }.joined()
-        return ToolExecutionOutput(
-            summary: summary,
-            fullOutputSHA256: digest,
-            exitStatus: result.exitCode
-        )
+        return SSHExecTool.guardianOutput(result)
     }
 }
 

@@ -166,6 +166,11 @@ public enum ToolOutcomeClassifier {
         }
         switch result.status {
         case .ok:
+            if result.remoteGuardianTask?.state == .running {
+                return .init(callID: call.id, toolName: call.toolName, status: result.status.rawValue,
+                             kind: .waitingForResource, recovery: .waitForResource,
+                             reason: "The remote job is running. Check the existing job for its result.")
+            }
             if containsAny(text, partialMarkers) {
                 return .init(
                     callID: call.id,

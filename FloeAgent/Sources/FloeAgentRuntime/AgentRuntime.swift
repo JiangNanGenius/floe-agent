@@ -396,6 +396,8 @@ public struct CatalogToolExecutor: ToolExecutor {
             )
             if call.toolName == "exec.shell" {
                 result.nativeShellOutcomeDigest = output.nativeShellOutcomeDigest
+            } else if call.toolName == "ssh.execute" || call.toolName == "ssh.taskStatus" {
+                result.remoteGuardianTask = output.remoteGuardianTask
             }
             return result
         } catch let error as ToolExecutionOutcomeUnknownError {
@@ -4716,7 +4718,8 @@ public actor FloeAgentRuntime {
             TaskClosureGate.Receipt(toolName:$0.toolName,callFingerprint:$0.callFingerprint,
                 status:$0.status.rawValue,isSideEffecting:$0.isSideEffecting,outcomeUnknown:$0.outcomeUnknown,
                 supportsMutationClaim:executionLedger.supportsMutationClaim(for:$0,replayedCalls:replayedCalls),
-                wasDispatched:$0.wasDispatched,operationIdentity:$0.operationIdentity)
+                wasDispatched:$0.wasDispatched,operationIdentity:$0.operationIdentity,
+                remoteTaskState:$0.remoteGuardianTask?.state.rawValue)
         }
         let available = configuration.toolsEnabled && configuration.model.capabilities.contains(.tools)
             ? runtimeVisibleCatalogDescriptors().map(\.name) : []

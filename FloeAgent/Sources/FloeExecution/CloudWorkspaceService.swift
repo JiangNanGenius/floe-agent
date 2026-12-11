@@ -30,6 +30,10 @@ public actor CloudWorkspaceService {
         self.readiness = readiness
     }
 
+    func resolveHostID(_ requested: UUID?) async throws -> UUID {
+        try await ssh.resolveHostID(requested)
+    }
+
     public func request(
         hostID: UUID?,
         port: Int = RemoteAgentPayload.defaultPort,

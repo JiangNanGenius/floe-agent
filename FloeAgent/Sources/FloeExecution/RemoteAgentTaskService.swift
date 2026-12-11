@@ -1,6 +1,7 @@
 import Foundation
 import Crypto
 import FloeCore
+import FloeModels
 import FloeTools
 
 /// Runs host commands through the installed Floe guardian. The remote job is
@@ -13,19 +14,33 @@ public struct RemoteAgentTaskService: Sendable {
         public var output: String
         public var exitCode: Int32
         public var duration: TimeInterval?
+        public var hostID: UUID?
 
         public init(
             taskID: String,
             state: String,
             output: String,
             exitCode: Int32,
-            duration: TimeInterval?
+            duration: TimeInterval?,
+            hostID: UUID? = nil
         ) {
             self.taskID = taskID
             self.state = state
             self.output = output
             self.exitCode = exitCode
             self.duration = duration
+            self.hostID = hostID
+        }
+
+        var taskReceipt: RemoteGuardianTaskReceipt? {
+            guard let hostID else { return nil }
+            let outcome: RemoteGuardianTaskReceipt.State
+            switch state {
+            case "running", "awaitingStatus": outcome = .running
+            case "succeeded" where exitCode == 0: outcome = .succeeded
+            default: outcome = .failed
+            }
+            return RemoteGuardianTaskReceipt(hostID: hostID, taskID: taskID, state: outcome)
         }
     }
 
@@ -44,6 +59,7 @@ public struct RemoteAgentTaskService: Sendable {
         maxOutputBytes: Int,
         cancellation: CancellationToken
     ) async throws -> Result {
+        let hostID = try await client.resolveHostID(hostID)
         let taskID = Self.taskID(runID: runID, toolCallID: toolCallID)
         let body = try JSONSerialization.data(withJSONObject: [
             "task_id": taskID,
@@ -51,10 +67,13 @@ public struct RemoteAgentTaskService: Sendable {
             "target": ["kind": "host"],
             "explicit_host_authority": true
         ])
-        _ = try await retryingRequest(
+        let accepted = try await retryingRequest(
             hostID: hostID, method: "POST", endpoint: "v1/tasks", body: body,
             cancellation: cancellation
         )
+        guard try Self.object(accepted)["id"] as? String == taskID else {
+            throw FloeError.validationFailed("Remote guardian returned a different task id")
+        }
 
         do {
             return try await status(
@@ -75,6 +94,12 @@ public struct RemoteAgentTaskService: Sendable {
                 body: Data("{}".utf8)
             )
             throw error
+        } catch {
+            try cancellation.throwIfCancelled()
+            try Task.checkCancellation()
+            return Result(taskID: taskID, state: "awaitingStatus",
+                          output: "The guardian accepted the task. Its current status is unavailable. Check this task ID with ssh.taskStatus.",
+                          exitCode: 124, duration: nil, hostID: hostID)
         }
     }
 
@@ -91,6 +116,7 @@ public struct RemoteAgentTaskService: Sendable {
         guard Self.isValidTaskID(taskID) else {
             throw FloeError.validationFailed("Invalid remote guardian task id")
         }
+        let hostID = try await client.resolveHostID(hostID)
         let deadline = Date().addingTimeInterval(max(0, wait))
         var lastTransportError: Error?
         repeat {
@@ -106,20 +132,31 @@ public struct RemoteAgentTaskService: Sendable {
                     cancellation: cancellation
                 )
                 let record = try Self.object(data)
+                guard record["id"] as? String == taskID else {
+                    throw FloeError.validationFailed("Remote guardian returned a different task id")
+                }
                 let state = record["state"] as? String ?? "unknown"
+                guard ["running", "queued", "cancelRequested", "succeeded", "failed", "cancelled", "interrupted"].contains(state) else {
+                    throw FloeError.validationFailed("Remote guardian returned an invalid task state")
+                }
                 if ["succeeded", "failed", "cancelled", "interrupted"].contains(state) {
-                    let log = try await readOutput(
-                        hostID: hostID,
-                        taskID: taskID,
-                        maxOutputBytes: maxOutputBytes,
-                        cancellation: cancellation
-                    )
+                    let exitCode = (record["exit_code"] as? Int).flatMap { Int32(exactly: $0) } ?? 1
+                    let log: String
+                    do {
+                        log = try await readOutput(hostID: hostID, taskID: taskID,
+                            maxOutputBytes: maxOutputBytes, cancellation: cancellation)
+                    } catch {
+                        try cancellation.throwIfCancelled()
+                        try Task.checkCancellation()
+                        log = "The guardian confirmed the task ended. Its output is unavailable; check the same task ID to retrieve it."
+                    }
                     return Result(
                         taskID: taskID,
                         state: state,
                         output: log,
-                        exitCode: Int32(record["exit_code"] as? Int ?? (state == "succeeded" ? 0 : 1)),
-                        duration: record["duration"] as? Double
+                        exitCode: exitCode,
+                        duration: record["duration"] as? Double,
+                        hostID: hostID
                     )
                 }
                 lastTransportError = nil
@@ -146,7 +183,8 @@ public struct RemoteAgentTaskService: Sendable {
                 ? "Remote guardian task is still running. Use ssh.taskStatus with this taskID; do not dispatch the command again."
                 : partial,
             exitCode: 124,
-            duration: nil
+            duration: nil,
+            hostID: hostID
         )
     }
 

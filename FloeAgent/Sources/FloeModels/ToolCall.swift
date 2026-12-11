@@ -168,11 +168,30 @@ public struct ToolResultCaptureInfo: Sendable, Codable, Hashable {
 /// metadata: it is Codable and survives the durable projection, but is also
 /// excluded from identity because it describes the retention side record, not
 /// the settled result itself.
+/// A native readback from the guardian on the exact paired host. Command
+/// output is never parsed to construct this receipt.
+public struct RemoteGuardianTaskReceipt: Sendable, Codable, Hashable {
+    public enum State: String, Sendable, Codable, Hashable { case running, succeeded, failed }
+
+    public let hostID: UUID
+    public let taskID: String
+    public let state: State
+
+    public init(hostID: UUID, taskID: String, state: State) {
+        self.hostID = hostID
+        self.taskID = taskID
+        self.state = state
+    }
+}
+
 public struct ToolResult: Sendable, Codable, Hashable {
     /// Native execution-time hint used only by the unchanged-outcome guard.
     /// Not Codable, part of identity, or a replacement for outputDigest.
     /// Only the native exec.shell formatter supplies this separate digest.
     public var nativeShellOutcomeDigest: String? = nil
+    /// Transient native receipt. The run's execution ledger retains it after
+    /// the runtime has checked the actual dispatch.
+    public var remoteGuardianTask: RemoteGuardianTaskReceipt? = nil
     /// Transient sanitized capture: deliberately excluded from CodingKeys so
     /// checkpoints retain their bounded projection rather than large outputs.
     public var capturedOutput: String? = nil
@@ -259,6 +278,7 @@ public struct ToolResult: Sendable, Codable, Hashable {
     public func durableProjection() -> ToolResult {
         var projected = self
         projected.nativeShellOutcomeDigest = nil
+        projected.remoteGuardianTask = nil
         projected.capturedOutput = nil
         projected.ephemeralSensitiveOutput = nil
         projected.capturedOutputTruncated = false

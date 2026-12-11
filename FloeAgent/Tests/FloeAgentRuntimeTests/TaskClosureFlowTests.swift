@@ -265,6 +265,65 @@ struct TaskClosureFlowTests {
 
     // MARK: - Correction/supersession evidence (W10)
 
+    @Test("A guardian backup completes when the existing job succeeds")
+    func remoteBackupCompletionIsReadFromTheOriginalJob() async throws {
+        let run = UUID(), adapter = MockAdapter(), calls = executor(), store = MockCheckpointStore()
+        let host = UUID()
+        let taskID = "\(run.uuidString.lowercased())-0123456789abcdef01234567"
+        calls.descriptors["ssh.execute"] = .init(name: "ssh.execute", riskLabels: [], isSideEffecting: true)
+        calls.descriptors["ssh.taskStatus"] = .init(name: "ssh.taskStatus", riskLabels: [], isSideEffecting: false)
+        let launch = try TestFixtures.toolCall(id: "launch", toolName: "ssh.execute",
+            arguments: #"{"command":"create a synthetic backup","executionMode":"host"}"#)
+        let poll = try TestFixtures.toolCall(id: "readback", toolName: "ssh.taskStatus",
+            arguments: "{\"taskID\":\"\(taskID)\"}")
+        var running = ToolResult(callID: launch.id, status: .ok,
+            outputSummary: "Remote task still running", outputDigest: "start")
+        running.remoteGuardianTask = .init(hostID: host, taskID: taskID, state: .running)
+        var succeeded = ToolResult(callID: poll.id, status: .ok,
+            outputSummary: "Source bundle saved; integrity check passed", outputDigest: "done")
+        succeeded.remoteGuardianTask = .init(hostID: host, taskID: taskID, state: .succeeded)
+        calls.results = [running, succeeded]
+        adapter.script = [
+            [.toolRequest(launch), .completed(.init(stopReason: .toolUse))],
+            [.toolRequest(poll), .completed(.init(stopReason: .toolUse))],
+            [.textDelta(.init(text: "备份文件已保存到服务器，完整性校验通过。")), .completed(.init(stopReason: .endTurn))]
+        ]
+
+        let subject = runtime(adapter, calls, runID: run, checkpointStore: store)
+        try await subject.start(goal: "把源码备份到服务器")
+        #expect(await subject.state.name == "completed")
+        #expect(calls.executedCalls.map(\.id) == [launch.id, poll.id])
+        #expect(store.saved.flatMap { $0.executionLedgerEntries ?? [] }.contains {
+            $0.toolName == "ssh.execute" && $0.remoteGuardianTask?.state == .succeeded
+        })
+    }
+
+    @Test("Remote receipts settle only the admitted job on the same host")
+    func remoteBackupEvidenceSurvivesCheckpointAndKeepsOtherWorkUnsettled() async throws {
+        let host = UUID(), taskID = "backup-test"
+        let launch = try TestFixtures.toolCall(id: "launch", toolName: "ssh.execute", arguments: #"{"command":"fixture"}"#)
+        let poll = try TestFixtures.toolCall(id: "poll", toolName: "ssh.taskStatus", arguments: #"{"taskID":"backup-test"}"#)
+        var started = ToolResult(callID: launch.id, status: .ok, outputSummary: "running", outputDigest: "running")
+        started.remoteGuardianTask = .init(hostID: host, taskID: taskID, state: .running)
+        var read = ToolResult(callID: poll.id, status: .ok, outputSummary: "done", outputDigest: "done")
+        read.remoteGuardianTask = .init(hostID: UUID(), taskID: taskID, state: .succeeded)
+        var ledger = HarnessExecutionLedger()
+        ledger.record(call: launch, result: started, isSideEffecting: true)
+        ledger.record(call: poll, result: read)
+        let checkpoint = try JSONDecoder().decode([AgentExecutionLedgerEntry].self,
+            from: JSONEncoder().encode(ledger.checkpointRecords()))
+        ledger = HarnessExecutionLedger(records: checkpoint)
+        let pending = try #require(ledger.entries.first { $0.toolName == launch.toolName })
+        #expect(pending.remoteGuardianTask?.state == .running)
+        #expect(!ledger.supportsMutationClaim(for: pending, replayedCalls: [launch]))
+
+        read.remoteGuardianTask = .init(hostID: host, taskID: taskID, state: .succeeded)
+        ledger.record(call: poll, result: read)
+        let finished = try #require(ledger.entries.first { $0.toolName == launch.toolName })
+        #expect(finished.remoteGuardianTask?.state == .succeeded)
+        #expect(ledger.supportsMutationClaim(for: finished, replayedCalls: []))
+    }
+
     private func exportReceipt(
         _ fingerprint:String,_ status:String,_ outputPath:String,
         dispatched:Bool,mutation:Bool = false,unknown:Bool = false

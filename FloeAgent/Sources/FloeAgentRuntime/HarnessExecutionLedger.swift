@@ -44,6 +44,7 @@ struct HarnessExecutionLedger: Sendable {
         /// target arguments + resolved paths). Nil when unprovable; the
         /// closure gate then never supersedes it.
         var operationIdentity: String? = nil
+        var remoteGuardianTask: RemoteGuardianTaskReceipt? = nil
 
         /// True when this dispatch was marked by the runtime as having an
         /// unknown real-world outcome. The flag travels inside the persisted
@@ -104,7 +105,8 @@ struct HarnessExecutionLedger: Sendable {
                 isSideEffecting: record.isSideEffecting
                     ?? Self.legacySideEffectingTools.contains(record.toolName),
                 wasDispatched: record.wasDispatched ?? true,
-                operationIdentity: record.operationIdentity
+                operationIdentity: record.operationIdentity,
+                remoteGuardianTask: record.remoteGuardianTask
             )
         }
     }
@@ -120,7 +122,8 @@ struct HarnessExecutionLedger: Sendable {
                 occurrenceCount: entry.occurrenceCount,
                 isSideEffecting: entry.isSideEffecting,
                 wasDispatched: entry.wasDispatched,
-                operationIdentity: entry.operationIdentity
+                operationIdentity: entry.operationIdentity,
+                remoteGuardianTask: entry.remoteGuardianTask
             )
         }
     }
@@ -138,6 +141,7 @@ struct HarnessExecutionLedger: Sendable {
     /// recovery without actual matching arguments cannot prove one either.
     func supportsMutationClaim(for entry: Entry, replayedCalls: [ToolCall]) -> Bool {
         guard entry.isSideEffecting, entry.status == .ok, !entry.outcomeUnknown else { return false }
+        if let remote = entry.remoteGuardianTask { return entry.wasDispatched && remote.state == .succeeded }
         if let candidate = entry.mutationClaimCandidate { return candidate }
         guard let call = replayedCalls.last(where: {
             $0.toolName == entry.toolName && Self.fingerprint($0.argumentsJSON) == entry.callFingerprint
@@ -384,6 +388,22 @@ struct HarnessExecutionLedger: Sendable {
         }
         let excerpt = Self.boundedExcerpt(result, toolName: call.toolName)
         let isAuditedNonMutation = Self.isNonMutationEvidence(call)
+        let remoteTask = wasDispatched && !outcomeUnknown ? result.remoteGuardianTask : nil
+        if call.toolName == "ssh.taskStatus", let remoteTask, remoteTask.state != .running,
+           result.status == (remoteTask.state == .succeeded ? .ok : .failed),
+           let index = entries.lastIndex(where: { entry in
+               entry.toolName == "ssh.execute" && entry.wasDispatched && !entry.outcomeUnknown
+                   && entry.remoteGuardianTask?.state == .running
+                   && entry.remoteGuardianTask?.hostID == remoteTask.hostID
+                   && entry.remoteGuardianTask?.taskID == remoteTask.taskID
+           }) {
+            // Readback settles only the existing launch on this paired host.
+            // Keep the original tool result and its replay fingerprint.
+            var launch = entries.remove(at: index)
+            launch.remoteGuardianTask = remoteTask
+            entries.append(launch)
+        }
+        let guardianLaunch = call.toolName == "ssh.execute" && isSideEffecting ? remoteTask : nil
 
         if let index = entries.firstIndex(where: {
             $0.toolName == call.toolName
@@ -400,6 +420,7 @@ struct HarnessExecutionLedger: Sendable {
             // rewrites whether the ORIGINAL attempt crossed the executor.
             entry.wasDispatched = entry.wasDispatched || wasDispatched
             entry.operationIdentity = entry.operationIdentity ?? operationIdentity
+            entry.remoteGuardianTask = entry.remoteGuardianTask ?? guardianLaunch
             entries.append(entry)
         } else {
             entries.append(Entry(
@@ -412,7 +433,8 @@ struct HarnessExecutionLedger: Sendable {
                 isSideEffecting: isSideEffecting,
                 mutationClaimCandidate: isSideEffecting && !isAuditedNonMutation,
                 wasDispatched: wasDispatched,
-                operationIdentity: operationIdentity
+                operationIdentity: operationIdentity,
+                remoteGuardianTask: guardianLaunch
             ))
         }
         if entries.count > maximumEntries {
@@ -427,10 +449,12 @@ struct HarnessExecutionLedger: Sendable {
     /// suppressed until external state is inspected. Uses only the existing
     /// ledger/checkpoint records (no new store, bounded size).
     private mutating func enforceBounds() {
-        while entries.count > maximumEntries,
-              let index = entries.firstIndex(where: {
-                  !$0.outcomeUnknown && !$0.isUnknownOutcomeOverflowSentinel
-              }) {
+        while entries.count > maximumEntries {
+            let ordinary = entries.indices.filter {
+                !entries[$0].outcomeUnknown && !entries[$0].isUnknownOutcomeOverflowSentinel
+            }
+            guard let index = ordinary.first(where: { entries[$0].remoteGuardianTask?.state != .running })
+                ?? ordinary.first else { break }
             entries.remove(at: index)
         }
         guard entries.count > maximumEntries else { return }

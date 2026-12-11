@@ -27,6 +27,22 @@ struct SSHAndHTTPToolTests {
         #expect(!RemoteAgentTaskService.isValidTaskID("../bad/task"))
     }
 
+    @Test("A guardian polling window does not report a remote command exit")
+    func guardianPollingWindowIsNotAnExit() {
+        let hostID = UUID()
+        let pending = SSHExecTool.guardianOutput(.init(taskID: "backup-fixture", state: "running",
+            output: "Working", exitCode: 124, duration: nil, hostID: hostID))
+        #expect(pending.exitStatus == nil)
+        #expect(pending.remoteGuardianTask?.state == .running)
+        #expect(pending.remoteGuardianTask?.hostID == hostID)
+        #expect(!pending.summary.contains("exitCode="))
+
+        let failed = SSHExecTool.guardianOutput(.init(taskID: "backup-fixture", state: "failed",
+            output: "Fixture failure", exitCode: 124, duration: 2, hostID: hostID))
+        #expect(failed.exitStatus == 124)
+        #expect(failed.remoteGuardianTask?.state == .failed)
+    }
+
     @Test("ssh.execute maps a successful command result")
     func sshSuccess() async throws {
         let hostID = UUID()

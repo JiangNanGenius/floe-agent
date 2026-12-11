@@ -25,6 +25,7 @@ struct TaskClosureGate: Sendable {
         /// contract proves the concrete output file; the gate then never
         /// treats the receipt as a correctable attempt.
         var operationIdentity:String? = nil
+        var remoteTaskState:String? = nil
     }
     struct Facts: Sendable, Codable {
         var steps:[Step]
@@ -78,7 +79,9 @@ struct TaskClosureGate: Sendable {
             let latest = latestReceipts
             let superseded = Self.supersededFailureIndices(in: latest)
             return latest.enumerated().contains { index, receipt in
-                !superseded.contains(index) && receipt.isSideEffecting && (receipt.status != "ok" || receipt.outcomeUnknown)
+                !superseded.contains(index) && receipt.isSideEffecting
+                    && (receipt.status != "ok" || receipt.outcomeUnknown
+                        || receipt.remoteTaskState == "running" || receipt.remoteTaskState == "failed")
             }
         }
         var hasSuccessfulWork:Bool { latestReceipts.contains { $0.supportsMutationClaim && $0.status == "ok" && !$0.outcomeUnknown } }
@@ -150,7 +153,7 @@ struct TaskClosureGate: Sendable {
 
     static func acknowledgesUnfinished(_ answer:String) -> Bool {
         let text = answer.lowercased()
-        return ["未完成","尚未完成","没有完成","未执行","没有执行","失败","无法","受阻","阻碍","需要你","等待你","等待授权","需要授权","没有权限","权限不足","被拒绝","已拒绝","尚未验证","尚未核验","请先","请提供","请配置","请在项目设置面板确认","待你确认","待您确认",
-            "not completed","not complete","unfinished","not executed","did not run","didn't run","did not start","didn't start","failed","blocked","unable to","could not","couldn't","need your","need you","awaiting your","permission denied","was denied","was declined","authorization required","not verified","unverified"].contains(where:text.contains)
+        return ["未完成","尚未完成","没有完成","未执行","没有执行","失败","无法","受阻","阻碍","需要你","等待你","等待授权","需要授权","没有权限","权限不足","被拒绝","已拒绝","尚未验证","尚未核验","尚未下载","尚未取回","仍在运行","仍在进行","请先","请提供","请配置","请在项目设置面板确认","待你确认","待您确认",
+            "not completed","not complete","unfinished","not executed","did not run","didn't run","did not start","didn't start","failed","blocked","unable to","could not","couldn't","need your","need you","awaiting your","permission denied","was denied","was declined","authorization required","not verified","unverified","not yet downloaded","not yet retrieved","still running","still in progress"].contains(where:text.contains)
     }
 }

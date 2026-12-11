@@ -35,6 +35,7 @@ public struct AgentExecutionLedgerEntry: Sendable, Codable, Hashable {
     /// output cannot be proven; the closure gate then never treats the
     /// receipt as a correctable attempt.
     public var operationIdentity: String?
+    public var remoteGuardianTask: RemoteGuardianTaskReceipt?
 
     public init(
         toolName: String,
@@ -45,7 +46,8 @@ public struct AgentExecutionLedgerEntry: Sendable, Codable, Hashable {
         occurrenceCount: Int,
         isSideEffecting: Bool? = nil,
         wasDispatched: Bool? = nil,
-        operationIdentity: String? = nil
+        operationIdentity: String? = nil,
+        remoteGuardianTask: RemoteGuardianTaskReceipt? = nil
     ) {
         self.toolName = toolName
         self.callFingerprint = callFingerprint
@@ -56,6 +58,7 @@ public struct AgentExecutionLedgerEntry: Sendable, Codable, Hashable {
         self.isSideEffecting = isSideEffecting
         self.wasDispatched = wasDispatched
         self.operationIdentity = operationIdentity
+        self.remoteGuardianTask = remoteGuardianTask
     }
 }
 
