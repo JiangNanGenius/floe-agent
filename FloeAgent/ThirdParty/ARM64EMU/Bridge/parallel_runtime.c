@@ -434,14 +434,12 @@ static int grant(AEParallel *p){
         unsigned i=(p->next_hart+n)%m->ncpus;AEHart *h=&p->hart[i];
         if(h->busy||!runnable(h))continue;
         int error=ensure_worker(p,i);if(error)return error;
-        /* A small total budget must reach every ready hart, rather than
-         * disappear into the first capped ticket. Keep <=128 RR pressure.
-         * Amortize coordinator/worker handoffs for compute-heavy runs with a
-         * bounded 16K ticket on every topology. Stop/IRQ/TLBI remain checked
-         * at instruction boundaries; device RPCs still yield immediately. */
+        /* Share small budgets between ready harts. A bounded 128 Ki-instruction
+         * ticket amortizes thread handoffs on longer compute runs. Stop, IRQ
+         * and TLBI still poll at instruction boundaries, and device RPCs yield. */
         u64 ticket=p->remaining;
         if(!pressure&&ready>1)ticket=(ticket+ready-1)/ready;
-        if(ticket>16384)ticket=16384;
+        if(ticket>131072)ticket=131072;
         ready--;p->remaining-=ticket;
         h->ticket=ticket;h->busy=true;h->quiet_fp=false;pthread_cond_signal(&h->condition);
         m->next_hart=(i+1)%m->ncpus;

@@ -582,6 +582,46 @@ void ae_pd_reset_cpu(CPU *c) {
 void ae_pd_destroy_cpu(CPU *c) { ae_exec_cache_free(c->exec.pd);c->exec.pd=NULL; }
 size_t ae_pd_cache_bytes(const CPU *c) { return c->exec.pd?sizeof(PDCache):0; }
 
+/* The current translated code page belongs to this hart and this slice.
+ * Keep checking its live write epoch at every fetch. Drop the hint before a
+ * full poll (which can apply a TLBI) or after any generic instruction. */
+typedef struct PDFetchPage {
+    const IFetchBytePage *snapshot;
+    u64 virtual_page;
+    u8 el, mmu;
+} PDFetchPage;
+
+static __attribute__((noinline)) bool pd_fetch_page(
+        CPU *c, u64 pc, u32 *out, const PDGuardSlotView *view, PDFetchPage *cached) {
+    cached->snapshot = NULL;
+    if (!mem_ifetch_slot(c, pc, out, view)) return false;
+
+    const MMUCache *mmu = c->exec.mmu;
+    const FetchCache *fetch = &mmu->fcache[c->el == 0];
+    if (*view->slot || !fetch->host || !fetch->epoch ||
+        fetch->active_slot >= IFETCH_BANK_PAGES || fetch->page != (pc & ~0xfffULL) ||
+        fetch->mmu != (u8)(c->sctlr[1] & 1)) return true;
+
+    const IFetchBytePage *snapshot = &mmu->ifetch_bank[fetch->active_slot];
+    if (snapshot->pa_page == fetch->pa_page && snapshot->epoch == fetch->epoch &&
+        snapshot->generation == mmu->ifetch_generation && snapshot->version) {
+        *cached = (PDFetchPage){snapshot, fetch->page, c->el, fetch->mmu};
+    }
+    return true;
+}
+
+static inline __attribute__((always_inline)) bool pd_ifetch(
+        CPU *c, u64 pc, u32 *out, const PDGuardSlotView *view, PDFetchPage *cached) {
+    const IFetchBytePage *snapshot = cached->snapshot;
+    /* Mask only the aligned offset bits, so an unaligned PC also misses. */
+    if (!snapshot || (pc & ~0xffcULL) != cached->virtual_page ||
+        c->el != cached->el || (c->sctlr[1] & 1) != cached->mmu || *view->slot ||
+        atomic_load_explicit(&snapshot->epoch->version, memory_order_acquire) != snapshot->version)
+        return pd_fetch_page(c, pc, out, view, cached);
+    __builtin_memcpy(out, snapshot->bytes + (pc & 0xffcULL), sizeof(*out));
+    return true;
+}
+
 StepResult pd_step(CPU *c, u64 slice, u64 max_insn) {
     if(machine_parallel_poll(c))return STEP_OK;
     /* Entry preamble, kept in lockstep with cpu_step: deliver a pending
@@ -600,8 +640,9 @@ StepResult pd_step(CPU *c, u64 slice, u64 max_insn) {
      * Actual accesses reload *slot; GENERIC/nested transactions may change it.
      * No CPU/worker identity, reset state or prior owner supplies this address. */
     const PDGuardSlotView guard_view={.slot=&memory_guard_held};
+    PDFetchPage fetch_page = {0};
 #define PD_READ(c,va,size,out) mem_read_pd_slot((c),(va),(size),(out),&guard_view)
-#define PD_IFETCH(c,va,out) mem_ifetch_slot((c),(va),(out),&guard_view)
+#define PD_IFETCH(c,va,out) pd_ifetch((c),(va),(out),&guard_view,&fetch_page)
     /* The full entry poll above is mandatory. Bridge validates this native
      * worker once; the view never escapes this invocation or crosses reset. */
     const MachineParallelPollView *poll_view=machine_parallel_poll_view(c);
@@ -845,6 +886,7 @@ StepResult pd_step(CPU *c, u64 slice, u64 max_insn) {
 #define NEXT_MODE(force_full) do { \
         if(!c->instruction_partial)c->icount++; \
         if (UNLIKELY((force_full)||machine_parallel_poll_due(c,poll_view))) { \
+            fetch_page.snapshot = NULL; \
             if (UNLIKELY(machine_parallel_poll(c))) return STEP_OK; \
         } \
         if (UNLIKELY(c->stop)) return STEP_HALT; \

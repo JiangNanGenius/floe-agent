@@ -232,7 +232,8 @@ struct ThreadDetailView: View {
                 )
                 .padding(.horizontal)
                 TaskMacBridgeAvailability(conversationID: viewModel.conversationID, runID: viewModel.selectedRunID)
-                TaskRuntimePreparationBanner(runID: viewModel.selectedRunID)
+                TaskRuntimePreparationBanner(runID: viewModel.selectedRunID,
+                    startupService: viewModel.isRunning ? environment.linuxGuestService : nil)
                 Group {
                     if let status = viewModel.compactionStatus {
                         HStack(spacing: 8) {

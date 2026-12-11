@@ -349,6 +349,46 @@ final class LinuxGuestProjectSupervisorTests: XCTestCase {
         XCTAssertEqual(failed, .kernelModule)
     }
 
+    func testStartupLogRecordsSafeBootEvents() async {
+        let observation = ARM64ResidentBootObservation()
+        _ = await observation.consume(Data("""
+            [ 0.10] Booting Linux on physical CPU 0x0
+            [ 1.33] Run /init as init process
+            FLOE_INSMOD /lib/modules/06-ext4.ko
+            [ 2.10] EXT4-fs (vda): recovery complete
+            private-token=boot-fixture-secret /home/private
+
+            """.utf8))
+        let log = await observation.logEntries.joined(separator: "\n")
+        XCTAssertTrue(log.contains("Phase: kernel"))
+        XCTAssertTrue(log.contains("Kernel started init"))
+        XCTAssertTrue(log.contains("Loading 06-ext4.ko"))
+        XCTAssertTrue(log.contains("Disk journal recovery complete"))
+        XCTAssertFalse(log.contains("boot-fixture-secret"))
+        XCTAssertFalse(log.contains("/lib/modules/"))
+    }
+
+    func testInitReadinessWakesSilentProbeBeforeItsNormalRetry() async throws {
+        let control = SupervisorTestConsole()
+        let serial = SupervisorTestConsole()
+        let supervisor = LinuxGuestProjectSupervisor(transport: control)
+        control.enqueue("HELLO") { _ in
+            serial.push([Data("FLOE_PROJECT_READY\n".utf8)])
+            return []
+        }
+        control.enqueue("HELLO") { supervisorCaps($0) }
+
+        let result = try await ARM64ResidentBootObservation.waitForSupervisor(client: supervisor, serial: serial,
+            observation: ARM64ResidentBootObservation(), deadline: .now.advanced(by: .seconds(3)),
+            retainedDisk: false, disk: "", previousDiskStamp: nil) {
+                XCTFail("The init marker should wake this probe inside the first deadline")
+            }
+
+        XCTAssertEqual(result.protocolVersion, 4)
+        XCTAssertEqual(control.writtenText.components(separatedBy: "FLOE-HELLO").count - 1, 2)
+        await supervisor.close()
+    }
+
     func testRetainedDiskProgressWaitsForTheSameSupervisor() async throws {
         let control = SupervisorTestConsole()
         let serial = SupervisorTestConsole()
@@ -415,6 +455,19 @@ final class LinuxGuestProjectSupervisorTests: XCTestCase {
             failedEarly: true, optionalDevicesEnabled: true, hasProjects: false), .compatibility)
         XCTAssertNil(ARM64ResidentBootMode.retry(after: engine, stopped: .stopped(.createFailed(code: -6)),
             failedEarly: true, optionalDevicesEnabled: true, hasProjects: false))
+    }
+
+    func testAcceleratedDriverFailureCanRetryWithTheOriginalInitrd() {
+        let failure = LinuxGuestStartupFailure(reason: .bootFailed, imageID: "metal",
+            attempt: 1, bootStage: .kernelModule)
+        XCTAssertEqual(ARM64ResidentBootMode.retry(after: failure, stopped: .stopped(.stopped),
+            failedEarly: false, optionalDevicesEnabled: true, hasProjects: false,
+            loadedDriversInParallel: true), .stock)
+        XCTAssertNil(ARM64ResidentBootMode.retry(after: failure, stopped: .stopped(.stopped),
+            failedEarly: false, optionalDevicesEnabled: true, hasProjects: false))
+        XCTAssertNil(ARM64ResidentBootMode.retry(after: failure, stopped: .timeoutStillRunning,
+            failedEarly: false, optionalDevicesEnabled: true, hasProjects: false,
+            loadedDriversInParallel: true))
     }
 
     // MARK: PROJOPEN wire + ack

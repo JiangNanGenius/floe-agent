@@ -1,0 +1,1 @@
+This build improves the on-device Linux runtime. In Settings, open Execution Environment to see the Linux controls, live startup progress and the latest startup log. The optional prestart switch is off by default and applies to an installed Linux environment the next time Floe opens. Existing workspace files remain available after the environment starts.

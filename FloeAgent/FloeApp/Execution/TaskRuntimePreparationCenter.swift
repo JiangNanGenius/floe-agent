@@ -1,6 +1,7 @@
 #if canImport(SwiftUI) && canImport(UIKit)
 import Foundation
 import SwiftUI
+import FloeExecution
 import FloeTools
 
 /// Associates the existing shared download with the run that is waiting for
@@ -103,6 +104,7 @@ final class TaskRuntimePreparationCenter: ObservableObject {
 
 struct TaskRuntimePreparationBanner: View {
     let runID: UUID?
+    var startupService: LinuxGuestCommandService? = nil
     @ObservedObject private var center = TaskRuntimePreparationCenter.shared
     @ObservedObject private var jobs = EnvironmentPackageJobs.shared
     @State private var details: TaskRuntimePreparationCenter.Activity?
@@ -153,6 +155,8 @@ struct TaskRuntimePreparationBanner: View {
             .sheet(item: $details) { activity in
                 RuntimePreparationDetails(activity: activity)
             }
+        } else if let runID, let startupService {
+            TaskLinuxStartupBanner(runID: runID, service: startupService).id(runID)
         }
     }
 
@@ -200,6 +204,76 @@ struct TaskRuntimePreparationBanner: View {
 
     private func rate(_ bytes: Int64) -> String {
         bytes > 0 ? " · \(size(bytes))/s" : ""
+    }
+}
+
+private struct TaskLinuxStartupBanner: View {
+    let runID: UUID
+    let service: LinuxGuestCommandService
+    @State private var status: LinuxSharedStartupStatus?
+
+    var body: some View {
+        Group {
+            if let status {
+                LinuxStartupProgressRow(status: status)
+                    .padding(.horizontal)
+                    .padding(.vertical, 8)
+                    .background(.regularMaterial)
+            }
+        }
+        .task {
+            while !Task.isCancelled {
+                let updated = await service.sharedStartupStatus(waitingRunID: runID)
+                guard !Task.isCancelled else { return }
+                status = updated
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            }
+        }
+    }
+}
+
+struct LinuxStartupProgressRow: View {
+    let status: LinuxSharedStartupStatus
+
+    private var step: Int {
+        switch status.progress {
+        case nil, .preparing, .engine, .firmware: 0
+        case .kernel: 1
+        case .drivers: 2
+        case .disk: 3
+        case .supervisor: 4
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small).accessibilityHidden(true)
+                Text((status.progress ?? .preparing).label)
+                    .font(.subheadline)
+                Spacer(minLength: 8)
+                if let elapsed = status.elapsedSeconds {
+                    Text(Duration.seconds(elapsed).formatted(.units(allowed: [.minutes, .seconds])))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            HStack(spacing: 4) {
+                ForEach(0..<5) { index in
+                    Capsule()
+                        .fill(index <= step ? Color.accentColor.opacity(index == step ? 0.6 : 1) : Color.secondary.opacity(0.2))
+                        .frame(height: 3)
+                }
+            }
+            .accessibilityHidden(true)
+            if status.waitingForSlowBoot {
+                Text("execution.shared.boot_waiting").font(.caption).foregroundStyle(.secondary)
+            } else if status.compatibilityMode {
+                Text("execution.shared.boot_compatibility").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("execution.shared.startup_progress")
     }
 }
 

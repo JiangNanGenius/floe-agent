@@ -404,7 +404,12 @@ final class LinuxImageInstallModel: ObservableObject {
         Task { await refresh() }
     }
 
+    @Published private(set) var startingGuest = false
+
     func startGuest(environmentID: String?) async {
+        guard !startingGuest else { return }
+        startingGuest = true
+        defer { startingGuest = false }
         do {
             let id: String
             if let environmentID {
@@ -468,6 +473,7 @@ struct LinuxImageInstallCard: View {
     @State private var showsPreservingRecovery = false
     @State private var confirmedRepairTicket: LinuxResidentRepairTicket?
     @State private var confirmedResolutionIssue: LinuxResidentImageResolutionError?
+    @State private var startup: LinuxSharedStartupStatus?
     @ObservedObject var model: LinuxImageInstallModel
     /// Observed directly: byte progress and the phase of the shared job live
     /// here, so the card re-renders on every service report instead of only
@@ -501,7 +507,11 @@ struct LinuxImageInstallCard: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            content
+            if model.startingGuest, let startup {
+                LinuxStartupProgressRow(status: startup)
+            } else {
+                content
+            }
         }
         .controlSize(.small)
         .padding(embeddedInForm ? 0 : 14)
@@ -513,6 +523,16 @@ struct LinuxImageInstallCard: View {
             }
         }
         .accessibilityElement(children: .contain)
+        .task(id: model.startingGuest) {
+            startup = nil
+            guard model.startingGuest else { return }
+            while !Task.isCancelled {
+                let updated = await FloePlatformServices.shared.activeLinuxStartup()
+                guard !Task.isCancelled else { return }
+                startup = updated
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            }
+        }
         .confirmationDialog(preservingRecoveryTitle, isPresented: $showsPreservingRecovery, titleVisibility: .visible) {
             Button(preservingRecoveryTitle) { model.rebuildPreservingData(confirmedTicket: confirmedRepairTicket, confirmedIssue: confirmedResolutionIssue) }
             Button("action.cancel", role: .cancel) { }
@@ -648,6 +668,7 @@ struct LinuxImageInstallCard: View {
                     Label("environment.backend.start", systemImage: "play")
                 }
                 .buttonStyle(.bordered)
+                .disabled(model.startingGuest)
             }
         case .updateAvailable(let environmentID, let detail):
             Label(detail ?? String(localized: "environment.backend.update_needed"),
@@ -661,6 +682,7 @@ struct LinuxImageInstallCard: View {
                     Label("environment.backend.update_start", systemImage: "arrow.triangle.2.circlepath")
                 }
                 .buttonStyle(.bordered)
+                .disabled(model.startingGuest)
             }
         case .imageRepairRequired(let transient, let message):
             Label(message, systemImage: "exclamationmark.triangle")
@@ -722,6 +744,7 @@ struct LinuxImageInstallCard: View {
                     Label("environment.backend.repair", systemImage: "wrench.and.screwdriver")
                 }
                 .buttonStyle(.bordered)
+                .disabled(model.startingGuest)
             }
         case .running:
             // The owner renders the running row (stop action) outside the

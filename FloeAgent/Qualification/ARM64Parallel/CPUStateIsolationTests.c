@@ -39,6 +39,29 @@ static void verify_instruction_fetch(CPU *cpu) {
     assert(mem_ifetch(cpu, addr, &word) && word == branch);
 }
 
+static void verify_fetch_in_single_slice(CPU *cpu) {
+    const u64 addr = cpu->m->ram_base + UINT64_C(0x20ff8);
+    const u32 program[] = {
+        0xd503201f, /* nop */
+        0xb9000020, /* str w0, [x1] */
+        0xd2800022, /* mov x2, #1 (on the next page) */
+        0xb9000060, /* str w0, [x3] */
+        0xd2800022  /* mov x2, #1 (rewritten by the preceding store) */
+    };
+    phys_write_blk(cpu->m, addr, program, sizeof(program));
+    cpu->pc = addr;
+    cpu->x[0] = 0xd2800042; /* mov x2, #2 */
+    cpu->x[1] = addr + 8;
+    cpu->x[3] = addr + 16;
+    const u64 before = cpu->icount;
+
+    assert(pd_step(cpu, 3, 0) == STEP_OK);
+    assert(cpu->icount == before + 3 && cpu->x[2] == 2);
+    cpu->x[2] = 0;
+    assert(pd_step(cpu, 2, 0) == STEP_OK);
+    assert(cpu->icount == before + 5 && cpu->x[2] == 2);
+}
+
 int main(int argc,char **argv) {
     assert(argc==2);
     /* Padding protects ordinary calloc and stack-embedded Machine instances;
@@ -66,6 +89,7 @@ int main(int argc,char **argv) {
                 (unsigned long long)(neighbor%128));
     }
     verify_instruction_fetch(machine_cpu(&live->machine, 0));
+    verify_fetch_in_single_slice(machine_cpu(&live->machine, 0));
     assert(!floe_ae_destroy(handle));
     floe_ae_stats stats={.struct_size=sizeof(stats)};
     assert(floe_ae_get_stats(handle,&stats)==FLOE_AE_STALE);

@@ -1249,6 +1249,34 @@ final class FloePlatformServices: @unchecked Sendable {
     }
 
     static let sharedLinuxStartJobID = "linux-shared-start"
+    static let linuxPrestartOnLaunchKey = "execution.linux.prestartOnLaunch"
+
+    func activeLinuxStartup() async -> LinuxSharedStartupStatus? {
+        guard let guests = currentLinuxCommandService() as? LinuxGuestCommandService,
+              let status = await guests.sharedStartupStatus(), status.attempt != nil else { return nil }
+        return status
+    }
+
+    func prestartSharedLinuxRuntime() async {
+        guard let registry = lock.withLock({ registry }),
+              let guests = currentLinuxCommandService() as? LinuxGuestCommandService else { return }
+        do {
+            try await registry.prepare()
+            guard let phase = await guests.sharedMachinePhase(), phase == .poweredOff || phase == .failed else {
+                return
+            }
+            let id = EnvironmentRegistry.sharedContainerID
+            if try await guests.prestartInstalledGuest(environmentID: id) {
+                await LinuxPortForwardCenter.shared.applyRules(environmentID: id)
+            }
+        } catch LinuxGuestError.imageNotQualified(_, _) {
+            return
+        } catch is CancellationError {
+            return
+        } catch {
+            FloeLogger(category: .tools).info("Linux launch prestart ended: \(type(of: error))")
+        }
+    }
 
     /// A native device control owns the maintenance session. Task sessions
     /// join the same physical boot and attach their own workspaces separately.

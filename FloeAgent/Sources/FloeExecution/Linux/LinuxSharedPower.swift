@@ -14,14 +14,17 @@ public struct LinuxSharedStartupStatus: Sendable, Codable, Equatable {
     public var compatibilityMode: Bool
     public var waitingForSlowBoot: Bool
     public var progress: LinuxGuestStartupFailure.Progress?
+    public var elapsedSeconds: Int?
     public var failure: LinuxGuestStartupFailure?
 
     public init(attempt: Int? = nil, compatibilityMode: Bool = false, waitingForSlowBoot: Bool = false,
-                progress: LinuxGuestStartupFailure.Progress? = nil, failure: LinuxGuestStartupFailure? = nil) {
+                progress: LinuxGuestStartupFailure.Progress? = nil, elapsedSeconds: Int? = nil,
+                failure: LinuxGuestStartupFailure? = nil) {
         self.attempt = attempt
         self.compatibilityMode = compatibilityMode
         self.waitingForSlowBoot = waitingForSlowBoot
         self.progress = progress
+        self.elapsedSeconds = elapsedSeconds
         self.failure = failure
     }
 }

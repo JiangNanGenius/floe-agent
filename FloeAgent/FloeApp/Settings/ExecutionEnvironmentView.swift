@@ -9,6 +9,7 @@
 
 #if canImport(SwiftUI) && canImport(UIKit)
 import SwiftUI
+import UIKit
 import FloeCore
 import FloeEnvironments
 import FloeExecution
@@ -70,6 +71,7 @@ struct ExecutionEnvironmentView: View {
     @State private var sharedPhase: LinuxSharedMachinePhase?
     @State private var sharedStartup: LinuxSharedStartupStatus?
     @State private var sharedRunningIDs: Set<String> = []
+    @AppStorage(FloePlatformServices.linuxPrestartOnLaunchKey) private var prestartLinuxOnLaunch = false
 
     enum GraphicsStatus {
         case idle, updateComponent, unavailable, restart, active
@@ -126,8 +128,24 @@ struct ExecutionEnvironmentView: View {
                     }
                 }
             }
-            Section("settings.exec.linux.section") {
+            Section {
                 linuxComponentSection
+                if sharedPhase != nil {
+                    Toggle("execution.shared.prestart_on_launch", isOn: $prestartLinuxOnLaunch)
+                        .accessibilityIdentifier("execution.shared.prestart_on_launch")
+                    if let service = center.environment.linuxGuestService {
+                        NavigationLink {
+                            LinuxStartupLogView(service: service)
+                        } label: {
+                            Label("execution.shared.boot_log", systemImage: "doc.text.magnifyingglass")
+                        }
+                        .accessibilityIdentifier("execution.shared.boot_log")
+                    }
+                }
+            } header: {
+                Text("settings.exec.linux.section")
+            } footer: {
+                if sharedPhase != nil { Text("execution.shared.prestart_on_launch_detail") }
             }
 
             if sharedConfiguration != nil {
@@ -508,12 +526,8 @@ struct ExecutionEnvironmentView: View {
             }
             .disabled(linuxBusy)
         } else if sharedStartRunning {
-            if sharedStartup?.waitingForSlowBoot == true {
-                ProgressView(FloeL10n.bilingual(chinese: "给 Linux 更多启动时间…", english: "Giving Linux more time to start…"))
-            } else if sharedStartup?.attempt == 2, sharedStartup?.compatibilityMode == true {
-                ProgressView(FloeL10n.bilingual(chinese: "正在尝试兼容启动…", english: "Trying a compatibility startup…"))
-            } else if let progress = sharedStartup?.progress {
-                ProgressView(progress.label)
+            if let startup = sharedStartup, startup.attempt != nil {
+                LinuxStartupProgressRow(status: startup)
             } else {
                 ProgressView(FloeL10n.bilingual(chinese: "正在启动 Linux…", english: "Starting Linux…"))
             }
@@ -685,7 +699,7 @@ struct ExecutionEnvironmentView: View {
     @MainActor private func pollSharedResources() async {
         guard sharedConfiguration != nil, let service = center.environment.linuxGuestService else { return }
         while !Task.isCancelled {
-            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            do { try await Task.sleep(for: .seconds(sharedStartRunning ? 1 : 3)) } catch { return }
             await refreshSharedResources(service)
         }
     }
@@ -921,6 +935,44 @@ struct ExecutionEnvironmentView: View {
         case .project: return String(localized: "settings.exec.runtime.source.project")
         case .remote: return String(localized: "settings.exec.runtime.source.remote")
         case .component: return String(localized: "settings.exec.runtime.source.component")
+        }
+    }
+}
+
+private struct LinuxStartupLogView: View {
+    let service: LinuxGuestCommandService
+    @State private var logText: String?
+
+    var body: some View {
+        Group {
+            if let logText, !logText.isEmpty {
+                ScrollView {
+                    Text(verbatim: logText)
+                        .font(.footnote.monospaced())
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding()
+                }
+            } else {
+                ContentUnavailableView("execution.shared.boot_log_empty", systemImage: "doc.text.magnifyingglass")
+            }
+        }
+        .navigationTitle("execution.shared.boot_log")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("action.copy", systemImage: "doc.on.doc") {
+                    UIPasteboard.general.string = logText
+                }
+                .disabled(logText?.isEmpty != false)
+            }
+        }
+        .task {
+            while !Task.isCancelled {
+                let updated = await service.sharedStartupLog()
+                guard !Task.isCancelled else { return }
+                logText = updated
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            }
         }
     }
 }

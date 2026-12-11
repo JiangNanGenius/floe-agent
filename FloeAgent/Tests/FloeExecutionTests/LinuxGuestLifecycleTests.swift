@@ -1730,6 +1730,27 @@ final class LinuxGuestStartupImageGateTests: XCTestCase {
         XCTAssertEqual(fixture.ledger.sessionCount, 1)
     }
 
+    func testLaunchPrestartUsesInstalledImageAndManualStartReusesIt() async throws {
+        let fixture = fixture(imageID: oldImageID)
+        fixture.ledger.setDecision(.upgrade)
+        let prestarted = try await fixture.service.prestartInstalledGuest(environmentID: environmentID)
+        let manual = try await fixture.service.startGuest(environmentID: environmentID, taskID: nil)
+        XCTAssertTrue(prestarted)
+        XCTAssertTrue(manual)
+        XCTAssertTrue(fixture.ledger.requested.isEmpty)
+        XCTAssertEqual(fixture.ledger.sessionCount, 1)
+    }
+
+    func testLaunchPrestartAndManualStartShareAnInFlightBoot() async throws {
+        let fixture = fixture(imageID: currentImageID)
+        async let prestart = fixture.service.prestartInstalledGuest(environmentID: environmentID)
+        async let manual = fixture.service.startGuest(environmentID: environmentID, taskID: nil)
+        let (prestarted, started) = try await (prestart, manual)
+        XCTAssertTrue(prestarted)
+        XCTAssertTrue(started)
+        XCTAssertEqual(fixture.ledger.sessionCount, 1)
+    }
+
     /// Choosing the upgrade refuses THIS start before any lease/admission; the
     /// app performs the preserving rebuild outside it. No VM is created.
     func testUpgradeChoiceRefusesBeforeBootAndLeavesARetryableState() async throws {

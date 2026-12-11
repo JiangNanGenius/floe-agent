@@ -502632,6 +502632,102 @@
         }
       }
     },
+    "execution.shared.boot_log": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Linux Startup Log"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Linux 启动日志"
+          }
+        }
+      }
+    },
+    "execution.shared.boot_log_empty": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Linux startup log yet"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无 Linux 启动日志"
+          }
+        }
+      }
+    },
+    "execution.shared.boot_waiting": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Linux is taking longer to start"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Linux 启动需要更多时间"
+          }
+        }
+      }
+    },
+    "execution.shared.boot_compatibility": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Starting in compatibility mode"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在尝试兼容启动"
+          }
+        }
+      }
+    },
+    "execution.shared.prestart_on_launch": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start Linux when Floe opens"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开 Floe 时预启动 Linux"
+          }
+        }
+      }
+    },
+    "execution.shared.prestart_on_launch_detail": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Applies on the next launch when the Linux image is installed."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Linux 镜像下载后，下次启动 Floe 时生效。"
+          }
+        }
+      }
+    },
     "execution.shared.stop_first": {
       "localizations": {
         "en": {

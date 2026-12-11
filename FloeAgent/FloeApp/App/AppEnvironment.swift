@@ -1006,6 +1006,7 @@ final class AppEnvironment: ObservableObject {
     private let bootstrapGate = FloeSingleFlightGate()
     private let externalAutomationGate = FloeSingleFlightGate()
     private var bootstrapDidCompleteSuccessfully = false
+    private var consideredLinuxPrestartOnLaunch = false
     private var externalAutomationReady = false
     private var backgroundDownloadInitialization: Task<Void, Never>?
     #if DEBUG
@@ -3064,6 +3065,13 @@ final class AppEnvironment: ObservableObject {
             guard let self else { return }
             await self.performBootstrap()
         }
+    }
+
+    func scheduleLinuxPrestartOnLaunch() {
+        guard persistenceReady, !consideredLinuxPrestartOnLaunch else { return }
+        consideredLinuxPrestartOnLaunch = true
+        guard UserDefaults.standard.bool(forKey: FloePlatformServices.linuxPrestartOnLaunchKey) else { return }
+        Task { await FloePlatformServices.shared.prestartSharedLinuxRuntime() }
     }
 
     /// The original launch migration/recovery sequence.

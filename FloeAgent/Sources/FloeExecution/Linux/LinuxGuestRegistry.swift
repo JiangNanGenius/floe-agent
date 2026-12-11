@@ -89,6 +89,7 @@ public protocol LinuxGuestSessionCreating: Sendable {
     func shutdown() async
     func sharedMachinePhase() async -> LinuxSharedMachinePhase?
     func sharedStartupStatus() async -> LinuxSharedStartupStatus?
+    func sharedStartupLog() async -> String?
     /// Live online-memory truth (desired/effective/plugged) for the settings
     /// surface; nil when the runtime has no shared online-memory device.
     func sharedMemoryStatus() async -> LinuxSharedMemoryStatus?
@@ -120,6 +121,7 @@ public extension LinuxGuestSessionCreating {
     func shutdown() async {}
     func sharedMachinePhase() async -> LinuxSharedMachinePhase? { nil }
     func sharedStartupStatus() async -> LinuxSharedStartupStatus? { nil }
+    func sharedStartupLog() async -> String? { nil }
     func sharedMemoryStatus() async -> LinuxSharedMemoryStatus? { nil }
     func sharedGPUStatus() async -> ARM64GPUBudget? { nil }
     func sharedVideoStatus() async -> ARM64VideoStatus? { nil }
@@ -458,6 +460,7 @@ public actor LinuxGuestRegistry {
     /// awaits, so without this a concurrent start of the same environment
     /// would prepare a second disk copy and create a second VM.
     private var startingEnvironments: Set<String> = []
+    private var sharedBootWaiters: [UUID: UUID] = [:]
     private var sharedStarts: [String: (id: UUID, shape: GuestResourceRequest?, task: Task<Bool, Error>)] = [:]
     /// Environments asked to stop while their start was in flight; the start
     /// tears its own handle down instead of registering a session.
@@ -1261,7 +1264,8 @@ public actor LinuxGuestRegistry {
     public func start(
         environmentID: String,
         taskID: String?,
-        explicitShape: GuestResourceRequest?
+        explicitShape: GuestResourceRequest?,
+        offerImageUpdate: Bool = true
     ) async throws -> Bool {
         let selected = await environments.linuxGuestEnvironment(id: environmentID)
         if let failure = selected?.imageResolutionFailure {
@@ -1270,18 +1274,22 @@ public actor LinuxGuestRegistry {
             // environment: ask before re-downloading that old component. An
             // unknown origin keeps the existing repair route with no prompt of
             // its own (its imageID is not a catalog entry).
-            try await requestStartupImageDecision(
-                environmentID: environmentID,
-                imageID: selected?.imageID ?? "",
-                repairPending: true
-            )
+            if offerImageUpdate {
+                try await requestStartupImageDecision(
+                    environmentID: environmentID,
+                    imageID: selected?.imageID ?? "",
+                    repairPending: true
+                )
+            }
             lastErrors[environmentID] = failure
             throw LinuxGuestError.imageNotQualified(environmentID: environmentID, reason: failure)
         }
         let imageID = selected?.imageID
         // Cold-start consent happens before the boot-asset lease and before
         // any admission, so a chosen upgrade never waits inside this start.
-        try await requestStartupImageDecision(environmentID: environmentID, imageID: imageID ?? "")
+        if offerImageUpdate {
+            try await requestStartupImageDecision(environmentID: environmentID, imageID: imageID ?? "")
+        }
         return try await bootAssetStart(imageID: imageID, environmentID: environmentID) {
             try await self.startGated(
                 environmentID: environmentID,
@@ -1325,6 +1333,11 @@ public actor LinuxGuestRegistry {
         taskID: String?,
         explicitShape: GuestResourceRequest?
     ) async throws -> Bool {
+        let waiter = UUID()
+        if factory.usesResidentMachine, let taskID, let runID = UUID(uuidString: taskID) {
+            sharedBootWaiters[waiter] = runID
+        }
+        defer { sharedBootWaiters.removeValue(forKey: waiter) }
         if let pending = sharedStarts[environmentID] {
             // Joining never changes the creator's requested resources.
             if let explicitShape, pending.shape != explicitShape {
@@ -3064,6 +3077,17 @@ public actor LinuxGuestRegistry {
         await factory.sharedStartupStatus()
     }
 
+    func sharedStartupStatus(waitingRunID: UUID) async -> LinuxSharedStartupStatus? {
+        guard sharedBootWaiters.values.contains(waitingRunID),
+              let status = await factory.sharedStartupStatus(), status.attempt != nil,
+              sharedBootWaiters.values.contains(waitingRunID) else { return nil }
+        return status
+    }
+
+    func sharedStartupLog() async -> String? {
+        await factory.sharedStartupLog()
+    }
+
     public func sharedMemoryStatus() async -> LinuxSharedMemoryStatus? {
         await factory.sharedMemoryStatus()
     }
@@ -4535,6 +4559,14 @@ public struct LinuxGuestCommandService: LinuxCommandRunning, LinuxGuestControlli
         await registry.sharedStartupStatus()
     }
 
+    public func sharedStartupStatus(waitingRunID: UUID) async -> LinuxSharedStartupStatus? {
+        await registry.sharedStartupStatus(waitingRunID: waitingRunID)
+    }
+
+    public func sharedStartupLog() async -> String? {
+        await registry.sharedStartupLog()
+    }
+
     public func sharedMemoryStatus() async -> LinuxSharedMemoryStatus? {
         await registry.sharedMemoryStatus()
     }
@@ -4591,6 +4623,13 @@ public struct LinuxGuestCommandService: LinuxCommandRunning, LinuxGuestControlli
 
     public func startGuest(environmentID: String, taskID: String?) async throws -> Bool {
         try await registry.start(environmentID: environmentID, taskID: taskID)
+    }
+
+    /// A launch preference starts the installed guest through the same
+    /// registry lease and physical boot as a manual start.
+    public func prestartInstalledGuest(environmentID: String) async throws -> Bool {
+        try await registry.start(environmentID: environmentID, taskID: nil,
+            explicitShape: nil, offerImageUpdate: false)
     }
 
     public func startGuest(

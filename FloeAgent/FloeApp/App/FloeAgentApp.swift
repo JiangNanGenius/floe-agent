@@ -116,7 +116,7 @@ struct FloeAgentApp: App {
             acceptedAgreement)
     }
 
-    private var deviceHistoryForeground: Bool? {
+    private var mainWindowForeground: Bool? {
         guard showsMainWindow, environment.persistenceReady else { return false }
         switch applicationPhase {
         case .active: return true
@@ -223,8 +223,11 @@ struct FloeAgentApp: App {
         .onChange(of: applicationPhase, initial: true) { _, phase in
             UIApplication.shared.isIdleTimerDisabled = phase == .active || phase == .inactive
         }
-        .onChange(of: deviceHistoryForeground, initial: true) { _, foreground in
-            if let foreground { environment.deviceHistorySync?.setForeground(foreground) }
+        .onChange(of: mainWindowForeground, initial: true) { _, foreground in
+            if let foreground {
+                environment.deviceHistorySync?.setForeground(foreground)
+                if foreground { environment.scheduleLinuxPrestartOnLaunch() }
+            }
         }
     }
 

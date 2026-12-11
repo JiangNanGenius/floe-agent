@@ -122,7 +122,7 @@
     },
     {
       "path": "Bridge/parallel_runtime.c",
-      "sha256": "c265aad1516e45953e01b44badce352d06b69933066c05cce04797e8c841a6d6"
+      "sha256": "def6d72fcf762495132e479c11522ddb228737b1397e1ddc7cf7502a057354b1"
     },
     {
       "path": "Bridge/parallel_runtime.h",
@@ -302,7 +302,7 @@
     },
     {
       "path": "Source/src/jit/predecode.c",
-      "sha256": "fd04f6a9e48adb9233d16f4a586b932d1afb97d4cea17dfcfde5c85870b09e67"
+      "sha256": "e9d8f6930a5171914e185d8ef8639ad7b91d5b80d809c3f42d5f7cb26ab75d9d"
     },
     {
       "path": "Source/src/jit/predecode.h",
@@ -790,7 +790,7 @@
         {
           "path": "Bridge/parallel_runtime.c",
           "baseSHA256": "6b0a40a3317cabf6933916888b216d32ba4e524b6bf8ccafd7bfed969c13bd0a",
-          "sha256": "c265aad1516e45953e01b44badce352d06b69933066c05cce04797e8c841a6d6"
+          "sha256": "def6d72fcf762495132e479c11522ddb228737b1397e1ddc7cf7502a057354b1"
         },
         {
           "path": "Source/src/devices/virtio_9p.c",

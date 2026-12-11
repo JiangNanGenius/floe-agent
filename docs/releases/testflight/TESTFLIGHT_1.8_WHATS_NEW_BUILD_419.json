@@ -1,0 +1,4 @@
+{
+  "en-US": "In Settings → Execution Environment, start an installed Linux image and watch the startup stages. Open Linux Startup Log and copy the latest log. Stop Linux, then run a Linux command from a task to verify that chat shows the same progress and the workspace opens. Turn on prestart, quit and reopen Floe, and confirm that Linux starts automatically.",
+  "zh-Hans": "在「设置 → 执行环境」启动已安装的 Linux，查看各阶段进度，再打开「Linux 启动日志」复制最近的记录。停止 Linux 后，在原任务里运行 Linux 命令，确认聊天里也有进度，原工作区可以打开。开启预启动后退出并重新打开 Floe，确认 Linux 会自动启动。"
+}
