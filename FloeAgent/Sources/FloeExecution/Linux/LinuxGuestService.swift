@@ -1467,7 +1467,23 @@ public struct LinuxGuestStartupFailure: Error, LocalizedError, Sendable, Equatab
 
     public enum BootStage: String, Sendable, Codable {
         case proc, sys, dev, devpts, memoryOnlinePolicy, kernelModule, disk
-        case bindBase, readonlyBase, controlTTY, other, ready
+        case bindBase, readonlyBase, controlTTY, kernelPanic, other, ready
+    }
+
+    public enum Progress: String, Sendable, Codable, CaseIterable {
+        case preparing, engine, firmware, kernel, drivers, disk, supervisor
+
+        public var label: String {
+            switch self {
+            case .preparing: FloeL10n.bilingual(chinese: "检查磁盘和启动文件", english: "Checking disk and boot files")
+            case .engine: FloeL10n.bilingual(chinese: "初始化虚拟机", english: "Initializing the virtual machine")
+            case .firmware: FloeL10n.bilingual(chinese: "启动固件", english: "Starting firmware")
+            case .kernel: FloeL10n.bilingual(chinese: "启动 Linux 内核", english: "Starting the Linux kernel")
+            case .drivers: FloeL10n.bilingual(chinese: "加载 Linux 驱动", english: "Loading Linux drivers")
+            case .disk: FloeL10n.bilingual(chinese: "挂载 Linux 磁盘", english: "Mounting the Linux disk")
+            case .supervisor: FloeL10n.bilingual(chinese: "等待 Linux 就绪", english: "Waiting for Linux to become ready")
+            }
+        }
     }
 
     public let reason: Reason
@@ -1476,6 +1492,8 @@ public struct LinuxGuestStartupFailure: Error, LocalizedError, Sendable, Equatab
     public var bootID: UUID?
     public var generation: UInt64?
     public var bootStage: BootStage?
+    public var progress: Progress?
+    public var elapsedSeconds: Int?
     public var reportedProtocol: Int?
     public var responseExit: Int32?
     public var engineCode: Int32?
@@ -1496,7 +1514,7 @@ public struct LinuxGuestStartupFailure: Error, LocalizedError, Sendable, Equatab
         case .controlInterrupted:
             FloeL10n.bilingual(chinese: "Linux 启动时连接中断。请重试启动。", english: "The connection to Linux closed during startup. Try starting it again.")
         case .noResponse:
-            FloeL10n.bilingual(chinese: "Linux 启动超时。请重试启动。", english: "Linux did not respond before the startup deadline. Try starting it again.")
+            FloeL10n.bilingual(chinese: "Linux 启动超时。请查看启动诊断。", english: "Linux startup timed out. See the startup diagnostics for details.")
         case .incompleteResponse, .rejectedResponse, .malformedResponse:
             FloeL10n.bilingual(chinese: "Linux 未能完成启动确认。请查看启动诊断。", english: "Linux did not complete its startup check. See the startup diagnostics for details.")
         case .protocolMismatch:

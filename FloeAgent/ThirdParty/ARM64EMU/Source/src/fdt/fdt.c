@@ -7,11 +7,9 @@
  * rather than of the modeled board: the size of guest RAM. This does that single
  * edit. Everything else in the tree is a constant of the machine we emulate.
  *
- * Not a libfdt: it only overwrites an existing property value with one of the
- * same length, so the blob's layout — and therefore every offset in its header —
- * is unchanged, and no allocation or resizing is involved. Nothing here trusts
- * the input: a --dtb override is an arbitrary file, so every walk step is bounded
- * by the header's own block sizes and by `len`. */
+ * The direct Linux loader also fills the platform tree's /chosen node with
+ * its boot arguments and initrd range. Walks are bounded by the caller's
+ * byte count and the header's own block sizes. */
 #include "fdt.h"
 #include <string.h>
 
@@ -30,6 +28,10 @@ static u32 be32(const u8 *p) {
 
 static void put_be64(u8 *p, u64 v) {
     for (int i = 0; i < 8; i++) p[i] = (u8)(v >> (56 - 8 * i));
+}
+
+static void put_be32(u8 *p, u32 v) {
+    for (int i = 0; i < 4; i++) p[i] = (u8)(v >> (24 - 8 * i));
 }
 
 /* Property name at `off` into the strings block, or NULL if it runs past the
@@ -120,4 +122,99 @@ int fdt_set_memory(void *blob, size_t len, u64 base, u64 size) {
         return -1;                                    /* token we don't know */
     }
     return -1;                                        /* no /memory node found */
+}
+
+static const char boot_names[] = "bootargs\0linux,initrd-start\0linux,initrd-end";
+
+/* Insert after the existing /chosen properties. A child or a duplicate
+ * property rejects this template so Linux cannot see ambiguous boot inputs. */
+static u8 *chosen_end(u8 *tree, u32 off_struct, u32 size_struct,
+                      u32 off_strings, u32 size_strings) {
+    u8 *p = tree + off_struct, *end = p + size_struct;
+    unsigned depth = 0;
+    bool chosen = false;
+    while ((size_t)(end - p) >= 4) {
+        u8 *token = p;
+        u32 type = be32(p);
+        p += 4;
+        switch (type) {
+        case FDT_BEGIN_NODE: {
+            if (chosen) return NULL;
+            size_t remaining = (size_t)(end - p);
+            size_t name = strnlen((const char *)p, remaining);
+            if (name == remaining || ((name + 4) & ~(size_t)3) > remaining) return NULL;
+            chosen = depth == 1 && !strcmp((const char *)p, "chosen");
+            ++depth;
+            p += (name + 4) & ~(size_t)3;
+            break;
+        }
+        case FDT_END_NODE:
+            if (chosen) return token;
+            if (!depth) return NULL;
+            --depth;
+            break;
+        case FDT_PROP: {
+            if ((size_t)(end - p) < 8) return NULL;
+            u32 bytes = be32(p), name_offset = be32(p + 4);
+            p += 8;
+            size_t padded = ((u64)bytes + 3) & ~UINT64_C(3);
+            if (padded > (size_t)(end - p)) return NULL;
+            if (chosen) {
+                const char *name = prop_name(tree, off_strings, size_strings, name_offset);
+                if (!name || !strcmp(name, "bootargs") || !strcmp(name, "linux,initrd-start")
+                    || !strcmp(name, "linux,initrd-end")) return NULL;
+            }
+            p += padded;
+            break;
+        }
+        case FDT_NOP:
+            break;
+        default:
+            return NULL;
+        }
+    }
+    return NULL;
+}
+
+static u8 *boot_property(u8 *p, u32 name_offset, const void *value, u32 bytes) {
+    u32 padded = (bytes + 3) & ~3u;
+    put_be32(p, FDT_PROP);
+    put_be32(p + 4, bytes);
+    put_be32(p + 8, name_offset);
+    memcpy(p + 12, value, bytes);
+    memset(p + 12 + bytes, 0, padded - bytes);
+    return p + 12 + padded;
+}
+
+int fdt_set_linux_boot(void *blob, size_t *len, size_t capacity,
+                       const char *arguments, u64 initrd_start, u64 initrd_end) {
+    u8 *tree = blob;
+    if (!tree || !len || !arguments || initrd_start >= initrd_end ||
+        *len < FDT_HDR_SIZE || *len > capacity || capacity > UINT32_MAX ||
+        be32(tree) != FDT_MAGIC || be32(tree + 4) != *len) return -1;
+    size_t argument_size = strnlen(arguments, 4097) + 1;
+    if (argument_size > 4097) return -1;
+    u32 off_struct = be32(tree + 8), off_strings = be32(tree + 12);
+    u32 size_strings = be32(tree + 32), size_struct = be32(tree + 36);
+    u64 used = (u64)off_strings + size_strings;
+    u32 extra = (u32)((argument_size + 3) & ~(size_t)3) + 12 + 2 * (12 + 8);
+    if (off_struct < FDT_HDR_SIZE || (u64)off_struct + size_struct != off_strings ||
+        used > *len || used + extra + sizeof boot_names > capacity) return -1;
+    u8 *p = chosen_end(tree, off_struct, size_struct, off_strings, size_strings);
+    if (!p) return -1;
+
+    u8 range[16];
+    put_be64(range, initrd_start);
+    put_be64(range + 8, initrd_end);
+    memmove(p + extra, p, (size_t)(tree + used - p));
+    p = boot_property(p, size_strings, arguments, (u32)argument_size);
+    p = boot_property(p, size_strings + sizeof("bootargs"), range, 8);
+    boot_property(p, size_strings + sizeof("bootargs") + sizeof("linux,initrd-start"), range + 8, 8);
+    memcpy(tree + used + extra, boot_names, sizeof boot_names);
+    *len = (size_t)used + extra + sizeof boot_names;
+    put_be32(tree + 4, (u32)*len);
+    put_be32(tree + 12, off_strings + extra);
+    put_be32(tree + 32, size_strings + sizeof boot_names);
+    put_be32(tree + 36, size_struct + extra);
+    return 0;
 }

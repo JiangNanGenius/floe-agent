@@ -117,6 +117,7 @@ typedef struct Machine {
     _Atomic u64 virtual_ticks; /* aggregate completed work, readable by workers */
     _Atomic bool system_off,system_reset; /* Machine state, distinct from per-hart OFF */
     u64 boot_dtb_placements;      /* create/system-reset only, never CPU hotplug */
+    bool boot_linux_direct;
     _Atomic int host_error; /* construction/board failure, propagated through C ABI */
 
     u8 *ram;  u64 ram_base, ram_size;

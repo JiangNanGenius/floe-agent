@@ -371,17 +371,27 @@ final class LinuxGuestProjectSupervisorTests: XCTestCase {
         await supervisor.close()
     }
 
-    func testSlowBootAllowanceRequiresRetainedDiskAndRealProgress() async {
+    func testSlowBootAllowanceRequiresLinuxProgressOrRetainedDiskWrites() async {
         let observation = ARM64ResidentBootObservation()
         _ = await observation.consume(Data("arbitrary repeated serial output\n".utf8))
-        let quiet = await observation.canWaitForDisk(retained: true, wroteDisk: false)
-        let writes = await observation.canWaitForDisk(retained: true, wroteDisk: true)
-        let fresh = await observation.canWaitForDisk(retained: false, wroteDisk: true)
+        let quiet = await observation.canExtendStartup(retained: true, wroteDisk: false)
+        let writes = await observation.canExtendStartup(retained: true, wroteDisk: true)
+        let fresh = await observation.canExtendStartup(retained: false, wroteDisk: true)
         XCTAssertFalse(quiet)
         XCTAssertTrue(writes)
         XCTAssertFalse(fresh)
+        _ = await observation.consume(Data("UEFI firmware (test)\r\n".utf8))
+        let firmwareProgress = await observation.progress
+        let firmware = await observation.canExtendStartup(retained: false, wroteDisk: false)
+        XCTAssertEqual(firmwareProgress, .firmware)
+        XCTAssertFalse(firmware)
+        _ = await observation.consume(Data("[  0.000000] Booting Linux on physical CPU 0x0\n".utf8))
+        let kernel = await observation.progress
+        let freshLinux = await observation.canExtendStartup(retained: false, wroteDisk: false)
+        XCTAssertEqual(kernel, .kernel)
+        XCTAssertTrue(freshLinux)
         _ = await observation.consume(Data("FLOE_PROJECT_BOOT_FAILED disk\n".utf8))
-        let failed = await observation.canWaitForDisk(retained: true, wroteDisk: true)
+        let failed = await observation.canExtendStartup(retained: true, wroteDisk: true)
         XCTAssertFalse(failed)
     }
 
@@ -389,17 +399,22 @@ final class LinuxGuestProjectSupervisorTests: XCTestCase {
         let stopped: ARM64StopOutcome = .stopped(.stopped)
         let retry = LinuxGuestStartupFailure(reason: .noResponse, imageID: "metal", attempt: 1)
         XCTAssertEqual(ARM64ResidentBootMode.retry(after: retry, stopped: stopped, failedEarly: false,
-            accelerationEnabled: true, hasProjects: false), .compatibility)
+            optionalDevicesEnabled: true, hasProjects: false), .compatibility)
         XCTAssertNil(ARM64ResidentBootMode.retry(after: retry, stopped: .timeoutStillRunning, failedEarly: false,
-            accelerationEnabled: true, hasProjects: false))
+            optionalDevicesEnabled: true, hasProjects: false))
         XCTAssertNil(ARM64ResidentBootMode.retry(after: retry, stopped: stopped, failedEarly: false,
-            accelerationEnabled: true, hasProjects: true))
+            optionalDevicesEnabled: true, hasProjects: true))
         let second = LinuxGuestStartupFailure(reason: .noResponse, imageID: "metal", attempt: 2)
         XCTAssertNil(ARM64ResidentBootMode.retry(after: second, stopped: stopped, failedEarly: false,
-            accelerationEnabled: true, hasProjects: false))
+            optionalDevicesEnabled: true, hasProjects: false))
         let mismatch = LinuxGuestStartupFailure(reason: .protocolMismatch, imageID: "metal", attempt: 1)
         XCTAssertNil(ARM64ResidentBootMode.retry(after: mismatch, stopped: stopped, failedEarly: true,
-            accelerationEnabled: true, hasProjects: false))
+            optionalDevicesEnabled: true, hasProjects: false))
+        let engine = LinuxGuestStartupFailure(reason: .engineStartup, imageID: "metal", attempt: 1)
+        XCTAssertEqual(ARM64ResidentBootMode.retry(after: engine, stopped: .stopped(.createFailed(code: -8)),
+            failedEarly: true, optionalDevicesEnabled: true, hasProjects: false), .compatibility)
+        XCTAssertNil(ARM64ResidentBootMode.retry(after: engine, stopped: .stopped(.createFailed(code: -6)),
+            failedEarly: true, optionalDevicesEnabled: true, hasProjects: false))
     }
 
     // MARK: PROJOPEN wire + ack

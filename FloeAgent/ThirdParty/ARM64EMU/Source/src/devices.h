@@ -108,6 +108,14 @@ void fwcfg_add_file(FwCfg *f, const char *name, const void *data, u32 len);
 void fwcfg_set_legacy_kernel(FwCfg *f, const void *kernel, u32 ksize,
                              const void *initrd, u32 isize,
                              const char *cmdline);
+/* Read-only views of the original host-owned boot inputs. They outlive a
+ * guest warm reset and are never writable through the fw_cfg transport. */
+typedef struct {
+    const u8 *kernel, *initrd;
+    u32 kernel_size, initrd_size;
+    const char *command_line;
+} FwCfgLinuxBoot;
+bool fwcfg_get_linux_boot(FwCfg *f, FwCfgLinuxBoot *boot);
 
 /* ---- virtio-blk (virtio-mmio slot N) ---- */
 /* slot picks the MMIO window (0x0a000000 + slot*0x200) and IRQ (INTID_VIRTIO0 + slot).

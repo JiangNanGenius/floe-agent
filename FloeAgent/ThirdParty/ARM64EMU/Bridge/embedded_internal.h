@@ -82,6 +82,7 @@ void ae_wake_drain(AESession *);
 void ae_machine_destroy(Machine *);
 void ae_reset_caches(Machine *);
 int platform_build(Machine *);
+int platform_boot_linux(Machine *);
 void machine_tick(Machine *);
 void machine_reset(Machine *,u64,unsigned);
 

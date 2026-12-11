@@ -88,6 +88,8 @@ public struct ARM64MachineConfig: Sendable, Equatable {
     public var kernel: ARM64VerifiedBootAsset?
     public var initrd: ARM64VerifiedBootAsset?
     public var commandLine: String?
+    /// Prefer the board's direct Linux entry for a verified Image and initrd.
+    public var prefersDirectLinuxBoot: Bool
     /// Caller-owned private writable disk image (regular file). Required.
     public var privateWritableDiskPath: String
     /// Guest RAM, 16...1024 MiB (engine bounds). With `onlineMemoryEnabled`
@@ -141,6 +143,7 @@ public struct ARM64MachineConfig: Sendable, Equatable {
         kernel: ARM64VerifiedBootAsset? = nil,
         initrd: ARM64VerifiedBootAsset? = nil,
         commandLine: String? = nil,
+        prefersDirectLinuxBoot: Bool = false,
         privateWritableDiskPath: String,
         ramMiB: Int,
         possibleVCPUs: Int,
@@ -165,6 +168,7 @@ public struct ARM64MachineConfig: Sendable, Equatable {
         self.kernel = kernel
         self.initrd = initrd
         self.commandLine = commandLine
+        self.prefersDirectLinuxBoot = prefersDirectLinuxBoot
         self.privateWritableDiskPath = privateWritableDiskPath
         self.ramMiB = ramMiB
         self.possibleVCPUs = possibleVCPUs
@@ -221,6 +225,9 @@ public struct ARM64MachineConfig: Sendable, Equatable {
         }
         guard initrd == nil || kernel != nil else {
             throw ARM64MachineError.invalidConfiguration("initrd requires a kernel path")
+        }
+        guard !prefersDirectLinuxBoot || (kernel != nil && initrd != nil) else {
+            throw ARM64MachineError.invalidConfiguration("direct Linux boot requires a kernel and initrd")
         }
         guard !privateWritableDiskPath.isEmpty else {
             throw ARM64MachineError.invalidConfiguration("private writable disk path is required")
@@ -337,6 +344,9 @@ final class ARM64StagedConfig: @unchecked Sendable {
         cConfig.v3.v2.machine.kernel_path = config.kernel.map { stage($0.path) }
         cConfig.v3.v2.machine.initrd_path = config.initrd.map { stage($0.path) }
         cConfig.v3.v2.machine.command_line = config.commandLine.map { stage($0) }
+        if config.prefersDirectLinuxBoot {
+            cConfig.v3.v2.machine.reserved.0 = UInt64(FLOE_AE_BOOT_LINUX_DIRECT)
+        }
         cConfig.v3.v2.machine.private_writable_disk_path = stage(config.privateWritableDiskPath)
         cConfig.v3.v2.machine.input_capacity = UInt32(config.inputCapacity)
         cConfig.v3.v2.machine.output_capacity = UInt32(config.outputCapacity)

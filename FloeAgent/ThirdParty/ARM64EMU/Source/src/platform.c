@@ -170,6 +170,59 @@ int platform_build(Machine *m) {
     return m->host_error;
 }
 
+static u64 image_le64(const u8 *bytes) {
+    u64 value = 0;
+    for (unsigned i = 0; i < 8; ++i) value |= (u64)bytes[i] << (i * 8);
+    return value;
+}
+
+/* AArch64 boot protocol for a raw little-endian Linux Image. The first 2 MiB
+ * contain the board tree; the complete kernel and initrd fit in boot-visible
+ * RAM inside the same 1 GiB window. cpu_reset has already set EL1, DAIF and
+ * the virtual counter frequency, with the MMU off and other registers zero. */
+int platform_boot_linux(Machine *m) {
+    const u64 alignment = 2u * 1024 * 1024;
+    const u64 boot_ram = m->boot_ram_size ? m->boot_ram_size : m->ram_size;
+    FwCfgLinuxBoot boot;
+    if (!fwcfg_get_linux_boot(m->fwcfg, &boot) || boot.kernel_size < 64 ||
+        memcmp(boot.kernel + 56, "ARM\x64", 4) || (image_le64(boot.kernel + 24) & 1))
+        return -8;
+    u64 image_offset = image_le64(boot.kernel + 8);
+    u64 image_size = image_le64(boot.kernel + 16);
+    if ((image_offset & 3) || boot_ram <= alignment ||
+        image_offset > boot_ram - alignment || image_size < boot.kernel_size)
+        return -8;
+    u64 entry_offset = alignment + image_offset;
+    if (image_size > boot_ram - entry_offset) return -8;
+    u64 initrd_offset = (entry_offset + image_size + alignment - 1) & ~(alignment - 1);
+    if (initrd_offset > boot_ram || boot.initrd_size > boot_ram - initrd_offset) return -8;
+
+    u8 header[8];
+    phys_read_blk(m, RAM_BASE, header, sizeof header);
+    size_t tree_size = (u32)header[4] << 24 | (u32)header[5] << 16 | (u32)header[6] << 8 | header[7];
+    if (machine_bus_status(m) != BUS_OK || tree_size < 40 || tree_size > 65536) return -8;
+    size_t capacity = tree_size + 8192;
+    u8 *tree = malloc(capacity);
+    if (!tree) return -6;
+    phys_read_blk(m, RAM_BASE, tree, tree_size);
+    u64 initrd_start = RAM_BASE + initrd_offset;
+    int tree_error = fdt_set_linux_boot(tree, &tree_size, capacity, boot.command_line,
+                                         initrd_start, initrd_start + boot.initrd_size);
+    if (!tree_error) phys_write_blk(m, RAM_BASE, tree, tree_size);
+    free(tree);
+    if (tree_error) return -8;
+    if (machine_bus_status(m) != BUS_OK) return -5;
+
+    u64 entry = RAM_BASE + entry_offset;
+    phys_write_blk(m, entry, boot.kernel, boot.kernel_size);
+    if (machine_bus_status(m) != BUS_OK) return -5;
+    phys_write_blk(m, initrd_start, boot.initrd, boot.initrd_size);
+    if (machine_bus_status(m) != BUS_OK) return -5;
+    m->cpu.pc = entry;
+    m->cpu.x[0] = RAM_BASE;
+    return 0;
+}
+
 void machine_reset(Machine *m, u64 entry, unsigned reset_el) {
     /* PSCI SYSTEM_RESET (warm reboot). Return every device to power-on state and
      * restart the boot CPU without tearing down host-backed resources: the NOR
@@ -199,6 +252,10 @@ void machine_reset(Machine *m, u64 entry, unsigned reset_el) {
     for(unsigned h=0;h<m->ncpus;h++) {
         CPU *c=machine_cpu(m,h);cpu_reset(c,entry,reset_el);
         if(h)c->power=CPU_POWER_OFF;
+    }
+    if (m->boot_linux_direct) {
+        int error = platform_boot_linux(m);
+        if (error) { m->host_error = error; return; }
     }
     if(m->gic)gic_update(m->gic);
     m->io_poll_due = 0;               /* icount restarted: don't starve the IO polls */

@@ -481,6 +481,13 @@ struct ExecutionEnvironmentView: View {
         }
         if let failure = sharedStartup?.failure {
             DisclosureGroup(FloeL10n.bilingual(chinese: "启动诊断", english: "Startup Diagnostics")) {
+                if let progress = failure.progress {
+                    LabeledContent(FloeL10n.bilingual(chinese: "启动阶段", english: "Startup phase"), value: progress.label)
+                }
+                if let elapsed = failure.elapsedSeconds {
+                    LabeledContent(FloeL10n.bilingual(chinese: "用时", english: "Elapsed"),
+                                   value: Duration.seconds(elapsed).formatted(.units(allowed: [.minutes, .seconds])))
+                }
                 let encoder = JSONEncoder()
                 let diagnostic = (try? encoder.encode(failure)).map { String(decoding: $0, as: UTF8.self) }
                 Text(verbatim: diagnostic ?? failure.reason.rawValue)
@@ -491,8 +498,8 @@ struct ExecutionEnvironmentView: View {
         if sharedRuntimeRunning {
             LabeledContent("environment.backend.status", value: String(localized: "environment.backend.status.running"))
             if sharedStartup?.compatibilityMode == true {
-                Label(FloeL10n.bilingual(chinese: "当前为兼容模式，图形与视频加速已停用。",
-                                        english: "Compatibility mode is active. Graphics and video acceleration are off."),
+                Label(FloeL10n.bilingual(chinese: "兼容模式使用固定内存，图形与视频加速已停用。",
+                                        english: "Compatibility mode uses fixed memory and disables graphics and video acceleration."),
                       systemImage: "info.circle")
                     .font(.footnote).foregroundStyle(.secondary)
             }
@@ -502,9 +509,11 @@ struct ExecutionEnvironmentView: View {
             .disabled(linuxBusy)
         } else if sharedStartRunning {
             if sharedStartup?.waitingForSlowBoot == true {
-                ProgressView(FloeL10n.bilingual(chinese: "检测到启动进展，继续等待…", english: "Linux is making progress. Waiting for it to start…"))
+                ProgressView(FloeL10n.bilingual(chinese: "给 Linux 更多启动时间…", english: "Giving Linux more time to start…"))
             } else if sharedStartup?.attempt == 2, sharedStartup?.compatibilityMode == true {
                 ProgressView(FloeL10n.bilingual(chinese: "正在尝试兼容启动…", english: "Trying a compatibility startup…"))
+            } else if let progress = sharedStartup?.progress {
+                ProgressView(progress.label)
             } else {
                 ProgressView(FloeL10n.bilingual(chinese: "正在启动 Linux…", english: "Starting Linux…"))
             }

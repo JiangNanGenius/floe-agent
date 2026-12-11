@@ -1,0 +1,4 @@
+{
+  "en-US": "Open Settings, then Execution Environment, and start the on-device Linux runtime with an existing Linux installation. After startup, open a task and verify its workspace files. Stop and start Linux again to check that the existing environment still opens. If startup fails, open Startup Diagnostics and note the reported phase and elapsed time.",
+  "zh-Hans": "在「设置 → 执行环境」用已有的 Linux 安装启动本机运行环境。启动后打开原任务，确认工作区文件可访问。关机后再启动一次，确认已有环境仍能打开。如果启动失败，请展开「启动诊断」查看阶段和用时。"
+}

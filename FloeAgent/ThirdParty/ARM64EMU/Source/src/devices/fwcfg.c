@@ -109,6 +109,21 @@ void fwcfg_set_legacy_kernel(FwCfg *f, const void *kernel, u32 ksize,
     set_item(f, FW_SETUP_SIZE, zero, 4, NULL);
 }
 
+bool fwcfg_get_linux_boot(FwCfg *f, FwCfgLinuxBoot *boot) {
+    if (!f || !boot || f->error) return false;
+    const FwItem *kernel = find(f, FW_KERNEL_DATA);
+    const FwItem *initrd = find(f, FW_INITRD_DATA);
+    const FwItem *cmdline = find(f, FW_CMDLINE_DATA);
+    if (!kernel || !kernel->len || !initrd || !initrd->len || !cmdline || !cmdline->len)
+        return false;
+    *boot = (FwCfgLinuxBoot){
+        .kernel = kernel->data, .initrd = initrd->data,
+        .kernel_size = kernel->len, .initrd_size = initrd->len,
+        .command_line = (const char *)cmdline->data
+    };
+    return true;
+}
+
 /* ---- MMIO ---- */
 static void do_dma(FwCfg *f, u64 addr) {
     Machine *m = f->m;

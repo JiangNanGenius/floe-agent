@@ -1,0 +1,3 @@
+Floe Agent 1.8.97 (418)
+
+Open Settings and select Execution Environment to start the optional on-device Linux runtime. Install the offered image if prompted. When an installation already exists, the app starts from its saved virtual disk. Open a task workspace to check file access after startup. The Startup Diagnostics section reports the last observed phase and elapsed time if startup fails.

@@ -56,6 +56,15 @@ that existing strict GPU callers still fail, while callers setting
 and retain CPU, disk and network failures. Success prints
 `ARM64_GPU_OPTIONAL_CPU_FALLBACK_OK`.
 
+## Direct Linux entry
+
+`DirectLinuxBootTests.c` includes the production runtime. Use the same link
+setup as the block-progress fixture and pass four new paths for the firmware,
+raw Image, initrd, and invalid Image fixtures. It checks the primary boot
+registers, initrd placement, warm reset from the retained boot inputs, and
+firmware fallback for an unsupported Image. Success prints
+`ARM64_DIRECT_LINUX_BOOT_OK`.
+
 ## CPU progress with a backlogged virtual disk
 
 `BlockProgressTests.c` uses the ordinary engine link setup above. Pass two new

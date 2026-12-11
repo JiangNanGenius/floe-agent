@@ -211,7 +211,10 @@ static int valid_config(const floe_ae_config *c,AESession *s) {
     if(!c->firmware_path||c->ram_mib<16||c->ram_mib>1024)return FLOE_AE_INVALID;
     if(c->initrd_path&&!c->kernel_path)return FLOE_AE_INVALID;
     if(c->command_line&&strnlen(c->command_line,4097)>4096)return FLOE_AE_INVALID;
-    for(unsigned i=0;i<4;i++)if(c->reserved[i])return FLOE_AE_UNSUPPORTED;
+    uint64_t boot_flags=c->abi_version==4?FLOE_AE_BOOT_LINUX_DIRECT:0;
+    if(c->reserved[0]&~boot_flags)return FLOE_AE_UNSUPPORTED;
+    if(c->reserved[0]&&(!c->kernel_path||!c->initrd_path))return FLOE_AE_INVALID;
+    for(unsigned i=1;i<4;i++)if(c->reserved[i])return FLOE_AE_UNSUPPORTED;
     uint32_t in=c->input_capacity?c->input_capacity:65536,out=c->output_capacity?c->output_capacity:1048576;
     if(in<256||in>1048576||out<4096||out>16777216)return FLOE_AE_INVALID;
     if(c->abi_version==1)return 0;   /* version 1: devices stay disabled */
@@ -371,7 +374,17 @@ int floe_ae_create(const floe_ae_config *c,floe_ae_handle *handle) {
     error=platform_build(&s->machine);if(error)goto finished;
     fwcfg_set_legacy_kernel(s->machine.fwcfg,kernel,kn,initrd,in,c->command_line?c->command_line:"");
     if(!fwcfg_valid(s->machine.fwcfg)){error=FLOE_AE_NOMEM;goto finished;}
-    cpu_reset(&s->machine.cpu,FLASH_BASE,1);fpsr_sync(&s->machine.cpu);
+    cpu_reset(&s->machine.cpu,FLASH_BASE,1);
+    s->machine.boot_linux_direct=(c->reserved[0]&FLOE_AE_BOOT_LINUX_DIRECT)!=0;
+    if(s->machine.boot_linux_direct) {
+        error=platform_boot_linux(&s->machine);
+        if(error==FLOE_AE_UNSUPPORTED) {
+            s->machine.boot_linux_direct=false;
+            error=0;
+        }
+        if(error)goto finished;
+    }
+    fpsr_sync(&s->machine.cpu);
     for(unsigned h=0;h<s->machine.ncpus;h++)if(fegetenv(&s->guest_environment[h])){error=FLOE_AE_FAULT;goto finished;}
     error=ae_parallel_init(s);
 finished:

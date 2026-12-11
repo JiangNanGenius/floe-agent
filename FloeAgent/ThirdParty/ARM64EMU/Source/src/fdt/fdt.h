@@ -13,4 +13,10 @@
  * address/size `reg` to patch — in which case `blob` is left untouched. */
 int fdt_set_memory(void *blob, size_t len, u64 base, u64 size);
 
+/* Add boot arguments and the initrd byte range to the platform's /chosen.
+ * The input tree has no existing boot properties. On success len is the
+ * new packed byte count, which never exceeds capacity. */
+int fdt_set_linux_boot(void *blob, size_t *len, size_t capacity,
+                       const char *arguments, u64 initrd_start, u64 initrd_end);
+
 #endif /* A64_FDT_H */

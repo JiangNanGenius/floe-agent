@@ -98,7 +98,7 @@
     },
     {
       "path": "Bridge/embedded_internal.h",
-      "sha256": "3c345900a2baf31e5388350139aaabeb182fcc0b489b7662ebbd978c9525c67f"
+      "sha256": "1b4e3f35709fccf84bc7b888ebc0825d07b38031d5512c6629cd7c5352c789cf"
     },
     {
       "path": "Bridge/fvgpu_virtio_backend_adapter.c",
@@ -130,7 +130,7 @@
     },
     {
       "path": "Bridge/runtime.c",
-      "sha256": "02da8a298976084d7622bea87e0a1fd9f2a3232a5625600d8c11e92944555ffd"
+      "sha256": "8d2421bd5acb5db86f1c164317ba2e8d0c917f21776ffc84db3abc4b17759e05"
     },
     {
       "path": "Bridge/virtio_gpu_backend.h",
@@ -178,11 +178,11 @@
     },
     {
       "path": "Source/src/devices.h",
-      "sha256": "aa4b967dfc09e687c5df5549e07183a35249ed0c6b9467a8b9944bdea94dd57d"
+      "sha256": "ac0f1be69f7477aa09a67cb6bf8df256fdc88278bad5ee0ef23eb4cf9d19eafb"
     },
     {
       "path": "Source/src/devices/fwcfg.c",
-      "sha256": "c9e70da590945715449a7f4d88490935d4c3650d0503509e4fcad84f5e1577de"
+      "sha256": "d4568863f32ef7dc1cf7867a01a70c3d266aa153d31615ef676f815fa7e72431"
     },
     {
       "path": "Source/src/devices/gicv2.c",
@@ -282,11 +282,11 @@
     },
     {
       "path": "Source/src/fdt/fdt.c",
-      "sha256": "5b8827546c9ca6f22df548a225009f5230e8447f9f27377b61d498671fd6032a"
+      "sha256": "ef80e2cf4d9323f52050cdbb478bdb3e8e75560a2fe09f11641eae969bdb2cb3"
     },
     {
       "path": "Source/src/fdt/fdt.h",
-      "sha256": "74faa2c57bd980b9d60c80e48b78cfdfa1880c08816c649e6c301358f59501d4"
+      "sha256": "a5806c3a83e77463050d69c0fc46764c7a1e0a8ecf7a7750d1c4346343416624"
     },
     {
       "path": "Source/src/fdt/smp_dtb.h",
@@ -310,7 +310,7 @@
     },
     {
       "path": "Source/src/machine.h",
-      "sha256": "6a69d5d8e84091c66fc3f9c5dff902e62c70ca0fa58da46a36d346fef8aa1c07"
+      "sha256": "587a6afd7618f32c0981e2ca905f95165657c182f322753cd5a483465b66bcca"
     },
     {
       "path": "Source/src/memory.c",
@@ -370,7 +370,7 @@
     },
     {
       "path": "Source/src/platform.c",
-      "sha256": "ebef3b40c14dad66f2b1811f7a63aed729d6e2eae3860ed64dfdc831304d1a4f"
+      "sha256": "e5eee5367a35909b7d5537ece85b6cfee983fe4e9dd3fa2eb8aa09085607d33b"
     },
     {
       "path": "Source/src/sysreg.c",
@@ -534,7 +534,7 @@
     },
     {
       "path": "include/floe_arm64emu.h",
-      "sha256": "f37cf8e3c551d362f94e250fbdfb537718489a71e99d32ad8567ff1b6370df99"
+      "sha256": "8cccb30deb5c7e6cb5fbc8037e0dd8d11809302d574abddace429192b2447037"
     }
   ],
   "patches": [

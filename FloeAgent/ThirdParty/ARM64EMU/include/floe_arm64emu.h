@@ -35,6 +35,9 @@ extern "C" {
  * slots still fit: net + <=8 disks + 8 shares + 9 consoles <= 32. */
 #define FLOE_AE_MAX_CONSOLES 9u
 #define FLOE_AE_MAX_NET_FORWARDS 16u
+/* ABI4 machine.reserved[0] flag to prefer direct boot with a verified
+ * AArch64 Image and initrd. Other formats retain the firmware path. */
+#define FLOE_AE_BOOT_LINUX_DIRECT 1U
 #define FLOE_AE_API __attribute__((visibility("default")))
 typedef uint64_t floe_ae_handle;
 enum { FLOE_AE_OK=0, FLOE_AE_INVALID=-1, FLOE_AE_STALE=-2, FLOE_AE_FAULT=-3,
@@ -50,7 +53,7 @@ typedef struct {
     const char *firmware_path, *kernel_path, *initrd_path, *command_line;
     const char *private_writable_disk_path; /* explicit caller-owned sandbox copy */
     uint32_t input_capacity, output_capacity; /* 0=64KiB/1MiB, fixed upper bounds */
-    uint64_t reserved[4];
+    uint64_t reserved[4]; /* [0]: ABI4 boot flags, [1..3]: zero */
 } floe_ae_config;
 typedef struct {
     uint32_t struct_size, reason;
