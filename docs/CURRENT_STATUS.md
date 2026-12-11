@@ -1,7 +1,13 @@
-<!-- docs-updated: 2026-12-10 -->
+<!-- docs-updated: 2026-12-11 -->
 # 当前版本与验证状态 / Current release and verification status
 
 这是带核实日期的渠道快照。各渠道独立更新；源码版本、公开下载、Apple 审核与测试组可用性分别核对。 / This is a dated channel snapshot. Source versions, public downloads, Apple review and beta-group availability are separate states.
+
+2026-12-11 核实，Floe QA 可通过内部 TestFlight 安装 1.8.97（418）。此版修正共享 Linux 启动卡住的问题，并细化启动进度。 / On December 11, 2026, Apple confirmed Floe QA can install 1.8.97 (418). The build fixes a shared Linux boot stall and improves startup progress reporting. [418 交付记录 / Delivery](releases/builds/FLOE_1.8.97_BUILD418_DELIVERY.md)
+
+418 已加入现有 `publictest1` 并提交 Beta 审核。Apple 状态为「等待 Beta 审核」，通过后自动通知。 / Build 418 is attached to publictest1 and awaiting Apple Beta App Review with automatic notification enabled. [Apple 回读 / Readback](https://github.com/JiangNanGenius/floe-agent/actions/runs/48878246690)
+
+## 2026-12-10 TestFlight 快照（417） / TestFlight snapshot (417)
 
 2026-12-10（UTC）核实，内部 TestFlight 的 Floe QA 可安装 1.8.96（417）。本版支持从设置直接启动共享 Linux，改进慢启动等待与任务接续。 / On December 10, 2026 (UTC), Floe QA availability was verified for 1.8.96 (417). This build adds shared Linux startup from Settings and improves slow startup and task recovery. [417 交付记录 / Delivery](releases/builds/FLOE_1.8.96_BUILD417_DELIVERY.md)
 
@@ -21,7 +27,7 @@
 
 ## 其他渠道 / Other channels
 
-GitHub 稳定最新版和在线 Feather 源均已核对至 **1.8.96（417）**。 / GitHub Latest and the live Feather feed both point to the verified unsigned IPA for **1.8.96 (417)**. [GitHub Release](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.8.96) · [补发记录 / Backfill](releases/repairs/FLOE_GITHUB_RELEASE_BACKFILL_20261210.md)
+GitHub 稳定最新版和在线 Feather 源均已核对至 **1.8.97（418）**。 / GitHub Latest and the live Feather feed both point to the verified unsigned IPA for **1.8.97 (418)**. [GitHub Release](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.8.97) · [发布回读 / Publication readback](https://github.com/JiangNanGenius/floe-agent/actions/runs/48880519227) · [补发记录 / Backfill](releases/repairs/FLOE_GITHUB_RELEASE_BACKFILL_20261210.md)
 
 1.8.72（393）于 2026-11-23 带新版 iPad 宣传图重新提交 App Store 正式审核，当日回读为「等待审核」，设置为审核通过后自动发布。 / Build 393 was submitted again on 2026-11-23 with the updated iPad screenshot. Apple reported Waiting for Review that day, with automatic release after approval. [审核记录 / Review](releases/builds/FLOE_1.8.72_BUILD393_DELIVERY.md#app-store-正式审核)
 
