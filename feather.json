@@ -15,6 +15,17 @@
       "beta": true,
       "versions": [
         {
+          "version": "1.8.98",
+          "buildVersion": "419",
+          "date": "2026-12-12T02:54:46Z",
+          "localizedDescription": "Floe Agent 1.8.98 (build 419). Floe Agent: iPad-first AI tasks, Notes, Canvas and document editing. This beta IPA requires your own signing certificate and provisioning profile in Feather. It is separate from the signed TestFlight distribution.",
+          "downloadURL": "https://github.com/JiangNanGenius/floe-agent/releases/download/v1.8.98/Floe-Agent-1.8.98-build419-unsigned.ipa",
+          "size": 736841301,
+          "minOSVersion": "26.0",
+          "sha256": "b5e4e712a45ae5c18127881a443b0ecc5107c49e92fa016c27a0a08c307482aa",
+          "sourceCommit": "df6d84e720447bb913b05d21ef401566df9e7d2b"
+        },
+        {
           "version": "1.8.97",
           "buildVersion": "418",
           "date": "2026-12-11T21:38:40Z",
@@ -741,10 +752,10 @@
           "sourceCommit": "3368baaf8045023043bfb70d9062374c17a48a1d"
         }
       ],
-      "version": "1.8.97",
-      "versionDate": "2026-12-11T21:38:40Z",
-      "size": 736873586,
-      "downloadURL": "https://github.com/JiangNanGenius/floe-agent/releases/download/v1.8.97/Floe-Agent-1.8.97-build418-unsigned.ipa"
+      "version": "1.8.98",
+      "versionDate": "2026-12-12T02:54:46Z",
+      "size": 736841301,
+      "downloadURL": "https://github.com/JiangNanGenius/floe-agent/releases/download/v1.8.98/Floe-Agent-1.8.98-build419-unsigned.ipa"
     }
   ],
   "news": []
