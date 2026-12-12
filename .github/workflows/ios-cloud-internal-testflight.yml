@@ -81,6 +81,9 @@ jobs:
     needs: focused-tests
     runs-on: xcode-27
     timeout-minutes: 300
+    permissions:
+      contents: read
+      actions: read
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       GH_TOKEN: ${{ github.token }}
@@ -136,6 +139,13 @@ jobs:
         set -euo pipefail
         git show "$GITHUB_SHA:FloeAgent/scripts/build_cloud_ios_device.sh" > "$RUNNER_TEMP/build_cloud_ios_device.sh"
         bash "$RUNNER_TEMP/build_cloud_ios_device.sh" prepare "$PWD"
+
+    - name: Stage the verified built-in Linux boot pair
+      run: |
+        set -euo pipefail
+        if [[ -f FloeApp/Resources/ResidentFastBoot/artifact-pin.json ]]; then
+          python3 -B scripts/stage_resident_fast_boot.py --destination FloeApp/Resources/ResidentFastBoot
+        fi
 
     - name: Cache verified simulation build inputs
       if: steps.simulation-cache.outputs.cache-hit != 'true'
