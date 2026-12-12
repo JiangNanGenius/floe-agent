@@ -3,7 +3,7 @@
 
 本文是 iOS／iPadOS 下一版版本选择的唯一维护入口；各渠道实际交付状态见[当前状态](CURRENT_STATUS.md)与[逐版交付记录](releases/README.md)。Android 版本独立管理。
 
-**最近已核验的 iOS 内部构建为 1.8.98（419）。** Apple 确认 Floe QA 可安装。公开测试组 `publictest1` 已送审，等待 Apple Beta 审核。 [419 交付记录](releases/builds/FLOE_1.8.98_BUILD419_DELIVERY.md)
+**最近已核验的 iOS 内部构建为 1.8.99（420）。** Apple 确认 Floe QA 可安装。公开测试组 `publictest1` 已送审，Apple 正在审核。 [420 交付记录](releases/builds/FLOE_1.8.99_BUILD420_DELIVERY.md)
 
 ## 依据与判定
 
@@ -12,6 +12,8 @@
 标签、源提交、候选目录、版本说明、构建／归档成功和签名流程启动，都不能单独证明上传、审核通过或可安装。不得从最高标签自动推算下一版，也不得把未交付尝试称为上一已交付版本。
 
 ## 本轮版本记录
+
+1.8.99（420）固定于 `6cffd179ae1309837744f06b94852c3eac96e851`／`v1.8.99`。本版将常用 Linux 驱动编入内核并提前初始化内存，改善启动时间。Apple 已确认 Floe QA 可安装，公开测试Apple 正在审核，GitHub 和 Feather 已核对。 [420 交付记录](releases/builds/FLOE_1.8.99_BUILD420_DELIVERY.md)
 
 1.8.98（419）固定于 `df6d84e720447bb913b05d21ef401566df9e7d2b`／`v1.8.98`。本版加快共享 Linux，加入预启动、启动进度与日志，并修复远程 SSH 任务误判。Apple 已确认内部可安装和外部送审，GitHub 最新版与在线 Feather 已核对。 [419 交付记录](releases/builds/FLOE_1.8.98_BUILD419_DELIVERY.md)
 
