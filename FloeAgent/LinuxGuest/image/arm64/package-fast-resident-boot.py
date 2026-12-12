@@ -15,7 +15,6 @@ IMAGE_ID = 'floe-debian13-arm64-metal-resident-20261122-v1'
 STOCK_KERNEL = '9c37ace54ef7e1919411fd912e9f34d6982ddd7f4c8ef3c8aee56f4c4d70db67'
 STOCK_INITRD = 'ad0f154325ff9cdf4593396a9006ebc61c1e026f12f539b30c7b90a5d2b79117'
 MODULES = {
-    '25-virtio_mem.ko': 'virtio_mem.ko',
     '80-drm.ko': 'drm.ko',
     '81-drm_kms_helper.ko': 'drm_kms_helper.ko',
     '82-drm_shmem_helper.ko': 'drm_shmem_helper.ko',
@@ -27,7 +26,7 @@ MODULES = {
     '88-videodev.ko': 'videodev.ko',
     '89-virtio-media.ko': 'virtio-media.ko',
 }
-BUILT_INS = ('VIRTIO_MMIO', 'VIRTIO_BLK', 'VIRTIO_NET', 'EXT4_FS', 'NET_9P_VIRTIO', '9P_FS', 'OVERLAY_FS')
+BUILT_INS = ('VIRTIO_MMIO', 'VIRTIO_BLK', 'VIRTIO_MEM', 'VIRTIO_NET', 'EXT4_FS', 'NET_9P_VIRTIO', '9P_FS', 'OVERLAY_FS')
 SIGNATURE_MARKER = b'~Module signature appended~\n'
 
 

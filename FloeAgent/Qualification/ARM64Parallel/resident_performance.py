@@ -14,20 +14,27 @@ import tempfile
 
 FIRST = '''set -eu
 test "$(cat /workspace/proof.txt)" = floe-performance-fixture
+awk '/^MemTotal:/ { print "FLOE_BENCH_MEMTOTAL", $2 }' /proc/meminfo
 printf 'FLOE_BENCH_WORKSPACE_OK\\n'
 '''
 
 WORKLOAD = '''set -eu
+phase() { printf 'FLOE_BENCH_PHASE %s ' "$1"; cat /proc/uptime; }
+phase begin
 test "$(head -c 16777216 /dev/zero | sha256sum | cut -d ' ' -f 1)" = 080acf35a507ac9849cfcba47dc2ad83e01b75663a516279c8b9d243b719643e
+phase checksum-stream
 # The project root is an ext4-backed writable overlay, unlike its tmpfs /tmp.
 dd if=/dev/zero of=/root/.floe-perf-fixture bs=1048576 count=8 conv=fsync status=none
+phase disk-sync
 test "$(sha256sum /root/.floe-perf-fixture | cut -d ' ' -f 1)" = 2daeb1f36095b44b318410b3f4e8b5d989dcc7bb023d1426c492dab0a3053e74
+phase checksum-file
 python3 - <<'PYTHON'
 import pathlib, zlib
 assert sum((i ^ (i >> 3)) % 97 for i in range(250000)) == 11998969
 payload = pathlib.Path('/root/.floe-perf-fixture').read_bytes()
 assert zlib.decompress(zlib.compress(payload)) == payload
 PYTHON
+phase python
 printf 'FLOE_BENCH_WORKLOAD_OK\\n'
 '''
 
@@ -58,6 +65,7 @@ def write_packets(directory):
                 + frame(f'FLOE-CHUNK open 0 {chunk}') + frame('FLOE-RUN open'),
         'first': command('first', FIRST),
         'load': command('load', WORKLOAD),
+        'warm': command('warm', WORKLOAD.replace('FLOE_BENCH_WORKLOAD_OK', 'FLOE_BENCH_WARM_WORKLOAD_OK')),
         'close': frame('FLOE-PROJCLOSE close performance 1'),
     }
     for name, packet in packets.items():
@@ -81,6 +89,8 @@ def run(engine, kernel, initrd, cores, memory, directory, args):
     metrics = json.loads(result.stdout)
     if not 0 < metrics['engine'] < metrics['kernelInit'] < metrics['diskMount'] < metrics['supervisor'] < metrics['firstShell']:
         raise ValueError(f'Missing or out-of-order boot phase in {directory}')
+    if min(metrics['ramPlugged'], metrics['workload'], metrics['warmWorkload']) <= 0:
+        raise ValueError(f'Missing memory or workload measurement in {directory}')
     return metrics
 
 
@@ -124,7 +134,8 @@ def main():
                     evidence.write(json.dumps(sample) + '\n')
                 print(json.dumps(sample), flush=True)
         summary = {case: {metric: median(s[metric] for s in samples if s['cores'] == cores and s['case'] == case)
-                          for metric in ('supervisor', 'firstShell', 'workload')} for case in inputs}
+                          for metric in ('supervisor', 'firstShell', 'ramPlugged', 'workload', 'warmWorkload')}
+                   for case in inputs}
         print(json.dumps({'cores': cores, 'medianSeconds': summary}), flush=True)
 
 

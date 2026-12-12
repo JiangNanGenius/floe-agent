@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
-  "manifestSHA256": "fcb7a8f5f4e0da090c1a599c2aae636776b6ce36068b8470a7d324524ebd3d91",
+  "manifestSHA256": "d20c1ec57b2c71ea9be21b8a4a883f92c24527fb36b035bb53076a47085e9695",
   "artifact": {
-    "id": 16614529326,
-    "name": "resident-fast-boot-420",
-    "run": 48969389672,
-    "source": "452d96c675a274c51db97d4fb3de1dfbac8763cd",
-    "bytes": 15199756,
-    "sha256": "f540450be9db1f034433cae7e0d2b6454b1beeacd35d594080202c262535adc9"
+    "id": 16616655163,
+    "name": "resident-fast-boot-420-v2",
+    "run": 48971699465,
+    "source": "f164a4bad73882183b6d8fcbca601b03d748973c",
+    "bytes": 15191997,
+    "sha256": "ff519d7a483cbac48faff74a031d500cbbbfd9baee5456bba4d063b713631f76"
   },
   "retainedRelease": {
     "tag": "v1.8.99",

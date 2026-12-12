@@ -99,5 +99,6 @@ the two linked executables and supply `--firmware`, `--disk`, `--kernel`,
 boot files, pass the same executable for both variants and supply the matched
 `--candidate-kernel` and `--candidate-initrd`. The default runs five pairs in
 alternating order per configuration. Keep other timings off the host during
-the run. Each trial retains its serial logs, phase timings, and verified
-first-command and mixed-workload results.
+the run. Each trial retains serial logs, time to the configured RAM target,
+and verified results for the first command and mixed workloads before and
+after warm-up.

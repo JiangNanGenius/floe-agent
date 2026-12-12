@@ -77,9 +77,10 @@ int main(int argc, char **argv) {
     unsigned timeout = (unsigned)atoi(argv[8]);
     if (cores == 0 || cores > 4 || memory < 256 || memory > 1024 || timeout == 0 || timeout > 900) return 2;
 
-    char cmdline[320];
+    char cmdline[384];
     snprintf(cmdline, sizeof cmdline, "earlycon=pl011,0x9000000 console=ttyAMA0 rdinit=/init maxcpus=%u "
-            "floe.base=/mnt/base floe.state=/mnt/state floe.runner=/usr/local/bin/floe-exec floe.workspace=/workspace", cores);
+            "memhp_default_state=online_kernel floe.base=/mnt/base floe.state=/mnt/state "
+            "floe.runner=/usr/local/bin/floe-exec floe.workspace=/workspace", cores);
     floe_ae_config_v4 config = {0};
     config.v3.v2.machine = (floe_ae_config){
         .abi_version = FLOE_AE_ABI_VERSION, .struct_size = sizeof config,
@@ -109,17 +110,24 @@ int main(int argc, char **argv) {
         return 3;
     }
     const double engine = now() - start;
-    double kernel_to_init = 0, mount = 0, supervisor = 0, first = 0, workload = 0;
-    double probe = start, began_workload = 0;
+    double kernel_to_init = 0, mount = 0, supervisor = 0, first = 0, workload = 0, warm_workload = 0;
+    double probe = start, began_workload = 0, plugged_memory = 0, next_memory_sample = start;
     unsigned probes = 0;
     bool saw_ready = false, done = false;
-    enum { HELLO, OPEN, FIRST, WORKLOAD, CLOSE } stage = HELLO;
+    enum { HELLO, OPEN, FIRST, WORKLOAD, WAIT_FOR_MEMORY, WARM_WORKLOAD, CLOSE } stage = HELLO;
     while (now() - start < timeout) {
         floe_ae_slice slice = {.struct_size = sizeof slice};
         if (floe_ae_run_slice(guest, 100000000, 20000000, &slice) != FLOE_AE_OK ||
             slice.reason == FLOE_AE_GUEST_FAULT || slice.reason == FLOE_AE_GUEST_OFF) break;
         if (!read_console(guest, 0, &serial) || !read_console(guest, 1, &control) ||
             !read_console(guest, 2, &project)) break;
+        const double sample_time = now();
+        if (plugged_memory == 0 && sample_time >= next_memory_sample) {
+            floe_ae_mem_info budget = {.struct_size = sizeof budget};
+            if (floe_ae_mem_get_info(guest, &budget) != FLOE_AE_OK) break;
+            if (budget.plugged_mib == memory) plugged_memory = sample_time - start;
+            next_memory_sample = sample_time + 0.25;
+        }
         if (!kernel_to_init && strstr(serial.text, "Run /init as init process")) kernel_to_init = now() - start;
         if (!mount && strstr(serial.text, "EXT4-fs (vda): mounted")) mount = now() - start;
         if (!saw_ready && strstr(serial.text, "FLOE_PROJECT_READY")) {
@@ -160,6 +168,20 @@ int main(int argc, char **argv) {
             if (failed(&project, "load")) goto stopped;
             if (success(&project, "load") && strstr(project.text, "FLOE_BENCH_WORKLOAD_OK")) {
                 workload = now() - began_workload;
+                stage = WAIT_FOR_MEMORY;
+            }
+            break;
+        case WAIT_FOR_MEMORY:
+            if (plugged_memory > 0) {
+                if (!send_packet(guest, 2, "warm.packet")) goto stopped;
+                began_workload = now();
+                stage = WARM_WORKLOAD;
+            }
+            break;
+        case WARM_WORKLOAD:
+            if (failed(&project, "warm")) goto stopped;
+            if (success(&project, "warm") && strstr(project.text, "FLOE_BENCH_WARM_WORKLOAD_OK")) {
+                warm_workload = now() - began_workload;
                 if (!send_packet(guest, 1, "close.packet")) goto stopped;
                 stage = CLOSE;
             }
@@ -190,6 +212,7 @@ stopped:
         return 4;
     }
     printf("{\"engine\":%.6f,\"kernelInit\":%.6f,\"diskMount\":%.6f,\"supervisor\":%.6f,"
-           "\"firstShell\":%.6f,\"workload\":%.6f}\n", engine, kernel_to_init, mount, supervisor, first, workload);
+           "\"firstShell\":%.6f,\"ramPlugged\":%.6f,\"workload\":%.6f,\"warmWorkload\":%.6f}\n",
+           engine, kernel_to_init, mount, supervisor, first, plugged_memory, workload, warm_workload);
     return 0;
 }

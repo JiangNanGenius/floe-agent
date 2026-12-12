@@ -23,7 +23,6 @@ load_modules /lib/modules/8[0-4]-*.ko &
 gpu_modules=$!
 load_modules /lib/modules/8[5-9]-*.ko &
 media_modules=$!
-load_modules /lib/modules/25-virtio_mem.ko || fail /lib/modules/25-virtio_mem.ko
 /bin/busybox mount -t ext4 /dev/vda /mnt || fail disk
 /bin/busybox mkdir -p /mnt/state
 /bin/busybox mount --bind /mnt/base /mnt/base || fail bind-base

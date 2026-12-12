@@ -811,6 +811,9 @@ private actor ARM64ResidentGuestOwner {
             } else if mode == .builtIn, let builtInBoot {
                 bootConfiguration.kernel = builtInBoot.kernel
                 bootConfiguration.initrd = builtInBoot.initrd
+                // The built-in memory driver can add RAM before /init starts.
+                bootConfiguration.commandLine = (bootArguments + ["memhp_default_state=online_kernel"])
+                    .joined(separator: " ")
             } else if mode == .normal, let originalInitrd,
                       let acceleratedInitrd = ARM64ResidentInitrd.stage(verifiedArchive: originalInitrd.bytes,
                         archive: originalInitrd.file, kernel: kernel, loadDriversInParallel: loadDriversInParallel, in: root) {

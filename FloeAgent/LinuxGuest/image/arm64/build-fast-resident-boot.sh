@@ -35,12 +35,12 @@ kernel_make=(make -C "$source_path" "O=$build" ARCH=arm64 "CROSS_COMPILE=${FLOE_
              "CC=${FLOE_KERNEL_CC:-aarch64-linux-gnu-gcc}")
 "${kernel_make[@]}" "LSMOD=$scratch/guest-modules" localmodconfig
 configuration=("$source_path/scripts/config" --file "$build/.config")
-builtins=(VIRTIO_MMIO VIRTIO_BLK CRYPTO_CRC32C CRC16 FS_MBCACHE JBD2 EXT4_FS HW_RANDOM_VIRTIO
+builtins=(VIRTIO_MMIO VIRTIO_BLK VIRTIO_MEM CRYPTO_CRC32C CRC16 FS_MBCACHE JBD2 EXT4_FS HW_RANDOM_VIRTIO
           FAILOVER NET_FAILOVER VIRTIO_NET NETFS_SUPPORT NET_9P NET_9P_VIRTIO 9P_FS OVERLAY_FS)
 for symbol in "${builtins[@]}"; do
     "${configuration[@]}" --enable "$symbol"
 done
-"${configuration[@]}" --set-str LOCALVERSION '-floe-boot1' --disable LOCALVERSION_AUTO \
+"${configuration[@]}" --set-str LOCALVERSION '-floe-boot2' --disable LOCALVERSION_AUTO \
     --enable DEBUG_INFO_NONE --disable DEBUG_INFO_BTF --disable DEBUG_INFO_BTF_MODULES \
     --set-str MODULE_SIG_KEY certs/signing_key.pem --enable MODULE_SIG_ALL
 "${kernel_make[@]}" olddefconfig
