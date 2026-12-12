@@ -1,0 +1,39 @@
+#!/bin/busybox sh
+# The matched kernel already contains disk, network and workspace drivers.
+fail() {
+    echo "FLOE_PROJECT_BOOT_FAILED $*" >/dev/console
+    /bin/busybox --install -s /bin
+    exec /bin/sh
+}
+/bin/busybox mount -t proc proc /proc || fail proc
+/bin/busybox mount -t sysfs sysfs /sys || fail sys
+/bin/busybox mount -t devtmpfs devtmpfs /dev || fail dev
+/bin/busybox mkdir -p /dev/pts
+/bin/busybox mount -t devpts devpts /dev/pts || fail devpts
+if [ -w /sys/devices/system/memory/auto_online_blocks ]; then
+    echo online_kernel > /sys/devices/system/memory/auto_online_blocks || fail memory-online-policy
+fi
+load_modules() {
+    for module do
+        echo "FLOE_INSMOD $module"
+        /bin/busybox insmod "$module" || return 1
+    done
+}
+load_modules /lib/modules/8[0-4]-*.ko &
+gpu_modules=$!
+load_modules /lib/modules/8[5-9]-*.ko &
+media_modules=$!
+load_modules /lib/modules/25-virtio_mem.ko || fail /lib/modules/25-virtio_mem.ko
+/bin/busybox mount -t ext4 /dev/vda /mnt || fail disk
+/bin/busybox mkdir -p /mnt/state
+/bin/busybox mount --bind /mnt/base /mnt/base || fail bind-base
+/bin/busybox mount -o remount,bind,ro /mnt/base || fail readonly-base
+printf 'nameserver 10.0.2.3\n' > /etc/resolv.conf
+export VN_PERF=no_async_mem_alloc
+export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
+export PATH=/usr/local/bin:/bin:/usr/bin:/sbin HOME=/root TERM=dumb
+/bin/busybox stty -F /dev/hvc0 raw -echo || fail control-tty
+wait "$gpu_modules" || fail /lib/modules/graphics
+wait "$media_modules" || fail /lib/modules/media
+echo FLOE_PROJECT_READY
+exec /usr/local/bin/floe-supervisord </dev/hvc0 >/dev/hvc0 2>/dev/console

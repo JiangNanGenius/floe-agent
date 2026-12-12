@@ -35,6 +35,7 @@ import tempfile
 import unittest
 
 import yaml
+from test_release_preflight_versions import stage_application_pin_inputs
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
@@ -145,14 +146,7 @@ class PortablePreflightFixtureTests(unittest.TestCase):
         (docs / 'testflight' / f'TESTFLIGHT_{series}_WHATS_NEW_BUILD_{build}.json').write_text(
             json.dumps({'en-US': 'Internal beta fixture notes.', 'zh-Hans': '内测夹具说明。'},
                        ensure_ascii=False), encoding='utf-8')
-        # project.yml declares the first-party FloeMacBridge sibling at
-        # ../FloeMacBridge; stage the same tracked, clean layout with the real
-        # reviewed manifest (the pin policy pins its digest) so the application
-        # pin gate exercises a faithful checkout.
-        sibling = root / 'FloeMacBridge'
-        sibling.mkdir()
-        shutil.copy2(REPO / 'FloeMacBridge' / 'Package.swift',
-                     sibling / 'Package.swift')
+        stage_application_pin_inputs(REPO, root)
         git_env = dict(os.environ, GIT_AUTHOR_NAME='Floe Review', GIT_COMMITTER_NAME='Floe Review',
                        GIT_AUTHOR_EMAIL='review@example.invalid',
                        GIT_COMMITTER_EMAIL='review@example.invalid')

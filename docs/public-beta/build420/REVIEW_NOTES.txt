@@ -1,0 +1,1 @@
+This build improves the startup of the on-device Linux environment. Open Settings, then Execution Environment to install or start Linux on a supported device and see startup progress. Floe keeps existing workspace files and can retry with the original verified boot files if needed.

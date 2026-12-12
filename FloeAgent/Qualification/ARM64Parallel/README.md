@@ -84,3 +84,20 @@ second executable. Both must report `ARM64_CHECKSUM_OK`. The test checks
 80,000 CRC instructions against an independent bitwise reference, including
 register aliasing and zero registers. Compare the two stdout streams
 byte-for-byte to verify 40,000 SHA-256 results and 80,000 AES and PMULL results, including aliased registers.
+
+## Resident Linux startup and command timing
+
+Compile `ResidentPerformance.c` with the production engine link setup above.
+It requires the resident supervisor, network, shared workspace, ext4 and
+online memory to work before a trial is accepted. Use a synthetic workspace
+with `proof.txt` containing `floe-performance-fixture` and a clean resident
+fixture disk. The disk is copied before every trial.
+
+Run `resident_performance.py` with `--baseline` and `--candidate` pointing to
+the two linked executables and supply `--firmware`, `--disk`, `--kernel`,
+`--initrd`, `--workspace`, and a new `--output` directory. When comparing
+boot files, pass the same executable for both variants and supply the matched
+`--candidate-kernel` and `--candidate-initrd`. The default runs five pairs in
+alternating order per configuration. Keep other timings off the host during
+the run. Each trial retains its serial logs, phase timings, and verified
+first-command and mixed-workload results.

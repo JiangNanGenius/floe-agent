@@ -14,6 +14,14 @@ app=apps[0]; info=plistlib.loads((app/'Info.plist').read_bytes())
 assert info['CFBundleIdentifier']=='org.floeagent.ios'
 assert info['CFBundleVersion'].isdigit()
 assert info['DTSDKName'].startswith('iphoneos')
+boot_sources = root / 'FloeAgent/FloeApp/Resources/ResidentFastBoot'
+if (boot_sources / 'artifact-pin.json').is_file():
+    sys.dont_write_bytecode = True
+    from stage_resident_fast_boot import verify as verify_resident_boot_pair
+
+    boot_pin = json.loads((boot_sources / 'artifact-pin.json').read_text())
+    release = verify_resident_boot_pair(app / 'ResidentFastBoot', boot_pin['manifestSHA256'])
+    print(f'Verified the bundled resident boot pair {release}.')
 out=root/'Local/Artifacts'/('build'+info['CFBundleVersion']);out.mkdir(exist_ok=True)
 assert not (out/'local-device.zip').exists(), 'Never overwrite an existing release package'
 raw_archive = out / 'raw-device-app.zip'

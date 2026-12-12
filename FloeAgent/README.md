@@ -69,6 +69,8 @@ Use an internal-SSD cache isolated by checkout, toolchain and target; start heav
 
 A Command Line Tools-only selection cannot provide iOS Simulator builds or all Swift Testing macro plugins reliably. Adjust the Xcode path to the installed full developer directory.
 
+For a device build with `FloeApp/Resources/ResidentFastBoot/artifact-pin.json`, stage the matching Linux boot files before building with `python3 -B FloeAgent/scripts/stage_resident_fast_boot.py --destination FloeAgent/FloeApp/Resources/ResidentFastBoot`. The device packaging script checks the files copied into the App against the frozen source pin. The cloud device workflow stages them automatically.
+
 ## Generated project rule
 
 `project.yml` is the source of truth and the `.xcodeproj` is committed so contributors and release automation see the same graph. After changing targets, resources, build settings, versions, or schemes:

@@ -470,6 +470,56 @@ final class LinuxGuestProjectSupervisorTests: XCTestCase {
             loadedDriversInParallel: true))
     }
 
+    func testBuiltInBootFallbackKeepsTheOriginalRetryBudget() {
+        let failure = LinuxGuestStartupFailure(reason: .bootFailed, imageID: "metal",
+            attempt: 1, bootStage: .kernelModule)
+        XCTAssertEqual(ARM64ResidentBootMode.retry(after: failure, stopped: .stopped(.stopped),
+            failedEarly: false, optionalDevicesEnabled: true, hasProjects: false,
+            mode: .builtIn, triedBuiltIn: true), .normal)
+        XCTAssertNil(ARM64ResidentBootMode.retry(after: failure, stopped: .timeoutStillRunning,
+            failedEarly: false, optionalDevicesEnabled: true, hasProjects: false,
+            mode: .builtIn, triedBuiltIn: true))
+        XCTAssertNil(ARM64ResidentBootMode.retry(after: failure, stopped: .stopped(.stopped),
+            failedEarly: false, optionalDevicesEnabled: true, hasProjects: true,
+            mode: .builtIn, triedBuiltIn: true))
+        let original = LinuxGuestStartupFailure(reason: .noResponse, imageID: "metal", attempt: 2)
+        XCTAssertEqual(ARM64ResidentBootMode.retry(after: original, stopped: .stopped(.stopped),
+            failedEarly: false, optionalDevicesEnabled: true, hasProjects: false,
+            triedBuiltIn: true), .compatibility)
+        let third = LinuxGuestStartupFailure(reason: .noResponse, imageID: "metal", attempt: 3)
+        XCTAssertNil(ARM64ResidentBootMode.retry(after: third, stopped: .stopped(.stopped),
+            failedEarly: false, optionalDevicesEnabled: true, hasProjects: false,
+            mode: .compatibility, triedBuiltIn: true))
+    }
+
+    func testBuiltInBootPairVerifiesBothAssetsAndOriginalImage() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let originalKernel = ARM64VerifiedBootAsset(path: "stock/Image",
+            sha256: "9c37ace54ef7e1919411fd912e9f34d6982ddd7f4c8ef3c8aee56f4c4d70db67")
+        let originalInitrd = ARM64VerifiedBootAsset(path: "stock/initrd.gz",
+            sha256: "ad0f154325ff9cdf4593396a9006ebc61c1e026f12f539b30c7b90a5d2b79117")
+        let kernel = Data("test kernel".utf8)
+        let initrd = Data("test startup archive".utf8)
+        let manifest: [String: Any] = ["schemaVersion": 1, "imageID": "metal",
+            "stockKernelSHA256": originalKernel.sha256, "stockInitrdSHA256": originalInitrd.sha256,
+            "kernel": ["bytes": kernel.count, "sha256": SHA256Hex.ofData(kernel)],
+            "initrd": ["bytes": initrd.count, "sha256": SHA256Hex.ofData(initrd)]]
+        try JSONSerialization.data(withJSONObject: manifest).write(to: root.appendingPathComponent("manifest.json"))
+        try kernel.write(to: root.appendingPathComponent("Image"))
+        XCTAssertNil(ARM64ResidentInitrd.builtInBootPair(imageID: "metal", kernel: originalKernel,
+            initrd: originalInitrd, in: root))
+        try initrd.write(to: root.appendingPathComponent("initrd.cpio"))
+        XCTAssertNotNil(ARM64ResidentInitrd.builtInBootPair(imageID: "metal", kernel: originalKernel,
+            initrd: originalInitrd, in: root))
+        XCTAssertNil(ARM64ResidentInitrd.builtInBootPair(imageID: "other", kernel: originalKernel,
+            initrd: originalInitrd, in: root))
+        try Data(repeating: 0, count: initrd.count).write(to: root.appendingPathComponent("initrd.cpio"))
+        XCTAssertNil(ARM64ResidentInitrd.builtInBootPair(imageID: "metal", kernel: originalKernel,
+            initrd: originalInitrd, in: root))
+    }
+
     // MARK: PROJOPEN wire + ack
 
     func testOpenUsesChunkedWireAndReturnsConsoleOnlyAfterAck() async throws {

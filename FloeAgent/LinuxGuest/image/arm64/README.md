@@ -146,6 +146,17 @@ Kernel command line (the owner replaces maxcpus with the saved core count):
 Firmware, kernel and initrd are verified with the image. There is no separate
 bundled RISC-V boot-pair update.
 
+### Built-in drivers for resident startup
+
+`build-fast-resident-boot.sh` takes the pinned `linux-source-6.12` and signed
+ARM64 kernel Debian packages for `6.12.107-1`, the installed image's original
+compressed initrd, and new scratch and output directories. Use a Linux ARM64
+cross-toolchain with the kernel build dependencies. The script builds the
+early drivers into the kernel and rebuilds the remaining modules against
+that configuration. The output includes the kernel, initrd, config and
+manifest. The App matches the pair to the verified resident image and can
+retry with its original boot files. Both paths use the same resident disk.
+
 ## Corresponding source
 
 Reuse ../debian-source-map.py with packages.lock.tsv to resolve, fetch and

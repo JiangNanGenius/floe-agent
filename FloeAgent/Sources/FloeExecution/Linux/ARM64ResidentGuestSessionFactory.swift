@@ -225,12 +225,15 @@ actor ARM64ResidentBootObservation {
 }
 
 enum ARM64ResidentBootMode: Equatable {
-    case normal, stock, compatibility
+    case builtIn, normal, stock, compatibility
 
     static func retry(after failure: LinuxGuestStartupFailure, stopped: ARM64StopOutcome,
                       failedEarly: Bool, optionalDevicesEnabled: Bool, hasProjects: Bool,
-                      loadedDriversInParallel: Bool = false) -> Self? {
-        guard failure.attempt == 1, case let .stopped(exit) = stopped, !hasProjects else { return nil }
+                      loadedDriversInParallel: Bool = false, mode: Self = .normal,
+                      triedBuiltIn: Bool = false) -> Self? {
+        guard case let .stopped(exit) = stopped, !hasProjects else { return nil }
+        if mode == .builtIn { return .normal }
+        guard failure.attempt == (triedBuiltIn ? 2 : 1) else { return nil }
         switch (failure.reason, exit) {
         case (.noResponse, .stopped), (.incompleteResponse, .stopped), (.engineStartup, .guestFault):
             return optionalDevicesEnabled ? .compatibility : nil
@@ -770,10 +773,7 @@ private actor ARM64ResidentGuestOwner {
         let originalInitrd = try asset(.initrd, prepared.initrdPath)
         let vcpus = requested.vcpus ?? 2
         let loadDriversInParallel = vcpus > 1
-        let acceleratedInitrd = originalInitrd.flatMap {
-            ARM64ResidentInitrd.stage(verifiedArchive: $0.bytes, archive: $0.file, kernel: kernel,
-                loadDriversInParallel: loadDriversInParallel, in: root)
-        }
+        let builtInBoot = ARM64ResidentInitrd.builtInBootPair(imageID: image.id, kernel: kernel, initrd: originalInitrd?.file)
         var bootArguments = (prepared.cmdline ?? "").split(whereSeparator: \.isWhitespace)
             .map(String.init).filter { !$0.hasPrefix("maxcpus=") }
         bootArguments.append("maxcpus=\(vcpus)")
@@ -790,7 +790,7 @@ private actor ARM64ResidentGuestOwner {
             videoAllowNativeSoftware: requested.resolvedVideoNativeSoftware,
             virtioConsoles: 9, networkEnabled: true)
         var attempt = 1
-        var mode: ARM64ResidentBootMode = .normal
+        var mode: ARM64ResidentBootMode = builtInBoot == nil ? .normal : .builtIn
         while true {
             try Task.checkCancellation()
             let began = ContinuousClock.now
@@ -803,13 +803,19 @@ private actor ARM64ResidentGuestOwner {
             startup.waitingForSlowBoot = false
             startupLogHistory.append("Attempt \(attempt) · \(vcpus) vCPU · \(requested.memoryMB ?? 512) MiB · \(mode)")
             var bootConfiguration = config
-            let loadedDriversInParallel = mode == .normal && loadDriversInParallel && acceleratedInitrd != nil
+            var loadedDriversInParallel = false
             if mode == .compatibility {
                 bootConfiguration.gpuEnabled = false
                 bootConfiguration.videoEnabled = false
                 bootConfiguration.onlineMemoryEnabled = false
-            } else if mode == .normal, let acceleratedInitrd {
+            } else if mode == .builtIn, let builtInBoot {
+                bootConfiguration.kernel = builtInBoot.kernel
+                bootConfiguration.initrd = builtInBoot.initrd
+            } else if mode == .normal, let originalInitrd,
+                      let acceleratedInitrd = ARM64ResidentInitrd.stage(verifiedArchive: originalInitrd.bytes,
+                        archive: originalInitrd.file, kernel: kernel, loadDriversInParallel: loadDriversInParallel, in: root) {
                 bootConfiguration.initrd = acceleratedInitrd
+                loadedDriversInParallel = loadDriversInParallel
             }
             var artifactHashes = ["bios": firmware.sha256]
             artifactHashes["kernel"] = bootConfiguration.kernel?.sha256
@@ -820,6 +826,13 @@ private actor ARM64ResidentGuestOwner {
                 created = try ARM64GuestMachine(ownership: .init(label: "resident"), config: bootConfiguration)
             } catch {
                 startupLogHistory.append("Virtual machine configuration failed")
+                if mode == .builtIn {
+                    await finishBootAttempt("Retrying the original verified boot files", observation: observation)
+                    try Task.checkCancellation()
+                    attempt += 1
+                    mode = .normal
+                    continue
+                }
                 throw error
             }
             activeBootObservation = observation
@@ -885,7 +898,8 @@ private actor ARM64ResidentGuestOwner {
                 if let next = ARM64ResidentBootMode.retry(after: failure, stopped: stopped,
                     failedEarly: elapsed < .seconds(30),
                     optionalDevicesEnabled: config.gpuEnabled || config.videoEnabled || config.onlineMemoryEnabled,
-                    hasProjects: !projects.isEmpty, loadedDriversInParallel: loadedDriversInParallel) {
+                    hasProjects: !projects.isEmpty, loadedDriversInParallel: loadedDriversInParallel,
+                    mode: mode, triedBuiltIn: builtInBoot != nil) {
                     attempt += 1
                     mode = next
                     continue

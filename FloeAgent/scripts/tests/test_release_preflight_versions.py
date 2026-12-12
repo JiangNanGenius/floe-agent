@@ -13,6 +13,21 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 CATALOG_KEY = "notes.navigation.backToNotes"
 
+def stage_application_pin_inputs(repository, destination):
+    """Copy the tracked manifests, locks and vendoring receipts preflight reads."""
+    packages = ("FloeAgent", "FloeMacBridge", "FloeDeviceLink", "FloeDesktopSync")
+    paths = [f":(glob){package}/**/{name}" for package in packages
+             for name in ("Package.swift", "Package.resolved")]
+    paths.extend(("FloeAgent/ThirdParty/Citadel/PROVENANCE.json",
+                  "FloeAgent/ThirdParty/FloeNativeGit/upstream.lock.json",
+                  "FloeAgent/ThirdParty/swift-crypto/FLOE_UPSTREAM.json"))
+    files = subprocess.check_output(["git", "ls-files", "-z", "--", *paths], cwd=repository)
+    for name in os.fsdecode(files).split("\0"):
+        if name:
+            target = destination / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(repository / name, target)
+
 def version_and_build(project_yml):
     """Read the fixture's own MARKETING_VERSION/CURRENT_PROJECT_VERSION."""
     version = re.search(r'^\s*MARKETING_VERSION:\s*"?([^"\s]+)', project_yml, re.MULTILINE).group(1)
@@ -168,16 +183,7 @@ class ReleaseVersionPreflightTests(unittest.TestCase):
                                notes_transform=notes_transform, whatsnew=whatsnew,
                                whatsnew_raw=whatsnew_raw, remove_notes=remove_notes,
                                remove_whatsnew=remove_whatsnew)
-            # project.yml declares the first-party FloeMacBridge sibling at
-            # ../FloeMacBridge. Stage the same repository layout (a tracked,
-            # clean package one level above the XcodeGen project) with the real
-            # reviewed manifest whose digest the pin policy pins, so the
-            # application pin gate runs against a faithful checkout instead of
-            # failing on a missing sibling before the gate under test.
-            sibling = root / "FloeMacBridge"
-            sibling.mkdir()
-            shutil.copy2(ROOT.parent / "FloeMacBridge" / "Package.swift",
-                         sibling / "Package.swift")
+            stage_application_pin_inputs(ROOT.parent, root)
             env = dict(os.environ, GIT_AUTHOR_NAME="Floe Test", GIT_COMMITTER_NAME="Floe Test",
                        GIT_AUTHOR_EMAIL="test@example.invalid", GIT_COMMITTER_EMAIL="test@example.invalid")
             for args in (("init", "-q"), ("add", "."), ("commit", "-qm", "fixture"),

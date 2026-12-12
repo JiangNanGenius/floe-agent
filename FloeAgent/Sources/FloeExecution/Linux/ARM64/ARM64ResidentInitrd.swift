@@ -11,6 +11,58 @@ enum ARM64ResidentInitrd {
     private static let rawSHA256 = "566ad59fc9bd3a95a1a80956c7292537765bc248459a387961d269fa646babb9"
     private static let rawSize = 9_978_368
 
+    struct BootPair: Equatable, Sendable {
+        let kernel: ARM64VerifiedBootAsset
+        let initrd: ARM64VerifiedBootAsset
+    }
+
+    private struct BootManifest: Decodable {
+        struct Asset: Decodable {
+            let bytes: Int
+            let sha256: String
+        }
+
+        let schemaVersion: Int
+        let imageID: String
+        let stockKernelSHA256: String
+        let stockInitrdSHA256: String
+        let kernel: Asset
+        let initrd: Asset
+    }
+
+    /// A replacement pair can be used only with the verified factory image
+    /// and its exact original boot assets. The disk remains independently
+    /// resolved and owned by the existing resident image preparer.
+    static func builtInBootPair(
+        imageID: String, kernel: ARM64VerifiedBootAsset?, initrd: ARM64VerifiedBootAsset?,
+        in directory: URL? = Bundle.main.resourceURL?.appendingPathComponent("ResidentFastBoot", isDirectory: true)
+    ) -> BootPair? {
+        guard kernel?.sha256 == kernelSHA256, initrd?.sha256 == compressedSHA256,
+              let directory, !Task.isCancelled else { return nil }
+        let manifestURL = directory.appendingPathComponent("manifest.json")
+        guard let manifestFile = try? FileHandle(forReadingFrom: manifestURL) else { return nil }
+        defer { try? manifestFile.close() }
+        guard let manifestData = try? manifestFile.read(upToCount: 16 * 1024 + 1),
+              manifestData.count <= 16 * 1024,
+              let manifest = try? JSONDecoder().decode(BootManifest.self, from: manifestData),
+              manifest.schemaVersion == 1, manifest.imageID == imageID,
+              manifest.stockKernelSHA256 == kernelSHA256, manifest.stockInitrdSHA256 == compressedSHA256 else { return nil }
+
+        func asset(_ name: String, expected: BootManifest.Asset, maxBytes: Int) -> ARM64VerifiedBootAsset? {
+            let url = directory.appendingPathComponent(name)
+            let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
+            guard !Task.isCancelled, expected.bytes > 0, expected.bytes <= maxBytes,
+                  let values = try? url.resourceValues(forKeys: keys), values.isRegularFile == true,
+                  values.isSymbolicLink == false, values.fileSize == expected.bytes,
+                  let bytes = try? Data(contentsOf: url, options: .mappedIfSafe),
+                  bytes.count == expected.bytes, SHA256Hex.ofData(bytes) == expected.sha256 else { return nil }
+            return ARM64VerifiedBootAsset(path: url.path, sha256: expected.sha256)
+        }
+        guard let fastKernel = asset("Image", expected: manifest.kernel, maxBytes: 96 * 1_048_576),
+              let fastInitrd = asset("initrd.cpio", expected: manifest.initrd, maxBytes: 24 * 1_048_576) else { return nil }
+        return BootPair(kernel: fastKernel, initrd: fastInitrd)
+    }
+
     static func stage(
         verifiedArchive: Data, archive: ARM64VerifiedBootAsset,
         kernel: ARM64VerifiedBootAsset?, loadDriversInParallel: Bool, in directory: URL

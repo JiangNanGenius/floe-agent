@@ -100,3 +100,7 @@ FloeAgent/Qualification/NativeNotes/GeneratedWhisperFixtures/
 
 # Task-owned local artifacts, private evidence, scratch and additional worktrees.
 /Local/
+/FloeAgent/FloeApp/Resources/ResidentFastBoot/Image
+/FloeAgent/FloeApp/Resources/ResidentFastBoot/initrd.cpio
+/FloeAgent/FloeApp/Resources/ResidentFastBoot/manifest.json
+/FloeAgent/FloeApp/Resources/ResidentFastBoot/kernel.config

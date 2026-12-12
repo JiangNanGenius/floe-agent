@@ -1,0 +1,4 @@
+{
+  "en-US": "In Settings → Execution Environment, stop Linux if it is running, then start it again and watch the startup progress. Open an existing task, run a Linux command, and check that its workspace files are accessible. If startup fails, please include the Linux Startup Log in your feedback.",
+  "zh-Hans": "在「设置 → 执行环境」中，如果 Linux 正在运行，先停止，再重新启动并查看进度。打开已有任务，运行一条 Linux 命令，确认可以访问原工作区文件。如果启动失败，请在反馈中附上「Linux 启动日志」。"
+}

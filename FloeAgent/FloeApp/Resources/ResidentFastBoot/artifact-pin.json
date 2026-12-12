@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "manifestSHA256": "fcb7a8f5f4e0da090c1a599c2aae636776b6ce36068b8470a7d324524ebd3d91",
+  "artifact": {
+    "id": 16614529326,
+    "name": "resident-fast-boot-420",
+    "run": 48969389672,
+    "source": "452d96c675a274c51db97d4fb3de1dfbac8763cd",
+    "bytes": 15199756,
+    "sha256": "f540450be9db1f034433cae7e0d2b6454b1beeacd35d594080202c262535adc9"
+  },
+  "retainedRelease": {
+    "tag": "v1.8.99",
+    "asset": "Floe-Agent-1.8.99-build420-unsigned.ipa"
+  }
+}
