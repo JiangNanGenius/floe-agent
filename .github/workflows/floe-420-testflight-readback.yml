@@ -1,0 +1,207 @@
+name: Verify Floe 420 internal and external TestFlight
+on:
+  push:
+    branches: [codex/floe-420-testflight-readback]
+    paths: [.github/workflows/floe-420-testflight-readback.yml]
+permissions: {}
+env:
+  GH_REPO: JiangNanGenius/floe-agent
+  PRODUCT_SHA: 6cffd179ae1309837744f06b94852c3eac96e851
+  TAG_OBJECT: 719b042f061b6a337b662932047acf846d14abea
+  PRODUCER: '48973449567'
+jobs:
+  await-upload:
+    if: github.repository == 'JiangNanGenius/floe-agent' && github.event.before == '6cffd179ae1309837744f06b94852c3eac96e851' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    timeout-minutes: 335
+    steps:
+      - name: Wait for the bound producer and verify the upload step
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 397); do
+            gh api "repos/$GH_REPO/actions/runs/$PRODUCER" > "$RUNNER_TEMP/producer.json"
+            jq -e --arg sha "$PRODUCT_SHA" '
+              .head_sha == $sha and .head_branch == "main" and .event == "workflow_dispatch" and
+              .run_attempt == 1 and .path == ".github/workflows/ios-cloud-internal-testflight.yml"
+            ' "$RUNNER_TEMP/producer.json" >/dev/null
+            if jq -e '.status == "completed"' "$RUNNER_TEMP/producer.json" >/dev/null; then
+              gh api "repos/$GH_REPO/actions/runs/$PRODUCER/jobs" | jq -e '
+                [.jobs[] | select(.name == "device")] as $device
+                | ($device | length) == 1
+                and ([$device[0].steps[] | select(.conclusion == "success") | .name]
+                  | index("Compile the Xcode 27.2 device app") != null
+                  and index("Sign, verify, and package for TestFlight") != null
+                  and index("Upload validated package to TestFlight") != null
+                  and index("Upload only encrypted TestFlight receipt") != null)
+              ' >/dev/null
+              echo "The exact producer uploaded build 420 successfully."
+              exit 0
+            fi
+            sleep 50
+          done
+          exit 1
+  testflight:
+    needs: await-upload
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    timeout-minutes: 50
+    outputs:
+      submission: ${{ steps.external.outputs.submission }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ env.PRODUCT_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Independently verify the existing Floe QA group and distribution
+        working-directory: FloeAgent
+        env:
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          ASC_ENCRYPTED_INPUT: ${{ secrets.APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64 }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+          test "$(git rev-parse refs/tags/v1.8.99)" = "$TAG_OBJECT"
+          test "$(git rev-parse 'refs/tags/v1.8.99^{commit}')" = "$PRODUCT_SHA"
+          umask 077
+          export ASC_PRIVATE_KEY_PATH="$RUNNER_TEMP/floe420-asc-key.p8"
+          trap 'rm -f "$ASC_PRIVATE_KEY_PATH"' EXIT
+          printf '%s' "$ASC_ENCRYPTED_INPUT" | base64 -d > "$ASC_PRIVATE_KEY_PATH"
+          python3 - <<'PY'
+          import json, os, pathlib, subprocess, sys, time, urllib.parse
+          sys.path.insert(0, 'scripts')
+          from prepare_testflight import api, rows, build_groups, prepare
+          def query(path, data):
+              return path+'?'+urllib.parse.urlencode(data)
+          last = 0
+          def asc(method, path, body=None):
+              global last
+              if time.monotonic()-last >= 240:
+                  os.environ['ASC_TOKEN']=subprocess.check_output([sys.executable,'scripts/generate_asc_jwt.py'], text=True).strip()
+                  last=time.monotonic()
+              return api(method,path,body)
+          app, = rows(query('/v1/apps', {'filter[bundleId]':'org.floeagent.ios'}), asc)
+          notes=json.loads(pathlib.Path('../docs/releases/testflight/TESTFLIGHT_1.8_WHATS_NEW_BUILD_420.json').read_text())
+          did_prepare=False
+          for _ in range(48):
+              builds=rows(query('/v1/builds',{'filter[app]':app['id'],'filter[version]':'420','limit':200}),asc)
+              assert len(builds)<=1
+              if builds:
+                  build,=builds
+                  attrs=build['attributes']
+                  if attrs['processingState'] in ('FAILED','INVALID'):
+                      raise SystemExit('Apple rejected build 420')
+                  if attrs['processingState']=='VALID':
+                      bid=build['id']
+                      assert attrs.get('expired') is False and attrs.get('buildAudienceType') == 'APP_STORE_ELIGIBLE'
+                      if not did_prepare:
+                          try:
+                              prepare(bid,'org.floeagent.ios','1.8.99','420',notes,call=asc)
+                              did_prepare=True
+                          except RuntimeError as error:
+                              if 'Floe QA build visibility' not in str(error):
+                                  raise
+                      details=asc('GET',f'/v1/builds/{bid}/buildBetaDetail')['data']['attributes']
+                      qa=[group for group in build_groups(bid,asc) if group['attributes']['name']=='Floe QA'
+                          and group['attributes']['isInternalGroup'] is True
+                          and group['attributes'].get('publicLinkEnabled') is not True]
+                      if did_prepare and len(qa)==1 and details.get('internalBuildState')=='IN_BETA_TESTING':
+                          pathlib.Path(os.environ['RUNNER_TEMP'],'confirmed-floe420-build-id').write_text(bid)
+                          print('Apple verified 1.8.99 (420): VALID, unexpired and installable in Floe QA.')
+                          break
+              time.sleep(20)
+          else:
+              raise SystemExit('Internal distribution did not reach a verifiable state for 420')
+          PY
+      - name: Submit the exact build once to publictest1 and independently read back
+        id: external
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run_external() {
+            local operation="$1" label="$2" ref id
+            ref="$(jq -nc --arg operation "$operation" --arg source "$PRODUCT_SHA" '
+              {operation:$operation,version:"1.8.99",build:"420",tag:"v1.8.99",source_sha:$source,
+               group_name:"publictest1",notes_path:"docs/releases/testflight/TESTFLIGHT_1.8_WHATS_NEW_BUILD_420.json",
+               review_notes_path:"docs/public-beta/build420/REVIEW_NOTES.txt",
+               confirm:(if $operation=="submit" then "submit-external-review" else "" end)}
+            ' | gh workflow run public-testflight.yml --ref main --json)"
+            [[ "$ref" =~ ^https://github\.com/JiangNanGenius/floe-agent/actions/runs/[0-9]+$ ]]
+            id="$(basename "$ref")"
+            printf '%s %s\n' "$label" "$ref"
+            gh run watch "$id" --exit-status --interval 8 || return
+            if [[ "$operation" == inspect ]]; then
+              gh run view "$id" --log > "$RUNNER_TEMP/floe420-inspect-$label.log"
+            fi
+          }
+          validate_inspection() {
+            python3 - "$1" <<'PY'
+          import json, os, re, sys
+          from pathlib import Path
+          label=sys.argv[1]; root=Path(os.environ['RUNNER_TEMP'])
+          text=(root/f'floe420-inspect-{label}.log').read_text()
+          stamp=r'^.*?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z '
+          clean='\n'.join(re.sub(stamp,'',line,count=1) for line in text.splitlines())
+          reports=[]
+          decoder=json.JSONDecoder()
+          for match in re.finditer(r'(?m)^[ \t]*\{',clean):
+              try:
+                  item,_=decoder.raw_decode(clean,clean.index('{',match.start(),match.end()))
+              except ValueError:
+                  continue
+              if isinstance(item,dict) and item.get('operation')=='inspect' and item.get('build')=='420':
+                  reports.append(item)
+          report,=reports
+          assert report['ok'] and report['bundleId']=='org.floeagent.ios' and report['version']=='1.8.99'
+          assert report['source']['sourceSha']==os.environ['PRODUCT_SHA']
+          build=report['buildState']; group=report['externalGroup']; states=report['submission']['states']
+          assert build['buildId']==(root/'confirmed-floe420-build-id').read_text()
+          assert (build['processingState'],build['expired'],build['internalBuildState'])==('VALID',False,'IN_BETA_TESTING')
+          assert group['name']=='publictest1' and group['isInternalGroup'] is False
+          assert group['publicLinkEnabled'] is True
+          assert re.fullmatch(r'https://testflight\.apple\.com/join/[A-Za-z0-9]+',group['publicLink'])
+          assert len(states)<=1 and all(state in ('pending_review','approved') for state in states)
+          if label=='readback':
+              assert states and group['attachedToBuild'] is True
+              assert report['notes']['pendingWrite'] is False
+              assert report['reviewNotes']['currentNotesMatchPrepared'] is True
+          (root/f'floe420-status-{label}.json').write_text(json.dumps({
+              'state':build['externalBuildState'],'submissions':states,'publicLink':group['publicLink']}))
+          print(f"Apple external readback {label}: {build['externalBuildState']}")
+          PY
+          }
+          run_external inspect preflight
+          validate_inspection preflight
+          if jq -e '.submissions == []' "$RUNNER_TEMP/floe420-status-preflight.json" >/dev/null; then
+            if ! run_external submit submission; then
+              echo "Review submission returned an error. Check Apple without resubmitting."
+            fi
+          fi
+          run_external inspect readback
+          validate_inspection readback
+          jq -n --slurpfile truth "$RUNNER_TEMP/floe420-status-readback.json" '$truth[0]' >> "$GITHUB_STEP_SUMMARY"
+  cleanup:
+    needs: [await-upload, testflight]
+    if: always() && github.repository == 'JiangNanGenius/floe-agent' && github.event.before == '6cffd179ae1309837744f06b94852c3eac96e851' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    timeout-minutes: 4
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Remove only the verified temporary readback branch
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/codex/floe-420-testflight-readback
+          git init -q "$RUNNER_TEMP/floe420-cleanup"
+          git -C "$RUNNER_TEMP/floe420-cleanup" -c credential.helper= -c 'credential.helper=!gh auth git-credential' push \
+            --force-with-lease="$GITHUB_REF:$GITHUB_SHA" "https://github.com/$GITHUB_REPOSITORY.git" ":$GITHUB_REF"
