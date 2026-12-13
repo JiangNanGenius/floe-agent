@@ -33,6 +33,7 @@ class DeviceHistorySyncV2Test {
             fixture.clientSync.receiveFrom(fixture.serverAddress) { session ->
                 val catalog = session.catalog()
                 assertTrue(catalog.attachmentTransfer)
+                assertFalse(catalog.offers.single().workspaceFiles)
                 assertNull(catalog.offers.single().attachmentTransfer)
                 assertSyncError(DeviceHistorySyncError.NOT_SHARED) {
                     session.attachmentChunk(task, attachment, 0, 16)

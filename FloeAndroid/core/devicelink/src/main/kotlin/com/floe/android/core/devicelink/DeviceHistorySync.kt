@@ -829,9 +829,12 @@ class DeviceHistorySync(
             if (stopped) throw DeviceHistorySyncException(DeviceHistorySyncError.DISCONNECTED)
             // Re-authorize against the share map after the await, then apply the cap.
             val current = currentShares(peer)
+            val offerRevision = currentWorkspaceRevision()
             val projected = offers.filter { it.id in current }.take(MAXIMUM_SHARED_TASKS)
                 .map { offer ->
-                    val includesFiles = workspaceSource?.available(peer, offer.id) == true
+                    // A reachable directory alone never grants this peer access.
+                    val includesFiles = currentWorkspaceShare(peer, offer.id) != null &&
+                        workspaceSource?.available(peer, offer.id) == true
                     // Copy-only consents (pre-existing or never re-granted)
                     // keep v1 semantics and never advertise propagation; the
                     // capability appears only when the local convergence
@@ -846,8 +849,16 @@ class DeviceHistorySync(
                         attachmentTransfer = if (includesFiles && attachmentSource != null) true else null,
                     )
                 }
-            val latest = currentShares(peer)
-            val safe = projected.filter { it.id in latest }
+            // A later availability probe can suspend while an earlier share
+            // is revoked. In that case publish only the still-authorized text.
+            val safe = state.withLock {
+                val latest = shares[peer].orEmpty()
+                projected.filter { it.id in latest }.map { offer ->
+                    if (offerRevision == workspaceRevision) offer else offer.copy(
+                        workspaceFiles = false, workspaceSyncVersion = null, attachmentTransfer = null,
+                    )
+                }
+            }
             // Announce pages/attachments only when the local source actually
             // supports them; false stays omitted on the wire.
             val historyPages = (source as? DeviceHistoryPagedSource)?.let { true }
