@@ -204,13 +204,19 @@ class WebSearchHostControllerTest {
         val state = host.webSearch.state.value
         assertEquals("rev-1", state.revision)
         assertEquals(3, state.configurations.size)
-        assertEquals(9, state.rows.size) // 3 persisted + 6 missing presets
+        // The persisted Programmable Search row remains separate from Vertex.
+        assertEquals(10, state.rows.size) // 3 persisted + 7 missing presets
+        val byKind = state.rows.groupBy { it.configuration.kind.raw }
+        assertEquals(10, byKind.size)
+        assertTrue(byKind.getValue("googleProgrammable").single().configured)
+        assertTrue(!byKind.getValue("googleVertexAISearch").single().configured)
+        assertTrue(!byKind.getValue("jina").single().configured)
         assertTrue(state.rows.any {
             it.configuration.id == BRAVE_ID &&
                 it.credentialState == WebSearchCredentialState.AVAILABLE &&
                 it.configured
         })
-        assertEquals(6, state.rows.count { !it.configured })
+        assertEquals(7, state.rows.count { !it.configured })
         assertTrue(state.native.getHandler)
     }
 
