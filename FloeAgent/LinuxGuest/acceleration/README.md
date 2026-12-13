@@ -12,6 +12,9 @@ File/device presence in `status --json` is an inventory, not acceleration proof.
 | Entry | Actual guest implementation |
 | --- | --- |
 | `floe-accel graphics status` | `vulkaninfo --summary` with `DISPLAY`/`WAYLAND_DISPLAY` cleared, so pure device enumeration does not take an XCB/Wayland WSI path |
+| `floe-accel graphics offscreen` | Venus rendering and pixel readback without a display |
+| `floe-accel graphics window` | Present frames and resize on the current project X display. Start Screen first for command-line use. |
+| `floe-accel video probe` | Encode and decode three H.264 frames and check both hardware receipts |
 | `floe-accel graphics info` | `floe-gl-probe glx` (or `glxinfo -B`), using the current project display; it creates a context and verifies a real pixel readback |
 | `floe-accel graphics egl` | `floe-gl-probe egl` (or `eglinfo`/`es2_info`); headless EGL only when the installed platform supports it |
 | `floe-accel video list --json` | `floe-codec` capability query |
@@ -39,6 +42,8 @@ not inferred from a V4L2 node index; `floe-codec` reports the supported roles.
 New keys are additive and optional for older readers. Choose Install Acceleration Tools in the terminal to install the utilities offline in the selected Linux project. The installer provides:
 
 - `/usr/local/bin/floe-accel` (this dispatcher)
+- `/usr/local/bin/floe-vk-probe` (`graphics/floe_vk_probe.py`)
+- `/usr/local/bin/floe-video-probe` (`video/floe-video-probe`)
 - `/usr/local/bin/floe-gl-probe` (`graphics/floe_gl_probe.py`)
 - `/usr/local/bin/floe-opencl-probe` (`opencl/tools/floe_opencl_probe.py`)
 

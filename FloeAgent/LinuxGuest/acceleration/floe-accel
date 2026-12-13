@@ -109,6 +109,8 @@ has_opencl_probe() {
     # interpreter is not usable and must not enable the service.
     have floe-opencl-probe && have python3
 }
+has_vk_probe() { have floe-vk-probe && have python3; }
+has_video_probe() { have floe-video-probe && have python3 && have floe-codec; }
 has_glx_inspector() { have floe-gl-probe || have glxinfo; }
 has_egl_inspector() { have floe-gl-probe || have eglinfo || have es2_info; }
 
@@ -118,6 +120,9 @@ floe-accel status [--json]
 floe-accel graphics status
 floe-accel graphics info
 floe-accel graphics egl
+floe-accel graphics offscreen
+floe-accel graphics window
+floe-accel video probe
 floe-accel video list --json
 floe-accel video decode|encode [CODEC OPTIONS...]
 floe-accel compute status
@@ -167,8 +172,10 @@ status() {
     printf ',"glxInspectorInstalled":'; json_bool has_glx_inspector
     printf ',"eglInspectorInstalled":'; json_bool has_egl_inspector
     printf ',"eglLibraryInstalled":'; json_bool has_egl_library
+    printf ',"vulkanProbeInstalled":'; json_bool has_vk_probe
     printf ',"glProbeInstalled":'; json_bool have floe-gl-probe
     printf '},"video":{"clientInstalled":'; json_bool have floe-codec
+    printf ',"roundTripInstalled":'; json_bool has_video_probe
     printf ',"decoderNodePresent":'
     case "$video_roles" in "decode "*) printf true ;; *) printf false ;; esac
     printf ',"encoderNodePresent":'
@@ -201,7 +208,7 @@ case "$command_name" in
     graphics)
         operation="${1:-status}"
         [ "$#" -eq 0 ] || shift
-        [ "$#" -eq 0 ] || fail 'Use graphics status|info|egl.' 2
+        [ "$#" -eq 0 ] || fail 'Use graphics status|info|egl|offscreen|window.' 2
         case "$operation" in
             status)
                 # Pure device enumeration must not inherit the runner's
@@ -211,6 +218,12 @@ case "$command_name" in
                 have vulkaninfo || fail 'Missing vulkaninfo. Update the Linux component or install the required package.'
                 unset DISPLAY WAYLAND_DISPLAY
                 exec vulkaninfo --summary ;;
+            offscreen)
+                unset DISPLAY WAYLAND_DISPLAY
+                helper floe-vk-probe offscreen ;;
+            window)
+                [ -n "${DISPLAY:-}" ] || fail 'Open the project Screen in Floe first.' 69
+                helper floe-vk-probe window ;;
             info)
                 [ -n "${DISPLAY:-}" ] || fail 'Open Screen in Floe first.' 69
                 if have floe-gl-probe; then exec floe-gl-probe glx; fi
@@ -220,9 +233,15 @@ case "$command_name" in
                 if have eglinfo; then exec eglinfo; fi
                 if have es2_info; then exec es2_info; fi
                 fail 'Headless OpenGL probe is not installed. Update the Linux component.' 69 ;;
-            *) fail 'Use graphics status|info|egl.' 2 ;;
+            *) fail 'Use graphics status|info|egl|offscreen|window.' 2 ;;
         esac ;;
-    video) [ "$#" -gt 0 ] || set -- list --json; helper floe-codec "$@" ;;
+    video)
+        if [ "${1:-}" = probe ]; then
+            shift
+            helper floe-video-probe "$@"
+        fi
+        [ "$#" -gt 0 ] || set -- list --json
+        helper floe-codec "$@" ;;
     compute)
         operation="${1:-status}"
         [ "$#" -eq 0 ] || shift

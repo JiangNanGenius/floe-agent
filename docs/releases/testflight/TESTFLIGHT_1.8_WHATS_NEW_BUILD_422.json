@@ -1,0 +1,4 @@
+{
+  "en-US": "In the Linux terminal, open Graphics and acceleration and install the updated acceleration tools. Run the checks with the screen closed, then open the project screen and repeat the window test. In Settings > Execution Environment > Linux software, select a project and try an optional tool group. Please include the device, Linux image and failed check in feedback.",
+  "zh-Hans": "请在 Linux 终端打开“图形与加速”，安装新版加速工具。先在屏幕关闭时运行检查，再打开项目屏幕，单独复测窗口。请在“设置 → 执行环境 → Linux 软件组件”选择项目，试用所需的工具组。反馈时请附设备型号、Linux 镜像和失败的检查项。"
+}

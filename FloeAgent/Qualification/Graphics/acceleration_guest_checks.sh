@@ -95,6 +95,20 @@ cat >"$FAKE/ldconfig" <<'EOF'
 #!/bin/sh
 echo "libOpenCL.so.1 (libc6,AArch64) => /usr/lib/libOpenCL.so.1"
 EOF
+cat >"$FAKE/floe-vk-probe" <<'EOF'
+#!/bin/sh
+case "$1" in
+    offscreen) [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ] || exit 1 ;;
+    window) [ "$DISPLAY" = :9876 ] || exit 1 ;;
+    *) exit 2 ;;
+esac
+printf '%s\n' "$1"
+EOF
+cat >"$FAKE/floe-video-probe" <<'EOF'
+#!/bin/sh
+[ "$#" -eq 0 ] || exit 2
+printf 'video-round-trip\n'
+EOF
 chmod +x "$FAKE"/*
 
 count_nodes() {
@@ -144,11 +158,11 @@ check() {
 }
 
 run_dispatcher() {
-    PATH="$FAKE:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$DISPATCHER" "$@"
+    PATH="$FAKE:/usr/bin:/bin:/usr/sbin:/sbin" "$DISPATCHER" "$@"
 }
 
 # 1. Inventory is valid JSON with the unchanged old body and additive facts.
-PATH="$FAKE:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$DISPATCHER" status --json >"$WORK/status.json"
+PATH="$FAKE:/usr/bin:/bin:/usr/sbin:/sbin" "$DISPATCHER" status --json >"$WORK/status.json"
 python3 - "$WORK/status.json" "$EXPECTED_RENDER" "$EXPECTED_VIDEO" <<'PY'
 import json
 import sys
@@ -172,6 +186,8 @@ assert status["graphics"]["glxInspectorInstalled"] is True, status
 assert status["graphics"]["eglInspectorInstalled"] is True, status
 assert "eglLibraryInstalled" in status["graphics"], status
 assert status["graphics"]["glProbeInstalled"] is True, status
+assert status["graphics"]["vulkanProbeInstalled"] is True
+assert status["video"]["roundTripInstalled"] is True
 assert status["compute"]["openCLProbeInstalled"] is True, status
 assert status["compute"]["openCLLoaderInstalled"] is True, status
 assert status["compute"]["openCLCompilerInstalled"] is True, status
@@ -202,6 +218,9 @@ WAYLAND_DISPLAY=wayland-0
 export DISPLAY WAYLAND_DISPLAY
 run_dispatcher graphics status >"$WORK/vulkan-display.out" 2>"$WORK/vulkan-display.err"
 check grep -q "Vulkan Instance Version" "$WORK/vulkan-display.out"
+check test "$(run_dispatcher graphics offscreen)" = offscreen
+check test "$(run_dispatcher graphics window)" = window
+check test "$(run_dispatcher video probe)" = video-round-trip
 unset WAYLAND_DISPLAY
 set +e
 DISPLAY=:9876 run_dispatcher graphics info >"$WORK/glx-wrong-display.out" 2>"$WORK/glx-wrong-display.err"
@@ -229,7 +248,7 @@ mkdir -p "$WORK/no-opencl"
 cp "$FAKE/vulkaninfo" "$FAKE/glxinfo" "$FAKE/floe-gl-probe" "$FAKE/floe-blas-run" \
    "$FAKE/floe-blas-probe" "$FAKE/floe-codec" "$FAKE/floe-blender" "$WORK/no-opencl/"
 set +e
-PATH="$WORK/no-opencl:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$DISPATCHER" compute opencl status \
+PATH="$WORK/no-opencl:/usr/bin:/bin:/usr/sbin:/sbin" "$DISPATCHER" compute opencl status \
     >"$WORK/no-opencl.out" 2>"$WORK/no-opencl.err"
 NO_PROBE=$?
 set -e
@@ -240,7 +259,7 @@ check grep -q "Missing floe-opencl-probe" "$WORK/no-opencl.err"
 mkdir -p "$WORK/no-gl"
 cp "$FAKE/vulkaninfo" "$FAKE/floe-blas-run" "$FAKE/floe-blas-probe" "$FAKE/floe-codec" "$FAKE/floe-blender" "$WORK/no-gl/"
 set +e
-DISPLAY=:99 PATH="$WORK/no-gl:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$DISPATCHER" graphics info \
+DISPLAY=:99 PATH="$WORK/no-gl:/usr/bin:/bin:/usr/sbin:/sbin" "$DISPATCHER" graphics info \
     >"$WORK/no-gl.out" 2>"$WORK/no-gl.err"
 NO_GL=$?
 set -e
@@ -251,7 +270,7 @@ check grep -q "Missing glxinfo" "$WORK/no-gl.err"
 mkdir -p "$WORK/no-blas"
 cp "$FAKE/vulkaninfo" "$FAKE/floe-codec" "$FAKE/floe-blender" "$WORK/no-blas/"
 set +e
-PATH="$WORK/no-blas:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$DISPATCHER" compute status \
+PATH="$WORK/no-blas:/usr/bin:/bin:/usr/sbin:/sbin" "$DISPATCHER" compute status \
     >"$WORK/no-blas.out" 2>"$WORK/no-blas.err"
 NO_BLAS=$?
 set -e

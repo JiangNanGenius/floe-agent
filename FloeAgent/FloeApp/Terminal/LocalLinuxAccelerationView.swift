@@ -20,6 +20,7 @@ struct LocalLinuxAccelerationView: View {
     var body: some View {
         NavigationStack {
             Form {
+                diagnostics
                 Section {
                     Button { screen = ScreenPresentation(owner: display) } label: {
                         Label(t("打开屏幕", "Open screen"), systemImage: "display")
@@ -28,11 +29,22 @@ struct LocalLinuxAccelerationView: View {
                         Label(t("查看图形设备", "Inspect graphics device"), systemImage: "cpu")
                     }
                     .disabled(owner.isBusy || inventory?.graphics.inspectorInstalled != true)
+                    Button { check([.offscreen]) } label: {
+                        Label(t("Vulkan 离屏渲染", "Vulkan offscreen rendering"), systemImage: "photo")
+                    }
+                    .disabled(owner.isBusy || inventory?.graphics.vulkanProbeInstalled != true)
+                    Button { check([.window]) } label: {
+                        Label(t("Vulkan 窗口测试", "Vulkan window test"), systemImage: "macwindow")
+                    }
+                    .disabled(owner.isBusy || inventory?.graphics.vulkanProbeInstalled != true)
                     Button {
-                        if let id = display.environmentID {
+                        if inventory?.graphics.glProbeInstalled == true {
+                            check([.glx])
+                        } else if let id = display.environmentID {
                             screen = ScreenPresentation(owner: display)
                             Task {
                                 await display.startDisplay()
+                                guard case .ready = display.state, display.environmentID == id else { return }
                                 await owner.diagnose(.openGL, environmentID: id)
                             }
                         }
@@ -52,6 +64,10 @@ struct LocalLinuxAccelerationView: View {
                         Label(t("查看支持格式", "View supported formats"), systemImage: "film")
                     }
                     .disabled(owner.isBusy || inventory?.video.clientInstalled != true)
+                    Button { check([.video]) } label: {
+                        Label(t("H.264 编解码测试", "Test H.264 round trip"), systemImage: "film.stack")
+                    }
+                    .disabled(owner.isBusy || inventory?.video.roundTripInstalled != true)
                     if inventory?.video.clientInstalled == false {
                         updateComponentNotice
                     }
@@ -66,7 +82,7 @@ struct LocalLinuxAccelerationView: View {
                         Button(t("关闭", "Off")) { mode("off") }
                     }
                     .disabled(owner.isBusy || inventory?.compute.runnerInstalled != true)
-                    Button { run(.compute) } label: {
+                    Button { check([.compute]) } label: {
                         Label(t("运行计算检查", "Run compute check"), systemImage: "checkmark.circle")
                     }
                     .disabled(owner.isBusy || inventory?.compute.probeInstalled != true || inventory?.compute.providerInstalled != true)
@@ -123,11 +139,19 @@ struct LocalLinuxAccelerationView: View {
                         Label(t("安装加速工具", "Install Acceleration Tools"), systemImage: "shippingbox.and.arrow.backward")
                     }
                     .disabled(owner.isBusy || owner.installing || display.environmentID == nil)
+                    if let id = display.environmentID {
+                        NavigationLink {
+                            LocalLinuxComponentsView(environmentID: id)
+                        } label: {
+                            Label(t("Linux 软件组件", "Linux software"), systemImage: "shippingbox")
+                        }
+                        .disabled(owner.isBusy || owner.installing)
+                    }
                     if owner.installing { ProgressView(t("正在安装…", "Installing…")) }
                 } header: { Text(t("组件", "Components")) }
-                  footer: { Text(t("可离线安装到当前 Linux 环境。", "Install offline in the current Linux environment.")) }
+                  footer: { Text(t("加速工具可离线安装。其他软件组件需要联网。", "Acceleration tools install offline. Other software requires a connection.")) }
 
-                if owner.launching || (owner.isBusy && !owner.installing) {
+                if owner.launching || (owner.isBusy && !owner.installing && owner.currentCheck == nil) {
                     Section { ProgressView(t("正在处理…", "Working…")) }
                 }
                 if let message = owner.message {
@@ -141,7 +165,7 @@ struct LocalLinuxAccelerationView: View {
                         if !owner.blenderOutput.isEmpty {
                             Text(owner.blenderOutput).font(.caption.monospaced()).textSelection(.enabled)
                         }
-                        Text("floe-accel --help\nfloe-accel graphics info\nfloe-accel graphics egl\nfloe-accel video list --json\nfloe-accel compute opencl status\nfloe-accel compute opencl probe --device any --size 1024\nfloe-accel compute run -- python3 script.py\nfloe-accel blender --help")
+                        Text("floe-accel --help\nfloe-accel graphics offscreen\nfloe-accel graphics window\nfloe-accel video probe\nfloe-accel graphics info\nfloe-accel graphics egl\nfloe-accel video list --json\nfloe-accel compute opencl status\nfloe-accel compute opencl probe --device any --size 1024\nfloe-accel compute run -- python3 script.py\nfloe-accel blender --help")
                             .font(.caption.monospaced()).textSelection(.enabled)
                     }
                 }
@@ -162,10 +186,52 @@ struct LocalLinuxAccelerationView: View {
         }
         .accessibilityIdentifier("terminal.acceleration.sheet")
         .task(id: display.environmentID) {
+            owner.cancelQuery()
             if let id = display.environmentID { await owner.refresh(environmentID: id) }
         }
         .onDisappear { owner.cancelQuery() }
         .sheet(item: $screen) { presentation in LocalLinuxDisplayView(owner: presentation.owner) }
+    }
+
+    private func check(_ checks: [LinuxAccelerationCheck]) {
+        Task { await owner.check(checks, display: display) }
+    }
+
+    private var diagnostics: some View {
+        Section {
+            if let current = owner.currentCheck {
+                let phase = owner.openingScreen ? t("正在连接项目屏幕…", "Connecting to project screen…") : current.title
+                ProgressView(phase)
+                Button(t("停止检查", "Stop checks")) { owner.cancelQuery() }
+            } else {
+                Button { check(LinuxAccelerationCheck.allCases) } label: {
+                    Label(t("一键检查加速功能", "Check acceleration"), systemImage: "gauge.with.dots.needle.67percent")
+                }
+                .disabled(owner.isBusy || owner.installing || owner.launching || inventory == nil)
+                .accessibilityIdentifier("terminal.acceleration.checkAll")
+            }
+            if inventory != nil {
+                ForEach(owner.reports) { report in
+                    if report.details.isEmpty {
+                        AccelerationSummary(report: report)
+                    } else {
+                        DisclosureGroup {
+                            Text(report.details).font(.caption.monospaced()).textSelection(.enabled)
+                        } label: { AccelerationSummary(report: report) }
+                    }
+                }
+                if inventory?.graphics.vulkanProbeInstalled != true || inventory?.video.roundTripInstalled != true {
+                    Button {
+                        if let id = display.environmentID { Task { await owner.installTools(environmentID: id) } }
+                    } label: {
+                        Label(t("补齐离线检测工具", "Install missing offline probes"), systemImage: "shippingbox.and.arrow.backward")
+                    }
+                    .disabled(owner.isBusy || owner.installing)
+                }
+            }
+        } footer: {
+            Text(t("逐项检查图形、计算和视频。窗口测试会按需启动当前项目屏幕，检查后可在屏幕中停止服务。", "Tests graphics, compute and video in sequence. Window tests start the project screen on demand. You can stop it from Screen afterward."))
+        }
     }
 
     private var updateComponentNotice: some View {
@@ -179,5 +245,47 @@ struct LocalLinuxAccelerationView: View {
         if let id = display.environmentID { Task { await owner.setComputeMode(value, environmentID: id) } }
     }
     private func t(_ chinese: String, _ english: String) -> String { IDELanguageRunText.t(chinese, english) }
+}
+
+private extension LinuxAccelerationCheck {
+    var title: String {
+        switch self {
+        case .device: IDELanguageRunText.t("Vulkan 设备", "Vulkan device")
+        case .offscreen: IDELanguageRunText.t("Vulkan 离屏", "Vulkan offscreen")
+        case .window: IDELanguageRunText.t("Vulkan 窗口", "Vulkan window")
+        case .compute: IDELanguageRunText.t("GPU 矩阵计算", "GPU matrix calculation")
+        case .video: IDELanguageRunText.t("H.264 编解码", "H.264 round trip")
+        case .glx: "OpenGL (GLX)"
+        }
+    }
+}
+
+private struct AccelerationSummary: View {
+    let report: LinuxAccelerationCheck.Result
+
+    private var status: (String, String, Color) {
+        switch report.outcome {
+        case .verified: (IDELanguageRunText.t("硬件验证通过", "Hardware verified"), "checkmark.circle.fill", .green)
+        case .enumerated: (IDELanguageRunText.t("已识别", "Detected"), "cpu", .secondary)
+        case .software: (IDELanguageRunText.t("软件处理", "Software"), "cpu", .orange)
+        case .unconfirmed: (IDELanguageRunText.t("硬件未确认", "Hardware unconfirmed"), "questionmark.circle", .secondary)
+        case .missing: (IDELanguageRunText.t("缺少工具", "Tools missing"), "shippingbox", .orange)
+        case .screenUnavailable: (IDELanguageRunText.t("未连接屏幕", "Screen not connected"), "display.trianglebadge.exclamationmark", .orange)
+        case .unavailable: (IDELanguageRunText.t("当前不可用", "Unavailable"), "minus.circle", .orange)
+        case .failed: (IDELanguageRunText.t("检查失败", "Check failed"), "exclamationmark.circle", .red)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            LabeledContent(report.id.title) {
+                Label(status.0, systemImage: status.1).font(.subheadline).foregroundStyle(status.2)
+            }
+            if let summary = report.summary, !summary.isEmpty {
+                Text(summary).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
 }
 #endif
