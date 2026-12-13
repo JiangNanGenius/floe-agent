@@ -82,10 +82,9 @@ extension FacadeRunDomain {
         if ingress == .freshRound {
             preference = preferred ?? .defaultValue
         } else {
-            let events = try await bundle.runs.events(runID: runID, afterSequence: 0, limit: 32)
-            preference = events.lazy.filter { $0.kind == .status }.compactMap {
-                ChatReasoningDecision.decision(fromEventPayloadJSON: $0.payloadJSON)?.preference
-            }.first ?? .defaultValue
+            preference = try await bundle.runs.firstStatus(runID: runID) { event in
+                ChatReasoningDecision.decision(fromEventPayloadJSON: event.payloadJSON)?.preference
+            } ?? .defaultValue
         }
         let decision = ChatReasoningSupport.decision(preference, provider: launch.provider, model: launch.model)
         var selected = launch
@@ -115,10 +114,9 @@ extension FacadeRunDomain {
 
         let runStore = bundle.runs
         let seed: AutomaticReasoningEffortCoordinator.SeedReader = { id in
-            guard let events = try? await runStore.events(runID: id, afterSequence: 0, limit: 32) else {
-                return nil
+            try? await runStore.firstStatus(runID: id) { event in
+                AutomaticReasoningEffortDecision.find(in: [event])
             }
-            return AutomaticReasoningEffortDecision.find(in: events)
         }
         let coordinator = automaticReasoningEffortCoordinator
         let classifier: RunReasoningClassifier?

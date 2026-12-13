@@ -10,6 +10,7 @@ import XCTest
 import Foundation
 import GRDB
 import FloeModels
+import FloeProviders
 import FloeAgentRuntime
 import FloePersistence
 @testable import FloeAndroidCore
@@ -44,6 +45,25 @@ final class FacadeEventPumpTests: XCTestCase {
     }
 
     // MARK: Durable pages over the original store
+
+    func testResumeUsesFirstValidReasoningDecisionAfterLongPreparation() async throws {
+        let database = try await migrated()
+        let store = SQLiteRunStore(database: database)
+        let (_, runID) = try await seedRun(database: database, store: store, events: 201) { _ in "{}" }
+        let decision = AutomaticReasoningEffortDecision(
+            source: .auxiliary, level: .high, targetProviderID: UUID(),
+            targetModelID: UUID(), targetRemoteModelID: "test", targetCapabilitiesRawValue: 0)
+        _ = try await store.appendEvent(runID: runID, kind: .toolResult, payloadJSON: decision.payloadJSON())
+        _ = try await store.appendEvent(runID: runID, kind: .status, payloadJSON: "{}")
+        let ignored = try await store.firstStatus(runID: runID) { AutomaticReasoningEffortDecision.find(in: [$0]) }
+        XCTAssertNil(ignored)
+        _ = try await store.appendEvent(runID: runID, kind: .status, payloadJSON: decision.payloadJSON())
+        var later = decision
+        later.level = .low
+        _ = try await store.appendEvent(runID: runID, kind: .status, payloadJSON: later.payloadJSON())
+        let recovered = try await store.firstStatus(runID: runID) { AutomaticReasoningEffortDecision.find(in: [$0]) }
+        XCTAssertEqual(recovered?.level, .high)
+    }
 
     func testDurableWindowWalksRealPagesToCompletion() async throws {
         let database = try await migrated()
