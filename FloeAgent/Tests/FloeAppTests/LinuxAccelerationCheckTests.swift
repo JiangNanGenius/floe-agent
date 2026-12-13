@@ -11,7 +11,7 @@ final class LinuxAccelerationCheckTests: XCTestCase {
         check.evaluate(exit: exit, stdout: json, details: "").outcome
     }
 
-    func testOfflineInstallerAndUnboundDiagnosticsSheet() throws {
+    func testOfflineInstallerAndUnboundDiagnosticsSheet() async throws {
         let command = try LocalLinuxAccelerationInstaller.command()
         let payload = try XCTUnwrap(Data(base64Encoded: command.standardInput))
         XCTAssertTrue(payload.starts(with: Data("!<arch>\n".utf8)))
@@ -27,16 +27,30 @@ final class LinuxAccelerationCheckTests: XCTestCase {
                 activateGuest: { _, _ in throw CancellationError() },
                 environmentOwned: { _ in false }, lifecycleEvents: { nil }))
         let host = UIHostingController(rootView: LocalLinuxAccelerationView(owner: owner, display: display))
-        host.view.frame = CGRect(x: 0, y: 0, width: 390, height: 760)
-        host.beginAppearanceTransition(true, animated: false)
-        host.endAppearanceTransition()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 760)
+        window.rootViewController = host
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(500))
         host.view.layoutIfNeeded()
+        XCTAssertTrue(host.view.window === window)
         XCTAssertFalse(host.view.subviews.isEmpty)
         XCTAssertNil(display.environmentID)
         XCTAssertFalse(owner.isBusy)
         XCTAssertTrue(owner.reports.isEmpty)
-        host.beginAppearanceTransition(false, animated: false)
-        host.endAppearanceTransition()
+        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+            XCTAssertTrue(window.drawHierarchy(in: window.bounds, afterScreenUpdates: true))
+        }
+        let capture = XCTAttachment(image: image)
+        capture.name = "Acceleration checks"
+        capture.lifetime = .keepAlways
+        add(capture)
     }
 
     func testInventoryAndPartialEvidenceAreNotHardwareProof() {
