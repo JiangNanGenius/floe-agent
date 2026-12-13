@@ -12,6 +12,22 @@ import org.junit.Test
 
 /** Authored NOTRUN. Original web-search model parity and normalization. */
 class WebSearchProviderModelsTest {
+    @Test
+    fun vertexValidationAndConnectionUseTheNativeRegionAndResourceRules() {
+        val options = mapOf("projectId" to " demo-1 ", "appId" to "app_2", "location" to "eu")
+        assertTrue(validVertexOptions(options))
+        for (invalid in listOf("", "a/b", "a b", "中文", "../test", "foo.bar")) {
+            assertFalse(validVertexOptions(options + ("appId" to invalid)))
+            assertFalse(validVertexOptions(options + ("projectId" to invalid)))
+        }
+        val vertex = WebSearchProviderKind.GOOGLE_VERTEX_AI_SEARCH
+        assertEquals("discoveryengine.googleapis.com", searchPresetHost(vertex, "", null))
+        assertEquals("eu-discoveryengine.googleapis.com", searchPresetHost(vertex, "", " eu "))
+        assertNull(searchPresetHost(vertex, "", "other"))
+        assertEquals("s.jina.ai", searchPresetHost(WebSearchProviderKind.JINA, "", null))
+        assertNull(searchPresetHost(WebSearchProviderKind.JINA, "https://example.org", null))
+    }
+
 
     private val json = Json { ignoreUnknownKeys = true }
 

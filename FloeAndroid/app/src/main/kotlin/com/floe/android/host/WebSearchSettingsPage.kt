@@ -343,6 +343,37 @@ private fun WebSearchEditorSheet(
                                 )
                             })
                         }
+                        searchPresetHost(
+                            editor.draft.kind, editor.draft.endpointText,
+                            editor.draft.options[VertexSearchOption.LOCATION.key],
+                        )?.let { host ->
+                            androidx.compose.runtime.key(editor.routeToken, host) {
+                                var checking by remember { mutableStateOf(false) }
+                                var reachable by remember { mutableStateOf<Boolean?>(null) }
+                                if (checking) {
+                                    LaunchedEffect(host) {
+                                        reachable = searchPresetConnects(host)
+                                        checking = false
+                                    }
+                                    FloeSectionRow(title = {
+                                        FloeActivityIndicator(description = stringResource(R.string.websearch_checking))
+                                    })
+                                } else {
+                                    FloeActionRow(
+                                        label = stringResource(R.string.websearch_check_connection),
+                                        onClick = { reachable = null; checking = true },
+                                    )
+                                    reachable?.let { connected ->
+                                        FloeSectionRow(title = {
+                                            WebSearchStatusLine(
+                                                stringResource(if (connected) R.string.websearch_reachable else R.string.websearch_unreachable),
+                                                warning = !connected,
+                                            )
+                                        })
+                                    }
+                                }
+                            }
+                        }
                         FloeFormTextField(
                             label = stringResource(R.string.websearch_priority),
                             value = editor.draft.priorityText,

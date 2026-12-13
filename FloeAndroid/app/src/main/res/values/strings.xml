@@ -346,7 +346,11 @@
     <string name="websearch_vertex_app_id">Search app ID</string>
     <string name="websearch_vertex_location">Search app location</string>
     <string name="websearch_vertex_note">Searches the public websites in your Google Cloud search app. Use its location (global, us, or eu) and a Google Cloud API key.</string>
-    <string name="websearch_vertex_settings_required">Enter the project ID and search app ID, and choose global, us, or eu as the location.</string>
+    <string name="websearch_check_connection">Check network connection</string>
+    <string name="websearch_checking">Checking connection…</string>
+    <string name="websearch_reachable">Service reachable. Your API key has not been tested.</string>
+    <string name="websearch_unreachable">Could not connect. Check your network and region, then try again.</string>
+    <string name="websearch_vertex_settings_required">Use letters, digits, underscores or hyphens for both IDs. Choose global, us or eu.</string>
     <string name="websearch_google_legacy_note">Google will retire this service on January 1, 2027. Add Vertex AI Search to switch.</string>
     <string name="websearch_kind_searxng">SearXNG</string>
     <string name="websearch_kind_custom">Custom</string>
