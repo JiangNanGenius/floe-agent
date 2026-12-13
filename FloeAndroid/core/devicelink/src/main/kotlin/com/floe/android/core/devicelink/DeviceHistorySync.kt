@@ -35,9 +35,10 @@ data class DeviceHistoryOffer(
     val workspaceSyncVersion: Int? = null,
     /**
      * The sender can serve verified attachment bytes for this conversation
-     * under the same workspace authorization. Absent on older peers; an
-     * explicit `false` is rejected by reply validation, so this is either
-     * absent or `true`.
+     * under the same workspace authorization. Absent (or non-`true`, e.g.
+     * when a Mac peer's per-offer attachment switch is off) on peers that do
+     * not serve this offer's attachments. Only the top-level capability
+     * rejects an explicit `false` on the wire.
      */
     val attachmentTransfer: Boolean? = null,
 )
@@ -236,7 +237,7 @@ class DeviceHistoryPairingTicket private constructor(
 /** Lowercase `sha256:<64 hex>` digest, compared on the validated digest only. */
 internal class ContentDigest private constructor(val hex: String) {
     init {
-        require(hex.length == 64 && hex.all { it.isDigit() || it in 'a'..'f' })
+        require(hex.length == 64 && hex.all { it in '0'..'9' || it in 'a'..'f' })
     }
 
     override fun equals(other: Any?): Boolean = other is ContentDigest && other.hex == hex
@@ -366,20 +367,25 @@ class DeviceHistorySync(
 
     /** Remote offers for [peer] plus the negotiated page/attachment capabilities. */
     suspend fun catalog(peer: FloeDeviceLinkAddress): DeviceHistoryCatalog =
-        withConnection(peer) { connection ->
-            val reply = request(SyncRequest(Operation.OFFERS), connection)
-            DeviceHistoryCatalog(
-                offers = validatedOffers(reply.offers),
-                historyPages = reply.historyPages == true,
-                attachmentTransfer = validatedAttachmentTransfer(reply.attachmentTransfer),
-            )
-        }
+        withConnection(peer) { connection -> catalog(connection) }
+
+    private suspend fun catalog(connection: FloeDeviceLinkConnection): DeviceHistoryCatalog {
+        val reply = request(SyncRequest(Operation.OFFERS), connection)
+        return DeviceHistoryCatalog(
+            offers = validatedOffers(reply.offers),
+            historyPages = reply.historyPages == true,
+            attachmentTransfer = validatedAttachmentTransfer(reply.attachmentTransfer),
+        )
+    }
 
     /** A short-lived authenticated connection for one user-selected transfer. */
     class ReceiveSession internal constructor(
         private val client: DeviceHistorySync,
         private val connection: FloeDeviceLinkConnection,
     ) {
+        /** Re-reads offers and capabilities on this open connection after a consent change. */
+        suspend fun catalog(): DeviceHistoryCatalog = client.catalog(connection)
+
         /**
          * Pull one shared conversation as a whole archive. [version] is the
          * archive format the receiver understands (1 or 2); v2 additionally
@@ -409,7 +415,9 @@ class DeviceHistorySync(
          * full byte stream before presenting it to users.
          */
         suspend fun attachmentChunk(taskID: UUID, attachmentID: UUID, offset: Int, count: Int): ByteArray {
-            if (count <= 0) throw DeviceHistorySyncException(DeviceHistorySyncError.INVALID_RESPONSE)
+            if (offset < 0 || count <= 0 || count > CHUNK_SIZE) {
+                throw DeviceHistorySyncException(DeviceHistorySyncError.INVALID_RESPONSE)
+            }
             val reply = request(
                 SyncRequest(
                     Operation.ATTACHMENT_FILE,
@@ -638,22 +646,31 @@ class DeviceHistorySync(
         timeoutMillis: Long? = null,
     ): ByteArray {
         val data = ByteArray(size)
-        var position = 0
-        while (position < size) {
-            currentCoroutineContext().ensureActive()
-            val reply = withRequestTimeout(timeoutMillis) {
-                request(SyncRequest(Operation.CHUNK, taskID = taskID, offset = position.toLong()), connection)
+        try {
+            var position = 0
+            while (position < size) {
+                currentCoroutineContext().ensureActive()
+                val reply = withRequestTimeout(timeoutMillis) {
+                    request(SyncRequest(Operation.CHUNK, taskID = taskID, offset = position.toLong()), connection)
+                }
+                val count = minOf(size - position, CHUNK_SIZE)
+                val bytes = reply.bytes ?: throw DeviceHistorySyncException(DeviceHistorySyncError.INVALID_RESPONSE)
+                try {
+                    if (bytes.size != count) throw DeviceHistorySyncException(DeviceHistorySyncError.INVALID_RESPONSE)
+                    bytes.copyInto(data, position)
+                    position += count
+                } finally {
+                    bytes.fill(0)
+                }
             }
-            val count = minOf(size - position, CHUNK_SIZE)
-            val bytes = reply.bytes ?: throw DeviceHistorySyncException(DeviceHistorySyncError.INVALID_RESPONSE)
-            if (bytes.size != count) throw DeviceHistorySyncException(DeviceHistorySyncError.INVALID_RESPONSE)
-            bytes.copyInto(data, position)
-            position += count
+            if (ContentDigest.compute(data) != expected) {
+                throw DeviceHistorySyncException(DeviceHistorySyncError.INVALID_RESPONSE)
+            }
+            return data
+        } catch (failure: Throwable) {
+            data.fill(0)
+            throw failure
         }
-        if (ContentDigest.compute(data) != expected) {
-            throw DeviceHistorySyncException(DeviceHistorySyncError.INVALID_RESPONSE)
-        }
-        return data
     }
 
     private suspend fun <T> transport(request: suspend () -> T): T = try {
@@ -716,6 +733,7 @@ class DeviceHistorySync(
                         try {
                             val peer = connection.peerEndpointId
                             val reply = if (request.operation.isWorkspace) {
+                                archive = null
                                 if (request.operation == Operation.PREPARE_WORKSPACE) {
                                     workspace?.close()
                                     workspace = null
@@ -726,6 +744,8 @@ class DeviceHistorySync(
                                     respondWorkspace(request, peer, workspace)
                                 }
                             } else {
+                                workspace?.close()
+                                workspace = null
                                 val (response, nextArchive) = respond(request, peer, archive)
                                 archive = nextArchive
                                 response
@@ -956,11 +976,17 @@ class DeviceHistorySync(
             request.removals != null || request.renames != null
         ) invalidWorkspace()
         val source = workspaceSource ?: throw DeviceHistorySyncException(DeviceHistorySyncError.NOT_SHARED)
+        // Pin the revision before suspending to the source; a revoke/re-grant
+        // while preparing must never bind the old snapshot to the new revision.
+        val scope = currentWorkspaceShare(peer, task)
+            ?: throw DeviceHistorySyncException(DeviceHistorySyncError.NOT_SHARED)
+        val revision = currentWorkspaceRevision()
+        checkWorkspaceAuthorization(peer, task, scope, revision)
         val snapshot = source.prepare(peer, task)
         return try {
-            checkWorkspaceRequest(request, peer)
+            checkWorkspaceAuthorization(peer, task, scope, revision)
             snapshot.checkPermission()
-            PreparedDeviceWorkspace(task, snapshot, currentWorkspaceRevision())
+            PreparedDeviceWorkspace(task, snapshot, revision)
         } catch (failure: Throwable) {
             runCatching { snapshot.close() }
             throw failure
@@ -985,9 +1011,9 @@ class DeviceHistorySync(
         // An open transfer pins the revision it was prepared at; a share or
         // consent change bumps the revision and fails every subsequent
         // segment with `notShared` (committed data is never rewound).
-        if (prepared.revision != currentWorkspaceRevision()) {
-            throw DeviceHistorySyncException(DeviceHistorySyncError.NOT_SHARED)
-        }
+        val scope = currentWorkspaceShare(peer, task)
+            ?: throw DeviceHistorySyncException(DeviceHistorySyncError.NOT_SHARED)
+        checkWorkspaceAuthorization(peer, task, scope, prepared.revision)
         prepared.snapshot.checkPermission()
         val reply = when (request.operation) {
             Operation.WORKSPACE_MANIFEST -> {
@@ -1030,15 +1056,22 @@ class DeviceHistorySync(
             }
             else -> invalidWorkspace()
         }
-        checkWorkspaceRequest(request, peer)
-        prepared.snapshot.checkPermission()
-        return reply
+        return try {
+            // Re-prove the pinned revision after the suspending read/confirm,
+            // matching Swift's post-confirm authorization fence.
+            checkWorkspaceAuthorization(peer, task, scope, prepared.revision)
+            prepared.snapshot.checkPermission()
+            reply
+        } catch (failure: Throwable) {
+            reply.bytes?.fill(0)
+            throw failure
+        }
     }
 
     /**
      * One attachment byte segment under the live workspace authorization.
-     * The scope and revision are re-proven both before and after the provider
-     * read so a revocation can never leak a segment.
+     * The scope and pinned revision are re-proven both before and after the
+     * provider read so a revocation can never leak a segment.
      */
     private suspend fun respondAttachmentFile(request: SyncRequest, peer: String, task: UUID): SyncReply {
         val provider = attachmentSource
@@ -1051,20 +1084,25 @@ class DeviceHistorySync(
         val offset = request.offset ?: invalidWorkspace()
         val count = request.count ?: invalidWorkspace()
         if (offset < 0 || count <= 0 || count > CHUNK_SIZE) invalidWorkspace()
-        val scope = currentWorkspaceShare(peer, task) ?: invalidWorkspace()
-        var revision = currentWorkspaceRevision()
+        val scope = currentWorkspaceShare(peer, task)
+            ?: throw DeviceHistorySyncException(DeviceHistorySyncError.NOT_SHARED)
+        val revision = currentWorkspaceRevision()
         checkWorkspaceAuthorization(peer, task, scope, revision)
         if (workspaceSource?.shareScope(peer, task) != scope) {
             throw DeviceHistorySyncException(DeviceHistorySyncError.NOT_SHARED)
         }
         val bytes = provider.attachment(task, attachmentID, offset, count)
-        revision = currentWorkspaceRevision()
-        checkWorkspaceAuthorization(peer, task, scope, revision)
-        if (workspaceSource?.shareScope(peer, task) != scope) {
-            throw DeviceHistorySyncException(DeviceHistorySyncError.NOT_SHARED)
+        return try {
+            checkWorkspaceAuthorization(peer, task, scope, revision)
+            if (workspaceSource?.shareScope(peer, task) != scope) {
+                throw DeviceHistorySyncException(DeviceHistorySyncError.NOT_SHARED)
+            }
+            if (bytes.size != count) throw DeviceHistorySyncException(DeviceHistorySyncError.INVALID_RESPONSE)
+            SyncReply(bytes = bytes)
+        } catch (failure: Throwable) {
+            bytes.fill(0)
+            throw failure
         }
-        if (bytes.size != count) throw DeviceHistorySyncException(DeviceHistorySyncError.INVALID_RESPONSE)
-        return SyncReply(bytes = bytes)
     }
 
     private fun validWorkspaceOffset(value: Long?, size: Long): Long =

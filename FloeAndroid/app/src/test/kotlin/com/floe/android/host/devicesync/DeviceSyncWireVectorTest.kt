@@ -306,4 +306,46 @@ class DeviceSyncWireVectorTest {
         assertRejected("""{"version":1,"size":"13"}""")
         assertRejected("""{"version":2,"offers":[]}""", DeviceHistorySyncError.UNSUPPORTED_VERSION)
     }
+
+    @Test
+    fun routePlansExtensionFromApplePeerIsIgnoredAndNeverAdvertisedByAndroid() {
+        val id = "10000000-0000-0000-0000-000000000001"
+        // iPad/Mac can advertise routePlans alongside v2 attachment offers.
+        // Android has no local route library: decode must ignore the key and
+        // re-encoding must not announce support.
+        val appleReply = """
+            {"version":1,"offers":[{"id":"$id","title":"Mac","workspaceFiles":true,"workspaceSyncVersion":2}],"historyPages":true,"attachmentTransfer":true,"routePlans":true}
+        """.trimIndent()
+        val decoded = DeviceHistorySync.decodeReply(appleReply.encodeToByteArray())
+        assertTrue(DeviceHistorySync.validatedAttachmentTransfer(decoded.attachmentTransfer))
+        val offer = DeviceHistorySync.validatedOffers(decoded.offers).single()
+        assertNull(offer.attachmentTransfer)
+        assertEquals(2, offer.workspaceSyncVersion)
+
+        val reencoded = JSONObject(
+            DeviceHistorySync.encodeReply(
+                DeviceHistorySync.SyncReply(
+                    offers = listOf(offer), historyPages = true, attachmentTransfer = true,
+                ),
+            ).decodeToString(),
+        )
+        assertFalse(reencoded.has("routePlans"))
+        assertFalse(reencoded.getJSONArray("offers").getJSONObject(0).has("attachmentTransfer"))
+    }
+
+    @Test
+    fun explicitPerOfferAttachmentFalseDecodesAsNotTransferable() {
+        val id = "10000000-0000-0000-0000-000000000001"
+        val reply = DeviceHistorySync.decodeReply(
+            """{"version":1,"offers":[{"id":"$id","title":"Mac","workspaceFiles":true,"attachmentTransfer":false}],"attachmentTransfer":true}"""
+                .encodeToByteArray(),
+        )
+        val offer = DeviceHistorySync.validatedOffers(reply.offers).single()
+        assertEquals(false, offer.attachmentTransfer)
+        // Per-offer false is normalized away when re-encoded, never sent as false.
+        val reencoded = JSONObject(
+            DeviceHistorySync.encodeReply(DeviceHistorySync.SyncReply(offers = listOf(offer))).decodeToString(),
+        )
+        assertFalse(reencoded.getJSONArray("offers").getJSONObject(0).has("attachmentTransfer"))
+    }
 }

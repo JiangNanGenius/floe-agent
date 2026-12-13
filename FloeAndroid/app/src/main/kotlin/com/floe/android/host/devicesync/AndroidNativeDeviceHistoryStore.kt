@@ -17,7 +17,7 @@ import java.util.UUID
  */
 internal class AndroidNativeDeviceHistoryStore(
     private val bridge: AndroidHostBridgeClient = AndroidHostBridgeClient(),
-) : DeviceHistoryLocalStore {
+) : DeviceHistoryLocalStore, DeviceHistoryAttachmentStore {
 
     override suspend fun localOffers(epoch: Long): List<DeviceHistoryOffer> =
         DeviceHistoryNative.localOffers(epoch).value().map { offer ->
@@ -95,26 +95,26 @@ internal class AndroidNativeDeviceHistoryStore(
     // ------------------------------------------------------------------
 
     /** Opens one attachment byte ticket for the serving session. */
-    suspend fun attachmentOpen(epoch: Long, taskId: UUID, attachmentId: UUID): Long =
+    override suspend fun attachmentOpen(epoch: Long, taskId: UUID, attachmentId: UUID): Long =
         when (val result = bridge.attachmentOpen(epoch, taskId, attachmentId)) {
             is AndroidHostBridgeClient.Result.Success -> result.value
             AndroidHostBridgeClient.Result.CapabilityMissing ->
                 throw DeviceHistoryLocalFailure(DeviceHistoryStatus.TRANSFER_FAILED)
-            is AndroidHostBridgeClient.Result.Unavailable -> throw failureFor(result.status)
+            is AndroidHostBridgeClient.Result.Unavailable -> throw attachmentFailureFor(result.status)
         }
 
     /** Reads exactly [count] bytes at [offset] from an open attachment ticket. */
-    suspend fun attachmentRead(ticket: Long, offset: Long, count: Int): ByteArray =
+    override suspend fun attachmentRead(ticket: Long, offset: Long, count: Int): ByteArray =
         when (val result = bridge.attachmentRead(ticket, offset, count)) {
             is AndroidHostBridgeClient.Result.Success -> result.value
             AndroidHostBridgeClient.Result.CapabilityMissing ->
                 throw DeviceHistoryLocalFailure(DeviceHistoryStatus.TRANSFER_FAILED)
-            is AndroidHostBridgeClient.Result.Unavailable -> throw failureFor(result.status)
+            is AndroidHostBridgeClient.Result.Unavailable -> throw attachmentFailureFor(result.status)
         }
 
-    fun attachmentClose(ticket: Long) = bridge.attachmentClose(ticket)
+    override fun attachmentClose(ticket: Long) = bridge.attachmentClose(ticket)
 
-    suspend fun pendingAttachments(epoch: Long, taskId: UUID): List<AndroidHostBridgeClient.PendingAttachment> =
+    override suspend fun pendingAttachments(epoch: Long, taskId: UUID): List<AndroidHostBridgeClient.PendingAttachment> =
         when (val result = bridge.pendingAttachments(epoch, taskId)) {
             is AndroidHostBridgeClient.Result.Success -> result.value
             AndroidHostBridgeClient.Result.CapabilityMissing -> emptyList()
@@ -122,7 +122,7 @@ internal class AndroidNativeDeviceHistoryStore(
                 throw DeviceHistoryLocalFailure(DeviceHistoryStatus.TRANSFER_FAILED)
         }
 
-    suspend fun restoreAttachment(
+    override suspend fun restoreAttachment(
         epoch: Long, taskId: UUID, item: AndroidHostBridgeClient.PendingAttachment, bytes: ByteArray,
     ): Boolean = when (val result = bridge.restoreAttachment(epoch, taskId, item, bytes)) {
         is AndroidHostBridgeClient.Result.Success -> result.value
@@ -131,6 +131,13 @@ internal class AndroidNativeDeviceHistoryStore(
             android.util.Log.w("FloeWorkspaceSync", "stage=attachmentRestore status=${result.status}")
             false
         }
+    }
+
+    /** Matches Swift's serving errors for missing/unauthorized or oversized attachment reads. */
+    private fun attachmentFailureFor(status: Int): Exception = when (status) {
+        -805 -> DeviceHistorySyncException(DeviceHistorySyncError.NOT_SHARED)
+        -808 -> DeviceHistorySyncException(DeviceHistorySyncError.TOO_LARGE)
+        else -> failureFor(status)
     }
 
     private fun failureFor(status: Int): DeviceHistoryLocalFailure = when (status) {

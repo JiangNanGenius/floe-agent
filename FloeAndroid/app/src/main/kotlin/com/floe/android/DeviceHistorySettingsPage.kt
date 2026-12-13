@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import com.floe.android.core.devicelink.DeviceHistoryPairingTicket
 import com.floe.android.core.devicelink.DeviceHistorySyncError
 import com.floe.android.core.devicelink.DeviceHistorySyncException
+import com.floe.android.core.devicelink.DeviceWorkspaceReceipt
 import com.floe.android.design.Floe
 import com.floe.android.design.FloeActionRow
 import com.floe.android.design.FloeActivityIndicator
@@ -51,6 +52,7 @@ import com.floe.android.design.FloeText
 import com.floe.android.design.FloeToolbarIconButton
 import com.floe.android.host.LocalNetworkAccessBroker
 import com.floe.android.host.devicesync.DeviceHistoryPeer
+import com.floe.android.host.devicesync.DeviceHistoryReceiveStage
 import com.floe.android.host.devicesync.DeviceHistoryStatus
 import com.floe.android.host.devicesync.DeviceHistorySyncHost
 import com.floe.android.host.devicesync.DeviceHistorySyncState
@@ -246,12 +248,15 @@ private fun PeerSheet(host: DeviceHistorySyncHost, state: DeviceHistorySyncState
     LaunchedEffect(peer.id) { host.showLocalOffers(peer.id) }
     DeviceSyncSheet(peer.name, onDismiss) {
         SyncStatus(state)
-        if (state.receivingWorkspace) {
+        if (state.receiving) {
             FloeSettingsSectionCard(null) {
                 FloeActionRow(stringResource(R.string.device_history_workspace_stop), host::cancelWorkspaceTransfer)
             }
         }
-        FloeSettingsSectionCard(stringResource(R.string.device_history_receive_section)) {
+        FloeSettingsSectionCard(
+            stringResource(R.string.device_history_receive_section),
+            caption = { SyncCaption(stringResource(R.string.device_history_receive_hint)) },
+        ) {
             FloeActionRow(stringResource(R.string.device_history_list_remote), { host.fetch(peer.id) }, enabled = canReceive)
             if (projected) {
                 val offers = state.remoteOffers
@@ -269,7 +274,10 @@ private fun PeerSheet(host: DeviceHistorySyncHost, state: DeviceHistorySyncState
                 }
             }
         }
-        FloeSettingsSectionCard(stringResource(R.string.device_history_share_section)) {
+        FloeSettingsSectionCard(
+            stringResource(R.string.device_history_share_section),
+            caption = { SyncCaption(stringResource(R.string.device_history_workspace_share_hint)) },
+        ) {
             if (projected) {
                 state.localOffers.forEach { task ->
                     val shared = task.id in peer.sharedConversations
@@ -355,26 +363,75 @@ private fun Fingerprint(value: String) {
 }
 
 @Composable
+private fun workspaceReceiptText(receipt: DeviceWorkspaceReceipt): String = when {
+    receipt.moved > 0 || receipt.deleted > 0 || receipt.preserved > 0 ->
+        stringResource(
+            R.string.device_history_workspace_received_converged,
+            receipt.files, receipt.moved, receipt.deleted, receipt.preserved,
+        )
+    receipt.conflicts > 0 ->
+        stringResource(R.string.device_history_workspace_received_conflicts, receipt.files, receipt.conflicts)
+    else -> stringResource(R.string.device_history_workspace_received, receipt.files, receipt.directories)
+}
+
+@Composable
+private fun attachmentResultText(state: DeviceHistorySyncState): String? {
+    val pending = state.failedAttachments + state.deferredAttachments
+    return when {
+        state.attachmentQueryFailed -> stringResource(R.string.device_history_attachments_query_failed)
+        state.attachmentsRevoked ->
+            stringResource(R.string.device_history_attachments_revoked, state.restoredAttachments, pending)
+        state.attachmentsInterrupted && pending > 0 ->
+            stringResource(R.string.device_history_attachments_interrupted, state.restoredAttachments, pending)
+        state.failedAttachments > 0 || state.deferredAttachments > 0 ->
+            stringResource(
+                R.string.device_history_attachments_partial,
+                state.restoredAttachments, state.failedAttachments, state.deferredAttachments,
+            )
+        state.restoredAttachments > 0 ->
+            stringResource(R.string.device_history_attachments_restored_only, state.restoredAttachments)
+        else -> null
+    }
+}
+
+@Composable
 private fun SyncStatus(state: DeviceHistorySyncState) {
     if (state.busy) {
         FloeActivityIndicator()
-        if (state.receivingWorkspace && state.status == DeviceHistoryStatus.RECEIVED) {
-            SyncCaption(stringResource(R.string.device_history_workspace_transferring))
+        if (state.receiving) {
+            when (state.receiveStage) {
+                DeviceHistoryReceiveStage.HISTORY -> if (state.importedPages > 0) {
+                    SyncCaption(stringResource(R.string.device_history_received_pages, state.importedPages))
+                } else {
+                    SyncCaption(stringResource(R.string.device_history_receive_stage_history))
+                }
+                DeviceHistoryReceiveStage.ATTACHMENTS -> if (state.restoredAttachments > 0) {
+                    SyncCaption(
+                        stringResource(R.string.device_history_attachments_restored_only, state.restoredAttachments),
+                    )
+                } else {
+                    SyncCaption(stringResource(R.string.device_history_receive_stage_attachments))
+                }
+                DeviceHistoryReceiveStage.WORKSPACE ->
+                    SyncCaption(stringResource(R.string.device_history_workspace_transferring))
+                DeviceHistoryReceiveStage.NONE -> Unit
+            }
         } else if (state.importedPages > 0) {
             SyncCaption(stringResource(R.string.device_history_received_pages, state.importedPages))
         }
         return
     }
+    if (state.status == DeviceHistoryStatus.READY) return
+    if (state.status == DeviceHistoryStatus.IDLE && (!state.preferences.enabled || state.storeReady)) return
+
+    val workspaceText = state.workspaceReceipt?.let { workspaceReceiptText(it) }
+    val attachmentText = if (state.attachmentPhaseRan) attachmentResultText(state) else null
     val text = when (state.status) {
-        DeviceHistoryStatus.IDLE -> if (state.preferences.enabled && !state.storeReady) {
-            stringResource(R.string.device_history_wait_store)
-        } else return
+        DeviceHistoryStatus.IDLE -> stringResource(R.string.device_history_wait_store)
         DeviceHistoryStatus.READY -> return
         DeviceHistoryStatus.START_FAILED -> stringResource(R.string.device_history_start_failed)
         DeviceHistoryStatus.SETTINGS_FAILED -> stringResource(R.string.device_history_settings_failed)
-        DeviceHistoryStatus.TRANSFER_FAILED -> if (state.importedPages > 0) {
-            stringResource(R.string.device_history_receive_interrupted, state.importedPages)
-        } else stringResource(R.string.device_history_transfer_failed)
+        DeviceHistoryStatus.TRANSFER_FAILED -> stringResource(R.string.device_history_transfer_failed)
         DeviceHistoryStatus.CONFLICT -> stringResource(R.string.device_history_conflict)
         DeviceHistoryStatus.BUSY_TASK -> stringResource(R.string.device_history_task_busy)
         DeviceHistoryStatus.INCOMPATIBLE -> stringResource(R.string.device_history_incompatible)
@@ -384,32 +441,39 @@ private fun SyncStatus(state: DeviceHistorySyncState) {
         DeviceHistoryStatus.CURSOR_EXPIRED -> stringResource(R.string.device_history_cursor_expired)
         DeviceHistoryStatus.NO_LONGER_SHARED -> stringResource(R.string.device_history_no_longer_shared)
         DeviceHistoryStatus.RECEIVED -> stringResource(R.string.device_history_received, state.importedMessages)
+        DeviceHistoryStatus.RECEIVE_PAUSED -> stringResource(R.string.device_history_receive_paused)
+        DeviceHistoryStatus.ATTACHMENTS_PENDING ->
+            stringResource(R.string.device_history_attachments_pending_summary)
         DeviceHistoryStatus.WORKSPACE_UNAVAILABLE -> stringResource(R.string.device_history_workspace_unavailable)
         DeviceHistoryStatus.WORKSPACE_TOO_LARGE -> stringResource(R.string.device_history_workspace_too_large)
         DeviceHistoryStatus.WORKSPACE_PAUSED -> stringResource(R.string.device_history_workspace_paused)
-        DeviceHistoryStatus.WORKSPACE_RECEIVED -> {
-            val receipt = state.workspaceReceipt ?: return
-            when {
-                receipt.moved > 0 || receipt.deleted > 0 || receipt.preserved > 0 ->
-                    stringResource(
-                        R.string.device_history_workspace_received_converged,
-                        receipt.files, receipt.moved, receipt.deleted, receipt.preserved,
-                    )
-                receipt.conflicts > 0 ->
-                    stringResource(R.string.device_history_workspace_received_conflicts, receipt.files, receipt.conflicts)
-                else -> stringResource(R.string.device_history_workspace_received, receipt.files, receipt.directories)
-            }
+        DeviceHistoryStatus.WORKSPACE_RECEIVED -> workspaceText ?: return
+    }
+    // Committed stage details stay visible beside partial, failed, revoked or
+    // cancelled outcomes so saved work is never hidden or double-claimed.
+    if (state.historyReceived && state.status != DeviceHistoryStatus.RECEIVED) {
+        when {
+            state.importedPages > 0 && state.importedMessages > 0 -> SyncCaption(
+                stringResource(
+                    R.string.device_history_receive_committed_pages,
+                    state.importedPages, state.importedMessages,
+                ),
+            )
+            state.importedPages > 0 -> SyncCaption(
+                stringResource(R.string.device_history_received_pages, state.importedPages),
+            )
+            state.importedMessages > 0 -> SyncCaption(
+                stringResource(R.string.device_history_receive_committed, state.importedMessages),
+            )
         }
     }
-    if (state.restoredAttachments > 0 || state.failedAttachments > 0) {
-        SyncCaption(
-            stringResource(
-                R.string.device_history_attachments_received,
-                state.restoredAttachments, state.failedAttachments,
-            ),
-        )
+    if (workspaceText != null && state.status != DeviceHistoryStatus.WORKSPACE_RECEIVED) {
+        SyncCaption(workspaceText)
     }
-    if (state.workspaceHistoryReceived && state.status != DeviceHistoryStatus.WORKSPACE_RECEIVED) {
+    if (attachmentText != null) {
+        SyncCaption(attachmentText)
+    }
+    if (state.workspaceHistoryReceived && workspaceText == null) {
         SyncCaption(stringResource(R.string.device_history_workspace_partial))
     }
     SyncCaption(text)

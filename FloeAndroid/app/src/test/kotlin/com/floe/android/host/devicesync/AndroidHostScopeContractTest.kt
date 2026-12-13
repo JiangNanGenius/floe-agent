@@ -96,4 +96,34 @@ class AndroidHostScopeContractTest {
         assertTrue(AndroidHostScopeContract.advertisesAttachmentTransfer(authority))
         assertFalse(AndroidHostScopeContract.advertisesAttachmentTransfer(authority.copy(attachmentRestore = false)))
     }
+
+    @Test
+    fun macPerOfferAttachmentSwitchOffKeepsWorkspaceButNeverRequestsV2() {
+        val optedIn = peer.copy(workspaceSyncVersions = mapOf(task to 2))
+        // Mac advertises the endpoint capability and workspace files, but
+        // this offer's independent attachment switch is off (nil or false).
+        for (flag in listOf(null, false)) {
+            val copyOnlyOffer = offer(workspaceSyncVersion = 2, attachmentTransfer = flag)
+            val copyOnlyCatalog = DeviceHistoryCatalog(
+                offers = listOf(copyOnlyOffer), historyPages = true, attachmentTransfer = true,
+            )
+            assertFalse(AndroidHostScopeContract.importsAttachments(authority, true, copyOnlyCatalog, task))
+            // Workspace rename/delete convergence is an independent consent.
+            assertTrue(AndroidHostScopeContract.convergesWorkspace(authority, optedIn, task, copyOnlyOffer))
+        }
+        val enabled = offer(workspaceSyncVersion = 2, attachmentTransfer = true)
+        assertTrue(AndroidHostScopeContract.importsAttachments(authority, true, catalog(offerFlag = true), task))
+        assertFalse(AndroidHostScopeContract.convergesWorkspace(authority, peer, task, enabled))
+    }
+
+    @Test
+    fun catalogWithoutSelectedOfferNeverImportsAttachments() {
+        val otherTask = UUID.fromString("10000000-0000-0000-0000-000000000099")
+        val otherCatalog = DeviceHistoryCatalog(
+            offers = listOf(DeviceHistoryOffer(otherTask, "Other", true, null, true)),
+            historyPages = true,
+            attachmentTransfer = true,
+        )
+        assertFalse(AndroidHostScopeContract.importsAttachments(authority, true, otherCatalog, task))
+    }
 }

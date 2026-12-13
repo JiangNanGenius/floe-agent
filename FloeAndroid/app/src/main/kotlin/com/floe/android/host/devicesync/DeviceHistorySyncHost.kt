@@ -17,7 +17,6 @@ import com.floe.android.core.devicelink.FloeDeviceLink
 import com.floe.android.core.devicelink.FloeDeviceLinkIdentity
 import com.floe.android.core.devicelink.FloeDeviceLinkRelay
 import com.floe.android.credentials.AndroidKeystoreCredentialStore
-import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -51,8 +50,8 @@ internal interface DeviceHistoryLocalStore {
 internal enum class DeviceHistoryStatus {
     IDLE, READY, START_FAILED, SETTINGS_FAILED, TRANSFER_FAILED, CONFLICT,
     BUSY_TASK, INCOMPATIBLE, INVALID_RELAY, RELAY_PENDING, IMPORT_UNCONFIRMED,
-    CURSOR_EXPIRED, NO_LONGER_SHARED, RECEIVED, WORKSPACE_RECEIVED, WORKSPACE_PAUSED,
-    WORKSPACE_UNAVAILABLE, WORKSPACE_TOO_LARGE
+    CURSOR_EXPIRED, NO_LONGER_SHARED, RECEIVED, RECEIVE_PAUSED, ATTACHMENTS_PENDING,
+    WORKSPACE_RECEIVED, WORKSPACE_PAUSED, WORKSPACE_UNAVAILABLE, WORKSPACE_TOO_LARGE
 }
 
 internal class DeviceHistoryLocalFailure(val status: DeviceHistoryStatus) : IllegalStateException()
@@ -70,63 +69,87 @@ internal data class DeviceHistorySyncState(
     val remoteHistoryPages: Boolean = false,
     /** Whether the viewed peer serves verified attachment bytes. */
     val remoteAttachmentTransfer: Boolean = false,
+    val historyReceived: Boolean = false,
     val importedMessages: Int = 0,
     val importedPages: Int = 0,
+    /** Whether the v2 attachment phase ran in this receive. */
+    val attachmentPhaseRan: Boolean = false,
     /** Original user attachments verified, stored, and bound in this receive. */
     val restoredAttachments: Int = 0,
-    /** Attachments that stayed unrestored; a later receive retries them. */
+    /** Attachments rejected or failed in this receive; a later receive retries them. */
     val failedAttachments: Int = 0,
+    /** Valid attachments not attempted in this pass (item cap, byte budget, or mid-phase stop). */
+    val deferredAttachments: Int = 0,
+    /** The local pending-attachment query failed; the user can sync again to retry. */
+    val attachmentQueryFailed: Boolean = false,
+    /** The peer stopped sharing attachments mid-phase (notShared). */
+    val attachmentsRevoked: Boolean = false,
+    /** The attachment phase stopped early because authorization vanished or the peer disconnected. */
+    val attachmentsInterrupted: Boolean = false,
     val receivingWorkspace: Boolean = false,
+    val receiveStage: DeviceHistoryReceiveStage = DeviceHistoryReceiveStage.NONE,
     val workspaceHistoryReceived: Boolean = false,
     val workspaceReceipt: DeviceWorkspaceReceipt? = null,
-)
+) {
+    /** True when any active receive (text-only or combined) can be stopped by the user. */
+    val receiving: Boolean get() = receiveStage != DeviceHistoryReceiveStage.NONE
+
+    /** True when the attachment phase left missing, failed, deferred or unqueried items. */
+    val attachmentsUnresolved: Boolean
+        get() = attachmentPhaseRan && (attachmentQueryFailed || attachmentsInterrupted ||
+            failedAttachments > 0 || deferredAttachments > 0)
+}
 
 /**
  * One open attachment byte ticket per authenticated serving session and
  * attachment. The wire reads 384 KiB segments; reopening the verified ticket
  * per segment would reload and re-verify up to 32 MiB each time. The ticket
- * instead stays open for the session, is replaced on (epoch, task,
- * attachment) mismatch, and is closed on revocation failures and every
- * terminal path. Lives only inside the per-restart source closure — never in
- * long-lived App state.
+ * stays open for the session, is replaced on (epoch, task, attachment)
+ * mismatch, and is closed on revocation failures and every terminal path.
+ * Ticket lookup, read and close share one lock because the serving session is
+ * shared by concurrent peer connections; a ticket can never be closed by a
+ * second peer while the first peer is reading it.
  */
 internal class AttachmentTicketSession(
-    private val store: AndroidNativeDeviceHistoryStore,
+    private val store: DeviceHistoryAttachmentStore,
     private val epoch: Long,
 ) {
     private data class Held(val task: UUID, val attachment: UUID, val ticket: Long)
 
     private val lock = Mutex()
     private var held: Held? = null
+    private var closed = false
 
     suspend fun read(task: UUID, attachment: UUID, offset: Long, count: Int): ByteArray {
         if (offset < 0 || count <= 0 || count > SEGMENT) {
             throw DeviceHistorySyncException(DeviceHistorySyncError.INVALID_RESPONSE)
         }
-        val ticket = lock.withLock {
-            val current = held
-            if (current == null || current.task != task || current.attachment != attachment) {
-                current?.let { store.attachmentClose(it.ticket) }
-                val opened = store.attachmentOpen(epoch, task, attachment)
-                Held(task, attachment, opened).also { held = it }.ticket
-            } else {
-                current.ticket
+        return lock.withLock {
+            if (closed) throw DeviceHistorySyncException(DeviceHistorySyncError.DISCONNECTED)
+            try {
+                val current = held
+                val ticket = if (current == null || current.task != task || current.attachment != attachment) {
+                    current?.let { store.attachmentClose(it.ticket) }
+                    val opened = store.attachmentOpen(epoch, task, attachment)
+                    Held(task, attachment, opened).also { held = it }.ticket
+                } else {
+                    current.ticket
+                }
+                store.attachmentRead(ticket, offset, count)
+            } catch (failure: Exception) {
+                // Revocation or I/O failure: drop and close the cached ticket
+                // so the next segment re-opens (and re-authorizes) instead of
+                // reusing stale bytes.
+                held?.let { store.attachmentClose(it.ticket) }
+                held = null
+                throw failure
             }
-        }
-        return try {
-            store.attachmentRead(ticket, offset, count)
-        } catch (failure: Exception) {
-            // Revocation or I/O failure: drop the cached ticket so the next
-            // segment re-opens (and re-authorizes) instead of reusing stale
-            // bytes.
-            lock.withLock { if (held?.ticket == ticket) held = null }
-            store.attachmentClose(ticket)
-            throw failure
         }
     }
 
     suspend fun close() {
         lock.withLock {
+            closed = true
             held?.let { store.attachmentClose(it.ticket) }
             held = null
         }
@@ -163,6 +186,8 @@ internal class DeviceHistorySyncHost(
     )
     private var preferences: DeviceHistoryPreferences? = null
     private var active: Active? = null
+    /** Ledger of the in-flight receive; only touched under [serial]. */
+    private var receiveTracker: DeviceHistoryReceiveTracker? = null
     /** Closed on every stop; one attachment ticket cache per serving build. */
     private var attachmentSession: AttachmentTicketSession? = null
 
@@ -247,7 +272,10 @@ internal class DeviceHistorySyncHost(
         workspaces.forget(peerId)
         if (mutable.value.viewedPeer == peerId) {
             mutable.update {
-                it.copy(viewedPeer = null, localOffers = emptyList(), remoteOffers = null, remoteHistoryPages = false)
+                it.copy(
+                    viewedPeer = null, localOffers = emptyList(), remoteOffers = null,
+                    remoteHistoryPages = false, remoteAttachmentTransfer = false,
+                )
             }
         }
     }
@@ -255,7 +283,10 @@ internal class DeviceHistorySyncHost(
     fun showLocalOffers(peerId: String) {
         mutable.update {
             if (it.viewedPeer == peerId) it else {
-                it.copy(viewedPeer = peerId, localOffers = emptyList(), remoteOffers = null, remoteHistoryPages = false)
+                it.copy(
+                    viewedPeer = peerId, localOffers = emptyList(), remoteOffers = null,
+                    remoteHistoryPages = false, remoteAttachmentTransfer = false,
+                )
             }
         }
         run {
@@ -363,7 +394,10 @@ internal class DeviceHistorySyncHost(
         val selection = mutable.value
         val offer = selection.remoteOffers.orEmpty().firstOrNull { it.id == taskId }
         require(selection.viewedPeer == peerId && offer != null && (!includeWorkspace || offer.workspaceFiles))
-        if (includeWorkspace) mutable.update { it.copy(receivingWorkspace = true) }
+        val tracker = DeviceHistoryReceiveTracker(includeWorkspace).also {
+            receiveTracker = it
+            publish(it)
+        }
         workspaceSyncStep("session") {
             current.sync.receiveFrom(peer.address) { session ->
                 val catalog = remoteCatalog(selection, peerId)
@@ -375,15 +409,18 @@ internal class DeviceHistorySyncHost(
                 // messages when the user first opts into files.
                 val cursorPeer = AndroidHostScopeContract.cursorPeer(peer.id, typedHistory)
                 workspaceSyncStep("history") {
-                    receiveHistory(current, peer, taskId, selection.remoteHistoryPages, session, version, cursorPeer)
+                    receiveHistory(current, tracker, peer, taskId, selection.remoteHistoryPages, session, version, cursorPeer)
                 }
                 if (typedHistory) {
+                    tracker.beginAttachments()
+                    publish(tracker)
                     workspaceSyncStep("attachments") {
-                        receiveAttachments(current, taskId, session)
+                        receiveAttachments(current, tracker, taskId, session)
                     }
                 }
                 if (includeWorkspace) {
-                    mutable.update { it.copy(workspaceHistoryReceived = true) }
+                    tracker.beginWorkspace()
+                    publish(tracker)
                     ensureEpoch(current.epoch)
                     val convergence = if (AndroidHostScopeContract.convergesWorkspace(
                             authority(current.epoch), peer, taskId, offer,
@@ -398,8 +435,11 @@ internal class DeviceHistorySyncHost(
                         workspaceSyncStep("transfer") { session.workspace(taskId, it, convergence) }
                     }
                     ensureEpoch(current.epoch)
-                    mutable.update { it.copy(workspaceReceipt = receipt, status = DeviceHistoryStatus.WORKSPACE_RECEIVED) }
+                    tracker.recordWorkspace(receipt)
+                    publish(tracker)
                 }
+                ensureEpoch(current.epoch)
+                mutable.update { it.copy(status = tracker.completedStatus()) }
             }
             val refreshed = try {
                 local.localOffers(current.epoch)
@@ -413,6 +453,10 @@ internal class DeviceHistorySyncHost(
                 if (it.viewedPeer == peerId) it.copy(localOffers = refreshed) else it
             }
         }
+    }
+
+    private fun publish(tracker: DeviceHistoryReceiveTracker) {
+        mutable.update { tracker.applyTo(it) }
     }
 
     private suspend fun <T> workspaceSyncStep(stage: String, operation: suspend () -> T): T {
@@ -431,11 +475,12 @@ internal class DeviceHistorySyncHost(
     }
 
     fun cancelWorkspaceTransfer() {
-        if (mutable.value.receivingWorkspace) action.get()?.cancel()
+        if (mutable.value.receiving) action.get()?.cancel()
     }
 
     private suspend fun receiveHistory(
         current: Active,
+        tracker: DeviceHistoryReceiveTracker,
         peer: DeviceHistoryPeer,
         taskId: UUID,
         pages: Boolean,
@@ -443,7 +488,7 @@ internal class DeviceHistorySyncHost(
         version: Int,
         cursorPeer: String,
     ) {
-        if (pages && receivePages(current, taskId, session, version, cursorPeer)) return
+        if (pages && receivePages(current, tracker, taskId, session, version, cursorPeer)) return
 
         val data = withTimeout(60_000) { session.history(taskId, version) }
         try {
@@ -451,125 +496,62 @@ internal class DeviceHistorySyncHost(
             ensureEpoch(current.epoch)
             val added = local.importHistory(current.epoch, taskId, data, version)
             ensureEpoch(current.epoch)
+            tracker.recordHistoryCommit(added, paged = false)
+            publish(tracker)
             onImport(current.epoch, taskId)
-            mutable.update { it.copy(importedMessages = added, status = DeviceHistoryStatus.RECEIVED) }
         } finally {
             data.fill(0)
         }
     }
 
     /**
-     * Pulls the original user attachment bytes declared by the imported v2
-     * history. Runs only when the peer advertised the capability and the
-     * workspace share is active; per-item failures are counted and retried on
-     * a later receive, never surfaced as half-links. Authorization that
-     * vanishes mid-phase stops the pull; the workspace phase reports the
-     * revocation honestly.
+     * Restores missing original user attachments declared by the imported v2
+     * history (including attachments of already-committed pages from an
+     * earlier interrupted receive). Query failures, invalid/oversized items,
+     * item/byte caps, revocation and disconnects are all accounted for
+     * explicitly instead of being silently dropped or reported as success.
      */
     private suspend fun receiveAttachments(
         current: Active,
+        tracker: DeviceHistoryReceiveTracker,
         taskId: UUID,
         session: DeviceHistorySync.ReceiveSession,
     ) {
         val epoch = current.epoch
-        val items = try {
-            (local as? AndroidNativeDeviceHistoryStore)?.pendingAttachments(epoch, taskId).orEmpty()
-        } catch (_: Exception) {
+        val attachmentStore = local as? DeviceHistoryAttachmentStore
+        if (attachmentStore == null) {
+            tracker.recordAttachments(DeviceAttachmentRestoreOutcome(queryFailed = true))
+            publish(tracker)
             return
         }
-        val valid = items.filter {
-            it.byteCount in 0..MAXIMUM_ITEM_BYTES && it.digest.length == 64 &&
-                it.digest.all { char -> char.isDigit() || char in 'a'..'f' }
-        }
-        var budget = MAXIMUM_TOTAL_BYTES
-        var restored = 0
-        var failed = 0
-        try {
-            for (item in valid.take(MAXIMUM_ITEMS)) {
+        val runner = DeviceAttachmentRestoreRunner(attachmentStore)
+        val outcome = runner.restorePending(
+            epoch = epoch,
+            taskId = taskId,
+            ensureActive = {
                 currentCoroutineContext().ensureActive()
                 ensureEpoch(epoch)
-                if (item.byteCount.toLong() > budget) break
-                val bytes = try {
-                    workspaceSyncStep("attachmentBytes") { pullAttachmentBytes(session, taskId, item) }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (failure: DeviceHistorySyncException) {
-                    if (failure.error == DeviceHistorySyncError.NOT_SHARED ||
-                        failure.error == DeviceHistorySyncError.DISCONNECTED
-                    ) {
-                        return
-                    }
-                    failed += 1
-                    continue
-                } catch (_: Exception) {
-                    failed += 1
-                    continue
+            },
+            pullChunk = { attachmentId, offset, count ->
+                workspaceSyncStep("attachmentBytes") {
+                    session.attachmentChunk(taskId, attachmentId, offset, count)
                 }
-                try {
-                    ensureEpoch(epoch)
-                    val stored = (local as? AndroidNativeDeviceHistoryStore)
-                        ?.restoreAttachment(epoch, taskId, item, bytes) == true
-                    if (stored) {
-                        restored += 1
-                        budget -= item.byteCount.toLong()
-                    } else {
-                        failed += 1
-                    }
-                } finally {
-                    bytes.fill(0)
-                }
-            }
-        } finally {
-            if (restored > 0 || failed > 0) {
-                mutable.update { it.copy(restoredAttachments = restored, failedAttachments = failed) }
-                if (restored > 0) onImport(epoch, taskId)
-            }
-        }
-    }
-
-    private suspend fun pullAttachmentBytes(
-        session: DeviceHistorySync.ReceiveSession,
-        taskId: UUID,
-        item: AndroidHostBridgeClient.PendingAttachment,
-    ): ByteArray {
-        val assembled = ByteArray(item.byteCount)
-        try {
-            var offset = 0
-            while (offset < item.byteCount) {
-                currentCoroutineContext().ensureActive()
-                val count = minOf(ATTACHMENT_CHUNK, item.byteCount - offset)
-                val bytes = session.attachmentChunk(taskId, item.attachmentID, offset, count)
-                try {
-                    bytes.copyInto(assembled, destinationOffset = offset)
-                    offset += bytes.size
-                } finally {
-                    bytes.fill(0)
-                }
-            }
-            if (sha256(assembled) != item.digest) {
-                throw DeviceHistorySyncException(DeviceHistorySyncError.INVALID_RESPONSE)
-            }
-            return assembled
-        } catch (failure: Throwable) {
-            assembled.fill(0)
-            throw failure
-        }
-    }
-
-    private fun sha256(bytes: ByteArray): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-        val digits = "0123456789abcdef"
-        return buildString(digest.size * 2) {
-            digest.forEach { byte ->
-                val value = byte.toInt()
-                append(digits[(value ushr 4) and 0x0f])
-                append(digits[value and 0x0f])
-            }
-        }
+            },
+            onRestored = {
+                if (requestedEpoch.get() == epoch) onImport(epoch, taskId)
+            },
+            onProgress = { progress ->
+                tracker.recordAttachments(progress)
+                publish(tracker)
+            },
+        )
+        tracker.recordAttachments(outcome)
+        publish(tracker)
     }
 
     private suspend fun receivePages(
         current: Active,
+        tracker: DeviceHistoryReceiveTracker,
         taskId: UUID,
         session: DeviceHistorySync.ReceiveSession,
         version: Int,
@@ -578,33 +560,33 @@ internal class DeviceHistorySyncHost(
         val epoch = current.epoch
         val after = local.storedCursor(epoch, cursorPeer, taskId)
         ensureEpoch(epoch)
-        var pages = 0
-        var added = 0
+        var committedPages = 0
         suspend fun commit(page: DeviceHistoryPage) {
             try {
                 currentCoroutineContext().ensureActive()
                 ensureEpoch(epoch)
-                added += local.importPage(epoch, cursorPeer, taskId, page, version)
+                val added = local.importPage(epoch, cursorPeer, taskId, page, version)
                 ensureEpoch(epoch)
-                pages += 1
-                mutable.update { it.copy(importedPages = pages, importedMessages = added) }
+                committedPages += 1
+                tracker.recordHistoryCommit(added, paged = true)
+                publish(tracker)
             } finally {
                 page.bytes.fill(0)
             }
         }
-        try {
+        return try {
             val paged = try {
                 session.historyPages(taskId, after, ::commit, version)
             } catch (failure: DeviceHistorySyncException) {
-                if (after == null || pages != 0 || !failure.restartableCursor) throw failure
+                if (after == null || committedPages != 0 || !failure.restartableCursor) throw failure
                 // The first request refused the old cursor. Replay once
                 // from the start and advance only with an actual commit.
                 session.historyPages(taskId, null, ::commit, version)
             }
             if (paged) show(DeviceHistoryStatus.RECEIVED)
-            return paged
+            paged
         } finally {
-            if (pages > 0 && requestedEpoch.get() == epoch) onImport(epoch, taskId)
+            if (committedPages > 0 && requestedEpoch.get() == epoch) onImport(epoch, taskId)
         }
     }
 
@@ -613,10 +595,13 @@ internal class DeviceHistorySyncHost(
             if (!serial.tryLock()) return@launch
             val job = currentCoroutineContext()[Job]
             action.set(job)
+            receiveTracker = null
             mutable.update { it.copy(
                 busy = true, importedPages = 0, importedMessages = 0, workspaceReceipt = null,
-                restoredAttachments = 0, failedAttachments = 0,
-                workspaceHistoryReceived = false,
+                historyReceived = false, attachmentPhaseRan = false,
+                restoredAttachments = 0, failedAttachments = 0, deferredAttachments = 0,
+                attachmentQueryFailed = false, attachmentsRevoked = false, attachmentsInterrupted = false,
+                workspaceHistoryReceived = false, receiveStage = DeviceHistoryReceiveStage.NONE,
                 status = if (active == null) DeviceHistoryStatus.IDLE else DeviceHistoryStatus.READY,
             ) }
             try {
@@ -624,8 +609,9 @@ internal class DeviceHistorySyncHost(
             } catch (_: TimeoutCancellationException) {
                 show(DeviceHistoryStatus.TRANSFER_FAILED)
             } catch (cancelled: CancellationException) {
-                if (mutable.value.receivingWorkspace && active?.epoch == requestedEpoch.get()) {
-                    show(DeviceHistoryStatus.WORKSPACE_PAUSED)
+                val tracker = receiveTracker
+                if (tracker != null && active?.epoch == requestedEpoch.get()) {
+                    mutable.update { tracker.applyTo(it).copy(status = tracker.cancelledStatus()) }
                 }
                 throw cancelled
             } catch (failure: DeviceHistoryLocalFailure) {
@@ -636,9 +622,10 @@ internal class DeviceHistorySyncHost(
                     DeviceHistorySyncError.CONFLICT -> DeviceHistoryStatus.CONFLICT
                     DeviceHistorySyncError.CURSOR_EXPIRED -> DeviceHistoryStatus.CURSOR_EXPIRED
                     DeviceHistorySyncError.NOT_SHARED -> DeviceHistoryStatus.NO_LONGER_SHARED
-                    DeviceHistorySyncError.TOO_LARGE -> if (mutable.value.receivingWorkspace) {
-                        DeviceHistoryStatus.WORKSPACE_TOO_LARGE
-                    } else DeviceHistoryStatus.TRANSFER_FAILED
+                    DeviceHistorySyncError.TOO_LARGE ->
+                        if (receiveTracker?.stage == DeviceHistoryReceiveStage.WORKSPACE) {
+                            DeviceHistoryStatus.WORKSPACE_TOO_LARGE
+                        } else DeviceHistoryStatus.TRANSFER_FAILED
                     DeviceHistorySyncError.BUSY -> DeviceHistoryStatus.BUSY_TASK
                     else -> DeviceHistoryStatus.TRANSFER_FAILED
                 })
@@ -647,8 +634,14 @@ internal class DeviceHistorySyncHost(
             } catch (_: Exception) {
                 show(if (active == null) DeviceHistoryStatus.START_FAILED else DeviceHistoryStatus.TRANSFER_FAILED)
             } finally {
+                receiveTracker = null
                 action.compareAndSet(job, null)
-                mutable.update { it.copy(busy = false, receivingWorkspace = false) }
+                mutable.update {
+                    it.copy(
+                        busy = false, receivingWorkspace = false,
+                        receiveStage = DeviceHistoryReceiveStage.NONE,
+                    )
+                }
                 serial.unlock()
             }
         }
@@ -767,7 +760,7 @@ internal class DeviceHistorySyncHost(
             // otherwise, so a stale library can never advertise bytes it
             // cannot serve. The ticket session dies with this serving build.
             val syncAuthority = authority(epoch)
-            val servingStore = local as? AndroidNativeDeviceHistoryStore
+            val servingStore = local as? DeviceHistoryAttachmentStore
             val attachmentSession = if (syncAuthority.attachmentRestore && servingStore != null) {
                 AttachmentTicketSession(servingStore, epoch)
             } else {
@@ -835,16 +828,5 @@ internal class DeviceHistorySyncHost(
 
     private fun show(status: DeviceHistoryStatus) {
         mutable.update { it.copy(status = status) }
-    }
-
-    private companion object {
-        /** Per-conversation restore cap for one receive pass (frozen limit). */
-        const val MAXIMUM_ITEMS = 512
-        /** One attachment never exceeds this many bytes (frozen limit). */
-        const val MAXIMUM_ITEM_BYTES = 32 * 1024 * 1024
-        /** Total byte budget for one receive pass (frozen limit). */
-        const val MAXIMUM_TOTAL_BYTES = 2L shl 30
-        /** The wire segment used for attachment reads (384 KiB). */
-        const val ATTACHMENT_CHUNK = 384 * 1024
     }
 }

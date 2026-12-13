@@ -4,4 +4,20 @@
     <string name="device_history_workspace_propagate">同步重命名和删除</string>
     <string name="device_history_workspace_received_converged">工作区已同步，保存 %1$d 个文件，重命名 %2$d 个，移入恢复文件夹 %3$d 个，保留 %4$d 项不同内容。</string>
     <string name="device_history_attachments_received">已恢复 %1$d 个附件。%2$d 个附件未恢复，可再次同步重试。</string>
+
+    <!-- 接收阶段进度与真实的部分完成/已停止结果。 -->
+    <string name="device_history_receive_hint">“接收会话和文件”会同步消息、附件、历史工具结果和工作区文件。再次同步会从已保存记录继续，并重试未接收的附件。</string>
+    <string name="device_history_workspace_share_hint">共享文件包含会话附件、历史工具结果和工作区文件。若对方设备为此会话单独提供附件开关，也请在对端开启。双方开启同步删除后，移除的文件可在工作区的 Floe Sync Conflicts 文件夹中找回。</string>
+    <string name="device_history_receive_stage_history">正在接收会话…</string>
+    <string name="device_history_receive_stage_attachments">正在同步附件…</string>
+    <string name="device_history_receive_paused">同步已停止。已保存的内容会保留，再次选择此会话可继续。</string>
+    <string name="device_history_receive_committed">已保存 %1$d 条新消息。</string>
+    <string name="device_history_receive_committed_pages">已保存 %1$d 页会话记录（%2$d 条新消息）。</string>
+    <string name="device_history_receive_interrupted_messages">连接中断，已保存 %1$d 条新消息。再次同步可继续。</string>
+    <string name="device_history_attachments_restored_only">已恢复 %1$d 个附件。</string>
+    <string name="device_history_attachments_partial">已恢复 %1$d 个附件，%2$d 个未恢复，%3$d 个待重试。</string>
+    <string name="device_history_attachments_revoked">对方已停止共享附件。已恢复 %1$d 个，仍有 %2$d 个未接收。</string>
+    <string name="device_history_attachments_interrupted">连接中断，附件同步已停止。已恢复 %1$d 个，仍有 %2$d 个未接收。</string>
+    <string name="device_history_attachments_query_failed">附件恢复未完成，可再次同步重试。</string>
+    <string name="device_history_attachments_pending_summary">部分附件尚未接收，可再次同步此会话重试。</string>
 </resources>

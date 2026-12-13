@@ -4,4 +4,20 @@
     <string name="device_history_workspace_propagate">Sync renames and deletions</string>
     <string name="device_history_workspace_received_converged">Workspace synced. Saved %1$d files, renamed %2$d, moved %3$d to recovery, preserved %4$d differences.</string>
     <string name="device_history_attachments_received">Restored %1$d attachments. %2$d attachments are pending; sync again to retry.</string>
+
+    <!-- Receive stage progress and honest partial/cancelled outcomes. -->
+    <string name="device_history_receive_hint">“Receive conversation and files” syncs messages, attachments, tool results from history, and workspace files. Syncing again resumes saved history and retries missing attachments.</string>
+    <string name="device_history_workspace_share_hint">File sharing includes conversation attachments, tool results from history, and workspace files. If the other device has a separate attachment switch for this conversation, turn it on there too. When both devices sync deletions, removed files can be recovered in Floe Sync Conflicts.</string>
+    <string name="device_history_receive_stage_history">Receiving conversation…</string>
+    <string name="device_history_receive_stage_attachments">Syncing attachments…</string>
+    <string name="device_history_receive_paused">Sync stopped. Saved items are kept. Select this conversation again to continue.</string>
+    <string name="device_history_receive_committed">Saved %1$d new messages.</string>
+    <string name="device_history_receive_committed_pages">Saved %1$d pages of history (%2$d new messages).</string>
+    <string name="device_history_receive_interrupted_messages">Connection lost. Saved %1$d new messages. Sync again to continue.</string>
+    <string name="device_history_attachments_restored_only">Restored %1$d attachments.</string>
+    <string name="device_history_attachments_partial">Restored %1$d attachments; %2$d failed and %3$d are not yet attempted.</string>
+    <string name="device_history_attachments_revoked">The other device stopped sharing attachments. Restored %1$d; %2$d still pending.</string>
+    <string name="device_history_attachments_interrupted">Attachment sync stopped when the connection was lost. Restored %1$d; %2$d still pending.</string>
+    <string name="device_history_attachments_query_failed">Attachment restore couldn’t finish. Sync again to retry.</string>
+    <string name="device_history_attachments_pending_summary">Some attachments are still missing. Sync this conversation again to retry.</string>
 </resources>
