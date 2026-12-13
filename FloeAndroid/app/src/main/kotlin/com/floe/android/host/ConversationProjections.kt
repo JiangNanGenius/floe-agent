@@ -1046,6 +1046,12 @@ class ThreadProjectionBuilder internal constructor(
     internal var workspace: ConversationWire.WorkspaceBindingUi? = null
         private set
 
+    internal fun bindFirstApprovalWorkspace(binding: ConversationWire.WorkspaceBindingUi): Boolean {
+        if (isTemporary || workspace != null) return false
+        workspace = binding
+        return true
+    }
+
     /** Per-run post-run review/continuation registry activity ("none"/
      * "active"/"stopping") read ONLY from an actual `run.snapshot` page.
      * A run the pages never mention has NO entry — never assumed. */

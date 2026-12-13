@@ -5396,8 +5396,7 @@ class ConversationHostController internal constructor(
                     value, session.conversationId, card.runId,
                 ) ?: return@trackOperation
                 host.scope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
-                    if (!current() || entry.builder.workspace != null) return@launch
-                    entry.builder.workspace = binding
+                    if (!current() || !entry.builder.bindFirstApprovalWorkspace(binding)) return@launch
                     // Changing the binding invalidates this lease. The holder
                     // requests a NEW presentation with all normal checks.
                     entry.holder.applyHostSnapshot(entry.builder.build())
