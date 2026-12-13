@@ -524,12 +524,13 @@ internal class DeviceHistorySyncHost(
             publish(tracker)
             return
         }
+        val receiveContext = currentCoroutineContext()
         val runner = DeviceAttachmentRestoreRunner(attachmentStore)
         val outcome = runner.restorePending(
             epoch = epoch,
             taskId = taskId,
             ensureActive = {
-                currentCoroutineContext().ensureActive()
+                receiveContext.ensureActive()
                 ensureEpoch(epoch)
             },
             pullChunk = { attachmentId, offset, count ->
