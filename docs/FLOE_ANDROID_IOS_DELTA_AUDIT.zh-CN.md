@@ -544,3 +544,17 @@ English: The post332-source delta through main9225285c8 contains21 FloeAgent hel
 这是路径分组和上述合同的有限源码检查，未逐项移植152条路径，也未进行 iOS 编译或设备验收。原 G/C/N/IOS-D、183项操作、视觉参照和原始失败不重编号；新增独立功能不作为 Android119 修复发布的等待门。下一次从本次固定检查点之后增量核对。
 
 English: This bounded source review compares immutable iOS345 source663b1f8b through merged352 checkpoint416831634 against Android candidate05/d5228b6d3. The152 paths are not152 missing features. VM maintenance remains platform-specific; run-scoped paging, question wake-up/validation, archive persistence and live-voice continuity retain their existing follow-up ownership. Android managed services and environment reclamation remain explicit gaps. No iOS/device acceptance or exhaustive port is claimed.
+
+## Android 1.0.30（139）与 iPadOS 1.8.100（421）
+
+基于 Android 1.0.29（`6677553a11fd`），本轮参照 iPadOS 421（`ad00558629b9`）及主线 `502eaca5d`。从 iOS 399 到 421，FloeApp、Sources 和 FloeDeviceLink 共 219 个文件有变化。沿用原功能编号，按用户流程核对。
+
+| 项目 | 本轮处理 | 验证边界 |
+|---|---|---|
+| A01 · C07 | 八步向导接各宿主的配置状态、配置入口及汇总，保留系统权限确认 | 新装与覆盖升级分开验证。无障碍、无线调试和 Root 的可用性依设备而定 |
+| A02 · C01/C02 | 保留模型配置和单轮自动判断。长准备后按运行顺序找首个有效决策，避免重启后忽略已记录的选择 | 在 SQLite 中插入 201 条先行事件，再验证非状态消息、无效记录和迟到的第二个决策 |
+| A03 · C02 | 纳入 Jina 和 Vertex 的原生搜索与凭据路径，保留旧 Google 配置。预设连通检查只做 TLS 握手 | 请求和响应使用本机合成夹具验证。真实账号、额度与检索范围由供应商决定 |
+| A04 · C01/C07 | 最新轮次优先恢复，迟到读回按轮次隔离。继续使用已有 Linux、审批和成果归属校验 | 最新窗口 24 轮，较早轮次按需读取。系统应用接手专业编辑 |
+| B01–B03 | 会话附件、工作区和断线部分成功归入下一批 | 维持既有配对和授权边界。旧端不启用未协商的扩展 |
+
+Android 继续只发行独立 Full APK。实机差异、公共分发状态和跨端设备实测分别记录，不从组件测试推断。
