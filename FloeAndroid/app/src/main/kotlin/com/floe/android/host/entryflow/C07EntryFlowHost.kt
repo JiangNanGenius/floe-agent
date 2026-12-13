@@ -24,10 +24,16 @@ import android.provider.OpenableColumns
 import com.floe.android.FloeApplication
 import com.floe.android.FloeFoundation
 import com.floe.android.HomeDraftTransfer
+import com.floe.android.feature.entryflow.EntryDeviceSetupStatus
 import com.floe.android.feature.entryflow.EntryExportReceiptUi
 import com.floe.android.feature.entryflow.EntryFeedbackError
 import com.floe.android.feature.entryflow.EntryFeedbackPhase
 import com.floe.android.feature.entryflow.EntryFeedbackUi
+import com.floe.android.feature.entryflow.EntryFilesSetupStatus
+import com.floe.android.feature.entryflow.EntryLinuxPhase
+import com.floe.android.feature.entryflow.EntryLinuxSetupStatus
+import com.floe.android.feature.entryflow.EntryLinuxStage
+import com.floe.android.feature.entryflow.EntryModelSetupStatus
 import com.floe.android.feature.entryflow.EntryNoticeKind
 import com.floe.android.feature.entryflow.EntryNotificationStatus
 import com.floe.android.feature.entryflow.EntryReviewAvailability
@@ -38,12 +44,19 @@ import com.floe.android.feature.entryflow.EntryShareError
 import com.floe.android.feature.entryflow.EntryShareItemUi
 import com.floe.android.feature.entryflow.EntrySharePhase
 import com.floe.android.feature.entryflow.EntryShareUi
+import com.floe.android.feature.entryflow.EntryVoiceSetupStatus
 import com.floe.android.feature.notes.NotesService
+import com.floe.android.feature.providers.ProviderCredentialStateUi
 import com.floe.android.host.HostCommandRequest
 import com.floe.android.host.HostOperationOutcome
 import com.floe.android.host.HostScope
 import com.floe.android.host.RuntimeHost
 import com.floe.android.host.SharedUriGrantAuthority
+import com.floe.android.host.linux.LocalRuntimeSetupHost
+import com.floe.android.host.settings.DistributionSettingsFeature
+import com.floe.android.host.spacefiles.SpaceFilesHost
+import com.floe.android.host.voice.C03TtsAvailability
+import com.floe.android.host.voice.C03VoiceEngine
 import com.floe.android.safgateway.SafSharedGrantBroker
 import com.floe.android.schedule.TaskScheduleCommands
 import com.floe.android.schedule.TaskScheduleResult
@@ -61,7 +74,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -143,6 +160,11 @@ internal object C07EntryFlowHost {
     private var setupConfigurationReturn = false
     val showingSetupConfiguration: Boolean get() = setupConfigurationReturn
     private var setupOriginSection: String? = null
+    private var setupObservationJob: Job? = null
+    private val setupRefreshTick = MutableStateFlow(0)
+    @Volatile
+    private var latestSetupFacts = C07SetupLiveFacts()
+    private var setupFirstTaskInFlight = false
     private val pendingRoutes = ArrayDeque<C07EntryRoute>()
     private val replayGuard = C07EntryReplayGuard()
 
@@ -186,6 +208,9 @@ internal object C07EntryFlowHost {
         if (runtimeHost === host) return
         runtimeHost = host
         notes = null
+        setupObservationJob?.cancel()
+        setupObservationJob = null
+        if (setupUiState.value?.visible == true) startSetupObservation()
         val pending = pendingRoutes.toList()
         pendingRoutes.clear()
         pending.forEach { route ->
@@ -306,7 +331,7 @@ internal object C07EntryFlowHost {
         if (state == setupState.value) return
         setupState.value = state
         setupStore.save(state)
-        publishSetup(visible = true)
+        refreshSetupStatus()
     }
 
     fun previousSetupStep() {
@@ -314,7 +339,73 @@ internal object C07EntryFlowHost {
         if (state == setupState.value) return
         setupState.value = state
         setupStore.save(state)
-        publishSetup(visible = true)
+        refreshSetupStatus()
+    }
+
+    /** Jump directly to a visible wizard step (used by tests and step links). */
+    fun jumpToSetupStep(step: C07SetupStep) {
+        val state = C07SetupMachine.jumpTo(setupState.value, step, visibleSetupSteps(), now())
+        if (state == setupState.value) return
+        setupState.value = state
+        setupStore.save(state)
+        refreshSetupStatus()
+    }
+
+    /**
+     * A01 final-summary direct link: open the item's REAL configuration owner
+     * while suspended on the summary step, so closing that owner returns to
+     * the refreshed summary rather than a stale page.
+     */
+    fun openSetupSummaryItem(step: C07SetupStep) {
+        if (!initialized || setupUiState.value?.visible != true) return
+        if (step !in visibleSetupSteps()) return
+        when (C07SetupActionRouting.destinationFor(step)) {
+            C07SetupDestination.PROVIDERS -> beginSetupConfiguration(PROVIDERS_SECTION_KEY)
+            C07SetupDestination.VOICE_INPUT -> beginSetupConfiguration(VOICE_INPUT_SECTION_KEY)
+            C07SetupDestination.EXECUTION -> beginSetupConfiguration(EXECUTION_SECTION_KEY)
+            C07SetupDestination.DEVICE_CONTROL -> {
+                if (DistributionSettingsFeature.wired) beginSetupConfiguration(DEVICE_SECTION_KEY)
+            }
+            // Folder manager and notification permission/settings are launched
+            // by the Compose surface, which owns their ActivityResult launchers.
+            C07SetupDestination.FOLDER_MANAGER,
+            C07SetupDestination.NOTIFICATIONS,
+            C07SetupDestination.VOICE_OUTPUT,
+            C07SetupDestination.NONE -> Unit
+        }
+    }
+
+    /**
+     * A01 "Start first task": asks the shell to switch to the ordinary New
+     * Task surface ONLY. Nothing is sent and the existing Home draft is not
+     * cleared. The guide closes as finished ONLY after the shell really
+     * commits the route; a temporary-chat fence refusal keeps the summary.
+     */
+    fun startFirstTask() {
+        if (!initialized || setupUiState.value?.visible != true) return
+        if (setupFirstTaskInFlight) return
+        if (navigationState.value != null) {
+            showNotice(EntryNoticeKind.BUSY)
+            return
+        }
+        setupFirstTaskInFlight = true
+        navigationState.value = C07EntryNavigation.OpenNewTask(intakeID = null, fromSetup = true)
+    }
+
+    /** Called by the shell ONLY after the New Task route really committed. */
+    fun onSetupFirstTaskCommitted() {
+        if (!setupFirstTaskInFlight) return
+        setupFirstTaskInFlight = false
+        // Do NOT reopen the Settings origin section over New Task.
+        setupOriginSection = null
+        closeSetupGuide(C07SetupMachine.finish(setupState.value, now()))
+    }
+
+    /** The route was refused; keep the guide's summary step visible. */
+    fun onSetupFirstTaskRefused() {
+        if (!setupFirstTaskInFlight) return
+        setupFirstTaskInFlight = false
+        navigationRefused()
     }
 
     fun dismissSetupGuide() {
@@ -331,6 +422,9 @@ internal object C07EntryFlowHost {
 
     private fun closeSetupGuide(state: C07SetupState) {
         setupConfigurationReturn = false
+        setupFirstTaskInFlight = false
+        setupObservationJob?.cancel()
+        setupObservationJob = null
         setupState.value = state
         setupStore.save(state)
         setupUiState.value = null
@@ -375,14 +469,36 @@ internal object C07EntryFlowHost {
         if (!initialized) return
         if (!setupConfigurationReturn) return
         setupConfigurationReturn = false
-        if (setupUiState.value == null) publishSetup(visible = true)
+        if (setupUiState.value == null) {
+            publishSetup(visible = true)
+            refreshSetupStatus()
+        }
     }
 
-    /** Re-read the real platform notification state and refresh the visible
-     * guide (return from the system permission dialog or settings). */
+    /**
+     * Re-read the REAL observed sources for the visible step / summary:
+     * platform notifications, microphone + system speech services, SAF grant
+     * probes, an already-engaged Linux setup check, and the model projection
+     * (when provider configuration is admitted). Never fabricates readiness.
+     */
     fun refreshSetupStatus() {
         if (!initialized) return
         if (setupUiState.value?.visible != true) return
+        val host = runtimeHost
+        runCatching { host?.voiceOrNull()?.refreshPermission() }
+        if (host?.readiness?.value?.providerConfigurationAdmitted == true) {
+            runCatching { host.conversations.refreshModels() }
+        }
+        runCatching {
+            val spaceFiles = SpaceFilesHost.controller(appContext)
+            if (spaceFiles.state.value.catalogLoaded) spaceFiles.revalidate()
+            else spaceFiles.refreshCatalog()
+        }
+        runCatching {
+            val app = appContext.applicationContext as? FloeApplication
+            app?.linuxSetup?.onResume()
+        }
+        setupRefreshTick.value = setupRefreshTick.value + 1
         publishSetup(visible = true)
     }
 
@@ -437,27 +553,163 @@ internal object C07EntryFlowHost {
     }
 
     private fun publishSetup(visible: Boolean) {
+        if (visible) startSetupObservation() else {
+            setupObservationJob?.cancel()
+            setupObservationJob = null
+        }
         val state = setupState.value
         val steps = visibleSetupSteps()
         val step = C07SetupMachine.normalize(state.step, steps)
+        val facts = latestSetupFacts
         setupUiState.value = EntrySetupUi(
-            step = when (step) {
-                C07SetupStep.WELCOME -> EntrySetupStep.WELCOME
-                C07SetupStep.MODELS -> EntrySetupStep.MODELS
-                C07SetupStep.VOICE -> EntrySetupStep.VOICE
-                C07SetupStep.FILES -> EntrySetupStep.FILES
-                C07SetupStep.NOTIFICATIONS -> EntrySetupStep.NOTIFICATIONS
-                C07SetupStep.LINUX -> EntrySetupStep.LINUX
-                C07SetupStep.DEVICE -> EntrySetupStep.DEVICE
-                C07SetupStep.DONE -> EntrySetupStep.DONE
-            },
+            step = step.toUiStep(),
             index = steps.indexOf(step).coerceAtLeast(0),
             total = steps.size,
             visible = visible,
-            notificationStatus = if (step == C07SetupStep.NOTIFICATIONS) currentNotificationStatus()
+            notificationStatus = if (visible) currentNotificationStatus()
                 else EntryNotificationStatus.UNKNOWN,
+            models = facts.models,
+            voice = facts.voice,
+            files = facts.files,
+            linux = facts.linux,
+            device = facts.device,
+            deviceStepVisible = C07SetupStep.DEVICE in steps,
         )
     }
+
+    /**
+     * Observe the EXISTING host StateFlows only while the guide is visible.
+     * All collectors run on the Main immediate scope, serialized with step
+     * navigation; hiding the guide cancels every collector immediately.
+     */
+    private fun startSetupObservation() {
+        if (setupObservationJob?.isActive == true) return
+        val host = runtimeHost
+        val app = appContext.applicationContext as? FloeApplication
+        val spaceFiles = runCatching { SpaceFilesHost.controller(appContext) }.getOrNull()
+        if (spaceFiles != null && !spaceFiles.state.value.catalogLoaded) {
+            // Only probes the saved catalog + OS grants; never opens a folder.
+            spaceFiles.refreshCatalog()
+        }
+        val linuxSetup = runCatching { app?.linuxSetup }.getOrNull()
+        linuxSetup?.onResume()
+
+        val modelsFlow = if (host != null) {
+            combine(
+                host.providers.destination,
+                host.conversations.modelProjectionFlow,
+                host.home.selectedModelId,
+            ) { providers, projection, selectedId ->
+                C07SetupStatusProjection.models(
+                    hostAttached = true,
+                    projectionLoaded = projection.loaded,
+                    providers = providers.list.conversationProviders.map {
+                        C07ProviderFact(
+                            id = it.providerId,
+                            name = it.displayName,
+                            enabled = it.enabled,
+                            credentialConfigured = it.credentialState ==
+                                ProviderCredentialStateUi.CONFIGURED,
+                        )
+                    },
+                    models = projection.models.map {
+                        C07ModelFact(
+                            id = it.modelId,
+                            name = it.displayName,
+                            providerId = it.providerId,
+                            providerName = it.providerName,
+                            usable = it.isUsable,
+                        )
+                    },
+                    selectedModelId = selectedId,
+                )
+            }.distinctUntilChanged()
+        } else {
+            flowOf(C07SetupStatusProjection.models(false, false, emptyList(), emptyList(), null))
+        }
+
+        val voiceFlow = host?.voiceOrNull()?.state?.let { voiceState ->
+            voiceState.map { snap ->
+                C07SetupStatusProjection.voice(
+                    hostAttached = true,
+                    facts = C07VoiceFacts(
+                        inputCloud = snap.settings.inputEngine == C03VoiceEngine.CLOUD,
+                        outputCloud = snap.settings.outputEngine == C03VoiceEngine.CLOUD,
+                        recognizerAvailable = snap.recognizerAvailable,
+                        microphoneGranted = snap.microphonePermissionGranted,
+                        ttsReady = snap.ttsAvailability == C03TtsAvailability.READY,
+                        cloudReady = snap.capabilities.cloudReady,
+                        cloudInputConfigured = snap.settings.cloudInput.configured,
+                        cloudInputCredentialReady = snap.cloudInputCredentialReady,
+                        cloudOutputConfigured = snap.settings.cloudOutput.configured,
+                        cloudOutputCredentialReady = snap.cloudOutputCredentialReady,
+                        cloudInputProvider = snap.capabilities.choiceFor(snap.settings.cloudInput)?.providerName,
+                        cloudInputModel = snap.capabilities.choiceFor(snap.settings.cloudInput)?.displayName,
+                        cloudOutputProvider = snap.capabilities.choiceFor(snap.settings.cloudOutput)?.providerName,
+                        cloudOutputModel = snap.capabilities.choiceFor(snap.settings.cloudOutput)?.displayName,
+                        settingsUnreadable = snap.settingsUnreadable,
+                    ),
+                )
+            }.distinctUntilChanged()
+        } ?: flowOf(C07SetupStatusProjection.voice(hostAttached = false, facts = null))
+
+        val filesFlow = spaceFiles?.state?.let { filesState ->
+            filesState.map { state ->
+                C07SetupStatusProjection.files(
+                    catalogLoaded = state.catalogLoaded,
+                    roots = state.roots.map { C07FolderFact(it.name, it.read, it.write) },
+                )
+            }.distinctUntilChanged()
+        } ?: flowOf(EntryFilesSetupStatus())
+
+        val linuxStateFlow = linuxSetup?.state ?: flowOf(null)
+        val linuxFlow = combine(linuxStateFlow, setupRefreshTick) { state, _ ->
+            val freeDisk = runCatching { appContext.filesDir.usableSpace }.getOrDefault(0L)
+            C07SetupStatusProjection.linux(
+                phase = state?.phase?.let { EntryLinuxPhase.valueOf(it.name) } ?: EntryLinuxPhase.UNKNOWN,
+                stage = state?.progress?.stage?.let { EntryLinuxStage.valueOf(it.name) }
+                    ?: EntryLinuxStage.NONE,
+                bytes = state?.progress?.bytes ?: state?.bytes ?: 0L,
+                total = state?.progress?.total ?: state?.total ?: -1L,
+                percent = state?.progress?.percent,
+                bytesPerSecond = state?.progress?.bytesPerSecond,
+                failureCategory = state?.failure?.category,
+                freeDiskBytes = freeDisk,
+                // Pinned RootfsInstaller preflight reserve (96 MiB beyond the
+                // archive). Shown only as a free-space reference, never as a
+                // synthetic readiness gate.
+                requiredDiskBytes = if (state?.phase == LocalRuntimeSetupHost.Phase.INSTALLED) {
+                    0L
+                } else {
+                    LINUX_DOWNLOAD_RESERVE_BYTES
+                },
+            )
+        }.distinctUntilChanged()
+
+        val deviceFlow = combine(DistributionSettingsFeature.setupSnapshot, setupRefreshTick) { snap, _ ->
+            C07SetupStatusProjection.device(
+                wired = DistributionSettingsFeature.wired,
+                snapshot = snap,
+            )
+        }.distinctUntilChanged()
+
+        setupObservationJob = scope.launch {
+            combine(modelsFlow, voiceFlow, filesFlow, linuxFlow, deviceFlow) { models, voice, files, linux, device ->
+                C07SetupLiveFacts(models, voice, files, linux, device)
+            }.collect { facts ->
+                latestSetupFacts = facts
+                if (setupUiState.value?.visible == true) publishSetup(visible = true)
+            }
+        }
+    }
+
+    private data class C07SetupLiveFacts(
+        val models: EntryModelSetupStatus = EntryModelSetupStatus(),
+        val voice: EntryVoiceSetupStatus = EntryVoiceSetupStatus(),
+        val files: EntryFilesSetupStatus = EntryFilesSetupStatus(),
+        val linux: EntryLinuxSetupStatus = EntryLinuxSetupStatus(),
+        val device: EntryDeviceSetupStatus = EntryDeviceSetupStatus(),
+    )
 
     /* ------------------------------ feedback ------------------------------ */
 
@@ -1619,4 +1871,24 @@ internal object C07EntryFlowHost {
         val canNotes: Boolean,
         val packageKind: C07EntryPackageKind,
     )
+
+    private fun C07SetupStep.toUiStep(): EntrySetupStep = when (this) {
+        C07SetupStep.WELCOME -> EntrySetupStep.WELCOME
+        C07SetupStep.MODELS -> EntrySetupStep.MODELS
+        C07SetupStep.VOICE -> EntrySetupStep.VOICE
+        C07SetupStep.FILES -> EntrySetupStep.FILES
+        C07SetupStep.NOTIFICATIONS -> EntrySetupStep.NOTIFICATIONS
+        C07SetupStep.LINUX -> EntrySetupStep.LINUX
+        C07SetupStep.DEVICE -> EntrySetupStep.DEVICE
+        C07SetupStep.DONE -> EntrySetupStep.DONE
+    }
+
+    private const val PROVIDERS_SECTION_KEY = "PROVIDERS"
+    private const val EXECUTION_SECTION_KEY = "EXECUTION"
+    private const val VOICE_INPUT_SECTION_KEY = "GENERAL#VOICE_INPUT"
+    private const val DEVICE_SECTION_KEY = com.floe.android.FLOE_PHONE_ACCESS_SECTION_KEY
+
+    /** RootfsInstaller.DEFAULT_RESERVE_BYTES (96 MiB free-space floor kept
+     * beyond the pinned archive during download preflight). */
+    private const val LINUX_DOWNLOAD_RESERVE_BYTES = 96L * 1024L * 1024L
 }

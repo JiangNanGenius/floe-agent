@@ -754,7 +754,12 @@ internal object C07EntryNotification {
 internal sealed interface C07EntryNavigation {
     data class OpenTask(val conversationID: String, val runID: String? = null) : C07EntryNavigation
     data class OpenSchedule(val scheduleID: String) : C07EntryNavigation
-    data class OpenNewTask(val intakeID: String?) : C07EntryNavigation
+    data class OpenNewTask(
+        val intakeID: String?,
+        /** True only when the setup guide's "Start first task" button asked
+         * to switch to New Task after the guide's final summary. */
+        val fromSetup: Boolean = false,
+    ) : C07EntryNavigation
     data object OpenNotes : C07EntryNavigation
 }
 
@@ -877,6 +882,14 @@ internal object C07SetupMachine {
         return state.copy(step = previous, seen = true, updatedAt = now)
     }
 
+    /** Jump directly to a visible step (e.g. from the final summary). A
+     * hidden channel step is ignored rather than normalized onto a surprise
+     * page. */
+    fun jumpTo(state: C07SetupState, target: C07SetupStep, steps: List<C07SetupStep>, now: Long): C07SetupState {
+        if (target !in steps || target == state.step) return state
+        return state.copy(step = target, seen = true, updatedAt = now)
+    }
+
     fun dismiss(state: C07SetupState, now: Long): C07SetupState =
         state.copy(seen = true, updatedAt = now)
 
@@ -890,6 +903,42 @@ internal object C07SetupMachine {
         if (state.seen) return state to false
         return state.copy(seen = true, updatedAt = now) to true
     }
+}
+
+/** Channel-neutral configuration destination for each actionable wizard step.
+ * The Compose surface resolves these to the real existing settings keys,
+ * folder manager and system notification controls. */
+internal enum class C07SetupDestination {
+    NONE,
+    PROVIDERS,
+    VOICE_INPUT,
+    VOICE_OUTPUT,
+    FOLDER_MANAGER,
+    NOTIFICATIONS,
+    EXECUTION,
+    DEVICE_CONTROL,
+}
+
+internal object C07SetupActionRouting {
+    fun destinationFor(step: C07SetupStep): C07SetupDestination = when (step) {
+        C07SetupStep.MODELS -> C07SetupDestination.PROVIDERS
+        C07SetupStep.VOICE -> C07SetupDestination.VOICE_INPUT
+        C07SetupStep.FILES -> C07SetupDestination.FOLDER_MANAGER
+        C07SetupStep.NOTIFICATIONS -> C07SetupDestination.NOTIFICATIONS
+        C07SetupStep.LINUX -> C07SetupDestination.EXECUTION
+        C07SetupStep.DEVICE -> C07SetupDestination.DEVICE_CONTROL
+        C07SetupStep.WELCOME, C07SetupStep.DONE -> C07SetupDestination.NONE
+    }
+
+    fun secondaryDestinationFor(step: C07SetupStep): C07SetupDestination = when (step) {
+        C07SetupStep.VOICE -> C07SetupDestination.VOICE_OUTPUT
+        else -> C07SetupDestination.NONE
+    }
+
+    /** Steps listed on the final summary, in walk order, honoring the
+     * channel's visible list (Play omits DEVICE). */
+    fun summarySteps(visibleSteps: List<C07SetupStep>): List<C07SetupStep> =
+        visibleSteps.filter { it != C07SetupStep.WELCOME && it != C07SetupStep.DONE }
 }
 
 /** Bounded in-process replay guard for Activity/notification redelivery. */
