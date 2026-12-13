@@ -325,6 +325,7 @@ class DeviceAttachmentRestoreRunnerTest {
         var live = true
         try {
             runPass(store, ensureActive = { if (!live) error("epoch retired") }) { id, offset, count ->
+                store.pulled += id
                 if (id == items[1].attachmentID) live = false
                 store.payloads.getValue(id).copyOfRange(offset, offset + count)
             }
