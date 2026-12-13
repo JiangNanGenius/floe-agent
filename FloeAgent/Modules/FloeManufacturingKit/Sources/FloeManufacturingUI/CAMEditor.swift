@@ -10,9 +10,12 @@ struct CAMEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var draft:ManufacturingStudy
     @State private var importing = false
+    @State private var readingMesh = false
+    @State private var meshSize: String?
     @State private var scale = 1.0
     @State private var problem = ""
     @State private var parameters:ParameterOwner?
+    @State private var confirmingRemoval = false
     private enum Route:Hashable { case tool(String),operation(String) }
     private struct ParameterOwner:Identifiable { let id = UUID(); let scope:ManufacturingParameterScope }
     init(study:ManufacturingStudy,directory:URL,apply:@escaping(ManufacturingStudy)->Void) {
@@ -24,7 +27,15 @@ struct CAMEditor: View {
         NavigationStack {
             List {
                 Section {
-                    Text(L("刀具库与工序按本工件保存。工序依列表顺序共用剩余材料。","Tools and operations belong to this workpiece. Operations share the remaining stock in list order.")).font(.caption).foregroundStyle(.secondary)
+                    LabeledContent(L("已启用工序","Enabled operations")) {
+                        Text("\(draft.cam?.enabledOperations.count ?? 0) / \(draft.cam?.operations.count ?? 0)").monospacedDigit()
+                    }
+                    if draft.cam?.operations.isEmpty == true {
+                        Label(L("添加工序后，点按工序设置刀具与尺寸。", "Add an operation, then tap it to set the tool and dimensions."), systemImage:"list.number")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else {
+                        Text(L("工序按顺序加工剩余材料。向右轻扫可启用、停用或复制。","Operations use the remaining stock in order. Swipe right to enable, disable or duplicate.")).font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 Section(L("刀具库","Tool library")) {
                     ForEach(draft.cam?.tools ?? []) { tool in
@@ -37,19 +48,39 @@ struct CAMEditor: View {
                     }.onDelete(perform:deleteTools)
                     Menu {
                         ForEach(["flatEndMill","ballNose","drill"],id:\.self) { kind in
-                            Button(toolKind(kind)) { draft.cam?.tools.append(.researchExample(kind:kind)) }
+                            Button(toolKind(kind)) { draft.cam?.tools.append(.researchExample(kind:kind)); problem = "" }
                         }
                     } label: { Label(L("添加刀具","Add tool"),systemImage:"plus") }.disabled((draft.cam?.tools.count ?? 0) >= 8).accessibilityIdentifier("cam.addTool")
                 }
                 Section(L("执行顺序","Operation order")) {
-                    ForEach(draft.cam?.operations ?? []) { op in
+                    ForEach(Array((draft.cam?.operations ?? []).enumerated()), id: \.element.id) { offset, op in
                         NavigationLink(value:Route.operation(op.id)) {
                             HStack {
-                                Image(systemName:op.enabled ? "checkmark.circle.fill":"circle").foregroundStyle(op.enabled ? Color.accentColor:.secondary)
-                                VStack(alignment:.leading,spacing:4) { Text(op.name); Text(strategyName(op.strategy)+" · "+(draft.cam?.tools.first { $0.id == op.toolID }?.name ?? op.toolID)).font(.caption).foregroundStyle(.secondary) }
+                                Text((offset + 1).formatted()).font(.subheadline.weight(.semibold)).monospacedDigit()
+                                    .frame(minWidth: 30, minHeight: 30)
+                                    .foregroundStyle(op.enabled ? Color.accentColor : .secondary)
+                                    .background((op.enabled ? Color.accentColor : .secondary).opacity(0.12), in: Circle())
+                                VStack(alignment:.leading,spacing:4) {
+                                    Text(op.name).strikethrough(!op.enabled)
+                                    if !op.enabled {
+                                        Text(L("已停用", "Disabled")).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Text(strategyName(op.strategy)+" · "+(draft.cam?.tools.first { $0.id == op.toolID }?.name ?? L("未选择刀具","No tool"))).font(.caption).foregroundStyle(.secondary)
+                                    if op.enabled, let message = op.setupHint(tools: draft.cam?.tools ?? [], hasMesh: draft.cam?.partMesh != nil) {
+                                        Label(message, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+                                    }
+                                }
                             }
                         }.accessibilityIdentifier("cam.operation."+op.id)
-                        .swipeActions(edge:.leading) { Button(L("复制","Duplicate")) { duplicate(op) }.tint(.teal) }
+                        .swipeActions(edge:.leading, allowsFullSwipe:false) {
+                            Button(op.enabled ? L("停用", "Disable") : L("启用", "Enable")) {
+                                if let index = draft.cam?.operations.firstIndex(where: { $0.id == op.id }) {
+                                    draft.cam?.operations[index].enabled.toggle()
+                                }
+                            }.tint(.indigo)
+                            Button(L("复制","Duplicate")) { duplicate(op) }.tint(.teal)
+                                .disabled((draft.cam?.operations.count ?? 0) >= 12)
+                        }
                     }.onMove { from,to in draft.cam?.operations.move(fromOffsets:from,toOffset:to) }
                     .onDelete { indices in draft.cam?.operations.remove(atOffsets:indices) }
                     Menu {
@@ -60,20 +91,47 @@ struct CAMEditor: View {
                 }
                 Section(L("曲面参考模型","Surface reference model")) {
                     if let mesh = draft.cam?.partMesh {
-                        LabeledContent(L("三角形","Triangles"),value:"\(mesh.triangles.count)")
-                        Button(L("移除参考网格","Remove reference mesh"),role:.destructive) { draft.cam?.partMesh = nil }
+                        if draft.source.documentID.hasPrefix("mesh:") {
+                            Label(String(draft.source.documentID.dropFirst(5)), systemImage: "cube")
+                                .lineLimit(2).truncationMode(.middle)
+                        }
+                        LabeledContent(L("三角面","Triangles"),value:mesh.triangles.count.formatted())
+                        if let meshSize {
+                            LabeledContent(L("尺寸 XYZ", "Size XYZ"), value: meshSize)
+                                .monospacedDigit().accessibilityIdentifier("cam.mesh.size")
+                        }
+                        Button(L("移除参考网格","Remove reference mesh"),role:.destructive) { draft.cam?.partMesh = nil; meshSize = nil }
                     }
                     Picker(L("文件长度单位","File length unit"),selection:$scale) { Text("mm").tag(1.0); Text("inch").tag(25.4); Text("m").tag(1000.0) }
-                    Button(L("导入 STL / OBJ","Import STL / OBJ"),systemImage:"folder") { importing = true }.accessibilityIdentifier("cam.importMesh")
-                    Text(L("保留模型坐标。文件不含可靠单位时按上方选择换算。OBJ 需已三角化。","Model coordinates are preserved. The selected unit controls conversion. OBJ faces must be triangulated.")).font(.caption).foregroundStyle(.secondary)
+                    Button(draft.cam?.partMesh == nil ? L("导入 STL / OBJ","Import STL / OBJ") : L("替换 STL / OBJ","Replace STL / OBJ"),systemImage:"folder") { importing = true }.accessibilityIdentifier("cam.importMesh")
+                    Text(L("单位只用于下次导入，保留模型坐标。限 32 MB，OBJ 需已三角化。","Units apply to the next import. Coordinates are preserved. Use a triangulated mesh up to 32 MB.")).font(.caption).foregroundStyle(.secondary)
                 }
                 Section {
-                    Button(L("移除 CAM 工序与刀具库","Remove CAM operations and library"),role:.destructive) {
-                        var edited = draft; edited.cam = nil
-                        do { try edited.validate(requireOperations:false); apply(edited); dismiss() } catch { problem = error.localizedDescription }
-                    }
+                    Button(L("移除 CAM 工序与刀具库","Remove CAM operations and library"),role:.destructive) { confirmingRemoval = true }
+                        .confirmationDialog(L("移除所有铣削工序、刀具和参考网格？","Remove all milling operations, tools and the reference mesh?"), isPresented: $confirmingRemoval, titleVisibility: .visible) {
+                            Button(L("移除","Remove"), role: .destructive) {
+                                var edited = draft; edited.cam = nil
+                                do { try edited.validate(requireOperations:false); apply(edited); dismiss() } catch { problem = error.localizedDescription }
+                            }
+                        }
                 }
-                if !problem.isEmpty { Section { Text(problem).foregroundStyle(.orange).font(.caption).textSelection(.enabled).accessibilityIdentifier("cam.error") } }
+            }
+            .disabled(readingMesh)
+            .overlay {
+                if readingMesh {
+                    ProgressView(L("正在读取网格", "Reading mesh"))
+                        .padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                }
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if !problem.isEmpty {
+                    HStack {
+                        Label(problem, systemImage: "exclamationmark.triangle").font(.callout).textSelection(.enabled).accessibilityIdentifier("cam.error")
+                        Spacer()
+                        Button { problem = "" } label: { Image(systemName: "xmark.circle.fill").frame(width:44,height:44) }
+                            .accessibilityLabel(L("关闭", "Close"))
+                    }.padding(.horizontal).background(.bar)
+                }
             }
             .navigationTitle(L("刀具与工序","Tools and operations"))
             .navigationDestination(for:Route.self) { route in
@@ -84,23 +142,40 @@ struct CAMEditor: View {
                     }
                 case .operation(let id):
                     if let index = draft.cam?.operations.firstIndex(where:{ $0.id == id }) {
-                        CAMOperationEditor(operation:operationBinding(index),tools:draft.cam?.tools ?? []) { parameters = .init(scope:.operation(id)) }
+                        CAMOperationEditor(operation:operationBinding(index),tools:draft.cam?.tools ?? [],hasMesh:draft.cam?.partMesh != nil) { parameters = .init(scope:.operation(id)) }
                     }
                 }
             }
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) { Button(L("取消","Cancel")) { dismiss() } }
-                ToolbarItem(placement:.primaryAction) { EditButton().accessibilityIdentifier("cam.reorder") }
+                ToolbarItem(placement:.primaryAction) { EditButton().disabled(readingMesh).accessibilityIdentifier("cam.reorder") }
                 ToolbarItem(placement:.confirmationAction) { Button(L("应用","Apply")) {
                     do {
                         var edited = draft
+                        if let cam = edited.cam {
+                            for operation in cam.enabledOperations {
+                                if let hint = operation.setupHint(tools: cam.tools, hasMesh: cam.partMesh != nil) {
+                                    problem = operation.name + " · " + hint
+                                    return
+                                }
+                            }
+                        }
                         if edited.cam?.tools.isEmpty == true && edited.cam?.operations.isEmpty == true && edited.cam?.partMesh == nil { edited.cam = nil }
                         try edited.validate(requireOperations:false); apply(edited); dismiss()
                     } catch { problem = error.localizedDescription }
-                }.accessibilityIdentifier("cam.apply") }
+                }.disabled(readingMesh).accessibilityIdentifier("cam.apply") }
             }
-            .fileImporter(isPresented:$importing,allowedContentTypes:[.data]) { result in
-                do { try importMesh(result.get()) } catch { problem = error.localizedDescription }
+            .fileImporter(isPresented:$importing,allowedContentTypes:[UTType(filenameExtension:"stl") ?? .data, UTType(filenameExtension:"obj") ?? .data]) { result in
+                switch result {
+                case .success(let url): importMesh(url)
+                case .failure(let error): problem = error.localizedDescription
+                }
+            }
+            .task(id: draft.cam?.partMesh == nil ? nil : draft.source.contentSHA256) {
+                guard let mesh = draft.cam?.partMesh else { meshSize = nil; return }
+                meshSize = nil
+                let size = await Task.detached(priority: .userInitiated) { Self.dimensions(mesh) }.value
+                if !Task.isCancelled { meshSize = size }
             }
             .sheet(item:$parameters) { owner in
                 ParameterEditor(study:draft,directory:directory,scope:owner.scope) { draft = $0 }
@@ -125,8 +200,12 @@ struct CAMEditor: View {
         draft.cam?.operations.insert(copy,at:index)
     }
     private func addOperation(_ strategy:String) {
-        guard let tools = draft.cam?.tools, let first = tools.first else { return }
-        let tool = tools.first { strategy == "drill" ? $0.kind == "drill" : $0.kind != "drill" } ?? first
+        guard let tool = draft.cam?.tools.first(where: { $0.supports(strategy: strategy) }) else {
+            problem = strategy == "drill" ? L("请先在刀具库添加钻头。", "Add a drill to the tool library first.") :
+                L("请先在刀具库添加平底铣刀或球头铣刀。", "Add a flat end mill or ball nose to the tool library first.")
+            return
+        }
+        problem = ""
         var op = ManufacturingCAM.Operation(name:strategyName(strategy),strategy:strategy,toolID:tool.id)
         op.frame = draft.machineSetup?.coordinateFrame ?? .init(originMM: [0,0,draft.stock.zMaxMM])
         if draft.machineSetup?.kind == .milling5AxisAC {
@@ -138,13 +217,42 @@ struct CAMEditor: View {
         if strategy == "drill" { op.holesUVMM = [[0,0]] }
         draft.cam?.operations.append(op)
     }
-    private func importMesh(_ url:URL) throws {
+    private nonisolated static func dimensions(_ mesh: ManufacturingCAM.Mesh) -> String? {
+        guard let first = mesh.vertices.first, first.count == 3 else { return nil }
+        var low = first, high = first
+        for point in mesh.vertices {
+            guard point.count == 3 else { return nil }
+            for i in 0..<3 { low[i] = min(low[i], point[i]); high[i] = max(high[i], point[i]) }
+        }
+        return (0..<3).map { (high[$0] - low[$0]).formatted(.number.precision(.fractionLength(0...3))) }
+            .joined(separator: " × ") + " mm"
+    }
+    private nonisolated static func readMesh(_ url: URL, scale: Double) throws -> ManufacturingMeshImport.Imported {
         let access = url.startAccessingSecurityScopedResource(); defer { if access { url.stopAccessingSecurityScopedResource() } }
         guard (try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? Int.max) <= 32_000_000 else { throw ManufacturingError.invalid("mesh file budget") }
-        let imported = try ManufacturingMeshImport.read(Data(contentsOf:url),extension:url.pathExtension,scaleToMM:scale)
-        draft.cam?.partMesh = imported.mesh
-        draft.source = .init(documentID:"mesh:"+url.lastPathComponent,revision:draft.source.revision+1,contentSHA256:ManufacturingStudy.digest(Data((imported.contentSHA256+";scaleToMM=\(scale)").utf8)))
-        problem = ""
+        return try ManufacturingMeshImport.read(Data(contentsOf:url),extension:url.pathExtension,scaleToMM:scale)
+    }
+    private func importMesh(_ url: URL) {
+        guard !readingMesh else { return }
+        let unit = scale
+        readingMesh = true; problem = ""
+        Task {
+            defer { readingMesh = false }
+            do {
+                let imported = try await Task.detached(priority: .userInitiated) { try Self.readMesh(url, scale: unit) }.value
+                draft.cam?.partMesh = imported.mesh
+                let digest = ManufacturingStudy.digest(Data((imported.contentSHA256+";scaleToMM=\(unit)").utf8))
+                draft.source = .init(documentID:"mesh:"+url.lastPathComponent,revision:draft.source.revision+1,contentSHA256:digest)
+            } catch ManufacturingError.invalid(let reason) {
+                if reason.contains("budget") || reason.contains("input size") {
+                    problem = L("请将网格精简到 32 MB、12 万个顶点和 18 万个三角面以内。","Reduce the mesh to 32 MB, 120,000 vertices and 180,000 triangles or fewer.")
+                } else if reason.contains("coordinate") {
+                    problem = L("坐标无效。请检查文件单位和模型位置。","Invalid coordinates. Check file units and model position.")
+                } else {
+                    problem = L("无法读取网格。请检查三角面是否完整，移除退化面后重新导出 STL 或 OBJ。","Couldn’t read the mesh. Check for missing or degenerate triangles and export STL or OBJ again.")
+                }
+            } catch { problem = error.localizedDescription }
+        }
     }
 }
 

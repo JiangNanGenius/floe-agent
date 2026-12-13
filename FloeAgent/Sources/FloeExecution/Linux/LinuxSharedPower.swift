@@ -10,6 +10,9 @@ public enum LinuxSharedMachinePhase: String, Sendable, Codable {
 
 /// The physical boot is shared even if no project has attached yet.
 public struct LinuxSharedStartupStatus: Sendable, Codable, Equatable {
+    /// A wake-up only. Readers recheck their own service for a live attempt.
+    public static let activityChanged = Notification.Name("Floe.LinuxSharedStartup.activityChanged")
+
     public var attempt: Int?
     public var compatibilityMode: Bool
     public var waitingForSlowBoot: Bool
@@ -26,6 +29,17 @@ public struct LinuxSharedStartupStatus: Sendable, Codable, Equatable {
         self.progress = progress
         self.elapsedSeconds = elapsedSeconds
         self.failure = failure
+    }
+}
+
+/// Ephemeral presentation state. Never serialized with machine state or tool results.
+public struct LinuxStartupSnapshot: Sendable, Equatable {
+    public let runID: UUID
+    public let status: LinuxSharedStartupStatus
+    let origins: Set<ToolProgressOrigin>
+
+    public func isWaiting(runID: UUID, callID: String, toolName: String) -> Bool {
+        self.runID == runID && origins.contains { $0.callID == callID && $0.toolName == toolName }
     }
 }
 

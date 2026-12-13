@@ -363,6 +363,11 @@ struct ThreadEventView: View {
                 runID: event.runID, callID: payload["callID"] ?? payload["id"]),
             detailExpansion: toolDetailExpansion)
         #if canImport(UIKit)
+        if event.kind == .toolRequest, isLive, !toolRequestIsWaiting, toolRequestResultEvent == nil,
+           status == "running" || status == "executingTool",
+           let callID = payload["callID"] ?? payload["id"] {
+            card.startupRow = LinuxToolStartupRow(runID: event.runID, callID: callID, toolName: card.name)
+        }
         card.gitHubSource = gitHubSource(payload: payload)
         #endif
         #if FLOE_UNIFIED_MAC

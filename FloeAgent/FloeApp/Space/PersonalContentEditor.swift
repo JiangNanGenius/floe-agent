@@ -399,6 +399,8 @@ struct PersonalContentEditor: View {
         .ignoresSafeArea(.keyboard, edges: canvasKeyboardEdges)
     }
     private var editorTitle: String {
+        // Biology owns a bounded project heading within its sidebar or compact header.
+        if record.kind == .biology { return "" }
         if let content, case .music(let session) = content { return session.document.name }
         return record.title
     }

@@ -20,6 +20,7 @@ let package = Package(
         .target(name: "FloeChemistryEngine", dependencies: ["FloeChemistryCore", "FloeChemistryWorkerResources", .product(name: "FloeChemistryNative", package: "FloeChemistryNative"),
             .product(name: "FloeMoleculePreviewNative", package: "FloeMoleculePreviewNative")]),
         .target(name: "FloeChemistryUI", dependencies: ["FloeChemistryCore", "FloeChemistryEngine", .product(name: "FloeChemistrySketch", package: "FloeChemistrySketch")]),
+        .testTarget(name: "FloeChemistryUITests", dependencies: ["FloeChemistryUI", "FloeChemistryCore"]),
         .testTarget(name: "FloeChemistryCoreTests", dependencies: ["FloeChemistryCore"]),
         .testTarget(name: "FloeChemistryEngineTests", dependencies: ["FloeChemistryEngine", "FloeChemistryCore",
             .product(name: "FloeMoleculePreviewNative", package: "FloeMoleculePreviewNative")])

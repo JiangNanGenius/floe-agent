@@ -19,6 +19,10 @@ pipe and pending publications while all workers are quiet. It verifies:
   progress without writing to the readiness pipe.
 - Pending requests from four vCPUs advance in round-robin order. Requests
   that are already serviced or completed do not participate.
+- A second device request published by a real worker during the unlocked
+  board tick reaches its reply before the next readiness wait. The test
+  forces this ordering with the scheduler mutex and checks the poll boundary
+  directly. A wake byte left in the pipe cannot mask the regression.
 
 Success prints `ARM64_IRQ_PUBLICATION_OK`. The original implementation fails
 the first no-op publication assertion. This is a notification-path regression,

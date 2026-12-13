@@ -21,6 +21,7 @@ import FloeCAD
 import FloeCanvasUI
 import FloeDiagramUI
 import FloeBiologyUI
+import FloeChemistryUI
 import FloeElectronicsUI
 import FloeManufacturingUI
 import FloeGameDeveloperUI
@@ -141,6 +142,7 @@ struct FloeAgentApp: App {
         CanvasStrings.localizer = catalog
         FloeDiagramUIStrings.localizer = bilingual
         FloeBiologyUIStrings.localizer = bilingual
+        ChemistryUIStrings.localizer = bilingual
         FloeElectronicsUIStrings.localizer = bilingual
         FloeManufacturingUIStrings.localizer = bilingual
         GameDeveloperStrings.localizer = bilingual
@@ -284,6 +286,7 @@ struct FloeAgentApp: App {
             RootView(entryBeforeAgreement: entryBeforeAgreement)
             #endif
         }
+            .background(LinuxStartupSceneMonitor().allowsHitTesting(false))
             .environmentObject(environment)
             .environment(\.gameIDERunExtensionProvider,
                          GameIDERunExtensionProvider(environment: environment))

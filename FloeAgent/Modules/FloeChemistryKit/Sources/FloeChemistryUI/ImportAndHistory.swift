@@ -102,25 +102,32 @@ public enum ChemistryExamples {
     @State private var recoveries: [ChemistryDrawingRecovery] = []
     var body: some View {
         NavigationStack {
-            List {
-            if !recoveries.isEmpty {
-                Section(chemistryText("Unsaved drawings", "未提交的绘图")) {
-                    ForEach(recoveries) { draft in
-                        Button(chemistryText("Recover a copy", "恢复为副本") + " · " + draft.object.title) {
-                            Task { await state.perform { state.selectedID = try await state.service.recoverDrawing(state.projectID, recoveryID: draft.id).id }; if state.error == nil { dismiss() } }
+            Group {
+                if history.isEmpty && recoveries.isEmpty {
+                    ContentUnavailableView(chemistryText("No history yet", "还没有历史版本"), systemImage: "clock.arrow.circlepath",
+                        description: Text(chemistryText("Saved versions and recoverable drawings will appear here.", "保存的版本和可恢复的绘图会显示在这里。")))
+                } else {
+                    List {
+                        if !recoveries.isEmpty {
+                            Section(chemistryText("Unsaved drawings", "未提交的绘图")) {
+                                ForEach(recoveries) { draft in
+                                    Button(chemistryText("Recover a copy", "恢复为副本") + " · " + draft.object.title) {
+                                        Task { await state.perform { state.selectedID = try await state.service.recoverDrawing(state.projectID, recoveryID: draft.id).id }; if state.error == nil { dismiss() } }
+                                    }
+                                }
+                            }
+                        }
+                        Section(chemistryText("Saved versions", "历史版本")) {
+                            ForEach(history, id: \.digest) { item in
+                                Button(chemistryText("Restore revision", "恢复版本") + " \(item.revision)") {
+                                    Task { await state.perform {
+                                        _ = try await state.service.restore(item, expectedRevision: state.project?.revision ?? 0)
+                                    }; if state.error == nil { dismiss() } }
+                                }.disabled(state.busy || state.project?.runs.contains(where: { [.queued, .running].contains($0.status) }) == true)
+                            }
                         }
                     }
                 }
-            }
-            Section(chemistryText("Saved versions", "历史版本")) {
-            ForEach(history, id: \.digest) { item in
-                Button(chemistryText("Restore revision", "恢复版本") + " \(item.revision)") {
-                    Task { await state.perform {
-                        _ = try await state.service.restore(item, expectedRevision: state.project?.revision ?? 0)
-                    }; if state.error == nil { dismiss() } }
-                }.disabled(state.busy || state.project?.runs.contains(where: { [.queued, .running].contains($0.status) }) == true)
-            }
-            }
             }
             .navigationTitle(chemistryText("History", "历史版本"))
             .toolbar { Button(chemistryText("Done", "完成")) { dismiss() } }

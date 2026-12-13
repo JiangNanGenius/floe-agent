@@ -548,6 +548,9 @@ struct FloeCADEditorView: View {
     var canvasActions: CADCanvasActions? = nil
     /// Default preserves the complete 3D workbench; the 2D entrance limits chrome.
     var draftingOnly = false
+    #if canImport(RealityKit) && canImport(UIKit)
+    var modePicker: CADWorkbenchModePicker? = nil
+    #endif
 
     /// E31-R3: one units prompt instance. It carries the manual import
     /// operation that produced the probe so the apply cannot land over a
@@ -1870,14 +1873,6 @@ struct FloeCADEditorView: View {
                 // CommandShortcutsView for why the shortcuts ride on buttons.
                 CommandShortcutsView(viewModel: viewModel, draftingOnly: draftingOnly)
             }
-            .overlay {
-                // Command Search (spec §8.4). An overlay rather than a sheet:
-                // it must be openable from anywhere, and two sheets cannot be
-                // up at once.
-                if viewModel.commandSearchActive {
-                    CommandSearchView(viewModel: viewModel, draftingOnly: draftingOnly)
-                }
-            }
             .overlay(alignment: settings.paletteOnRight ? .leading : .trailing) {
                 if viewModel.mode.isSketching, !viewModel.sketchTransformActive, !viewModel.isPickingSymmetryAxis {
                     SketchConstraintRail(viewModel: viewModel)
@@ -1927,6 +1922,27 @@ struct FloeCADEditorView: View {
             }
         )
         let panelSurface = AnyView(gizmoSurface
+            .overlay {
+                #if canImport(RealityKit) && canImport(UIKit)
+                if horizontalSizeClass != .compact, let modePicker {
+                    GeometryReader { viewport in
+                        // Use the same measured, unobscured region as the palette.
+                        if let insets = CADToolPaletteLayout.contentInsets(
+                            viewportFrame: viewport.frame(in: .global),
+                            contentFrame: paletteContentFrame
+                        ) {
+                            let cubeWidth = OrientationCube.trailingInset + OrientationCube.sizePoints
+                            modePicker
+                                .padding(6)
+                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                                .padding(.top, insets.top + 8)
+                                .padding(.trailing, insets.trailing + (showItemsPanel ? 318 : cubeWidth) + 8)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                        }
+                    }
+                }
+                #endif
+            }
             .overlay(alignment: .topTrailing) {
                 // Items Manager sidebar (spec §11).
                 if showItemsPanel {
@@ -2430,7 +2446,7 @@ struct FloeCADEditorView: View {
                     Button {
                         viewModel.fitView()
                     } label: {
-                        Label("Fit View", systemImage: "arrow.up.left.and.arrow.down.right")
+                        Label(FloeCADStrings.text("cad.cmd.view.fit", "Fit View"), systemImage: "arrow.up.left.and.arrow.down.right")
                     }
 
                     // Views popover (spec §7.3): standard views + projection,
@@ -2592,7 +2608,7 @@ struct FloeCADEditorView: View {
                     Button {
                         viewModel.openCommandSearch()
                     } label: {
-                        Label("Command Search", systemImage: "magnifyingglass")
+                        Label(FloeCADStrings.text("cad.cmd.app.commandSearch", "Command Search"), systemImage: "magnifyingglass")
                     }
                     .accessibilityIdentifier("CommandSearchButton")
 
@@ -2677,7 +2693,16 @@ struct FloeCADEditorView: View {
     /// (reachable by test and thumb) and every other action lives in one
     /// explicit overflow menu — no action is silently dropped by bar overflow.
     @ViewBuilder
-    private func compactToolbarItems(_ viewModel: EditorViewModel) -> some View {
+    private func compactToolbarItems(_ viewModel: EditorViewModel, showSearch: Bool) -> some View {
+        if showSearch {
+            Button { viewModel.openCommandSearch() } label: {
+                Image(systemName: "magnifyingglass")
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel(FloeCADStrings.text("cad.cmd.app.commandSearch", "Command Search"))
+            .accessibilityIdentifier("CommandSearchButton")
+        }
         if !draftingOnly {
         Button {
             showWorkbenchTools = true
@@ -2688,16 +2713,24 @@ struct FloeCADEditorView: View {
             }
             .frame(width: 44, height: 44)
             .contentShape(Rectangle())
-            .accessibilityLabel("CAD Tools")
+            .accessibilityLabel(FloeCADStrings.text("cad.workbench.tools", "CAD Tools"))
         }
         .accessibilityIdentifier("CADWorkbenchToolsButton")
         }
 
         Menu {
+            if !showSearch {
+                Button {
+                    viewModel.openCommandSearch()
+                } label: {
+                    Label(FloeCADStrings.text("cad.cmd.app.commandSearch", "Command Search"), systemImage: "magnifyingglass")
+                }
+                .accessibilityIdentifier("CommandSearchButton")
+            }
             Button {
                 viewModel.fitView()
             } label: {
-                Label("Fit View", systemImage: "arrow.up.left.and.arrow.down.right")
+                Label(FloeCADStrings.text("cad.cmd.view.fit", "Fit View"), systemImage: "arrow.up.left.and.arrow.down.right")
             }
             Button {
                 showSettings = true
@@ -2808,11 +2841,6 @@ struct FloeCADEditorView: View {
                 }
                 .disabled(isCanvasActionRunning)
             }
-            Button {
-                viewModel.openCommandSearch()
-            } label: {
-                Label("Command Search", systemImage: "magnifyingglass")
-            }
         } label: {
             ZStack {
                 Color.clear
@@ -2820,7 +2848,7 @@ struct FloeCADEditorView: View {
             }
             .frame(width: 44, height: 44)
             .contentShape(Rectangle())
-            .accessibilityLabel("More")
+            .accessibilityLabel(FloeCADStrings.text("cad.ui.common.more", "More"))
         }
         .accessibilityIdentifier("CADCompactMoreMenu")
     }
@@ -2829,7 +2857,7 @@ struct FloeCADEditorView: View {
     /// entry and the explicit action menu, each a 44pt target. The navigation
     /// bar's automatic overflow is never relied on for these.
     @ViewBuilder
-    private func compactControlStrip(_ viewModel: EditorViewModel) -> some View {
+    private func compactControlStrip(_ viewModel: EditorViewModel, width: CGFloat) -> some View {
         HStack(spacing: 4) {
             Button {
                 viewModel.undo()
@@ -2840,7 +2868,7 @@ struct FloeCADEditorView: View {
                 }
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
-                .accessibilityLabel("Undo")
+                .accessibilityLabel(FloeCADStrings.text("cad.ui.common.undo", "Undo"))
             }
             .disabled(!viewModel.session.undoStack.canUndo && !viewModel.hasPendingRectangle)
             .accessibilityIdentifier("UndoButton")
@@ -2854,14 +2882,21 @@ struct FloeCADEditorView: View {
                 }
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
-                .accessibilityLabel("Redo")
+                .accessibilityLabel(FloeCADStrings.text("cad.ui.common.redo", "Redo"))
             }
             .disabled(!viewModel.session.undoStack.canRedo)
             .accessibilityIdentifier("RedoButton")
 
             Spacer(minLength: 0)
-
-            compactToolbarItems(viewModel)
+            #if canImport(RealityKit) && canImport(UIKit)
+            if let modePicker {
+                modePicker
+                Spacer(minLength: 0)
+            }
+            #endif
+            // Five 44pt actions, the 112pt icon picker, gaps and edge padding.
+            // Narrower layouts retain the search action in the existing menu.
+            compactToolbarItems(viewModel, showSearch: width >= 376 && !draftingOnly)
         }
         .padding(.horizontal, 8)
         .frame(maxWidth: .infinity)
@@ -3089,7 +3124,10 @@ struct FloeCADEditorView: View {
             // content where they are always visible and tappable at 44pt.
             .safeAreaInset(edge: .top, spacing: 0) {
                 if horizontalSizeClass == .compact {
-                    compactControlStrip(viewModel)
+                    GeometryReader { strip in
+                        compactControlStrip(viewModel, width: strip.size.width)
+                    }
+                    .frame(height: 44)
                 }
             }
             .safeAreaInset(edge: .bottom) {
@@ -3110,6 +3148,13 @@ struct FloeCADEditorView: View {
             // input; container safe areas and compact chrome stay intact.
             .ignoresSafeArea(.keyboard, edges: keyboardAvoidanceEnabled ? [] : .bottom)
             .cadCanvasLayoutObservation("content")
+            // Search owns taps and keyboard avoidance above the entire editor,
+            // including floating panels, the tool rail and the compact strip.
+            .overlay {
+                if viewModel.commandSearchActive {
+                    CommandSearchView(viewModel: viewModel, draftingOnly: draftingOnly)
+                }
+            }
             // ONE importer for every Import-menu entry (see `ImportRequest`).
             .fileImporter(
                 isPresented: $showImporter,

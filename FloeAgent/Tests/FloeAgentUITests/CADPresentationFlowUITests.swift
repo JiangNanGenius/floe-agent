@@ -106,6 +106,30 @@ final class CADBackgroundOwnershipFlowUITests: XCTestCase {
 
 @MainActor
 final class CADPresentationFlowUITests: XCTestCase {
+    func testCommandBrowserListsCommandsBeforeTypingAndReturnsToEditor() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US",
+                               "-ui-testing", "--ui-test-cad-fixture", "--ui-test-cad-uninstanced"]
+        app.launch()
+        defer { app.terminate() }
+        let search = app.buttons["CommandSearchButton"]
+        XCTAssertTrue(search.waitForExistence(timeout: 30))
+        search.tap()
+        XCTAssertTrue(app.textFields["CommandSearchField"].waitForExistence(timeout: 10))
+        let results = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'CommandResult-'"))
+        XCTAssertTrue(results.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(results.firstMatch.isHittable)
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = "CAD-command-browser"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        app.buttons["CommandSearchClose"].tap()
+        XCTAssertTrue(app.textFields["CommandSearchField"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(search.isHittable)
+    }
+
     func testOfflineStillUsesNativeOptionsAndRendersPreview() throws {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .landscapeLeft

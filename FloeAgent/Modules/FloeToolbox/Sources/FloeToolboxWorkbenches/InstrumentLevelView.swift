@@ -85,7 +85,7 @@ import UIKit
             ScrollView {
                 VStack(spacing: 12) {
                     if phoneLandscape {
-                        phoneDashboard(gaugeHeight: min(156, max(84, geometry.size.height - 100)))
+                        phoneDashboard(gaugeHeight: min(210, max(84, geometry.size.height - 96)))
                     } else {
                         instrumentPanel(wide: wide, visualHeight: visualHeight)
                     }
@@ -197,19 +197,31 @@ import UIKit
                 bubblePanel.frame(maxWidth: .infinity).frame(height: gaugeHeight)
                 VStack(spacing: 6) {
                     mainReading(size: min(mainReadingSize, 58))
-                    if displayMode == .dualAxis { HStack(spacing: 16) { axisReadouts } }
-                    HStack(spacing: 12) {
+                    if displayMode == .dualAxis {
+                        HStack(spacing: 12) {
+                            axisReadouts
+                        }
+                    }
+                    HStack(spacing: 8) {
                         zeroButton
+                        Button(action: toggleLock) {
+                            Label(lockTitle, systemImage: locked ? "lock.open.fill" : "lock.fill")
+                                .labelStyle(.iconOnly)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .disabled(!available || (!locked && mainAngle == nil))
+                        .accessibilityIdentifier("toolbox.level.lock")
                         Menu {
                             Button(pauseTitle, systemImage: running ? "pause.fill" : "play.fill", action: togglePause)
                                 .disabled(!available || locked)
-                            Button(lockTitle, systemImage: locked ? "lock.open.fill" : "lock.fill", action: toggleLock)
-                                .disabled(!available || (!locked && mainAngle == nil))
+                                .accessibilityIdentifier("toolbox.level.pause")
                             if session.levelReference != nil {
                                 Button(workbenchText("恢复绝对读数", "Restore absolute reading", locale), systemImage: "xmark.circle") {
                                     session.clearLevelReference()
                                 }
                                 .disabled(locked)
+                                .accessibilityIdentifier("toolbox.level.clear")
                             }
                         } label: {
                             Label(workbenchText("更多水平仪操作", "More level controls", locale), systemImage: "ellipsis.circle")
@@ -221,8 +233,9 @@ import UIKit
                 }
                 .frame(maxWidth: .infinity)
             }
-            stateNote.multilineTextAlignment(.center)
-            rotationNotice
+            stateNote
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -244,12 +257,11 @@ import UIKit
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                 controls
-                if phonePresentation == nil && window.requestFailed {
+                if showsManualOrientationControl && window.requestFailed {
                     Text(workbenchText("此窗口暂时无法旋转。请尝试旋转设备。", "This window could not rotate. Try turning your device.", locale))
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
-                rotationNotice
             }
         }
         .frame(maxWidth: .infinity)
@@ -267,17 +279,6 @@ import UIKit
                 HStack(spacing: 8) { calibrationButtons }.fixedSize(horizontal: true, vertical: false)
                 VStack(spacing: 8) { calibrationButtons }
             }
-        }
-    }
-
-    @ViewBuilder private var rotationNotice: some View {
-        if let phonePresentation, phonePresentation.failed {
-            Text(workbenchText("暂时无法横屏，仍可测量。", "Landscape is unavailable. You can keep measuring.", locale))
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-            Button(workbenchText("重试横屏", "Retry landscape", locale), systemImage: "iphone.landscape", action: phonePresentation.retry)
-                .frame(minHeight: 44)
-                .accessibilityIdentifier("toolbox.level.retryRotation")
         }
     }
 
@@ -365,6 +366,8 @@ import UIKit
                 Text(value).font(.system(.largeTitle, design: .rounded).weight(.medium))
             }
             .monospacedDigit()
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
             .foregroundStyle(mainAngle.map { _ in level ? Color.green : Color.primary } ?? .secondary)
             .accessibilityLabel(Text(title))
             .accessibilityValue(Text(mainAngle.map { angle in
@@ -385,10 +388,11 @@ import UIKit
     private func axisReadout(title: String, value: Double?) -> some View {
         VStack(spacing: 4) {
             Text(title).font(.subheadline).foregroundStyle(.secondary)
+                .lineLimit(1).minimumScaleFactor(0.8)
             Text(value.map { String(format: "%+.1f°", $0) } ?? "—")
                 .font(.title3.weight(.medium))
                 .monospacedDigit()
-                .fixedSize(horizontal: false, vertical: true)
+                .lineLimit(1).minimumScaleFactor(0.75)
                 .foregroundStyle(value.map { _ in level ? Color.green : Color.primary } ?? .secondary)
         }
         .accessibilityLabel(Text(title))
@@ -398,16 +402,22 @@ import UIKit
         } ?? workbenchText("无读数", "No reading", locale)))
     }
 
+    /// iPad keeps its manual split/portrait toggle; iPhone Level enters landscape
+    /// automatically and never exposes a manual rotate or retry-rotation control.
+    private var showsManualOrientationControl: Bool {
+        phonePresentation == nil && UIDevice.current.userInterfaceIdiom == .pad
+    }
+
     private var controls: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
-                if phonePresentation == nil { orientationButton }
+                if showsManualOrientationControl { orientationButton }
                 lockButton
                 pauseButton
             }
             .fixedSize(horizontal: true, vertical: false)
             VStack(spacing: 8) {
-                if phonePresentation == nil { orientationButton }
+                if showsManualOrientationControl { orientationButton }
                 lockButton
                 pauseButton
             }
@@ -597,20 +607,48 @@ private final class LevelWindowOrientation {
     }
 }
 
-/// The phone's full-screen level owns a landscape mask only in its presenting
-/// window scene. Keep the source window and the cover's lifetime independent.
+private extension ToolboxLevelRotationPolicy.Orientation {
+    init(_ orientation: UIInterfaceOrientation) {
+        switch orientation {
+        case .portrait: self = .portrait
+        case .portraitUpsideDown: self = .portraitUpsideDown
+        case .landscapeLeft: self = .landscapeLeft
+        case .landscapeRight: self = .landscapeRight
+        default: self = .unknown
+        }
+    }
+
+    var interfaceOrientation: UIInterfaceOrientation {
+        switch self {
+        case .unknown: return .unknown
+        case .portrait: return .portrait
+        case .portraitUpsideDown: return .portraitUpsideDown
+        case .landscapeLeft: return .landscapeLeft
+        case .landscapeRight: return .landscapeRight
+        }
+    }
+
+    var mask: UIInterfaceOrientationMask {
+        self == .unknown ? .portrait : UIInterfaceOrientationMask(rawValue: 1 << interfaceOrientation.rawValue)
+    }
+}
+
+/// The phone's full-screen level owns a landscape mask only while it is actively
+/// entering or holding landscape in its presenting window scene. On exit, page
+/// switch or denied rotation it releases the mask and restores the original policy.
 @MainActor @Observable
 public final class ToolboxLevelPhonePresentation {
-    private enum Phase { case idle, waiting, landscape, unavailable }
     private static let owners = NSMapTable<UIWindowScene, ToolboxLevelPhonePresentation>.weakToWeakObjects()
+    private var policy = ToolboxLevelRotationPolicy(allowsPortraitUpsideDown: false)
     private weak var sourceScene: UIWindowScene?
     private weak var coverScene: UIWindowScene?
     private weak var presentationScene: UIWindowScene?
-    private var original: UIInterfaceOrientation = .unknown
-    private var phase = Phase.idle
-    private var coverVisible = false
     private var requestID: UUID?
-    private var timeout: Task<Void, Never>?
+    private var fallbackTask: Task<Void, Never>?
+    private var restoreTask: Task<Void, Never>?
+    private var restoreCheckCount = 0
+    private var presentationID = UUID()
+    private let maximumRestoreChecks = 4
 
     public init() {}
 
@@ -626,108 +664,163 @@ public final class ToolboxLevelPhonePresentation {
     }
 
     public func prepare() {
-        guard phase == .idle else { return }
-        presentationScene = sourceScene
-        original = sourceScene?.effectiveGeometry.interfaceOrientation ?? .unknown
-        phase = .waiting
+        let origin = sourceScene?.effectiveGeometry.interfaceOrientation ?? .unknown
+        let effects = policy.prepare(original: .init(origin))
+        guard !effects.isEmpty else { return }
+        restoreCheckCount = 0
+        presentationID = UUID()
+        if policy.phase == .requesting { presentationScene = sourceScene }
+        apply(effects)
     }
 
-    fileprivate var waiting: Bool { phase == .waiting }
-    fileprivate var failed: Bool { phase == .unavailable }
+    fileprivate var waiting: Bool { policy.isWaiting }
 
     fileprivate func appeared() {
-        coverVisible = true
+        apply(policy.coverAppeared())
         requestIfReady()
     }
 
     fileprivate func updateCover(_ scene: UIWindowScene?, _ orientation: UIInterfaceOrientation) {
         coverScene = scene
-        guard let scene, phase != .idle else { return }
-        if presentationScene == nil {
-            presentationScene = scene
-            original = orientation
-        }
+        guard let scene, policy.phase != .idle, policy.phase != .restoring else { return }
+        if presentationScene == nil { presentationScene = scene }
         guard scene === presentationScene else { return }
-        if original == .unknown, requestID == nil, orientation != .unknown { original = orientation }
-        if coverVisible, orientation.isLandscape {
-            cancelRequest()
-            phase = .landscape
-            claimMask(in: scene)
-        } else if phase == .landscape && orientation.isPortrait {
-            phase = .unavailable
-            releaseMask(in: scene)
-        } else {
-            requestIfReady()
-        }
-    }
-
-    fileprivate func retry() {
-        guard phase == .unavailable else { return }
-        phase = .waiting
-        requestIfReady()
+        apply(policy.sceneUpdated(orientation: .init(orientation),
+                                  isActive: scene.activationState == .foregroundActive,
+                                  supportsAutoLandscape: scene.traitCollection.userInterfaceIdiom == .phone))
     }
 
     fileprivate func requestIfReady() {
-        guard coverVisible, phase == .waiting, requestID == nil,
-              let scene = presentationScene, coverScene === scene,
-              scene.activationState == .foregroundActive else { return }
-        let orientation = scene.effectiveGeometry.interfaceOrientation
-        if original == .unknown { original = orientation }
-        claimMask(in: scene)
-        if orientation.isLandscape {
-            phase = .landscape
-            return
-        }
-        let id = UUID()
-        requestID = id
-        timeout = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(3))
-            guard !Task.isCancelled else { return }
-            self?.resolveRequest(id)
-        }
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape)) { [weak self] _ in
-            Task { @MainActor in self?.resolveRequest(id) }
-        }
-    }
-
-    private func resolveRequest(_ id: UUID) {
-        guard requestID == id, phase == .waiting, let scene = presentationScene else { return }
-        cancelRequest()
-        if scene.effectiveGeometry.interfaceOrientation.isLandscape {
-            phase = .landscape
-        } else {
-            phase = .unavailable
-            releaseMask(in: scene)
-        }
+        guard let scene = presentationScene, coverScene === scene else { return }
+        apply(policy.sceneUpdated(orientation: .init(scene.effectiveGeometry.interfaceOrientation),
+                                  isActive: scene.activationState == .foregroundActive,
+                                  supportsAutoLandscape: scene.traitCollection.userInterfaceIdiom == .phone))
     }
 
     public func finish() {
-        guard phase != .idle else { return }
-        let wasRequesting = requestID != nil
-        cancelRequest()
-        coverVisible = false
-        phase = .idle
-        let restore = original == .unknown ? .portrait : original
-        original = .unknown
-        coverScene = nil
-        guard let scene = presentationScene else { return }
-        presentationScene = nil
-        let owner = Self.owners.object(forKey: scene)
-        guard owner == nil || owner === self else { return }
-        releaseMask(in: scene)
-        if wasRequesting || scene.effectiveGeometry.interfaceOrientation != restore {
-            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .init(rawValue: 1 << restore.rawValue)))
+        if policy.phase != .restoring { restoreCheckCount = 0 }
+        let effects = policy.finish()
+        apply(effects)
+        if policy.phase == .idle {
+            presentationScene = nil
+            coverScene = nil
         }
     }
 
-    private func cancelRequest() {
-        timeout?.cancel()
-        timeout = nil
+    private func apply(_ effects: [ToolboxLevelRotationPolicy.Effect]) {
+        for effect in effects {
+            switch effect {
+            case .cancelRequestFallback:
+                cancelRequestFallback()
+            case .cancelRestoreCheck:
+                cancelRestoreCheck()
+            case .claimLandscapeMask:
+                if let scene = presentationScene { claimMask(in: scene) }
+            case .releaseMask:
+                if let scene = presentationScene { releaseMask(in: scene) }
+                if let coverScene, coverScene !== presentationScene { releaseMask(in: coverScene) }
+            case .requestLandscape:
+                requestLandscape()
+            case .restore(let target):
+                restore(to: target)
+            case .scheduleRequestFallback:
+                scheduleRequestFallback()
+            case .scheduleRestoreCompletion:
+                scheduleRestoreCompletion()
+            }
+        }
+    }
+
+    private func requestLandscape() {
+        guard let scene = presentationScene, requestID == nil else { return }
+        let id = UUID()
+        requestID = id
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape)) { [weak self] _ in
+            Task { @MainActor in self?.settleRequest(id) }
+        }
+    }
+
+    private func settleRequest(_ id: UUID) {
+        guard requestID == id else { return }
         requestID = nil
+        let current = presentationScene?.effectiveGeometry.interfaceOrientation ?? .unknown
+        apply(policy.landscapeRequestSettled(current: .init(current)))
+    }
+
+    private func scheduleRequestFallback() {
+        fallbackTask?.cancel()
+        fallbackTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1.2))
+            guard !Task.isCancelled, let self, self.policy.isWaiting else { return }
+            let current = self.presentationScene?.effectiveGeometry.interfaceOrientation ?? .unknown
+            self.apply(self.policy.landscapeRequestSettled(current: .init(current)))
+        }
+    }
+
+    private func restore(to target: ToolboxLevelRotationPolicy.Orientation) {
+        guard policy.phase == .restoring else { return }
+        restoreCheckCount += 1
+        guard restoreCheckCount <= maximumRestoreChecks else {
+            policy.restoreDidSettle()
+            presentationScene = nil
+            coverScene = nil
+            return
+        }
+        guard let scene = presentationScene ?? coverScene ?? sourceScene else { return }
+        let id = presentationID
+        Self.invalidateControllers(in: scene)
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: target.mask)) { [weak self] _ in
+            // A geometry update issued while the full-screen cover is still
+            // dismissing can be rejected; retry once the transition settles.
+            Task { @MainActor in
+                guard let self, self.presentationID == id, self.policy.phase == .restoring else { return }
+                self.scheduleRestoreCompletion(delay: .milliseconds(250))
+            }
+        }
+    }
+
+    private func scheduleRestoreCompletion(delay: Duration = .milliseconds(450)) {
+        guard policy.phase == .restoring else { return }
+        guard restoreCheckCount < maximumRestoreChecks else {
+            policy.restoreDidSettle()
+            presentationScene = nil
+            coverScene = nil
+            return
+        }
+        restoreTask?.cancel()
+        restoreTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self, self.policy.phase == .restoring else { return }
+            let scene = self.presentationScene ?? self.coverScene ?? self.sourceScene
+            let current = scene?.effectiveGeometry.interfaceOrientation ?? .unknown
+            let effects = self.policy.restoreCompletionFired(current: .init(current))
+            if self.policy.phase == .idle {
+                self.presentationScene = nil
+                self.coverScene = nil
+            } else if self.restoreCheckCount >= self.maximumRestoreChecks {
+                self.policy.restoreDidSettle()
+                self.presentationScene = nil
+                self.coverScene = nil
+            } else {
+                self.apply(effects)
+            }
+        }
+    }
+
+    private func cancelRequestFallback() {
+        requestID = nil
+        fallbackTask?.cancel()
+        fallbackTask = nil
+    }
+
+    private func cancelRestoreCheck() {
+        restoreTask?.cancel()
+        restoreTask = nil
     }
 
     private func claimMask(in scene: UIWindowScene) {
-        guard Self.owners.object(forKey: scene) !== self else { return }
+        guard scene.traitCollection.userInterfaceIdiom == .phone,
+              Self.owners.object(forKey: scene) !== self else { return }
         Self.owners.setObject(self, forKey: scene)
         Self.invalidateControllers(in: scene)
     }
@@ -762,7 +855,9 @@ private struct LevelWindowReader: UIViewRepresentable {
         var update: (@MainActor (UIWindowScene?, UIInterfaceOrientation) -> Void)?
         private weak var lastScene: UIWindowScene?
         private var lastOrientation: UIInterfaceOrientation = .unknown
-        private var observation: NSKeyValueObservation?
+        private var lastActivationState: UIScene.ActivationState?
+        private var geometryObservation: NSKeyValueObservation?
+        private var activationObservation: NSKeyValueObservation?
 
         override func didMoveToWindow() { super.didMoveToWindow(); report() }
         override func layoutSubviews() { super.layoutSubviews(); report() }
@@ -770,17 +865,24 @@ private struct LevelWindowReader: UIViewRepresentable {
         func report() {
             let scene = window?.windowScene
             let orientation = scene?.effectiveGeometry.interfaceOrientation ?? .unknown
+            let activation = scene?.activationState
             let changedScene = scene !== lastScene
-            guard let update, changedScene || orientation != lastOrientation else { return }
+            guard let update, changedScene || orientation != lastOrientation
+                    || activation != lastActivationState else { return }
             if changedScene {
-                observation = scene?.observe(\.effectiveGeometry, options: [.new]) { [weak self] _, _ in
+                geometryObservation = scene?.observe(\.effectiveGeometry, options: [.new]) { [weak self] _, _ in
+                    Task { @MainActor in self?.report() }
+                }
+                activationObservation = scene?.observe(\.activationState, options: [.new]) { [weak self] _, _ in
                     Task { @MainActor in self?.report() }
                 }
             }
             lastScene = scene
             lastOrientation = orientation
+            lastActivationState = activation
             Task { @MainActor [weak self] in
-                guard let self, scene === lastScene, orientation == lastOrientation else { return }
+                guard let self, scene === lastScene, orientation == lastOrientation,
+                      activation == lastActivationState else { return }
                 update(scene, orientation)
             }
         }

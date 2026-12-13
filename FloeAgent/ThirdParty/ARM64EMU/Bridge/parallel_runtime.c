@@ -567,6 +567,12 @@ static AEParallelResult parallel_epoch(AESession *s,u64 max_ns,u64 max_insn,cons
                 if(ticks&&ticks!=UINT64_MAX){atomic_fetch_add(&m->virtual_ticks,ticks);continue;}}
             result.reason=FLOE_AE_PARKED;close_run(p);continue;
         }
+        /* A hart can publish a device request while the coordinator drops
+         * this mutex for board work. Such a request needs no pipe byte
+         * (poll_needs_wake is still false). Recheck under the same lock
+         * that arms polling or the caller can sleep until its deadline
+         * with a blocked hart and an already pending mailbox. */
+        if(pending(p)>=0)continue;
         u64 observed_progress=p->progress,deadline_snapshot=p->deadline;
         p->poll_needs_wake=true;
         pthread_mutex_unlock(&p->mutex);u64 timer=timer_next_event_ns(m),now=ae_now_ns();

@@ -460,7 +460,11 @@ public actor LinuxGuestRegistry {
     /// awaits, so without this a concurrent start of the same environment
     /// would prepare a second disk copy and create a second VM.
     private var startingEnvironments: Set<String> = []
-    private var sharedBootWaiters: [UUID: UUID] = [:]
+    private struct BootWaiter {
+        let runID: UUID
+        let origin: ToolProgressOrigin?
+    }
+    private var sharedBootWaiters: [UUID: BootWaiter] = [:]
     private var sharedStarts: [String: (id: UUID, shape: GuestResourceRequest?, task: Task<Bool, Error>)] = [:]
     /// Environments asked to stop while their start was in flight; the start
     /// tears its own handle down instead of registering a session.
@@ -1290,7 +1294,7 @@ public actor LinuxGuestRegistry {
         if offerImageUpdate {
             try await requestStartupImageDecision(environmentID: environmentID, imageID: imageID ?? "")
         }
-        return try await bootAssetStart(imageID: imageID, environmentID: environmentID) {
+        return try await bootAssetStart(imageID: imageID, environmentID: environmentID, taskID: taskID) {
             try await self.startGated(
                 environmentID: environmentID,
                 taskID: taskID,
@@ -1312,10 +1316,11 @@ public actor LinuxGuestRegistry {
     private func bootAssetStart<T: Sendable>(
         imageID: String?,
         environmentID: String,
+        taskID: String?,
         operation: @Sendable () async throws -> T
     ) async throws -> T {
         guard let imageID, !imageID.isEmpty else {
-            return try await operation()
+            return try await withBootProgress(taskID: taskID, operation: operation)
         }
         if let hook = bootAssetAutoAdoption {
             await hook(self, imageID)
@@ -1324,7 +1329,28 @@ public actor LinuxGuestRegistry {
             imageID: imageID,
             environmentID: environmentID
         ) {
-            try await operation()
+            try await self.withBootProgress(taskID: taskID, operation: operation)
+        }
+    }
+
+    /// All physical boot paths, including replacement sessions inside a
+    /// lifecycle transaction, report progress without changing their leases.
+    fileprivate func withBootProgress<T: Sendable>(
+        taskID: String?, operation: @Sendable () async throws -> T
+    ) async throws -> T {
+        let waiter = UUID()
+        // Interactive shell opens deliberately have no transient task owner. They
+        // still have a dispatch identity for progress, unlike user-opened terminals.
+        let origin = ToolProgressOrigin.current
+        let waitingRun = taskID == nil ? origin?.runID : taskID.flatMap(UUID.init(uuidString:))
+        guard factory.usesResidentMachine, let runID = waitingRun else {
+            return try await operation()
+        }
+        sharedBootWaiters[waiter] = BootWaiter(runID: runID, origin: origin?.runID == runID ? origin : nil)
+        defer { removeBootWaiter(waiter) }
+        return try await withTaskCancellationHandler(operation: operation) {
+            // A cancelled follower withdraws only its own display subscription.
+            Task { await self.removeBootWaiter(waiter) }
         }
     }
 
@@ -1333,11 +1359,6 @@ public actor LinuxGuestRegistry {
         taskID: String?,
         explicitShape: GuestResourceRequest?
     ) async throws -> Bool {
-        let waiter = UUID()
-        if factory.usesResidentMachine, let taskID, let runID = UUID(uuidString: taskID) {
-            sharedBootWaiters[waiter] = runID
-        }
-        defer { sharedBootWaiters.removeValue(forKey: waiter) }
         if let pending = sharedStarts[environmentID] {
             // Joining never changes the creator's requested resources.
             if let explicitShape, pending.shape != explicitShape {
@@ -1355,6 +1376,10 @@ public actor LinuxGuestRegistry {
         let result = try await task.value
         try Task.checkCancellation()
         return result
+    }
+
+    private func removeBootWaiter(_ waiter: UUID) {
+        sharedBootWaiters.removeValue(forKey: waiter)
     }
 
     /// The body of `start`. `transactionToken` is set only by a hard
@@ -3078,10 +3103,19 @@ public actor LinuxGuestRegistry {
     }
 
     func sharedStartupStatus(waitingRunID: UUID) async -> LinuxSharedStartupStatus? {
-        guard sharedBootWaiters.values.contains(waitingRunID),
-              let status = await factory.sharedStartupStatus(), status.attempt != nil,
-              sharedBootWaiters.values.contains(waitingRunID) else { return nil }
-        return status
+        await sharedStartupSnapshot(waitingRunID: waitingRunID)?.status
+    }
+
+    func sharedStartupSnapshot(waitingRunID: UUID) async -> LinuxStartupSnapshot? {
+        let waiters = sharedBootWaiters.filter { $0.value.runID == waitingRunID }
+        guard !waiters.isEmpty, let status = await factory.sharedStartupStatus(),
+              status.attempt != nil else { return nil }
+        // The actor is reentrant. A replacement waiter must never inherit the
+        // previous attempt, even for a retry in the same run.
+        let live = waiters.filter { sharedBootWaiters[$0.key] != nil }
+        guard !live.isEmpty else { return nil }
+        return LinuxStartupSnapshot(runID: waitingRunID, status: status,
+                                    origins: Set(live.values.compactMap(\.origin)))
     }
 
     func sharedStartupLog() async -> String? {
@@ -3480,7 +3514,7 @@ public actor LinuxGuestRegistry {
             throw LinuxGuestError.imageNotQualified(environmentID: environmentID, reason: failure)
         }
         let imageID = selected?.imageID
-        return try await bootAssetStart(imageID: imageID, environmentID: environmentID) {
+        return try await bootAssetStart(imageID: imageID, environmentID: environmentID, taskID: taskID) {
             try await self.start(
                 environmentID: environmentID,
                 taskID: taskID,
@@ -4557,6 +4591,17 @@ public struct LinuxGuestCommandService: LinuxCommandRunning, LinuxGuestControlli
 
     public func sharedStartupStatus() async -> LinuxSharedStartupStatus? {
         await registry.sharedStartupStatus()
+    }
+
+    /// A follower may join an in-flight lifecycle operation before reaching
+    /// the registry's start lease. Do not launch or adopt the leader's session.
+    func joinStartup(_ task: Task<LinuxGuestLifecycleReceipt, Error>,
+                     ownerTaskID: String?) async throws -> LinuxGuestLifecycleReceipt {
+        try await registry.withBootProgress(taskID: ownerTaskID) { try await task.value }
+    }
+
+    public func sharedStartupSnapshot(waitingRunID: UUID) async -> LinuxStartupSnapshot? {
+        await registry.sharedStartupSnapshot(waitingRunID: waitingRunID)
     }
 
     public func sharedStartupStatus(waitingRunID: UUID) async -> LinuxSharedStartupStatus? {

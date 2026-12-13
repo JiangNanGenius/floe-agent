@@ -724,11 +724,13 @@ private actor ARM64ResidentGuestOwner {
         if machine != nil { try await stopPhysicalMachine() }
         startup = LinuxSharedStartupStatus(attempt: 1, progress: .preparing)
         startupBegan = .now
+        NotificationCenter.default.post(name: LinuxSharedStartupStatus.activityChanged, object: nil)
         startupLogHistory = [Date().formatted(.iso8601), "Linux startup", "Preparing boot files and disk"]
         defer {
             startup.attempt = nil
             startup.waitingForSlowBoot = false
             startupBegan = nil
+            NotificationCenter.default.post(name: LinuxSharedStartupStatus.activityChanged, object: nil)
             saveStartupLog()
         }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

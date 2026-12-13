@@ -38,6 +38,7 @@ let package = Package(
                 .copy("synthetic-network.json"),.copy("synthetic-tree.newick"),.copy("synthetic-density.mrc")
             ]
         ),
+        .testTarget(name: "FloeBiologyUITests", dependencies: ["FloeBiologyUI", "FloeBiologyCore"]),
         .testTarget(name: "FloeBiologyCoreTests", dependencies: ["FloeBiologyCore", "FloeBiologySamples"]),
         .testTarget(name: "FloeBiologyEngineTests", dependencies: ["FloeBiologyEngine", "FloeBiologyCore", "FloeBiologySamples", "FloeBiologyWorkerResources"])
     ],

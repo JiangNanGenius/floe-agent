@@ -401,3 +401,48 @@ private struct FixtureBackend: PrintSlicingBackend {
     #expect(artifact.identity == value.identity)
     #expect(artifact.inputFingerprint == value.input.fingerprint && artifact.layerCount == 100)
 }
+
+private func offsetPart(width: Float, depth: Float, height: Float = 5) throws -> PrintMesh {
+    try PrintMesh(positions: [150, -30, -8, 150 + width, -30, -8, 150, -30 + depth, height - 8])
+}
+
+@Test func arrangementUsesRealDimensionsAndPreservesOrder() throws {
+    var machine = PrintMachineConfiguration()
+    machine.bedWidth = 100; machine.bedDepth = 40
+    let small = try offsetPart(width: 18, depth: 25)
+    let large = try offsetPart(width: 80, depth: 35)
+    let result = try PrintPlateLayout.arrange([small, large], on: machine)
+    #expect(result[0].positions == [32, -12.5, 0, 50, -12.5, 0, 32, 12.5, 5])
+    #expect(result[1].positions == [-50, -17.5, 0, 30, -17.5, 0, -50, 17.5, 5])
+    for part in result { _ = try PrintInput(mesh: part, preset: .genericMarlinPLA, machine: machine) }
+    #expect(try PrintPlateLayout.arrange(result, on: machine) == result)
+}
+
+@Test func arrangementTriesColumnsAndRejectsOverflow() throws {
+    var machine = PrintMachineConfiguration()
+    machine.bedWidth = 100; machine.bedDepth = 80
+    let wide = try offsetPart(width: 60, depth: 38)
+    let tall = try offsetPart(width: 38, depth: 80)
+    let parts = try PrintPlateLayout.arrange([wide, wide, tall], on: machine)
+    #expect(parts[0].positions[0] == parts[1].positions[0])
+    #expect(parts[1].positions[1] - parts[0].positions[7] == 2)
+    #expect(parts[2].positions[0] - parts[0].positions[3] == 2)
+    #expect(throws: PrintPlateLayout.Failure.noSpace) { _ = try PrintPlateLayout.arrange([wide, wide, wide], on: machine) }
+    let tooHigh = try offsetPart(width: 1, depth: 1, height: 300)
+    #expect(throws: PrintPlateLayout.Failure.tooLarge) { _ = try PrintPlateLayout.arrange([tooHigh], on: machine) }
+}
+
+@Test func layerHeightBoundsMatchBackendForBothMethods() throws {
+    for preset in PrintPreset.allCases {
+        let key = preset == .genericMarlinPLA ? "sliceHeight" : "slaSlice"
+        let range = preset.layerHeightRange
+        for value in [range.lowerBound, range.upperBound] {
+            #expect(try PrintInput.validatedOverrides([key: value], preset: preset)[key] == value)
+        }
+        for value in [range.lowerBound.nextDown, range.upperBound.nextUp, .nan] {
+            #expect(throws: PrintError.invalidSetting(key)) {
+                _ = try PrintInput.validatedOverrides([key: value], preset: preset)
+            }
+        }
+    }
+}

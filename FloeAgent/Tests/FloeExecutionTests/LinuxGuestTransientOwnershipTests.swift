@@ -72,6 +72,11 @@ struct F3SessionFactory: LinuxGuestSessionCreating {
     let book: F3SessionBook
     var stopsOnClose: Bool = true
     var startError: Error?
+    var bootGate: F3Gate?
+    var usesResidentMachine: Bool { bootGate != nil }
+    func sharedStartupStatus() async -> LinuxSharedStartupStatus? {
+        bootGate == nil ? nil : LinuxSharedStartupStatus(attempt: 1, progress: .kernel, elapsedSeconds: 3)
+    }
     let handler: @Sendable (String, String) -> [Data]
 
     func makeSession(
@@ -89,7 +94,10 @@ struct F3SessionFactory: LinuxGuestSessionCreating {
         let environmentID = descriptor.id
         return LinuxGuestSessionHandle(
             transport: console,
-            start: { book.markStarted(environmentID: environmentID) },
+            start: {
+                await bootGate?.wait()
+                book.markStarted(environmentID: environmentID)
+            },
             stop: {
                 // A truthful engine stops; the stuck fixture keeps the VM
                 // running, exactly like a stop that exceeded its budget.
@@ -371,6 +379,7 @@ final class LinuxGuestTransientOwnershipTests: XCTestCase {
         stopsOnClose: Bool = true,
         startError: Error? = nil,
         useRuntimeV2: Bool = false,
+        bootGate: F3Gate? = nil,
         handler: @escaping @Sendable (String, String) -> [Data] = f3RunConsoleHandler
     ) throws -> Harness {
         let book = F3SessionBook()
@@ -378,7 +387,7 @@ final class LinuxGuestTransientOwnershipTests: XCTestCase {
             .appendingPathComponent("floe-f3-root-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let factory = F3SessionFactory(
-            book: book, stopsOnClose: stopsOnClose, startError: startError, handler: handler
+            book: book, stopsOnClose: stopsOnClose, startError: startError, bootGate: bootGate, handler: handler
         )
         let order = F3OrderLog()
         let recorder: F3RuntimeV2Recorder
@@ -417,6 +426,132 @@ final class LinuxGuestTransientOwnershipTests: XCTestCase {
         )
         harness.configureArbiter()
         return harness
+    }
+
+    func testStartLinuxToolReportsProgressToLeaderAndJoinedCall() async throws {
+        let gate = F3Gate()
+        let harness = try makeHarness(environmentIDs: ["env-1"], bootGate: gate)
+        let service = harness.service
+        let manager = LinuxGuestLifecycleManager(controller: service)
+        let real = AnyAgentTool(StartLinuxGuestLifecycleTool(lifecycle: manager))
+        let tool = AnyAgentTool(descriptor: real.descriptor, run: { data, context in
+            var scoped = context
+            scoped.environmentID = "env-1"
+            return try await real.run(data, scoped)
+        }, routing: ToolEnvironmentRouting())
+        let first = UUID(), second = UUID()
+        @Sendable func launch(_ run: UUID, _ id: String) async throws -> ToolExecutionOutput {
+            try await tool.execute(argumentsJSON: Data("{}".utf8),
+                context: ToolContext(runID: run, toolCallID: id, cancellation: CancellationToken()))
+        }
+        @Sendable func visible(_ run: UUID, _ id: String) async -> Bool {
+            await service.sharedStartupSnapshot(waitingRunID: run)?.isWaiting(
+                runID: run, callID: id, toolName: "environment.startLinux") == true
+        }
+        let leader = Task { try await launch(first, "first") }
+        let started = await f3WaitUntil { await visible(first, "first") }
+        let follower = Task { try await launch(second, "second") }
+        let joined = await f3WaitUntil { await visible(second, "second") }
+        gate.open()
+        let result = try await leader.value
+        let other = try await follower.value
+        XCTAssertTrue(started, result.summary)
+        XCTAssertTrue(joined, other.summary)
+        let after = await service.sharedStartupSnapshot(waitingRunID: second)
+        XCTAssertNil(after)
+        await harness.registry.stopAll()
+    }
+
+    func testReplacementBootUsesOriginalCallEvenWithoutTransientOwner() async throws {
+        let gate = F3Gate()
+        let harness = try makeHarness(environmentIDs: ["env-1"], bootGate: gate)
+        let registry = harness.registry
+        let token = try await registry.beginLifecycleTransaction(environmentID: "env-1")
+        let run = UUID()
+        let inner = AnyAgentTool(descriptor: .init(name: "exec.shell", riskLabels: [], isSideEffecting: true),
+            run: { _, _ in
+                _ = try await registry.startForLifecycleTransaction(environmentID: "env-1", token: token,
+                    taskID: nil, shape: nil)
+                return ToolExecutionOutput(summary: "ready", fullOutputSHA256: "test")
+            }, routing: ToolEnvironmentRouting())
+        let outer = AnyAgentTool(descriptor: .init(name: "environment.hardRestartLinux", riskLabels: [], isSideEffecting: true),
+            run: { data, context in try await inner.execute(argumentsJSON: data, context: context) },
+            routing: ToolEnvironmentRouting())
+        let task = Task {
+            try await outer.execute(argumentsJSON: Data("{}".utf8),
+                context: ToolContext(runID: run, toolCallID: "restart", cancellation: CancellationToken()))
+        }
+        let appeared = await f3WaitUntil {
+            await registry.sharedStartupSnapshot(waitingRunID: run)?.isWaiting(
+                runID: run, callID: "restart", toolName: "environment.hardRestartLinux") == true
+        }
+        gate.open()
+        _ = try await task.value
+        await registry.endLifecycleTransaction(environmentID: "env-1", token: token)
+        XCTAssertTrue(appeared)
+        let after = await registry.sharedStartupSnapshot(waitingRunID: run)
+        XCTAssertNil(after)
+        await registry.stopAll()
+    }
+
+    func testCancellingOneBootWaiterKeepsSharedStartAndOtherProgress() async throws {
+        let gate = F3Gate()
+        let harness = try makeHarness(environmentIDs: ["env-1"], bootGate: gate)
+        let service = harness.service
+        let first = UUID(), second = UUID()
+        let start = Task { try await service.startGuest(environmentID: "env-1", taskID: first.uuidString) }
+        let started = await f3WaitUntil { await service.sharedStartupSnapshot(waitingRunID: first) != nil }
+        let join = Task { try await service.startGuest(environmentID: "env-1", taskID: second.uuidString) }
+        let joined = await f3WaitUntil { await service.sharedStartupSnapshot(waitingRunID: second) != nil }
+        start.cancel()
+        let withdrawn = await f3WaitUntil { await service.sharedStartupSnapshot(waitingRunID: first) == nil }
+        let remaining = await service.sharedStartupSnapshot(waitingRunID: second)
+        gate.open()
+        XCTAssertTrue(started && joined && withdrawn)
+        XCTAssertEqual(remaining?.status.progress, .kernel)
+        do {
+            _ = try await start.value
+            XCTFail("Cancelled waiter should not report success")
+        } catch is CancellationError {}
+        _ = try await join.value
+        await harness.registry.stopAll()
+    }
+
+    func testBootProgressFollowsOnlyTheDispatchedCallAndClearsOnReturn() async throws {
+        for name in ["exec.shell", "shell.open"] {
+            let gate = F3Gate()
+            let harness = try makeHarness(environmentIDs: ["env-1"], bootGate: gate)
+            let service = harness.service
+            let runID = UUID()
+            let tool = AnyAgentTool(
+                descriptor: .init(name: name, riskLabels: [], isSideEffecting: true),
+                run: { _, context in
+                    _ = try await service.startGuest(environmentID: "env-1",
+                        taskID: name == "exec.shell" ? context.runID.uuidString : nil)
+                    return ToolExecutionOutput(summary: "ready", fullOutputSHA256: "test")
+                }, routing: ToolEnvironmentRouting())
+            let task = Task {
+                try await tool.execute(argumentsJSON: Data("{}".utf8),
+                    context: ToolContext(runID: runID, toolCallID: "command", cancellation: CancellationToken()))
+            }
+            let appeared = await f3WaitUntil {
+                await service.sharedStartupSnapshot(waitingRunID: runID) != nil
+            }
+            let active = await service.sharedStartupSnapshot(waitingRunID: runID)
+            let foreign = await service.sharedStartupSnapshot(waitingRunID: UUID())
+            gate.open()
+            _ = try await task.value
+            let finished = await service.sharedStartupSnapshot(waitingRunID: runID)
+            XCTAssertTrue(appeared)
+            XCTAssertEqual(active?.status.progress, .kernel)
+            XCTAssertEqual(active?.isWaiting(runID: runID, callID: "command", toolName: name), true)
+            XCTAssertEqual(active?.isWaiting(runID: runID, callID: "other", toolName: name), false)
+            XCTAssertEqual(active?.isWaiting(runID: runID, callID: "command", toolName: "ssh.execute"), false)
+            XCTAssertNil(foreign)
+            XCTAssertNil(finished)
+            XCTAssertNil(ToolProgressOrigin.current)
+            await harness.registry.stopAll()
+        }
     }
 
     /// The acceptance path: run R's shell tool leaves its guest running; the

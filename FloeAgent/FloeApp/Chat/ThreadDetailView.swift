@@ -111,6 +111,7 @@ struct ThreadDetailView: View {
     @State private var hiddenPlanConfirmations: Set<ThreadPlanConfirmationPresentationKey> = []
     @State private var consumedInputID: UUID?
     @State private var initialLoadFinished = false
+    @State private var linuxStartup = ThreadLinuxStartup()
     @State private var refreshingMediaJobs = false
     /// The delegated child opened from a delegate card's "View" action. The
     /// sheet renders the same durable transcript view the child-agents
@@ -232,8 +233,7 @@ struct ThreadDetailView: View {
                 )
                 .padding(.horizontal)
                 TaskMacBridgeAvailability(conversationID: viewModel.conversationID, runID: viewModel.selectedRunID)
-                TaskRuntimePreparationBanner(runID: viewModel.selectedRunID,
-                    startupService: viewModel.isRunning ? environment.linuxGuestService : nil)
+                TaskRuntimePreparationBanner(runID: viewModel.selectedRunID)
                 Group {
                     if let status = viewModel.compactionStatus {
                         HStack(spacing: 8) {
@@ -287,6 +287,11 @@ struct ThreadDetailView: View {
                 },
                 onOpenSettings: { helpSettingsOpenAction($0) }
             )
+            .environment(linuxStartup)
+            .task(id: (viewModel.isRunning || viewModel.selectedRunWaitingForJobs) ? viewModel.selectedRunID : nil) {
+                await linuxStartup.observe(runID: (viewModel.isRunning || viewModel.selectedRunWaitingForJobs) ? viewModel.selectedRunID : nil,
+                                           service: environment.linuxGuestService)
+            }
             .environment(\.nativeToolDiagnostics, NativeToolDiagnosticViewScope(
                 conversationID: viewModel.conversationID, runID: viewModel.selectedRun?.id,
                 observations: viewModel.nativeToolDiagnostics))

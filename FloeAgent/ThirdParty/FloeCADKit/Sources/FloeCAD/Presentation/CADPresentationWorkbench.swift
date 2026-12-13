@@ -632,6 +632,33 @@ struct CADCameraBookmarksSheet: View {
 
 // MARK: - Workbench content
 
+/// Both modes mutate the same binding. Edit places this control next to its
+/// other controls so a full-bleed Metal viewport never obscures its own tools.
+struct CADWorkbenchModePicker: View {
+    @Binding var mode: CADWorkbenchMode
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            picker(iconsOnly: false).frame(width: 168)
+            picker(iconsOnly: true).frame(maxWidth: 112)
+        }
+    }
+
+    private func picker(iconsOnly: Bool) -> some View {
+        Picker(FloeCADStrings.text("cad.workbench.mode", "Mode"), selection: $mode) {
+            ForEach(CADWorkbenchMode.allCases) { item in
+                if iconsOnly {
+                    Image(systemName: item.symbol).accessibilityLabel(item.title).tag(item)
+                } else {
+                    Text(item.title).tag(item)
+                }
+            }
+        }
+        .pickerStyle(.segmented)
+        .accessibilityIdentifier("CADWorkbenchMode")
+    }
+}
+
 struct CADPresentationWorkbenchContent: View {
     let document: FloeCADDocument
     let canvasActions: CADCanvasActions?
@@ -696,14 +723,17 @@ struct CADPresentationWorkbenchContent: View {
         Group {
             switch mode {
             case .edit:
-                FloeCADEditorView(document: document, canvasActions: canvasActions)
+                FloeCADEditorView(document: document, canvasActions: canvasActions,
+                                  modePicker: CADWorkbenchModePicker(mode: $mode))
             case .present:
                 CADPresentationPresentationPane(
                     document: document, handle: handle, store: store,
                     onEdit: { mode = .edit })
             }
         }
-        .overlay(alignment: .topTrailing) { modeChrome }
+        .overlay(alignment: .topTrailing) {
+            if mode == .present { modeChrome }
+        }
         .overlay(alignment: .bottom) {
             if mode == .present {
                 VStack(spacing: 8) {
@@ -1296,14 +1326,7 @@ struct CADPresentationWorkbenchContent: View {
 
     private var modeChrome: some View {
         VStack(alignment: .trailing, spacing: 6) {
-            Picker(FloeCADStrings.text("cad.workbench.mode", "Mode"), selection: $mode) {
-                ForEach(CADWorkbenchMode.allCases) { item in
-                    Text(item.title).tag(item)
-                }
-            }
-            .pickerStyle(.segmented)
-            .frame(width: 168)
-            .accessibilityIdentifier("CADWorkbenchMode")
+            CADWorkbenchModePicker(mode: $mode)
             if mode == .present {
                 Picker(FloeCADStrings.text("cad.present.selection.mode", "Selection"),
                        selection: Binding(

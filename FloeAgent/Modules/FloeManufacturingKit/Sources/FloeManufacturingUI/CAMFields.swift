@@ -43,9 +43,23 @@ struct CAMToolEditor: View {
     }
 }
 
+extension ManufacturingCAM.Operation {
+    func setupHint(tools: [ManufacturingCAM.Tool], hasMesh: Bool) -> String? {
+        guard let tool = tools.first(where: { $0.id == toolID }), tool.supports(strategy: strategy) else {
+            return strategy == "drill" ? L("请选择钻头。", "Select a drill.") :
+                L("请选择平底铣刀或球头铣刀。", "Select a flat end mill or ball nose.")
+        }
+        if strategy == "drill", holesUVMM.isEmpty { return L("请添加孔位。","Add a hole position.") }
+        if ["surfaceRaster", "swarf"].contains(strategy), !hasMesh { return L("请先导入参考网格。", "Import a reference mesh first.") }
+        if acSeed != nil, tool.gaugeLengthMM == nil { return L("请在刀具库填写量规长度。", "Enter the gauge length in the tool library.") }
+        return nil
+    }
+}
+
 struct CAMOperationEditor: View {
     @Binding var operation:ManufacturingCAM.Operation
     let tools:[ManufacturingCAM.Tool]
+    let hasMesh: Bool
     let parameters:()->Void
     var body:some View {
         Form {
@@ -53,7 +67,18 @@ struct CAMOperationEditor: View {
                 TextField(L("名称","Name"),text:$operation.name).accessibilityIdentifier("cam.operation.name")
                 Toggle(L("执行此工序","Execute this operation"),isOn:$operation.enabled)
                 Picker(L("策略","Strategy"),selection:$operation.strategy) { ForEach(["face","pocket","contour","drill","surfaceRaster","swarf"],id:\.self) { Text(strategyName($0)).tag($0) } }
-                Picker(L("刀具","Tool"),selection:$operation.toolID) { ForEach(tools) { Text($0.name).tag($0.id) } }.accessibilityIdentifier("cam.operation.tool")
+                Picker(L("刀具","Tool"),selection:$operation.toolID) {
+                    if !tools.contains(where: { $0.id == operation.toolID }) {
+                        Text(L("未选择", "Unassigned")).tag(operation.toolID).disabled(true)
+                    }
+                    ForEach(tools) { tool in
+                        Text(tool.name + " · " + toolKind(tool.kind)).tag(tool.id)
+                            .disabled(!tool.supports(strategy: operation.strategy))
+                    }
+                }.accessibilityIdentifier("cam.operation.tool")
+                if let hint = operation.setupHint(tools: tools, hasMesh: hasMesh) {
+                    Label(hint, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.orange)
+                }
             }
             Section(L("加工特征 · mm","Feature · mm")) {
                 if ["face","surfaceRaster"].contains(operation.strategy) {
@@ -68,7 +93,14 @@ struct CAMOperationEditor: View {
                     JSONCoordinateField(label:L("矩形顶点 UV；留空使用圆","Rectangle UV vertices; empty uses circle"),values:$operation.contourUVMM)
                     Text(L("非空矩形顶点会替代圆形特征；圆参数会保留。仅支持圆形及轴对齐矩形，其他多边形会明确拒绝。","Nonempty rectangle vertices override the circular feature; circle settings are retained. Supports circles and axis-aligned rectangles; other polygons are rejected.")).font(.caption).foregroundStyle(.secondary)
                 }
-                if operation.strategy == "drill" { JSONCoordinateField(label:L("孔位 [[U,V],…]","Hole centers [[U,V],…]"),values:$operation.holesUVMM) }
+                if operation.strategy == "drill" {
+                    NavigationLink {
+                        CAMHoleGridEditor(positions: $operation.holesUVMM)
+                    } label: {
+                        LabeledContent(L("规则孔阵列", "Hole grid"), value: "\(operation.holesUVMM.count) " + L("个孔", "holes"))
+                    }.accessibilityIdentifier("cam.holes.grid")
+                    JSONCoordinateField(label:L("编辑孔位列表 [[U,V],…]","Edit centers [[U,V],…]"),values:$operation.holesUVMM)
+                }
                 if operation.strategy != "surfaceRaster" { ManufacturingNumber(L("深度","Depth"),value:$operation.depthMM,id:"cam.operation.depth") }
                 if operation.strategy != "drill" {
                     if operation.strategy != "surfaceRaster" {
@@ -172,7 +204,10 @@ struct JSONCoordinateField:View {
                 } catch { problem = error.localizedDescription }
             }
             if !problem.isEmpty { Text(problem).font(.caption).foregroundStyle(.orange) }
-        }.onAppear { text = String(decoding:(try? ManufacturingStudy.encoder.encode(values)) ?? Data("[]".utf8),as:UTF8.self) }
+        }.onChange(of: values, initial: true) { _, saved in
+            text = String(decoding:(try? ManufacturingStudy.encoder.encode(saved)) ?? Data("[]".utf8),as:UTF8.self)
+            problem = ""
+        }
     }
 }
 #endif

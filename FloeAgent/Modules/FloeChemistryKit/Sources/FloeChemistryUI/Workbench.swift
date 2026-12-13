@@ -23,6 +23,10 @@ import FloeChemistryEngine
                     }.disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 Section(chemistryText("Projects", "工程")) {
+                    if projects.isEmpty {
+                        Text(chemistryText("No projects yet. Create one above to begin.", "还没有工程，在上方新建一个即可开始。"))
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
                     ForEach(projects) { p in
                         Button { route = p.id } label: {
                             VStack(alignment: .leading) {
@@ -41,13 +45,18 @@ import FloeChemistryEngine
     }
 }
 
-private enum ChemistrySheet: String, Identifiable { case importer, inspector, history; var id: String { rawValue } }
+private enum ChemistrySheet: String, Identifiable { case importer, inspector, history, objects, outline; var id: String { rawValue } }
 @MainActor public struct ChemistryWorkbench: View {
     @State private var state: ChemistryEditorState
     @State private var mode = 0
     @State private var atoms: [Int] = []
     @State private var drawing = false
-    @State private var showRuns = true
+    @State private var showRuns = false
+    @State private var observedRunCount: Int?
+    @State private var showsSidebar = false
+    @State private var sidebarObjectQuery = ChemistryObjectQuery()
+    @State private var activeSectionID: UUID?
+    @State private var pendingSectionJump: UUID?
     @State private var sheet: ChemistrySheet?
     @State private var deferredPreviewID: UUID?
     @State private var pendingPreparation: UUID?
@@ -66,28 +75,30 @@ private enum ChemistrySheet: String, Identifiable { case importer, inspector, hi
     }
     public var body: some View {
         GeometryReader { geometry in
+            let wide = geometry.size.width > 750
+            let isDrawing = mode == 0 && drawing
             HStack(spacing: 0) {
-                if geometry.size.width > 750 && !(mode == 0 && drawing) { objectList.frame(width: 210); Divider() }
+                if wide && !isDrawing {
+                    Group {
+                        if mode == 0 { objectList } else { documentOutlineSidebar }
+                    }.frame(width: 244)
+                    Divider()
+                }
                 VStack(spacing: 0) {
                     Picker(chemistryText("View", "视图"), selection: $mode) {
                         Text(chemistryText("Workbench", "工作台")).tag(0)
                         Text(chemistryText("Document", "文档")).tag(1)
-                    }.pickerStyle(.segmented).frame(maxWidth: 320).padding(.horizontal).padding(.vertical, 8)
+                    }.pickerStyle(.segmented).frame(maxWidth: 320).padding(.horizontal).padding(.vertical, isDrawing ? 4 : 8)
                     if mode == 0 { objectContent } else { document }
-                    if state.project?.runs.isEmpty == false && !(mode == 0 && drawing) {
+                    if state.project?.runs.isEmpty == false && !isDrawing {
                         Divider()
-                        HStack {
-                            Button { showRuns.toggle() } label: {
-                                Label(chemistryText("Calculations", "计算任务") + " (\(state.project?.runs.count ?? 0))", systemImage: showRuns ? "chevron.down" : "chevron.right")
-                            }.buttonStyle(.plain).frame(minHeight: 36)
-                            Spacer()
-                        }.font(.subheadline.weight(.semibold)).padding(.horizontal)
-                        if showRuns { runList.frame(maxHeight: 150) }
+                        calculationTray(runs: state.project?.runs ?? [])
                     }
                 }
-                if geometry.size.width > 1100 && !(mode == 0 && drawing) { Divider(); inspector.frame(width: 300) }
+                if geometry.size.width > 1100 && !isDrawing { Divider(); inspector.frame(width: 300) }
             }
         }
+        .onGeometryChange(for: Bool.self) { $0.size.width > 750 } action: { showsSidebar = $0 }
         .navigationTitle(state.project?.title ?? chemistryText("Chemistry", "化学"))
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -96,11 +107,25 @@ private enum ChemistrySheet: String, Identifiable { case importer, inspector, hi
             ToolbarItemGroup {
                 Text(state.saveStatus)
                     .font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("chemistry.saveStatus")
+                if showsSidebar && !(mode == 0 && drawing) && (state.project?.objects.count ?? 0) <= 8 {
+                    Menu {
+                        let objects = state.project?.objects ?? []
+                        if objects.isEmpty {
+                            Text(chemistryText("No objects yet", "还没有对象"))
+                        }
+                        ForEach(objects) { object in
+                            Button { selectObject(object.id) } label: {
+                                if state.selectedID == object.id { Label(object.title, systemImage: "checkmark") }
+                                else { Label(object.title, systemImage: chemistryObjectSymbol(object.kind)) }
+                            }
+                        }
+                    } label: { Label(chemistryText("Objects", "对象"), systemImage: "square.stack.3d.up") }
+                } else {
+                    Button { sheet = .objects } label: { Label(chemistryText("Objects", "对象"), systemImage: "square.stack.3d.up") }
+                        .accessibilityIdentifier("chemistry.objects.open")
+                }
                 Menu {
-                    ForEach(state.project?.objects ?? []) { object in Button(object.title) { state.selectedID = object.id; atoms = [] } }
-                } label: { Label(chemistryText("Objects", "对象"), systemImage: "square.stack.3d.up") }
-                Menu {
-                    Button(chemistryText("New drawing", "新建结构绘图"), systemImage: "pencil.tip") { Task { await state.createDrawing(); drawing = true } }
+                    Button(chemistryText("New drawing", "新建结构绘图"), systemImage: "pencil.tip") { Task { await state.createDrawing(); drawing = true; mode = 0 } }
                     Button(chemistryText("Import or create", "导入或新建"), systemImage: "square.and.arrow.down") { sheet = .importer }
                 } label: { Label(chemistryText("Add object", "添加对象"), systemImage: "plus") }
                 Button { sheet = .inspector } label: { Label(chemistryText("Properties and methods", "属性与方法"), systemImage: "slider.horizontal.3") }
@@ -115,6 +140,18 @@ private enum ChemistrySheet: String, Identifiable { case importer, inspector, hi
             case .inspector: ChemistryInspectorSheet(state: state, selectedAtoms: atoms,
                 onPrepareStructure: onPrepareStructure == nil ? nil : requestPreparation)
             case .history: ChemistryHistorySheet(state: state)
+            case .objects:
+                NavigationStack {
+                    ChemistryObjectNavigator(objects: state.project?.objects ?? [], selectedID: state.selectedID, onSelect: selectObject)
+                }.presentationDetents([.medium, .large])
+            case .outline:
+                NavigationStack {
+                    ChemistryDocumentOutlineList(sections: documentSections, activeSectionID: activeSectionID,
+                        onJump: jumpToSection, showsDoneButton: true, onAddText: {
+                            sheet = nil
+                            addTextBlock()
+                        })
+                }.presentationDetents([.medium, .large])
             }
         }
         .safeAreaInset(edge: .bottom) {
@@ -128,11 +165,13 @@ private enum ChemistrySheet: String, Identifiable { case importer, inspector, hi
         .overlay { if state.busy { ProgressView().padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12)) } }
         .task {
             await state.refresh()
+            syncRunTray(state.project?.runs ?? [])
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
                 if state.project?.runs.contains(where: { [.queued, .running].contains($0.status) }) == true { await state.refresh() }
             }
         }
+        .onChange(of: state.project?.runs ?? []) { _, runs in syncRunTray(runs) }
         .onChange(of: state.selectedID) { _, _ in atoms = []; deferredPreviewID = nil; drawing = state.selected?.sketchDocument != nil }
         .confirmationDialog(chemistryText("Remove this object?", "移除这个对象？"),
                             isPresented: Binding(get: { removalRequest != nil }, set: { if !$0 { removalRequest = nil } }),
@@ -150,44 +189,122 @@ private enum ChemistrySheet: String, Identifiable { case importer, inspector, hi
         .onDisappear { Task { await state.flush() } }
         .onChange(of: scenePhase) { _, phase in if phase != .active { Task { await state.flush() } } }
     }
+    private var documentSections: [ChemistryDocumentSection] {
+        ChemistryDocumentOutline.sections(blocks: state.project?.blocks ?? [], objects: state.project?.objects ?? [], drafts: state.drafts)
+    }
     private var objectList: some View {
-        List(selection: $state.selectedID) {
-            Section(chemistryText("Objects", "对象")) {
-            ForEach(state.project?.objects ?? []) { object in
-                HStack {
-                    Image(systemName: object.kind == .spectrum ? "waveform.path" : (object.kind == .crystal ? "cube" : (object.kind == .reaction ? "arrow.right" : "atom"))).foregroundStyle(.secondary)
-                    VStack(alignment: .leading, spacing: 4) {
-                    Text(object.title).lineLimit(2)
-                    Text(object.displaySummary).font(.caption).foregroundStyle(.secondary)
+        let all = state.project?.objects ?? []
+        let kinds = ChemistryObjectQuery.presentKinds(in: all)
+        let filtered = sidebarObjectQuery.filter(all)
+        return List(selection: $state.selectedID) {
+            Section {
+                if filtered.isEmpty {
+                    Text(sidebarObjectQuery.isActive
+                         ? chemistryText("No matching objects. Try another name, formula or type.", "没有匹配的对象，试试其他名称、分子式或类型。")
+                         : chemistryText("No objects yet.", "还没有对象。"))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if sidebarObjectQuery.isActive {
+                    Button {
+                        sidebarObjectQuery = ChemistryObjectQuery()
+                    } label: {
+                        Label(chemistryText("Clear filters", "清除筛选"), systemImage: "xmark.circle")
+                            .font(.subheadline).frame(minHeight: 44)
                     }
-                }.tag(object.id)
-                .swipeActions { Button(role: .destructive) { removalRequest = object } label: {
-                    Label(chemistryText("Remove", "移除"), systemImage: "trash") }.accessibilityIdentifier("chemistry.object.remove") }
-                .contextMenu { Button(role: .destructive) { removalRequest = object } label: {
-                    Label(chemistryText("Remove object", "移除对象"), systemImage: "trash") } }
+                    .accessibilityIdentifier("chemistry.objects.reset")
+                }
+                ForEach(filtered) { object in
+                    ChemistryObjectLabel(object: object).tag(object.id)
+                        .swipeActions { Button(role: .destructive) { removalRequest = object } label: {
+                            Label(chemistryText("Remove", "移除"), systemImage: "trash") }.accessibilityIdentifier("chemistry.object.remove") }
+                        .contextMenu {
+                            Button { openInDocument(object.id) } label: {
+                                Label(chemistryText("Open in Document", "在文档中打开"), systemImage: "text.alignleft")
+                            }
+                            Button(role: .destructive) { removalRequest = object } label: {
+                                Label(chemistryText("Remove object", "移除对象"), systemImage: "trash")
+                            }
+                        }
+                }
+            } header: {
+                HStack {
+                    Text(chemistryText("Objects", "对象"))
+                    Spacer()
+                    Text(filtered.count, format: .number).monospacedDigit()
+                    if kinds.count > 1 || sidebarObjectQuery.kind != nil {
+                        Menu {
+                            Button { sidebarObjectQuery.kind = nil } label: {
+                                if sidebarObjectQuery.kind == nil { Label(chemistryText("All types", "全部类型"), systemImage: "checkmark") }
+                                else { Text(chemistryText("All types", "全部类型")) }
+                            }
+                            ForEach(kinds, id: \.self) { kind in
+                                Button { sidebarObjectQuery.kind = kind } label: {
+                                    if sidebarObjectQuery.kind == kind { Label(kind.displayTitle, systemImage: "checkmark") }
+                                    else { Label(kind.displayTitle, systemImage: chemistryObjectSymbol(kind)) }
+                                }
+                            }
+                        } label: {
+                            Image(systemName: sidebarObjectQuery.kind == nil ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+                        }.accessibilityLabel(chemistryText("Filter by type", "按类型筛选"))
+                    }
+                }
             }
-            }
+        }
+        .listStyle(.sidebar)
+        .modifier(ChemistryDrawerSearchable(text: $sidebarObjectQuery.text,
+                    prompt: chemistryText("Find by name, formula or SMILES", "按名称、分子式或 SMILES 查找")))
+    }
+    private var documentOutlineSidebar: some View {
+        ChemistryDocumentOutlineList(sections: documentSections, activeSectionID: activeSectionID,
+            onJump: jumpToSection, showsTitle: false, onAddText: addTextBlock)
+    }
+    private func calculationTray(runs: [ChemistryRun]) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Button { showRuns.toggle() } label: {
+                    HStack(spacing: 6) {
+                        Label(chemistryText("Calculations", "计算任务") + " (\(runs.count))", systemImage: showRuns ? "chevron.down" : "chevron.right")
+                        if let summary = ChemistryRunTray.statusSummary(runs: runs) {
+                            Text("· " + summary).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                }.buttonStyle(.plain).frame(minHeight: 32)
+                    .accessibilityIdentifier("chemistry.calculations.toggle")
+                Spacer(minLength: 8)
+                if runs.contains(where: { [.queued, .running].contains($0.status) }) {
+                    ProgressView().controlSize(.small)
+                }
+            }.font(.subheadline.weight(.semibold)).padding(.horizontal).padding(.vertical, 2)
+            if showRuns { runList.frame(maxHeight: 150) }
         }
     }
     @ViewBuilder private var objectContent: some View {
         if let object = state.selected {
             VStack(spacing: 0) {
-                HStack {
+                HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(object.title).font(.headline)
-                        Text(object.displaySummary).font(.caption).foregroundStyle(.secondary)
+                        Text(object.title).font(.headline).lineLimit(drawing ? 1 : 2)
+                        Text(object.displaySummary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
-                    Spacer()
+                    Spacer(minLength: 4)
+                    if !drawing {
+                        Button { openInDocument(object.id) } label: {
+                            Image(systemName: "text.alignleft").frame(width: 32, height: 32)
+                        }.buttonStyle(.plain).foregroundStyle(.secondary)
+                            .accessibilityLabel(chemistryText("Open in Document", "在文档中打开"))
+                            .help(chemistryText("Open in Document", "在文档中打开"))
+                            .accessibilityIdentifier("chemistry.object.openInDocument")
+                    }
                     if !object.requiresPreparation && (object.kind == .molecule || object.sketchDocument != nil) {
                         Picker(chemistryText("Structure view", "结构视图"), selection: $drawing) {
                             Text(chemistryText("2D drawing", "二维绘图")).tag(true)
                             Text(object.kind == .molecule ? chemistryText("3D preview", "三维预览") : chemistryText("Reaction", "反应")).tag(false)
-                        }.pickerStyle(.segmented).frame(maxWidth: 240)
+                        }.pickerStyle(.segmented).frame(maxWidth: showsSidebar ? 240 : 176)
                         .accessibilityIdentifier("chemistry.structureView")
                     } else if object.requiresPreparation && deferredPreviewID == object.id {
                         Button(chemistryText("View source", "查看原文")) { deferredPreviewID = nil }
                     }
-                }.padding(.horizontal).padding(.vertical, 8)
+                }.padding(.horizontal).padding(.vertical, drawing ? 4 : 8)
                 Divider()
             if object.requiresPreparation && deferredPreviewID != object.id {
                 ScrollView {
@@ -231,6 +348,9 @@ private enum ChemistrySheet: String, Identifiable { case importer, inspector, hi
                 }
             }
             }
+        } else if state.project == nil && state.error == nil {
+            ProgressView(chemistryText("Loading project…", "正在打开工程…"))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ContentUnavailableView {
                 Label(chemistryText("Create a chemical object", "创建化学对象"), systemImage: "atom")
@@ -242,27 +362,106 @@ private enum ChemistrySheet: String, Identifiable { case importer, inspector, hi
         }
     }
     private var document: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 20) {
-                ForEach(state.project?.blocks ?? []) { block in
-                    VStack(alignment: .leading) {
-                        if let id = block.objectID, let object = state.project?.objects.first(where: { $0.id == id }) {
-                            Button { state.selectedID = id; mode = 0 } label: { Label(object.title, systemImage: "atom").font(.headline) }
-                            Text(object.displaySummary).foregroundStyle(.secondary)
-                        }
-                        TextEditor(text: Binding(get: { state.drafts[block.id] ?? block.text }, set: { state.setText(block.id, text: $0) }))
-                            .frame(minHeight: 100).border(.quaternary)
+        let blocks = state.project?.blocks ?? []
+        return VStack(spacing: 0) {
+            if !showsSidebar {
+                HStack {
+                    Button { sheet = .outline } label: {
+                        Label(chemistryText("Sections", "段落") + " (\(blocks.count))", systemImage: "list.bullet")
+                    }.disabled(blocks.isEmpty).accessibilityIdentifier("chemistry.outline.open")
+                    Spacer()
+                    Button(chemistryText("Add text", "添加文字"), systemImage: "text.badge.plus") { addTextBlock() }
+                        .labelStyle(.iconOnly).accessibilityLabel(chemistryText("Add text", "添加文字"))
+                }.font(.subheadline).padding(.horizontal).frame(minHeight: 40)
+                Divider()
+            }
+            if state.project == nil && state.error == nil {
+                ProgressView(chemistryText("Loading project…", "正在打开工程…"))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if blocks.isEmpty {
+                ContentUnavailableView {
+                    Label(chemistryText("No document notes yet", "还没有文档记录"), systemImage: "text.alignleft")
+                } description: {
+                    Text(chemistryText("Add a text section for observations, or create a structure to link it here.", "添加文字段落记录观察，或新建结构自动关联到这里。"))
+                } actions: {
+                    Button(chemistryText("Add text", "添加文字"), systemImage: "text.badge.plus") { addTextBlock() }
+                        .buttonStyle(.borderedProminent).accessibilityIdentifier("chemistry.document.addEmptyText")
+                }
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 20) {
+                            ForEach(blocks) { block in
+                                documentBlock(block)
+                                    .id(block.id)
+                                    .background(activeSectionID == block.id ? Color.accentColor.opacity(0.06) : .clear,
+                                                in: RoundedRectangle(cornerRadius: 8))
+                            }
+                            Button(chemistryText("Add text", "添加文字"), systemImage: "text.badge.plus") { addTextBlock() }
+                                .frame(minHeight: 44)
+                        }.padding()
                     }
+                    .onChange(of: pendingSectionJump) { _, _ in performPendingJump(proxy) }
+                    .onAppear { performPendingJump(proxy) }
                 }
-                Button(chemistryText("Add text", "添加文字"), systemImage: "text.badge.plus") {
-                    Task { await state.perform { _ = try await state.service.addText(state.projectID, text: "") } }
+            }
+        }
+    }
+    private func documentBlock(_ block: ChemistryBlock) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let id = block.objectID, let object = state.project?.objects.first(where: { $0.id == id }) {
+                HStack(spacing: 8) {
+                    Button { selectObject(id); mode = 0 } label: {
+                        Label(object.title, systemImage: chemistryObjectSymbol(object.kind)).font(.headline)
+                    }.buttonStyle(.plain)
+                    Text(object.displaySummary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Spacer(minLength: 0)
                 }
-            }.padding()
+            }
+            TextEditor(text: Binding(get: { state.drafts[block.id] ?? block.text }, set: { state.setText(block.id, text: $0) }))
+                .frame(minHeight: 100).border(.quaternary)
         }
     }
     private var inspector: some View {
         ChemistryInspector(state: state, selectedAtoms: atoms,
             onPrepareStructure: onPrepareStructure == nil ? nil : requestPreparation)
+    }
+    private func selectObject(_ id: UUID) {
+        state.selectedID = id
+        atoms = []
+        mode = 0
+    }
+    private func openInDocument(_ objectID: UUID) {
+        if let blockID = ChemistryDocumentOutline.sectionID(forObjectID: objectID, in: state.project?.blocks ?? []) {
+            jumpToSection(blockID)
+        } else {
+            mode = 1
+        }
+    }
+    private func jumpToSection(_ id: UUID) {
+        activeSectionID = id
+        mode = 1
+        pendingSectionJump = id
+    }
+    private func performPendingJump(_ proxy: ScrollViewProxy) {
+        guard let id = pendingSectionJump else { return }
+        pendingSectionJump = nil
+        Task { @MainActor in
+            await Task.yield()
+            withAnimation { proxy.scrollTo(id, anchor: .top) }
+        }
+    }
+    private func addTextBlock() {
+        Task {
+            await state.perform { _ = try await state.service.addText(state.projectID, text: "") }
+            if state.error == nil, let newBlock = state.project?.blocks.last {
+                jumpToSection(newBlock.id)
+            }
+        }
+    }
+    private func syncRunTray(_ runs: [ChemistryRun]) {
+        if ChemistryRunTray.shouldExpand(runs: runs, previousCount: observedRunCount) { showRuns = true }
+        observedRunCount = runs.count
     }
     private func requestPreparation(_ id: UUID) {
         if sheet != nil { pendingPreparation = id; sheet = nil }

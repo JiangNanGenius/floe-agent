@@ -7,6 +7,17 @@
 import Foundation
 import FloeCore
 
+/// Display correlation only. This value never controls routing, approval or ownership.
+/// The call survives actor hops, including cold starts during environment resolution.
+public struct ToolProgressOrigin: Hashable, Sendable {
+    public let runID: UUID
+    public let callID: String
+    public let toolName: String
+
+    @TaskLocal fileprivate static var active: Self?
+    public static var current: Self? { active }
+}
+
 /// Type-erased executable tool: pairs the compile-time `Descriptor` with a
 /// closure that decodes validated JSON arguments and runs the concrete
 /// `AgentTool` implementation.
@@ -111,6 +122,23 @@ public struct AnyAgentTool: Sendable {
     /// Executes the tool with JSON-encoded arguments.
     public func execute(argumentsJSON: Data, context: ToolContext) async throws -> ToolExecutionOutput {
         guard isAvailable() else { throw FloeError.validationFailed("Tool is disabled or not configured: \(descriptor.name)") }
+        let origin = context.toolCallID.flatMap { id -> ToolProgressOrigin? in
+            // Child calls can reuse a parent provider's local call IDs. Their
+            // boot remains visible at run/scene level without claiming a parent card.
+            guard !id.isEmpty, context.childExecution == nil else { return nil }
+            // A native tool can use an inner shell transport for the very
+            // same call. Keep its visible outer name, never a sibling job's.
+            if let outer = ToolProgressOrigin.current, outer.runID == context.runID, outer.callID == id {
+                return outer
+            }
+            return ToolProgressOrigin(runID: context.runID, callID: id, toolName: descriptor.name)
+        }
+        return try await ToolProgressOrigin.$active.withValue(origin) {
+            try await executeRouted(argumentsJSON: argumentsJSON, context: context)
+        }
+    }
+
+    private func executeRouted(argumentsJSON: Data, context: ToolContext) async throws -> ToolExecutionOutput {
         var routedContext = context
         routedContext.executionToolName = descriptor.name
         var retried = false

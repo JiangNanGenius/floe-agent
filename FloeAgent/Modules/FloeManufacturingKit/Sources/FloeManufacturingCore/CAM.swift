@@ -71,6 +71,16 @@ public struct ManufacturingCAM: Codable, Equatable, Sendable {
             flutes = try c.decodeIfPresent(Int.self,forKey:.flutes)
             parameters = try c.decodeIfPresent(ManufacturingParameterSet.self,forKey:.parameters)
         }
+        /// Mirrors the strategy checks in NativeRust/src/cam/strategies.rs.
+        /// Check at execution, not document decoding, so old drafts remain editable.
+        public func supports(strategy: String) -> Bool {
+            switch strategy {
+            case "drill": return kind == "drill"
+            case "face", "pocket", "contour", "surfaceRaster", "swarf":
+                return kind == "flatEndMill" || kind == "ballNose"
+            default: return false
+            }
+        }
         public func validate() throws {
             try CAMCheck.require(CAMCheck.id(id) && !name.isEmpty && name.utf8.count <= 512,"tool identity")
             try CAMCheck.require(["flatEndMill","ballNose","drill"].contains(kind),"unsupported cutter kind")
@@ -260,6 +270,9 @@ public struct ManufacturingCAM: Codable, Equatable, Sendable {
         for index in value.operations.indices {
             if value.operations[index].enabled {
                 guard let tool = value.tools.first(where:{ $0.id == value.operations[index].toolID }) else { throw ManufacturingError.invalid("CAM: missing referenced tool") }
+                guard tool.supports(strategy: value.operations[index].strategy) else {
+                    throw ManufacturingError.invalid("CAM: incompatible tool for operation " + value.operations[index].name)
+                }
                 value.operations[index].feedMMPerMinute = try value.operations[index].effectiveFeed(tool:tool)
             }
             value.operations[index].parameters = nil
@@ -283,5 +296,32 @@ extension KeyedDecodingContainer {
     /// silently replaces an active process parameter with a research example.
     func defaulted<T:Decodable>(_ type:T.Type,forKey key:Key,to fallback:T) throws -> T {
         contains(key) ? try decode(type,forKey:key) : fallback
+    }
+}
+
+public extension ManufacturingCAM {
+    /// Expand to the engine's existing explicit list. No new document format,
+    /// implicit offsets or extra postprocessor instructions are needed.
+    static func holeGrid(firstU: Double, firstV: Double, columns: Int, rows: Int,
+                         pitchU: Double, pitchV: Double) throws -> [[Double]] {
+        guard (1...256).contains(columns), (1...256).contains(rows), columns * rows <= 256,
+              CAMCheck.pair([firstU, firstV]),
+              columns == 1 || (pitchU.isFinite && pitchU != 0),
+              rows == 1 || (pitchV.isFinite && pitchV != 0) else {
+            throw ManufacturingError.invalid("CAM: hole grid dimensions")
+        }
+        var points: [[Double]] = []
+        var seen = Set<[Double]>()
+        for row in 0..<rows {
+            for column in 0..<columns {
+                let point = [column == 0 ? firstU : firstU + Double(column) * pitchU,
+                             row == 0 ? firstV : firstV + Double(row) * pitchV]
+                guard CAMCheck.pair(point), seen.insert(point).inserted else {
+                    throw ManufacturingError.invalid("CAM: hole grid positions")
+                }
+                points.append(point)
+            }
+        }
+        return points
     }
 }

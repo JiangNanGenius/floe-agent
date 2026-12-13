@@ -1,6 +1,7 @@
 #if canImport(SwiftUI) && canImport(UIKit)
 import Foundation
 import SwiftUI
+import UIKit
 import FloeExecution
 import FloeTools
 
@@ -104,7 +105,7 @@ final class TaskRuntimePreparationCenter: ObservableObject {
 
 struct TaskRuntimePreparationBanner: View {
     let runID: UUID?
-    var startupService: LinuxGuestCommandService? = nil
+    @Environment(ThreadLinuxStartup.self) private var startup: ThreadLinuxStartup?
     @ObservedObject private var center = TaskRuntimePreparationCenter.shared
     @ObservedObject private var jobs = EnvironmentPackageJobs.shared
     @State private var details: TaskRuntimePreparationCenter.Activity?
@@ -155,8 +156,11 @@ struct TaskRuntimePreparationBanner: View {
             .sheet(item: $details) { activity in
                 RuntimePreparationDetails(activity: activity)
             }
-        } else if let runID, let startupService {
-            TaskLinuxStartupBanner(runID: runID, service: startupService).id(runID)
+        } else if let runID, let startup, let status = startup.bannerStatus(runID: runID) {
+            LinuxStartupProgressRow(status: status)
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+                .background(.regularMaterial)
         }
     }
 
@@ -207,33 +211,58 @@ struct TaskRuntimePreparationBanner: View {
     }
 }
 
-private struct TaskLinuxStartupBanner: View {
+/// A single reader for the live thread. Only the matching tool card and the
+/// fallback banner observe the clock; the transcript itself never polls.
+@MainActor @Observable
+final class ThreadLinuxStartup {
+    private(set) var snapshot: LinuxStartupSnapshot?
+    private var visibleRows: Set<UUID> = []
+
+    func observe(runID: UUID?, service: LinuxGuestCommandService?) async {
+        guard !Task.isCancelled else { return }
+        snapshot = nil
+        guard let runID, let service else { return }
+        while !Task.isCancelled {
+            let next = await service.sharedStartupSnapshot(waitingRunID: runID)
+            guard !Task.isCancelled else { return }
+            if next != snapshot { snapshot = next }
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+        }
+    }
+
+    func setVisible(_ visible: Bool, row: UUID) {
+        if visible { visibleRows.insert(row) } else { visibleRows.remove(row) }
+    }
+
+    func bannerStatus(runID: UUID) -> LinuxSharedStartupStatus? {
+        guard visibleRows.isEmpty, snapshot?.runID == runID else { return nil }
+        return snapshot?.status
+    }
+}
+
+struct LinuxToolStartupRow: View {
     let runID: UUID
-    let service: LinuxGuestCommandService
-    @State private var status: LinuxSharedStartupStatus?
+    let callID: String
+    let toolName: String
+    @Environment(ThreadLinuxStartup.self) private var startup: ThreadLinuxStartup?
+    @State private var rowID = UUID()
 
     var body: some View {
-        Group {
-            if let status {
-                LinuxStartupProgressRow(status: status)
-                    .padding(.horizontal)
-                    .padding(.vertical, 8)
-                    .background(.regularMaterial)
-            }
-        }
-        .task {
-            while !Task.isCancelled {
-                let updated = await service.sharedStartupStatus(waitingRunID: runID)
-                guard !Task.isCancelled else { return }
-                status = updated
-                do { try await Task.sleep(for: .seconds(1)) } catch { return }
-            }
+        if let startup, let snapshot = startup.snapshot,
+           snapshot.isWaiting(runID: runID, callID: callID, toolName: toolName) {
+            LinuxStartupProgressRow(status: snapshot.status)
+                .onScrollVisibilityChange(threshold: 0.5) { visible in
+                    startup.setVisible(visible, row: rowID)
+                }
+                .onDisappear { startup.setVisible(false, row: rowID) }
         }
     }
 }
 
 struct LinuxStartupProgressRow: View {
     let status: LinuxSharedStartupStatus
+
+    var floating = false
 
     private var step: Int {
         switch status.progress {
@@ -245,17 +274,33 @@ struct LinuxStartupProgressRow: View {
         }
     }
 
+    private var phase: some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.small).accessibilityHidden(true)
+            Text((floating ? "Linux · " : "") + (status.progress ?? .preparing).label)
+                .font(.subheadline.weight(.medium))
+        }
+    }
+
+    @ViewBuilder private var timer: some View {
+        if let elapsed = status.elapsedSeconds {
+            Text(Duration.seconds(elapsed).formatted(.units(allowed: [.minutes, .seconds])))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                ProgressView().controlSize(.small).accessibilityHidden(true)
-                Text((status.progress ?? .preparing).label)
-                    .font(.subheadline)
-                Spacer(minLength: 8)
-                if let elapsed = status.elapsedSeconds {
-                    Text(Duration.seconds(elapsed).formatted(.units(allowed: [.minutes, .seconds])))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    phase.fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 4)
+                    timer.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    phase.fixedSize(horizontal: false, vertical: true)
+                    timer
                 }
             }
             HStack(spacing: 4) {
@@ -273,7 +318,141 @@ struct LinuxStartupProgressRow: View {
             }
         }
         .accessibilityElement(children: .combine)
+        .background { if !floating { LinuxStartupRowMarker() } }
         .accessibilityIdentifier("execution.shared.startup_progress")
+    }
+}
+
+/// Existing inline indicators take precedence when visible. A marker belongs
+/// to its UIKit window, so another scene or a covered sheet cannot hide progress.
+private struct LinuxStartupRowMarker: UIViewRepresentable {
+    @MainActor static let rows = NSHashTable<UIView>.weakObjects()
+    func makeUIView(context: Context) -> UIView {
+        let marker = UIView()
+        marker.isUserInteractionEnabled = false
+        Self.rows.add(marker)
+        return marker
+    }
+    func updateUIView(_ uiView: UIView, context: Context) {}
+
+    static func visible(in window: UIWindow) -> Bool {
+        var front = window.rootViewController
+        while let presented = front?.presentedViewController { front = presented }
+        return rows.allObjects.contains { row in
+            guard row.window === window, let top = front?.viewIfLoaded, row.isDescendant(of: top),
+                  row.bounds.height > 0 else { return false }
+            var rect = row.convert(row.bounds, to: window)
+            var parent = row.superview
+            while let view = parent {
+                if view.isHidden || view.alpha < 0.01 { return false }
+                if view.clipsToBounds { rect = rect.intersection(view.convert(view.bounds, to: window)) }
+                parent = view.superview
+            }
+            return !rect.isNull && rect.height >= row.bounds.height / 2
+        }
+    }
+}
+
+/// Covers starts without an owning chat card (prestart, IDE, package jobs,
+/// editors and detached jobs). No timer runs while the physical machine is idle.
+/// Attach to the existing scene window so a sheet cannot cover the indicator.
+/// Never create a key window, intercept touches, or initiate a start.
+struct LinuxStartupSceneMonitor: UIViewRepresentable {
+    func makeUIView(context: Context) -> Anchor { Anchor() }
+    func updateUIView(_ uiView: Anchor, context: Context) {}
+    static func dismantleUIView(_ uiView: Anchor, coordinator: ()) { uiView.stop() }
+
+    final class Anchor: UIView {
+        private weak var sceneWindow: UIWindow?
+        private var reader: Task<Void, Never>?
+        private var indicator: UIHostingController<Indicator>?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard let window, window !== sceneWindow else { return }
+            stop()
+            sceneWindow = window
+            let center = NotificationCenter.default
+            for name in [LinuxSharedStartupStatus.activityChanged, UIScene.didActivateNotification,
+                         UIScene.didEnterBackgroundNotification] {
+                center.addObserver(self, selector: #selector(refresh), name: name, object: nil)
+            }
+            readStartup()
+        }
+
+        @objc nonisolated private func refresh() {
+            Task { @MainActor [weak self] in self?.readStartup() }
+        }
+
+        private func readStartup() {
+            reader?.cancel()
+            reader = Task { [weak self] in
+                while !Task.isCancelled {
+                    let status = await FloePlatformServices.shared.activeLinuxStartup()
+                    guard !Task.isCancelled, let self else { return }
+                    guard let status, let window = self.sceneWindow,
+                          window.windowScene?.activationState == .foregroundActive else {
+                        self.hide()
+                        return
+                    }
+                    self.present(status, in: window)
+                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                }
+            }
+        }
+
+        func present(_ status: LinuxSharedStartupStatus, in window: UIWindow) {
+            guard status.attempt != nil, !LinuxStartupRowMarker.visible(in: window) else {
+                hide()
+                return
+            }
+            let content = Indicator(status: status)
+            if let indicator {
+                indicator.rootView = content
+                window.bringSubviewToFront(indicator.view)
+                return
+            }
+            let host = UIHostingController(rootView: content)
+            host.sizingOptions = .intrinsicContentSize
+            host.safeAreaRegions = []
+            let view = host.view!
+            view.backgroundColor = .clear
+            view.isUserInteractionEnabled = false
+            view.translatesAutoresizingMaskIntoConstraints = false
+            window.addSubview(view)
+            let guide = window.safeAreaLayoutGuide
+            let width = view.widthAnchor.constraint(equalToConstant: 360)
+            width.priority = .defaultHigh
+            NSLayoutConstraint.activate([
+                width, view.widthAnchor.constraint(lessThanOrEqualTo: guide.widthAnchor, constant: -24),
+                view.centerXAnchor.constraint(equalTo: guide.centerXAnchor),
+                view.topAnchor.constraint(equalTo: guide.topAnchor, constant: 52)
+            ])
+            indicator = host
+        }
+
+        private func hide() {
+            indicator?.view.removeFromSuperview()
+            indicator = nil
+        }
+
+        func stop() {
+            NotificationCenter.default.removeObserver(self)
+            reader?.cancel()
+            reader = nil
+            hide()
+            sceneWindow = nil
+        }
+    }
+
+    private struct Indicator: View {
+        let status: LinuxSharedStartupStatus
+        var body: some View {
+            LinuxStartupProgressRow(status: status, floating: true)
+                .padding(.horizontal, 14).padding(.vertical, 9)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+        }
     }
 }
 

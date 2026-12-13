@@ -52,6 +52,24 @@ struct BiologyPrimaryButtonStyle:ButtonStyle {
             .contentShape(RoundedRectangle(cornerRadius:BiologyStyle.fieldRadius)).opacity(enabled ? 1:0.45)
     }
 }
+/// Shared 44-point field chrome so native menus and searchable large-option
+/// pickers keep identical hit targets, borders and Dynamic Type behavior.
+struct BiologyFieldLabel:View {
+    let title:String
+    let value:String
+    var compact=false
+    var placeholder:String?=nil
+    var body:some View {
+        HStack(spacing:8){
+            if compact {Text(title).font(.subheadline).foregroundStyle(.primary).lineLimit(1).layoutPriority(1)}
+            Text(value.isEmpty ? (placeholder ?? biologyText("Choose","请选择")):value).font(.subheadline).lineLimit(1).truncationMode(.middle).foregroundStyle(.primary).frame(maxWidth:.infinity,alignment:compact ? .trailing:.leading)
+            Image(systemName:"chevron.up.chevron.down").font(.caption.weight(.semibold)).foregroundStyle(.tint)
+        }.frame(maxWidth:.infinity,minHeight:44).padding(.horizontal,12)
+            .background(BiologyStyle.canvas,in:RoundedRectangle(cornerRadius:10))
+            .overlay{RoundedRectangle(cornerRadius:10).strokeBorder(BiologyStyle.border,lineWidth:1).allowsHitTesting(false)}
+            .contentShape(RoundedRectangle(cornerRadius:10))
+    }
+}
 /// A native selection menu with a full-width 44-point button label. Framing
 /// only the Picker's outer view leaves its text-sized hit target ambiguous.
 struct BiologyChoiceField<Selection:Hashable,Options:View>:View {
@@ -61,9 +79,10 @@ struct BiologyChoiceField<Selection:Hashable,Options:View>:View {
     let value:String
     var identifier=""
     var compact=false
+    var placeholder:String?=nil
     let options:()->Options
-    init(title:String,selection:Binding<Selection>,value:String,identifier:String="",compact:Bool=false,@ViewBuilder options:@escaping ()->Options){
-        self.title=title;_selection=selection;self.value=value;self.identifier=identifier;self.compact=compact;self.options=options
+    init(title:String,selection:Binding<Selection>,value:String,identifier:String="",compact:Bool=false,placeholder:String?=nil,@ViewBuilder options:@escaping ()->Options){
+        self.title=title;_selection=selection;self.value=value;self.identifier=identifier;self.compact=compact;self.placeholder=placeholder;self.options=options
     }
     var body:some View {
         VStack(alignment:.leading,spacing:8) {
@@ -71,19 +90,87 @@ struct BiologyChoiceField<Selection:Hashable,Options:View>:View {
             Menu {
                 Picker(title,selection:$selection){options()}
             } label:{
-                HStack(spacing:8){
-                    if compact && !typeSize.isAccessibilitySize {Text(title).font(.subheadline).foregroundStyle(.primary).lineLimit(1).layoutPriority(1)}
-                    Text(value.isEmpty ? biologyText("Choose","请选择"):value).font(.subheadline).lineLimit(1).truncationMode(.middle).foregroundStyle(.primary).frame(maxWidth:.infinity,alignment:compact ? .trailing:.leading)
-                    Image(systemName:"chevron.up.chevron.down").font(.caption.weight(.semibold)).foregroundStyle(.tint)
-                }.frame(maxWidth:.infinity,minHeight:44).padding(.horizontal,12)
-                    .background(BiologyStyle.canvas,in:RoundedRectangle(cornerRadius:10))
-                    .overlay{RoundedRectangle(cornerRadius:10).strokeBorder(BiologyStyle.border,lineWidth:1).allowsHitTesting(false)}
-                    .contentShape(RoundedRectangle(cornerRadius:10))
+                BiologyFieldLabel(title:title,value:value,compact:compact && !typeSize.isAccessibilitySize,placeholder:placeholder)
             }.buttonStyle(.plain).disabled(value.isEmpty).accessibilityLabel(title).accessibilityValue(value).accessibilityIdentifier(identifier)
         }
     }
 }
+struct BiologyOption<Selection:Hashable>:Identifiable {
+    let value:Selection
+    let title:String
+    var detail:String=""
+    var id:Selection{value}
+}
+/// Small option sets keep the native menu; large datasets (multi-record FASTA,
+/// expression matrices) open a lazy searchable list instead of building an
+/// unsearchable menu with thousands of rows.
+struct BiologyOptionPicker<Selection:Hashable>:View {
+    static var searchableThreshold:Int {12}
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let title:String
+    @Binding var selection:Selection
+    let options:[BiologyOption<Selection>]
+    var identifier=""
+    var compact=false
+    var placeholder:String?=nil
+    var searchPrompt:String?=nil
+    @State private var searching=false
+    @State private var query=""
+    private var displayValue:String {options.first{$0.value==selection}?.title ?? ""}
+    private var filtered:[BiologyOption<Selection>] {
+        BiologyNavigation.matchingIndices(titles:options.map(\.title),query:query).map{options[$0]}
+    }
+    var body:some View {
+        if options.count<=Self.searchableThreshold {
+            BiologyChoiceField(title:title,selection:$selection,value:displayValue,identifier:identifier,compact:compact,placeholder:placeholder){
+                ForEach(options){option in Text(option.title).tag(option.value)}
+            }
+        } else {
+            VStack(alignment:.leading,spacing:8) {
+                if !compact || typeSize.isAccessibilitySize {Text(title).font(.subheadline).foregroundStyle(.primary)}
+                Button{query="";searching=true}label:{
+                    BiologyFieldLabel(title:title,value:displayValue,compact:compact && !typeSize.isAccessibilitySize,placeholder:placeholder)
+                }.buttonStyle(.plain).disabled(options.isEmpty)
+                    .accessibilityLabel(title).accessibilityValue(displayValue).accessibilityIdentifier(identifier)
+                    .sheet(isPresented:$searching){searchSheet}
+            }
+        }
+    }
+    private var searchSheet:some View {
+        NavigationStack {
+            List {
+                ForEach(filtered){option in
+                    Button {
+                        selection=option.value
+                        searching=false
+                    } label: {
+                        HStack(spacing:12) {
+                            VStack(alignment:.leading,spacing:3) {
+                                Text(option.title).foregroundStyle(.primary).lineLimit(2)
+                                if !option.detail.isEmpty {Text(option.detail).font(.caption).foregroundStyle(.secondary)}
+                            }
+                            Spacer(minLength:8)
+                            if option.value==selection {Image(systemName:"checkmark").foregroundStyle(.tint).font(.subheadline.weight(.semibold))}
+                        }.frame(minHeight:44).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                }
+                if filtered.isEmpty {
+                    ContentUnavailableView(biologyText("No matching options","没有匹配的选项"),systemImage:"magnifyingglass",description:Text(query))
+                        .listRowBackground(Color.clear)
+                }
+            }
+            .listStyle(.plain)
+            .searchable(text:$query,prompt:searchPrompt ?? biologyText("Search options","搜索选项"))
+            .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+            .toolbar{ToolbarItem(placement:.cancellationAction){Button(biologyText("Cancel","取消")){searching=false}}}
+        }
+        .presentationSizing(.page).presentationCornerRadius(24).presentationDragIndicator(.visible)
+    }
+}
 extension View {
+    @ViewBuilder func biologyToolbarLabelStyle(compact:Bool)->some View {
+        if compact {self.labelStyle(.iconOnly)}else{self.labelStyle(.titleAndIcon)}
+    }
     func biologyCanvas()->some View {background(BiologyStyle.canvas,in:RoundedRectangle(cornerRadius:14)).clipShape(RoundedRectangle(cornerRadius:14))}
     func biologyInputSurface()->some View {
         padding(8).background(BiologyStyle.canvas,in:RoundedRectangle(cornerRadius:10))

@@ -4,66 +4,6 @@ import FloeChemistryCore
 import FloeChemistryEngine
 import FloeChemistrySketch
 
-public func chemistryText(_ english: String, _ chinese: String) -> String {
-    Locale.current.language.languageCode?.identifier == "zh" ? chinese : english
-}
-extension ChemicalKind {
-    var displayTitle: String {
-        switch self {
-        case .molecule: chemistryText("Molecule", "分子")
-        case .crystal: chemistryText("Crystal", "晶体")
-        case .biomolecule: chemistryText("Biomolecular structure", "生物结构")
-        case .reaction: chemistryText("Reaction", "反应")
-        case .spectrum: chemistryText("Spectrum", "谱图")
-        case .trajectory: chemistryText("Trajectory", "轨迹")
-        case .note: chemistryText("Text", "文字")
-        }
-    }
-}
-extension ChemicalObject {
-    var requiresPreparation: Bool { facts?["preparationRequired"] == .bool(true) }
-    var displaySummary: String {
-        requiresPreparation ? chemistryText("Awaiting processing", "待处理") : (facts?["formula"]?.string ?? kind.displayTitle)
-    }
-}
-extension ChemistryRunStatus {
-    var displayTitle: String {
-        switch self {
-        case .queued: chemistryText("Queued", "等待执行")
-        case .running: chemistryText("Running", "计算中")
-        case .succeeded: chemistryText("Completed", "已完成")
-        case .failed: chemistryText("Failed", "失败")
-        case .cancelled: chemistryText("Cancelled", "已停止")
-        case .interrupted: chemistryText("Interrupted", "已中断")
-        }
-    }
-}
-func chemistryEnvironmentTitle(_ id: String) -> String { id == "native.local" ? chemistryText("On this device", "本机") : chemistryText("Configured environment", "已配置环境") }
-func chemistryMethodTitle(_ id: String) -> String {
-    switch id {
-    case "uff.optimize": chemistryText("UFF · optimize geometry", "UFF · 几何优化")
-    case "uff.energy": chemistryText("UFF · evaluate energy", "UFF · 能量计算")
-    case "analyze": chemistryText("Structure analysis", "结构分析")
-    case "measure": chemistryText("Distance, angle and dihedral", "距离、角度与二面角")
-    case "trajectory.frame": chemistryText("Trajectory frame", "轨迹帧")
-    case "crystal.supercell": chemistryText("Crystal supercell", "晶体超胞")
-    case "rdkit.embed": chemistryText("3D structure generation", "三维结构生成")
-    case "rdkit.conformers": chemistryText("Conformer search", "构象搜索")
-    case "rdkit.describe": chemistryText("Molecular descriptors", "分子描述符")
-    case "rdkit.similarity": chemistryText("Molecular similarity", "分子相似性")
-    case "rdkit.substructure": chemistryText("Substructure search", "子结构检索")
-    case "rdkit.reaction": chemistryText("Reaction rules", "反应规则")
-    case "gemmi.crystal": chemistryText("Crystal structure", "晶体结构")
-    case "gemmi.diffraction": chemistryText("X-ray diffraction", "X 射线衍射")
-    case "gemmi.structure": chemistryText("Biomolecular structure analysis", "生物结构分析")
-    case "openmm.lennardJones": chemistryText("Lennard-Jones particle dynamics", "Lennard-Jones 粒子动力学")
-    case "openmm.system": chemistryText("OpenMM dynamics · supplied system", "OpenMM 动力学 · 指定体系")
-    case "xtb.singlepoint": chemistryText("xTB single-point energy", "xTB 单点能")
-    case "xtb.optimize": chemistryText("xTB geometry optimization", "xTB 几何优化")
-    default: id
-    }
-}
-
 @MainActor @Observable
 public final class ChemistryEditorState {
     public let service: ChemistryService

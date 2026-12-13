@@ -11,51 +11,95 @@ struct BiologySequenceView:View {
     var selectedRange:Range<Int>?=nil
     @State private var circular=false
     @State private var page=0
+    @State private var localRange:Range<Int>?=nil
+    @State private var showAllAnnotations=false
     private var record:SequenceRecord? {records.indices.contains(recordIndex) ? records[recordIndex]:nil}
+    private var activeRange:Range<Int>? {localRange ?? selectedRange}
     var body:some View {
         ScrollView {
         VStack(alignment:.leading,spacing:16) {
-            BiologyChoiceField(title:biologyText("Record","记录"),selection:$recordIndex,value:record?.name ?? biologyText("Choose record","选择记录"),identifier:"biology.sequenceRecord") {
-                ForEach(Array(records.enumerated()),id:\.element.id) { i,r in Text(r.name).tag(i) }
-            }
+            BiologyOptionPicker(title:biologyText("Record","记录"),selection:$recordIndex,
+                options:records.enumerated().map{i,r in BiologyOption(value:i,title:r.name,detail:"\(r.sequence.count) · "+r.alphabet.uppercased())},
+                identifier:"biology.sequenceRecord",placeholder:biologyText("Choose record","选择记录"),
+                searchPrompt:biologyText("Search records","搜索记录"))
             Toggle(biologyText("Circular view","环形视图"),isOn:$circular).toggleStyle(.switch).font(.subheadline)
             if let record {
                 if circular {circularMap(record).frame(height:260).biologyCanvas()}
                 else {linearFeatures(record).frame(height:max(78,CGFloat(min(record.annotations.count,8))*24+52)).biologyCanvas()}
-                HStack {
+                HStack(spacing:8) {
                     Text(biologyText("Sequence","序列")).font(.headline)
                     Text("\(record.sequence.count) · "+record.alphabet.uppercased()).font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
-                    Spacer()
-                    if record.sequence.count>2000 {
-                        Button {page=max(0,page-1)} label:{Image(systemName:"chevron.left").frame(width:44,height:44)}.buttonStyle(BiologyControlButtonStyle(compact:true)).disabled(page==0)
-                        Button {page=min(max(0,(record.sequence.count-1)/2000),page+1)} label:{Image(systemName:"chevron.right").frame(width:44,height:44)}.buttonStyle(BiologyControlButtonStyle(compact:true)).disabled((page+1)*2000>=record.sequence.count)
+                    Spacer(minLength:8)
+                    if record.sequence.count>BiologyNavigation.sequencePageSize {
+                        let pageRange=BiologyNavigation.sequencePageRange(page:page,length:record.sequence.count)
+                        Text("\(pageRange.lowerBound+1)–\(pageRange.upperBound) / \(record.sequence.count)")
+                            .font(.caption).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+                        Button {page=BiologyNavigation.clampedSequencePage(page-1,length:record.sequence.count)} label:{Image(systemName:"chevron.left").frame(width:44,height:44)}
+                            .buttonStyle(BiologyControlButtonStyle(compact:true)).disabled(page==0)
+                            .accessibilityLabel(biologyText("Previous page","上一页"))
+                        Button {page=BiologyNavigation.clampedSequencePage(page+1,length:record.sequence.count)} label:{Image(systemName:"chevron.right").frame(width:44,height:44)}
+                            .buttonStyle(BiologyControlButtonStyle(compact:true)).disabled(page+1>=BiologyNavigation.sequencePageCount(length:record.sequence.count))
+                            .accessibilityLabel(biologyText("Next page","下一页"))
                     }
                 }
-                let start=min(page*2000,max(0,record.sequence.count-1))
-                let chars=Array(record.sequence),end=min(chars.count,start+2000)
-                ScrollView([.vertical,.horizontal]) {
-                    VStack(alignment:.leading,spacing:8) {
-                        ForEach(Array(stride(from:start,to:end,by:60)),id:\.self) { offset in
-                            HStack(alignment:.top,spacing:12) {
-                                Text(String(offset+1)).foregroundStyle(.secondary).frame(width:48,alignment:.trailing)
-                                Text(highlight(String(chars[offset..<min(end,offset+60)]),offset:offset)).textSelection(.enabled)
-                            }.font(.system(.body,design:.monospaced))
-                        }
-                    }.padding(16).frame(maxWidth:.infinity,alignment:.leading)
-                }.frame(height:CGFloat(min(360,max(64,((end-start+59)/60)*32+32)))).biologyCanvas().accessibilityIdentifier("biology.sequenceViewport")
+                let start=BiologyNavigation.sequencePageRange(page:page,length:record.sequence.count).lowerBound
+                let chars=Array(record.sequence),end=min(chars.count,start+BiologyNavigation.sequencePageSize)
+                ScrollViewReader { proxy in
+                    ScrollView([.vertical,.horizontal]) {
+                        VStack(alignment:.leading,spacing:8) {
+                            ForEach(Array(stride(from:start,to:end,by:BiologyNavigation.sequenceLineSize)),id:\.self) { offset in
+                                HStack(alignment:.top,spacing:12) {
+                                    Text(String(offset+1)).foregroundStyle(.secondary).frame(width:48,alignment:.trailing)
+                                    Text(highlight(String(chars[offset..<min(end,offset+BiologyNavigation.sequenceLineSize)]),offset:offset)).textSelection(.enabled)
+                                }.font(.system(.body,design:.monospaced))
+                                .id(offset)
+                            }
+                        }.padding(16).frame(maxWidth:.infinity,alignment:.leading)
+                    }.frame(height:CGFloat(min(360,max(64,((end-start+59)/60)*32+32)))).biologyCanvas().accessibilityIdentifier("biology.sequenceViewport")
+                    .onChange(of:selectedRange,initial:true){_,range in localRange=nil;locate(range,record:record,proxy:proxy)}
+                    .onChange(of:localRange){_,range in locate(range,record:record,proxy:proxy)}
+                }
                 if !record.annotations.isEmpty {
-                    Text(biologyText("Annotations · coordinates shown as 1-based inclusive","注释 · 坐标显示为从 1 开始的闭区间")).font(.caption).foregroundStyle(.secondary)
-                    ForEach(record.annotations.prefix(12)) { a in HStack {Text(a.name);Spacer();Text("\(a.start+1)…\(a.end) "+(a.strand<0 ? "←":"→")).monospacedDigit()}.font(.caption) }
+                    HStack(spacing:8) {
+                        Text(biologyText("Annotations · coordinates shown as 1-based inclusive","注释 · 坐标显示为从 1 开始的闭区间")).font(.caption).foregroundStyle(.secondary)
+                        Spacer(minLength:8)
+                        if localRange != nil {
+                            Button(biologyText("Clear highlight","清除高亮")){localRange=nil}.font(.caption).buttonStyle(.plain).foregroundStyle(.tint)
+                        }
+                    }
+                    ForEach(showAllAnnotations ? record.annotations : Array(record.annotations.prefix(12))) { a in
+                        let target=BiologyNavigation.clampedRange(start:a.start,end:a.end,length:record.sequence.count)
+                        let isActive=localRange != nil && localRange == target
+                        Button {localRange=isActive ? nil:target}label:{
+                            HStack(spacing:8) {
+                                Image(systemName:isActive ? "mappin.circle.fill":"mappin.circle").foregroundStyle(isActive ? Color.orange:Color.secondary)
+                                Text(a.name).foregroundStyle(.primary).lineLimit(1)
+                                Spacer(minLength:8)
+                                Text("\(a.start+1)…\(a.end) "+(a.strand<0 ? "←":"→")).monospacedDigit().foregroundStyle(.secondary)
+                            }.font(.caption).frame(minHeight:32).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityIdentifier("biology.annotation."+a.id.uuidString)
+                    }
+                    if record.annotations.count>12 {
+                        Button(showAllAnnotations ? biologyText("Show fewer annotations","收起注释"):biologyText("Show all \(record.annotations.count) annotations","显示全部 \(record.annotations.count) 条注释")) {
+                            showAllAnnotations.toggle()
+                        }.font(.caption).buttonStyle(.plain).foregroundStyle(.tint).frame(minHeight:32)
+                    }
                 }
             }
         }.padding(BiologyStyle.spacing).frame(maxWidth:BiologyStyle.contentWidth,alignment:.topLeading).frame(maxWidth:.infinity)
         }.background(BiologyStyle.background)
-        .onChange(of:recordIndex){_,_ in page=0}
-        .onChange(of:selectedRange,initial:true){_,range in if let range{page=range.lowerBound/2000}}
+        .onChange(of:recordIndex){_,_ in page=0;localRange=nil;showAllAnnotations=false}
+    }
+    private func locate(_ range:Range<Int>?,record:SequenceRecord,proxy:ScrollViewProxy) {
+        guard let range,let safe=BiologyNavigation.clampedRange(start:range.lowerBound,end:range.upperBound,length:record.sequence.count) else {return}
+        let targetPage=BiologyNavigation.sequencePage(for:safe.lowerBound,length:record.sequence.count)
+        if page != targetPage {page=targetPage}
+        let line=BiologyNavigation.sequenceLineOffset(for:safe.lowerBound,page:targetPage,length:record.sequence.count)
+        DispatchQueue.main.async {proxy.scrollTo(line,anchor:.top)}
     }
     private func highlight(_ text:String,offset:Int)->AttributedString {
         var value=AttributedString(text)
-        if let range=selectedRange {
+        if let range=activeRange {
             let lo=max(0,range.lowerBound-offset),hi=min(text.count,range.upperBound-offset)
             if lo<hi {let a=value.index(value.startIndex,offsetByCharacters:lo),b=value.index(value.startIndex,offsetByCharacters:hi);value[a..<b].backgroundColor = .orange.opacity(0.25)}
         };return value
@@ -148,19 +192,25 @@ struct BiologyMatrixView:View {
         ScrollView {
         VStack(alignment:.leading,spacing:20) {
             BiologySectionHeading(title:biologyText("Expression matrix","表达矩阵"),detail:"\(matrix.geneIDs.count) × \(matrix.cellIDs.count)")
-            let rows=min(40,matrix.geneIDs.count),columns=min(24,matrix.cellIDs.count),maximum=max(matrix.values.max() ?? 1,1),selectedGene=gene,selectedCell=cell
+            let rowWindow=BiologyNavigation.previewWindow(selected:gene,total:matrix.geneIDs.count,capacity:BiologyNavigation.matrixPreviewGenes)
+            let columnWindow=BiologyNavigation.previewWindow(selected:cell,total:matrix.cellIDs.count,capacity:BiologyNavigation.matrixPreviewCells)
+            let rows=rowWindow.count,columns=columnWindow.count,maximum=max(matrix.values.max() ?? 1,1),selectedGene=gene,selectedCell=cell
             Canvas { context,size in
                 let left:CGFloat=76,top:CGFloat=16,width=max(1,size.width-left-16),height=max(1,size.height-58)
-                for i in 0..<rows {
-                    let cy=top+(CGFloat(i)+0.5)*height/CGFloat(rows),labelStep=max(1,Int(ceil(18/(height/CGFloat(rows)))))
-                    if i%labelStep==0 || i==selectedGene {context.draw(Text(String(matrix.geneIDs[i].prefix(12))).font(.caption).foregroundStyle(.primary),at:.init(x:left-10,y:cy),anchor:.trailing)}
-                    for j in 0..<columns {
-                        let value=matrix.values[i*matrix.cellIDs.count+j],rect=CGRect(x:left+CGFloat(j)*width/CGFloat(columns),y:top+CGFloat(i)*height/CGFloat(rows),width:width/CGFloat(columns)-2,height:height/CGFloat(rows)-2)
+                let rowCount=max(1,rows),columnCount=max(1,columns)
+                for (rowOffset,i) in rowWindow.enumerated() {
+                    let cy=top+(CGFloat(rowOffset)+0.5)*height/CGFloat(rowCount),labelStep=max(1,Int(ceil(18/(height/CGFloat(rowCount)))))
+                    if rowOffset%labelStep==0 || i==selectedGene {context.draw(Text(String(matrix.geneIDs[i].prefix(12))).font(.caption).foregroundStyle(.primary),at:.init(x:left-10,y:cy),anchor:.trailing)}
+                    for (colOffset,j) in columnWindow.enumerated() {
+                        let value=matrix.values[i*matrix.cellIDs.count+j],rect=CGRect(x:left+CGFloat(colOffset)*width/CGFloat(columnCount),y:top+CGFloat(rowOffset)*height/CGFloat(rowCount),width:width/CGFloat(columnCount)-2,height:height/CGFloat(rowCount)-2)
                         context.fill(Path(roundedRect:rect,cornerRadius:2),with:.color(.teal.opacity(0.08+0.92*max(0,min(1,value/maximum)))))
                         if (i==selectedGene && j==selectedCell) || selection?["genes"]?.array?.contains(.string(matrix.geneIDs[i]))==true || selection?["cells"]?.array?.contains(.string(matrix.cellIDs[j]))==true {context.stroke(Path(roundedRect:rect,cornerRadius:2),with:.color(.orange),lineWidth:2)}
                     }
                 }
-                for j in Swift.stride(from:0,to:columns,by:max(1,Int(ceil(56/(width/CGFloat(columns)))))) {context.draw(Text(String(matrix.cellIDs[j].prefix(8))).font(.caption2).foregroundStyle(.primary),at:.init(x:left+(CGFloat(j)+0.5)*width/CGFloat(columns),y:top+height+12),anchor:.top)}
+                for colOffset in Swift.stride(from:0,to:columns,by:max(1,Int(ceil(56/(width/CGFloat(columnCount)))))) {
+                    let j=columnWindow.lowerBound+colOffset
+                    context.draw(Text(String(matrix.cellIDs[j].prefix(8))).font(.caption2).foregroundStyle(.primary),at:.init(x:left+(CGFloat(colOffset)+0.5)*width/CGFloat(columnCount),y:top+height+12),anchor:.top)
+                }
             }.frame(height:min(440,max(220,CGFloat(rows)*32+58))).biologyCanvas().accessibilityLabel(biologyText("Expression heatmap","表达热图")).accessibilityIdentifier("biology.matrixHeatmap")
             HStack {Text("0");Rectangle().fill(LinearGradient(colors:[.teal.opacity(0.08),.teal],startPoint:.leading,endPoint:.trailing)).frame(width:100,height:7);Text(maximum.formatted(.number.precision(.significantDigits(1...4))));Spacer();Text(biologyText("Genes × cells","基因 × 细胞"))}.font(.caption).foregroundStyle(.secondary).monospacedDigit()
             ViewThatFits(in:.horizontal){
@@ -168,7 +218,11 @@ struct BiologyMatrixView:View {
                 VStack(alignment:.leading,spacing:16){geneField;cellField}
             }
             if matrix.geneIDs.indices.contains(gene),matrix.cellIDs.indices.contains(cell){LabeledContent{Text(matrix.values[gene*matrix.cellIDs.count+cell].formatted()).foregroundStyle(.primary).fontWeight(.medium)}label:{Text(biologyText("Selected value","选中值"))}.font(.subheadline).monospacedDigit().accessibilityElement(children:.combine).accessibilityLabel(biologyText("Selected value","选中值")).accessibilityValue(matrix.values[gene*matrix.cellIDs.count+cell].formatted()).accessibilityIdentifier("biology.matrixSelectedValue")}
-            if matrix.geneIDs.count>40 || matrix.cellIDs.count>24 {BiologyViewFootnote(text:biologyText("Preview: 40 gene rows × 24 cell columns. Export includes the full matrix.","预览 40 行基因 × 24 列细胞，导出包含完整矩阵。"))}
+            if matrix.geneIDs.count>BiologyNavigation.matrixPreviewGenes || matrix.cellIDs.count>BiologyNavigation.matrixPreviewCells {
+                BiologyViewFootnote(text:biologyText(
+                    "Preview: genes \(rowWindow.lowerBound+1)–\(rowWindow.upperBound) × cells \(columnWindow.lowerBound+1)–\(columnWindow.upperBound). Export includes the full matrix.",
+                    "预览第 \(rowWindow.lowerBound+1)–\(rowWindow.upperBound) 行基因 × 第 \(columnWindow.lowerBound+1)–\(columnWindow.upperBound) 列细胞，导出包含完整矩阵。"))
+            }
         }.padding(BiologyStyle.spacing).frame(maxWidth:BiologyStyle.contentWidth).frame(maxWidth:.infinity)
         }.background(BiologyStyle.background)
         .onChange(of:selection,initial:true){_,s in
@@ -177,10 +231,14 @@ struct BiologyMatrixView:View {
         }
     }
     private var geneField:some View {
-        BiologyChoiceField(title:biologyText("Gene","基因"),selection:$gene,value:matrix.geneIDs.indices.contains(gene) ? matrix.geneIDs[gene]:"",identifier:"biology.geneField"){ForEach(matrix.geneIDs.indices,id:\.self){Text(matrix.geneIDs[$0]).tag($0)}}.frame(maxWidth:.infinity)
+        BiologyOptionPicker(title:biologyText("Gene","基因"),selection:$gene,
+            options:matrix.geneIDs.enumerated().map{i,id in BiologyOption(value:i,title:id)},
+            identifier:"biology.geneField",searchPrompt:biologyText("Search genes","搜索基因")).frame(maxWidth:.infinity)
     }
     private var cellField:some View {
-        BiologyChoiceField(title:biologyText("Cell","细胞"),selection:$cell,value:matrix.cellIDs.indices.contains(cell) ? matrix.cellIDs[cell]:"",identifier:"biology.cellField"){ForEach(matrix.cellIDs.indices,id:\.self){Text(matrix.cellIDs[$0]).tag($0)}}.frame(maxWidth:.infinity)
+        BiologyOptionPicker(title:biologyText("Cell","细胞"),selection:$cell,
+            options:matrix.cellIDs.enumerated().map{i,id in BiologyOption(value:i,title:id)},
+            identifier:"biology.cellField",searchPrompt:biologyText("Search cells","搜索细胞")).frame(maxWidth:.infinity)
     }
 }
 struct BiologyNetworkView:View {

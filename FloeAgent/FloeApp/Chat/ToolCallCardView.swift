@@ -132,6 +132,7 @@ struct ToolCallCardView: View {
     /// macOS host); macOS supplies nil until that adapter lands.
     #if canImport(UIKit)
     var gitHubSource: GitHubSourceReference? = nil
+    var startupRow: LinuxToolStartupRow? = nil
     #endif
     var diagnosticProgress: [TaskDiagnosticProgress] = []
     #if FLOE_UNIFIED_MAC
@@ -162,6 +163,9 @@ struct ToolCallCardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             header
+            #if canImport(UIKit)
+            if let startupRow { startupRow }
+            #endif
             if name == "network.traceroute", !diagnosticProgress.isEmpty {
                 NativeTracerouteProgressView(observations: diagnosticProgress)
             }

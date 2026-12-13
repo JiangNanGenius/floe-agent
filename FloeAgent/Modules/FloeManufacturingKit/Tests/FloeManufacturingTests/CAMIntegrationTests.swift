@@ -208,3 +208,39 @@ final class CAMIntegrationTests:XCTestCase {
         XCTAssertEqual(disabled.configuredTurningSetup,study.turningSetup)
     }
 }
+
+extension CAMIntegrationTests {
+    func testHoleGridFlowsThroughNativeDrillingInRowOrder() throws {
+        var study = ManufacturingStudy.featureCAM()
+        var drill = try XCTUnwrap(study.cam?.operations.first { $0.strategy == "drill" })
+        drill.holesUVMM = try ManufacturingCAM.holeGrid(firstU: -4, firstV: 2, columns: 3, rows: 2, pitchU: 4, pitchV: -4)
+        XCTAssertEqual(drill.holesUVMM, [[-4,2],[0,2],[4,2],[-4,-2],[0,-2],[4,-2]])
+        study.cam?.operations = [drill]
+        let restored = try JSONDecoder().decode(ManufacturingStudy.self, from: study.encoded())
+        XCTAssertEqual(restored.cam?.operations.first?.holesUVMM, drill.holesUVMM)
+        let result = try NativeManufacturingEngine().compute(restored, control: .init()).result
+        XCTAssertEqual(result.paths.filter { $0.moveType == "dwell" }.count, 6)
+    }
+
+    func testHoleGridRejectsOversizeDuplicateAndNonFiniteCoordinates() throws {
+        XCTAssertEqual(try ManufacturingCAM.holeGrid(firstU: 2, firstV: 0, columns: 1, rows: 256, pitchU: 0, pitchV: 1).last, [2,255])
+        for (size, step) in [(257, 1.0), (Int.max, 1), (2, 0), (2, Double.nan), (2, 100_000), (2, Double.leastNormalMagnitude)] {
+            XCTAssertThrowsError(try ManufacturingCAM.holeGrid(firstU: 4, firstV: 0, columns: size, rows: 1, pitchU: step, pitchV: 0))
+        }
+        XCTAssertThrowsError(try ManufacturingCAM.holeGrid(firstU: 0, firstV: 0, columns: 16, rows: 17, pitchU: 1, pitchV: 1))
+    }
+
+    func testToolMismatchPreservesDraftButCannotRun() throws {
+        var cam = try XCTUnwrap(ManufacturingStudy.featureCAM().cam)
+        let mill = try XCTUnwrap(cam.tools.first { $0.kind == "flatEndMill" })
+        let drill = try XCTUnwrap(cam.tools.first { $0.kind == "drill" })
+        XCTAssertFalse(drill.supports(strategy: "face"))
+        XCTAssertFalse(mill.supports(strategy: "drill"))
+        XCTAssertTrue(ManufacturingCAM.Tool.researchExample(kind: "ballNose").supports(strategy: "surfaceRaster"))
+        cam.operations[2].toolID = mill.id
+        try cam.validate()
+        XCTAssertThrowsError(try cam.nativeInput())
+        cam.operations[2].enabled = false
+        XCTAssertNoThrow(try cam.nativeInput())
+    }
+}

@@ -122,7 +122,7 @@
     },
     {
       "path": "Bridge/parallel_runtime.c",
-      "sha256": "def6d72fcf762495132e479c11522ddb228737b1397e1ddc7cf7502a057354b1"
+      "sha256": "7f63d4d2d62d6e55532b73b84d5fcec6d297acef1e3fd338ce7ea76a5690764f"
     },
     {
       "path": "Bridge/parallel_runtime.h",
@@ -811,6 +811,18 @@
         }
       ],
       "qualification": "80,000 vectors matched the original software execution byte-for-byte. Debian ARM64 AES-GCM was measured in alternating engine order with one, two and four encryption jobs on the same four-vCPU guest. iPhoneOS disassembly confirms the compiled instructions."
+    },
+    {
+      "name": "Service vCPU mailboxes before arming the readiness wait",
+      "scope": "Recheck pending RPCs under the scheduler mutex after unlocked board work. Preserve ticket and I/O budgets, mailbox fairness and pipe wake coalescing.",
+      "files": [
+        {
+          "path": "Bridge/parallel_runtime.c",
+          "baseSHA256": "def6d72fcf762495132e479c11522ddb228737b1397e1ddc7cf7502a057354b1",
+          "sha256": "7f63d4d2d62d6e55532b73b84d5fcec6d297acef1e3fd338ce7ea76a5690764f"
+        }
+      ],
+      "qualification": "Qualification/ARM64Parallel/IRQPublicationTests.c forces a second request during board service."
     }
   ],
   "capabilityMeaning": "Implemented C ABI surface; not a claim of real Linux or App runtime acceptance.",

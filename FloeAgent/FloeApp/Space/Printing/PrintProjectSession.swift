@@ -5,6 +5,8 @@ import CryptoKit
 import Darwin
 import Observation
 import FloePrintCore
+import enum FloeManufacturingCore.ManufacturingMeshImport
+import enum FloeManufacturingCore.ManufacturingError
 
 struct PrintPlateDocument: Codable, Sendable, Identifiable {
     var id = UUID()
@@ -146,6 +148,22 @@ actor PrintProjectDisk {
         }
         return try PrintMesh(positions: positions)
     }
+    func arrange(_ assets: [String], on machine: PrintMachineConfiguration) throws -> [String] {
+        var meshes = [PrintMesh](), coordinateCount = 0
+        var cache: [String: PrintMesh] = [:]
+        for name in assets {
+            try Task.checkCancellation()
+            let mesh = try cache[name] ?? meshAsset(name)
+            coordinateCount += mesh.positions.count
+            guard coordinateCount <= 9_000_000 else { throw PrintError.sizeLimit }
+            meshes.append(mesh)
+            cache[name] = mesh
+        }
+        return try PrintPlateLayout.arrange(meshes, on: machine).map { mesh in
+            try Task.checkCancellation()
+            return try storeMesh(mesh)
+        }
+    }
     func mesh(_ document: PrintProjectDocument) throws -> PrintMesh {
         if let objects = document.objects {
             let plateObjects = objects.filter { $0.plateID == document.plateID }
@@ -260,21 +278,44 @@ actor PrintProjectDisk {
         if undoDocuments.count > 50 { undoDocuments.removeFirst(undoDocuments.count - 50) }
         redoDocuments.removeAll()
     }
-    func importSTL(_ url: URL) async {
-        do { try await importSTL(url, expectedRevision: document.revision) } catch { diagnostic = error.localizedDescription }
+    /// Keep the binary STL path (up to one million triangles) intact. Text
+    /// formats share the bounded, indexed mesh reader with the CAM workbench.
+    nonisolated static func readImportedModel(_ data: Data, fileExtension: String) throws -> PrintMesh {
+        let ext = fileExtension.lowercased()
+        guard ext == "stl" || ext == "obj" else { throw PrintError.unsupportedFormat }
+        if ext == "stl", let binary = try? PrintMesh(binarySTL: data) { return binary }
+        guard data.count <= 32_000_000 else { throw PrintError.sizeLimit }
+        let mesh = try ManufacturingMeshImport.read(data, extension: ext).mesh
+        var positions: [Float] = []
+        positions.reserveCapacity(mesh.triangles.count * 9)
+        for (index, triangle) in mesh.triangles.enumerated() {
+            if index.isMultiple(of: 4096) { try Task.checkCancellation() }
+            for vertex in triangle {
+                for coordinate in mesh.vertices[vertex] { positions.append(Float(coordinate)) }
+            }
+        }
+        return try PrintMesh(positions: positions)
     }
-    func importSTL(_ url: URL, expectedRevision: UInt64) async throws {
+    func importModel(_ url: URL) async {
+        do { try await importModel(url, expectedRevision: document.revision) }
+        catch is ManufacturingError {
+            diagnostic = IDELanguageRunText.t("请检查网格。文本 STL 或 OBJ 需要三角面，最多 12 万个顶点、18 万个三角面。",
+                "Check the mesh. Text STL and OBJ need triangular faces with up to 120,000 vertices and 180,000 triangles.")
+        } catch { diagnostic = error.localizedDescription }
+    }
+    func importModel(_ url: URL, expectedRevision: UInt64) async throws {
         guard !isBusy, !isEditing, document.revision == expectedRevision else { throw PrintError.busy }
+        guard (document.objects?.count ?? 0) < 200 else { throw PrintError.sizeLimit }
         isEditing = true; defer { isEditing = false }
         let mesh = try await Task.detached(priority: .userInitiated) {
             let access = url.startAccessingSecurityScopedResource(); defer { if access { url.stopAccessingSecurityScopedResource() } }
             let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? Int.max
             guard size <= 50_000_084 else { throw PrintError.sizeLimit }
-            return try PrintMesh(binarySTL: Data(contentsOf: url, options: .mappedIfSafe))
+            return try Self.readImportedModel(Data(contentsOf: url, options: .mappedIfSafe), fileExtension: url.pathExtension)
         }.value
+        guard triangleCount + mesh.triangleCount <= 1_000_000 else { throw PrintError.sizeLimit }
         var next = document
         let object = PrintObjectDocument(plateID: next.plateID, name: String(url.deletingPathExtension().lastPathComponent.prefix(160)), meshAsset: try await disk.storeMesh(mesh))
-        guard (next.objects?.count ?? 0) < 200 else { throw PrintError.sizeLimit }
         next.objects?.append(object); next.meshAsset = next.objects?.first(where: { $0.plateID == next.plateID })?.meshAsset; invalidate(&next, plateID: next.plateID)
         let previous = document
         document = try await disk.commit(next, expectedRevision: expectedRevision); remember(previous)
@@ -313,6 +354,12 @@ actor PrintProjectDisk {
         var next = document
         if hasUnsavedSettings {
             next.preset = preset; next.layerHeight = layerHeight; next.processSettings = processSettings; next.machine = machine
+            // Object edits also save the current draft. Reject an invalid layer
+            // before writing meshes or changing the selection, but allow a
+            // settings edit to correct it in the same transaction.
+            if edits.first?.action != .settings, !next.preset.layerHeightRange.contains(next.layerHeight) {
+                throw PrintError.invalidSetting("layer height")
+            }
             invalidate(&next, plateID: nil)
         }
         for edit in edits {
@@ -329,7 +376,7 @@ actor PrintProjectDisk {
                 if let machine = edit.machine { next.machine = machine }
                 else if next.preset != document.preset { next.machine = .generic(for: next.preset) }
                 try (next.machine ?? .generic(for: next.preset)).validate()
-                guard next.layerHeight.isFinite, (next.preset == .genericMarlinPLA ? 0.02...1 : 0.005...0.5).contains(next.layerHeight) else { throw PrintError.invalidSetting("layer height") }
+                guard next.layerHeight.isFinite, next.preset.layerHeightRange.contains(next.layerHeight) else { throw PrintError.invalidSetting("layer height") }
                 invalidate(&next, plateID: nil)
             case .addPlate:
                 guard (next.plates?.count ?? 0) < 32 else { throw PrintError.sizeLimit }
@@ -349,17 +396,13 @@ actor PrintProjectDisk {
                 let object = PrintObjectDocument(plateID: next.plateID, name: edit.name ?? IDELanguageRunText.t("立方体", "Cube"), meshAsset: try await disk.storeMesh(mesh))
                 next.objects?.append(object); selectedObjectID = object.id; invalidate(&next, plateID: next.plateID)
             case .arrange:
-                let indices = (next.objects ?? []).indices.filter { next.objects?[$0].plateID == next.plateID }
-                let machine = next.machine ?? .generic(for: next.preset), columns = max(1, Int(ceil(sqrt(Double(indices.count)))))
-                for (slot, index) in indices.enumerated() {
-                    guard let object = next.objects?[index] else { continue }
-                    let mesh = try await disk.meshAsset(object.meshAsset), b = Self.bounds(mesh)
-                    let x = (Double(slot % columns) + 0.5) * machine.bedWidth / Double(columns) - machine.bedWidth / 2
-                    let rows = max(1, Int(ceil(Double(indices.count) / Double(columns))))
-                    let y = (Double(slot / columns) + 0.5) * machine.bedDepth / Double(rows) - machine.bedDepth / 2
-                    let moved = try Self.transform(mesh, .translate(x - (b.low[0] + b.high[0]) / 2, y - (b.low[1] + b.high[1]) / 2, -b.low[2]))
-                    next.objects?[index].meshAsset = try await disk.storeMesh(moved)
-                }
+                guard var objects = next.objects else { throw PrintError.invalidMesh }
+                let indices = objects.indices.filter { objects[$0].plateID == next.plateID }
+                let assets = indices.map { objects[$0].meshAsset }
+                let arranged = try await disk.arrange(assets, on: next.machine ?? .generic(for: next.preset))
+                try Task.checkCancellation()
+                for (index, asset) in zip(indices, arranged) { objects[index].meshAsset = asset }
+                next.objects = objects
                 invalidate(&next, plateID: next.plateID)
             default:
                 guard let objectID = edit.objectID ?? selectedObjectID,

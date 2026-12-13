@@ -8,6 +8,26 @@ import Testing
 @Suite("Native printing runtime", .serialized)
 @MainActor
 struct NativePrintingIntegrationTests {
+    @Test
+    func plateEditsDoNotPersistInvalidLayerDrafts() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("plate-draft-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = UUID(), disk = PrintProjectDisk(root: root)
+        try await disk.create(PrintProjectDocument(projectID: id))
+        let session = try await PrintProjectSession.open(id: id, directory: root)
+        let revision = session.document.revision
+        session.layerHeight = 0
+        await #expect(throws: PrintError.invalidSetting("layer height")) {
+            try await session.apply([.init(action: .addCube)], expectedRevision: revision)
+        }
+        let saved = try await disk.load()
+        #expect(saved.revision == revision && saved.layerHeight > 0)
+        #expect(session.selectedObject == nil && session.objects.isEmpty)
+        try await session.apply([.init(action: .settings, layerHeight: 0.2),
+                                 .init(action: .addCube)], expectedRevision: revision)
+        #expect(session.objects.count == 1)
+    }
+
     @Test(.timeLimit(.minutes(2)))
     func failedResliceKeepsThePreviousFileAndChecksItsSettingsBeforeExport() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("print-reslice-\(UUID())")

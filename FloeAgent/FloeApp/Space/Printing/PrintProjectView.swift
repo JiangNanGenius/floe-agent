@@ -14,6 +14,7 @@ struct PrintProjectView: View {
     @State private var showingMachine = false
     @State private var showingInspector = true
     @State private var showingAssistant = false
+    @State private var showingIssue = false
     @State private var tool: ObjectTool = .select
     @State private var transformX = 0.0
     @State private var transformY = 0.0
@@ -21,6 +22,7 @@ struct PrintProjectView: View {
     @State private var rotation = 90.0
     @State private var scale = 100.0
     @State private var viewReset = 0
+    @State private var showSettingsRequest = 0
     @State private var exportConfiguration: URL?
     @FocusState private var focusedSetting: String?
     @State private var inspectorViewport = CGSize.zero
@@ -29,6 +31,11 @@ struct PrintProjectView: View {
     enum Inspector: String, CaseIterable { case process, support, material, model }
     enum ObjectTool: String, CaseIterable { case select, move, rotate, scale }
     private var disabled: Bool { session.isBusy || session.isEditing }
+    private var invalidLayer: Bool { !session.preset.layerHeightRange.contains(session.layerHeight) }
+    private var layerHint: String {
+        let limits = session.preset.layerHeightRange
+        return text("层高范围", "Layer height range") + " " + limits.lowerBound.formatted() + "–" + limits.upperBound.formatted() + " mm"
+    }
     private var plateName: String { session.plates.first(where: { $0.id == session.document.plateID })?.name ?? text("打印盘", "Plate") }
     private var inspectorScrollRequest: PrintInspectorScrollRequest {
         .init(owner: session.id, field: focusedSetting, viewport: inspectorViewport, keyboardRevision: inspectorKeyboardRevision)
@@ -57,12 +64,21 @@ struct PrintProjectView: View {
                         HStack(alignment: .top, spacing: 0) { viewport; if showingInspector { Divider(); inspectorPanel.frame(width: 250) } }
                     }
                 } else {
-                    ScrollView {
-                        VStack(spacing: 0) {
-                            compactPlates
-                            viewport.frame(height: max(360, geometry.size.height * 0.56))
-                            if showingInspector { Divider(); inspectorPanel }
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            VStack(spacing: 0) {
+                                compactPlates.id("plates")
+                                viewport.frame(height: max(360, geometry.size.height * 0.56))
+                                if showingInspector { Divider(); inspectorPanel.id("settings") }
+                            }
                         }
+                        .scrollDismissesKeyboard(.interactively)
+                        .onChange(of: stage) { _, _ in proxy.scrollTo("plates", anchor: .top) }
+                        .onChange(of: viewReset) { _, _ in proxy.scrollTo("plates", anchor: .top) }
+                        .onChange(of: session.isBusy) { _, busy in
+                            if busy { proxy.scrollTo("plates", anchor: .top) }
+                        }
+                        .onChange(of: showSettingsRequest) { _, _ in proxy.scrollTo("settings", anchor: .top) }
                     }
                 }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).clipped()
@@ -104,12 +120,30 @@ struct PrintProjectView: View {
         .onChange(of: importing) { _, presented in if presented { focusedSetting = nil } }
         .onChange(of: session.preset) { _, _ in focusedSetting = nil }
         .sheet(isPresented: $showingMachine) { PrintMachineEditor(session: session) }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [UTType(filenameExtension: "stl") ?? .data], allowsMultipleSelection: true) { result in
+        .fileImporter(isPresented: $importing, allowedContentTypes: [UTType(filenameExtension: "stl") ?? .data, UTType(filenameExtension: "obj") ?? .data], allowsMultipleSelection: true) { result in
             switch result {
-            case .success(let urls): Task { for url in urls { await session.importSTL(url) } }
+            case .success(let urls):
+                stage = .prepare
+                Task {
+                    var failures: [String] = []
+                    for url in urls {
+                        await session.importModel(url)
+                        if let issue = session.diagnostic {
+                            failures.append(url.lastPathComponent + " · " + issue)
+                        }
+                    }
+                    if failures.count < urls.count { viewReset += 1 }
+                    if !failures.isEmpty {
+                        session.diagnostic = failures.joined(separator: "\n")
+                        showingIssue = true
+                    }
+                }
             case .failure(let error): session.diagnostic = error.localizedDescription
             }
         }
+        .alert(text("操作未完成", "Operation did not finish"), isPresented: $showingIssue) {
+            Button(text("关闭", "Close"), role: .cancel) {}
+        } message: { Text(session.diagnostic ?? "") }
         .onChange(of: session.completedSliceRevision) { _, revision in
             if revision != nil, session.completed, session.resultIsCurrent { stage = .preview }
         }
@@ -180,7 +214,8 @@ struct PrintProjectView: View {
     private var commandBar: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) { stagePicker; Spacer(); prepareActions; inspectorButton }
-            HStack(spacing: 4) { stagePicker; Spacer(minLength: 0); importButton.labelStyle(.iconOnly); inspectorButton }
+            HStack(spacing: 4) { stagePicker; Spacer(minLength: 0); compactActions }
+            HStack(spacing: 0) { stagePicker.labelStyle(.iconOnly); Spacer(minLength: 0); compactActions }
         }.padding(.horizontal, 12).padding(.vertical, 4)
     }
     private var stagePicker: some View {
@@ -200,16 +235,43 @@ struct PrintProjectView: View {
         Button { importing = true } label: { Label(text("导入", "Import"), systemImage: "square.and.arrow.down").frame(minHeight: 44) }
             .disabled(disabled).accessibilityIdentifier("printing.import")
     }
+    private var arrangeButton: some View {
+        Button {
+            stage = .prepare
+            Task {
+                await session.perform(.init(action: .arrange))
+                if session.diagnostic == nil { viewReset += 1 }
+                else { showingIssue = true }
+            }
+        } label: { Label(text("排列", "Arrange"), systemImage: "square.grid.2x2").frame(minWidth: 44, minHeight: 44) }
+            .disabled(disabled || session.objects.isEmpty)
+            .accessibilityHint(text("按模型尺寸排列当前盘并落到平台，保留 2 mm 间距。", "Fit this plate by object size and drop to bed with 2 mm spacing."))
+            .accessibilityIdentifier("printing.arrange")
+    }
+    private var compactActions: some View {
+        HStack(spacing: 0) { importButton.frame(minWidth: 44); arrangeButton; inspectorButton }
+            .labelStyle(.iconOnly)
+    }
     private var prepareActions: some View {
         HStack(spacing: 14) {
             importButton
-            Button { Task { await session.perform(.init(action: .arrange)) } } label: { Label(text("排列", "Arrange"), systemImage: "square.grid.2x2").frame(minHeight: 44) }.disabled(disabled || session.objects.isEmpty)
+            arrangeButton
             Button { Task { await session.editMesh(.dropToBed) } } label: { Label(text("落到平台", "Drop to bed"), systemImage: "arrow.down.to.line").frame(minHeight: 44) }.disabled(disabled || session.selectedObject == nil)
             Button { Task { await session.undo() } } label: { Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44) }.disabled(!session.canUndo).accessibilityLabel(text("撤销", "Undo"))
         }.font(.subheadline)
     }
+    private func revealInspector(_ section: Inspector) {
+        inspector = section
+        showingInspector = true
+        showSettingsRequest += 1
+    }
     private var inspectorButton: some View {
-        Button { showingInspector.toggle() } label: { Image(systemName: "sidebar.right").frame(width: 44, height: 44) }.accessibilityLabel(text("显示或隐藏检查器", "Show or hide inspector"))
+        Button {
+            showingInspector.toggle()
+            if showingInspector { showSettingsRequest += 1 }
+        } label: { Image(systemName: "sidebar.right").frame(width: 44, height: 44) }
+            .accessibilityLabel(text("显示或隐藏检查器", "Show or hide inspector"))
+            .accessibilityAddTraits(showingInspector ? .isSelected : [])
     }
     private var objectSidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -239,7 +301,7 @@ struct PrintProjectView: View {
     }
     private var addObjectMenu: some View {
         Menu {
-            Button(text("导入 STL", "Import STL"), systemImage: "square.and.arrow.down") { importing = true }
+            Button(text("导入 STL 或 OBJ", "Import STL or OBJ"), systemImage: "square.and.arrow.down") { importing = true }
             Button(text("添加 20 mm 立方体", "Add 20 mm cube"), systemImage: "cube") { Task { await session.addCube() } }
         } label: { Image(systemName: "plus").frame(width: 44, height: 44) }.disabled(disabled).accessibilityIdentifier("printing.addObject")
     }
@@ -264,7 +326,7 @@ struct PrintProjectView: View {
                 addPlateButton
                 Divider().frame(height: 24)
                 Menu {
-                    ForEach(session.objects) { object in Button(object.name) { session.selectedObjectID = object.id; inspector = .model } }
+                    ForEach(session.objects) { object in Button(object.name) { session.selectedObjectID = object.id; revealInspector(.model) } }
                 } label: { Label(text("模型", "Objects") + " \(session.objects.count)", systemImage: "cube").frame(minHeight: 44) }
                 addObjectMenu
             }.padding(.horizontal, 10)
@@ -280,8 +342,11 @@ struct PrintProjectView: View {
                 } else if stage == .export { exportPanel }
                 else {
                     ContentUnavailableView {
-                        Label(text("准备好后开始切片", "Slice when ready"), systemImage: "square.stack.3d.up")
-                    } description: { Text(text("切片完成后，可以查看真实逐层路径或曝光图。", "After slicing, inspect actual layer paths or exposure images.")) }
+                        Label(session.result == nil ? text("准备好后开始切片", "Slice when ready") : text("请重新切片", "Slice again"), systemImage: "square.stack.3d.up")
+                    } description: {
+                        Text(session.result == nil ? text("切片完成后，可以查看逐层路径或曝光图。", "After slicing, inspect layer paths or exposure images.") :
+                                text("模型或设置已更改，旧预览已隐藏。", "The model or settings changed. The previous preview is hidden."))
+                    }
                     actions: { Button(text("返回准备", "Back to prepare")) { stage = .prepare } }
                 }
             }
@@ -292,7 +357,7 @@ struct PrintProjectView: View {
             .overlay(alignment: .bottom) {
                 if stage == .prepare, session.objects.isEmpty {
                     HStack(spacing: 12) {
-                        Button(text("导入 STL", "Import STL")) { importing = true }.buttonStyle(.borderedProminent).disabled(disabled)
+                        Button(text("导入 STL / OBJ", "Import STL / OBJ")) { importing = true }.buttonStyle(.borderedProminent).disabled(disabled)
                         Button(text("添加立方体", "Add cube")) { Task { await session.addCube() } }.frame(minHeight: 44).disabled(disabled).accessibilityIdentifier("printing.cube")
                     }.padding(.bottom, 42).frame(maxWidth: .infinity)
                 }
@@ -311,7 +376,6 @@ struct PrintProjectView: View {
                 if session.isBusy {
                     VStack(alignment: .leading, spacing: 10) {
                         ProgressView(value: session.progress) { Text(session.isCancelling ? text("正在停止", "Stopping") : text("正在切片", "Slicing")) }
-                        Button(text("停止", "Stop"), role: .destructive) { session.cancel() }.disabled(session.isCancelling)
                     }.padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12)).padding().accessibilityIdentifier("printing.progress")
                 }
             }
@@ -321,13 +385,13 @@ struct PrintProjectView: View {
     private var objectTools: some View {
         VStack(spacing: 0) {
             ForEach(ObjectTool.allCases, id: \.self) { item in
-                Button { tool = item; if item != .select { inspector = .model; showingInspector = true } } label: {
+                Button { tool = item; if item != .select { revealInspector(.model) } } label: {
                     Image(systemName: item == .select ? "cursorarrow" : item == .move ? "move.3d" : item == .rotate ? "rotate.3d" : "arrow.up.left.and.arrow.down.right")
                         .frame(width: 44, height: 44).background(tool == item ? Color.accentColor.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 7))
                 }.accessibilityLabel(item == .select ? text("选择", "Select") : item == .move ? text("移动", "Move") : item == .rotate ? text("旋转", "Rotate") : text("缩放", "Scale"))
             }
             Divider().frame(width: 28)
-            Button { inspector = .support; showingInspector = true } label: { Image(systemName: "point.3.connected.trianglepath.dotted").frame(width: 44, height: 44) }.accessibilityLabel(text("支撑", "Supports"))
+            Button { revealInspector(.support) } label: { Image(systemName: "point.3.connected.trianglepath.dotted").frame(width: 44, height: 44) }.accessibilityLabel(text("支撑", "Supports"))
         }.padding(4).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 11)).disabled(disabled)
     }
     private var inspectorPanel: some View {
@@ -375,6 +439,10 @@ struct PrintProjectView: View {
     private var processInspector: some View {
         VStack(alignment: .leading, spacing: 16) {
             numberField(text("层高", "Layer height") + " · mm", value: $session.layerHeight).accessibilityIdentifier("printing.layerHeight")
+            if invalidLayer {
+                Label(layerHint, systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.orange).accessibilityIdentifier("printing.layer.issue")
+            }
             if session.preset == .genericMarlinPLA {
                 numericSlider(text("填充密度", "Infill"), key: "sliceFillSparse", default: 0.15, range: 0...1, percent: true)
                 numberField(text("外壁层数", "Walls"), value: setting("sliceShells", 2))
@@ -497,15 +565,42 @@ struct PrintProjectView: View {
     }
     private var footer: some View {
         HStack(spacing: 12) {
-            Label(plateName + " · \(session.objects.count) " + text("个模型", "objects"), systemImage: "square.3.layers.3d").font(.caption).lineLimit(1)
+            if invalidLayer {
+                Button {
+                    revealInspector(.process)
+                    focusedSetting = text("层高", "Layer height") + " · mm"
+                } label: { Label(layerHint, systemImage: "exclamationmark.triangle").lineLimit(2) }
+                    .font(.caption).foregroundStyle(.orange).frame(minHeight: 44)
+            } else if session.diagnostic != nil {
+                Button { showingIssue = true } label: {
+                    Label(text("查看问题", "Review issue"), systemImage: "exclamationmark.triangle").frame(minHeight: 44)
+                }.font(.caption).foregroundStyle(.orange).accessibilityIdentifier("printing.issue")
+            } else {
+                Label(plateName + " · \(session.objects.count) " + text("个模型", "objects"), systemImage: "square.3.layers.3d").font(.caption).lineLimit(1)
+            }
             Spacer(minLength: 0)
-            if session.isBusy { Text(session.progress.formatted(.percent.precision(.fractionLength(0)))).font(.caption).monospacedDigit() }
-            Button {
-                if stage == .preview && session.resultIsCurrent { stage = .export }
-                else if stage == .export && session.resultIsCurrent { stage = .preview }
-                else { session.slice() }
-            } label: { Label(stage == .preview && session.resultIsCurrent ? text("导出文件", "Export file") : stage == .export && session.resultIsCurrent ? text("预览", "Preview") : text("切片", "Slice"), systemImage: stage == .preview ? "square.and.arrow.up" : "play.fill").font(.subheadline.weight(.semibold)).frame(minHeight: 44).padding(.horizontal, 10) }
-                .buttonStyle(.borderedProminent).disabled(disabled || session.objects.isEmpty).accessibilityIdentifier("printing.slice")
+            if session.isBusy {
+                Text(session.progress.formatted(.percent.precision(.fractionLength(0)))).font(.caption).monospacedDigit()
+                Button(role: .destructive) { session.cancel() } label: {
+                    Label(session.isCancelling ? text("正在停止", "Stopping") : text("停止", "Stop"), systemImage: "stop.fill")
+                        .frame(minHeight: 44)
+                }.buttonStyle(.bordered).disabled(session.isCancelling).accessibilityIdentifier("printing.stop")
+            } else {
+                let canExport = stage == .preview && session.resultIsCurrent
+                let canPreview = stage == .export && session.resultIsCurrent
+                Button {
+                    if canExport { stage = .export }
+                    else if canPreview { stage = .preview }
+                    else { session.slice() }
+                } label: {
+                    Label(canExport ? text("导出文件", "Export file") : canPreview ? text("预览", "Preview") : text("切片", "Slice"),
+                          systemImage: canExport ? "square.and.arrow.up" : canPreview ? "square.stack.3d.up" : "play.fill")
+                        .font(.subheadline.weight(.semibold)).frame(minHeight: 44).padding(.horizontal, 10)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(disabled || session.objects.isEmpty || invalidLayer)
+                .accessibilityIdentifier("printing.slice")
+            }
         }.padding(.horizontal, 14).padding(.vertical, 8).background(.bar)
     }
     private func setting(_ key: String, _ fallback: Double) -> Binding<Double> { Binding(get: { session.processSettings[key] ?? fallback }, set: { session.processSettings[key] = $0 }) }

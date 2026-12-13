@@ -24,18 +24,42 @@
 
 import SwiftUI
 
+/// Keep recents first, then make the rest of the executable catalog browsable
+/// on touch devices. Typed searches retain the registry's exact match order.
+nonisolated enum CADCommandBrowser {
+    static func rows(registry: CommandRegistry, query: String, draftingOnly: Bool,
+                     sketching: Bool, bodySelected: Bool) -> [AppCommand] {
+        let commands = CommandRegistry.launchableCommands.filter {
+            !draftingOnly || CADDraftingCommandAvailability.allows($0.id)
+        }
+        let matches = registry.search(query, in: commands)
+        guard query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return matches
+        }
+        let preferred: AppCommand.Category = draftingOnly || sketching ? .sketch
+            : bodySelected ? .transform : .modeling
+        let recent = Set(matches.map(\.id))
+        let remaining = commands.filter { !recent.contains($0.id) }
+        return matches + remaining.filter { $0.category == preferred }
+            + remaining.filter { $0.category != preferred }
+    }
+}
+
 struct CommandSearchView: View {
     @Bindable var viewModel: EditorViewModel
     var draftingOnly = false
 
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var query = ""
-    @State private var highlighted = 0
+    @State private var highlighted: Int?
     /// Set when a chosen command refused (wrong mode, nothing selected).
     @State private var refusal: String?
     @FocusState private var focused: Bool
 
     private var results: [AppCommand] {
-        viewModel.commandSearchResults(for: query).filter { !draftingOnly || CADDraftingCommandAvailability.allows($0.id) }
+        CADCommandBrowser.rows(registry: viewModel.commandRegistry, query: query,
+                               draftingOnly: draftingOnly, sketching: viewModel.mode.isSketching,
+                               bodySelected: !viewModel.selection.isEmpty)
     }
 
     var body: some View {
@@ -49,12 +73,18 @@ struct CommandSearchView: View {
 
             panel
                 .frame(maxWidth: 460)
-                .padding(.top, 90)
+                .padding(12)
         }
+        .accessibilityAddTraits(.isModal)
         .transition(.opacity)
         .onAppear {
             query = viewModel.commandSearchSeed
-            focused = true
+            // A landscape phone can lose its entire results area to the
+            // software keyboard. Leave the catalog visible until a field tap.
+            focused = verticalSizeClass != .compact
+        }
+        .onChange(of: verticalSizeClass) { _, size in
+            if size == .compact { focused = false }
         }
     }
 
@@ -92,28 +122,38 @@ struct CommandSearchView: View {
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
                 .focused($focused)
+                .frame(minHeight: 44)
                 .onKeyPress(.escape) {
                     viewModel.closeCommandSearch()
                     return .handled
                 }
+                .onKeyPress(.upArrow) { step(-1) }
+                .onKeyPress(.downArrow) { step(1) }
                 .submitLabel(.go)
                 .onSubmit { run(highlightedCommand) }
                 .onChange(of: query) { _, _ in
-                    highlighted = 0
+                    // An empty field must never run a command just because
+                    // a suggestion or a recent delete happens to be first.
+                    highlighted = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : 0
                     refusal = nil
                 }
                 .accessibilityIdentifier("CommandSearchField")
             Button {
                 viewModel.closeCommandSearch()
             } label: {
-                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(.secondary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
+            .accessibilityLabel(FloeCADStrings.text("cad.ui.common.close", "Close"))
             .buttonStyle(.plain)
             .keyboardShortcut(.cancelAction)
             .accessibilityIdentifier("CommandSearchClose")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        .padding(.leading, 14)
+        .padding(.trailing, 4)
+        .padding(.vertical, 2)
     }
 
     @ViewBuilder
@@ -127,14 +167,27 @@ struct CommandSearchView: View {
                                                       "No command matches “%@”."), query))
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+                .lineLimit(3)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(14)
                 .accessibilityIdentifier("CommandSearchEmpty")
         } else {
-            ScrollView {
-                VStack(spacing: 0) {
-                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, command in
-                        row(command, isHighlighted: index == highlighted)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(rows.enumerated()), id: \.element.id) { index, command in
+                            row(command, isHighlighted: index == highlighted)
+                                .id(command.id)
+                        }
+                    }
+                }
+                .scrollDismissesKeyboard(.immediately)
+                .onChange(of: query) { _, _ in
+                    if let first = rows.first { proxy.scrollTo(first.id, anchor: .top) }
+                }
+                .onChange(of: highlighted) { _, index in
+                    if let index, rows.indices.contains(index) {
+                        proxy.scrollTo(rows[index].id)
                     }
                 }
             }
@@ -143,38 +196,56 @@ struct CommandSearchView: View {
     }
 
     private func row(_ command: AppCommand, isHighlighted: Bool) -> some View {
-        HStack(spacing: 10) {
-            Text(command.title)
-                .font(.callout)
-                .foregroundStyle(Color.primary)
-            Spacer(minLength: 8)
-            Text(command.category.title)
-                .font(.caption2)
-                .foregroundStyle(.barLabel)
+        Button { run(command) } label: {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    Text(command.title).font(.callout)
+                    Spacer(minLength: 8)
+                    commandDetails(command)
+                }
+                .lineLimit(1)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(command.title).font(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
+                    commandDetails(command)
+                }
+            }
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .background(isHighlighted ? Color.accentColor.opacity(0.16) : Color.clear)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("CommandResult-\(command.title)")
+    }
+
+    private func commandDetails(_ command: AppCommand) -> some View {
+        HStack(spacing: 8) {
+            Text(command.category.title).font(.caption)
             if let chord = command.chord {
                 Text(chord.label)
                     .font(.caption.monospaced())
-                    .foregroundStyle(.barLabel)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 2)
-                    .background(Color.primary.opacity(0.08),
-                                in: RoundedRectangle(cornerRadius: 4))
+                    .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(isHighlighted ? Color.accentColor.opacity(0.16) : Color.clear)
-        .contentShape(Rectangle())
-        .onTapGesture { run(command) }
-        // Leaf identifier only — an id on this HStack would collapse it into
-        // one a11y element (gotcha 2).
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("CommandResult-\(command.title)")
+        .foregroundStyle(.barLabel)
+    }
+
+    private func step(_ direction: Int) -> KeyPress.Result {
+        let count = results.count
+        guard count > 0 else { return .ignored }
+        let initial = direction > 0 ? -1 : count
+        highlighted = min(max((highlighted ?? initial) + direction, 0), count - 1)
+        return .handled
     }
 
     private var highlightedCommand: AppCommand? {
         let rows = results
-        guard rows.indices.contains(highlighted) else { return rows.first }
+        guard let highlighted, rows.indices.contains(highlighted) else { return nil }
         return rows[highlighted]
     }
 

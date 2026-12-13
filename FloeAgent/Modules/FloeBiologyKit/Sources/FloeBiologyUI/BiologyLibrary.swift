@@ -35,7 +35,15 @@ import FloeBiologyEngine
                 } header:{Text(biologyText("New research project","新建研究项目"))}
                 footer:{Text(biologyText("Keep sequences, structures, images, matrices and models together in one project.","在同一个项目中整理序列、结构、图像、矩阵和模型。"))}
                 Section(biologyText("Projects","项目")) {
-                    if projects.isEmpty {Text(biologyText("Create a project or open the example to get started.","新建项目或打开示例即可开始。")).foregroundStyle(.secondary).padding(.vertical,8)}
+                    if projects.isEmpty {
+                        ContentUnavailableView {
+                            Label(biologyText("No projects yet","还没有项目"),systemImage:"folder.badge.plus")
+                        } description:{
+                            Text(biologyText("Enter a name above to create a project, or open the example project.","在上方输入名称新建项目，或直接打开示例项目。"))
+                        }
+                        .frame(maxWidth:.infinity).padding(.vertical,12)
+                        .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+                    }
                     ForEach(projects) { p in
                         Button {route=p.id} label:{
                             HStack {

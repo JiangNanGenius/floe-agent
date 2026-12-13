@@ -44,6 +44,8 @@ final class PredevelopmentWorkspaceEntryUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [landscape], timeout: 10), .completed)
         XCTAssertTrue(app.descendants(matching: .any)["toolbox.level.mainReading"].firstMatch.isHittable)
         XCTAssertTrue(app.buttons["toolbox.level.zero"].isHittable)
+        XCTAssertFalse(app.buttons["toolbox.level.retryRotation"].exists)
+        XCTAssertFalse(app.buttons["toolbox.level.orientation"].exists)
         XCTAssertFalse(sections.isHittable)
         XCTAssertFalse(sidebar.isHittable)
 
@@ -118,6 +120,39 @@ final class PredevelopmentWorkspaceEntryUITests: XCTestCase {
         let new = app.buttons["space.new"]
         XCTAssertTrue(new.waitForExistence(timeout: 10))
         new.tap()
+    }
+
+    func testBiologyEmptyProjectOffersImportAndReturnsToFiles() {
+        let app = application()
+        app.launchArguments += ["-floe.settings.language", "zh-Hans"]
+        app.launch()
+        defer { app.terminate() }
+        openNewFileMenu(app)
+        let biology = app.buttons["space.create.biology"]
+        XCTAssertTrue(biology.waitForExistence(timeout: 10))
+        biology.tap()
+        let title = app.textFields["space.creation.title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        title.tap()
+        title.typeKey("a", modifierFlags: .command)
+        let name = "QA-Bio-Long-Project-Title-" + String(UUID().uuidString.prefix(8))
+        title.typeText(name)
+        app.buttons["space.creation.create"].tap()
+        let importButton = app.buttons["biology.empty.import"]
+        XCTAssertTrue(importButton.waitForExistence(timeout: 20))
+        XCTAssertTrue(importButton.isHittable)
+        XCTAssertTrue(app.buttons["biology.add"].isHittable)
+        let heading = app.staticTexts["biology.projectTitle"]
+        XCTAssertTrue(heading.waitForExistence(timeout: 5))
+        XCTAssertTrue(heading.label.contains(name))
+        XCTAssertGreaterThanOrEqual(heading.frame.minY, app.buttons["space.editor.done"].frame.maxY)
+        XCTAssertLessThanOrEqual(heading.frame.maxX, app.windows.firstMatch.frame.minX + 244)
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = "Biology-empty-project"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        app.buttons["space.editor.done"].tap()
+        XCTAssertTrue(app.segmentedControls["space.sections"].waitForExistence(timeout: 15))
     }
 
     func testSpaceOffersGameProjectCreation() {

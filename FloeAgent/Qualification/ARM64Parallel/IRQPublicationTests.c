@@ -2,6 +2,7 @@
 /* Exercise the actual session, IRQ publication and event paths. Ordinary
  * archive lookup omits the two runtime objects included below. */
 #include "../../ThirdParty/ARM64EMU/Bridge/runtime.c"
+#define AE_PARALLEL_TEST_BOUNDARY_DEFINED 1
 #include "../../ThirdParty/ARM64EMU/Bridge/parallel_runtime.c"
 #include <assert.h>
 
@@ -15,6 +16,43 @@ static bool pipe_ready(AESession *s) {
 }
 static void consume(AESession *s,AEHart *h) {
     ae_wake_drain(s);atomic_store(&h->poll_pending,0);
+}
+
+/* Force the second RPC to be published while the coordinator is inside
+ * tick(), with its mutex dropped and its readiness pipe disarmed. */
+static bool first_replied, in_tick, queued_in_tick;
+static StepResult request_pair(CPU *cpu,u64 slice,u64 limit) {
+    AEParallel *p=parallel(cpu->m);
+    assert(timer_publish(cpu));
+    pthread_mutex_lock(&p->mutex);
+    first_replied=true;
+    changed(p);
+    while(!in_tick)pthread_cond_wait(&p->changed,&p->mutex);
+    pthread_mutex_unlock(&p->mutex);
+    assert(timer_publish(cpu));
+    return pd_step(cpu,slice,limit);
+}
+static void publish_during_tick(Machine *m) {
+    AEParallel *p=parallel(m);
+    pthread_mutex_lock(&p->mutex);
+    if(first_replied&&!in_tick){
+        assert(!p->poll_needs_wake);
+        in_tick=true;
+        pthread_cond_broadcast(&p->changed);
+        while(pending(p)<0)pthread_cond_wait(&p->changed,&p->mutex);
+        queued_in_tick=true;
+    }
+    pthread_mutex_unlock(&p->mutex);
+}
+void ae_parallel_test_boundary(CPU *cpu,unsigned point) {
+    (void)cpu;
+    if(point!=4||!queued_in_tick)return;
+    AEParallel *p=live->parallel;
+    pthread_mutex_lock(&p->mutex);
+    /* Check the actual sleep decision, independent of wall time or any
+     * unrelated byte still buffered in the readiness pipe. */
+    assert(pending(p)<0);
+    pthread_mutex_unlock(&p->mutex);
 }
 int main(int argc,char **argv) {
     assert(argc==2);
@@ -101,6 +139,13 @@ int main(int argc,char **argv) {
     p->hart[0].request.state=p->hart[1].request.state=MAIL_EMPTY;
     pthread_mutex_unlock(&p->mutex);
     m->parallel_ops=NULL;m->parallel_owner=NULL;
+
+    const AEParallelCallbacks callbacks={.step=request_pair,.tick=publish_during_tick,
+        .fw_service=fwcfg_service,.blk_service=virtio_blk_service,.fp_sync=fpsr_sync};
+    alarm(10);
+    AEParallelResult run=ae_parallel_run(s,1000000000,32,&callbacks);
+    alarm(0);
+    assert(queued_in_tick&&run.error==0&&run.reason==FLOE_AE_BUDGET&&run.instructions==32);
     assert(!floe_ae_destroy(handle)&&!unlink(firmware));
     puts("ARM64_IRQ_PUBLICATION_OK duplicate_low=10000 rising=1 repeated_high=1 falling=1 pending_preserved=1 event_preserved=1 gic_four_harts=1 worker_wakes_coalesced=1 fair_mailbox_order=1");
     return 0;

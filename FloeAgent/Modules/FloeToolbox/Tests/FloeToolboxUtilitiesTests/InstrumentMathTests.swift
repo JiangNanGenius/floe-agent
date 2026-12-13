@@ -285,3 +285,31 @@ private let accuracy = 1e-6
     }
     #expect(InstrumentMath.barLevelAngle(gravity: InstrumentVec3(0, -1, 0), referenceUp: InstrumentVec3(0, 0, 0), orientation: .portrait) == nil)
 }
+
+@Test func phoneAutoLandscapeZeroSurvivesBothLandscapeEdgesAndPortraitRestore() throws {
+    // iPhone enters Level in portrait, auto-rotates to landscape, zeros on a
+    // tilted surface, then exits back to portrait. The saved reference must
+    // read 0° in both landscape edges and after portrait restore.
+    let lean = 8.0 * .pi / 180
+    let reference = try #require(InstrumentQuaternion.rotation(axis: InstrumentVec3(0, 1, 0), angleRadians: lean))
+    let referenceUp = try #require(InstrumentMath.upVector(attitude: reference))
+    let referenceGravity = InstrumentVec3(-referenceUp.x, -referenceUp.y, -referenceUp.z)
+
+    for orientation in [InstrumentScreenOrientation.portrait, .landscapeLeft, .landscapeRight, .portrait] {
+        let relative = try #require(InstrumentMath.relativeUp(current: reference, reference: reference))
+        let angles = try #require(InstrumentMath.levelAngles(up: InstrumentMath.screenVector(relative, orientation: orientation)))
+        #expect(abs(angles.x) < accuracy && abs(angles.y) < accuracy && abs(angles.tilt) < accuracy)
+        let edge = try #require(InstrumentMath.barLevelAngle(gravity: referenceGravity, referenceUp: referenceUp, orientation: orientation))
+        #expect(abs(edge) < accuracy)
+    }
+
+    // Core Motion maps world to device. Raising the right edge by 6°
+    // increases the Y-axis attitude angle by 6°; lowering it reverses the sign.
+    for delta in [6.0, -6.0] {
+        let current = try #require(InstrumentQuaternion.rotation(
+            axis: InstrumentVec3(0, 1, 0), angleRadians: lean + delta * .pi / 180))
+        let relative = try #require(InstrumentMath.relativeUp(current: current, reference: reference))
+        let restored = try #require(InstrumentMath.levelAngles(up: InstrumentMath.screenVector(relative, orientation: .portrait)))
+        #expect(abs(restored.x - delta) < 1e-4 && abs(restored.y) < 1e-4)
+    }
+}

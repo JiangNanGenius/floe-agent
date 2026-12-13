@@ -14,6 +14,7 @@ import FloeToolboxDiagnostics
 struct ToolboxRootView: View {
     @EnvironmentObject private var environment: AppEnvironment
     @Environment(\.locale) private var locale
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.openToolboxNavigation) private var openNavigation
     @ObservedObject var center: ToolboxCenter
     @ObservedObject private var files: ToolboxFileAccess
@@ -28,6 +29,8 @@ struct ToolboxRootView: View {
     @FocusState private var searchFocused: Bool
     @State private var showingPhoneLevel = false
     @State private var phoneLevel = ToolboxLevelPhonePresentation()
+    @State private var selectedGroup: ToolboxGroup?
+    @State private var opensLevelAfterPop = false
 
     init(center: ToolboxCenter, usesPhoneLayout: Bool) {
         self.center = center
@@ -51,9 +54,13 @@ struct ToolboxRootView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                if usesPhoneLayout { phoneDirectoryActions }
+                if usesPhoneLayout {
+                    phoneDirectoryActions
+                    if !showingSearch && verticalSizeClass != .compact { phoneGroupChips }
+                }
                 ToolboxHomeView(availability: availability, search: usesPhoneLayout ? $toolSearch : nil,
-                                showsFeaturedTools: !usesPhoneLayout, onOpenNavigation: {
+                                showsFeaturedTools: !usesPhoneLayout,
+                                groupFilter: phoneGroupFilter, onOpenNavigation: {
                                     searchFocused = false
                                     openNavigation()
                                 }, onOpen: openTool)
@@ -66,8 +73,16 @@ struct ToolboxRootView: View {
             }
             .task { await center.purgeStaleAssistantsIfNeeded() }
             .navigationDestination(item: $selection) { tool in
-                destination(tool).navigationTitle(tool.title(in: locale))
+                destination(tool)
+                    .id(tool)
+                    .navigationTitle(tool.title(in: locale))
+                    .navigationBarTitleDisplayMode(.inline)
                     .toolbar(usesPhoneLayout ? .visible : .automatic, for: .navigationBar)
+                    .toolbar {
+                        if usesPhoneLayout {
+                            ToolbarItem(placement: .topBarTrailing) { phoneToolSwitcher(current: tool) }
+                        }
+                    }
             }
         }
         .background {
@@ -89,7 +104,19 @@ struct ToolboxRootView: View {
             }
         }
         .sheet(isPresented: $showingCaptures) { ToolboxCaptureBrowser() }
+        .onDisappear {
+            // A full-screen presentation hides this source too. The cover
+            // owns cleanup through its onDisappear and the host's onDismiss.
+            guard !showingPhoneLevel else { return }
+            opensLevelAfterPop = false
+            phoneLevel.finish()
+        }
         .onChange(of: selection) { old, new in
+            if showingPhoneLevel, new != nil { showingPhoneLevel = false }
+            if new == nil, opensLevelAfterPop {
+                opensLevelAfterPop = false
+                Task { @MainActor in openTool(.level) }
+            }
             guard let old, old != new else { return }
             if old == .hash { center.checksum.cancel() }
             if old == .browser { environment.toolboxBrowser.leave() }
@@ -133,15 +160,24 @@ struct ToolboxRootView: View {
         .accessibilityIdentifier("toolbox.captures")
     }
 
+    private var phoneGroupFilter: Binding<ToolboxGroup?>? {
+        guard usesPhoneLayout else { return nil }
+        // Search everything without losing the category to return to on close.
+        return showingSearch ? .constant(nil) : $selectedGroup
+    }
+
     private var phoneDirectoryActions: some View {
         HStack(spacing: 8) {
             if showingSearch {
                 HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass").accessibilityHidden(true)
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
                     TextField(IDELanguageRunText.t("搜索工具", "Search tools"), text: $toolSearch)
                         .focused($searchFocused)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
                         .submitLabel(.search)
                         .onSubmit { searchFocused = false }
+                        .frame(minHeight: 44)
                         .accessibilityIdentifier("toolbox.search.field")
                     if !toolSearch.isEmpty {
                         Button(IDELanguageRunText.t("清空搜索", "Clear search"), systemImage: "xmark.circle.fill") { toolSearch = "" }
@@ -149,7 +185,6 @@ struct ToolboxRootView: View {
                     }
                 }
                 .padding(.leading, 12)
-                .frame(minHeight: 44)
                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
                 Button(IDELanguageRunText.t("关闭搜索", "Close search"), systemImage: "xmark") {
                     searchFocused = false
@@ -157,19 +192,121 @@ struct ToolboxRootView: View {
                     showingSearch = false
                 }
                 .frame(minWidth: 44, minHeight: 44)
+                .accessibilityIdentifier("toolbox.search.close")
             } else {
-                Spacer(minLength: 0)
+                if verticalSizeClass == .compact {
+                    phoneGroupChips
+                } else {
+                    Text(IDELanguageRunText.t("工具箱", "Toolbox"))
+                        .font(.title2.bold())
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                }
                 Button(IDELanguageRunText.t("搜索工具", "Search tools"), systemImage: "magnifyingglass") {
                     showingSearch = true
                 }
                 .frame(minWidth: 44, minHeight: 44)
                 .accessibilityIdentifier("toolbox.search.open")
             }
-            capturesButton.frame(minWidth: 44, minHeight: 44)
+            if !showingSearch {
+                capturesButton.frame(minWidth: 44, minHeight: 44)
+            }
         }
         .labelStyle(.iconOnly)
         .padding(.horizontal, 12)
+        .padding(.top, 4)
         .onChange(of: showingSearch) { _, active in searchFocused = active }
+    }
+
+    private var phoneGroupChips: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    phoneGroupChip(title: IDELanguageRunText.t("全部", "All"), group: nil)
+                    ForEach(ToolboxDirectoryFilter.groups(availability: availability), id: \.self) { group in
+                        phoneGroupChip(title: group.title(in: locale), group: group)
+                    }
+                }
+                .padding(.horizontal, verticalSizeClass == .compact ? 4 : 16)
+            }
+            .onChange(of: selectedGroup, initial: true) { _, group in
+                proxy.scrollTo(group?.rawValue ?? "all", anchor: .center)
+            }
+            .accessibilityIdentifier("toolbox.groups")
+        }
+    }
+
+    private func phoneGroupChip(title: String, group: ToolboxGroup?) -> some View {
+        let selected = selectedGroup == group
+        return Button {
+            selectedGroup = group
+        } label: {
+            Text(title)
+                .font(.subheadline.weight(selected ? .semibold : .regular))
+                .lineLimit(1)
+                .foregroundStyle(selected ? Color.accentColor : Color.primary)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(selected ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.10), in: Capsule())
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("toolbox.group.\(group?.rawValue ?? "all")")
+        .id(group?.rawValue ?? "all")
+    }
+
+    private func phoneToolSwitcher(current: ToolboxTool) -> some View {
+        Menu {
+            ForEach(ToolboxDirectoryFilter.groups(availability: availability), id: \.self) { group in
+                Section(group.title(in: locale)) {
+                    ForEach(switcherTools(in: group)) { tool in
+                        switcherButton(for: tool, current: current)
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "square.grid.2x2")
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(IDELanguageRunText.t("切换工具", "Switch tool"))
+        .accessibilityIdentifier("toolbox.switch")
+    }
+
+    private func switcherTools(in group: ToolboxGroup) -> [ToolboxTool] {
+        ToolboxDirectoryFilter.tools(availability: availability, group: group, locale: locale)
+    }
+
+    private func switcherButton(for tool: ToolboxTool, current: ToolboxTool) -> some View {
+        let selected = tool == current
+        return Button {
+            switchTool(to: tool)
+        } label: {
+            Label(tool.title(in: locale), systemImage: selected ? "checkmark" : tool.symbol)
+        }
+        .disabled(selected || isUnsupported(tool))
+    }
+
+    private func isUnsupported(_ tool: ToolboxTool) -> Bool {
+        if case .unsupported = availability[tool] { return true }
+        return false
+    }
+
+    private func switchTool(to tool: ToolboxTool) {
+        searchFocused = false
+        guard tool != selection else { return }
+        if usesPhoneLayout && tool == .level {
+            if selection == nil {
+                openTool(.level)
+            } else {
+                opensLevelAfterPop = true
+                selection = nil
+            }
+        } else {
+            selection = tool
+        }
     }
 
     private func openTool(_ tool: ToolboxTool) {

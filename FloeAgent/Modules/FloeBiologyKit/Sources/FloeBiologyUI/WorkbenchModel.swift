@@ -77,6 +77,17 @@ public enum BiologyLabels {
         if let value=map[name] {return biologyText(value.0,value.1)}
         return name
     }
+    public static func status(_ status:BiologyRunStatus) -> String {
+        switch status {
+        case .queued:biologyText("Queued","等待中")
+        case .running:biologyText("Running","运行中")
+        case .cancelling:biologyText("Stopping","停止中")
+        case .succeeded:biologyText("Completed","已完成")
+        case .failed:biologyText("Failed","未完成")
+        case .cancelled:biologyText("Stopped","已停止")
+        case .interrupted:biologyText("Interrupted","已中断")
+        }
+    }
 }
 @MainActor @Observable public final class BiologyWorkbenchModel {
     public let service:BiologyService

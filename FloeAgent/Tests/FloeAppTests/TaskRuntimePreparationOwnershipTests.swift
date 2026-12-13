@@ -17,6 +17,32 @@ import Foundation
 import Testing
 @testable import FloeApp
 import FloeTools
+import UIKit
+import SwiftUI
+import XCTest
+import FloeExecution
+
+@MainActor
+final class LinuxStartupIndicatorTests: XCTestCase {
+    func testSceneIndicatorTracksColdBootWithoutTakingInput() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIViewController()
+        let stable = window.subviews.count
+        let monitor = LinuxStartupSceneMonitor.Anchor()
+        defer { monitor.stop() }
+        monitor.present(.init(), in: window)
+        XCTAssertEqual(window.subviews.count, stable)
+        monitor.present(.init(attempt: 1, progress: .preparing), in: window)
+        XCTAssertEqual(window.subviews.count, stable + 1)
+        let indicator = try XCTUnwrap(window.subviews.last)
+        XCTAssertFalse(indicator.isUserInteractionEnabled)
+        monitor.present(.init(attempt: 1, progress: .drivers, elapsedSeconds: 15), in: window)
+        XCTAssertTrue(window.subviews.last === indicator)
+        monitor.present(.init(), in: window)
+        XCTAssertNil(indicator.superview)
+    }
+}
 
 @Suite("FloeApp.TaskRuntimePreparationOwnership")
 @MainActor

@@ -30,6 +30,7 @@ public enum PrintPreset: String, Codable, Sendable, CaseIterable {
     public var bed: (width: Double, depth: Double, height: Double) {
         self == .genericMarlinPLA ? (220, 220, 250) : (120, 68, 150)
     }
+    public var layerHeightRange: ClosedRange<Double> { self == .genericMarlinPLA ? 0.02...1 : 0.005...0.5 }
     public var profileRevision: Int { 1 }
 }
 
@@ -132,10 +133,10 @@ public struct PrintInput: Sendable {
             }
         }
         let limits: [String: ClosedRange<Double>] = preset == .genericMarlinPLA
-            ? ["sliceHeight": 0.02...1, "outputTemp": 100...450, "outputBedTemp": 0...150, "outputFeedrate": 1...500,
+            ? ["sliceHeight": preset.layerHeightRange, "outputTemp": 100...450, "outputBedTemp": 0...150, "outputFeedrate": 1...500,
                "sliceFillSparse": 0...1, "sliceShells": 0...20, "sliceTopLayers": 0...30, "sliceBottomLayers": 0...30,
                "sliceSupportEnable": 0...1, "sliceSupportDensity": 0.01...1, "sliceSupportAngle": 0...90]
-            : ["slaSlice": 0.005...0.5, "slaLayerOn": 0.1...120, "slaBaseOn": 0.1...600,
+            : ["slaSlice": preset.layerHeightRange, "slaLayerOn": 0.1...120, "slaBaseOn": 0.1...600,
                "slaShell": 0...20, "slaSupportEnable": 0...1, "slaSupportDensity": 0.01...1,
                "slaSupportSize": 0.1...5, "slaSupportLayers": 0...100]
         for (key, value) in overrides {

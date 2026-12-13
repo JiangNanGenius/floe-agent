@@ -13,7 +13,7 @@ extension ToolboxSpacePage {
         return switch self { case .overview: text("概览","Overview"); case .notes: text("手记","Notes"); case .files: text("文件","Files"); case .toolbox: text("工具箱","Toolbox") } }
 }
 extension ToolboxGroup {
-    func title(in locale: Locale) -> String {
+    public func title(in locale: Locale) -> String {
         func text(_ zh: String,_ en: String) -> String { locale.language.languageCode?.identifier == "zh" ? zh : en }
         return switch self { case .instruments: text("测量与定位", "Measure and explore"); case .connections: text("终端与远程","Terminal and remote"); case .diagnostics: text("网络诊断","Network diagnostics"); case .communication: text("通信工具","Communication tools"); case .utilities: text("实用工具","Utilities") } }
 }
@@ -178,6 +178,83 @@ public struct ToolboxSpaceNavigation: View {
     }
 }
 
+/// Shared, side-effect-free tool discovery for the directory list, iPhone group
+/// chips and tool switcher. An active text query always searches every group so
+/// a previously selected category chip can never hide a matching tool.
+public enum ToolboxDirectoryFilter {
+    public static func tools(availability: [ToolboxTool: ToolboxAvailability], group: ToolboxGroup? = nil,
+                             query: String = "", locale: Locale) -> [ToolboxTool] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ToolboxTool.allCases.filter { tool in
+            guard availability[tool] != nil else { return false }
+            if trimmed.isEmpty { return group == nil || tool.group == group }
+            return searchableText(for: tool, locale: locale).localizedStandardContains(trimmed)
+        }
+    }
+
+    public static func groups(availability: [ToolboxTool: ToolboxAvailability]) -> [ToolboxGroup] {
+        ToolboxGroup.allCases.filter { group in
+            ToolboxTool.allCases.contains { $0.group == group && availability[$0] != nil }
+        }
+    }
+
+    public static func searchableText(for tool: ToolboxTool, locale: Locale) -> String {
+        [tool.title(in: locale), summary(for: tool, locale: locale), tool.rawValue,
+         tool.group.title(in: locale), aliases(for: tool)].joined(separator: " ")
+    }
+
+    public static func aliases(for tool: ToolboxTool) -> String {
+        return switch tool {
+        case .location: "GPS GNSS 经纬度 定位 地图"
+        case .level: "水平 倾斜 角度 校准 归零 inclinometer tilt angle"
+        case .ruler: "尺子 量角器 长度 角度 protractor"
+        case .motion: "陀螺仪 加速度 gyroscope accelerometer"
+        case .compass: "磁场 方向 magnetic compass bearing"
+        case .scanner: "OCR 扫码 扫描 二维码 条形码 barcode"
+        case .sound: "分贝 噪声 频谱 FFT spectrum audio"
+        case .timer: "计时器 秒表 倒计时 stopwatch countdown"
+        default: ""
+        }
+    }
+
+    public static func summary(for tool: ToolboxTool, locale: Locale) -> String {
+        func text(_ zh: String, _ en: String) -> String { locale.language.languageCode?.identifier == "zh" ? zh : en }
+        return switch tool {
+        case .terminal: text("运行命令，查看输出", "Run commands and inspect output")
+        case .vnc: text("连接并操作远程桌面", "Connect to a remote desktop")
+        case .browser: text("浏览网页与本地服务", "Browse websites and local services")
+        case .ping: text("检查连接延迟与丢包", "Check latency and packet loss")
+        case .traceroute: text("查看到目标的网络路径", "Inspect the route to a target")
+        case .dns: text("查询域名解析记录", "Look up domain records")
+        case .port: text("检查主机的开放端口", "Check a host's open ports")
+        case .lan: text("发现当前网络的设备", "Discover devices on your network")
+        case .wifi: text("查看当前无线网络", "Inspect the current wireless network")
+        case .roaming: text("记录移动时的连接变化", "Record connection changes as you move")
+        case .serialAssistant: text("连接设备并收发数据", "Connect to devices and exchange data")
+        case .http: text("发送请求并检查响应", "Send requests and inspect responses")
+        case .webSocket: text("持续收发双向消息", "Exchange messages over a live connection")
+        case .mqtt: text("订阅主题与发布消息", "Subscribe to topics and publish messages")
+        case .hash: text("验证文件摘要与完整性", "Verify file checksums and integrity")
+        case .json: text("格式化与检查 JSON", "Format and validate JSON")
+        case .encoding: text("转换文本编码", "Convert text encodings")
+        case .qr: text("识别与生成二维码", "Read and generate QR codes")
+        case .level: text("查看水平、倾斜与相对角度", "Check level, tilt and relative angles")
+        case .motion: text("查看陀螺仪与加速度曲线", "Inspect gyroscope and acceleration data")
+        case .compass: text("查看磁北方向与磁场", "Find magnetic north and inspect magnetic fields")
+        case .ruler: text("校准屏幕，测量长度与角度", "Calibrate your screen to measure length and angles")
+        case .measure: text("用相机测量距离与平面面积", "Measure distances and flat areas with your camera")
+        case .calculator: text("科学计算与常用单位换算", "Scientific calculations and everyday conversions")
+        case .location: text("在地图上查看位置、海拔与速度", "Your location, altitude and speed on a map")
+        case .photoMeasure: text("按已知长度测量图片", "Measure an image from a known reference")
+        case .barometer: text("查看气压与相对高度变化", "Inspect air pressure and relative altitude")
+        case .sound: text("查看音量、频谱与主频", "Inspect audio levels, spectrum and frequency")
+        case .magnifier: text("放大画面，冻结细节与补光", "Zoom, freeze details and illuminate")
+        case .scanner: text("扫码、扫描文档与提取文字", "Scan codes and documents, and extract text")
+        case .timer: text("分段秒表与多个倒计时", "Lap timing and multiple countdowns")
+        }
+    }
+}
+
 public struct ToolboxHomeView: View {
     @Environment(\.locale) private var toolboxLocale
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -188,17 +265,20 @@ public struct ToolboxHomeView: View {
     private let externalSearch: Binding<String>?
     private let featuredTools: [ToolboxTool]
     private let showsFeaturedTools: Bool
+    private let groupFilter: Binding<ToolboxGroup?>?
     private let onOpenNavigation: (() -> Void)?
     private let onOpen: (ToolboxTool) -> Void
     public init(availability: [ToolboxTool: ToolboxAvailability], showsAssistantAvailability: Bool = true,
                 search: Binding<String>? = nil, featuredTools: [ToolboxTool] = [.location, .level, .measure, .calculator, .roaming, .http],
-                showsFeaturedTools: Bool = true, onOpenNavigation: (() -> Void)? = nil,
+                showsFeaturedTools: Bool = true, groupFilter: Binding<ToolboxGroup?>? = nil,
+                onOpenNavigation: (() -> Void)? = nil,
                 onOpen: @escaping (ToolboxTool) -> Void) {
         self.availability = availability
         self.showsAssistantAvailability = showsAssistantAvailability
         self.externalSearch = search
         self.featuredTools = featuredTools
         self.showsFeaturedTools = showsFeaturedTools
+        self.groupFilter = groupFilter
         self.onOpenNavigation = onOpenNavigation
         self.onOpen = onOpen
     }
@@ -217,64 +297,73 @@ public struct ToolboxHomeView: View {
     private var directory: some View {
         GeometryReader { geometry in
             let wide = geometry.size.width >= 700 && !dynamicTypeSize.isAccessibilitySize
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 24) {
-                    if showsFeaturedTools && !featured.isEmpty && search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        featuredShelf(wide: wide, width: geometry.size.width)
-                    }
-                    VStack(alignment: .leading, spacing: 16) {
-                        Text(search.isEmpty ? text("全部工具", "All tools") : text("搜索结果", "Results")).font(.title2.bold())
-                        if matchingTools.isEmpty && !showsNavigationLink {
-                            ContentUnavailableView.search(text: search)
+            let tools = matchingTools
+            let navigation = showsNavigationLink
+            let searching = !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 24) {
+                        if showsFeaturedTools && !featured.isEmpty && !searching {
+                            featuredShelf(wide: wide, width: geometry.size.width)
                         }
-                        ForEach(ToolboxGroup.allCases.filter { group in
-                            matchingTools.contains { $0.group == group } || (group == .instruments && showsNavigationLink)
-                        }, id: \.self) { group in
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text(group.title(in: toolboxLocale))
-                                    .font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-                                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 24), count: wide ? 2 : 1),
-                                          alignment: .leading, spacing: 0) {
-                                    if group == .instruments, showsNavigationLink, let onOpenNavigation {
-                                        navigationRow(action: onOpenNavigation)
-                                    }
-                                    ForEach(matchingTools.filter { $0.group == group }) { tool in
-                                        directoryRow(tool)
-                                    }
+                        VStack(alignment: .leading, spacing: 16) {
+                            if groupFilter == nil || searching {
+                                Text(searching ? text("搜索结果", "Results") : text("全部工具", "All tools"))
+                                    .font(groupFilter == nil ? .title2.bold() : .headline)
+                                    .accessibilityAddTraits(.isHeader)
+                            }
+                            if tools.isEmpty && !navigation {
+                                ContentUnavailableView.search(text: search)
+                            }
+                            ForEach(ToolboxGroup.allCases, id: \.self) { group in
+                                let members = tools.filter { $0.group == group }
+                                let showRoute = group == .instruments && navigation
+                                if !members.isEmpty || showRoute {
+                                    directoryGroup(group, tools: members, showRoute: showRoute, wide: wide)
                                 }
                             }
                         }
-                    }.accessibilityIdentifier("toolbox.directory")
+                        .accessibilityIdentifier("toolbox.directory")
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, groupFilter == nil ? 16 : 8)
+                    .padding(.bottom, 16)
+                    .frame(maxWidth: 1100)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .id("directoryTop")
                 }
-                .padding(16)
-                .frame(maxWidth: 1100)
-                .frame(maxWidth: .infinity, alignment: .center)
+                #if os(iOS)
+                .scrollDismissesKeyboard(.interactively)
+                #endif
+                .onChange(of: groupFilter?.wrappedValue) { _, _ in proxy.scrollTo("directoryTop", anchor: .top) }
+                .onChange(of: search) { _, _ in proxy.scrollTo("directoryTop", anchor: .top) }
+            }
+        }
+    }
+
+    private func directoryGroup(_ group: ToolboxGroup, tools: [ToolboxTool], showRoute: Bool, wide: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if groupFilter?.wrappedValue == nil {
+                Text(group.title(in: toolboxLocale))
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 24), count: wide ? 2 : 1),
+                      alignment: .leading, spacing: 0) {
+                if showRoute, let onOpenNavigation { navigationRow(action: onOpenNavigation) }
+                ForEach(tools) { tool in directoryRow(tool) }
             }
         }
     }
 
     private var matchingTools: [ToolboxTool] {
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        return ToolboxTool.allCases.filter { tool in
-            guard availability[tool] != nil else { return false }
-            guard !query.isEmpty else { return true }
-            let aliases: String = switch tool {
-            case .location: "GPS GNSS 经纬度 定位 地图"
-            case .motion: "陀螺仪 加速度 gyroscope accelerometer"
-            case .compass: "磁场 magnetic compass"
-            case .scanner: "OCR 扫码 扫描 二维码 条形码 barcode"
-            case .sound: "分贝 噪声 频谱 FFT spectrum audio"
-            case .timer: "计时器 stopwatch countdown"
-            default: ""
-            }
-            let searchable = [tool.title(in: toolboxLocale), summary(tool), tool.rawValue,
-                              tool.group.title(in: toolboxLocale), aliases].joined(separator: " ")
-            return searchable.localizedStandardContains(query)
-        }
+        ToolboxDirectoryFilter.tools(availability: availability, group: groupFilter?.wrappedValue,
+                                     query: search, locale: toolboxLocale)
     }
 
     private var showsNavigationLink: Bool {
-        guard onOpenNavigation != nil else { return false }
+        guard onOpenNavigation != nil,
+              groupFilter?.wrappedValue == nil || groupFilter?.wrappedValue == .instruments else { return false }
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         return query.isEmpty || "路线导航 驾车 步行 骑行 公交 地图 Directions Navigation Driving Walking Cycling Transit"
             .localizedStandardContains(query)
@@ -369,20 +458,23 @@ public struct ToolboxHomeView: View {
             Button { onOpen(tool) } label: {
                 HStack(spacing: 12) {
                     ToolboxToolIcon(tool:tool).foregroundStyle(.tint).frame(width: 28)
-                        .accessibilityHidden(true)
+                        .fixedSize().accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(tool.title(in: toolboxLocale)).font(.body).foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
                         Text(statusOrSummary(tool)).font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    .layoutPriority(1)
                     Spacer(minLength: 8)
                     if showsAssistantAvailability && tool.hasAssistant && !isUnsupported(tool) {
                         Image(systemName: "sparkles").foregroundStyle(.secondary)
+                            .fixedSize()
                             .accessibilityLabel(text("支持 AI 助手", "AI assistant available"))
                     }
                     if !isUnsupported(tool) {
                         Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
-                            .accessibilityHidden(true)
+                            .fixedSize().accessibilityHidden(true)
                     }
                 }.frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
                     .padding(.vertical, 6).contentShape(Rectangle())
@@ -402,39 +494,7 @@ public struct ToolboxHomeView: View {
     }
 
     private func summary(_ tool: ToolboxTool) -> String {
-        switch tool {
-        case .terminal: text("运行命令，查看输出", "Run commands and inspect output")
-        case .vnc: text("连接并操作远程桌面", "Connect to a remote desktop")
-        case .browser: text("浏览网页与本地服务", "Browse websites and local services")
-        case .ping: text("检查连接延迟与丢包", "Check latency and packet loss")
-        case .traceroute: text("查看到目标的网络路径", "Inspect the route to a target")
-        case .dns: text("查询域名解析记录", "Look up domain records")
-        case .port: text("检查主机的开放端口", "Check a host's open ports")
-        case .lan: text("发现当前网络的设备", "Discover devices on your network")
-        case .wifi: text("查看当前无线网络", "Inspect the current wireless network")
-        case .roaming: text("记录移动时的连接变化", "Record connection changes as you move")
-        case .serialAssistant: text("连接设备并收发数据", "Connect to devices and exchange data")
-        case .http: text("发送请求并检查响应", "Send requests and inspect responses")
-        case .webSocket: text("持续收发双向消息", "Exchange messages over a live connection")
-        case .mqtt: text("订阅主题与发布消息", "Subscribe to topics and publish messages")
-        case .hash: text("验证文件摘要与完整性", "Verify file checksums and integrity")
-        case .json: text("格式化与检查 JSON", "Format and validate JSON")
-        case .encoding: text("转换文本编码", "Convert text encodings")
-        case .qr: text("识别与生成二维码", "Read and generate QR codes")
-        case .level: text("查看水平、倾斜与相对角度", "Check level, tilt and relative angles")
-        case .motion: text("查看陀螺仪与加速度曲线", "Inspect gyroscope and acceleration data")
-        case .compass: text("查看磁北方向与磁场", "Find magnetic north and inspect magnetic fields")
-        case .ruler: text("校准屏幕，测量长度与角度", "Calibrate your screen to measure length and angles")
-        case .measure: text("用相机测量距离与平面面积", "Measure distances and flat areas with your camera")
-        case .calculator: text("科学计算与常用单位换算", "Scientific calculations and everyday conversions")
-        case .location: text("在地图上查看位置、海拔与速度", "Your location, altitude and speed on a map")
-        case .photoMeasure: text("按已知长度测量图片", "Measure an image from a known reference")
-        case .barometer: text("查看气压与相对高度变化", "Inspect air pressure and relative altitude")
-        case .sound: text("查看音量、频谱与主频", "Inspect audio levels, spectrum and frequency")
-        case .magnifier: text("放大画面，冻结细节与补光", "Zoom, freeze details and illuminate")
-        case .scanner: text("扫码、扫描文档与提取文字", "Scan codes and documents, and extract text")
-        case .timer: text("分段秒表与多个倒计时", "Lap timing and multiple countdowns")
-        }
+        ToolboxDirectoryFilter.summary(for: tool, locale: toolboxLocale)
     }
     private func isUnsupported(_ tool: ToolboxTool) -> Bool { if case .unsupported = availability[tool] { true } else { false } }
 }

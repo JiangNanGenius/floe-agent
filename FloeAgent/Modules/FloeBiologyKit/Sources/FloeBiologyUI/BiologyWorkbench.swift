@@ -30,6 +30,7 @@ import FloeBiologySamples
     @State private var transforming:BiologyStructureTransformRequest?
     @State private var assistantContext:BiologyAIContext?
     @State private var showingAnalysis=false
+    @State private var showingMaterials=false
     private enum AnalysisInput:Hashable{case extra,cutoff,threshold,timeEnd,step}
     @FocusState private var analysisInput:AnalysisInput?
     @State private var importing=false
@@ -65,18 +66,33 @@ import FloeBiologySamples
     }
     public var body:some View {
         GeometryReader { geometry in
+            let wide=geometry.size.width>850
             HStack(spacing:0) {
-                if geometry.size.width>850 {materials.frame(width:244);Divider()}
-                VStack(spacing:0) {
-                    header(compact:geometry.size.width<=850)
+                if wide {
+                    VStack(spacing: 0) {
+                        projectTitle
+                            .padding(.horizontal, 18)
+                            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                        Divider()
+                        BiologyMaterialsNavigator(model:model,compact:false,onSelectRun:{showRun($0)},onRename:{renaming=$0},onDelete:{a in Task{await deleteAsset(a)}})
+                    }
+                    .frame(width: 244)
+                    .background(BiologyStyle.background)
                     Divider()
+                }
+                VStack(spacing:0) {
+                    if !wide || model.selected != nil || model.busy || model.run != nil {
+                        header(compact:!wide)
+                        Divider()
+                    }
                     if showResult,let run=model.run {BiologyResultView(run:run,source:model.runSource)}
                     else {workspace}
-                    if !model.activeRuns.isEmpty || model.run != nil {Divider();jobBar}
+                    if !model.activeRuns.isEmpty || model.run != nil {Divider();jobBar(compact:!wide)}
                 }.frame(maxWidth:.infinity,maxHeight:.infinity).background(BiologyStyle.background)
             }
+            .onChange(of:wide){_,isWide in if isWide{showingMaterials=false}}
         }
-        .navigationTitle(model.project?.title ?? biologyText("Biology","生物"))
+        .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {toolbar}
         .inspector(isPresented:$showingAnalysis){properties.inspectorColumnWidth(min:280,ideal:320,max:360).presentationDetents([.large])}
@@ -120,67 +136,57 @@ import FloeBiologySamples
         }
         .onChange(of:offeredMethods){_,_ in configureSelection()}
     }
+    private var projectTitle: some View {
+        let title = model.project?.title ?? biologyText("Biology", "生物")
+        return Text(title)
+            .font(.subheadline.weight(.semibold))
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityLabel(title)
+            .accessibilityIdentifier("biology.projectTitle")
+            .help(title)
+    }
+
     private func header(compact:Bool)->some View {
-        HStack {
+        HStack(spacing:10) {
             if compact {
-                Menu {
-                    Section(biologyText("Research materials","研究资料")) {
-                        ForEach(model.project?.assets ?? []) {a in
-                            Button {model.selectedID=a.id}label:{Label(a.title,systemImage:BiologyLabels.icon(a.kind))}
-                                .accessibilityIdentifier(a.kind == .externalDataset ? "biology.assetFormat."+a.originalFormat:"biology.asset."+a.kind.rawValue)
-                        }
-                    }
-                    if let runs=model.project?.runs,!runs.isEmpty {
-                        Section(biologyText("Analysis history","分析历史")) {
-                            ForEach(runs.reversed()){run in historyEntry(run)}
-                        }
-                    }
-                }label:{Image(systemName:"sidebar.left").frame(width:44,height:44)}
+                Button {showingMaterials=true}label:{Image(systemName:"sidebar.left").frame(width:44,height:44)}
                     .buttonStyle(BiologyControlButtonStyle(compact:true))
                     .accessibilityLabel(biologyText("Research materials","研究资料")).accessibilityIdentifier("biology.materials")
+                    .popover(isPresented:$showingMaterials){
+                        BiologyMaterialsNavigator(model:model,compact:true,
+                            onSelectRun:{id in showingMaterials=false;showRun(id)},
+                            onRename:{a in showingMaterials=false;renaming=a},
+                            onDelete:{a in Task{await deleteAsset(a)}},
+                            onChosen:{showingMaterials=false})
+                            .frame(minWidth:320,idealWidth:360,minHeight:420,idealHeight:540)
+                            .presentationCompactAdaptation(.sheet)
+                    }
             }
-            if let a=model.selected {
-                VStack(alignment:.leading,spacing:3) {
-                    Text(a.title).font(.headline).lineLimit(2)
-                    Label(BiologyLabels.kind(a.kind)+" · "+biologyText("Saved","已保存"),systemImage:"checkmark.circle").font(.caption).foregroundStyle(.secondary)
+            if compact {
+                VStack(alignment: .leading, spacing: 2) {
+                    projectTitle
+                    if let asset = model.selected {
+                        Text(asset.title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
                 }
-            } else {Text(biologyText("Create from +, import or open an example","从加号新建、导入或打开示例")).foregroundStyle(.secondary)}
-            Spacer()
+            } else if let a=model.selected {
+                VStack(alignment:.leading,spacing:3) {
+                    Text(a.title).font(.headline).lineLimit(1)
+                    Label(BiologyLabels.kind(a.kind)+" · "+biologyText("Saved","已保存"),systemImage:"checkmark.circle").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            } else {Text(biologyText("No dataset selected","未选择数据")).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)}
+            Spacer(minLength:8)
             if model.busy {ProgressView().controlSize(.small)}
-            if model.run != nil {
+            if !compact,model.run != nil {
                 Picker(biologyText("View","视图"),selection:Binding(get:{showResult},set:{value in if value {if let run=model.run{showRun(run.id)}}else{showResult=false}})) {
                     Text(biologyText("Data","数据")).tag(false);Text(biologyText("Result","结果")).tag(true)
                 }.pickerStyle(.segmented).frame(width:150).accessibilityIdentifier("biology.viewMode")
             }
         }.frame(minHeight:44).padding(.horizontal,12).padding(.vertical,2).background(BiologyStyle.canvas)
     }
-    private var materials:some View {
-        List(selection:$model.selectedID) {
-            Section(biologyText("Research materials","研究资料")) {
-                ForEach(model.project?.assets ?? []){a in
-                    Label{VStack(alignment:.leading,spacing:3){Text(a.title).lineLimit(2);Text(BiologyLabels.kind(a.kind)).font(.caption).foregroundStyle(.secondary)}}icon:{Image(systemName:BiologyLabels.icon(a.kind))}
-                        .tag(a.id).frame(minHeight:44).accessibilityIdentifier(a.kind == .externalDataset ? "biology.assetFormat."+a.originalFormat:"biology.asset."+a.kind.rawValue)
-                        .contextMenu {
-                            Button(biologyText("Rename","重命名"),systemImage:"pencil"){renaming=a}.accessibilityIdentifier("biology.renameAsset")
-                            Button(biologyText("Delete","删除"),systemImage:"trash",role:.destructive){Task{await deleteAsset(a)}}.accessibilityIdentifier("biology.deleteAsset")
-                        }
-                }
-            }
-            if let runs=model.project?.runs,!runs.isEmpty {
-                Section(biologyText("Analysis history","分析历史")) {
-                    ForEach(runs.reversed()){r in
-                        historyEntry(r)
-                    }
-                }
-            }
-        }.listStyle(.sidebar)
-    }
     private func showRun(_ id:UUID) {if model.selectRun(id){showResult=true}}
-    private func historyEntry(_ run:BiologyRun)->some View {
-        Button {showRun(run.id)} label:{
-            Label(BiologyLabels.method(run.method),systemImage:run.status == .succeeded ? "checkmark.circle":run.isActive ? "hourglass":"exclamationmark.circle")
-        }.frame(minHeight:44).accessibilityIdentifier("biology.run."+run.id.uuidString)
-    }
     @ViewBuilder private var workspace:some View {
         if let a=model.selected {
             switch a.payload {
@@ -195,7 +201,31 @@ import FloeBiologySamples
                 else if ["tif","tiff"].contains(a.originalFormat) {BiologyLargeImageView(model:model,asset:a,executionOwner:executionOwner,onRunAnalysis:onRunAnalysis,scientificEnvironmentID:scientificEnvironmentID).id(a.id)}
                 else {ContentUnavailableView(biologyText("Original dataset saved","原始数据已保存"),systemImage:"doc.badge.gearshape",description:Text(biologyText("Choose a configured scientific importer in Analysis.","请在分析中选择已配置的科学数据读取方法。")))}
             }
-        } else {ContentUnavailableView(biologyText("Start with a dataset","从一份数据开始"),systemImage:"square.and.arrow.down",description:Text(biologyText("Create a sequence or network from +, import a file, or choose an offline example.","从加号菜单新建序列或网络，导入文件，或选择离线示例。")))}
+        } else if model.project == nil {
+            ProgressView(biologyText("Loading project…","正在加载项目…")).frame(maxWidth:.infinity,maxHeight:.infinity)
+        } else {
+            ContentUnavailableView {
+                Label(biologyText("Start with a dataset","从一份数据开始"),systemImage:"folder.badge.plus")
+                    .symbolRenderingMode(.hierarchical)
+            } description:{
+                Text(biologyText("New and imported files appear in Research Materials.","新建或导入的文件会显示在「研究资料」中。"))
+            } actions:{
+                ViewThatFits(in:.horizontal) {
+                    HStack(spacing:12){newSequenceAction;importAction}
+                    VStack(spacing:12){newSequenceAction;importAction}
+                }.padding(.top,8)
+            }
+        }
+    }
+    private var newSequenceAction:some View {
+        Button {sheet = .blankSequence}label:{
+            Label(biologyText("New sequence","新建序列"),systemImage:"text.alignleft").frame(minWidth:120)
+        }.buttonStyle(BiologyPrimaryButtonStyle()).accessibilityIdentifier("biology.empty.newSequence")
+    }
+    private var importAction:some View {
+        Button {importing=true}label:{
+            Label(biologyText("Import files","导入文件"),systemImage:"square.and.arrow.down").frame(minWidth:120)
+        }.buttonStyle(BiologyControlButtonStyle(expands:true)).accessibilityIdentifier("biology.empty.import")
     }
     private var storedSelection:JSONValue? {model.selectedID.flatMap{model.project?.selections?[$0.uuidString]}}
     private var sequenceRange:Range<Int>? {
@@ -214,12 +244,12 @@ import FloeBiologySamples
                         Button(BiologyWorkbenchModel.sampleTitle(s)){Task{await model.addSample(s)}}
                     }
                 }
-            }label:{Label(biologyText("Add data","添加数据"),systemImage:"plus").frame(minWidth:44,minHeight:44)}.accessibilityIdentifier("biology.add")
+            }label:{Label(biologyText("Add data","添加数据"),systemImage:"plus").biologyToolbarLabelStyle(compact:horizontalSizeClass == .compact).frame(minWidth:44,minHeight:44)}.accessibilityLabel(biologyText("Add data","添加数据")).accessibilityIdentifier("biology.add")
             if horizontalSizeClass == .regular {
                 Button {Task{await model.undoEdit()}}label:{Image(systemName:"arrow.uturn.backward").frame(width:44,height:44)}.disabled(!model.canUndo || model.busy).accessibilityLabel(biologyText("Undo","撤销")).accessibilityIdentifier("biology.undo")
                 Button {Task{await model.redoEdit()}}label:{Image(systemName:"arrow.uturn.forward").frame(width:44,height:44)}.disabled(!model.canRedo || model.busy).accessibilityLabel(biologyText("Redo","重做")).accessibilityIdentifier("biology.redo")
             }
-            Button {showingAnalysis.toggle()}label:{Label(biologyText("Analysis","分析"),systemImage:"slider.horizontal.3").frame(minWidth:44,minHeight:44)}.accessibilityIdentifier("biology.analysis")
+            Button {showingAnalysis.toggle()}label:{Label(biologyText("Analysis","分析"),systemImage:"slider.horizontal.3").biologyToolbarLabelStyle(compact:horizontalSizeClass == .compact).frame(minWidth:44,minHeight:44)}.accessibilityLabel(biologyText("Analysis","分析")).accessibilityIdentifier("biology.analysis")
             Menu {
                 if let a=model.selected {
                     Button(biologyText("Export original","导出原件")){Task{await exportAsset(a,format:"original")}}
@@ -238,7 +268,7 @@ import FloeBiologySamples
                 if let onInsertInNotes {
                     Button(biologyText("Insert in Notes","插入手记")){Task{await model.perform{try await onInsertInNotes(model.projectID,model.selectedID,model.run?.id)}}}
                 }
-            }label:{Label(biologyText("Export","导出"),systemImage:"square.and.arrow.up").frame(minWidth:44,minHeight:44)}.accessibilityIdentifier("biology.export")
+            }label:{Label(biologyText("Export","导出"),systemImage:"square.and.arrow.up").biologyToolbarLabelStyle(compact:horizontalSizeClass == .compact).frame(minWidth:44,minHeight:44)}.accessibilityLabel(biologyText("Export","导出")).accessibilityIdentifier("biology.export")
             Menu {
                 if horizontalSizeClass != .regular {
                     Button(biologyText("Undo","撤销"),systemImage:"arrow.uturn.backward"){Task{await model.undoEdit()}}.disabled(!model.canUndo || model.busy).accessibilityIdentifier("biology.undo")
@@ -284,7 +314,7 @@ import FloeBiologySamples
                     else {sheet = .assistant}
                 }
                 Button(biologyText("Automation tools","自动化工具"),systemImage:"terminal"){sheet = .tools}.accessibilityIdentifier("biology.tools")
-            }label:{Label(biologyText("More","更多"),systemImage:"ellipsis.circle").frame(minWidth:44,minHeight:44)}.accessibilityIdentifier("biology.more")
+            }label:{Label(biologyText("More","更多"),systemImage:"ellipsis.circle").biologyToolbarLabelStyle(compact:horizontalSizeClass == .compact).frame(minWidth:44,minHeight:44)}.accessibilityLabel(biologyText("More","更多")).accessibilityIdentifier("biology.more")
         }
     }
     private var properties:some View {
@@ -355,7 +385,7 @@ import FloeBiologySamples
         switch a.payload {
         case .sequence(let records):
             BiologyInspectorSection(title:biologyText("Input and parameters","输入与参数"),symbol:"text.alignleft") {
-                BiologyChoiceField(title:biologyText("Record","记录"),selection:$recordIndex,value:records.indices.contains(recordIndex) ? records[recordIndex].name:"",identifier:"biology.analysisRecord",compact:true){ForEach(Array(records.enumerated()),id:\.element.id){i,record in Text(record.name).tag(i)}}
+                BiologyOptionPicker(title:biologyText("Record","记录"),selection:$recordIndex,options:records.enumerated().map{i,record in BiologyOption(value:i,title:record.name,detail:"\(record.sequence.count) · "+record.alphabet.uppercased())},identifier:"biology.analysisRecord",compact:true,searchPrompt:biologyText("Search records","搜索记录"))
                 if supports("frame"){BiologyChoiceField(title:biologyText("Reading frame","阅读框"),selection:$translationFrame,value:String(translationFrame),identifier:"biology.readingFrameField",compact:true){ForEach([-3,-2,-1,1,2,3],id:\.self){Text(String($0)).tag($0)}}}
                 if supports("code"){BiologyChoiceField(title:biologyText("Genetic code","遗传密码表"),selection:$geneticCode,value:geneticCode==1 ? biologyText("Standard","标准"):biologyText("Vertebrate mitochondrial","脊椎动物线粒体"),identifier:"biology.geneticCodeField",compact:true){Text(biologyText("Standard","标准")).tag(1);Text(biologyText("Vertebrate mitochondrial","脊椎动物线粒体")).tag(2)}}
             }
@@ -384,32 +414,31 @@ import FloeBiologySamples
         default:EmptyView()
         }
     }
-    private var jobBar:some View {
-        HStack {
-            if let run=model.run {
+    private var displayedRun:BiologyRun? {model.run ?? model.activeRuns.last}
+    private func jobBar(compact:Bool)->some View {
+        HStack(spacing:10) {
+            if let run=displayedRun {
                 if run.isActive {ProgressView().controlSize(.small)}
-                Image(systemName:run.status == .succeeded ? "checkmark.circle":"clock")
-                Text(BiologyLabels.method(run.method)).font(.subheadline).lineLimit(1)
-                Text(runStatus(run.status)).font(.caption).foregroundStyle(.secondary)
-                Spacer()
+                Image(systemName:run.status == .succeeded ? "checkmark.circle":run.isActive ? "clock":"exclamationmark.circle")
+                VStack(alignment:.leading,spacing:2) {
+                    Text(BiologyLabels.method(run.method)).font(.subheadline).lineLimit(1)
+                    Text(runSubtitle(run)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength:8)
                 if run.isActive {
                     Button(role:.destructive) {Task{await model.perform{try await model.service.cancel(model.projectID,runID:run.id)}}}label:{Text(biologyText("Stop","停止")).frame(minWidth:44,minHeight:44).contentShape(Rectangle())}.buttonStyle(BiologyControlButtonStyle()).accessibilityIdentifier("biology.stop")
-                } else {
-                    Button {if let run=model.run{showRun(run.id)}}label:{Text(biologyText("View result","查看结果")).frame(minWidth:44,minHeight:44).contentShape(Rectangle())}.buttonStyle(BiologyControlButtonStyle()).accessibilityIdentifier("biology.showResult")
+                } else if !showResult || model.run?.id != run.id {
+                    Button {showRun(run.id)}label:{Text(biologyText("View result","查看结果")).frame(minWidth:44,minHeight:44).contentShape(Rectangle())}.buttonStyle(BiologyControlButtonStyle()).accessibilityIdentifier("biology.showResult")
+                } else if compact {
+                    Button {showResult=false}label:{Text(biologyText("View data","查看数据")).frame(minWidth:44,minHeight:44).contentShape(Rectangle())}.buttonStyle(BiologyControlButtonStyle()).accessibilityIdentifier("biology.showData")
                 }
             }
         }.frame(minHeight:44).padding(.horizontal).accessibilityElement(children:.contain)
     }
-    private func runStatus(_ status:BiologyRunStatus)->String {
-        switch status {
-        case .queued:biologyText("Queued","等待中")
-        case .running:biologyText("Running","运行中")
-        case .cancelling:biologyText("Stopping","停止中")
-        case .succeeded:biologyText("Completed","已完成")
-        case .failed:biologyText("Failed","未完成")
-        case .cancelled:biologyText("Stopped","已停止")
-        case .interrupted:biologyText("Interrupted","已中断")
-        }
+    private func runSubtitle(_ run:BiologyRun)->String {
+        let status=BiologyLabels.status(run.status)
+        guard run.assetID != model.selectedID,let title=model.project?.assets.first(where:{$0.id==run.assetID})?.title else {return status}
+        return title+" · "+status
     }
     private func configureSelection() {
         if case .proteinStructure(let s)=model.selected?.payload {

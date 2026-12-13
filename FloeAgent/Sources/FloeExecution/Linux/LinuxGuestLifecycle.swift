@@ -919,7 +919,12 @@ public actor LinuxGuestLifecycleManager: LinuxGuestLifecycleControlling {
             guard config == .init() || config == pending.config else {
                 throw LinuxGuestLifecycleError.busy(environmentID: environmentID)
             }
-            let result = try await pending.task.value
+            let result: LinuxGuestLifecycleReceipt
+            if let service = controller as? LinuxGuestCommandService {
+                result = try await service.joinStartup(pending.task, ownerTaskID: ownerTaskID)
+            } else {
+                result = try await pending.task.value
+            }
             try Self.throwIfCancelled(cancellation)
             return result
         }
