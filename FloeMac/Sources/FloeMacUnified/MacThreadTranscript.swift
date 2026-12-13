@@ -17,7 +17,7 @@ struct MacThreadTranscript: View {
     let focusedMessageID: UUID?
     let requestedMessageID: UUID?
     let openAttachment: (PersistedMessage, AttachmentChipItem) -> Void
-    let hasDraft: Bool
+    let hasDraft: () -> Bool
     let reuseMessage: (String) -> Void
     let retryPlan: (PlanConfirmationSnapshot) -> (() -> Void)?
     let handleSearchResult: ((UUID, UUID) -> Void)?
@@ -254,7 +254,7 @@ struct MacThreadTranscript: View {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(text, forType: .string)
                     }
-                    Button(LocalizedStringKey(hasDraft ? "mac.workspace.appendMessage" : "mac.workspace.reuseMessage")) { reuseMessage(text) }
+                    Button(LocalizedStringKey(hasDraft() ? "mac.workspace.appendMessage" : "mac.workspace.reuseMessage")) { reuseMessage(text) }
                         .disabled(workspace.isSending || workspace.isTerminating)
                 }
             }

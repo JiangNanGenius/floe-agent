@@ -25,6 +25,16 @@ final class BridgeApplicationDelegate: NSObject, NSApplicationDelegate {
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let model = Self.model else { return .terminateNow }
+        #if FLOE_UNIFIED_MAC
+        if model.macWorkspace?.saveDraftsForExit() == false {
+            let alert = NSAlert()
+            alert.messageText = String(localized: "host.mode.draftSaveFailed")
+            alert.informativeText = MacComposerInputText.t(
+                "请先处理未保存的草稿，再退出。", "Resolve unsaved drafts before quitting.")
+            alert.runModal()
+            return .terminateCancel
+        }
+        #endif
         guard model.updates.installation.reserveForTerminationIfIdle() else {
             model.error = String(localized: "Floe Bridge is finishing work. Try again when it is idle.")
             return .terminateCancel

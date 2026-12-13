@@ -82,7 +82,6 @@ struct MacWorkspaceRootView: View {
             selectedDestination = newValue
         }
     }
-    @State private var requestedConversation: UUID?
     @State private var sidebarVisibility: NavigationSplitViewVisibility = .all
     @State private var imageReturnDestination: MacWorkspaceDestination = .space(.toolbox)
     @State private var creativeReturnDestination: MacWorkspaceDestination?
@@ -208,10 +207,10 @@ struct MacWorkspaceRootView: View {
                 await workspace.select(nil)
             }
         }
-        .task(id: requestedConversation) {
-            guard !Task.isCancelled, workspace.isReady, let id = requestedConversation,
+        .task(id: destinationConversationID) { [target = destinationConversationID] in
+            guard !Task.isCancelled, workspace.isReady, let id = target,
                   destination == .conversation(id), id != workspace.selectedID else { return }
-            workspace.clearStagedAttachments()
+            if !workspace.stagedAttachments.isEmpty { workspace.clearStagedAttachments() }
             await workspace.select(id)
         }
         .onDisappear { draftStore.flush() }
@@ -252,8 +251,6 @@ struct MacWorkspaceRootView: View {
             fileFindRequest = nil
             toolboxFindRequest = nil
             taskCenterFindRequest = nil
-            if case .conversation(let id) = newDestination { requestedConversation = id }
-            else { requestedConversation = nil }
             #if FLOE_MAC_HOST_SMOKE
             workspace.smokeSpacePage = activeSpacePage
             #endif
@@ -284,7 +281,14 @@ struct MacWorkspaceRootView: View {
         }
     }
 
+    #if FLOE_MAC_HOST_SMOKE
+    static var smokeBodyReads = 0
+    #endif
+
     var body: some View {
+        #if FLOE_MAC_HOST_SMOKE
+        let _ = Self.smokeBodyReads += 1
+        #endif
         boundLayout
         .alert("mac.workspace.rename", isPresented: $showRename) {
             TextField("mac.workspace.taskName", text: $taskTitle)
@@ -969,10 +973,6 @@ struct MacWorkspaceRootView: View {
         }
     }
 
-    private func taskDraft(for id: UUID) -> Binding<String> {
-        Binding(get: { draftStore.text(for: id) }, set: { draftStore.setText($0, for: id) })
-    }
-
     private var recoverableDrafts: [(id: UUID, date: Date)] {
         var known = workspace.idsWithRuns
         known.formUnion(workspace.conversations.map(\.id))
@@ -1309,12 +1309,17 @@ struct MacWorkspaceRootView: View {
             if !workspace.isReady || destinationConversationID == workspace.selectedID {
                 let draftOwner = destinationConversationID ?? workspace.attachmentOwnerID
                 VStack(spacing: 0) {
-                    if draftStore.saveFailed {
+                    if draftStore.exceedsCapacity(draftOwner) {
+                        ErrorEventView(message: MacComposerInputText.t(
+                            "草稿总量超过 32 MiB。这条草稿的最新修改仅保留在内存中。请缩短正文或清理其他草稿，腾出空间后会自动重试。",
+                            "Drafts exceed 32 MiB. The latest changes to this draft are in memory only. Shorten it or clear other drafts to retry automatically."))
+                            .padding(.horizontal)
+                    } else if draftStore.hasArchiveError {
                         let language = Locale.preferredLanguages.first ?? "en"
                         ErrorEventView(message: language.hasPrefix("zh") ? "草稿保存失败。" : "The draft could not be saved.")
                             .padding(.horizontal)
                     }
-                    HostAgentWorkspaceView(workspace: workspace, workspaceDraft: taskDraft(for: draftOwner),
+                    HostAgentWorkspaceView(workspace: workspace, workspaceDraft: draftStore.editor(for: draftOwner),
                                            captureDraftCommit: { draftStore.captureSendCommit(for: draftOwner) },
                                            openModelSettings: openModelSettings, openPermissionSettings: openPermissionSettings,
                                            openFiles: { inspector = .files }, openTaskPermissions: {
@@ -1431,7 +1436,6 @@ struct MacWorkspaceRootView: View {
 
     private func startNewTask(in projectID: UUID?, recovering draftID: UUID? = nil) {
         guard workspace.selectNewDraft(in: projectID, recovering: draftID) else { return }
-        requestedConversation = nil
         if let projectID { expandedWorkspaceIDs.insert(projectID) }
         inspector = nil
         destination = .newTask(projectID)
@@ -1754,7 +1758,6 @@ struct MacWorkspaceRootView: View {
     private func taskDidLeaveHistory(_ id: UUID) async {
         if remembersFileRoot, lastConversation == id.uuidString { lastConversation = "" }
         if workspace.selectedID == id {
-            requestedConversation = nil
             workspace.clearStagedAttachments()
             await workspace.select(nil)
             destination = .taskCenter

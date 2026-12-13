@@ -26,6 +26,20 @@ struct BridgeUpdateTests {
         gate.resume(after: second)
         let request = try gate.begin(.request); gate.finish(request)
     }
+    @Test("A pending draft prevents installation without blocking the editor")
+    func draftMustBeDurableBeforeInstall() {
+        let gate = BridgeUpdateActivity()
+        let coordinator = BridgeUpdateInstallation(activity: gate, polling: false)
+        coordinator.readyForUpdate = { false }
+        var calls = 0
+        coordinator.postpone { calls += 1 }
+        #expect(!coordinator.tryPendingInstallation())
+        #expect(!gate.isAdmissionClosed)
+        coordinator.readyForUpdate = { true }
+        #expect(coordinator.tryPendingInstallation())
+        #expect(calls == 1)
+    }
+
     @Test("Deferred handler runs once only after both transfer and accepted reply finish")
     func noEarlyInstallation() throws {
         let gate = BridgeUpdateActivity()

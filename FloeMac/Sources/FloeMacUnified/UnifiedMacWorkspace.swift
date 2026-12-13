@@ -95,6 +95,7 @@ final class UnifiedMacWorkspace: NSObject, NSWindowDelegate, ObservableObject {
     private var stopLocalModels: (() async -> Void)?
     private var connectorRestore: Task<Void, Never>?
     private var agentWindow: NSWindow?
+    var isAgentWindowKey: Bool { agentWindow?.isKeyWindow == true }
     struct MenuAvailability: Equatable {
         var openSpace = false
         var newTask = false
@@ -494,6 +495,13 @@ final class UnifiedMacWorkspace: NSObject, NSWindowDelegate, ObservableObject {
     }
     #endif
 
+    var draftsReadyForUpdate: Bool { draftStore?.readyForUpdate ?? true }
+
+    func saveDraftsForExit() -> Bool {
+        draftStore?.flushBeforeClosing()
+        return draftStore?.saveFailed != true
+    }
+
     func closeForBridgeMode() async throws -> Bool {
         connectorRestore?.cancel()
         await connectorRestore?.value
@@ -502,8 +510,7 @@ final class UnifiedMacWorkspace: NSObject, NSWindowDelegate, ObservableObject {
         guard let agent, agentLeases.isEmpty, agent.beginTermination() else { throw CloseError.agentBusy }
         defer { if self.agent != nil { agent.cancelTermination() } }
         guard !agent.hasPendingWorkspaceFileChanges else { throw CloseError.pendingFiles }
-        draftStore?.flushBeforeClosing()
-        guard draftStore?.saveFailed != true else { throw CloseError.draftSaveFailed }
+        guard saveDraftsForExit() else { throw CloseError.draftSaveFailed }
         agent.cancelModelDiscovery()
         guard await closeToolbox(promptForScannerDraft: true) else { return false }
         guard await closeTaskTerminals() else { throw CloseError.agentBusy }

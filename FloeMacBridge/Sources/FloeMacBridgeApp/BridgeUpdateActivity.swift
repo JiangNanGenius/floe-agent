@@ -62,6 +62,7 @@ final class BridgeUpdateInstallation {
     private let polling: Bool
     private var reserveInstallation: @Sendable () -> BridgeUpdateActivity.Installation?
     var stateChanged: (() -> Void)?
+    var readyForUpdate: () -> Bool = { true }
     private(set) var waitingForIdle = false
 
     init(activity: BridgeUpdateActivity, polling: Bool = true) {
@@ -90,7 +91,7 @@ final class BridgeUpdateInstallation {
     }
     @discardableResult
     func tryPendingInstallation() -> Bool {
-        guard let callback = pending else { return false }
+        guard let callback = pending, readyForUpdate() else { return false }
         guard reserveForTerminationIfIdle() else { return false }
         let expected = generation
         pending = nil; waitingForIdle = false

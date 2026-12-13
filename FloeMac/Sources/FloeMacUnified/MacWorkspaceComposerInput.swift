@@ -16,6 +16,31 @@ enum MacComposerInputText {
     }
 }
 
+/// AppKit can apply an undo directly to text storage without calling
+/// textDidChange. Observe the editor's own undo manager, including for sheets.
+@MainActor
+class MacDraftUndoSync: NSObject, NSTextViewDelegate {
+    // A window can contain many independent editors. An undo in one must
+    // never replay a previous task's edit or overwrite a newer external draft.
+    let history = UndoManager()
+    func undoManager(for view: NSTextView) -> UndoManager? { history }
+    func textDidChange(_ notification: Notification) {}
+
+    private weak var view: NSTextView?
+
+    func observeUndo(in view: NSTextView) {
+        self.view = view
+        for name in [Notification.Name.NSUndoManagerDidUndoChange, Notification.Name.NSUndoManagerDidRedoChange] {
+            NotificationCenter.default.addObserver(self, selector: #selector(didReplay(_:)), name: name, object: history)
+        }
+    }
+
+    @objc private func didReplay(_ notification: Notification) {
+        guard let view, view.window != nil, !view.hasMarkedText() else { return }
+        textDidChange(Notification(name: NSText.didChangeNotification, object: view))
+    }
+}
+
 /// AppKit owns the full draft and scrolls the visible viewport. SwiftUI's
 /// repeated size probes only measure a short draft or use the height cap.
 struct MacComposerTextInput: View {
@@ -82,7 +107,7 @@ struct MacComposerTextInput: View {
             }
         }
 
-        final class Coordinator: NSObject, NSTextViewDelegate {
+        final class Coordinator: MacDraftUndoSync {
             var editor: Editor
             var displayedText: String
             var focusRequest: UUID?
@@ -92,7 +117,7 @@ struct MacComposerTextInput: View {
                 displayedText = editor.text
             }
 
-            func textDidChange(_ notification: Notification) {
+            override func textDidChange(_ notification: Notification) {
                 guard let view = notification.object as? NSTextView, !view.hasMarkedText() else { return }
                 displayedText = view.string
                 editor.text = displayedText
@@ -124,6 +149,7 @@ struct MacComposerTextInput: View {
             view.setAccessibilityLabel(placeholder)
             view.string = text
             view.delegate = context.coordinator
+            context.coordinator.observeUndo(in: view)
             scroll.documentView = view
             return scroll
         }
@@ -136,9 +162,10 @@ struct MacComposerTextInput: View {
             if view.isEditable != isEditable { view.isEditable = isEditable }
             view.pasteAttachments = pasteAttachments
             view.submit = submit
-            if !view.hasMarkedText(), coordinator.displayedText != text {
+            if !view.hasMarkedText(), !MacDraftText.identical(coordinator.displayedText, text) {
                 coordinator.displayedText = text
                 let selected = view.selectedRange()
+                context.coordinator.history.removeAllActions()
                 view.string = text
                 let length = (text as NSString).length
                 let cursor = min(selected.location, length)

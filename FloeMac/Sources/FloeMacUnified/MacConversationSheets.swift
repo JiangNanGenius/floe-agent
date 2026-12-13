@@ -98,13 +98,18 @@ struct MacExpandedComposer: View {
         @Binding var selection: NSRange
         let input: EditorInput
 
-        final class Coordinator: NSObject, NSTextViewDelegate {
+        final class Coordinator: MacDraftUndoSync {
             var editor: PromptEditor
-            init(_ editor: PromptEditor) { self.editor = editor }
+            var displayedText: String
+            init(_ editor: PromptEditor) {
+                self.editor = editor
+                displayedText = editor.text
+            }
 
-            func textDidChange(_ notification: Notification) {
-                guard let view = notification.object as? NSTextView else { return }
-                editor.text = view.string
+            override func textDidChange(_ notification: Notification) {
+                guard let view = notification.object as? NSTextView, !view.hasMarkedText() else { return }
+                displayedText = view.string
+                editor.text = displayedText
             }
 
             func textViewDidChangeSelection(_ notification: Notification) {
@@ -130,6 +135,7 @@ struct MacExpandedComposer: View {
             let start = min(selection.location, count)
             view.setSelectedRange(NSRange(location: start, length: min(selection.length, count - start)))
             view.delegate = context.coordinator
+            context.coordinator.observeUndo(in: view)
             DispatchQueue.main.async { [weak view] in
                 guard let view else { return }
                 view.window?.makeFirstResponder(view)
@@ -139,8 +145,15 @@ struct MacExpandedComposer: View {
 
         func updateNSView(_ scroll: NSScrollView, context: Context) {
             context.coordinator.editor = self
-            guard let view = scroll.documentView as? NSTextView, !view.hasMarkedText(), view.string != text else { return }
+            guard let view = scroll.documentView as? NSTextView, !view.hasMarkedText(),
+                  !MacDraftText.identical(context.coordinator.displayedText, text) else { return }
+            context.coordinator.displayedText = text
+            let selected = view.selectedRange()
+            context.coordinator.history.removeAllActions()
             view.string = text
+            let length = (text as NSString).length
+            let cursor = min(selected.location, length)
+            view.setSelectedRange(NSRange(location: cursor, length: min(selected.length, length - cursor)))
         }
     }
 }

@@ -18,7 +18,7 @@ class StreamingFixture(BaseHTTPRequestHandler):
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         model = request["model"]
-        prefixes = {"performance-history": "HISTORY", "performance-other": "OTHER"}
+        prefixes = {"performance-history": "HISTORY", "performance-other": "OTHER", "draft-stream": "DRAFT"}
         if model not in prefixes:
             self.send_error(400)
             return
@@ -64,7 +64,11 @@ def main(app, evidence):
     print(json.dumps(result, indent=2))
     assert result.get("historyRows") == 602 and result.get("streamUpdates", 0) >= 32, result
     assert result.get("renderedUpdates", 0) >= result["streamUpdates"] - 3, result
-    for key in ("pasteRetained", "newTaskOpened", "draftIsolated", "returnedToActiveStream", "independentRepliesSaved"):
+    assert result["workspaceChangesDuringStream"] == 0, result
+    for size in (900_000, 2 * 1_048_576, 8 * 1_048_576):
+        edit = result["editing"][str(size)]
+        assert edit["intact"] and edit["saved"] and edit["rootReads"] == 0, edit
+    for key in ("reopenedAndSwitched", "pasteRetained", "newTaskOpened", "draftIsolated", "returnedToActiveStream", "independentRepliesSaved"):
         assert result.get(key) is True, key
 
 
