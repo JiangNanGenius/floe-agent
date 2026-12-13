@@ -131,6 +131,14 @@ private const val MAXIMUM_CONTENT_CHUNKS = 128
 /** Bounded wait for the App-owned Notes platform (store/recovery) to open. */
 private const val NOTES_PLATFORM_WAIT_MILLIS = 15_000L
 
+private const val runOutputRefreshMaxRuns = 24
+
+// The native session query returns newest first. Include a retained historical
+// selection only if it still belongs to this snapshot, then the recent prefix.
+internal fun recentOutputRuns(newestFirst: List<String>, selected: String?): List<String> =
+    (listOfNotNull(selected?.takeIf { it in newestFirst }) + newestFirst)
+        .distinct().take(runOutputRefreshMaxRuns)
+
 /**
  * Bounded READ-ONLY observation of a run parked on `awaiting.finite.job`.
  * While the user looks at the waiting thread, the automatic continuation may
@@ -1422,7 +1430,7 @@ class ConversationHostController internal constructor(
                         // of whether an event pump replays them.
                         refreshRunOutputCards(entry, session.conversationId,
                             session.sessionEpoch,
-                            reply.runs.takeLast(runOutputRefreshMaxRuns).map { it.runID })
+                            recentOutputRuns(reply.runs.map { it.runID }, entry.builder.selectedRunId))
                         // The authoritative CAS snapshot (run revision,
                         // approval requestedAt, pending-input versions and
                         // queue order) for the selected run.
@@ -8845,8 +8853,6 @@ class ConversationHostController internal constructor(
 
     /* ---------------------------- D04 owned run outputs ------------------------ */
 
-    /** Bounded cold-load / terminal refresh window for owned-output cards. */
-    private val runOutputRefreshMaxRuns = 24
 
     /** D04 history fill: recorded events just landed for a run whose owned
      * output view this session never requested — the bounded eager window
@@ -8891,30 +8897,32 @@ class ConversationHostController internal constructor(
         if (!ownCurrentEntry(entry, conversationId, sessionEpoch)) return
         // Record the accepted request before the async read: a racing
         // recorded-event read for the same run must not duplicate it.
-        entry.builder.markRunOutputRefreshRequested(capped)
+        val request = entry.builder.markRunOutputRefreshRequested(capped)
         host.scope.launch(host.ioDispatcher) {
             for (runID in capped) {
                 if (!ownCurrentEntry(entry, conversationId, sessionEpoch)) return@launch
                 val result = service.receipts(conversationId, runID)
                 if (!ownCurrentEntry(entry, conversationId, sessionEpoch)) return@launch
-                when (result) {
-                    is RunOutputListResult.Ok -> entry.builder.applyRunOutputs(
-                        runID,
-                        result.items.map { descriptor ->
-                            RunOutputCardUi(
-                                runId = descriptor.runID,
-                                outputId = descriptor.outputID,
-                                producerCallId = descriptor.producerCallID,
-                                displayName = descriptor.displayName,
-                                mimeType = descriptor.mimeType,
-                                byteCount = descriptor.byteCount,
-                                availabilityRaw = descriptor.availabilityRaw,
-                            )
-                        },
-                        scanTruncated = result.scanTruncated || result.truncatedItems,
-                    )
-                    is RunOutputListResult.Refused ->
-                        entry.builder.markRunOutputsUnavailable(runID)
+                entry.builder.finishRunOutputRefresh(runID, request) {
+                    when (result) {
+                        is RunOutputListResult.Ok -> entry.builder.applyRunOutputs(
+                            runID,
+                            result.items.map { descriptor ->
+                                RunOutputCardUi(
+                                    runId = descriptor.runID,
+                                    outputId = descriptor.outputID,
+                                    producerCallId = descriptor.producerCallID,
+                                    displayName = descriptor.displayName,
+                                    mimeType = descriptor.mimeType,
+                                    byteCount = descriptor.byteCount,
+                                    availabilityRaw = descriptor.availabilityRaw,
+                                )
+                            },
+                            scanTruncated = result.scanTruncated || result.truncatedItems,
+                        )
+                        is RunOutputListResult.Refused ->
+                            entry.builder.markRunOutputsUnavailable(runID)
+                    }
                 }
             }
             if (ownCurrentEntry(entry, conversationId, sessionEpoch)) {

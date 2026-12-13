@@ -32,6 +32,27 @@ class RunOutputProjectionTest {
         state.rows.filterIsInstance<TimelineRowUi.RunOutputGroup>()
 
     @Test
+    fun coldLoadPrioritizesNewestAndRetainedRunWithinBound() {
+        val runs = (0..50).map { "run-$it" }
+        assertEquals(runs.take(24), recentOutputRuns(runs, null))
+        assertEquals(runs.take(24), recentOutputRuns(runs, "other-task"))
+        assertEquals(listOf(runs.last()) + runs.take(23), recentOutputRuns(runs, runs.last()))
+    }
+
+    @Test
+    fun lateColdReadCannotRemoveCompletedOutput() {
+        val builder = ThreadProjectionBuilder("11111111-2222-3333-4444-555555555555")
+        val run = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        val first = builder.markRunOutputRefreshRequested(listOf(run))
+        val last = builder.markRunOutputRefreshRequested(listOf(run))
+        builder.finishRunOutputRefresh(run, last) {
+            builder.applyRunOutputs(run, listOf(card(run, "c".repeat(64))), false)
+        }
+        builder.finishRunOutputRefresh(run, first) { builder.applyRunOutputs(run, emptyList(), false) }
+        assertEquals(1, groups(builder.build()).size)
+    }
+
+    @Test
     fun emptyApplyRemovesGroupAndUnknownRunNeverAppears() {
         val builder = ThreadProjectionBuilder("11111111-2222-3333-4444-555555555555")
         val run = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"

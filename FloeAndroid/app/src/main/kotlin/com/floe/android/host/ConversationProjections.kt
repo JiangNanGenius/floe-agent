@@ -2246,28 +2246,41 @@ class ThreadProjectionBuilder internal constructor(
 
     /** Runs whose owned-output view this session already requested from the
      * native reader (any answer, including the honest empty/removal one).
-     * The bounded eager cold-load window only covers the recent tail;
+     * The bounded eager cold-load window only covers the recent prefix;
      * recorded-event reads for an older run (cold reopen, on-demand
      * historical selection beyond that window) fill its cards exactly once
      * through [refreshRunOutputCards]. Explicit refreshes (terminal close,
      * "Check again", save-copy settle) re-request deliberately. */
     private val runOutputRefreshRequested = mutableSetOf<String>()
 
-    fun runOutputRefreshNeeded(runID: String): Boolean = !runOutputRefreshRequested.contains(runID)
+    private val pendingOutputReads = mutableMapOf<String, Long>()
+    private var nextOutputRead = 0L
+
+    @Synchronized fun runOutputRefreshNeeded(runID: String): Boolean = !runOutputRefreshRequested.contains(runID)
 
     /** The host accepted an owned-output read for these runs (the async
      * reply lands later through [applyRunOutputs]/[markRunOutputsUnavailable]);
      * recording the request up front keeps a racing recorded-event read from
      * duplicating the same native list read on cold load. */
-    fun markRunOutputRefreshRequested(runIDs: Collection<String>) {
+    @Synchronized fun markRunOutputRefreshRequested(runIDs: Collection<String>): Long {
+        val request = ++nextOutputRead
         runOutputRefreshRequested.addAll(runIDs)
+        runIDs.forEach { pendingOutputReads[it] = request }
+        return request
+    }
+
+    /** A late empty/refused cold read must never erase newer terminal receipts. */
+    @Synchronized internal fun finishRunOutputRefresh(runID: String, request: Long, apply: () -> Unit) {
+        if (pendingOutputReads[runID] != request) return
+        pendingOutputReads.remove(runID)
+        apply()
     }
 
     /** Replaces the last verified owned-output view for one run. An empty
      * list removes the group entirely (the honest "this run sealed no
      * user outputs"); it never leaves stale cards behind. Transient action
      * states are merged by (run/output) key. */
-    fun applyRunOutputs(runID: String, items: List<RunOutputCardUi>, scanTruncated: Boolean) {
+    @Synchronized fun applyRunOutputs(runID: String, items: List<RunOutputCardUi>, scanTruncated: Boolean) {
         runOutputRefreshRequested.add(runID)
         if (items.isEmpty()) {
             runOutputsByRun.remove(runID)
@@ -2284,7 +2297,7 @@ class ThreadProjectionBuilder internal constructor(
     /** The native lane itself is unavailable/fenced for this run: existing
      * verified cards stay (they came from real durable records) but flip to
      * the honest non-actionable "unavailable" state. Never the reverse. */
-    fun markRunOutputsUnavailable(runID: String) {
+    @Synchronized fun markRunOutputsUnavailable(runID: String) {
         runOutputRefreshRequested.remove(runID)
         runOutputsByRun[runID]?.replaceWith { it.copy(availabilityRaw = "unavailable") }
     }
@@ -2295,7 +2308,7 @@ class ThreadProjectionBuilder internal constructor(
         for (index in indices) this[index] = transform(this[index])
     }
 
-    fun setRunOutputActionState(runID: String, outputID: String, stateRaw: String?) {
+    @Synchronized fun setRunOutputActionState(runID: String, outputID: String, stateRaw: String?) {
         val key = "$runID/$outputID"
         if (stateRaw == null) runOutputActionStates.remove(key)
         else runOutputActionStates[key] = stateRaw
@@ -2349,7 +2362,7 @@ class ThreadProjectionBuilder internal constructor(
     }
 
     /** Build the complete immutable snapshot. */
-    fun build(): ThreadUiState {
+    @Synchronized fun build(): ThreadUiState {
         val voice = voiceAvailability()
         snapshotCounter += 1
         val rows = ArrayList<TimelineRowUi>()
