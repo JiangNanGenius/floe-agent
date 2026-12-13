@@ -16,6 +16,7 @@ import FloeLocalModelCatalog
 import FloeLocalModels
 import FloeMacBridgeProtocol
 import FloeMacToolbox
+import FloeMarkdown
 import FloeModels
 import FloePersistence
 import FloeProviders
@@ -1936,6 +1937,46 @@ final class UnifiedMacSmoke {
         let bothSettled = await wait({ !agent.isTaskRunning(historyID) && !agent.isTaskRunning(otherID) })
         let savedHistory = (try? await agent.transcript(conversationID: historyID).last)?.content ?? ""
         let savedOther = (try? await agent.transcript(conversationID: otherID).last)?.content ?? ""
+        // Measure the actual navigation path, including SwiftUI reconciliation and
+        // restoration of the editable draft. Keep probes separate from streaming.
+        let readsBeforeSwitch = MacWorkspaceRootView.smokeBodyReads
+        var switchTimes: [Double] = []
+        var switchGaps: [Double] = []
+        var selectionOK = bothSettled
+        let switchObserver = Task { @MainActor in
+            while !Task.isCancelled {
+                let before = ContinuousClock.now
+                do { try await Task.sleep(for: .milliseconds(16)) } catch { break }
+                switchGaps.append(seconds(before.duration(to: .now)))
+            }
+        }
+        for index in 0..<12 {
+            let owner = index.isMultiple(of: 2) ? otherID : historyID
+            let start = ContinuousClock.now
+            model.openNotifiedTask(owner)
+            let opened = await wait { agent.selectedID == owner && !agent.isLoadingHistory
+                && composer(in: content) != nil }
+            content.layoutSubtreeIfNeeded()
+            switchTimes.append(seconds(start.duration(to: .now)))
+            selectionOK = selectionOK && opened && !agent.historyLoadFailed
+                && agent.messages.last?.content == (owner == historyID ? savedHistory : savedOther)
+                && composer(in: content)?.string == (owner == historyID ? largeDraft : "")
+            if !opened { break }
+            try? await Task.sleep(for: .milliseconds(35))
+        }
+        let switchRootReads = MacWorkspaceRootView.smokeBodyReads - readsBeforeSwitch
+        switchObserver.cancel()
+        await switchObserver.value
+        switchGaps.sort()
+        let switchP95 = switchGaps.isEmpty ? 0 : switchGaps[Int(Double(switchGaps.count - 1) * 0.95)]
+        // Supersede an in-flight selection. The stale request must never win.
+        for owner in [otherID, historyID, otherID, historyID] {
+            model.openNotifiedTask(owner)
+            try? await Task.sleep(for: .milliseconds(12))
+        }
+        try? await Task.sleep(for: .milliseconds(250))
+        let latestWins = await wait { agent.selectedID == historyID && !agent.isLoadingHistory
+            && agent.messages.last?.content == savedHistory && composer(in: content)?.string == largeDraft }
         let editing = await measureDraftEditing(composer(in: content), owner: historyID, drafts: drafts)
         let newestDraft = drafts.text(for: historyID)
         let directory = agent.personalTaskLeaseBase.appendingPathComponent("Drafts", isDirectory: true)
@@ -1947,8 +1988,42 @@ final class UnifiedMacSmoke {
                 && composer(in: content)?.string == (owner == historyID ? newestDraft : "") }
             switched = switched && opened
         }
+        // Compare the cached grouping with the original per-project filter.
+        let projects = (0..<20).map { _ in UUID() }
+        let now = Date()
+        let records = (0..<600).map { index in
+            ConversationRecord(id: UUID(), title: String(index), createdAt: now, updatedAt: now,
+                               archivedAt: index.isMultiple(of: 17) ? now : nil, pinnedAt: index < 12 ? now : nil)
+        }
+        var membership: [UUID: Set<UUID>] = [:]
+        for (i, record) in records.enumerated() where !i.isMultiple(of: 3) {
+            membership[projects[i % projects.count], default: []].insert(record.id)
+        }
+        let groups = HostAgentWorkspace.SidebarHistory(records: records, membership: membership)
+        let visible = records.filter(\.isVisibleInOrdinaryList)
+        let assigned = Set(membership.values.flatMap { $0 })
+        let groupingOK = groups.personal == visible.filter { !assigned.contains($0.id) }
+            && projects.allSatisfy { project in
+                let members = membership[project] ?? []
+                return (groups.projects[project] ?? []) == visible.filter { members.contains($0.id) }
+            }
+        var bold = AttributedString("中文")
+        bold.inlinePresentationIntent = .stronglyEmphasized
+        var link = AttributedString("example")
+        link.link = URL(string: "https://example.org/")
+        let paragraph = MarkdownBlock.paragraph(bold)
+        let linked = MarkdownBlock.paragraph(link)
+        let code = MarkdownBlock.codeBlock(language: nil, code: "let count = 1")
+        let batch = MarkdownRendererView.displayBlocks([paragraph, paragraph, linked, code, paragraph])
+        var joined = bold
+        joined.append(AttributedString("\n\n"))
+        joined.append(bold)
+        let layoutOK = batch == [.paragraph(joined), linked, code, paragraph]
+            && MarkdownRendererView.displayBlocks(Array(repeating: paragraph, count: 25)).count == 3
         let sorted = mainGaps.sorted()
-        finish(["reopenedAndSwitched": switched, "editing": editing, "historyRows": loaded, "streamUpdates": textUpdates, "renderedUpdates": renderedUpdates,
+        finish(["layoutOK": layoutOK, "groupingOK": groupingOK, "switchRootReads": switchRootReads, "switchSeconds": switchTimes, "switchMainP95Seconds": switchP95,
+                "switchMainMaxSeconds": switchGaps.last ?? 0, "selectionOK": selectionOK, "latestWins": latestWins,
+                "reopenedAndSwitched": switched, "editing": editing, "historyRows": loaded, "streamUpdates": textUpdates, "renderedUpdates": renderedUpdates,
                 "workspaceChangesDuringStream": workspaceChanges,
                 "mainProbeP95Seconds": sorted.isEmpty ? 0 : sorted[Int(Double(sorted.count - 1) * 0.95)],
                 "pasteRetained": pasteRetained, "pasteBytes": largeDraft.utf8.count,

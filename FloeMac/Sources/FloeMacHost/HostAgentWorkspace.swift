@@ -318,7 +318,16 @@ final class HostAgentWorkspace: ObservableObject {
     // observes this reference without invalidating the workbench on each chunk.
     @Observable
     fileprivate final class LiveStream {
-        var content = StreamContent()
+        // Only insertion/removal of live rows changes timeline structure.
+        // Keep token-level observation inside the corresponding row.
+        private(set) var hasAnswer = false
+        private(set) var hasReasoning = false
+        var content = StreamContent() {
+            didSet {
+                if oldValue.answer.isEmpty != content.answer.isEmpty { hasAnswer = !content.answer.isEmpty }
+                if oldValue.reasoning.isEmpty != content.reasoning.isEmpty { hasReasoning = !content.reasoning.isEmpty }
+            }
+        }
     }
 
     private struct LiveRun {
@@ -386,6 +395,8 @@ final class HostAgentWorkspace: ObservableObject {
     }
     var isResolvingApproval: Bool { visibleRun?.resolvingApproval == true }
     var runPhase: FloeMacSelfSessionPhase? { visibleRun?.phase }
+    var hasLiveAnswer: Bool { visibleRun?.stream.hasAnswer == true }
+    var hasLiveReasoning: Bool { visibleRun?.stream.hasReasoning == true }
     var liveReasoning: String { visibleRun?.stream.content.reasoning ?? "" }
     var awaitingModel: Bool { visibleRun?.awaitingModel == true }
     var reconnectAttempt: Int? { visibleRun?.reconnectAttempt }
@@ -967,7 +978,9 @@ final class HostAgentWorkspace: ObservableObject {
 
     #endif
     @Published private(set) var modelName: String?
-    @Published private(set) var conversations: [ConversationRecord] = []
+    @Published private(set) var conversations: [ConversationRecord] = [] {
+        didSet { sidebarCache = nil }
+    }
     @Published private(set) var recentTaskRuns: [UUID: RunRecord] = [:]
     @Published private(set) var taskRunLookupFailed = false
     // Task Center cross-conversation content search. Query/scope are host
@@ -1020,7 +1033,38 @@ final class HostAgentWorkspace: ObservableObject {
     @Published private(set) var historyLoadFailed = false
     /// Projects the user can choose for a new task.
     @Published private(set) var workspaces: [WorkspaceRecord] = []
-    @Published private(set) var projectTaskMembership: [UUID: Set<UUID>]?
+    @Published private(set) var projectTaskMembership: [UUID: Set<UUID>]? {
+        didSet { sidebarCache = nil }
+    }
+
+    /// Keep the store's pinned/recent order in every group. A selection alone
+    /// changes neither input, even when it publishes several loading states.
+    struct SidebarHistory {
+        private(set) var personal: [ConversationRecord] = []
+        private(set) var projects: [UUID: [ConversationRecord]] = [:]
+
+        init(records: [ConversationRecord], membership: [UUID: Set<UUID>]) {
+            var owners: [UUID: [UUID]] = [:]
+            for (project, ids) in membership {
+                for id in ids { owners[id, default: []].append(project) }
+            }
+            for record in records where record.isVisibleInOrdinaryList {
+                if let ids = owners[record.id] {
+                    for id in ids { projects[id, default: []].append(record) }
+                } else {
+                    personal.append(record)
+                }
+            }
+        }
+    }
+
+    private var sidebarCache: SidebarHistory?
+    var sidebarHistory: SidebarHistory {
+        if let sidebarCache { return sidebarCache }
+        let result = SidebarHistory(records: conversations, membership: projectTaskMembership ?? [:])
+        sidebarCache = result
+        return result
+    }
     @Published private(set) var projectTasksUnavailable = false
     @Published private(set) var selectedWorkspaceID: UUID?
     #if FLOE_UNIFIED_MAC
@@ -1658,15 +1702,26 @@ final class HostAgentWorkspace: ObservableObject {
             async let readOwner = try? runtime.workspaceForConversation(id)
             async let readReasoning = runtime.chatReasoning(conversationID: id)
             async let readPolicy = runtime.taskPolicy(conversationID: id)
+            async let planning = Self.readPlanning(conversationID: id, runtime: runtime)
             try await refreshTranscript(for: id, runtime: runtime)
             let (owner, reasoning, policy) = try await (readOwner, readReasoning, readPolicy)
             try fence.guardCurrent()
             let run = transcriptPager.runs.first
+            // Restoring a pending answer may enqueue a new steer. Read the queue
+            // afterwards so the composer and its queue open on the same revision.
+            await restoreQuestion(for: id)
+            try fence.guardCurrent()
+            await refreshQueue(id)
+            try fence.guardCurrent()
+            let restored = await planning
+            try fence.guardCurrent()
+            // Publish the read-only bindings together, after the last suspension.
             selectedConversationWorkspace = owner
             selectedTaskPolicy = policy
             chatReasoning = reasoning
             applyComposerRun(run)
-            if let run {
+            applyPlanning(restored)
+            if let run, run.state != "completed" {
                 await loadHistoryContinuation(run, runtime: runtime)
                 try fence.guardCurrent()
             }
@@ -1677,14 +1732,9 @@ final class HostAgentWorkspace: ObservableObject {
             let owner = try? await runtime.workspaceForConversation(id)
             guard historySelection == selection, !Task.isCancelled else { return }
             selectedConversationWorkspace = owner
-            #endif
             await loadPlanning(conversationID: id, runtime: runtime)
-            #if FLOE_UNIFIED_MAC
-            try fence.guardCurrent()
-            await refreshQueue(id)
-            try fence.guardCurrent()
-            #endif
             await restoreQuestion(for: id)
+            #endif
             #if FLOE_UNIFIED_MAC
             try fence.guardCurrent()
             isLoadingHistory = false
@@ -3677,21 +3727,36 @@ final class HostAgentWorkspace: ObservableObject {
     }
     #endif
 
+    private struct PlanningSnapshot: Sendable {
+        let plan: PlanDraft?
+        let goal: ConversationGoal?
+    }
+
+    private nonisolated static func readPlanning(conversationID: UUID, runtime: FloeMacSelfRuntime) async -> PlanningSnapshot? {
+        do {
+            async let latest = runtime.latestPlan(conversationID: conversationID)
+            let goals = try await runtime.goals(conversationID: conversationID)
+            let current = goals.first { !$0.status.isTerminal }
+                ?? goals.first.flatMap { $0.status == .cancelled ? nil : $0 }
+            return try await PlanningSnapshot(plan: latest, goal: current)
+        } catch { return nil }
+    }
+
+    private func applyPlanning(_ snapshot: PlanningSnapshot?) {
+        guard let snapshot else {
+            notice = String(localized: "mac.agent.planningLoadFailed")
+            return
+        }
+        if snapshot.plan != nil || plan != nil { plan = snapshot.plan }
+        if snapshot.goal != nil || goal != nil { goal = snapshot.goal }
+    }
+
     private func loadPlanning(conversationID: UUID, runtime: FloeMacSelfRuntime) async {
         guard selectedID == conversationID else { return }
         let selection = historySelection
-        do {
-            let latest = try await runtime.latestPlan(conversationID: conversationID)
-            let goals = try await runtime.goals(conversationID: conversationID)
-            guard selection == historySelection, !Task.isCancelled else { return }
-            plan = latest
-            goal = goals.first { !$0.status.isTerminal }
-                ?? goals.first.flatMap { $0.status == .cancelled ? nil : $0 }
-        } catch {
-            if selection == historySelection, !Task.isCancelled {
-                notice = String(localized: "mac.agent.planningLoadFailed")
-            }
-        }
+        let result = await Self.readPlanning(conversationID: conversationID, runtime: runtime)
+        guard selection == historySelection, !Task.isCancelled else { return }
+        applyPlanning(result)
     }
 
     #if FLOE_UNIFIED_MAC
@@ -3987,13 +4052,18 @@ final class HostAgentWorkspace: ObservableObject {
                 // converting caption for a row mid-promotion. Browser-handoff
                 // notice rows stay hidden: their execution mode never maps to
                 // a host mode.
-                queuedInputs[id] = rows.filter {
+                let pending = rows.filter {
                     $0.status.isPending && HostAgentMode(rawValue: $0.executionMode) != nil
+                }
+                if !pending.isEmpty || queuedInputs[id]?.isEmpty != true {
+                    queuedInputs[id] = pending
                 }
                 queueRefreshes[id] = nil
             }
         } catch {
-            if selectedID == id { notice = String(localized: "mac.agent.queueUnavailable") }
+            guard queueRefreshes[id] == token else { return }
+            queueRefreshes[id] = nil
+            if selectedID == id, !Task.isCancelled { notice = String(localized: "mac.agent.queueUnavailable") }
         }
     }
 
@@ -4566,6 +4636,15 @@ final class HostAgentWorkspace: ObservableObject {
         let selection = historySelection
         guard let events = try? await runtime.recentRunEvents(runID: runID, limit: 250),
               selectedID == conversationID, historySelection == selection, !Task.isCancelled else { return }
+        let owner = selectedConversationWorkspace?.id
+        let steps = await Self.decodeToolActivity(events, conversationID: conversationID, workspaceID: owner)
+        guard selectedID == conversationID, historySelection == selection,
+              selectedConversationWorkspace?.id == owner, !Task.isCancelled else { return }
+        if !steps.isEmpty || runToolActivity[runID] != nil { runToolActivity[runID] = steps }
+    }
+
+    @concurrent private static func decodeToolActivity(_ events: [RunEventRecord], conversationID: UUID,
+                                                       workspaceID: UUID?) async -> [HostAgentToolActivity] {
         struct FileArgument: Decodable { var path: String }
         var paths: [String: String] = [:]
         var steps: [HostAgentToolActivity] = []
@@ -4595,9 +4674,9 @@ final class HostAgentWorkspace: ObservableObject {
                 steps[index].outputPath = path
                 steps[index].outputWorkspaceID = owner
             }
-            steps[index].applyMediaReceipt(values, conversationID: conversationID, workspaceID: selectedConversationWorkspace?.id)
+            steps[index].applyMediaReceipt(values, conversationID: conversationID, workspaceID: workspaceID)
         }
-        runToolActivity[runID] = Array(steps.suffix(40))
+        return Array(steps.suffix(40))
     }
     #endif
 
@@ -6100,7 +6179,7 @@ extension HostAgentWorkspace {
         guard selectedID == conversationID, historySelection == selection, liveRuns[conversationID] == nil else { return }
         guard let snapshot, !snapshot.isEphemeral, snapshot.conversationID == conversationID,
               snapshot.currentQuestion != nil else {
-            restoredQuestions[conversationID] = nil
+            if restoredQuestions[conversationID] != nil { restoredQuestions[conversationID] = nil }
             return
         }
         restoredQuestions[conversationID] = HostAgentQuestion(

@@ -46,9 +46,49 @@ struct MarkdownRendererView: View {
         } else {
             // Reuse the actual AST across parent/status redraws, not just
             // the SwiftUI view value. Oversized inputs remain fully rendered.
+            #if FLOE_UNIFIED_MAC
+            MarkdownBlockSequenceView(blocks: Self.displayBlocks(prefixCache.parser.blocks(for: source)))
+            #else
             MarkdownBlockSequenceView(blocks: prefixCache.parser.blocks(for: source))
+            #endif
         }
     }
+
+    #if FLOE_UNIFIED_MAC
+    /// Each selectable Text creates its own AppKit selection/layout machinery.
+    /// Batch adjacent short paragraphs without flattening their inline styling.
+    /// Use only for settled documents. Streaming keeps its stable block IDs
+    /// so the changing tail never forces preceding paragraphs to be laid out.
+    static func displayBlocks(_ source: [MarkdownBlock]) -> [MarkdownBlock] {
+        guard source.count > 1 else { return source }
+        var result: [MarkdownBlock] = []
+        var batch = AttributedString()
+        var count = 0
+        func flush() {
+            guard count > 0 else { return }
+            result.append(.paragraph(batch))
+            batch = AttributedString()
+            count = 0
+        }
+        for block in source {
+            guard case .paragraph(let text) = block,
+                  text.characters.prefix(513).count <= 512,
+                  !text.runs.contains(where: { $0.link != nil }) else {
+                // Code, links, tables, lists and other interactive content
+                // keep their existing views and individual actions.
+                flush()
+                result.append(block)
+                continue
+            }
+            if count > 0 { batch.append(AttributedString("\n\n")) }
+            batch.append(text)
+            count += 1
+            if count == 12 { flush() }
+        }
+        flush()
+        return result
+    }
+    #endif
 
     private func streamingParts() -> (completed: [MarkdownBlock], tail: [MarkdownBlock]) {
         prefixCache.parser.streamingParts(for: source)
