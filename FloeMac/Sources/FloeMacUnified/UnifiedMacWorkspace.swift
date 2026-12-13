@@ -105,6 +105,7 @@ final class UnifiedMacWorkspace: NSObject, NSWindowDelegate, ObservableObject {
     }
     @Published private(set) var menuAvailability = MenuAvailability()
     private var commandObservation: AnyCancellable?
+    private var menuRefreshPending = false
     private var draftStore: MacWorkspaceDraftStore?
     private(set) var temporaryChat: MacTemporaryChatModel?
     private var agentLeases = Set<BridgeUpdateActivity.Lease>()
@@ -412,8 +413,15 @@ final class UnifiedMacWorkspace: NSObject, NSWindowDelegate, ObservableObject {
             window.isReleasedWhenClosed = false
             agentWindow = window
             window.delegate = self
-            commandObservation = workspace.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in
-                self?.refreshMenuAvailability()
+            commandObservation = workspace.objectWillChange.sink { [weak self] _ in
+                // A selection resets several @Published fields synchronously.
+                // Read AppKit once after that batch, not once per field.
+                guard let self, !self.menuRefreshPending else { return }
+                self.menuRefreshPending = true
+                DispatchQueue.main.async { [weak self] in
+                    self?.menuRefreshPending = false
+                    self?.refreshMenuAvailability()
+                }
             }
         }
         agentWindow?.makeKeyAndOrderFront(nil)

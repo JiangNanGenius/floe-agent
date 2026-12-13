@@ -63,13 +63,6 @@ struct MacThreadTranscript: View {
             unavailableResult = false
             _ = moveToMessage(id)
         }
-        #if FLOE_MAC_HOST_SMOKE
-        .onChange(of: workspace.streamedText.utf8.count, initial: true) { _, bytes in
-            if CommandLine.arguments.contains("--workbench-performance-only") {
-                workspace.smokeRenderedStream = (conversationID, bytes)
-            }
-        }
-        #endif
         .overlay(alignment: .top) {
             if unavailableResult, let requestedMessageID, let conversationID {
                 HStack {
@@ -89,8 +82,10 @@ struct MacThreadTranscript: View {
         let liveRun = workspace.transcriptRuns.first { $0.id == workspace.transcriptLiveRunID }
         return ThreadTranscriptViewport(
             ready: !workspace.isLoadingHistory, searchIsActive: searchIsActive, jump: jump,
-            updates: ThreadTranscriptUpdates(textBytes: workspace.streamedText.utf8.count,
-                reasoningBytes: workspace.liveReasoning.utf8.count,
+            // The shared viewport follows size changes and preserves user scroll.
+            // Request a structural scroll only when a live row appears/disappears.
+            updates: ThreadTranscriptUpdates(textBytes: workspace.hasLiveAnswer ? 1 : 0,
+                reasoningBytes: workspace.hasLiveReasoning ? 1 : 0,
                 eventCount: workspace.transcriptEventsByRun.values.reduce(0) { $0 + $1.count },
                 messageCount: workspace.messages.count, isRunning: workspace.isSending),
             firstRowID: items.first?.id, hasEarlierMessages: workspace.hasEarlierMessages,
@@ -106,8 +101,8 @@ struct MacThreadTranscript: View {
             }
             if let prompt = workspace.pendingPrompt { UserMessageBubble(text: prompt) }
             if workspace.isSending && liveRun == nil {
-                if !workspace.liveReasoning.isEmpty { ReasoningBlockView(text: workspace.liveReasoning, isStreaming: true) }
-                if !workspace.streamedText.isEmpty { AssistantMessageView(text: workspace.streamedText, isStreaming: true, allowsReadAloud: false) }
+                if workspace.hasLiveReasoning { LiveReasoning(workspace: workspace) }
+                if workspace.hasLiveAnswer { LiveAnswer(workspace: workspace, owner: conversationID) }
                 else if workspace.pendingApproval == nil { ModelResponseWaitingView() }
             }
         }
@@ -164,7 +159,7 @@ struct MacThreadTranscript: View {
         case .userMessage(let message):
             userMessage(message)
         case .assistantMessage(let text, let suffix, _):
-            let saved = UUID(uuidString: suffix).flatMap { id in workspace.messages.first { $0.id == id } }
+            let saved = projection.savedMessage(suffix)
             let visible = query.isEmpty ? "" : ConversationSearchText.visibleText(markdown: text)
             let ranges = query.ranges(in: visible)
             if !ranges.isEmpty {
@@ -195,9 +190,9 @@ struct MacThreadTranscript: View {
         case .missingFinalMessage:
             MissingFinalMessageRow()
         case .liveReasoning:
-            ReasoningBlockView(text: workspace.liveReasoning, isStreaming: true)
+            LiveReasoning(workspace: workspace)
         case .liveAssistantTail:
-            AssistantMessageView(text: workspace.streamedText, isStreaming: true, allowsReadAloud: false)
+            LiveAnswer(workspace: workspace, owner: conversationID)
         case .liveThinking:
             ModelResponseWaitingView(title: RunStateLocalizer.responseWaitingTitle(for: liveRun?.state))
         case .approval:
@@ -307,6 +302,32 @@ struct MacThreadTranscript: View {
         }
     }
 
+    private struct LiveAnswer: View {
+        let workspace: HostAgentWorkspace
+        let owner: UUID?
+
+        var body: some View {
+            let text = workspace.streamedText
+            AssistantMessageView(text: text, isStreaming: true, allowsReadAloud: false)
+                #if FLOE_MAC_HOST_SMOKE
+                .onChange(of: text.utf8.count, initial: true) { _, bytes in
+                    if CommandLine.arguments.contains("--workbench-performance-only"),
+                       workspace.selectedID == owner {
+                        workspace.smokeRenderedStream = (owner, bytes)
+                    }
+                }
+                #endif
+        }
+    }
+
+    private struct LiveReasoning: View {
+        let workspace: HostAgentWorkspace
+
+        var body: some View {
+            ReasoningBlockView(text: workspace.liveReasoning, isStreaming: true)
+        }
+    }
+
     @MainActor private final class ProjectionCache {
         private struct Key: Equatable {
             let messages: [PersistedMessage]
@@ -321,6 +342,12 @@ struct MacThreadTranscript: View {
         }
 
         private var key: Key?
+        private var messageIndex: [UUID: Int] = [:]
+
+        func savedMessage(_ suffix: String) -> PersistedMessage? {
+            guard let id = UUID(uuidString: suffix), let index = messageIndex[id] else { return nil }
+            return key?.messages[index]
+        }
         private var items: [ThreadTimelineItem] = []
         private var rowIDs: [String] = []
         private var decisions: [ToolDecisionAnnotation] = []
@@ -328,9 +355,15 @@ struct MacThreadTranscript: View {
         func read(_ workspace: HostAgentWorkspace) -> (items: [ThreadTimelineItem], rowIDs: [String], decisions: [ToolDecisionAnnotation]) {
             let next = Key(messages: workspace.messages, runs: workspace.transcriptRuns, events: workspace.transcriptEventsByRun,
                 earlier: workspace.earlierEventRunIDs, liveRunID: workspace.transcriptLiveRunID,
-                running: workspace.isSending, hasText: !workspace.streamedText.isEmpty,
-                hasReasoning: !workspace.liveReasoning.isEmpty, approvals: workspace.pendingApproval.map { [$0.cardRequest] } ?? [])
+                running: workspace.isSending, hasText: workspace.hasLiveAnswer,
+                hasReasoning: workspace.hasLiveReasoning, approvals: workspace.pendingApproval.map { [$0.cardRequest] } ?? [])
             if key != next {
+                if key?.messages != next.messages {
+                    messageIndex.removeAll(keepingCapacity: true)
+                    for (offset, message) in next.messages.enumerated() {
+                        messageIndex[message.id] = offset
+                    }
+                }
                 key = next
                 let notices = ProposalDecisionPresentation.notices(messages: next.messages, events: next.events.values.flatMap { $0 })
                 decisions = notices.compactMap(\.annotation)

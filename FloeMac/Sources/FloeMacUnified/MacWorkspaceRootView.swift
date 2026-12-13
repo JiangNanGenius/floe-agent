@@ -656,7 +656,6 @@ struct MacWorkspaceRootView: View {
     }
 
     private func projectRow(_ project: WorkspaceRecord) -> some View {
-        let members = workspace.projectTaskMembership?[project.id] ?? []
         let row = FloeWorkbenchProjectRow(
             workspaceID: project.id, name: project.name,
             isExpanded: Binding(
@@ -682,7 +681,7 @@ struct MacWorkspaceRootView: View {
             })
             #endif
         } content: {
-            ForEach(visibleConversations.filter { members.contains($0.id) }) {
+            ForEach(workspace.sidebarHistory.projects[project.id] ?? []) {
                 conversationSidebarRow($0)
             }
         }
@@ -720,8 +719,7 @@ struct MacWorkspaceRootView: View {
     @ViewBuilder
     private var personalHistory: some View {
         if workspace.projectTaskMembership != nil || workspace.workspaces.isEmpty {
-            let projectIDs = Set(workspace.projectTaskMembership?.values.flatMap { $0 } ?? [])
-            let personal = visibleConversations.filter { !projectIDs.contains($0.id) }
+            let personal = workspace.sidebarHistory.personal
             if !personal.isEmpty {
                 sidebarHeading("settings.all_workspaces_files_view.chat")
                 ForEach(personal) { conversationSidebarRow($0) }
@@ -839,10 +837,6 @@ struct MacWorkspaceRootView: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    private var visibleConversations: [ConversationRecord] {
-        workspace.conversations.filter(\.isVisibleInOrdinaryList)
     }
 
     private var canSelectTask: Bool {
