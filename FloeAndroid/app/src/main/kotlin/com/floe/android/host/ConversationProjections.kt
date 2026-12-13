@@ -2824,6 +2824,18 @@ internal object ConversationWire {
         val executionModeRaw: String? = null,
     )
 
+    fun firstApprovalWorkspace(
+        value: JsonElement, conversationId: String, runId: String,
+    ): WorkspaceBindingUi? {
+        val root = value as? JsonObject ?: return null
+        if (root.string("conversationID")?.equals(conversationId, ignoreCase = true) != true) return null
+        val reply = decodeSessionReply(root) ?: return null
+        if (reply.runs.none { it.runID.equals(runId, ignoreCase = true) }) return null
+        val workspace = reply.workspace ?: return null
+        val parsed = runCatching { java.util.UUID.fromString(workspace.id) }.getOrNull() ?: return null
+        return workspace.takeIf { parsed.toString().equals(it.id, ignoreCase = true) }
+    }
+
     fun decodeSessionReply(value: JsonElement): SessionReply? {
         val root = value as? JsonObject ?: return null
         val id = root.string("conversationID") ?: return null

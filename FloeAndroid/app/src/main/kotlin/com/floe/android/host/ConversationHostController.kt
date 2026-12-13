@@ -5372,6 +5372,39 @@ class ConversationHostController internal constructor(
         val presentationEpoch = host.nativeRootEpoch() ?: return false
         if (!ownCurrentEntry(entry, session.conversationId, session.sessionEpoch) ||
             entry.builder.approvalBinding(card.runId, card.approvalId) != card) return false
+        // run.start can create the private task directory AFTER the composer's
+        // preflight conversation.get. Bind only from a fresh native read; the
+        // tool arguments and the presentation itself cannot establish ownership.
+        if (!entry.builder.isTemporary && entry.builder.workspace == null &&
+            (card.toolName == "exec.shell" || card.toolName == "jobs.submit" ||
+                card.toolName.startsWith("workspace."))) {
+            fun current() = admitted() && host.nativeRootEpoch() == presentationEpoch &&
+                ownCurrentEntry(entry, session.conversationId, session.sessionEpoch) &&
+                entry.holder.isPrivateApprovalLeaseCurrent(session, card, lease) &&
+                entry.builder.approvalBinding(card.runId, card.approvalId) == card
+            host.trackOperation(
+                HostCommandRequest(
+                    command = "conversation.get",
+                    scope = HostScope.ConversationLifecycle(session.conversationId),
+                    stateful = false,
+                    correlationID = client().correlationID("cget-approval"),
+                ),
+                beforeSubmit = { current() },
+            ) { outcome ->
+                val value = (outcome as? HostOperationOutcome.Completed)?.value ?: return@trackOperation
+                val binding = ConversationWire.firstApprovalWorkspace(
+                    value, session.conversationId, card.runId,
+                ) ?: return@trackOperation
+                host.scope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                    if (!current() || entry.builder.workspace != null) return@launch
+                    entry.builder.workspace = binding
+                    // Changing the binding invalidates this lease. The holder
+                    // requests a NEW presentation with all normal checks.
+                    entry.holder.applyHostSnapshot(entry.builder.build())
+                }
+            }
+            return true
+        }
         host.trackOperation(
             HostCommandRequest(
                 command = "run.approval.presentation",
