@@ -6,6 +6,10 @@ import androidx.compose.runtime.mutableStateOf
 import com.floe.android.FloeSettingsExternalSection
 import com.floe.android.R
 import com.floe.android.design.FloeIcons
+import com.floe.android.feature.entryflow.EntryDeviceSetupSnapshot
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * FULL-channel settings seam for the G08 phone (device access) category.
@@ -32,8 +36,29 @@ internal object DistributionSettingsFeature {
      */
     private val presentation = mutableStateOf<(@Composable () -> Unit)?>(null)
 
+    /** Last real snapshot published by DeviceAccessHost. Kept so an early
+     * publish before the main-thread attach runnable still reaches observers. */
+    @Volatile
+    private var latestSnapshot: EntryDeviceSetupSnapshot = EntryDeviceSetupSnapshot.UNAVAILABLE
+    private val setupSnapshotState = MutableStateFlow(EntryDeviceSetupSnapshot.UNAVAILABLE)
+
+    /** Channel-neutral, read-only device-access facts for the setup wizard. */
+    val setupSnapshot: StateFlow<EntryDeviceSetupSnapshot> = setupSnapshotState.asStateFlow()
+
     fun attach(content: (@Composable () -> Unit)?) {
         presentation.value = content
+        setupSnapshotState.value = if (content != null) {
+            latestSnapshot.copy(available = true)
+        } else {
+            EntryDeviceSetupSnapshot.UNAVAILABLE
+        }
+    }
+
+    /** Observation-only bridge from DeviceAccessHost.publish(); never arms,
+     * pairs, grants or starts any service. */
+    fun publishSetupSnapshot(snapshot: EntryDeviceSetupSnapshot) {
+        latestSnapshot = snapshot.copy(available = true)
+        if (presentation.value != null) setupSnapshotState.value = latestSnapshot
     }
 
     /** True only when a real presentation was attached for this process. */

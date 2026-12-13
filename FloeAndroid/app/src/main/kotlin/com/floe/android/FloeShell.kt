@@ -1006,16 +1006,21 @@ private fun FloeShellContent(
                         target = SidebarSelection.Workbench(WorkbenchSelection.OVERVIEW),
                         openSchedules = true,
                     )
+                    // A01 "Start first task": commits the ordinary New Task
+                    // route ONLY (same temporary fence, same draft store;
+                    // nothing is sent and no draft is cleared).
                     is C07EntryNavigation.OpenNewTask -> navigateEntry(
                         target = SidebarSelection.Workbench(WorkbenchSelection.NEW_TASK),
                         openSchedules = false,
                         onCommitted = {
                             request.intakeID?.let(C07EntryFlowHost::applyTaskDestination)
+                            if (request.fromSetup) C07EntryFlowHost.onSetupFirstTaskCommitted()
                         },
                         onRefused = {
                             request.intakeID?.let {
                                 C07EntryFlowHost.taskDestinationRefused(it, temporary = true)
                             }
+                            if (request.fromSetup) C07EntryFlowHost.onSetupFirstTaskRefused()
                         },
                     )
                     C07EntryNavigation.OpenNotes -> navigateEntry(

@@ -32,6 +32,41 @@ class RunOutputProjectionTest {
         state.rows.filterIsInstance<TimelineRowUi.RunOutputGroup>()
 
     @Test
+    fun firstApprovalBindsOnlyTheOriginalTaskAndRun() {
+        val task = "11111111-2222-3333-4444-555555555555"
+        val run = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        val workspace = "22222222-3333-4444-5555-666666666666"
+        fun reply(id: String) = Json.parseToJsonElement(
+            """{"conversationID":"$task","runs":[{"runID":"$run","state":"waitingApproval"}],"workspace":{"workspaceID":"$id","name":"Test","kind":"privateTask"}}"""
+        )
+        assertEquals(workspace, ConversationWire.firstApprovalWorkspace(reply(workspace), task, run)?.id)
+        assertNull(ConversationWire.firstApprovalWorkspace(reply(workspace), run, run))
+        assertNull(ConversationWire.firstApprovalWorkspace(reply(workspace), task, task))
+        assertNull(ConversationWire.firstApprovalWorkspace(reply("../fake"), task, run))
+    }
+
+    @Test
+    fun coldLoadPrioritizesNewestAndRetainedRunWithinBound() {
+        val runs = (0..50).map { "run-$it" }
+        assertEquals(runs.take(24), recentOutputRuns(runs, null))
+        assertEquals(runs.take(24), recentOutputRuns(runs, "other-task"))
+        assertEquals(listOf(runs.last()) + runs.take(23), recentOutputRuns(runs, runs.last()))
+    }
+
+    @Test
+    fun lateColdReadCannotRemoveCompletedOutput() {
+        val builder = ThreadProjectionBuilder("11111111-2222-3333-4444-555555555555")
+        val run = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        val first = builder.markRunOutputRefreshRequested(listOf(run))
+        val last = builder.markRunOutputRefreshRequested(listOf(run))
+        builder.finishRunOutputRefresh(run, last) {
+            builder.applyRunOutputs(run, listOf(card(run, "c".repeat(64))), false)
+        }
+        builder.finishRunOutputRefresh(run, first) { builder.applyRunOutputs(run, emptyList(), false) }
+        assertEquals(1, groups(builder.build()).size)
+    }
+
+    @Test
     fun emptyApplyRemovesGroupAndUnknownRunNeverAppears() {
         val builder = ThreadProjectionBuilder("11111111-2222-3333-4444-555555555555")
         val run = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"

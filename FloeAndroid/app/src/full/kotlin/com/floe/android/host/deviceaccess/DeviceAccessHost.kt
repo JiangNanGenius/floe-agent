@@ -57,6 +57,7 @@ import com.floe.android.host.HostOperationOutcome
 import com.floe.android.host.HostScope
 import com.floe.android.feature.conversation.DeviceApprovalStopPhaseUi
 import com.floe.android.feature.conversation.DeviceApprovalStopUi
+import com.floe.android.feature.entryflow.EntryDeviceSetupSnapshot
 import com.floe.android.host.questions.UserQuestionWire
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -2785,13 +2786,43 @@ internal class DeviceAccessHost(
         val sensitiveState = PhoneControlSensitiveGuard.state(context)
         val accessibilityEnabled = runCatching { activation.isEnabled() }.getOrDefault(false)
         val accessibilityReady = phoneAccessibilityBackendReady(accessibilityEnabled, phoneStatus, phoneClient?.isClosed == false)
+        val accessibilityProjection = accessibilityUi(accessibilityEnabled)
+        val adbProjection = adbUi()
+        val rootProjection = rootUi()
+        // A01: mirror the exact same projections to the channel-neutral setup
+        // seam so the wizard's device step and summary never disagree with
+        // this page. Read-only: publishing arms, pairs or starts nothing.
+        DistributionSettingsFeature.publishSetupSnapshot(
+            EntryDeviceSetupSnapshot(
+                available = true,
+                accessibilityEnabled = accessibilityEnabled,
+                accessibilityConnected = accessibilityReady,
+                accessibilityRestricted = accessibilityProjection is DeviceAccessAccessibilityUi.Restricted ||
+                    accessibilityProjection is DeviceAccessAccessibilityUi.Revoked ||
+                    accessibilityProjection is DeviceAccessAccessibilityUi.Inconsistent,
+                adbEnabled = settings.adbEnabled,
+                adbPairingSupported = pairingSupported(),
+                adbPaired = adbStatus is AdbStatus.Paired ||
+                    adbStatus is AdbStatus.ServiceAlive ||
+                    adbStatus is AdbStatus.ServiceDied,
+                adbServiceRunning = adbProjection is DeviceAccessAdbUi.ServiceAlive,
+                adbFailed = adbProjection is DeviceAccessAdbUi.Error ||
+                    adbProjection is DeviceAccessAdbUi.Revoked ||
+                    adbProjection is DeviceAccessAdbUi.ServiceDied,
+                rootGrantFound = rootProjection is DeviceAccessRootUi.GrantFound ||
+                    rootProjection is DeviceAccessRootUi.Enabled,
+                rootActive = rootProjection is DeviceAccessRootUi.Enabled,
+                rootFailed = rootProjection is DeviceAccessRootUi.Refused ||
+                    rootProjection is DeviceAccessRootUi.Error,
+            ),
+        )
         mutablePresentation.value = DeviceAccessPresentationState(
             sensitiveGuardsAvailable = sensitiveState != null,
             sensitiveGuards = sensitiveState?.tickets?.map {
                 DeviceAccessSensitiveGuardUi(guardId(it), it.packageName, it.windowId, it.displayId)
             }.orEmpty(),
-            accessibility = accessibilityUi(accessibilityEnabled),
-            adb = adbUi(),
+            accessibility = accessibilityProjection,
+            adb = adbProjection,
             structuredUi = when {
                 armedBackend == PhoneControlBackend.ADB_UI_AUTOMATION &&
                     armedOwner != null && adbUiReady ->
@@ -2800,7 +2831,7 @@ internal class DeviceAccessHost(
                 adbUiReady -> com.floe.android.DeviceAccessStructuredUiUi.ADB_UI_AUTOMATION
                 else -> com.floe.android.DeviceAccessStructuredUiUi.NONE
             },
-            root = rootUi(),
+            root = rootProjection,
             // Never project a global/stale choice: the effective RAM consent
             // is shown only for the candidate it actually covers.
             screenScope = screenShare.presented(

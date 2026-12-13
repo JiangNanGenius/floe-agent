@@ -291,10 +291,12 @@ fun SettingsSheet(
                 ?: if (nested == SettingsSubpage.MODEL_ROLES) stringResource(R.string.settings_model_roles) else null
             val activeTitle = nestedTitle ?: activeExternal?.let { stringResource(it.titleRes) }
                 ?: settingsTitle(active)
+            val setupEntry = parseSettingsDeepLink(initialSection)
+            val atSetupEntry = returnToSetupOnBack && setupEntry.sectionKey == section &&
+                setupEntry.subpage == nested
             val onBack: () -> Unit = {
-                val entry = parseSettingsDeepLink(initialSection)
                 when {
-                    returnToSetupOnBack && entry.sectionKey == section && entry.subpage == nested -> onDismiss()
+                    atSetupEntry -> onDismiss()
                     nested != null -> detailSubpage = null
                     else -> compactDetailOpen = false
                 }
@@ -429,7 +431,7 @@ fun SettingsSheet(
                                 topPadding = 68.dp,
                                 showColumnToggle = wideListCollapsed,
                                 onToggleColumns = { wideListCollapsed = false },
-                                onBack = if (nested != null) onBack else null,
+                                onBack = if (nested != null || atSetupEntry) onBack else null,
                                 actions = modelRoleActions,
                             )
                             val slot = providerContent

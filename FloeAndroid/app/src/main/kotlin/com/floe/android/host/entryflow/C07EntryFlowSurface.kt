@@ -108,11 +108,13 @@ internal fun C07EntryFlowSurface(
         notificationAsked = true
         C07EntryFlowHost.refreshSetupStatus()
     }
-    // Returning from the system notification settings (or the permission
-    // dialog) must refresh the step's status line. Observation only: the
-    // guide itself is never dismissed or advanced by a resume.
-    DisposableEffect(lifecycleOwner, notificationStepVisible) {
-        if (!notificationStepVisible) return@DisposableEffect onDispose { }
+    // Returning from ANY system or in-App configuration surface (notification
+    // settings/dialog, accessibility settings, developer options, provider
+    // editor or folder manager) re-reads the real observed status. Observation
+    // only: the guide itself is never dismissed or advanced by a resume.
+    val setupVisible = setup?.visible == true
+    DisposableEffect(lifecycleOwner, setupVisible) {
+        if (!setupVisible) return@DisposableEffect onDispose { }
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 resumeTick += 1
@@ -153,6 +155,46 @@ internal fun C07EntryFlowSurface(
         )
     }
 
+    // One real destination per capability, shared by the step's action button
+    // and the final summary's direct links. Opening a destination suspends the
+    // guide at its current step; nothing is enabled or marked ready by opening.
+    val openStepDestination: (EntrySetupStep) -> Unit = { target ->
+        when (target) {
+            EntrySetupStep.MODELS -> C07EntryFlowHost.beginSetupConfiguration(
+                FloeSettingsSection.PROVIDERS.name,
+            )
+            EntrySetupStep.VOICE -> C07EntryFlowHost.beginSetupConfiguration(
+                SETTINGS_DEEP_LINK_VOICE_INPUT,
+            )
+            EntrySetupStep.FILES -> {
+                // The real authorized-folder owner (Space → Files). The guide
+                // suspends and returns to the same step/summary when it closes.
+                C07EntryFlowHost.suspendSetupForConfiguration()
+                onOpenFiles()
+            }
+            EntrySetupStep.NOTIFICATIONS -> {
+                if (notificationAction == EntryNotificationAction.REQUEST_PERMISSION) {
+                    runCatching {
+                        notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }.onFailure {
+                        openNotificationSettings()
+                    }
+                } else {
+                    openNotificationSettings()
+                }
+            }
+            EntrySetupStep.LINUX -> C07EntryFlowHost.beginSetupConfiguration(
+                FloeSettingsSection.EXECUTION.name,
+            )
+            EntrySetupStep.DEVICE -> {
+                if (DistributionSettingsFeature.wired) {
+                    C07EntryFlowHost.beginSetupConfiguration(FLOE_PHONE_ACCESS_SECTION_KEY)
+                }
+            }
+            EntrySetupStep.WELCOME, EntrySetupStep.DONE -> Unit
+        }
+    }
+
     EntrySetupGuideSheet(
         state = setup ?: EntrySetupUi(
             step = EntrySetupStep.WELCOME,
@@ -166,40 +208,7 @@ internal fun C07EntryFlowSurface(
         onBack = C07EntryFlowHost::previousSetupStep,
         onSkip = C07EntryFlowHost::skipSetupGuide,
         onFinish = C07EntryFlowHost::finishSetupGuide,
-        onAction = {
-            when (setup?.step) {
-                EntrySetupStep.MODELS -> C07EntryFlowHost.beginSetupConfiguration(
-                    FloeSettingsSection.PROVIDERS.name,
-                )
-                EntrySetupStep.VOICE -> C07EntryFlowHost.beginSetupConfiguration(
-                    SETTINGS_DEEP_LINK_VOICE_INPUT,
-                )
-                EntrySetupStep.FILES -> {
-                    // The real authorized-folder owner (Space → Files). The
-                    // guide suspends and returns here when it closes.
-                    C07EntryFlowHost.suspendSetupForConfiguration()
-                    onOpenFiles()
-                }
-                EntrySetupStep.NOTIFICATIONS -> {
-                    if (notificationAction == EntryNotificationAction.REQUEST_PERMISSION) {
-                        runCatching {
-                            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        }.onFailure {
-                            openNotificationSettings()
-                        }
-                    } else {
-                        openNotificationSettings()
-                    }
-                }
-                EntrySetupStep.LINUX -> C07EntryFlowHost.beginSetupConfiguration(
-                    FloeSettingsSection.EXECUTION.name,
-                )
-                EntrySetupStep.DEVICE -> C07EntryFlowHost.beginSetupConfiguration(
-                    FLOE_PHONE_ACCESS_SECTION_KEY,
-                )
-                else -> Unit
-            }
-        },
+        onAction = { setup?.step?.let(openStepDestination) },
         onSecondaryAction = if (setup?.step == EntrySetupStep.VOICE) {
             {
                 C07EntryFlowHost.beginSetupConfiguration(SETTINGS_DEEP_LINK_VOICE_OUTPUT)
@@ -207,6 +216,15 @@ internal fun C07EntryFlowSurface(
         } else {
             null
         },
+        onOpenSummaryItem = { target ->
+            // Route through the host's visible-step gate as well, so a stale
+            // summary row from another channel can never open a hidden owner.
+            C07EntryFlowHost.openSetupSummaryItem(target.toHostStep())
+            if (target == EntrySetupStep.FILES || target == EntrySetupStep.NOTIFICATIONS) {
+                openStepDestination(target)
+            }
+        },
+        onStartFirstTask = C07EntryFlowHost::startFirstTask,
         onDismiss = C07EntryFlowHost::dismissSetupGuide,
     )
 
@@ -217,4 +235,15 @@ internal fun C07EntryFlowSurface(
             modifier = Modifier.padding(16.dp),
         )
     }
+}
+
+private fun EntrySetupStep.toHostStep(): C07SetupStep = when (this) {
+    EntrySetupStep.WELCOME -> C07SetupStep.WELCOME
+    EntrySetupStep.MODELS -> C07SetupStep.MODELS
+    EntrySetupStep.VOICE -> C07SetupStep.VOICE
+    EntrySetupStep.FILES -> C07SetupStep.FILES
+    EntrySetupStep.NOTIFICATIONS -> C07SetupStep.NOTIFICATIONS
+    EntrySetupStep.LINUX -> C07SetupStep.LINUX
+    EntrySetupStep.DEVICE -> C07SetupStep.DEVICE
+    EntrySetupStep.DONE -> C07SetupStep.DONE
 }

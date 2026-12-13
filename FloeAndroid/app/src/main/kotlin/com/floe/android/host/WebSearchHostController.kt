@@ -746,9 +746,7 @@ class WebSearchHostController internal constructor(
             return null
         }
         if (draft.kind == WebSearchProviderKind.GOOGLE_VERTEX_AI_SEARCH && draft.enabled &&
-            (draft.options[VertexSearchOption.PROJECT_ID.key].isNullOrBlank() ||
-                draft.options[VertexSearchOption.APP_ID.key].isNullOrBlank() ||
-                draft.options[VertexSearchOption.LOCATION.key]?.trim() !in listOf(null, "", "global", "us", "eu"))
+            !validVertexOptions(draft.options)
         ) {
             failEditor("vertexSettingsRequired")
             return null

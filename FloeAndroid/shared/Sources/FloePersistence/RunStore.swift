@@ -81,6 +81,11 @@ public protocol RunStore: Sendable {
     /// Reads only events newer than the caller's durable watermark.
     func events(runID: UUID, afterSequence: Int, limit: Int) async throws -> [RunEventRecord]
 
+    /// First decodable status for this run, without loading its chat or tool history.
+    func firstStatus<Value: Sendable>(
+        runID: UUID, decode: @Sendable (RunEventRecord) -> Value?
+    ) async throws -> Value?
+
     func recordUsage(_ usage: RunUsageRecord) async throws
     func usage(runID: UUID) async throws -> [RunUsageRecord]
 
@@ -96,6 +101,23 @@ public protocol RunStore: Sendable {
 }
 
 public extension RunStore {
+    func firstStatus<Value: Sendable>(
+        runID: UUID, decode: @Sendable (RunEventRecord) -> Value?
+    ) async throws -> Value? {
+        guard let end = try await recentEvents(runID: runID, limit: 1).last?.sequence else { return nil }
+        var after = 0
+        while after < end {
+            try Task.checkCancellation()
+            let page = try await events(runID: runID, afterSequence: after, limit: 64)
+            guard let next = page.last?.sequence, next > after else { break }
+            for event in page where event.sequence <= end && event.kind == .status {
+                if let value = decode(event) { return value }
+            }
+            after = next
+        }
+        return nil
+    }
+
     func earlierEvents(runID: UUID, beforeSequence: Int, limit: Int) async throws -> [RunEventRecord] {
         Array(try await events(runID: runID).filter { $0.sequence < beforeSequence }.suffix(max(1, limit)))
     }
@@ -483,6 +505,23 @@ public actor SQLiteRunStore: RunStore {
                 sql: "SELECT * FROM run_events WHERE run_id = ? ORDER BY sequence",
                 arguments: [runID.uuidString]
             ).map(Self.event(from:))
+        }
+    }
+
+    public func firstStatus<Value: Sendable>(
+        runID: UUID, decode: @Sendable (RunEventRecord) -> Value?
+    ) async throws -> Value? {
+        try Task.checkCancellation()
+        return try await database.reader { db in
+            let cursor = try Row.fetchCursor(db, sql: """
+                SELECT * FROM run_events WHERE run_id = ? AND kind = 'status'
+                ORDER BY sequence
+                """, arguments: [runID.uuidString])
+            while let row = try cursor.next() {
+                try Task.checkCancellation()
+                if let value = decode(try Self.event(from: row)) { return value }
+            }
+            return nil
         }
     }
 
