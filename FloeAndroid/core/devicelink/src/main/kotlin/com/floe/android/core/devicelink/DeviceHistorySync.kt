@@ -505,7 +505,14 @@ class DeviceHistorySync(
         peer: FloeDeviceLinkAddress,
         after: String?,
         consume: suspend (DeviceHistoryPage) -> Unit,
-        version: Int = 1,
+    ): Boolean = historyPages(taskID, peer, after, consume, version = 1)
+
+    suspend fun historyPages(
+        taskID: UUID,
+        peer: FloeDeviceLinkAddress,
+        after: String?,
+        consume: suspend (DeviceHistoryPage) -> Unit,
+        version: Int,
     ): Boolean {
         if (source !is DeviceHistoryPagedSource) return false
         return receiveFrom(peer) { it.historyPages(taskID, after, consume, version) }

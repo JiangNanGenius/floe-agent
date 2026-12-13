@@ -27,7 +27,7 @@ class DeviceHistorySyncV2Test {
     @Test
     fun attachmentChunksRequireLiveWorkspaceScopeAndKeepV1AfterRevocation() = runBlocking {
         val payload = ByteArray(DeviceWorkspaceManifest.CHUNK_SIZE + 73) { (it % 251).toByte() }
-        val fixture = Fixture(this, payload = payload, initiallySharedWorkspace = false)
+        val fixture = openFixture(this, payload = payload, initiallySharedWorkspace = false)
         try {
             // Conversation shared, workspace share not granted yet.
             fixture.clientSync.receiveFrom(fixture.serverAddress) { session ->
@@ -77,7 +77,7 @@ class DeviceHistorySyncV2Test {
     @Test
     fun revocationDuringAttachmentReadFailsSegmentWithNotShared() = runBlocking {
         val payload = ByteArray(128) { 7 }
-        val fixture = Fixture(this, payload = payload)
+        val fixture = openFixture(this, payload = payload)
         try {
             fixture.onAttachmentRead = {
                 fixture.serverSync.replaceShares(mapOf(fixture.clientId to setOf(task)))
@@ -94,7 +94,7 @@ class DeviceHistorySyncV2Test {
 
     @Test
     fun v2ArchiveChunkAfterWorkspaceRevocationFailsWithNotShared() = runBlocking {
-        val fixture = Fixture(this, payload = ByteArray(64) { 3 })
+        val fixture = openFixture(this, payload = ByteArray(64) { 3 })
         try {
             fixture.clientLinkConnect { connection ->
                 val prepare = DeviceHistorySync.SyncRequest(
@@ -120,7 +120,7 @@ class DeviceHistorySyncV2Test {
 
     @Test
     fun copyOnlyShareRejectsRenameDeleteReceiptUntilV2Consent() = runBlocking {
-        val fixture = Fixture(this, payload = ByteArray(32) { 1 }, convergenceVersion = null)
+        val fixture = openFixture(this, payload = ByteArray(32) { 1 }, convergenceVersion = null)
         try {
             fixture.clientSync.receiveFrom(fixture.serverAddress) { session ->
                 assertSyncError(DeviceHistorySyncError.INVALID_RESPONSE) {
@@ -154,7 +154,7 @@ class DeviceHistorySyncV2Test {
 
     @Test
     fun revocationDuringWorkspaceConfirmReturnsNotShared() = runBlocking {
-        val fixture = Fixture(this, payload = ByteArray(32) { 1 })
+        val fixture = openFixture(this, payload = ByteArray(32) { 1 })
         try {
             fixture.onConfirm = {
                 fixture.serverSync.replaceShares(mapOf(fixture.clientId to setOf(task)))
@@ -171,7 +171,7 @@ class DeviceHistorySyncV2Test {
 
     @Test
     fun attachmentFileValidatesRangeAndRejectsForeignFields() = runBlocking {
-        val fixture = Fixture(this, payload = ByteArray(64) { 5 })
+        val fixture = openFixture(this, payload = ByteArray(64) { 5 })
         try {
             fixture.clientLinkConnect { connection ->
                 suspend fun expectInvalid(request: DeviceHistorySync.SyncRequest) {
@@ -212,7 +212,7 @@ class DeviceHistorySyncV2Test {
 
     @Test
     fun missingAttachmentAuthorityAdvertisesNothingAndRefusesV2() = runBlocking {
-        val fixture = Fixture(this, payload = ByteArray(16), withAttachmentSource = false)
+        val fixture = openFixture(this, payload = ByteArray(16), withAttachmentSource = false)
         try {
             val catalog = fixture.clientSync.catalog(fixture.serverAddress)
             assertFalse(catalog.attachmentTransfer)
@@ -229,23 +229,38 @@ class DeviceHistorySyncV2Test {
         }
     }
 
-    private inner class Fixture(
+    private suspend fun openFixture(
         coroutineScope: CoroutineScope,
         payload: ByteArray,
         convergenceVersion: Int? = 2,
         withAttachmentSource: Boolean = true,
         initiallySharedWorkspace: Boolean = true,
-    ) {
-        private val serverIdentity = FloeDeviceLinkIdentity.generate()
-        private val clientIdentity = FloeDeviceLinkIdentity.generate()
+    ): Fixture {
+        val serverIdentity = FloeDeviceLinkIdentity.generate()
+        val clientIdentity = FloeDeviceLinkIdentity.generate()
         val clientId: String = clientIdentity.endpointId
-        private val serverLink = FloeDeviceLink.bind(
+        val serverLink = FloeDeviceLink.bind(
             context, serverIdentity, setOf(clientId), FloeDeviceLinkRelay.DISABLED, "127.0.0.1:0",
         )
-        private val clientLink = FloeDeviceLink.bind(
+        val clientLink = FloeDeviceLink.bind(
             context, clientIdentity, setOf(serverIdentity.endpointId),
             FloeDeviceLinkRelay.DISABLED, "127.0.0.1:0",
         )
+        return Fixture(coroutineScope, payload, convergenceVersion, withAttachmentSource,
+            initiallySharedWorkspace, clientId, serverLink, clientLink, serverIdentity)
+    }
+
+    private inner class Fixture(
+        coroutineScope: CoroutineScope,
+        payload: ByteArray,
+        convergenceVersion: Int?,
+        withAttachmentSource: Boolean,
+        initiallySharedWorkspace: Boolean,
+        val clientId: String,
+        private val serverLink: FloeDeviceLink,
+        private val clientLink: FloeDeviceLink,
+        serverIdentity: FloeDeviceLinkIdentity,
+    ) {
         val serverAddress = FloeDeviceLinkAddress(
             serverIdentity.endpointId,
             directAddresses = listOf("127.0.0.1:${serverLink.listeningPort}"),
