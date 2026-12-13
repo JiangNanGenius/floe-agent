@@ -1,11 +1,11 @@
-<!-- docs-updated: 2026-12-12 -->
+<!-- docs-updated: 2026-12-13 -->
 # 当前版本与验证状态 / Current release and verification status
 
 这是带核实日期的渠道快照。各渠道独立更新；源码版本、公开下载、Apple 审核与测试组可用性分别核对。 / This is a dated channel snapshot. Source versions, public downloads, Apple review and beta-group availability are separate states.
 
-2026-12-12（UTC）核实，Floe QA 可通过内部 TestFlight 安装 1.8.99（420）。此版将常用 Linux 驱动编入内核并提前初始化内存。 / Apple confirmed Floe QA availability for 1.8.99 (420). The build uses built-in Linux drivers and brings memory online earlier. [420 交付记录 / Delivery](releases/builds/FLOE_1.8.99_BUILD420_DELIVERY.md)
+2026-12-13（UTC）核实，Floe QA 可通过内部 TestFlight 安装 1.8.100（421）。 / Apple confirmed Floe QA availability for 1.8.100 (421). [421 交付记录 / Delivery](releases/builds/FLOE_1.8.100_BUILD421_DELIVERY.md)
 
-420 已加入现有 `publictest1` 并提交 Beta 审核，Apple 正在审核。 / Build 420 is attached to publictest1 and Apple Beta App Review is pending. [Apple 回读 / Readback](https://github.com/JiangNanGenius/floe-agent/actions/runs/48991737549)
+421 已加入现有 `publictest1`。已提交外测审核，尚未确认公开可安装。 / Build 421 is attached to publictest1. Submitted for beta review. Public availability is pending. [Apple 回读 / Readback](https://github.com/JiangNanGenius/floe-agent/actions/runs/49068772045)
 
 ## 2026-12-10 TestFlight 快照（417） / TestFlight snapshot (417)
 
@@ -27,7 +27,7 @@
 
 ## 其他渠道 / Other channels
 
-GitHub 稳定最新版和在线 Feather 源均已核对至 **1.8.99（420）**。 / GitHub Latest and the live Feather feed point to the verified unsigned IPA for **1.8.99 (420)**. [GitHub Release](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.8.99) · [发布回读 / Publication readback](https://github.com/JiangNanGenius/floe-agent/actions/runs/48991568147) · [补发记录 / Backfill](releases/repairs/FLOE_GITHUB_RELEASE_BACKFILL_20261210.md)
+GitHub 稳定最新版和在线 Feather 源均已核对至 **1.8.100（421）**。 / GitHub Latest and the live Feather feed point to the verified unsigned IPA for **1.8.100 (421)**. [GitHub Release](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.8.100) · [发布回读 / Publication readback](https://github.com/JiangNanGenius/floe-agent/actions/runs/49067897774) · [补发记录 / Backfill](releases/repairs/FLOE_GITHUB_RELEASE_BACKFILL_20261210.md)
 
 1.8.72（393）于 2026-11-23 带新版 iPad 宣传图重新提交 App Store 正式审核，当日回读为「等待审核」，设置为审核通过后自动发布。 / Build 393 was submitted again on 2026-11-23 with the updated iPad screenshot. Apple reported Waiting for Review that day, with automatic release after approval. [审核记录 / Review](releases/builds/FLOE_1.8.72_BUILD393_DELIVERY.md#app-store-正式审核)
 
