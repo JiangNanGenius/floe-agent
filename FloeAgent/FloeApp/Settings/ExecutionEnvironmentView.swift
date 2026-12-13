@@ -130,6 +130,15 @@ struct ExecutionEnvironmentView: View {
             }
             Section {
                 linuxComponentSection
+                if center.environment.linuxGuestService != nil {
+                    NavigationLink {
+                        LocalLinuxComponentsView(environmentID: initialEnvironmentID == EnvironmentRegistry.sharedContainerID ? nil : initialEnvironmentID)
+                            .environmentObject(center.environment)
+                    } label: {
+                        Label(IDELanguageRunText.t("Linux 软件组件", "Linux software"), systemImage: "shippingbox")
+                    }
+                    .accessibilityIdentifier("execution.linux.software")
+                }
                 if sharedPhase != nil {
                     Toggle("execution.shared.prestart_on_launch", isOn: $prestartLinuxOnLaunch)
                         .accessibilityIdentifier("execution.shared.prestart_on_launch")

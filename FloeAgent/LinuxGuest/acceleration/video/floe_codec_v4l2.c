@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "floe_codec_v4l2.h"
+#include "floe_codec_annexb.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -74,7 +75,12 @@ static int inspect_node(const char *path, floe_v4l2_device_info *info) {
     memset(info, 0, sizeof(*info));
     snprintf(info->path, sizeof(info->path), "%s", path);
     snprintf(info->card, sizeof(info->card), "%.*s", (int)sizeof(cap.card), (const char *)cap.card);
-    snprintf(info->bus, sizeof(info->bus), "%.*s", (int)sizeof(cap.bus_info), (const char *)cap.bus_info);
+    /* The discovery bus string contains a session token. Never include it
+     * in the status output or its JSON diagnostics. */
+    if (!memcmp(cap.bus_info, "floe:v1:", 8))
+        strcpy(info->bus, "floe:v1");
+    else
+        snprintf(info->bus, sizeof(info->bus), "%.*s", (int)sizeof(cap.bus_info), (const char *)cap.bus_info);
     uint32_t caps = (cap.capabilities & V4L2_CAP_DEVICE_CAPS) ? cap.device_caps : cap.capabilities;
     info->m2m = !!(caps & (V4L2_CAP_VIDEO_M2M | V4L2_CAP_VIDEO_M2M_MPLANE));
     if ((caps & V4L2_CAP_VIDEO_M2M) && (caps & V4L2_CAP_STREAMING)) {
@@ -175,7 +181,7 @@ static void unmap_all(mmap_buffer *bufs, unsigned count) {
 /* Some filesystems cannot write directly from a device MMAP (EFAULT). Copy
  * to ordinary memory first so workspace and local files behave alike. */
 static int write_capture(FILE *output, const mmap_buffer *buffers, unsigned count,
-                         const struct v4l2_buffer *buffer) {
+                         const struct v4l2_buffer *buffer, uint32_t codec, uint64_t *total) {
     if (buffer->index >= count || buffer->bytesused > buffers[buffer->index].len) {
         errno = EOVERFLOW;
         return -1;
@@ -184,10 +190,11 @@ static int write_capture(FILE *output, const mmap_buffer *buffers, unsigned coun
     uint8_t *copy = malloc(buffer->bytesused);
     if (!copy) return -1;
     memcpy(copy, buffers[buffer->index].addr, buffer->bytesused);
-    size_t written = fwrite(copy, 1, buffer->bytesused, output);
+    /* A zero codec is a decoded NV12 frame, copied unchanged. */
+    int rc = write_coded_picture(output, copy, buffer->bytesused, codec, total);
     int saved = errno;
     free(copy);
-    if (written != buffer->bytesused) {
+    if (rc) {
         errno = saved ? saved : EIO;
         return -1;
     }
@@ -237,59 +244,56 @@ int floe_codec_v4l2_decode(const char *device, uint32_t codec_fourcc,
 
     uint64_t frames = 0, total_bytes = 0;
     size_t au_index = 0;
-    unsigned in_driver = 0;
+    if (limit && limit < au_count) au_count = limit;
     int src_free[FLOE_V4L2_BUFFERS];
     for (unsigned i = 0; i < src_count; i++) src_free[i] = 1;
-    while (au_index < au_count && (!limit || frames < limit)) {
-        if (in_driver == src_count) {
-            int ready = wait_fd(fd, POLLIN, "OUTPUT recycle");
-            if (ready <= 0) break;
-            struct v4l2_buffer b;
-            if (dqbuf(fd, V4L2_BUF_TYPE_VIDEO_OUTPUT, &b) == 0) { src_free[b.index] = 1; in_driver--; }
-            else if (errno != EAGAIN) break;
+    int draining = 0, idle = 0;
+    /* Return CAPTURE buffers while feeding OUTPUT. Filling all the decoder
+     * queues before doing this can deadlock on streams longer than the pool. */
+    for (;;) {
+        for (unsigned i = 0; i < src_count && au_index < au_count; i++) {
+            if (!src_free[i]) continue;
+            const floe_au *au = &aus[au_index];
+            if (au->bytes > src[i].len) {
+                fprintf(stderr, "floe-codec: AU %zu (%zu bytes) exceeds buffer\n", au_index, au->bytes);
+                goto fail;
+            }
+            memcpy(src[i].addr, au->data, au->bytes);
+            if (qbuf(fd, V4L2_BUF_TYPE_VIDEO_OUTPUT, i, (unsigned)au->bytes)) goto fail;
+            src_free[i] = 0;
+            au_index++;
         }
-        unsigned index = src_count;
-        for (unsigned i = 0; i < src_count; i++) if (src_free[i]) { index = i; break; }
-        if (index == src_count) continue;
-        const floe_au *au = &aus[au_index];
-        if (au->bytes > src[index].len) {
-            fprintf(stderr, "floe-codec: AU %zu (%zu bytes) exceeds buffer\n", au_index, au->bytes);
-            goto fail;
+        if (!draining && au_index == au_count) {
+            struct v4l2_decoder_cmd cmd = { .cmd = V4L2_DEC_CMD_STOP };
+            if (xioctl(fd, VIDIOC_DECODER_CMD, &cmd, "DECODER_CMD STOP") < 0) goto fail;
+            draining = 1;
         }
-        memcpy(src[index].addr, au->data, au->bytes);
-        if (wait_fd(fd, POLLOUT, "OUTPUT queue") <= 0) break;
-        if (qbuf(fd, V4L2_BUF_TYPE_VIDEO_OUTPUT, index, (unsigned)au->bytes)) {
-            if (errno == EAGAIN) continue;
-            break;
-        }
-        src_free[index] = 0;
-        in_driver++;
-        au_index++;
-    }
-    struct v4l2_decoder_cmd cmd;
-    memset(&cmd, 0, sizeof(cmd));
-    cmd.cmd = V4L2_DEC_CMD_STOP;
-    (void)ioctl(fd, VIDIOC_DECODER_CMD, &cmd);
-
-    int idle = 0;
-    while (idle < 2) {
-        int ready = wait_fd(fd, POLLIN, "CAPTURE drain");
-        if (ready <= 0) break;
         struct v4l2_buffer b;
+        if (wait_fd(fd, draining ? POLLIN : POLLIN | POLLOUT, "decoder") <= 0) goto fail;
+        if (++idle > 1000) goto fail;
+        if (!draining) {
+            if (dqbuf(fd, V4L2_BUF_TYPE_VIDEO_OUTPUT, &b) == 0) {
+                if (b.index >= src_count || (b.flags & V4L2_BUF_FLAG_ERROR)) goto fail;
+                src_free[b.index] = 1;
+                idle = 0;
+            } else if (errno != EAGAIN) goto fail;
+        }
         if (dqbuf(fd, V4L2_BUF_TYPE_VIDEO_CAPTURE, &b) < 0) {
-            if (errno == EAGAIN) { idle++; continue; }
-            if (errno == EPIPE) break;
+            if (errno == EAGAIN) continue;
+            if (draining && errno == EPIPE) break;
             goto fail;
         }
-        idle = 0;
+        if (b.index >= dst_count || (b.flags & V4L2_BUF_FLAG_ERROR)) goto fail;
         if (b.bytesused) {
-            if (write_capture(output, dst, dst_count, &b) != 0) goto fail;
-            total_bytes += b.bytesused;
+            if (write_capture(output, dst, dst_count, &b, 0, &total_bytes) != 0) goto fail;
+            frames++;
+            idle = 0;
         }
-        frames++;
-        if (qbuf(fd, V4L2_BUF_TYPE_VIDEO_CAPTURE, b.index, 0)) break;
-        if (limit && frames >= limit) break;
+        if ((b.flags & V4L2_BUF_FLAG_LAST) || (limit && frames >= limit)) break;
+        if (qbuf(fd, V4L2_BUF_TYPE_VIDEO_CAPTURE, b.index, 0)) goto fail;
     }
+    if (!draining || ((codec_fourcc == V4L2_PIX_FMT_H264 || codec_fourcc == V4L2_PIX_FMT_HEVC)
+                      && frames != au_count)) goto fail;
     {
         unsigned type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
         (void)ioctl(fd, VIDIOC_STREAMOFF, &type);
@@ -353,7 +357,8 @@ int floe_codec_v4l2_encode(const char *device, uint32_t codec_fourcc,
     frame = malloc((size_t)frame_bytes);
     if (!frame) goto fail;
     uint64_t fed = 0, chunks = 0, total = 0;
-    int draining = 0, idle = 0;
+    int draining = 0, stop_sent = 0, idle = 0;
+    int codec = fourcc_codec(codec_fourcc);
     int src_free[FLOE_V4L2_BUFFERS];
     for (unsigned i = 0; i < src_count; i++) src_free[i] = 1;
     while (1) {
@@ -361,55 +366,64 @@ int floe_codec_v4l2_encode(const char *device, uint32_t codec_fourcc,
             unsigned index = src_count;
             for (unsigned i = 0; i < src_count; i++) if (src_free[i]) { index = i; break; }
             if (index == src_count) break;
-            if (fread(frame, 1, (size_t)frame_bytes, input) != frame_bytes) { draining = 1; break; }
+            size_t read = fread(frame, 1, (size_t)frame_bytes, input);
+            if (read != frame_bytes) {
+                if (read || ferror(input)) {
+                    fprintf(stderr, "floe-codec: truncated NV12 input\n");
+                    goto fail;
+                }
+                draining = 1;
+                break;
+            }
+            if (stride < width || (uint64_t)stride * (height + height / 2) > src[index].len)
+                goto fail;
             uint8_t *y = src[index].addr;
             for (uint32_t r = 0; r < height; r++)
                 memcpy(y + (size_t)r * stride, frame + (size_t)r * width, width);
             uint8_t *uv = y + (size_t)stride * height;
             for (uint32_t r = 0; r < height / 2; r++)
                 memcpy(uv + (size_t)r * stride, frame + (size_t)width * height + (size_t)r * width, width);
-            if (wait_fd(fd, POLLOUT, "OUTPUT queue") <= 0) { draining = 1; break; }
-            if (qbuf(fd, V4L2_BUF_TYPE_VIDEO_OUTPUT, index, (unsigned)frame_bytes)) {
-                if (errno == EAGAIN) break;
+            if (wait_fd(fd, POLLOUT, "OUTPUT queue") <= 0) goto fail;
+            if (qbuf(fd, V4L2_BUF_TYPE_VIDEO_OUTPUT, index, stride * (height + height / 2)))
                 goto fail;
-            }
             src_free[index] = 0;
             fed++;
         }
         if ((limit && fed >= limit) || (!limit && feof(input))) draining = 1;
-        if (draining && idle == 0) {
+        if (draining && !stop_sent) {
             struct v4l2_encoder_cmd cmd;
             memset(&cmd, 0, sizeof(cmd));
             cmd.cmd = V4L2_ENC_CMD_STOP;
             (void)ioctl(fd, VIDIOC_ENCODER_CMD, &cmd);
-            idle = 1;
+            stop_sent = 1;
         }
         struct v4l2_buffer b;
         if (dqbuf(fd, V4L2_BUF_TYPE_VIDEO_OUTPUT, &b) == 0) {
+            if (b.index >= src_count) goto fail;
             src_free[b.index] = 1;
         } else if (errno != EAGAIN && !(draining && errno == EPIPE)) {
             goto fail;
         }
         int ready = wait_fd(fd, POLLIN, "CAPTURE drain");
-        if (ready <= 0) break;
+        if (ready <= 0) goto fail;
         if (dqbuf(fd, V4L2_BUF_TYPE_VIDEO_CAPTURE, &b) == 0) {
-            idle = 0;
+            if (b.index >= dst_count || (b.flags & V4L2_BUF_FLAG_ERROR)) goto fail;
             if (b.bytesused) {
-                if (write_capture(output, dst, dst_count, &b) != 0) goto fail;
-                total += b.bytesused;
-            }
-            chunks++;
+                idle = 0;
+                if (write_capture(output, dst, dst_count, &b, (uint32_t)codec, &total) != 0) goto fail;
+                chunks++;
+            } else if (++idle > 1000) goto fail;
+            if (b.flags & V4L2_BUF_FLAG_LAST) break;
             if (qbuf(fd, V4L2_BUF_TYPE_VIDEO_CAPTURE, b.index, 0)) goto fail;
         } else if (errno == EAGAIN) {
-            if (draining && idle >= 2) break;
-            idle++;
+            if (++idle > 1000) goto fail;
         } else if (draining && errno == EPIPE) {
             break;
         } else {
             goto fail;
         }
-        if (draining && idle >= 2) break;
     }
+    if (!draining || ((codec == FLV_H264 || codec == FLV_HEVC) && chunks != fed)) goto fail;
     free(frame);
     {
         unsigned type = V4L2_BUF_TYPE_VIDEO_OUTPUT;

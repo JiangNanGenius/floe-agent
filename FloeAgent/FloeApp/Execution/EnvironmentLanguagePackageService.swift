@@ -184,6 +184,7 @@ actor EnvironmentLanguagePackageService {
     }
 
     func pythonFromShell(environment: ToolEnvironment, operation: ManagedPythonPackageSpecParser.ShellOperation,
+                         installDeadline: ShellExecutionDeadline? = nil,
                          cancellation: CancellationToken) async throws -> String {
         guard !busy.contains(environment.id) else { throw FloeError.validationFailed(FloeL10n.l("execution.environment_language_package_service.dependencies_are_being_installed_or_removed")) }
         guard let python else { throw FloeError.invalidConfiguration(FloeL10n.l("execution.environment_language_package_service.this_build_does_not_provide_a")) }
@@ -194,7 +195,9 @@ actor EnvironmentLanguagePackageService {
         }
         let outcome: ManagedPythonInstallService.Outcome
         switch operation {
-        case .install(let specs): outcome = await python.install(specs: specs, timeout: 180, cancellation: cancellation, environment: environment)
+        case .install(let specs):
+            outcome = await python.install(specs: specs, timeout: 180, deadline: installDeadline,
+                                           cancellation: cancellation, environment: environment)
         case .remove(let name): outcome = await python.uninstall(distribution: name, environment: environment, cancellation: cancellation)
         case .inspect(let command, let arguments):
             outcome = await python.inspect(command: command, arguments: arguments, environment: environment, cancellation: cancellation)

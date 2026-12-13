@@ -18,6 +18,7 @@
  */
 #include "floe_codec_broker.h"
 #include "floe_codec_v4l2.h"
+#include "floe_codec_annexb.h"
 #include "floe_linux_video.h"
 
 #include <errno.h>
@@ -29,7 +30,7 @@
 #include <strings.h>
 #include <unistd.h>
 
-#define FLOE_CODEC_VERSION "1.0.0"
+#define FLOE_CODEC_VERSION "1.1.0"
 #define FLOE_MAX_INPUT_BYTES (512u * 1024u * 1024u)
 #define FLOE_MAX_PACKETS 100000u
 
@@ -126,38 +127,30 @@ static int packet_push(packet_list *list, const uint8_t *data, size_t bytes) {
     return 0;
 }
 
-/* Annex-B split on AUD: 0 has AUs, 1 has no AUD, -1 is a framing/allocation error.
- * The caller's blob owns the bytes; entries point into it. */
+/* Split only at explicit AUDs. A single picture without an AUD is valid.
+ * Preserve any parameter sets before the first AUD with the first picture. */
 static int split_annexb(packet_list *list, uint8_t *data, size_t bytes, uint32_t codec) {
-    size_t start = 0, pos = 0, first = 0;
-    int auds = 0;
-    while (pos + 3 < bytes) {
-        size_t sc = bytes;
-        for (size_t i = pos + 2; i < bytes; i++) {
-            if (data[i] == 1 && data[i - 1] == 0 && data[i - 2] == 0) {
-                sc = i - 2 - (i >= 3 && data[i - 3] == 0 ? 1 : 0);
-                break;
+    size_t start = 0, pos = 0;
+    int rc, have_aud = 0, have_slice = 0;
+    floe_nal nal;
+    while ((rc = next_nal(data, bytes, &pos, codec, &nal)) > 0) {
+        if (nal.aud) {
+            if (have_aud || have_slice) {
+                if (!have_slice || packet_push(list, data + start, nal.start - start)) return -1;
+                start = nal.start;
+                have_slice = 0;
             }
+            have_aud = 1;
         }
-        if (sc >= bytes) break;
-        size_t header = sc + (data[sc + 2] == 0 ? 4 : 3);
-        int is_aud = 0;
-        if (header < bytes) {
-            if (codec == 1) is_aud = (data[header] & 0x1f) == 9;
-            else if (codec == 2) is_aud = ((data[header] >> 1) & 0x3f) == 35;
+        if (have_slice && nal.first_slice) {
+            fprintf(stderr, "floe-codec: multiple pictures without an AUD boundary; "
+                    "remux with AUDs or provide one picture per FVMP packet\n");
+            return -1;
         }
-        if (is_aud) {
-            if (auds == 0) first = sc;
-            else if (packet_push(list, data + start, sc - start)) return -1;
-            start = sc;
-            auds++;
-        }
-        pos = sc + 3;
+        have_slice |= nal.slice;
     }
-    if (!auds) return 1;
-    if (start < bytes && packet_push(list, data + start, bytes - start)) return -1;
-    (void)first;
-    return list->count ? 0 : -1;
+    if (rc < 0 || !have_slice) return -1;
+    return packet_push(list, data + start, bytes - start);
 }
 
 static int load_packets(const char *path, uint32_t codec, size_t frame_hint, packet_list *list) {
@@ -179,7 +172,7 @@ static int load_packets(const char *path, uint32_t codec, size_t frame_hint, pac
             if (pos + len > bytes || packet_push(list, blob + pos, len)) return -1;
             pos += len;
         }
-        return 0;
+        return list->count && pos == bytes ? 0 : -1;
     }
     if (bytes >= 32 && memcmp(blob, "DKIF", 4) == 0) {
         size_t pos = 32;
@@ -192,19 +185,14 @@ static int load_packets(const char *path, uint32_t codec, size_t frame_hint, pac
         }
         return list->count ? 0 : -1;
     }
-    if (codec == 1 || codec == 2) {
-        int split = split_annexb(list, blob, bytes, codec);
-        if (split <= 0) return split;
-        /* No AUD: the whole file is one access-unit candidate. This is
-         * explicit and bounded; multi-frame raw ES without AUD is not
-         * silently claimed to work. */
-        return packet_push(list, blob, bytes);
-    }
     if (frame_hint) {
-        for (size_t pos = 0; pos + frame_hint <= bytes; pos += frame_hint)
+        if (bytes % frame_hint) return -1;
+        for (size_t pos = 0; pos < bytes; pos += frame_hint)
             if (packet_push(list, blob + pos, frame_hint)) return -1;
         return list->count ? 0 : -1;
     }
+    if (codec == FLV_H264 || codec == FLV_HEVC)
+        return split_annexb(list, blob, bytes, codec);
     return packet_push(list, blob, bytes);
 }
 
@@ -368,34 +356,56 @@ static int cmd_list(const char *device, const char *endpoint, int json) {
     return 0;
 }
 
-static int drain_native(floe_codec_broker *broker, uint64_t session, FILE *output,
-                        uint64_t *packets, uint64_t *frames, uint64_t *bytes,
-                        uint64_t *hardware, uint64_t *software, int wait_ms, int stop_on_eos) {
+typedef struct {
+    FILE *file;
+    uint32_t codec;
+    uint64_t packets, frames, bytes, hardware, software;
+} native_output;
+
+static int drain_native(floe_codec_broker *broker, uint64_t session, native_output *out, int wait_ms) {
     for (int spin = 0; spin < 10000; spin++) {
         flvb_reply reply;
         uint8_t *payload = NULL;
         int status = floe_codec_broker_dequeue(broker, session, &reply, &payload, (uint32_t)wait_ms);
-        if (status == FLV_AGAIN) return 0;
+        if (status == FLV_AGAIN) { free(payload); return 0; }
         if (status != FLV_OK) { free(payload); return -1; }
         if (reply.kind == FLV_OUTPUT_PACKET || reply.kind == FLV_OUTPUT_FRAME) {
-            if (reply.length && output) {
-                if (fwrite(payload, 1, reply.length, output) != reply.length) { free(payload); return -1; }
+            if (!reply.length || !payload) { free(payload); return -1; }
+            if (reply.kind == FLV_OUTPUT_PACKET) {
+                if (write_coded_picture(out->file, payload, reply.length, out->codec, &out->bytes)) {
+                    free(payload);
+                    return -1;
+                }
+                out->packets++;
+            } else {
+                if (fwrite(payload, 1, reply.length, out->file) != reply.length) {
+                    free(payload);
+                    return -1;
+                }
+                out->bytes += reply.length;
+                out->frames++;
             }
-            *bytes += reply.length;
-            if (reply.kind == FLV_OUTPUT_PACKET) (*packets)++;
-            else (*frames)++;
-            if (reply.hardware_used) (*hardware)++;
-            else (*software)++;
+            if (reply.hardware_used) out->hardware++;
+            else out->software++;
         } else if (reply.kind == FLV_OUTPUT_ERROR) {
             free(payload);
             return -1;
         }
-        int eos = reply.kind == FLV_OUTPUT_EOS;
         free(payload);
-        if (eos && stop_on_eos) return 1;
+        if (reply.kind == FLV_OUTPUT_EOS) return 1;
         wait_ms = 0;
     }
-    return 0;
+    return -1;
+}
+
+static int finish_native(floe_codec_broker *broker, uint64_t session, native_output *out) {
+    if (floe_codec_broker_flush(broker, session, 1)) return -1;
+    for (int spin = 0; spin < 200; spin++) {
+        int rc = drain_native(broker, session, out, 5);
+        if (rc) return rc == 1 ? 0 : -1;
+    }
+    fprintf(stderr, "floe-codec: timed out waiting for end of stream\n");
+    return -1;
 }
 
 static int native_decode(const char *endpoint, const char *device, const codec_entry *codec,
@@ -429,31 +439,28 @@ static int native_decode(const char *endpoint, const char *device, const codec_e
     }
     FILE *out = strcmp(output, "-") ? fopen(output, "wb") : stdout;
     if (!out) { perror(output); floe_codec_broker_destroy(&broker, session); free(config); free_packets(&packets); floe_codec_broker_close(&broker); return 1; }
-    uint64_t packets_out = 0, frames_out = 0, bytes_out = 0, hardware = 0, software = 0;
-    size_t packets_in = packets.count;
+    native_output result = {.file = out, .codec = codec->id};
+    size_t packets_in = 0;
     int failed = 0;
     for (size_t i = 0; i < packets.count && !failed; i++) {
         int rc;
+        unsigned retries = 0;
         do {
             rc = floe_codec_broker_submit_packet(&broker, session, packets.data[i], packets.bytes[i],
                                                  (int64_t)i * 33333333, (int64_t)i * 33333333,
                                                  33333333, 0);
-            if (rc == FLV_AGAIN) drain_native(&broker, session, out, &packets_out, &frames_out,
-                                              &bytes_out, &hardware, &software, 1, 0);
+            if (rc == FLV_AGAIN && (++retries >= 1000 || drain_native(&broker, session, &result, 5) != 0))
+                break;
         } while (rc == FLV_AGAIN);
         if (rc != FLV_OK) { failed = 1; break; }
-        drain_native(&broker, session, out, &packets_out, &frames_out, &bytes_out,
-                     &hardware, &software, 1, 0);
-        if (limit && frames_out >= limit) break;
+        if (drain_native(&broker, session, &result, 1) != 0) failed = 1;
+        packets_in++;
+        if (limit && packets_in >= limit) break;
     }
-    if (!failed) {
-        floe_codec_broker_flush(&broker, session, 1);
-        for (int spin = 0; spin < 200; spin++) {
-            if (drain_native(&broker, session, out, &packets_out, &frames_out, &bytes_out,
-                             &hardware, &software, 5, 1)) break;
-        }
-    }
-    if (out != stdout) fclose(out);
+    if (!failed && finish_native(&broker, session, &result)) failed = 1;
+    if ((codec->id == FLV_H264 || codec->id == FLV_HEVC) && result.frames != packets_in)
+        failed = 1;
+    if ((out != stdout ? fclose(out) : fflush(out)) != 0) failed = 1;
     floe_codec_broker_destroy(&broker, session);
     free(config);
     free_packets(&packets);
@@ -462,11 +469,11 @@ static int native_decode(const char *endpoint, const char *device, const codec_e
         fprintf(stderr, "{\"command\":\"decode\",\"backend\":\"native\",\"codec\":\"%s\","
                 "\"packets_in\":%zu,\"frames_out\":%llu,\"bytes_out\":%llu,"
                 "\"hardware_outputs\":%llu,\"native_software_outputs\":%llu,\"ok\":%s}\n",
-                codec->name, packets_in, (unsigned long long)frames_out,
-                (unsigned long long)bytes_out, (unsigned long long)hardware,
-                (unsigned long long)software, (failed || frames_out == 0) ? "false" : "true");
+                codec->name, packets_in, (unsigned long long)result.frames,
+                (unsigned long long)result.bytes, (unsigned long long)result.hardware,
+                (unsigned long long)result.software, (failed || result.frames == 0) ? "false" : "true");
     }
-    return (failed || frames_out == 0) ? 1 : 0;
+    return (failed || result.frames == 0) ? 1 : 0;
 }
 
 static int native_encode(const char *endpoint, const char *device, const codec_entry *codec,
@@ -493,45 +500,46 @@ static int native_encode(const char *endpoint, const char *device, const codec_e
     if (!in || !out) { if (in && in != stdin) fclose(in); if (out && out != stdout) fclose(out);
         floe_codec_broker_destroy(&broker, session); floe_codec_broker_close(&broker); return 1; }
     uint8_t *frame = malloc((size_t)frame_bytes);
-    uint64_t packets_out = 0, frames_out = 0, bytes_out = 0, hardware = 0, software = 0;
+    native_output result = {.file = out, .codec = codec->id};
     int failed = !frame;
     uint64_t index = 0;
     while (!failed && (!limit || index < limit)) {
-        if (fread(frame, 1, (size_t)frame_bytes, in) != frame_bytes) break;
+        size_t read = fread(frame, 1, (size_t)frame_bytes, in);
+        if (read != frame_bytes) {
+            failed = read != 0 || ferror(in);
+            if (failed) fprintf(stderr, "floe-codec: truncated NV12 input\n");
+            break;
+        }
         int rc;
+        unsigned retries = 0;
         do {
             rc = floe_codec_broker_submit_frame(&broker, session, frame, (size_t)frame_bytes,
                                                (int64_t)index * 33333333, 33333333,
                                                index == 0 ? FLV_KEYFRAME : 0);
-            if (rc == FLV_AGAIN) drain_native(&broker, session, out, &packets_out, &frames_out,
-                                              &bytes_out, &hardware, &software, 1, 0);
+            if (rc == FLV_AGAIN && (++retries >= 1000 || drain_native(&broker, session, &result, 5) != 0))
+                break;
         } while (rc == FLV_AGAIN);
         if (rc != FLV_OK) { failed = 1; break; }
         index++;
-        drain_native(&broker, session, out, &packets_out, &frames_out, &bytes_out,
-                     &hardware, &software, 1, 0);
+        if (drain_native(&broker, session, &result, 1) != 0) failed = 1;
     }
-    if (!failed) {
-        floe_codec_broker_flush(&broker, session, 1);
-        for (int spin = 0; spin < 200; spin++) {
-            if (drain_native(&broker, session, out, &packets_out, &frames_out, &bytes_out,
-                             &hardware, &software, 5, 1)) break;
-        }
-    }
+    if (!failed && finish_native(&broker, session, &result)) failed = 1;
+    if ((codec->id == FLV_H264 || codec->id == FLV_HEVC) && result.packets != index)
+        failed = 1;
     free(frame);
     if (in != stdin) fclose(in);
-    if (out != stdout) fclose(out);
+    if ((out != stdout ? fclose(out) : fflush(out)) != 0) failed = 1;
     floe_codec_broker_destroy(&broker, session);
     floe_codec_broker_close(&broker);
     if (json) {
         fprintf(stderr, "{\"command\":\"encode\",\"backend\":\"native\",\"codec\":\"%s\","
                 "\"frames_in\":%llu,\"packets_out\":%llu,\"bytes_out\":%llu,"
                 "\"hardware_outputs\":%llu,\"native_software_outputs\":%llu,\"ok\":%s}\n",
-                codec->name, (unsigned long long)index, (unsigned long long)packets_out,
-                (unsigned long long)bytes_out, (unsigned long long)hardware,
-                (unsigned long long)software, (failed || packets_out == 0) ? "false" : "true");
+                codec->name, (unsigned long long)index, (unsigned long long)result.packets,
+                (unsigned long long)result.bytes, (unsigned long long)result.hardware,
+                (unsigned long long)result.software, (failed || result.packets == 0) ? "false" : "true");
     }
-    return (failed || packets_out == 0) ? 1 : 0;
+    return (failed || result.packets == 0) ? 1 : 0;
 }
 
 static int standard_decode(const char *device, const codec_entry *codec,
@@ -618,6 +626,7 @@ static void usage(void) {
 int main(int argc, char **argv) {
     if (argc < 2) { usage(); return 2; }
     const char *command = argv[1];
+    if (!strcmp(command, "--help") || !strcmp(command, "-h")) { usage(); return 0; }
     const char *codec_name = NULL, *input = NULL, *output = NULL;
     const char *backend = "auto", *device = NULL, *endpoint = NULL, *config_path = NULL;
     uint32_t width = 0, height = 0, limit = 0;
@@ -635,11 +644,24 @@ int main(int argc, char **argv) {
         else if (!strcmp(arg, "--device") && i + 1 < argc) device = argv[++i];
         else if (!strcmp(arg, "--endpoint") && i + 1 < argc) endpoint = argv[++i];
         else if (!strcmp(arg, "--config") && i + 1 < argc) config_path = argv[++i];
-        else if (!strcmp(arg, "--width") && i + 1 < argc) width = (uint32_t)strtoul(argv[++i], NULL, 10);
-        else if (!strcmp(arg, "--height") && i + 1 < argc) height = (uint32_t)strtoul(argv[++i], NULL, 10);
-        else if (!strcmp(arg, "--limit") && i + 1 < argc) limit = (uint32_t)strtoul(argv[++i], NULL, 10);
-        else if (!strcmp(arg, "--bitrate") && i + 1 < argc) bitrate = strtoull(argv[++i], NULL, 10);
-        else if (!strcmp(arg, "--frame-bytes") && i + 1 < argc) frame_hint = (size_t)strtoull(argv[++i], NULL, 10);
+        else if ((!strcmp(arg, "--width") || !strcmp(arg, "--height") ||
+                  !strcmp(arg, "--limit") || !strcmp(arg, "--bitrate") ||
+                  !strcmp(arg, "--frame-bytes")) && i + 1 < argc) {
+            const char *text = argv[++i];
+            char *end;
+            errno = 0;
+            unsigned long long value = strtoull(text, &end, 10);
+            if (errno || *text < '0' || *text > '9' || *end ||
+                (strcmp(arg, "--bitrate") && value > UINT32_MAX)) {
+                fprintf(stderr, "floe-codec: invalid value for %s\n", arg);
+                return 2;
+            }
+            if (!strcmp(arg, "--width")) width = (uint32_t)value;
+            else if (!strcmp(arg, "--height")) height = (uint32_t)value;
+            else if (!strcmp(arg, "--limit")) limit = (uint32_t)value;
+            else if (!strcmp(arg, "--bitrate")) bitrate = value;
+            else frame_hint = (size_t)value;
+        }
         else if (!strcmp(arg, "--help") || !strcmp(arg, "-h")) { usage(); return 0; }
         else { fprintf(stderr, "floe-codec: unknown argument %s\n", arg); usage(); return 2; }
     }
@@ -664,16 +686,21 @@ int main(int argc, char **argv) {
     int decode = !strcmp(command, "decode");
     int encode = !strcmp(command, "encode");
     if (!decode && !encode) { usage(); return 2; }
-    if (encode && (!width || !height)) {
-        fprintf(stderr, "floe-codec: encode requires --width and --height\n");
+    if (encode && (!width || !height || (width | height) & 1u ||
+                   (uint64_t)width * height > (128u * 1024u * 1024u) / 3u * 2u)) {
+        fprintf(stderr, "floe-codec: expected even NV12 dimensions, up to 128 MiB per frame\n");
         return 2;
     }
 
+    if (require_hardware && !strcmp(backend, "v4l2")) {
+        fprintf(stderr, "floe-codec: V4L2 has no per-frame hardware receipt; use --backend native\n");
+        return 2;
+    }
     int use_v4l2 = 0;
     if (!strcmp(backend, "v4l2")) use_v4l2 = 1;
     else if (!strcmp(backend, "auto") && codec->fourcc && codec->v4l2_cli) {
         floe_v4l2_device_info info;
-        if (floe_codec_v4l2_find(device, decode, codec->id, &info) == 0) use_v4l2 = 1;
+        if (!require_hardware && floe_codec_v4l2_find(device, decode, codec->id, &info) == 0) use_v4l2 = 1;
     } else if (!strcmp(backend, "native")) use_v4l2 = 0;
     else if (strcmp(backend, "auto")) {
         fprintf(stderr, "floe-codec: --backend must be auto, v4l2 or native\n");

@@ -1,0 +1,101 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MPL-2.0
+"""Verify three changing NV12 frames through the selected Linux codec path."""
+import argparse
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+WIDTH, HEIGHT = 320, 240
+LUMA = (40, 120, 208)
+PIXELS = WIDTH * HEIGHT
+FRAME = PIXELS * 3 // 2
+
+
+def invoke(binary, backend, command, source, target):
+    result = subprocess.run(
+        [binary, command, "--codec", "h264", "--input", str(source), "--output", str(target),
+         "--width", str(WIDTH), "--height", str(HEIGHT), "--limit", str(len(LUMA)),
+         "--backend", backend, "--json"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        timeout=35, check=False)
+    # Discard tool warnings, environment paths and endpoint details.
+    if result.returncode or not target.is_file():
+        raise ValueError("codec_failed")
+    try:
+        summary = json.loads(result.stderr.splitlines()[-1])
+    except (ValueError, IndexError):
+        raise ValueError("invalid_receipt") from None
+    if (not isinstance(summary, dict) or summary.get("ok") is not True or
+            summary.get("backend") != backend or summary.get("codec") != "h264" or
+            summary.get("command") != command or not target.stat().st_size or
+            summary.get("bytes_out") != target.stat().st_size):
+        raise ValueError("invalid_receipt")
+    count = summary.get("frames_out" if command == "decode" else
+                        ("chunks_out" if backend == "v4l2" else "packets_out"))
+    if count != len(LUMA):
+        raise ValueError("frame_count")
+    if backend == "native":
+        hw = summary.get("hardware_outputs")
+        sw = summary.get("native_software_outputs")
+        if type(hw) is not int or type(sw) is not int or min(hw, sw) < 0 or hw + sw != count:
+            raise ValueError("invalid_receipt")
+        return hw, sw
+    return None, None
+
+
+def probe(backend):
+    result = {"schemaVersion": 1, "probe": "video", "codec": "h264", "backend": backend,
+              "ok": False, "stage": "missing", "hardware": False, "frames": 0,
+              "hardwareOutputs": None, "softwareOutputs": None, "failedFrames": len(LUMA)}
+    sibling = Path(__file__).resolve().with_name("floe-codec")
+    binary = str(sibling) if sibling.is_file() else shutil.which("floe-codec")
+    if not binary:
+        return dict(result, error="missing_codec")
+    try:
+        with tempfile.TemporaryDirectory(prefix="floe-video-") as scratch:
+            source, coded, decoded = (Path(scratch) / name for name in ("in.nv12", "stream.h264", "out.nv12"))
+            result["stage"] = "encode"
+            with source.open("xb") as output:
+                for value in LUMA:
+                    output.write(bytes([value]) * PIXELS + bytes([128]) * (PIXELS // 2))
+            hw1, sw1 = invoke(binary, backend, "encode", source, coded)
+            result.update(encodedBytes=coded.stat().st_size, hardwareOutputs=hw1, softwareOutputs=sw1)
+            result["stage"] = "decode"
+            hw2, sw2 = invoke(binary, backend, "decode", coded, decoded)
+            if backend == "native":
+                result.update(hardwareOutputs=hw1 + hw2, softwareOutputs=sw1 + sw2)
+            result["stage"] = "verify"
+            if decoded.stat().st_size != FRAME * len(LUMA):
+                raise ValueError("frame_size")
+            with decoded.open("rb") as frames:
+                for expected in LUMA:
+                    # Sparse luma samples tolerate lossy compression but catch
+                    # black, repeated, stale or reordered outputs.
+                    frame = frames.read(FRAME)
+                    if len(frame) != FRAME or any(abs(v - expected) > 24 for v in frame[:PIXELS:257]):
+                        raise ValueError("frame_content")
+                    result["frames"] += 1
+                    result["failedFrames"] -= 1
+            result.update(stage="done", ok=True, hardware=result["hardwareOutputs"] == 2 * len(LUMA))
+    except subprocess.TimeoutExpired:
+        result["error"] = "timeout"
+    except OSError:
+        result["error"] = "io"
+    except ValueError as exc:
+        result["error"] = str(exc)
+    return result
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--backend", choices=("native", "v4l2"), default="native")
+    parser.add_argument("--json", action="store_true", help="JSON is the default output")
+    args = parser.parse_args()
+    report = probe(args.backend)
+    print(json.dumps(report, separators=(",", ":")))
+    sys.exit(0 if report["ok"] else (69 if report["stage"] == "missing" else 1))
