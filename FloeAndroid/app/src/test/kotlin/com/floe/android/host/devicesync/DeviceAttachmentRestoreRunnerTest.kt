@@ -203,7 +203,7 @@ class DeviceAttachmentRestoreRunnerTest {
         val items = List(4) { item(payload(8, it)) }
         val store = FakeStore(
             pending = items,
-            payloads = items.mapIndexed { index, pending -> pending.attachmentID to payload(8, index) }.toMutableMap(),
+            payloads = items.mapIndexed { index, pending -> pending.attachmentID to payload(8, index) }.toMap(mutableMapOf()),
         )
         val outcome = runPass(store) { id, offset, count ->
             store.pulled += id
@@ -227,7 +227,7 @@ class DeviceAttachmentRestoreRunnerTest {
         val items = List(3) { item(payload(8, it)) }
         val store = FakeStore(
             pending = items,
-            payloads = items.mapIndexed { index, pending -> pending.attachmentID to payload(8, index) }.toMutableMap(),
+            payloads = items.mapIndexed { index, pending -> pending.attachmentID to payload(8, index) }.toMap(mutableMapOf()),
         )
         val outcome = runPass(store) { id, _, _ ->
             store.pulled += id
@@ -295,7 +295,7 @@ class DeviceAttachmentRestoreRunnerTest {
         val items = List(3) { item(payload(8, it)) }
         val store = FakeStore(
             pending = items,
-            payloads = items.mapIndexed { index, pending -> pending.attachmentID to payload(8, index) }.toMutableMap(),
+            payloads = items.mapIndexed { index, pending -> pending.attachmentID to payload(8, index) }.toMap(mutableMapOf()),
         )
         val progress = mutableListOf<DeviceAttachmentRestoreOutcome>()
         try {
@@ -320,7 +320,7 @@ class DeviceAttachmentRestoreRunnerTest {
         val items = List(4) { item(payload(8, it)) }
         val store = FakeStore(
             pending = items,
-            payloads = items.mapIndexed { index, pending -> pending.attachmentID to payload(8, index) }.toMutableMap(),
+            payloads = items.mapIndexed { index, pending -> pending.attachmentID to payload(8, index) }.toMap(mutableMapOf()),
         )
         var live = true
         try {
