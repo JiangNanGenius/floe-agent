@@ -27,9 +27,9 @@ struct ApprovalModelBackend: ModelApprovalPolicy.DecisionBackend {
         // model-owned default and cannot enforce the user's disabled setting.
         if !thinkingEnabled, model.providerID == ProviderProfile.onDeviceProviderID,
            model.remoteModelID == AppleFoundationModelIdentity.remoteModelID {
-            return .escalateToHuman(reason: IDELanguageRunText.t(
-                "当前审批模型无法关闭思考。请确认这项操作。",
-                "The current approval model cannot turn off reasoning. Review this action."))
+            return .escalateToHuman(reason: FloeL10n.bilingual(
+                chinese: "当前审批模型无法关闭思考。请确认这项操作。",
+                english: "The current approval model cannot turn off reasoning. Review this action."))
         }
         let timeoutSeconds = reviewKind == .softwarePackage ? 60 : (thinkingEnabled ? 35 : 18)
         let started = ContinuousClock.now

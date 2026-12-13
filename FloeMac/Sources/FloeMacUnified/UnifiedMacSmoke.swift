@@ -155,6 +155,12 @@ final class UnifiedMacSmoke {
             await exerciseGoalComposerParity(model, endpoint: endpoint)
             return
         }
+        if CommandLine.arguments.contains("--draft-storage-only") {
+            let legacy = verifyDraftStorage()
+            let capacity = await verifyDraftCapacity()
+            finish(["legacyAndAttachments": legacy, "capacityAndRecovery": capacity])
+            return
+        }
         if CommandLine.arguments.contains("--composer-paste-only") {
             await exerciseComposerPaste(model)
             return
@@ -1785,11 +1791,58 @@ final class UnifiedMacSmoke {
                 "noNewGoalRound": agent.transcriptRuns.count == 2 && agent.transcriptRuns.filter { $0.goalID == goal.id }.count == 1])
     }
 
+    private func measureDraftEditing(_ editor: NSTextView?, owner: UUID, drafts: MacWorkspaceDraftStore) async -> [String: Any] {
+        guard let editor else { return [:] }
+        func elapsed(_ start: ContinuousClock.Instant) -> Double {
+            let span = start.duration(to: .now).components
+            return Double(span.seconds) + Double(span.attoseconds) / 1e18
+        }
+        var report: [String: Any] = [:]
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        for size in [900_000, 2 * 1_048_576, 8 * 1_048_576] {
+            let unit = "中文🙂abcde\n"
+            let value = String(repeating: unit, count: size / unit.utf8.count)
+                + String(repeating: "x", count: size % unit.utf8.count)
+            board.clearContents()
+            guard board.setString(value, forType: .string) else { return [:] }
+            editor.selectAll(nil)
+            let start = ContinuousClock.now
+            guard editor.readSelection(from: board, type: .string) else { return [:] }
+            editor.window?.contentView?.layoutSubtreeIfNeeded()
+            await Task.yield()
+            let pasted = elapsed(start)
+            try? await Task.sleep(for: .milliseconds(100))
+            let reads = MacWorkspaceRootView.smokeBodyReads
+            var edits: [Double] = []
+            for _ in 0..<10 {
+                let tick = ContinuousClock.now
+                editor.insertText("字", replacementRange: editor.selectedRange())
+                editor.window?.contentView?.layoutSubtreeIfNeeded()
+                await Task.yield()
+                edits.append(elapsed(tick))
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+            let changes = MacWorkspaceRootView.smokeBodyReads - reads
+            let expected = value + String(repeating: "字", count: 10)
+            drafts.flushBeforeClosing()
+            report[String(size)] = ["paste": pasted, "editMedian": edits.sorted()[5], "rootReads": changes,
+                "intact": editor.string == expected && drafts.text(for: owner) == expected, "saved": !drafts.saveFailed]
+        }
+        var usage = rusage()
+        getrusage(RUSAGE_SELF, &usage)
+        report["peakBytes"] = usage.ru_maxrss
+        return report
+    }
+
     private func exerciseWorkbenchPerformance(_ model: BridgeAppModel, endpoint: URL) async {
         guard let agent = await readyFixtureWorkbench(model), let window = visibleWorkbench,
               let content = window.contentView, let drafts = model.macWorkspace?.smokeDraftStore,
               await agent.verifyChatSmoke(), let historyID = agent.selectedID else {
-            finish(["ready": false]); return
+            let probe = model.macWorkspace?.agent
+            finish(["ready": false, "prepared": probe?.isReady ?? false, "window": visibleWorkbench != nil,
+                    "storage": probe?.storageErrorKind ?? "-", "diagnostics": probe?.smokeRunDiagnostics ?? [],
+                    "notice": probe?.notice ?? "-", "rows": probe?.messages.count ?? -1]); return
         }
         do {
             try await agent.seedPerformanceHistory(conversationID: historyID, count: 600)
@@ -1883,8 +1936,19 @@ final class UnifiedMacSmoke {
         let bothSettled = await wait({ !agent.isTaskRunning(historyID) && !agent.isTaskRunning(otherID) })
         let savedHistory = (try? await agent.transcript(conversationID: historyID).last)?.content ?? ""
         let savedOther = (try? await agent.transcript(conversationID: otherID).last)?.content ?? ""
+        let editing = await measureDraftEditing(composer(in: content), owner: historyID, drafts: drafts)
+        let newestDraft = drafts.text(for: historyID)
+        let directory = agent.personalTaskLeaseBase.appendingPathComponent("Drafts", isDirectory: true)
+        let reopened = MacWorkspaceDraftStore(directory: directory)
+        var switched = reopened.text(for: historyID) == newestDraft
+        for owner in [otherID, historyID, otherID, historyID] {
+            model.openNotifiedTask(owner)
+            let opened = await wait { agent.selectedID == owner && !agent.isLoadingHistory
+                && composer(in: content)?.string == (owner == historyID ? newestDraft : "") }
+            switched = switched && opened
+        }
         let sorted = mainGaps.sorted()
-        finish(["historyRows": loaded, "streamUpdates": textUpdates, "renderedUpdates": renderedUpdates,
+        finish(["reopenedAndSwitched": switched, "editing": editing, "historyRows": loaded, "streamUpdates": textUpdates, "renderedUpdates": renderedUpdates,
                 "workspaceChangesDuringStream": workspaceChanges,
                 "mainProbeP95Seconds": sorted.isEmpty ? 0 : sorted[Int(Double(sorted.count - 1) * 0.95)],
                 "pasteRetained": pasteRetained, "pasteBytes": largeDraft.utf8.count,
@@ -1956,6 +2020,8 @@ final class UnifiedMacSmoke {
             try? await Task.sleep(for: .milliseconds(40))
         }
         results["savedCompleteDraft"] = savedCompleteDraft
+        results["editingAndExpansion"] = await verifyComposerEdits(editor, in: window, owner: owner, store: drafts)
+        results["editingFailures"] = settingsDiagnostics
 
         if let endpoint = projectTaskFixtureEndpoint {
             agent.defaultMode = .chat
@@ -1985,6 +2051,54 @@ final class UnifiedMacSmoke {
                 && agent.messages.contains { $0.role == "user" && $0.content == text }
         }
         finish(results)
+    }
+
+    private func verifyComposerEdits(_ editor: NSTextView, in window: NSWindow, owner: UUID,
+                                     store: MacWorkspaceDraftStore) async -> Bool {
+        func wait(_ predicate: () -> Bool) async -> Bool {
+            let deadline = ContinuousClock.now + .seconds(3)
+            while !predicate() && ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(30)) }
+            return predicate()
+        }
+
+        func failed(_ step: String) -> Bool {
+            settingsDiagnostics.append(step)
+            return false
+        }
+        // Programmatic edits must reach the ordinary composer even if the draft
+        // stays nonempty and no other workspace property changes.
+        store.setText("abc", for: owner)
+        guard await wait({ editor.string == "abc" }) else { return failed("external edit") }
+        editor.setSelectedRange(NSRange(location: 1, length: 0))
+        editor.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0),
+                             replacementRange: NSRange(location: NSNotFound, length: 0))
+        guard editor.hasMarkedText(), store.text(for: owner) == "abc" else { return failed("IME composition") }
+        editor.insertText("你", replacementRange: editor.markedRange())
+        guard await wait({ store.text(for: owner) == "a你bc" }),
+              editor.selectedRange().location == 2 else { return failed("IME commit and caret") }
+        editor.breakUndoCoalescing()
+        try? await Task.sleep(for: .milliseconds(80))
+        // Synthetic calls can share a single AppKit event group. Give this
+        // edit its own undo history just as a separate physical event would.
+        editor.undoManager?.removeAllActions()
+        editor.insertText("好", replacementRange: editor.selectedRange())
+        editor.breakUndoCoalescing()
+        try? await Task.sleep(for: .milliseconds(80))
+        guard let undo = editor.undoManager, undo.canUndo else { return failed("undo availability") }
+        undo.undo()
+        guard await wait({ store.text(for: owner) == "a你bc" }) else { return failed("undo contents (view=\(editor.string.utf16.count), stored=\(store.text(for: owner).utf16.count))") }
+        undo.redo()
+        guard await wait({ store.text(for: owner) == "a你好bc" }) else { return failed("redo") }
+        window.makeKeyAndOrderFront(nil)
+        guard clickWorkbenchButton(ids: ["thread.composer.expand"], frame: HostAgentWorkspaceView.smokeExpandFrame, screenshot: nil)
+        else { return failed("expand button") }
+        guard await wait({ window.attachedSheet?.contentView.flatMap { descendant(NSTextView.self, in: $0) } != nil }),
+              let sheet = window.attachedSheet, let body = sheet.contentView,
+              let expanded = descendant(NSTextView.self, in: body), expanded.string == "a你好bc" else { return failed("expanded sheet") }
+        expanded.insertText("!", replacementRange: NSRange(location: 5, length: 0))
+        let mirrored = await wait({ editor.string == "a你好bc!" && store.text(for: owner) == editor.string })
+        guard await closeFixtureSheet(sheet, id: "thread.composer.expanded.done") else { return failed("closing sheet") }
+        return mirrored || failed("expanded text not mirrored")
     }
 
     private func exerciseTranscriptStageOrder(_ model: BridgeAppModel, endpoint: URL) async {
@@ -4415,6 +4529,50 @@ final class UnifiedMacSmoke {
         }
     }
 
+    private func verifyDraftCapacity() async -> Bool {
+        let directory = root.appendingPathComponent("Capacity Probe", isDirectory: true)
+        let a = UUID(), b = UUID(), c = UUID()
+        let attachment = AttachmentRef(kind: .document, displayName: "Synthetic attachment")
+        let initial = MacWorkspaceDraftStore(directory: directory)
+        initial.setText("original", for: a)
+        initial.setAttachments([attachment], for: a)
+        initial.setText(String(repeating: "x", count: 17 * 1_048_576), for: b)
+        initial.flushBeforeClosing()
+        guard !initial.saveFailed else { return false }
+
+        let store = MacWorkspaceDraftStore(directory: directory)
+        let text = String(repeating: "\n", count: 8 * 1_048_576)
+        store.setText(text, for: a) // escaping doubles the encoded length
+        store.setText("separate", for: c)
+        store.flushBeforeClosing()
+        let partial = MacWorkspaceDraftStore(directory: directory)
+        guard store.exceedsCapacity(a), !store.exceedsCapacity(c), !store.hasArchiveError,
+              store.text(for: a) == text, partial.text(for: a) == "original",
+              partial.attachments(for: a) == [attachment], partial.text(for: c) == "separate" else { return false }
+        store.clear(for: b)
+        let deadline = ContinuousClock.now + .seconds(6)
+        while store.saveFailed && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(40))
+        }
+        guard !store.saveFailed else { return false }
+        let newest = MacWorkspaceDraftStore(directory: directory)
+        guard newest.text(for: a) == text, newest.attachments(for: a) == [attachment],
+              newest.text(for: b).isEmpty, newest.text(for: c) == "separate" else { return false }
+        newest.setText(String(repeating: "z", count: 33 * 1_048_576), for: a)
+        newest.setText("another", for: c)
+        newest.flushBeforeClosing()
+        guard newest.exceedsCapacity(a), MacWorkspaceDraftStore(directory: directory).text(for: c) == "another"
+        else { return false }
+        newest.setText("new", for: a)
+        newest.flush()
+        let commit = newest.captureSendCommit(for: a)
+        newest.setText("edited", for: a)
+        newest.setText("new", for: a)
+        commit()
+        newest.flushBeforeClosing()
+        return !newest.saveFailed && MacWorkspaceDraftStore(directory: directory).text(for: a) == "new"
+    }
+
     private func verifyDraftStorage() -> Bool {
         let directory = root.appendingPathComponent("Draft Storage Probe", isDirectory: true)
         let conversation = UUID()
@@ -4428,7 +4586,7 @@ final class UnifiedMacSmoke {
         guard first.text(for: nil) == "Legacy draft" else { return false }
         let attachment = AttachmentRef(kind: .document, displayName: "Synthetic reference")
         first.setAttachments([attachment], for: conversation)
-        first.flush()
+        first.flushBeforeClosing()
         typealias Archive = ComposerDraftDocument<DesignJSONValue, DesignJSONValue>
         guard let bytes = try? Data(contentsOf: directory.appendingPathComponent("drafts.json")),
               let archive = try? JSONDecoder().decode(Archive.self, from: bytes),
@@ -4439,7 +4597,7 @@ final class UnifiedMacSmoke {
             && reopened.text(for: conversation) == "Saved task text" && reopened.text(for: UUID()).isEmpty
             && reopened.attachments(for: conversation) == [attachment]
         reopened.clear(for: conversation)
-        reopened.flush()
+        reopened.flushBeforeClosing()
         let cleared = MacWorkspaceDraftStore(directory: directory)
         return readBack && !first.saveFailed && !reopened.saveFailed
             && cleared.text(for: conversation).isEmpty && cleared.attachments(for: conversation).isEmpty

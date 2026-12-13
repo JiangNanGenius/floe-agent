@@ -438,6 +438,13 @@ final class HostAgentWorkspace: ObservableObject {
     @Published var notificationTaskID: UUID?
     var endTaskTerminal: ((UUID) async -> Bool)?
     var draftSelectionID: UUID { historySelection }
+    private(set) var previewSelection: UUID?
+
+    func revealLoadingTranscript(selection: UUID) {
+        guard isLoadingHistory, selection == historySelection else { return }
+        objectWillChange.send()
+        previewSelection = selection
+    }
     #if FLOE_MAC_HOST_SMOKE
     var smokeOwnerAuthentication: (() -> Bool)?
     var smokeAuxiliaryModelsMounted = false
@@ -1156,7 +1163,10 @@ final class HostAgentWorkspace: ObservableObject {
         self.defaultMode = preferences.string(forKey: "floe.mac.agent.defaultMode").flatMap(HostAgentMode.init(rawValue:)) ?? .agent
         self.taskModes = preferences.dictionary(forKey: Self.taskModesKey) as? [String: String] ?? [:]
         self.transcriptObservation = transcriptPager.objectWillChange.sink { [weak self] in
-            self?.objectWillChange.send()
+            // The loading view does not render individual pages. The ready
+            // transition publishes them together unless a slow read needs a preview.
+            guard let self, !isLoadingHistory || previewSelection == historySelection else { return }
+            objectWillChange.send()
         }
         #endif
     }
@@ -1227,6 +1237,9 @@ final class HostAgentWorkspace: ObservableObject {
             await recoverSelectedSafePoint()
             #endif
         } catch {
+            #if FLOE_MAC_HOST_SMOKE
+            if vault == nil { smokeRunDiagnostics.append("prepare: \(error)") }
+            #endif
             if let error = error as? HostAgentDatabase.StorageError {
                 storageErrorKind = error.rawValue
             } else if let error = error as? FloeMacSelfCoreError {
@@ -1633,44 +1646,52 @@ final class HostAgentWorkspace: ObservableObject {
         guard let id else { return }
         if let handle = liveRuns[id]?.handle { await updateLiveRun(handle) }
         defer {
-            if historySelection == selection { isLoadingHistory = false }
+            if historySelection == selection, isLoadingHistory {
+                if Task.isCancelled { historyLoadFailed = true }
+                isLoadingHistory = false
+            }
         }
         do {
             #if FLOE_UNIFIED_MAC
+            let fence = transcriptFence(for: id, selection: selection)
+            try fence.guardCurrent()
+            async let readOwner = try? runtime.workspaceForConversation(id)
+            async let readReasoning = runtime.chatReasoning(conversationID: id)
+            async let readPolicy = runtime.taskPolicy(conversationID: id)
             try await refreshTranscript(for: id, runtime: runtime)
-            try transcriptFence(for: id, selection: selection).guardCurrent()
-            #else
-            let page = try await runtime.conversationMessagePage(conversationID: id)
-            guard historySelection == selection, !Task.isCancelled else { return }
-            applyHistory(page)
-            #endif
-            let owner = try? await runtime.workspaceForConversation(id)
-            guard historySelection == selection, !Task.isCancelled else { return }
-            selectedConversationWorkspace = owner
-            #if FLOE_UNIFIED_MAC
+            let (owner, reasoning, policy) = try await (readOwner, readReasoning, readPolicy)
+            try fence.guardCurrent()
             let run = transcriptPager.runs.first
-            guard historySelection == selection, !Task.isCancelled else { return }
-            let reasoning = try await runtime.chatReasoning(conversationID: id)
-            guard historySelection == selection, !Task.isCancelled else { return }
-            let policy = try await runtime.taskPolicy(conversationID: id)
-            guard historySelection == selection, !Task.isCancelled else { return }
+            selectedConversationWorkspace = owner
             selectedTaskPolicy = policy
             chatReasoning = reasoning
             applyComposerRun(run)
             if let run {
-                await loadToolActivity(runID: run.id, conversationID: id, runtime: runtime)
                 await loadHistoryContinuation(run, runtime: runtime)
+                try fence.guardCurrent()
             }
+            #else
+            let page = try await runtime.conversationMessagePage(conversationID: id)
+            guard historySelection == selection, !Task.isCancelled else { return }
+            applyHistory(page)
+            let owner = try? await runtime.workspaceForConversation(id)
+            guard historySelection == selection, !Task.isCancelled else { return }
+            selectedConversationWorkspace = owner
             #endif
             await loadPlanning(conversationID: id, runtime: runtime)
             #if FLOE_UNIFIED_MAC
+            try fence.guardCurrent()
             await refreshQueue(id)
+            try fence.guardCurrent()
             #endif
             await restoreQuestion(for: id)
             #if FLOE_UNIFIED_MAC
-            if selectedID == id, historySelection == selection {
-                isLoadingHistory = false
-                await recoverSelectedSafePoint()
+            try fence.guardCurrent()
+            isLoadingHistory = false
+            await recoverSelectedSafePoint()
+            // Auxiliary receipts must not delay the first usable composer.
+            if let run, fence.isCurrent(), !Task.isCancelled {
+                await loadVisibleToolActivity(runID: run.id, conversationID: id)
             }
             #endif
         } catch {
@@ -4542,8 +4563,9 @@ final class HostAgentWorkspace: ObservableObject {
             runToolActivity[runID] = nil
             return
         }
+        let selection = historySelection
         guard let events = try? await runtime.recentRunEvents(runID: runID, limit: 250),
-              selectedID == conversationID else { return }
+              selectedID == conversationID, historySelection == selection, !Task.isCancelled else { return }
         struct FileArgument: Decodable { var path: String }
         var paths: [String: String] = [:]
         var steps: [HostAgentToolActivity] = []
@@ -6061,13 +6083,14 @@ extension HostAgentWorkspace {
     /// the store (never an ephemeral row); a live parked run, when present,
     /// keeps sole ownership of the card and is left untouched here.
     func restoreQuestion(for conversationID: UUID) async {
-        guard let runtime, let center = try? await runtime.userQuestionCenter() else { return }
         let selection = historySelection
+        guard let runtime, let center = try? await runtime.userQuestionCenter(),
+              selection == historySelection, selectedID == conversationID else { return }
         await center.restore(conversationID: conversationID)
         try? await runtime.deliverOptionalQuestionAnswers(conversationID: conversationID)
         #if FLOE_UNIFIED_MAC
         if let rows = try? await center.snapshots(conversationID: conversationID, includeSettled: true),
-           selectedID == conversationID {
+           selectedID == conversationID, selection == historySelection {
             recordSettledQuestions(rows)
         }
         #endif

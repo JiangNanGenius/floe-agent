@@ -20,12 +20,14 @@ struct LinuxAccelerationInventory: Decodable, Sendable, Equatable {
         var eglInspectorInstalled: Bool?
         var eglLibraryInstalled: Bool?
         var glProbeInstalled: Bool?
+        var vulkanProbeInstalled: Bool?
     }
     struct Video: Decodable, Sendable, Equatable {
         var clientInstalled: Bool
         var decoderNodePresent: Bool
         var encoderNodePresent: Bool
         var videoNodeCount: Int?
+        var roundTripInstalled: Bool?
     }
     struct Compute: Decodable, Sendable, Equatable {
         var runnerInstalled: Bool
@@ -87,7 +89,12 @@ final class LocalLinuxAccelerationOwner {
 
     private(set) var inventory: LinuxAccelerationInventory?
     private(set) var inventoryEnvironmentID: String?
-    private(set) var isBusy = false
+    private var querying = false
+    var isBusy: Bool { querying || currentCheck != nil }
+    private var checkID = UUID()
+    private(set) var currentCheck: LinuxAccelerationCheck?
+    private(set) var openingScreen = false
+    private(set) var reports: [LinuxAccelerationCheck.Result] = []
     private(set) var installing = false
     private(set) var launching = false
     private(set) var blenderRunning = false
@@ -106,6 +113,8 @@ final class LocalLinuxAccelerationOwner {
         // A newly selected environment must not lose its refresh while the
         // previous view's cancelled request is still unwinding its lease.
         cancelActiveQuery()
+        reports.removeAll()
+        details = ""
         inventory = nil
         inventoryEnvironmentID = nil
         let result = await query(environmentID: environmentID, arguments: ["status", "--json"], timeout: 20)
@@ -125,6 +134,80 @@ final class LocalLinuxAccelerationOwner {
 
     func diagnose(_ diagnostic: Diagnostic, environmentID: String) async {
         _ = await query(environmentID: environmentID, arguments: diagnostic.arguments, timeout: diagnostic.timeout)
+    }
+
+    func check(_ checks: [LinuxAccelerationCheck], display: LocalLinuxDisplayOwner) async {
+        guard !isBusy, !installing, !launching, let id = display.environmentID,
+              id == inventoryEnvironmentID, let inventory else { return }
+        let generation = UUID()
+        checkID = generation
+        reports.removeAll()
+        message = nil
+        details = ""
+        var demanded = false
+        defer {
+            if demanded { display.endViewerDemand() }
+            if checkID == generation {
+                currentCheck = nil
+                openingScreen = false
+            }
+        }
+        func current() -> Bool {
+            checkID == generation && display.environmentID == id && !Task.isCancelled
+        }
+        for item in checks {
+            guard current() else { return }
+            currentCheck = item
+            let arguments: [String]
+            let installed: Bool
+            switch item {
+            case .device:
+                arguments = Diagnostic.graphics.arguments
+                installed = inventory.graphics.inspectorInstalled
+            case .offscreen, .window:
+                arguments = ["graphics", item.rawValue]
+                installed = inventory.graphics.vulkanProbeInstalled == true
+            case .glx:
+                arguments = Diagnostic.openGL.arguments
+                installed = inventory.graphics.glProbeInstalled == true
+            case .video:
+                arguments = ["video", "probe"]
+                installed = inventory.video.roundTripInstalled == true
+            case .compute:
+                arguments = Diagnostic.compute.arguments
+                installed = inventory.compute.probeInstalled && inventory.compute.providerInstalled
+            }
+            guard installed else {
+                reports.append(.init(id: item, outcome: .missing, summary: nil, details: ""))
+                continue
+            }
+            if item.needsScreen {
+                if !demanded {
+                    demanded = true
+                    openingScreen = true
+                    await display.beginViewerDemand()
+                    guard current() else { return }
+                    openingScreen = false
+                }
+                guard case .ready = display.state, (try? display.acquireToolClient()) != nil else {
+                    reports.append(.init(id: item, outcome: .screenUnavailable, summary: nil, details: ""))
+                    continue
+                }
+            }
+            let session = display.displaySessionID
+            let response = await query(environmentID: id, arguments: arguments,
+                timeout: item == .video ? 150 : 90, check: generation)
+            guard current() else { return }
+            if item.needsScreen && (display.state != .ready || session != display.displaySessionID) {
+                reports.append(.init(id: item, outcome: .screenUnavailable, summary: nil, details: ""))
+            } else if let response {
+                reports.append(item.evaluate(exit: Int(response.exitCode), stdout: response.stdout, details: details))
+            } else {
+                reports.append(.init(id: item, outcome: .failed, summary: message, details: details))
+            }
+            details = ""
+            message = nil
+        }
     }
 
     func setComputeMode(_ mode: String, environmentID: String) async {
@@ -160,12 +243,13 @@ final class LocalLinuxAccelerationOwner {
         return true
     }
 
-    private func query(environmentID: String, arguments: [String], timeout: TimeInterval) async -> LinuxCommandResult? {
-        guard !isBusy else { return nil }
+    private func query(environmentID: String, arguments: [String], timeout: TimeInterval,
+                       check: UUID? = nil) async -> LinuxCommandResult? {
+        guard !querying, check == nil ? currentCheck == nil : check == checkID else { return nil }
         let generation = UUID(), token = CancellationToken()
         queryGeneration = generation; queryToken = token
-        isBusy = true; message = nil
-        defer { if queryGeneration == generation { isBusy = false } }
+        querying = true; message = nil; details = ""
+        defer { if queryGeneration == generation { querying = false } }
         do {
             guard let runner = FloePlatformServices.shared.linuxCommandRunner(),
                   await runner.ownsLinuxEnvironment(environmentID: environmentID),
@@ -193,6 +277,7 @@ final class LocalLinuxAccelerationOwner {
             }
             guard queryGeneration == generation, !token.isCancelled, !Task.isCancelled else { return nil }
             details = Self.bounded(result.stdout + (result.stderr.isEmpty ? "" : "\n" + result.stderr))
+            if check != nil { return result }
             guard result.exitCode == 0 else {
                 message = IDELanguageRunText.t("这项功能目前不可用，请查看详情。", "This feature is currently unavailable. See details.")
                 if result.exitCode == 127 {
@@ -210,9 +295,12 @@ final class LocalLinuxAccelerationOwner {
     }
 
     private func cancelActiveQuery() {
+        checkID = UUID()
+        currentCheck = nil
+        openingScreen = false
         queryToken.cancel()
         queryGeneration = UUID()
-        isBusy = false
+        querying = false
     }
 
     func cancelQuery() {
@@ -359,15 +447,16 @@ final class LocalLinuxAccelerationOwner {
         }
         let dispatcher = try String(contentsOf: url, encoding: .utf8)
         // Older images may still carry an older installed dispatcher. Use it
-        // only when its own help advertises the requested entry; otherwise the
+        // only when its own help advertises the requested entry. Always query
+        // inventory with the bundled script for additive optional keys; otherwise the
         // App-bundled dispatcher provides the newer OpenGL/OpenCL commands
         // without changing the guest's installed files.
         let preferInstalled = #"""
         token="$1"
         case "$token" in
-            graphics|compute) [ "$#" -ge 2 ] && token="$1 $2" ;;
+            graphics|compute|video) [ "$#" -ge 2 ] && token="$1 $2" ;;
         esac
-        if [ -x /usr/local/bin/floe-accel ] \
+        if [ "$token" != status ] && [ -x /usr/local/bin/floe-accel ] \
            && /usr/local/bin/floe-accel --capabilities 2>/dev/null | grep -F -- "floe-accel-api: 2" >/dev/null 2>&1 \
            && /usr/local/bin/floe-accel --help 2>/dev/null | grep -F -- "$token" >/dev/null 2>&1; then
             exec /usr/local/bin/floe-accel "$@"

@@ -9,11 +9,27 @@ import Foundation
 @MainActor
 final class MacWorkspaceDraftStore: ObservableObject {
     private typealias Document = ComposerDraftDocument<DesignJSONValue, DesignJSONValue>
-    nonisolated private static let textByteLimit = 1_048_576
+    nonisolated private static let legacyTextByteLimit = 1_048_576
     nonisolated private static let documentByteLimit = 32 * 1_048_576
     private let directory: URL?
     private let fileQueue = DispatchQueue(label: "org.floeagent.mac.drafts", qos: .utility)
-    @Published private var document = Document(drafts: [:], handoffs: [:])
+    private var document = Document(drafts: [:], handoffs: [:])
+    private var adoptedHomeKey: String?
+    private let writer = ArchiveWriter()
+    private var visibleDrafts: [String: MacDraftText] = [:]
+    @Published private var failedKeys: Set<String> = []
+
+    func exceedsCapacity(_ id: UUID) -> Bool { failedKeys.contains(Self.key(for: id)) }
+    var hasArchiveError: Bool { saveFailed && failedKeys.isEmpty }
+
+    func editor(for id: UUID) -> MacDraftText {
+        let key = Self.key(for: id)
+        if let editor = visibleDrafts[key] { return editor }
+        let editor = MacDraftText(text: text(for: id)) { [weak self] in self?.setText($0, for: id) }
+        visibleDrafts[key] = editor
+        return editor
+    }
+
     private var textRevisions = ComposerDraftTextRevisions()
     private var dirty = false
     private var readFailed = false
@@ -61,6 +77,9 @@ final class MacWorkspaceDraftStore: ObservableObject {
         guard let prior = document.drafts[home], document.drafts[target] == nil else { return }
         document.drafts.removeValue(forKey: home)
         document.drafts[target] = prior
+        visibleDrafts[target]?.update(prior.text)
+        visibleDrafts[home]?.update("")
+        adoptedHomeKey = target
         textRevisions.advance(for: Document.homeDraftID)
         textRevisions.advance(for: id)
         dirty = true
@@ -112,13 +131,15 @@ final class MacWorkspaceDraftStore: ObservableObject {
         let previous = document.drafts[key] ?? ComposerDraftEntry(text: "", attachments: [], revision: 0, updatedAt: Date())
         var updated = previous
         edit(&updated)
-        guard updated != previous else { return }
-        if updated.text != previous.text {
+        let textChanged = !MacDraftText.identical(updated.text, previous.text)
+        guard textChanged || updated.attachments != previous.attachments else { return }
+        if textChanged {
             textRevisions.advance(for: conversation ?? Document.homeDraftID)
         }
         updated.revision = min(max(previous.revision, 0), Int.max - 1) + 1
         updated.updatedAt = Date()
         document.drafts[key] = updated
+        if textChanged { visibleDrafts[key]?.update(updated.text) }
         guard directory != nil, !readFailed else { return }
         dirty = true
         deferredWrite?.cancel()
@@ -128,24 +149,37 @@ final class MacWorkspaceDraftStore: ObservableObject {
         }
     }
 
+    var readyForUpdate: Bool {
+        !dirty && scheduledWrite == nil && !saveFailed
+    }
+
     func flush() {
         deferredWrite?.cancel()
         deferredWrite = nil
         guard let directory, dirty, !readFailed, scheduledWrite == nil else { return }
         let snapshot = document
+        let homeKey = adoptedHomeKey
         let writeID = UUID()
         scheduledWrite = writeID
         dirty = false
-        fileQueue.async { [weak self] in
-            let saved = Self.write(snapshot, to: directory)
+        fileQueue.async { [weak self, writer] in
+            let result = writer.write(snapshot, to: directory, adoptedHomeKey: homeKey)
             Task { @MainActor [weak self] in
                 guard let self, scheduledWrite == writeID else { return }
                 scheduledWrite = nil
-                if !saved { dirty = true }
-                saveFailed = !saved
-                if saved && dirty { flush() }
+                let editedDuringWrite = dirty
+                accept(result)
+                // A partial write needs a new edit or an explicit retry. Never spin on a full archive.
+                if editedDuringWrite && deferredWrite == nil { flush() }
             }
         }
+    }
+
+    private func accept(_ result: WriteResult) {
+        if failedKeys != result.skipped { failedKeys = result.skipped }
+        let failed = result.ioFailure || !result.skipped.isEmpty
+        if saveFailed != failed { saveFailed = failed }
+        if failed { dirty = true }
     }
 
     func flushBeforeClosing() {
@@ -153,31 +187,90 @@ final class MacWorkspaceDraftStore: ObservableObject {
         deferredWrite = nil
         guard let directory, !readFailed, dirty || scheduledWrite != nil else { return }
         let snapshot = document
-        // Join earlier saves before the last snapshot so an old queued write
-        // cannot replace the document we just committed during app teardown.
-        let saved = fileQueue.sync { Self.write(snapshot, to: directory) }
+        let homeKey = adoptedHomeKey
+        let result = fileQueue.sync { writer.write(snapshot, to: directory, adoptedHomeKey: homeKey) }
         scheduledWrite = nil
-        dirty = !saved
-        saveFailed = !saved
+        dirty = false
+        accept(result)
     }
 
-    nonisolated private static func write(_ document: Document, to directory: URL) -> Bool {
-        do {
-            if try !Self.checkDirectory(directory) {
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
-                                                        attributes: [.posixPermissions: 0o700])
+    private struct WriteResult: Sendable {
+        var skipped: Set<String> = []
+        var ioFailure = false
+    }
+
+    // Accessed exclusively on fileQueue. Keep the last committed entries so that
+    // an oversized edit can never erase the previous revision of that task.
+    private final class ArchiveWriter: @unchecked Sendable {
+        private var durable: Document?
+        private let encoder = JSONEncoder()
+
+        func write(_ snapshot: Document, to directory: URL, adoptedHomeKey: String?) -> WriteResult {
+            do {
+                if try !checkDirectory(directory) {
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                            attributes: [.posixPermissions: 0o700])
+                }
+                guard try checkDirectory(directory) else { throw CocoaError(.fileWriteNoPermission) }
+                let archive = directory.appendingPathComponent("drafts.json")
+                let rawSize = snapshot.drafts.values.reduce(0) { $0 + $1.text.utf8.count }
+                var bytes = rawSize <= documentByteLimit ? try encoder.encode(snapshot) : Data()
+                var saved = snapshot
+                var result = WriteResult()
+                if bytes.isEmpty || bytes.count > documentByteLimit {
+                    bytes = Data()
+                    if durable == nil, let data = try readFile(archive, limit: documentByteLimit) {
+                        let decoder = JSONDecoder()
+                        if let prior = try? decoder.decode(Document.self, from: data) {
+                            durable = prior
+                        } else {
+                            durable = Document(drafts: try decoder.decode([String: ComposerDraftEntry].self, from: data), handoffs: [:])
+                        }
+                    }
+                    var entries = durable?.drafts ?? [:]
+                    let home = Document.homeDraftID.uuidString
+                    if let target = adoptedHomeKey, entries[target] == nil, let old = entries[home] {
+                        entries.removeValue(forKey: home)
+                        entries[target] = old
+                    }
+                    saved.drafts = entries
+                    var used = try encoder.encode(saved).count
+                    var edits: [(key: String, growth: Int)] = []
+                    for (key, entry) in snapshot.drafts where entry != entries[key] {
+                        guard entry.text.utf8.count <= documentByteLimit else {
+                            result.skipped.insert(key)
+                            continue
+                        }
+                        let size = try encoder.encode(entry).count
+                        if let old = entries[key] {
+                            let previousSize = try encoder.encode(old).count
+                            edits.append((key, size - previousSize))
+                        } else {
+                            // Encoded key, colon and (except for the first entry) comma.
+                            let keySize = try encoder.encode(key).count
+                            edits.append((key, size + keySize + 1))
+                        }
+                    }
+                    // Apply reductions first, then smaller increases. Account for
+                    // JSON escaping and metadata, not just the text's byte count.
+                    for edit in edits.sorted(by: { ($0.growth, $0.key) < ($1.growth, $1.key) }) {
+                        let comma = saved.drafts[edit.key] == nil && !saved.drafts.isEmpty ? 1 : 0
+                        let next = used + edit.growth + comma
+                        if next <= documentByteLimit {
+                            saved.drafts[edit.key] = snapshot.drafts[edit.key]
+                            used = next
+                        } else { result.skipped.insert(edit.key) }
+                    }
+                    bytes = try encoder.encode(saved)
+                }
+                guard bytes.count <= documentByteLimit else { throw CocoaError(.fileWriteOutOfSpace) }
+                try bytes.write(to: archive, options: .atomic)
+                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: archive.path)
+                durable = saved
+                return result
+            } catch {
+                return WriteResult(ioFailure: true)
             }
-            guard try Self.checkDirectory(directory), document.drafts.values.allSatisfy({ $0.text.utf8.count <= Self.textByteLimit }) else {
-                throw CocoaError(.fileWriteNoPermission)
-            }
-            let bytes = try JSONEncoder().encode(document)
-            guard bytes.count <= Self.documentByteLimit else { throw CocoaError(.fileWriteOutOfSpace) }
-            let archive = directory.appendingPathComponent("drafts.json")
-            try bytes.write(to: archive, options: .atomic)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: archive.path)
-            return true
-        } catch {
-            return false
         }
     }
 
@@ -190,7 +283,7 @@ final class MacWorkspaceDraftStore: ObservableObject {
         for file in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
             let name = file.lastPathComponent
             let id = name == "new-task" ? Document.homeDraftID : UUID(uuidString: name)
-            guard let id, let bytes = try readFile(file, limit: textByteLimit) else { continue }
+            guard let id, let bytes = try readFile(file, limit: legacyTextByteLimit) else { continue }
             guard let text = String(data: bytes, encoding: .utf8) else { throw CocoaError(.fileReadCorruptFile) }
             let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
             drafts[id.uuidString] = ComposerDraftEntry(text: text, attachments: [], revision: 1, updatedAt: modified ?? .distantPast)
@@ -198,7 +291,7 @@ final class MacWorkspaceDraftStore: ObservableObject {
         return drafts
     }
 
-    private static func readFile(_ url: URL, limit: Int) throws -> Data? {
+    nonisolated private static func readFile(_ url: URL, limit: Int) throws -> Data? {
         let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
         if descriptor < 0 {
             if errno == ENOENT { return nil }

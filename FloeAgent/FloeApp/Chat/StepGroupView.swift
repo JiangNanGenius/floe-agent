@@ -179,6 +179,7 @@ struct StepGroupView: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("thread.steps.toggle")
             .accessibilityValue(isExpanded ? FloeL10n.l("chat.step_group_view.expanded") : FloeL10n.l("chat.step_group_view.collapsed"))
+            #if canImport(UIKit)
             if let onOpenGameFiles, let projectID = snapshot.createdGameID {
                 Button {
                     onOpenGameFiles(projectID)
@@ -188,6 +189,7 @@ struct StepGroupView: View {
                 .buttonStyle(.bordered)
                 .accessibilityIdentifier("thread.game.files")
             }
+            #endif
             if !rows.isEmpty {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     ForEach(rows) { event in
@@ -404,10 +406,12 @@ final class StepGroupMetadata: ObservableObject {
         var next = Snapshot()
         for event in events {
             let payload = (try? JSONDecoder().decode(Header.self, from: Data(event.payloadJSON.utf8)))?.values ?? [:]
+            #if canImport(UIKit)
             if event.kind == .toolResult, payload["tool"] == "game.create", payload["status"] == "ok",
                let receipt = ChatGameProjectLink.receipt(from: event.payloadJSON) {
                 next.createdGameID = receipt
             }
+            #endif
             next.payloads[event.id] = payload
             if let call = payload["callID"] ?? payload["id"], !call.isEmpty {
                 if event.kind == .toolRequest { next.requests.insert(call) }

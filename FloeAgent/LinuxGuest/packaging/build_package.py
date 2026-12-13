@@ -16,13 +16,13 @@ from build_floe_repo import ar_member, tar_bytes
 
 PACKAGE = "floe-acceleration-tools"
 CONTROL = f"""Package: {PACKAGE}
-Version: 1.0-3
+Version: 1.0-4
 Architecture: arm64
 Section: utils
 Priority: optional
 Maintainer: Floe Agent contributors
 Depends: libc6, coreutils
-Suggests: libegl1, libegl-mesa0, libgles2, ocl-icd-libopencl1, mesa-opencl-icd
+Suggests: python3, libvulkan1, libxcb1, libegl1, libegl-mesa0, libgles2, ocl-icd-libopencl1, mesa-opencl-icd
 Description: Local graphics, video and BLAS tools for the Floe Linux guest
 """
 
@@ -56,6 +56,8 @@ def build(blas, codec):
     add(blas / "floe-blas-probe", "usr/local/bin/floe-blas-probe", 0o755)
     add(codec, "usr/local/bin/floe-codec", 0o755)
     add(SOURCE / "floe-accel", "usr/local/bin/floe-accel", 0o755)
+    add(SOURCE / "graphics/floe_vk_probe.py", "usr/local/bin/floe-vk-probe", 0o755)
+    add(SOURCE / "video/floe-video-probe", "usr/local/bin/floe-video-probe", 0o755)
     add(SOURCE / "graphics/floe_gl_probe.py", "usr/local/bin/floe-gl-probe", 0o755)
     add(SOURCE / "opencl/tools/floe_opencl_probe.py", "usr/local/bin/floe-opencl-probe", 0o755)
     add(SOURCE / "blas/scripts/floe-blas-run", "usr/local/bin/floe-blas-run", 0o755)

@@ -231,6 +231,11 @@ final class BridgeAppModel: ObservableObject {
         launchMode = preferences.string(forKey: LaunchMode.preferenceKey).flatMap(LaunchMode.init(rawValue:)) ?? .agent
         appearance = preferences.string(forKey: "floe.mac.appearance").flatMap(Appearance.init(rawValue:)) ?? .system
         #endif
+        #if FLOE_UNIFIED_MAC
+        updates.installation.readyForUpdate = { [weak self] in
+            self?.macWorkspace?.draftsReadyForUpdate ?? true
+        }
+        #endif
         BridgeApplicationDelegate.model = self
         do {
             #if FLOE_UNIFIED_MAC && FLOE_MAC_HOST_SMOKE
@@ -397,7 +402,8 @@ final class BridgeAppModel: ObservableObject {
     }
     #if FLOE_UNIFIED_MAC
     func openNotifiedTask(_ id: UUID) {
-        openAgentWorkspace()
+        guard !isSwitchingMode else { return }
+        if !isAgentMode || macWorkspace?.isAgentWindowKey != true { openAgentWorkspace() }
         macWorkspace?.agent?.notificationTaskID = id
     }
 

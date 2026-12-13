@@ -14,6 +14,53 @@ import FloeExecution
 struct TaskEnvironmentOwnershipTests {
 
 #if canImport(UIKit)
+    @Test("Software inventory accepts only requested installed packages and rejects partial replies")
+    func linuxSoftwareInventory() throws {
+        let rows = """
+        git\t1:2.47\tinstall ok installed
+        curl\t8.14\thold ok installed
+        wget\t1.25\tdeinstall ok config-files
+        less\t657\tinstall ok unpacked
+        unrelated\t1\tinstall ok installed
+        inventory-end
+        """
+        let packages = LinuxSoftwareGroup.basics.packages
+        #expect(try LinuxSoftwareGroup.versions(rows, names: packages) == ["git": "1:2.47", "curl": "8.14"])
+        #expect(throws: FloeError.self) {
+            try LinuxSoftwareGroup.versions("git\t1:2.47\tinstall ok installed", names: packages)
+        }
+    }
+
+    @Test("APT preview retains sizes only and cannot install or remove packages")
+    func linuxSoftwareEstimate() {
+        let sizes = LinuxSoftwareGroup.estimate("""
+        Need to get 25.9 MB/27.1 MB of archives.
+        After this operation, 133 MB of additional disk space will be used.
+        'https://example.invalid/git.deb' git.deb 123
+        """)
+        #expect(sizes.download == "25.9 MB")
+        #expect(sizes.disk == "133 MB")
+        #expect(LinuxSoftwareGroup.estimate("Need to get https://example.invalid of archives.").download == nil)
+        let preview = LinuxSoftwareGroup.apt(.preview, packages: ["git"])
+        #expect(preview.contains("--print-uris"))
+        #expect(preview.contains("--download-only"))
+        #expect(preview.contains("--no-remove"))
+        #expect(LinuxSoftwareGroup.apt(.install, packages: ["git"]).contains("--no-download"))
+        #expect(LinuxSoftwareGroup.safeDetails("Failed https://example.invalid/private/git.deb") == "Failed …")
+    }
+
+    @Test("Optional software distinguishes package names from commands and Python imports")
+    func linuxSoftwareCoverage() {
+        #expect(LinuxSoftwareGroup.development.packages.contains("build-essential"))
+        #expect(LinuxSoftwareGroup.development.commands.contains("make"))
+        #expect(LinuxSoftwareGroup.multimedia.commands.contains("ffprobe"))
+        #expect(LinuxSoftwareGroup.graphics.commands.contains("glxinfo"))
+        #expect(LinuxSoftwareGroup.science.packages.contains("Pillow"))
+        #expect(LinuxSoftwareGroup.science.commands.contains("PIL"))
+        #expect(LinuxSoftwareGroup.science.pythonInstallDeadline == .seconds(900))
+        #expect(LinuxSoftwareGroup.basics.pythonInstallDeadline == nil)
+    }
+
     @MainActor @Test("Missing runtime disks receive the non-retention warning")
     func missingDiskRecoveryDoesNotPromiseToRetainDisk() {
         #expect(LinuxImageInstallModel.confirmationRequiresMissingDiskWarning(.missingDisk))

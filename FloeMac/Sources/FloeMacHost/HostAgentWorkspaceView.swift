@@ -13,9 +13,67 @@ import PhotosUI
 import UniformTypeIdentifiers
 #endif
 
+/// The two native editors track the text. Their parent only needs the
+/// empty/sendable transitions to update buttons and message actions.
+@MainActor @Observable final class MacDraftText {
+    // A non-Equatable snapshot avoids a second, canonical Unicode comparison
+    // inside the Observation macro on every AppKit text-storage edit.
+    private struct Snapshot { let text: String }
+    private var snapshot: Snapshot
+    private var text: String { snapshot.text }
+
+    static func identical(_ left: String, _ right: String) -> Bool {
+        let lhs = left as NSString
+        let rhs = right as NSString
+        return lhs === rhs || (lhs.length == rhs.length && lhs.isEqual(to: right))
+    }
+
+    private(set) var isEmpty: Bool
+    private(set) var hasText: Bool
+    private let write: @MainActor @Sendable (String) -> Void
+
+    init(text: String, write: @escaping @MainActor @Sendable (String) -> Void) {
+        snapshot = Snapshot(text: text)
+        self.isEmpty = text.isEmpty
+        self.hasText = Self.containsText(text)
+        self.write = write
+    }
+
+    private static func containsText(_ text: String) -> Bool {
+        text.unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
+    }
+
+    func update(_ text: String) {
+        snapshot = Snapshot(text: text)
+        if isEmpty != text.isEmpty { isEmpty = text.isEmpty }
+        let enabled = Self.containsText(text)
+        if enabled != hasText { hasText = enabled }
+    }
+
+    var binding: Binding<String> { Binding(get: { self.text }, set: write) }
+}
+
+private struct DraftEditorScope<Content: View>: View {
+    let draft: MacDraftText?
+    let fallback: Binding<String>
+    @ViewBuilder var content: (Binding<String>) -> Content
+
+    var body: some View { content(draft?.binding ?? fallback) }
+}
+
+private struct ComposerSubmitControl<Content: View>: View {
+    let enabled: () -> Bool
+    @ViewBuilder var content: (Bool) -> Content
+
+    var body: some View {
+        let ready = enabled()
+        content(ready).disabled(!ready)
+    }
+}
+
 struct HostAgentWorkspaceView: View {
     @ObservedObject var workspace: HostAgentWorkspace
-    var workspaceDraft: Binding<String>? = nil
+    var workspaceDraft: MacDraftText? = nil
     var captureDraftCommit: (() -> (() -> Void))? = nil
     var openModelSettings: (() -> Void)? = nil
     var openPermissionSettings: (() -> Void)? = nil
@@ -64,7 +122,7 @@ struct HostAgentWorkspaceView: View {
     @State private var showingSettings = false
     #endif
 
-    init(workspace: HostAgentWorkspace, workspaceDraft: Binding<String>? = nil,
+    init(workspace: HostAgentWorkspace, workspaceDraft: MacDraftText? = nil,
          captureDraftCommit: (() -> (() -> Void))? = nil,
          openModelSettings: (() -> Void)? = nil, openPermissionSettings: (() -> Void)? = nil, openFiles: (() -> Void)? = nil,
          openTaskPermissions: (() -> Void)? = nil,
@@ -101,8 +159,10 @@ struct HostAgentWorkspaceView: View {
     }
 
     private var draft: Binding<String> {
-        workspaceDraft ?? $standaloneDraft
+        workspaceDraft?.binding ?? $standaloneDraft
     }
+
+    private var draftIsEmpty: Bool { workspaceDraft?.isEmpty ?? standaloneDraft.isEmpty }
 
     private func submitDraft(workspaceID: UUID? = nil, mode: HostAgentMode = .chat) {
         let binding = draft
@@ -113,6 +173,14 @@ struct HostAgentWorkspaceView: View {
 
     private func draftCommit(for binding: Binding<String>, submitted: String) -> () -> Void {
         captureDraftCommit?() ?? { if binding.wrappedValue == submitted { binding.wrappedValue = "" } }
+    }
+
+    private var waitingForHistory: Bool {
+        #if FLOE_UNIFIED_MAC
+        workspace.isLoadingHistory && (workspace.previewSelection != workspace.draftSelectionID || workspace.messages.isEmpty)
+        #else
+        workspace.isLoadingHistory
+        #endif
     }
 
     var body: some View {
@@ -138,9 +206,18 @@ struct HostAgentWorkspaceView: View {
             } else if !workspace.isReady {
                 Button("host.chat.tryAgain") { Task { await workspace.prepare() } }
                     .disabled(workspace.isTerminating)
-            } else if workspace.isLoadingHistory {
+            } else if waitingForHistory {
                 ProgressView("host.chat.opening")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    #if FLOE_UNIFIED_MAC
+                    .task(id: workspace.draftSelectionID) {
+                        // Fast local reads can mount the complete timeline once.
+                        // For slower opens, show the available rows read-only.
+                        let selection = workspace.draftSelectionID
+                        do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+                        workspace.revealLoadingTranscript(selection: selection)
+                    }
+                    #endif
             } else if workspace.historyLoadFailed {
                 VStack(spacing: 10) {
                     Text("host.chat.historyUnavailable")
@@ -222,11 +299,15 @@ struct HostAgentWorkspaceView: View {
                             }
                         }
                     }
-                    .disabled(!draft.wrappedValue.isEmpty || !workspace.stagedAttachments.isEmpty)
+                    .disabled(!draftIsEmpty || !workspace.stagedAttachments.isEmpty)
                     .padding(.horizontal, 16)
                 }
                 if let goal = workspace.goal { goalCard(goal) }
-                composer
+                if workspace.isLoadingHistory {
+                    ProgressView("host.chat.opening").controlSize(.small)
+                } else {
+                    composer
+                }
                 #else
                 conversation
                 HStack(alignment: .bottom) {
@@ -271,6 +352,7 @@ struct HostAgentWorkspaceView: View {
             }
         }
         #if FLOE_UNIFIED_MAC
+        .disabled(workspace.isLoadingHistory)
         .background(FloeTheme.readingSurface)
         .environment(\.runOutputArtifactRoot, workspace.runOutputArtifactRoot)
         .task(id: [findRequest, workspace.selectedID]) {
@@ -300,8 +382,10 @@ struct HostAgentWorkspaceView: View {
         }
         .sheet(isPresented: $editingPrompt, onDismiss: { promptFocusRequest = UUID() }) {
             VStack(spacing: 0) {
-                MacExpandedComposer(text: draft, selection: $promptSelection, canSend: canSubmitComposer,
-                                    sendLabel: composerSubmitLabel, submit: submitComposer)
+                DraftEditorScope(draft: workspaceDraft, fallback: $standaloneDraft) { text in
+                    MacExpandedComposer(text: text, selection: $promptSelection, canSend: canSubmitComposer,
+                                        sendLabel: composerSubmitLabel, submit: submitComposer)
+                }
                 if !workspace.stagedAttachments.isEmpty {
                     attachmentStrip
                         .padding(.bottom, 6)
@@ -456,7 +540,7 @@ struct HostAgentWorkspaceView: View {
     private var canSubmitComposer: Bool {
         guard attachmentImport == nil, !voiceSession.isActive, !workspace.isTerminating,
               workspace.selectedID == findConversationID,
-              MacComposerTextInput.hasText(draft.wrappedValue) else { return false }
+              (workspaceDraft?.hasText ?? MacComposerTextInput.hasText(standaloneDraft)) else { return false }
         if workspace.isSending { return workspace.canSteer }
         let compatible = mode == .chat || workspace.composerProvider?.model.capabilities.contains(.tools) == true
         return workspace.composerProvider != nil && compatible && !workspace.isAcceptingPlan
@@ -559,19 +643,20 @@ struct HostAgentWorkspaceView: View {
                     .background(MacWorkbenchButtonFrameReader { workspace.smokeStopFrame = $0 })
                     #endif
                 }
-                Button(action: submitComposer) {
-                    FloeComposerActionGlyph(systemImage: composerSendRoute.composerSymbol, enabled: canSubmitComposer)
+                ComposerSubmitControl(enabled: { canSubmitComposer }) { enabled in
+                    Button(action: submitComposer) {
+                        FloeComposerActionGlyph(systemImage: composerSendRoute.composerSymbol, enabled: enabled)
+                    }
+                    .buttonStyle(ComposerButtonStyle())
+                    .accessibilityLabel(Text(composerSubmitLabel))
+                    .accessibilityIdentifier("composer.send")
+                    .help(workspace.isSending ? Text(composerSubmitLabel)
+                          : (workspace.composerProvider == nil ? Text("host.chat.configureFirst") : Text("mac.workspace.sendShortcut")))
+                    .keyboardShortcut(.return, modifiers: .command)
+                    #if FLOE_MAC_HOST_SMOKE
+                    .background(MacWorkbenchButtonFrameReader { workspace.smokeSteerFrame = $0 })
+                    #endif
                 }
-                .buttonStyle(ComposerButtonStyle())
-                .accessibilityLabel(Text(composerSubmitLabel))
-                .accessibilityIdentifier("composer.send")
-                .help(workspace.isSending ? Text(composerSubmitLabel)
-                      : (workspace.composerProvider == nil ? Text("host.chat.configureFirst") : Text("mac.workspace.sendShortcut")))
-                .keyboardShortcut(.return, modifiers: .command)
-                .disabled(!canSubmitComposer)
-                #if FLOE_MAC_HOST_SMOKE
-                .background(MacWorkbenchButtonFrameReader { workspace.smokeSteerFrame = $0 })
-                #endif
             }
             if voiceSession.isActive || voiceSession.problem != nil {
                 voiceStatus
@@ -607,8 +692,10 @@ struct HostAgentWorkspaceView: View {
     private var composerInput: some View {
         let editable = !workspace.isTerminating && (!workspace.isSending || workspace.selectedID != nil)
         let paste: (() -> Void)? = acceptsAttachmentImport ? { pasteAttachments() } : nil
-        return MacComposerTextInput(text: draft, placeholder: composerPlaceholder, focusRequest: promptFocusRequest,
+        return DraftEditorScope(draft: workspaceDraft, fallback: $standaloneDraft) { text in
+            MacComposerTextInput(text: text, placeholder: composerPlaceholder, focusRequest: promptFocusRequest,
                                     isEditable: editable, pasteAttachments: paste, submit: submitComposer)
+        }
             .onChange(of: workspace.draftSelectionID, initial: true) {
                 if workspace.selectedID == nil { promptFocusRequest = UUID() }
             }
@@ -1248,7 +1335,7 @@ struct HostAgentWorkspaceView: View {
                         attachmentPreview = MacConversationAttachmentPreview(id: id, url: $0, name: item.name)
                     }
                 }
-            }, hasDraft: !draft.wrappedValue.isEmpty, reuseMessage: { text in
+            }, hasDraft: { !draftIsEmpty }, reuseMessage: { text in
                 guard !workspace.isSending, !workspace.isTerminating, workspace.selectedID == findConversationID else { return }
                 let current = draft.wrappedValue
                 draft.wrappedValue = current.isEmpty ? text : current + "\n\n" + text

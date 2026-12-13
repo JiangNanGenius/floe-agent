@@ -176,6 +176,9 @@ final class LocalShellLargeScriptTests: XCTestCase {
         let description = LocalShellTool.toolDescription
         XCTAssertTrue(description.contains("host Apple GPU through virtio-gpu/Venus backed by Metal"))
         XCTAssertTrue(description.contains("floe-accel graphics status"))
+        XCTAssertTrue(description.contains("floe-accel graphics offscreen"))
+        XCTAssertTrue(description.contains("floe-accel graphics window"))
+        XCTAssertTrue(description.contains("floe-accel video probe"))
         XCTAssertTrue(description.contains("floe-accel compute probe"))
         XCTAssertTrue(description.contains("floe-codec list --json"))
         XCTAssertTrue(description.contains("when ffmpeg is installed"))

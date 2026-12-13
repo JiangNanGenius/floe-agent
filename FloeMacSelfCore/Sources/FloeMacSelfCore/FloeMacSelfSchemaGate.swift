@@ -7,7 +7,7 @@ import FloePersistence
 import GRDB
 
 enum FloeMacSelfSchemaGate {
-    static let maximumVersion = 68
+    static let maximumVersion = 70
     static let knownMigrations: Set<String> = Set((1...39).map { "v\($0)" }).union([
         "v40_execution_environments", "v41_conversation_purpose",
         "v42_media_job_owners", "v43_media_job_idempotency",
@@ -21,6 +21,7 @@ enum FloeMacSelfSchemaGate {
         "v60_execution_experiences", "v61_editor_assistant_ownership",
         "v62_model_reasoning_metadata", "v63_linux_cache_cleanup_tasks",
         "v64_background_child_owners", "v65", "v66", "v67_session_schema_alignment", "v68-device-history-paging",
+        "v69_reconciled_schema", "v70_conversation_memory",
     ])
 
     static func validateBeforeMigration(_ database: DatabaseManager) async throws {
