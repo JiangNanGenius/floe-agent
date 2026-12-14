@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-#if canImport(UIKit)
+#if canImport(UIKit) || FLOE_MAC_SOURCE_INDEX
 import Foundation
 import GRDB
 import FloeCore
@@ -79,9 +79,15 @@ nonisolated final class GlobalSourceIndexStore: Sendable {
     }
     func markMissing(provider: String, seenToken: String, unavailableOwners: Set<String> = []) async throws {
         try await database.writer { db in
-            let rows = try Row.fetchAll(db, sql: "SELECT id,owner_id FROM global_memory_sources WHERE provider_id=? AND (seen_token IS NULL OR seen_token<>?) AND available=1", arguments: [provider, seenToken])
+            let rows = try Row.fetchAll(db, sql: "SELECT id,owner_id FROM global_memory_sources WHERE provider_id=? AND (seen_token IS NULL OR seen_token<>?) AND (available=1 OR revision<>'')", arguments: [provider, seenToken])
             for row in rows {
                 let id: String = row["id"], owner: String = row["owner_id"]
+                #if FLOE_MAC_SOURCE_INDEX
+                if unavailableOwners.contains(owner) {
+                    try db.execute(sql: "UPDATE global_memory_sources SET available=0 WHERE id=?", arguments: [id])
+                    continue
+                }
+                #endif
                 try Self.removeBody(id, db: db, ownerDeleted: !unavailableOwners.contains(owner))
             }
             // Derived durable memories remain under the existing lifecycle policy.
@@ -101,28 +107,38 @@ nonisolated final class GlobalSourceIndexStore: Sendable {
             try db.execute(sql: "UPDATE global_memory_sources SET excluded=?,revision=CASE WHEN ?=0 THEN '' ELSE revision END WHERE id=?", arguments: [excluded, excluded, id])
         }
     }
-    func lexical(_ query: String, limit: Int = 80) async throws -> [(GlobalSourceDescriptor, GlobalSourceChunk)] {
+    private static func constrain(_ owners: [UUID]?, arguments: inout StatementArguments) -> String {
+        guard let owners else { return "" }
+        guard !owners.isEmpty else { return " AND 0" }
+        for id in owners { arguments += [id.uuidString] }
+        return " AND s.owner_id IN (" + Array(repeating: "?", count: owners.count).joined(separator: ",") + ")"
+    }
+    func lexical(_ query: String, limit: Int = 80, owners: [UUID]? = nil) async throws -> [(GlobalSourceDescriptor, GlobalSourceChunk)] {
         let words = query.split { !$0.isLetter && !$0.isNumber }.map(String.init).prefix(12)
         let match = words.map { "\"" + $0.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }.joined(separator: " OR ")
         let literal = "%" + query.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "%", with: "\\%").replacingOccurrences(of: "_", with: "\\_") + "%"
         let fts = match.isEmpty ? "" : "c.id IN (SELECT chunk_id FROM global_memory_fts WHERE global_memory_fts MATCH ? LIMIT 200) OR "
         var arguments: StatementArguments = []
+        let scope = Self.constrain(owners, arguments: &arguments)
         if !match.isEmpty { arguments += [match] }
         arguments += [literal, literal, min(200, max(1, limit))]
         let boundArguments = arguments
         return try await database.reader { db in
             let rows = try Row.fetchAll(db, sql: """
                 SELECT s.descriptor,c.* FROM global_memory_chunks c JOIN global_memory_sources s ON s.id=c.source_id
-                WHERE s.available=1 AND s.excluded=0 AND c.revision=s.revision AND
+                WHERE s.available=1 AND s.excluded=0 AND c.revision=s.revision \(scope) AND
                 (\(fts)c.text LIKE ? ESCAPE '\\' OR CAST(s.descriptor AS TEXT) LIKE ? ESCAPE '\\') LIMIT ?
                 """, arguments: boundArguments)
             return try rows.map(Self.decodeChunk)
         }
     }
 
-    func semanticCandidates(model: String, revision: String) async throws -> [(GlobalSourceDescriptor, GlobalSourceChunk)] {
-        try await database.reader { db in
-            try Row.fetchAll(db, sql: "SELECT s.descriptor,c.* FROM global_memory_chunks c JOIN global_memory_sources s ON s.id=c.source_id WHERE s.available=1 AND s.excluded=0 AND c.revision=s.revision AND c.model=? AND c.model_revision=? ORDER BY s.indexed_at DESC LIMIT 4000", arguments: [model, revision]).map(Self.decodeChunk)
+    func semanticCandidates(model: String, revision: String, owners: [UUID]? = nil) async throws -> [(GlobalSourceDescriptor, GlobalSourceChunk)] {
+        var arguments: StatementArguments = [model, revision]
+        let scope = Self.constrain(owners, arguments: &arguments)
+        let bound = arguments
+        return try await database.reader { db in
+            try Row.fetchAll(db, sql: "SELECT s.descriptor,c.* FROM global_memory_chunks c JOIN global_memory_sources s ON s.id=c.source_id WHERE s.available=1 AND s.excluded=0 AND c.revision=s.revision AND c.model=? AND c.model_revision=? \(scope) ORDER BY s.indexed_at DESC LIMIT 4000", arguments: bound).map(Self.decodeChunk)
         }
     }
     private static func decodeChunk(_ row: Row) throws -> (GlobalSourceDescriptor, GlobalSourceChunk) {

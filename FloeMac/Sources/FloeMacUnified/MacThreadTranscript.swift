@@ -24,7 +24,31 @@ struct MacThreadTranscript: View {
 
     @State private var jump: ThreadTranscriptJump?
     @State private var unavailableResult = false
-    @State private var projection = ProjectionCache()
+    // Reuse settled projections only after comparing the complete, current
+    // persisted inputs. Never retain a window, view, draft, or approval callback.
+    @MainActor final class RecentProjections {
+        private var entries: [(UUID,ProjectionCache)] = []
+        func keep(_ ids:Set<UUID>) { entries.removeAll { !ids.contains($0.0) } }
+        func forOwner(_ id:UUID?) -> ProjectionCache {
+            guard let id else { return ProjectionCache() }
+            if entries.last?.0 == id, let value = entries.last { return value.1 }
+            let result: ProjectionCache
+            if let existing = entries.firstIndex(where: { $0.0 == id }) {
+                result = entries.remove(at:existing).1
+            } else { result = ProjectionCache() }
+            entries.removeAll { !$0.1.cacheable }
+            if entries.count >= 4 { entries.removeFirst() }
+            entries.append((id,result))
+            return result
+        }
+    }
+    private var projection: ProjectionCache { workspace.recentTranscripts.forOwner(conversationID) }
+    #if FLOE_UNIFIED_MAC
+    @State private var readingRequest: ThreadTranscriptReadingRequest?
+    @State private var readingCapture = ThreadTranscriptReadingCapture()
+    @State private var preSearchAnchor: ThreadTranscriptReadingAnchor?
+    @State private var restoreTask: Task<Void, Never>?
+    #endif
 
     private var query: ConversationSearchQuery { .init(raw: searchIsActive ? searchText : "") }
 
@@ -40,6 +64,15 @@ struct MacThreadTranscript: View {
         }
         .environment(\.macReadingCache, workspace.readingCache)
         .task(id: workspace.isLoadingHistory) {
+            #if FLOE_UNIFIED_MAC
+            guard !workspace.isLoadingHistory, !searchIsActive, requestedMessageID == nil, focusedMessageID == nil,
+                  let conversationID, workspace.selectedID == conversationID else { return }
+            let selection = workspace.draftSelectionID
+            restoreTask?.cancel()
+            restoreTask = Task { @MainActor in
+                await restoreSavedReading(in: conversationID, selection: selection)
+            }
+            #else
             guard !workspace.isLoadingHistory, !searchIsActive, requestedMessageID == nil, focusedMessageID == nil,
                   let conversationID, workspace.selectedID == conversationID,
                   let anchor = workspace.readingPosition(in: conversationID) else { return }
@@ -47,6 +80,7 @@ struct MacThreadTranscript: View {
             await Task.yield()
             guard !Task.isCancelled, workspace.draftSelectionID == selection else { return }
             _ = moveToMessage(anchor)
+            #endif
         }
         .safeAreaInset(edge: .bottom, spacing: 4) {
             if let approval = workspace.pendingApproval {
@@ -58,6 +92,9 @@ struct MacThreadTranscript: View {
             }
         }
         .task(id: workspace.isLoadingHistory ? nil : requestedMessageID) {
+            #if FLOE_UNIFIED_MAC
+            if requestedMessageID != nil { restoreTask?.cancel() }
+            #endif
             guard !workspace.isLoadingHistory, let requestedMessageID, let conversationID else { return }
             unavailableResult = false
             let visible = await workspace.revealMessage(requestedMessageID, in: conversationID)
@@ -69,10 +106,47 @@ struct MacThreadTranscript: View {
             }
         }
         .onChange(of: focusedMessageID) { _, id in
+            #if FLOE_UNIFIED_MAC
+            if id != nil { restoreTask?.cancel() }
+            #endif
             guard let id else { return }
             unavailableResult = false
             _ = moveToMessage(id)
         }
+        #if FLOE_UNIFIED_MAC
+        .onChange(of: searchIsActive) { wasActive, isActive in
+            restoreTask?.cancel()
+            if isActive, !wasActive {
+                // Explicit search wins: snapshot the exact pre-search viewport
+                // before any hit jump moves the scroll view.
+                guard let conversationID, workspace.selectedID == conversationID, !workspace.isLoadingHistory else {
+                    preSearchAnchor = nil
+                    return
+                }
+                if let live = readingCapture.anchor() {
+                    let resolved = resolveMessage(in: live)
+                    preSearchAnchor = resolved
+                    workspace.rememberReadingAnchor(resolved, in: conversationID, selection: workspace.draftSelectionID)
+                } else {
+                    preSearchAnchor = nil
+                }
+            } else if wasActive, !isActive {
+                // Exiting find returns to the exact pre-search viewport rather
+                // than staying on the last hit or jumping to the latest reply.
+                guard let conversationID, workspace.selectedID == conversationID, !workspace.isLoadingHistory else { return }
+                if var anchor = preSearchAnchor {
+                    anchor.rowID = relocateRowID(for: anchor)
+                    readingRequest = ThreadTranscriptReadingRequest(target: .anchor(anchor))
+                } else {
+                    readingRequest = ThreadTranscriptReadingRequest(target: .latest)
+                }
+            }
+        }
+        .onDisappear {
+            restoreTask?.cancel()
+            flushReadingPosition()
+        }
+        #endif
         .overlay(alignment: .top) {
             if unavailableResult, let requestedMessageID, let conversationID {
                 HStack {
@@ -90,17 +164,36 @@ struct MacThreadTranscript: View {
 
     private func transcript(items: [ThreadTimelineItem], rowIDs: [String], decisions: [ToolDecisionAnnotation]) -> some View {
         let liveRun = workspace.transcriptRuns.first { $0.id == workspace.transcriptLiveRunID }
+        // The shared viewport follows size changes and preserves user scroll.
+        // Request a structural scroll only when a live row appears/disappears.
+        let updates = ThreadTranscriptUpdates(textBytes: workspace.hasLiveAnswer ? 1 : 0,
+            reasoningBytes: workspace.hasLiveReasoning ? 1 : 0,
+            eventCount: workspace.transcriptEventsByRun.values.reduce(0) { $0 + $1.count },
+            messageCount: workspace.messages.count, isRunning: workspace.isSending)
+        #if FLOE_UNIFIED_MAC
         return ThreadTranscriptViewport(
             ready: !workspace.isLoadingHistory, searchIsActive: searchIsActive, jump: jump,
-            // The shared viewport follows size changes and preserves user scroll.
-            // Request a structural scroll only when a live row appears/disappears.
-            updates: ThreadTranscriptUpdates(textBytes: workspace.hasLiveAnswer ? 1 : 0,
-                reasoningBytes: workspace.hasLiveReasoning ? 1 : 0,
-                eventCount: workspace.transcriptEventsByRun.values.reduce(0) { $0 + $1.count },
-                messageCount: workspace.messages.count, isRunning: workspace.isSending),
-            firstRowID: items.first?.id, hasEarlierMessages: workspace.hasEarlierMessages,
+            updates: updates, firstRowID: items.first?.id, hasEarlierMessages: workspace.hasEarlierMessages,
             loadingEarlierMessages: workspace.isLoadingEarlierMessages || workspace.isTerminating,
-            maximumLineWidth: 824, readingChanged: { [selection = workspace.draftSelectionID] visible in
+            maximumLineWidth: 824,
+            readingAnchorChanged: { [selection = workspace.draftSelectionID] anchor in
+                guard let conversationID, !searchIsActive, requestedMessageID == nil, focusedMessageID == nil else { return }
+                workspace.rememberReadingAnchor(anchor.map { resolveMessage(in: $0) },
+                                                in: conversationID, selection: selection)
+            },
+            readingRequest: readingRequest,
+            readingCapture: readingCapture,
+            loadEarlier: loadEarlierPage
+        ) { layout in
+            viewportRows(items: items, rowIDs: rowIDs, decisions: decisions, liveRun: liveRun, layout: layout)
+        }
+        #else
+        return ThreadTranscriptViewport(
+            ready: !workspace.isLoadingHistory, searchIsActive: searchIsActive, jump: jump,
+            updates: updates, firstRowID: items.first?.id, hasEarlierMessages: workspace.hasEarlierMessages,
+            loadingEarlierMessages: workspace.isLoadingEarlierMessages || workspace.isTerminating,
+            maximumLineWidth: 824,
+            readingChanged: { [selection = workspace.draftSelectionID] visible in
                 guard let conversationID, !searchIsActive, requestedMessageID == nil else { return }
                 var position: UUID?
                 if let visible {
@@ -116,21 +209,31 @@ struct MacThreadTranscript: View {
                     guard position != nil else { return }
                 }
                 workspace.rememberReadingPosition(position, in: conversationID, selection: selection)
-            }, loadEarlier: {
-                let first = workspace.messages.first?.id
-                await workspace.loadEarlierMessages()
-                return workspace.selectedID == conversationID && workspace.messages.first?.id != first
-            }
+            },
+            loadEarlier: loadEarlierPage
         ) { layout in
-            ThreadTimelineRows(items: items, rowIDs: rowIDs, isRunning: workspace.isSending) { item in
-                row(item, layout: layout, decisions: decisions, liveRun: liveRun)
-            }
-            if let prompt = workspace.pendingPrompt { UserMessageBubble(text: prompt) }
-            if workspace.isSending && liveRun == nil {
-                if workspace.hasLiveReasoning { LiveReasoning(workspace: workspace) }
-                if workspace.hasLiveAnswer { LiveAnswer(workspace: workspace, owner: conversationID) }
-                else if workspace.pendingApproval == nil { ModelResponseWaitingView() }
-            }
+            viewportRows(items: items, rowIDs: rowIDs, decisions: decisions, liveRun: liveRun, layout: layout)
+        }
+        #endif
+    }
+
+    private func loadEarlierPage() async -> Bool {
+        let first = workspace.messages.first?.id
+        await workspace.loadEarlierMessages()
+        return workspace.selectedID == conversationID && workspace.messages.first?.id != first
+    }
+
+    @ViewBuilder private func viewportRows(items: [ThreadTimelineItem], rowIDs: [String],
+                                          decisions: [ToolDecisionAnnotation], liveRun: RunRecord?,
+                                          layout: ThreadTranscriptLayout) -> some View {
+        ThreadTimelineRows(items: items, rowIDs: rowIDs, isRunning: workspace.isSending) { item in
+            row(item, layout: layout, decisions: decisions, liveRun: liveRun)
+        }
+        if let prompt = workspace.pendingPrompt { UserMessageBubble(text: prompt) }
+        if workspace.isSending && liveRun == nil {
+            if workspace.hasLiveReasoning { LiveReasoning(workspace: workspace) }
+            if workspace.hasLiveAnswer { LiveAnswer(workspace: workspace, owner: conversationID) }
+            else if workspace.pendingApproval == nil { ModelResponseWaitingView() }
         }
     }
 
@@ -143,6 +246,72 @@ struct MacThreadTranscript: View {
         #endif
         return true
     }
+
+    #if FLOE_UNIFIED_MAC
+    private func restoreSavedReading(in conversationID: UUID, selection: UUID) async {
+        func isCurrent() -> Bool {
+            !Task.isCancelled && workspace.draftSelectionID == selection
+                && workspace.selectedID == conversationID && !workspace.isLoadingHistory
+                && !searchIsActive && requestedMessageID == nil && focusedMessageID == nil
+        }
+        guard isCurrent() else { return }
+        if var saved = workspace.readingAnchor(in: conversationID), !saved.rowID.isEmpty {
+            if let messageID = saved.messageID, !workspace.messages.contains(where: { $0.id == messageID }) {
+                _ = await workspace.revealMessage(messageID, in: conversationID)
+                guard isCurrent() else { return }
+            }
+            saved.rowID = relocateRowID(for: saved)
+            #if FLOE_MAC_HOST_SMOKE
+            if let messageID = saved.messageID {
+                HostAgentWorkspaceView.smokeLocatedMessageID = messageID
+            }
+            #endif
+            readingRequest = ThreadTranscriptReadingRequest(target: .anchor(saved))
+        } else if let legacyID = workspace.readingPosition(in: conversationID) {
+            // Legacy ID-only anchors (including smoke-seeded positions) keep
+            // the original centered jump.
+            await Task.yield()
+            guard isCurrent() else { return }
+            _ = moveToMessage(legacyID)
+        }
+    }
+
+    private func relocateRowID(for anchor: ThreadTranscriptReadingAnchor) -> String {
+        let items = projection.read(workspace).items
+        if items.contains(where: { $0.id == anchor.rowID }) { return anchor.rowID }
+        guard let messageID = anchor.messageID else { return anchor.rowID }
+        // A reply still streaming when the reader left is projected from its
+        // persisted assistant message once the run finishes.
+        if anchor.rowID == "live.tail",
+           let origin = workspace.messages.first(where: { $0.id == messageID }),
+           let runID = origin.runID,
+           let reply = workspace.messages.last(where: { $0.runID == runID && $0.role == "assistant" }),
+           let rowID = ThreadTimelineMessageLocation.rowID(for: reply.id, items: items,
+               messages: workspace.messages, eventsByRun: workspace.transcriptEventsByRun) {
+            return rowID
+        }
+        return ThreadTimelineMessageLocation.rowID(for: messageID, items: items,
+            messages: workspace.messages, eventsByRun: workspace.transcriptEventsByRun) ?? anchor.rowID
+    }
+
+    private func resolveMessage(in anchor: ThreadTranscriptReadingAnchor) -> ThreadTranscriptReadingAnchor {
+        var resolved = anchor
+        resolved.messageID = projection.messageID(forRowID: anchor.rowID)
+        return resolved
+    }
+
+    private func flushReadingPosition() {
+        guard let conversationID, workspace.selectedID == conversationID, !workspace.isLoadingHistory,
+              !searchIsActive, requestedMessageID == nil, focusedMessageID == nil,
+              readingCapture.userScrolled() else { return }
+        let selection = workspace.draftSelectionID
+        if let live = readingCapture.anchor() {
+            workspace.rememberReadingAnchor(resolveMessage(in: live), in: conversationID, selection: selection)
+        } else if readingCapture.nearLatestEdge() {
+            workspace.rememberReadingAnchor(nil, in: conversationID, selection: selection)
+        }
+    }
+    #endif
 
     private var emptyContent: some View {
         Group {
@@ -174,6 +343,21 @@ struct MacThreadTranscript: View {
 
     @ViewBuilder private func row(_ item: ThreadTimelineItem, layout: ThreadTranscriptLayout,
                                  decisions: [ToolDecisionAnnotation], liveRun: RunRecord?) -> some View {
+        rowContent(item, layout: layout, decisions: decisions, liveRun: liveRun)
+            #if FLOE_UNIFIED_MAC
+            .background {
+                // `rowContent` is the top edge of `ThreadTimelineRows.datedRow`
+                // (message footers sit below it), so this frame matches the
+                // scroll target's top edge without wrapping or resizing rows.
+                Color.clear.onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+                    layout.readingRowFrame?(item.id, frame)
+                }
+            }
+            #endif
+    }
+
+    @ViewBuilder private func rowContent(_ item: ThreadTimelineItem, layout: ThreadTranscriptLayout,
+                                        decisions: [ToolDecisionAnnotation], liveRun: RunRecord?) -> some View {
         switch item {
         case .earlierEvents(let runID):
             ThreadEarlierActivityRow(runID: runID, viewportFrame: layout.viewportFrame,
@@ -354,7 +538,12 @@ struct MacThreadTranscript: View {
         }
     }
 
-    @MainActor private final class ProjectionCache {
+    @MainActor final class ProjectionCache {
+        var cacheable: Bool {
+            guard let key, !key.running, key.approvals.isEmpty, key.messages.count <= 96,
+                  key.events.values.reduce(0, { $0 + $1.count }) <= 100 else { return false }
+            return key.messages.reduce(0) { $0 + $1.content.utf8.count } <= 2 * 1024 * 1024
+        }
         private struct Key: Equatable {
             let messages: [PersistedMessage]
             let runs: [RunRecord]
@@ -374,6 +563,18 @@ struct MacThreadTranscript: View {
             guard let id = UUID(uuidString: suffix), let index = messageIndex[id] else { return nil }
             return key?.messages[index]
         }
+
+        #if FLOE_UNIFIED_MAC
+        private var rowMessageIDs: [String: UUID] = [:]
+
+        func messageID(forRowID rowID: String) -> UUID? {
+            if rowMessageIDs.isEmpty, let key {
+                rebuildRowMessageIndex(messages: key.messages, eventsByRun: key.events)
+            }
+            return rowMessageIDs[rowID]
+        }
+        #endif
+
         private var items: [ThreadTimelineItem] = []
         private var rowIDs: [String] = []
         private var decisions: [ToolDecisionAnnotation] = []
@@ -399,8 +600,41 @@ struct MacThreadTranscript: View {
                     pendingApprovals: next.approvals, earlierEventRunIDs: next.earlier,
                     suppressedDecisionNoticeIDs: ProposalDecisionPresentation.standaloneSuppressionIDs(in: notices))
                 rowIDs = items.map(\.id)
+                #if FLOE_UNIFIED_MAC
+                // Tail-following and live text updates need no reverse lookup.
+                rowMessageIDs.removeAll(keepingCapacity: true)
+                #endif
             }
             return (items, rowIDs, decisions)
         }
+
+        #if FLOE_UNIFIED_MAC
+        /// Maps every timeline row back to its persisted message using the
+        /// canonical `ThreadTimelineMessageLocation` matcher. Event-projected
+        /// assistant replies use `event.id` as their row suffix, so looking up
+        /// `message.id` directly misses the normal long-reply case. Non-message
+        /// rows (step groups, terminal markers) inherit the preceding message
+        /// so `HostAgentWorkspace.select` can page in their history window.
+        private func rebuildRowMessageIndex(messages: [PersistedMessage], eventsByRun: [UUID: [RunEventRecord]]) {
+            rowMessageIDs.removeAll(keepingCapacity: true)
+            for message in messages where message.role == "assistant" {
+                guard let rowID = ThreadTimelineMessageLocation.rowID(
+                    for: message.id, items: items, messages: messages, eventsByRun: eventsByRun
+                ), rowMessageIDs[rowID] == nil else { continue }
+                rowMessageIDs[rowID] = message.id
+            }
+            var lastMessageID: UUID?
+            for item in items {
+                if case .userMessage(let message) = item {
+                    lastMessageID = message.id
+                    rowMessageIDs[item.id] = message.id
+                } else if let id = rowMessageIDs[item.id] {
+                    lastMessageID = id
+                } else {
+                    rowMessageIDs[item.id] = lastMessageID
+                }
+            }
+        }
+        #endif
     }
 }

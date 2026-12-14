@@ -1,6 +1,9 @@
 // FloeDocuments — bounded native Office Open XML inspection and editing.
 
 import Foundation
+#if canImport(FoundationXML)
+import FoundationXML
+#endif
 import Crypto
 import ZIPFoundation
 import FloeCore
@@ -1471,5 +1474,89 @@ enum XMLText {
             return unescape(String(opening[valueStart..<valueEnd]))
         }
         return nil
+    }
+}
+
+// Shared workbook metadata reader for the bounded document inspector and sheet tool.
+enum XLSXReadError: LocalizedError {
+    case invalidWorkbook(String)
+    case oversizedEntry(String)
+    case sheetNotFound(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidWorkbook(let detail): "Invalid .xlsx workbook: \(detail)"
+        case .oversizedEntry(let path): "Workbook entry is too large: \(path)"
+        case .sheetNotFound(let metadata): "Worksheet not found. Use an exact name from worksheets.items; no other sheet was read.\n\(metadata)"
+        }
+    }
+}
+
+struct WorkbookSheet {
+    let name: String
+    let relationshipID: String
+    let visibility: String
+}
+
+class XMLCollector: NSObject, XMLParserDelegate {
+    private var parseError: Error?
+
+    final func parse(_ data: Data) throws {
+        guard data.range(of: Data("<!DOCTYPE".utf8)) == nil else {
+            throw XLSXReadError.invalidWorkbook("DOCTYPE declarations are not allowed")
+        }
+        let parser = XMLParser(data: data)
+        parser.shouldResolveExternalEntities = false
+        parser.delegate = self
+        guard parser.parse() else {
+            throw parseError ?? parser.parserError
+                ?? XLSXReadError.invalidWorkbook("malformed XML")
+        }
+    }
+
+    func parser(_ parser: XMLParser, parseErrorOccurred parseError: Error) {
+        self.parseError = parseError
+    }
+
+    func parser(_ parser: XMLParser, validationErrorOccurred validationError: Error) {
+        self.parseError = validationError
+    }
+
+    func parser(
+        _ parser: XMLParser,
+        didStartElement elementName: String,
+        namespaceURI: String?,
+        qualifiedName qName: String?,
+        attributes attributeDict: [String: String] = [:]
+    ) {}
+
+    func parser(_ parser: XMLParser, foundCharacters string: String) {}
+
+    func parser(
+        _ parser: XMLParser,
+        didEndElement elementName: String,
+        namespaceURI: String?,
+        qualifiedName qName: String?
+    ) {}
+}
+
+final class WorkbookXMLParser: XMLCollector {
+    private(set) var sheets: [WorkbookSheet] = []
+    private(set) var invalidSheet = false
+
+    override func parser(
+        _ parser: XMLParser,
+        didStartElement elementName: String,
+        namespaceURI: String?,
+        qualifiedName qName: String?,
+        attributes attributeDict: [String: String] = [:]
+    ) {
+        guard elementName == "sheet" else { return }
+        guard let name = attributeDict["name"], !name.isEmpty,
+              let relationshipID = attributeDict["r:id"] ?? attributeDict["id"] else {
+            invalidSheet = true
+            return
+        }
+        sheets.append(WorkbookSheet(name: name, relationshipID: relationshipID, visibility: attributeDict["state"] ?? "visible"))
     }
 }

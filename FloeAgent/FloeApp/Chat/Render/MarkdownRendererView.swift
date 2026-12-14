@@ -41,6 +41,7 @@ struct MarkdownRendererView: View {
     @StateObject private var prefixCache = StreamingPrefixCache()
     #if FLOE_UNIFIED_MAC
     @Environment(\.macReadingCache) private var readingCache
+    @Environment(\.colorScheme) private var colorScheme
     #endif
 
     var body: some View {
@@ -60,9 +61,7 @@ struct MarkdownRendererView: View {
             // Reuse the actual AST across parent/status redraws, not just
             // the SwiftUI view value. Oversized inputs remain fully rendered.
             #if FLOE_UNIFIED_MAC
-            MarkdownBlockSequenceView(blocks: readingCache?.blocks(source) {
-                Self.displayBlocks(prefixCache.parser.blocks(for: source))
-            } ?? Self.displayBlocks(prefixCache.parser.blocks(for: source)))
+            MarkdownBlockSequenceView(blocks: settledBlocks())
             #else
             MarkdownBlockSequenceView(blocks: prefixCache.parser.blocks(for: source))
             #endif
@@ -70,13 +69,34 @@ struct MarkdownRendererView: View {
     }
 
     #if FLOE_UNIFIED_MAC
+    /// Immediate settled rendering: a prepared/prewarmed AST (including one
+    /// produced off-main during streaming or history prewarm) is used
+    /// synchronously on a hit; a cold miss parses once now and populates the
+    /// shared store so later switches never repeat the parse.
+    private func settledBlocks() -> [MarkdownBlock] {
+        if let readingCache {
+            return readingCache.blocks(source) {
+                Self.displayBlocks(prefixCache.parser.blocks(for: source))
+            }
+        }
+        if let prepared = MacMarkupPreparedStore.shared.cachedDocument(for: source) {
+            return prepared
+        }
+        let blocks = Self.displayBlocks(prefixCache.parser.blocks(for: source))
+        MacMarkupPreparedStore.shared.storeDocument(blocks, for: source)
+        return blocks
+    }
+
     /// Each selectable Text creates its own AppKit selection/layout machinery.
     /// Batch adjacent short paragraphs without flattening their inline styling.
-    /// Use only for settled documents. Streaming keeps its stable block IDs
-    /// so the changing tail never forces preceding paragraphs to be laid out.
-    static func displayBlocks(_ source: [MarkdownBlock]) -> [MarkdownBlock] {
+    /// The streaming renderer batches only complete, stable ranges and
+    /// keeps the changing tail separate.
+    /// `nonisolated` so background prewarm tasks can run the identical pass.
+    nonisolated static func displayBlocks(_ source: [MarkdownBlock]) -> [MarkdownBlock] {
         guard source.count > 1 else { return source }
         var result: [MarkdownBlock] = []
+        result.reserveCapacity(source.count)
+        let separator = AttributedString("\n\n")
         var batch = AttributedString()
         var count = 0
         func flush() {
@@ -95,7 +115,7 @@ struct MarkdownRendererView: View {
                 result.append(block)
                 continue
             }
-            if count > 0 { batch.append(AttributedString("\n\n")) }
+            if count > 0 { batch.append(separator) }
             batch.append(text)
             count += 1
             if count == 48 { flush() }
@@ -106,7 +126,11 @@ struct MarkdownRendererView: View {
     #endif
 
     private func streamingParts() -> (completed: [MarkdownBlock], tail: [MarkdownBlock]) {
-        prefixCache.parser.streamingParts(for: source)
+        #if FLOE_UNIFIED_MAC
+        return prefixCache.macStreamingParts(for: source, colorScheme: colorScheme)
+        #else
+        return prefixCache.parser.streamingParts(for: source)
+        #endif
     }
 }
 
@@ -117,50 +141,54 @@ extension EnvironmentValues {
 
 /// Only finalized formatting is reusable. Never cache live rows, tool state,
 /// permissions, or a reference back to a workspace or a message action.
+/// Backed by the shared, byte-bounded `MacMarkupPreparedStore` so history
+/// prewarm, live streaming and settled task switches share one cache instead
+/// of copying UTF-8 `Data` keys on every SwiftUI pass.
 @MainActor final class MacReadingCache {
-    private var documents: [Data: [MarkdownBlock]] = [:]
-
-    // AppKit otherwise reconstructs every attributed run and asks the system
-    // font manager for the same traits each time a long response reopens.
-    private var layouts: [AttributedString: NSAttributedString] = [:]
-    private var layoutCost = 0
-
+    /// Appearance-independent convenience retained for existing callers.
+    /// Math-bearing strings carry appearance-specific images and are formatted
+    /// directly unless the caller supplies its `colorScheme`.
     func formatted(_ source: AttributedString, make: () -> NSAttributedString) -> NSAttributedString {
-        if let layout = layouts[source] { return layout }
-        let layout = make()
-        guard layout.length <= 32_768 else { return layout }
-        if layouts.count >= 32 || layoutCost + layout.length > 128 * 1024 {
-            layouts.removeAll()
-            layoutCost = 0
+        guard !MacMarkupTextFormatter.containsMath(source) else { return make() }
+        return formatted(
+            source, font: NSFont.preferredFont(forTextStyle: .callout),
+            colorScheme: .light, make: make
+        )
+    }
+
+    func formatted(
+        _ source: AttributedString,
+        font: NSFont,
+        colorScheme: ColorScheme,
+        make: () -> NSAttributedString
+    ) -> NSAttributedString {
+        let store = MacMarkupPreparedStore.shared
+        if let cached = store.cachedFormatted(source, font: font, colorScheme: colorScheme) {
+            return cached
         }
-        layouts[source] = layout
-        layoutCost += layout.length
+        let layout = make()
+        store.storeFormatted(layout, for: source, font: font, colorScheme: colorScheme)
         return layout
     }
-    private var recent: [Data] = []
-    private var bytes = 0
 
     func blocks(_ text: String, render: () -> [MarkdownBlock]) -> [MarkdownBlock] {
-        guard text.utf8.count <= 128 * 1024 else { return render() }
-        let key = Data(text.utf8)
-        if let hit = documents[key] {
-            if recent.last != key {
-                recent.removeAll { $0 == key }
-                recent.append(key)
-            }
-            return hit
+        let store = MacMarkupPreparedStore.shared
+        if let cached = store.cachedDocument(for: text) {
+            return cached
         }
         let blocks = render()
-        guard blocks.count <= 256 else { return blocks }
-        while recent.count >= 48 || bytes + key.count > 512 * 1024 {
-            let oldest = recent.removeFirst()
-            bytes -= oldest.count
-            documents.removeValue(forKey: oldest)
-        }
-        bytes += key.count
-        recent.append(key)
-        documents[key] = blocks
+        store.storeDocument(blocks, for: text)
         return blocks
+    }
+
+    /// Optional workspace-level prewarm hooks (e.g. after loading a page of
+    /// history or before switching back to a long conversation).
+    func prewarm(_ sources: [String], colorScheme: ColorScheme = .light) {
+        MacMarkupPrewarmer.prewarm(sources, colorScheme: colorScheme)
+    }
+
+    func prewarm(_ source: String, colorScheme: ColorScheme = .light) async {
+        await MacMarkupPrewarmer.prewarm(source, colorScheme: colorScheme)
     }
 }
 #endif
@@ -170,6 +198,57 @@ extension EnvironmentValues {
 @MainActor
 private final class StreamingPrefixCache: ObservableObject {
     let parser = MarkdownBlockParseCache()
+    #if FLOE_UNIFIED_MAC
+    private var macStreaming = MacMarkdownStreamingCache()
+    private var prewarmTask: Task<Void, Never>?
+    private var lastPrewarmedBytes = 0
+
+    func macStreamingParts(
+        for source: String, colorScheme: ColorScheme
+    ) -> (completed: [MarkdownBlock], tail: [MarkdownBlock]) {
+        let parts = macStreaming.presentation(for: source)
+        scheduleSettledPrewarm(source, colorScheme: colorScheme)
+        return parts
+    }
+
+    /// Coalesced, non-publishing background preparation of the full document.
+    /// At most one task runs per view and at most once per 4 KiB of growth;
+    /// ticks arriving while a task is in flight are picked up by the next
+    /// tick after it finishes (latest-wins without cancellation thrash).
+    /// When `isStreaming` flips to false, the settled AST and plain formatted
+    /// runs are already warm.
+    private func scheduleSettledPrewarm(_ source: String, colorScheme: ColorScheme) {
+        let totalBytes = source.utf8.count
+        guard totalBytes >= 4_096,
+              totalBytes <= MacMarkupPreparedStore.maximumDocumentSourceBytes,
+              prewarmTask == nil,
+              totalBytes - lastPrewarmedBytes >= 4_096 else { return }
+        let font = NSFont.preferredFont(forTextStyle: .callout)
+        let fontName = font.fontName
+        let fontSize = font.pointSize
+        let snapshot = source
+        lastPrewarmedBytes = totalBytes
+        prewarmTask = Task { @MainActor [weak self] in
+            defer { self?.prewarmTask = nil }
+            let payload = await Task.detached(priority: .utility) {
+                MacMarkupPreparer.prepareSync(
+                    snapshot, baseFontName: fontName, baseFontSize: fontSize
+                )
+            }.value
+            guard !Task.isCancelled else { return }
+            let store = MacMarkupPreparedStore.shared
+            store.storeDocument(payload.blocks, for: snapshot)
+            for (text, rendered) in payload.plainFormatted {
+                store.storeFormatted(
+                    rendered.value, for: text, font: font, colorScheme: colorScheme
+                )
+            }
+            if !payload.mathBlocks.isEmpty {
+                MacMarkupPreparer.commitMath(payload, colorScheme: colorScheme)
+            }
+        }
+    }
+    #endif
 }
 
 /// A vertical stack of rendered blocks. Recursive: quotes and list
@@ -181,8 +260,11 @@ struct MarkdownBlockSequenceView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                MarkdownBlockView(block: block)
+            // Index identity matches the former `enumerated()` offset IDs
+            // without allocating/copying an array of every MarkdownBlock on
+            // each SwiftUI reconciliation pass.
+            ForEach(blocks.indices, id: \.self) { index in
+                MarkdownBlockView(block: blocks[index])
                     .transition(animateInsertions && !reduceMotion ? .opacity.combined(with: .offset(y: 4)) : .identity)
             }
         }

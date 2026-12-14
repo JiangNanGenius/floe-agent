@@ -95,8 +95,6 @@ struct MacWorkspaceRootView: View {
     @State private var showTerminalError = false
     @State private var taskPermissions: MacTaskPermissionsPresentation?
     @State private var taskSchedule: MacTaskSchedulePresentation?
-    @State private var contextUsage: ThreadUsageSummary?
-    @State private var showsContextUsage = false
     @State private var browserExpanded = false
     @State private var compactDetail = false
     @State private var inspectorWidth: CGFloat = 340
@@ -168,7 +166,14 @@ struct MacWorkspaceRootView: View {
         .onChange(of: workspace.draftSelectionID) { _, selection in
             if taskPermissions?.id != selection { taskPermissions = nil }
         }
-        .onChange(of: workspace.notificationTaskID, initial: true) { _, _ in openNotifiedTask() }
+        .onChange(of: workspace.sourceReveal?.id, initial: true) { _, _ in
+            guard let hit = workspace.sourceReveal, let task = hit.conversationID, let message = hit.messageID,
+                  canSelectTask, workspace.conversations.contains(where: { $0.id == task && $0.isVisibleInOrdinaryList }) else { return }
+            workspace.sourceReveal = nil
+            searchResultTarget = (task,message)
+            openTask(task)
+        }
+        .onReceive(workspace.taskNavigationRequests.compactMap { $0 }) { _ in openNotifiedTask() }
         .onChange(of: workspace.windowCommand?.id, initial: true) {
             guard let command = workspace.windowCommand else { return }
             workspace.windowCommand = nil
@@ -257,8 +262,6 @@ struct MacWorkspaceRootView: View {
             if newDestination == nil { destination = .taskCenter }
             if !showsTask { inspector = nil }
             if let owner = inspector?.ownerID, owner != visibleTaskOwner { closeInspector() }
-            showsContextUsage = false
-            contextUsage = nil
             guard remembersFileRoot else { return }
             if case .conversation(let id) = newDestination { lastConversation = id.uuidString }
             if case .newTask = newDestination { lastConversation = "" }
@@ -550,7 +553,7 @@ struct MacWorkspaceRootView: View {
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
                         sidebarNavigation.id("sidebar.navigation")
                         Divider().padding(.horizontal, 14)
                         sidebarHistory
@@ -811,6 +814,7 @@ struct MacWorkspaceRootView: View {
         let font: Font = if case .conversation = route { .callout } else { .body }
         return Button {
             if case .newTask(let projectID) = route { startNewTask(in: projectID) }
+            else if case .conversation(let id) = route { openTask(id) }
             else { destination = route }
         } label: {
             HStack(spacing: 6) {
@@ -1219,22 +1223,7 @@ struct MacWorkspaceRootView: View {
                 .accessibilityIdentifier("workspace.inspector.menu")
             }
             if let id = destinationConversationID, !inspectorTakesDetail, workspace.hasContextWindow(for: id) {
-                Button {
-                    showsContextUsage.toggle()
-                } label: {
-                    ContextUsageRing(fraction: contextUsage?.contextFraction ?? 0)
-                        .frame(width: FloeTheme.minimumTarget, height: FloeTheme.minimumTarget)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("chat.thread_detail_view.context_window")
-                .help("chat.thread_detail_view.context_window")
-                .popover(isPresented: $showsContextUsage) {
-                    Group {
-                        if let contextUsage { ContextUsageDetails(summary: contextUsage) }
-                        else { ProgressView().padding() }
-                    }
-                    .task(id: workspace.transcriptLiveRunID) { contextUsage = await workspace.contextUsage(for: id) }
-                }
+                MacContextUsageView(workspace: workspace, conversationID: id)
             }
             if case .conversation = destination, !inspectorTakesDetail {
                 Button(action: findInActiveView) {
@@ -1300,7 +1289,13 @@ struct MacWorkspaceRootView: View {
     @ViewBuilder private var detail: some View {
         switch destination {
         case .newTask, .conversation:
-            if !workspace.isReady || destinationConversationID == workspace.selectedID {
+            // Mount the task only when its messages, model, policy and pending
+            // questions belong to the same completed selection. Avoid laying
+            // out an empty composer followed by the full transcript.
+            // A live run already owns a stream. Prepare its read-only viewport
+            // during hydration; the composer is still gated by isLoadingHistory.
+            if !workspace.isReady || (destinationConversationID == workspace.selectedID &&
+                (!workspace.isLoadingHistory || workspace.isSending || workspace.previewSelection == workspace.draftSelectionID)) {
                 let draftOwner = destinationConversationID ?? workspace.attachmentOwnerID
                 VStack(spacing: 0) {
                     if draftStore.exceedsCapacity(draftOwner) {
@@ -1348,6 +1343,11 @@ struct MacWorkspaceRootView: View {
                 }
             } else {
                 ProgressView("host.chat.opening")
+                    .task(id: workspace.draftSelectionID) {
+                        let token = workspace.draftSelectionID
+                        do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+                        workspace.revealLoadingTranscript(selection: token)
+                    }
             }
         case .temporary:
             MacTemporaryChatView(model: temporaryChat, provider: workspace.composerProvider, search: workspace.webSearch.access,
@@ -1686,7 +1686,9 @@ struct MacWorkspaceRootView: View {
     }
 
     private func openTask(_ id: UUID) {
-        if canSelectTask || workspace.selectedID == id { destination = .conversation(id) }
+        guard canSelectTask || workspace.selectedID == id else { return }
+        workspace.navigate(to: id)
+        destination = .conversation(id)
     }
 
     private func openNotifiedTask() {

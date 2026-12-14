@@ -6,6 +6,11 @@ import SwiftUI
 struct ThreadTranscriptLayout {
     let viewportFrame: CGRect
     let earlierActivityDemand: UInt64
+    #if FLOE_UNIFIED_MAC
+    /// Reports a realized row's global frame into the viewport's reference-only
+    /// reading tracker. Storage-only: never rebuilds the timeline per frame.
+    var readingRowFrame: ((String, CGRect) -> Void)? = nil
+    #endif
 }
 
 /// A new token also makes a second jump to the same row actionable.
@@ -23,6 +28,44 @@ struct ThreadTranscriptUpdates: Equatable {
     var latestRowID: String? = nil
 }
 
+#if FLOE_UNIFIED_MAC
+/// Pixel-accurate Mac reading position inside one conversation. `rowOffset` is
+/// the distance from the anchor row's top edge to the viewport's top edge
+/// (positive when scrolled into a long row; negative inside row spacing).
+/// `messageID` lets the host reload the right history window when the anchor
+/// is older than the latest page.
+struct ThreadTranscriptReadingAnchor: Equatable {
+    var rowID: String
+    var messageID: UUID?
+    let rowOffset: CGFloat
+    let contentOffsetY: CGFloat
+}
+
+enum ThreadTranscriptReadingTarget: Equatable {
+    case latest
+    case anchor(ThreadTranscriptReadingAnchor)
+}
+
+/// A new token makes returning to the same reading position actionable again.
+struct ThreadTranscriptReadingRequest: Equatable {
+    var id = UUID()
+    let target: ThreadTranscriptReadingTarget
+}
+
+/// Lets the host read the live scroll anchor synchronously (e.g. before
+/// disappearing or when entering in-chat find) without observing scroll frames.
+@MainActor
+final class ThreadTranscriptReadingCapture {
+    var currentAnchor: (() -> ThreadTranscriptReadingAnchor?)?
+    var isNearLatestEdge: (() -> Bool)?
+    var hasUserScroll: (() -> Bool)?
+
+    func anchor() -> ThreadTranscriptReadingAnchor? { currentAnchor?() ?? nil }
+    func nearLatestEdge() -> Bool { isNearLatestEdge?() ?? false }
+    func userScrolled() -> Bool { hasUserScroll?() ?? false }
+}
+#endif
+
 /// Shared iPad and Mac message viewport. The host supplies rows and their
 /// durable identity while the viewport owns paging and the reader's position.
 struct ThreadTranscriptViewport<Rows: View>: View {
@@ -36,12 +79,19 @@ struct ThreadTranscriptViewport<Rows: View>: View {
     var maximumLineWidth: CGFloat? = nil
     #if FLOE_UNIFIED_MAC
     var readingChanged: (([String]?) -> Void)? = nil
+    var readingAnchorChanged: ((ThreadTranscriptReadingAnchor?) -> Void)? = nil
+    var readingRequest: ThreadTranscriptReadingRequest? = nil
+    var readingCapture: ThreadTranscriptReadingCapture? = nil
     // Scroll geometry changes do not need to rebuild the entire timeline.
     private final class Visibility {
         var rows: [String] = []
         var interacted = false
     }
     @State private var visibility = Visibility()
+    @State private var scrollPosition = ScrollPosition(idType: String.self)
+    @State private var tracker = ReadingTracker()
+    @State private var restoreGeneration = 0
+    @State private var settleTask: Task<Void, Never>?
     #endif
     let loadEarlier: () async -> Bool
     @ViewBuilder let rows: (ThreadTranscriptLayout) -> Rows
@@ -69,8 +119,7 @@ struct ThreadTranscriptViewport<Rows: View>: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
                         if hasEarlierMessages { earlierButton }
-                        rows(ThreadTranscriptLayout(viewportFrame: viewportFrame,
-                                                    earlierActivityDemand: activityDemand))
+                        rows(makeLayout())
                         Color.clear.frame(height: 1).id(latestAnchor)
                     }
                     #if FLOE_UNIFIED_MAC
@@ -81,6 +130,9 @@ struct ThreadTranscriptViewport<Rows: View>: View {
                     .frame(maxWidth: .infinity)
                 }
                 .accessibilityIdentifier("thread.messages.viewport")
+                #if FLOE_UNIFIED_MAC
+                .scrollPosition($scrollPosition)
+                #endif
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
                 .defaultScrollAnchor(latestFollow.followsLatest && !isUserScrolling && !searchIsActive ? .bottom : nil,
                                      for: .sizeChanges)
@@ -94,10 +146,15 @@ struct ThreadTranscriptViewport<Rows: View>: View {
                     if phase == .interacting, old != .interacting { activityDemand &+= 1 }
                     isUserScrolling = phase == .tracking || phase == .interacting || phase == .decelerating
                     #if FLOE_UNIFIED_MAC
-                    if phase == .interacting { visibility.interacted = true }
+                    if phase == .tracking || phase == .interacting {
+                        visibility.interacted = true
+                        tracker.userScrolled = true
+                        // Direct user input always wins over an in-flight restore.
+                        restoreGeneration &+= 1
+                    }
                     if phase == .idle, visibility.interacted {
                         visibility.interacted = false
-                        readingChanged?(latestFollow.followsLatest ? nil : visibility.rows)
+                        publishReadingAnchor()
                     }
                     #endif
                     if phase == .idle { followLatest(with: proxy) }
@@ -115,13 +172,29 @@ struct ThreadTranscriptViewport<Rows: View>: View {
                     // A queue panel or a larger composer can shrink the viewport
                     // without changing the content height.
                     if old.latestOffset != new.latestOffset { followLatest(with: proxy) }
+                    #if FLOE_UNIFIED_MAC
+                    tracker.offset = new.offset
+                    tracker.bottomDistance = new.bottomDistance
+                    if scrollPosition.isPositionedByUser {
+                        tracker.userScrolled = true
+                        scheduleSettledPublish()
+                    }
+                    #endif
                 }
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { viewportFrame = $0 }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                    viewportFrame = $0
+                    #if FLOE_UNIFIED_MAC
+                    tracker.viewportFrame = $0
+                    #endif
+                }
 
                 if showsReturnToLatest {
                     Button {
                         latestFollow.returnToLatest()
                         #if FLOE_UNIFIED_MAC
+                        restoreGeneration &+= 1
+                        tracker.userScrolled = false
+                        readingAnchorChanged?(nil)
                         readingChanged?(nil)
                         #endif
                         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.24)) {
@@ -151,6 +224,10 @@ struct ThreadTranscriptViewport<Rows: View>: View {
             .onChange(of: updates) { _, _ in followLatest(with: proxy) }
             .task(id: jump) {
                 guard let jump else { return }
+                #if FLOE_UNIFIED_MAC
+                restoreGeneration &+= 1
+                tracker.userScrolled = false
+                #endif
                 await Task.yield()
                 guard !Task.isCancelled else { return }
                 latestFollow.pauseFollowing()
@@ -159,6 +236,39 @@ struct ThreadTranscriptViewport<Rows: View>: View {
                 }
                 showsReturnToLatest = true
             }
+            #if FLOE_UNIFIED_MAC
+            .task(id: readingRequest) {
+                guard let readingRequest else { return }
+                restoreGeneration &+= 1
+                let generation = restoreGeneration
+                settleTask?.cancel()
+                settleTask = nil
+                switch readingRequest.target {
+                case .latest:
+                    tracker.userScrolled = false
+                    latestFollow.returnToLatest()
+                    showsReturnToLatest = false
+                    await Task.yield()
+                    guard !Task.isCancelled, generation == restoreGeneration else { return }
+                    proxy.scrollTo(latestAnchor, anchor: .bottom)
+                case .anchor(let anchor):
+                    await restoreReading(anchor, generation: generation)
+                }
+            }
+            .onChange(of: searchIsActive) { _, active in
+                if active { restoreGeneration &+= 1 }
+            }
+            .onAppear {
+                readingCapture?.currentAnchor = { [tracker] in tracker.currentAnchor() }
+                readingCapture?.isNearLatestEdge = { [tracker] in (tracker.bottomDistance ?? 0) <= 48 }
+                readingCapture?.hasUserScroll = { [tracker] in tracker.userScrolled }
+            }
+            .onDisappear {
+                restoreGeneration &+= 1
+                settleTask?.cancel()
+                settleTask = nil
+            }
+            #endif
             .task(id: earlierRequest) {
                 guard earlierRequest != nil else { return }
                 let anchor = firstRowID
@@ -187,4 +297,113 @@ struct ThreadTranscriptViewport<Rows: View>: View {
         guard ready, latestFollow.followsLatest, !isUserScrolling, !searchIsActive else { return }
         proxy.scrollTo(latestAnchor, anchor: .bottom)
     }
+
+    private func makeLayout() -> ThreadTranscriptLayout {
+        #if FLOE_UNIFIED_MAC
+        return ThreadTranscriptLayout(viewportFrame: viewportFrame,
+                                      earlierActivityDemand: activityDemand,
+                                      readingRowFrame: readingRowFrameHandler)
+        #else
+        return ThreadTranscriptLayout(viewportFrame: viewportFrame,
+                                      earlierActivityDemand: activityDemand)
+        #endif
+    }
+
+    #if FLOE_UNIFIED_MAC
+    private var readingRowFrameHandler: ((String, CGRect) -> Void)? {
+        guard readingAnchorChanged != nil || readingCapture != nil else { return nil }
+        return { [tracker] id, frame in tracker.recordRow(id, frame: frame) }
+    }
+
+    private func publishReadingAnchor() {
+        let anchor = tracker.currentAnchor(followingLatest: latestFollow.followsLatest)
+        readingAnchorChanged?(anchor)
+        readingChanged?(anchor == nil ? nil : visibility.rows)
+    }
+
+    private func scheduleSettledPublish() {
+        tracker.scrollSequence &+= 1
+        guard settleTask == nil else { return }
+        settleTask = Task { @MainActor in
+            var observed = tracker.scrollSequence
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(160))
+                if Task.isCancelled || observed == tracker.scrollSequence { break }
+                observed = tracker.scrollSequence
+            }
+            settleTask = nil
+            guard !Task.isCancelled, !isUserScrolling else { return }
+            publishReadingAnchor()
+        }
+    }
+
+    /// Two-step exact restore: first realize the lazy row by identity, then
+    /// correct the pixel offset from that row's measured top edge. Runs without
+    /// animation and aborts immediately on user input, a newer request, or
+    /// view teardown.
+    private func restoreReading(_ anchor: ThreadTranscriptReadingAnchor, generation: Int) async {
+        latestFollow.pauseFollowing()
+        tracker.userScrolled = false
+        for attempt in 0..<10 {
+            guard !Task.isCancelled, generation == restoreGeneration else { return }
+            if attempt == 0 || tracker.rowFrames[anchor.rowID] == nil {
+                scrollPosition.scrollTo(id: anchor.rowID, anchor: .top)
+            }
+            await Task.yield()
+            guard !Task.isCancelled, generation == restoreGeneration else { return }
+            if let frame = tracker.rowFrames[anchor.rowID], frame.height > 0, tracker.viewportFrame.height > 0 {
+                let delta = (frame.minY - tracker.viewportFrame.minY) + anchor.rowOffset
+                if abs(delta) <= 0.5 {
+                    showsReturnToLatest = (tracker.bottomDistance ?? 0) > 48
+                    return
+                }
+                let beforeY = tracker.offset
+                scrollPosition.scrollTo(y: beforeY + delta)
+                try? await Task.sleep(for: .milliseconds(16))
+                // Stop early when the scroll view clamps at a content boundary.
+                if abs(tracker.offset - beforeY) < 0.5 { return }
+            } else {
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+        }
+    }
+
+    @MainActor
+    private final class ReadingTracker {
+        var viewportFrame: CGRect = .zero
+        var offset: CGFloat = 0
+        var bottomDistance: CGFloat?
+        var rowFrames: [String: CGRect] = [:]
+        var userScrolled = false
+        var scrollSequence: UInt64 = 0
+
+        func recordRow(_ id: String, frame: CGRect) {
+            rowFrames[id] = frame
+            if rowFrames.count > 96 {
+                let lower = viewportFrame.minY - 2_000
+                let upper = viewportFrame.maxY + 2_000
+                rowFrames = rowFrames.filter { $0.value.maxY >= lower && $0.value.minY <= upper }
+            }
+        }
+
+        func currentAnchor(followingLatest: Bool = false) -> ThreadTranscriptReadingAnchor? {
+            guard !followingLatest, viewportFrame.height > 0 else { return nil }
+            if let bottomDistance, bottomDistance <= 48 { return nil }
+            let top = viewportFrame.minY
+            // Topmost row intersecting the viewport below its top edge. When the
+            // edge sits in inter-row spacing, the next row gets a small negative
+            // offset so the exact gap is reproduced on restore.
+            let candidate = rowFrames
+                .filter { $0.value.height > 0 && $0.value.maxY > top + 1 }
+                .min { $0.value.minY < $1.value.minY }
+            guard let candidate else { return nil }
+            return ThreadTranscriptReadingAnchor(
+                rowID: candidate.key,
+                messageID: nil,
+                rowOffset: top - candidate.value.minY,
+                contentOffsetY: offset
+            )
+        }
+    }
+    #endif
 }

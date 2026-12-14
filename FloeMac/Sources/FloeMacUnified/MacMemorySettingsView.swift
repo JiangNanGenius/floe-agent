@@ -3,10 +3,12 @@
 import FloeAgentRuntime
 import FloeMacSelfCore
 import SwiftUI
+import AppKit
 
 struct MacMemorySettingsView: View {
     #if FLOE_MAC_HOST_SMOKE
     static var smokeAddFrame: CGRect?
+    static var smokeSourcesReady = false
     static var smokeEditorMounted = false
     #endif
 
@@ -49,6 +51,9 @@ struct MacMemorySettingsView: View {
                 #if FLOE_MAC_HOST_SMOKE
                 .background(MacWorkbenchButtonFrameReader { Self.smokeAddFrame = $0 })
                 #endif
+            }
+            if let library = workspace.sourceLibrary {
+                MacSourceSettings(workspace:workspace,library:library)
             }
             Section(t("已保存", "Saved")) {
                 if entries.isEmpty { Text(t("此范围暂无记忆。", "No saved memories in this scope.")).foregroundStyle(.secondary) }
@@ -267,4 +272,167 @@ private struct MacMemoryEditor: View {
     }
 
     private func t(_ chinese: String, _ english: String) -> String { MacPermissionsText.t(chinese, english) }
+}
+
+private struct MacSourceSettings: View {
+    @ObservedObject var workspace: HostAgentWorkspace
+    let library: MacSourceLibrary
+    @State private var status: MacSourceState?
+    @State private var configuring = false
+    @State private var query = ""
+    @State private var hits: [MacSourceResult] = []
+    @State private var error = false
+    @State private var busy = false
+    @State private var consent: UUID?
+    @State private var confirmClear = false
+    @State private var revision = UUID()
+    @Environment(\.dismiss) private var dismiss
+
+    private func t(_ zh:String,_ en:String) -> String { MacPermissionsText.t(zh,en) }
+    private var helper: HostAgentProvider? { workspace.selectedAuxiliary(.text) }
+    private var helperName: String {
+        guard let helper else { return t("未配置辅助文本模型","No auxiliary text model configured") }
+        return helper.displayTitle + " · " + helper.model.displayName
+    }
+
+    var body: some View {
+        Section(t("后台资料与记忆","Background sources and memory")) {
+            if let status {
+                controls(status)
+                if !status.projects.isEmpty || !status.conversations.isEmpty {
+                    search
+                }
+            } else if !error { ProgressView().controlSize(.small) }
+            if error || status?.failed == true {
+                Text(t("部分资料无法整理或已变化，请检查授权并重试。","Some sources changed or could not be indexed. Check access and retry."))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .disabled(busy)
+        .task {
+            while !Task.isCancelled {
+                await reload()
+                do { try await Task.sleep(for:.seconds(status?.running == true ? 1 : 5)) } catch { return }
+            }
+        }
+        .confirmationDialog(t("允许后台模型摘要？","Allow model summaries?"),isPresented:Binding(
+            get:{consent != nil},set:{if !$0 {consent = nil}}),titleVisibility:.visible,presenting:consent) { id in
+            Button(t("启用摘要","Enable Summaries")) {
+                guard helper?.model.id == id else { self.error = true; return }
+                perform { try await library.setSummary(model:id) }
+            }
+            Button(t("取消","Cancel"),role:.cancel) {}
+        } message: { _ in
+            Text(helperName + "\n" + t("已勾选来源的正文片段将发送给此模型，可能产生费用。候选记忆需审核后保存。","Excerpts from selected sources will be sent to this model and may incur charges. Review candidates before saving."))
+        }
+        .confirmationDialog(t("清除本机索引并暂停整理？原文件和会话将保留。","Clear the local index and pause updates? Original files and chats are kept."),isPresented:$confirmClear,titleVisibility:.visible) {
+            Button(t("清除索引","Clear Index"), role:.destructive) { perform { try await library.clear(rebuild:false) } }
+        }
+    }
+
+    @ViewBuilder private func controls(_ s: MacSourceState) -> some View {
+        DisclosureGroup(isExpanded:$configuring) {
+            owners(s)
+        } label: {
+            LabeledContent(t("管理资料来源","Manage Sources"),value:t("\(s.projects.count) 个项目 · \(s.conversations.count) 个会话","\(s.projects.count) projects · \(s.conversations.count) chats"))
+        }
+        Text(t("仅整理已勾选的来源。索引保留在本机。Agent 按任务权限检索时，片段可能发给当前模型。","Only selected sources are indexed locally. Agent retrieval follows task permissions and may send excerpts to the current model."))
+            .font(.caption).foregroundStyle(.secondary)
+        if !s.projects.isEmpty || !s.conversations.isEmpty || s.indexed > 0 {
+            Toggle(t("自动整理","Automatic updates"),isOn:Binding(get:{!s.paused},set:{ v in perform { try await library.pause(!v) } }))
+            Toggle(t("使用辅助模型生成摘要","Summarize with auxiliary model"),isOn:Binding(get:{s.model != nil},set:{ v in
+                if v { consent = helper?.model.id }
+                else { perform { try await library.setSummary(model:nil) } }
+            })).disabled(helper == nil && s.model == nil)
+            Text(s.model != nil && s.model != helper?.model.id ? t("等待已授权的模型。更换模型请重新开启摘要。","Waiting for the approved model. Re-enable summaries to change models.") : helperName)
+                .font(.caption).foregroundStyle(.secondary)
+            LabeledContent(t("已整理资料","Indexed sources"),value:s.indexed.formatted())
+            if s.model != nil { LabeledContent(t("等待摘要","Pending summaries"),value:s.pending.formatted()) }
+            if s.unavailable > 0 { LabeledContent(t("暂不可用","Unavailable"),value:s.unavailable.formatted()) }
+            if let last = s.last { LabeledContent(t("最近整理","Last update"),value:last.formatted()) }
+            Text(s.semanticModel == nil ? t("使用本机文字和文件名检索","Local text and filename search") :
+                    s.semanticChinese ? t("本机语义检索已就绪","Local semantic search ready") : t("中文查询保留文字检索","Text fallback for Chinese queries"))
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                if s.running { ProgressView().controlSize(.small) }
+                Button(t("立即整理","Update Now")) { perform { await library.refresh() } }.disabled(s.running || s.paused)
+                Button(t("重建并继续","Rebuild and Resume")) { perform { try await library.clear(rebuild:true) } }
+                Button(t("清除索引","Clear Index")) { confirmClear = true }
+            }
+        }
+    }
+    private func owners(_ s: MacSourceState) -> some View {
+        let projects = workspace.workspaces.filter { $0.kind == .project }
+        let chats = workspace.conversations.filter { $0.isVisibleInOrdinaryList }
+        return ScrollView {
+            LazyVStack(alignment:.leading) {
+                Text(t("项目文件","Project files")).font(.headline)
+                ForEach(projects) { item in owner(item.name,item.id,.project,s.projects.contains(item.id)) }
+                ForEach(Array(s.projects.subtracting(projects.map(\.id))),id:\.self) { owner(t("已失效项目","Unavailable project"),$0,.project,true) }
+                Divider()
+                Text(t("普通会话","Ordinary conversations")).font(.headline)
+                ForEach(chats) { item in owner(item.title,item.id,.conversation,s.conversations.contains(item.id)) }
+                ForEach(Array(s.conversations.subtracting(chats.map(\.id))),id:\.self) { owner(t("已隐藏或已移除的会话","Hidden or removed chat"),$0,.conversation,true) }
+            }.padding(4)
+        }.frame(height:190)
+    }
+    private func owner(_ title:String,_ id:UUID,_ kind:MacSourceOwner,_ selected:Bool) -> some View {
+        Toggle(title,isOn:Binding(get:{selected},set:{ value in perform { try await library.setOwner(id,kind:kind,enabled:value) } }))
+            .toggleStyle(.checkbox).lineLimit(1).help(title)
+    }
+    private var search: some View {
+        VStack(alignment:.leading) {
+            TextField(t("搜索本机资料","Search local sources"),text:$query)
+                .textFieldStyle(.roundedBorder)
+                .task(id:query) {
+                    let token = revision, text = query
+                    hits = []
+                    guard !text.isEmpty else { return }
+                    do {
+                        try await Task.sleep(for:.milliseconds(250))
+                        let result = try await library.search(text)
+                        guard !Task.isCancelled, token == revision else { return }
+                        hits = result
+                    } catch { if !Task.isCancelled { self.error = true } }
+                }
+            ForEach(hits) { hit in
+                Button { reveal(hit) } label: {
+                    VStack(alignment:.leading) {
+                        Label(hit.title,systemImage:hit.conversationID == nil ? "doc" : "bubble.left").lineLimit(1)
+                        Text(hit.excerpt).lineLimit(2).font(.caption).foregroundStyle(.secondary)
+                    }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+            }
+        }
+    }
+    private func reveal(_ hit:MacSourceResult) {
+        perform {
+            let relative = try await library.validate(hit)
+            if let task = hit.conversationID {
+                guard workspace.conversations.contains(where: { $0.id == task && $0.isVisibleInOrdinaryList }) else { throw CocoaError(.fileReadNoSuchFile) }
+                workspace.sourceReveal = hit
+                dismiss()
+            } else {
+                let url = try await library.fileLocation(hit,relative:relative)
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            }
+        }
+    }
+    private func reload() async {
+        do {
+            status = try await library.state()
+            #if FLOE_MAC_HOST_SMOKE
+            MacMemorySettingsView.smokeSourcesReady = true
+            #endif
+        }
+        catch { if !Task.isCancelled { self.error = true } }
+    }
+    private func perform(_ action:@escaping @MainActor () async throws -> Void) {
+        guard !busy else { return }
+        busy = true; error = false; revision = UUID(); hits = []; query = ""
+        Task {
+            do { try await action() } catch { self.error = true }
+            await reload(); busy = false
+        }
+    }
 }

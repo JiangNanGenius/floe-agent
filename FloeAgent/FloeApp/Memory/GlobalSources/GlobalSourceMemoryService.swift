@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-#if canImport(UIKit)
+#if canImport(UIKit) || FLOE_MAC_SOURCE_INDEX
 import Foundation
 import FloeCore
 import FloeAgentRuntime
@@ -61,6 +61,19 @@ actor GlobalSourceMemoryService {
         #endif
         return value
     }
+    #if FLOE_MAC_SOURCE_INDEX
+    // The Mac host owns a single cancellable task; no second scheduler in Bridge.
+    private(set) var passFailed = false
+    func refreshMacIndex() async throws {
+        try await prepareIfNeeded()
+        try Task.checkCancellation()
+        stopped = false
+        passFailed = false
+        await runPass()
+        try Task.checkCancellation()
+        if passFailed { throw GlobalSourceJobError.unavailable }
+    }
+    #endif
     private var runningPass = false
     private func runPass() async {
         guard !runningPass, !stopped else { return }; runningPass = true; defer { runningPass = false }
@@ -73,9 +86,11 @@ actor GlobalSourceMemoryService {
                 var unavailableOwners = Set<String>()
                 do {
                     repeat {
+                        try Task.checkCancellation()
                         let page = try await provider.inventory(cursor: cursor, limit: 64)
                         unavailableOwners.formUnion(page.unavailableOwners)
                         for descriptor in page.sources {
+                            try Task.checkCancellation()
                             guard descriptor.providerID == provider.id, !descriptor.id.isEmpty, !descriptor.ownerID.isEmpty else { continue }
                             if try await index.isExcluded(descriptor.id) { _ = try await index.touch(descriptor, token: token); continue }
                             let changed = try await index.touch(descriptor, token: token)
@@ -95,23 +110,56 @@ actor GlobalSourceMemoryService {
                                         }
                                     }
                                 }
-                                try await index.replace(snapshot, chunks: chunks, seenToken: token, queueSummary: changed)
-                            } catch { try? await index.removeSource(descriptor.id) }
+                                try Task.checkCancellation()
+                                #if FLOE_MAC_SOURCE_INDEX
+                                let queueSummary = changed && snapshot.source.availability == .available
+                                #else
+                                let queueSummary = changed
+                                #endif
+                                try await index.replace(snapshot, chunks: chunks, seenToken: token, queueSummary: queueSummary)
+                            } catch {
+                                try Task.checkCancellation()
+                                #if FLOE_MAC_SOURCE_INDEX
+                                passFailed = true
+                                #else
+                                try? await index.removeSource(descriptor.id)
+                                #endif
+                            }
                         }
                         cursor = page.nextCursor; pages += 1
                         guard pages < 10_000 else { throw GlobalSourceJobError.unavailable }
                         await Task.yield()
                     } while cursor != nil
                     // A failed/incomplete inventory never implies that unseen sources were deleted.
+                    #if FLOE_MAC_SOURCE_INDEX
+                    if !unavailableOwners.isEmpty { passFailed = true }
+                    #endif
                     try await index.markMissing(provider: provider.id, seenToken: token, unavailableOwners: unavailableOwners)
-                } catch { continue }
+                } catch {
+                    try Task.checkCancellation()
+                    #if FLOE_MAC_SOURCE_INDEX
+                    passFailed = true
+                    #endif
+                    continue
+                }
             }
+            try Task.checkCancellation()
+            #if !FLOE_MAC_SOURCE_INDEX
             await refreshMemoryVectors()
+            #endif
+            #if FLOE_MAC_SOURCE_INDEX
+            if try await index.macSummaryEnabled() { await processSummaryJobs(localEnabled: false) }
+            #else
             await processSummaryJobs(localEnabled: control.localText)
+            #endif
             try await memories.maintainMemoryLifecycle()
             lastPass = Date()
             try? await maintenance?.run()
-        } catch { /* Retry through the durable queue; no raw text or credentials enter logs. */ }
+        } catch {
+            #if FLOE_MAC_SOURCE_INDEX
+            passFailed = true
+            #endif
+        }
     }
     private func refreshMemoryVectors() async {
         guard let embedding else { return }
@@ -168,6 +216,7 @@ actor GlobalSourceMemoryService {
         try await prepareIfNeeded()
         guard offset >= 0, let descriptor = try await index.source(id), !(try await index.isExcluded(id)), let provider = providers[descriptor.providerID] else { throw GlobalSourceJobError.unavailable }
         let snapshot = try await provider.read(descriptor)
+        guard snapshot.source.revision == descriptor.revision, snapshot.source.id == id else { throw GlobalSourceJobError.sourceChanged }
         let body = Array(GlobalSourceTextPolicy.safeText(snapshot.text))
         guard offset <= body.count else { throw GlobalSourceJobError.unavailable }
         return .init(id: id + ":\(offset)", source: snapshot.source, excerpt: String(body[offset..<min(body.count, offset + min(8_000, max(1, limit)))]), offset: offset, score: 1, semantic: false, sourceAvailable: true)
@@ -194,6 +243,7 @@ actor GlobalSourceMemoryService {
                 }
                 // Re-read native ownership/revision after the model finishes. Imported/model text grants nothing.
                 guard try await provider.read(descriptor).source.revision == revision else { throw GlobalSourceJobError.sourceChanged }
+                try Task.checkCancellation()
                 for proposed in result.candidates.prefix(3) {
                     guard !proposed.quote.isEmpty, snapshot.text.contains(proposed.quote), proposed.quote.count <= 512,
                           !proposed.content.isEmpty, !(try await index.suppressed(proposed.content)), !(try await index.suppressed(proposed.quote)) else { continue }
@@ -205,27 +255,38 @@ actor GlobalSourceMemoryService {
                     if prior.contains(where: { GlobalSourceIndexStore.suppressionDigest($0.content) == normalized }) { continue }
                     let sourceEvidence = MemorySourceEvidence(sourceID: descriptor.id, revision: revision, ownerID: descriptor.ownerID, locator: descriptor.locator)
                     let evidence = MemoryEvidenceReference(messageID: descriptor.messageID, excerpt: proposed.quote, source: sourceEvidence)
-                    let candidate = MemoryCandidate(id: candidateID, scope: .agentGlobal, content: proposed.content,
+                    #if FLOE_MAC_SOURCE_INDEX
+                    let scope = descriptor.conversationID.map(MemoryScope.task) ?? descriptor.workspaceID.map(MemoryScope.workspace)
+                    guard let scope, try await index.macSummaryEnabled() else { continue }
+                    #else
+                    let scope = MemoryScope.agentGlobal
+                    #endif
+                    let candidate = MemoryCandidate(id: candidateID, scope: scope, content: proposed.content,
                         confidence: proposed.confidence, stability: proposed.stability, importance: proposed.importance,
                         sensitivity: proposed.sensitivity, origin: .automaticTurnReview, evidence: [evidence],
                         originConversationID: descriptor.conversationID, originWorkspaceID: descriptor.workspaceID)
                     try await index.link(memoryID: candidate.id, source: descriptor, quote: proposed.quote)
+                    try Task.checkCancellation()
+                    #if FLOE_MAC_SOURCE_INDEX
+                    _ = try await candidates.submit(candidate, modelDisposition: .pending(reason: "Review indexed source"))
+                    #else
                     _ = try await candidates.submit(candidate, modelDisposition: .activate)
+                    #endif
                 }
                 try await index.finishJob(descriptor, success: true)
             } catch GlobalSourceJobError.textModelUnavailable { try? await index.finishJob(descriptor, success: false, missingModel: true) }
             catch { try? await index.finishJob(descriptor, success: false) }
         }
     }
-    func search(_ query: String, context: GlobalSourceSearchContext) async throws -> [GlobalSourceHit] {
+    func search(_ query: String, context: GlobalSourceSearchContext, allowed: @Sendable (GlobalSourceDescriptor) -> Bool = { _ in true }) async throws -> [GlobalSourceHit] {
         try await prepareIfNeeded()
         let query = String(query.trimmingCharacters(in: .whitespacesAndNewlines).prefix(8_000))
         guard !query.isEmpty else { return [] }
-        let lexical = try await index.lexical(query)
+        let lexical = try await index.lexical(query, owners: context.owners)
         var ranked: [String: (GlobalSourceDescriptor, GlobalSourceChunk, Double, Bool)] = [:]
         for (rank, value) in lexical.enumerated() { ranked[value.1.id] = (value.0, value.1, 1 / Double(60 + rank + 1), false) }
         if let embedding {
-            let candidates = try await index.semanticCandidates(model: embedding.modelIdentifier, revision: embedding.modelRevision)
+            let candidates = try await index.semanticCandidates(model: embedding.modelIdentifier, revision: embedding.modelRevision, owners: context.owners)
             if !candidates.isEmpty, let vector = try? await embedding.embedding(for: query) {
                 let ordered = candidates.compactMap { source, chunk -> (GlobalSourceDescriptor, GlobalSourceChunk, Double)? in
                     guard let stored = chunk.vector, let similarity = MemoryVectorMath.cosineSimilarity(vector, stored), similarity > 0.2 else { return nil }
@@ -246,8 +307,13 @@ actor GlobalSourceMemoryService {
         }
         var result = [GlobalSourceHit]()
         for (source, chunk, score, semantic) in ordered {
-            guard result.count < min(20, max(1, context.limit)), let provider = providers[source.providerID],
-                  !(try await index.isExcluded(source.id)), await provider.isAccessible(source) else { continue }
+            guard result.count < min(20, max(1, context.limit)) else { break }
+            try Task.checkCancellation()
+            guard allowed(source), let provider = providers[source.providerID],
+                  !(try await index.isExcluded(source.id)) else { continue }
+            #if !FLOE_MAC_SOURCE_INDEX
+            guard await provider.isAccessible(source) else { continue }
+            #endif
             guard let current = try? await provider.read(source), current.source.revision == chunk.revision,
                   GlobalSourceTextPolicy.safeText(current.text).contains(chunk.text) else { continue }
             result.append(.init(id: chunk.id, source: source, excerpt: String(chunk.text.prefix(1_400)), offset: chunk.offset, score: score, semantic: semantic, sourceAvailable: true))

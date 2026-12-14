@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-#if canImport(UIKit)
+#if canImport(UIKit) || FLOE_MAC_SOURCE_INDEX
 import Foundation
 import GRDB
 import FloePersistence

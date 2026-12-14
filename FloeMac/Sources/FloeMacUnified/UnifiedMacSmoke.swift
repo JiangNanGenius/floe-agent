@@ -18,6 +18,7 @@ import FloeMacBridgeProtocol
 import FloeMacToolbox
 import FloeMarkdown
 import FloeModels
+import FloeSecurity
 import FloePersistence
 import FloeProviders
 import FloeTools
@@ -1871,6 +1872,24 @@ final class UnifiedMacSmoke {
         }
 
         let loaded = agent.messages.count
+        let indexWorkload = ProcessInfo.processInfo.environment["FLOE_SMOKE_SOURCE_INDEX"] == "1"
+        var indexedCount = 0
+        var indexOverlap = false
+        if indexWorkload {
+            guard let library = agent.sourceLibrary else { finish(["indexMissing":true]); return }
+            do {
+                try await library.setOwner(historyID, kind: .conversation, enabled: true)
+                await library.waitForRefresh()
+                let status = try await library.state()
+                indexedCount = status.indexed
+                let hits = try await library.search("Fixture history")
+                guard !status.failed, status.model == nil, indexedCount >= 600,
+                      hits.first?.conversationID == historyID else {
+                    finish(["indexed":indexedCount,"hits":hits.count,"failed":status.failed]); return
+                }
+                try await library.clear(rebuild: true)
+            } catch { finish(["indexError":String(describing:error)]); return }
+        }
         agent.verifyAgentAnswers = false
         guard loaded == 602, !agent.hasEarlierMessages,
               agent.startNamedAgentFixture("Stream the history fixture.", modelID: "performance-history",
@@ -1939,6 +1958,12 @@ final class UnifiedMacSmoke {
         let savedOther = (try? await agent.transcript(conversationID: otherID).last)?.content ?? ""
         // Measure the actual navigation path, including SwiftUI reconciliation and
         // restoration of the editable draft. Keep probes separate from streaming.
+        if indexWorkload, let library = agent.sourceLibrary {
+            do {
+                try await library.clear(rebuild: true)
+                indexOverlap = try await library.state().running
+            } catch { finish(["indexError":String(describing:error)]); return }
+        }
         let readsBeforeSwitch = MacWorkspaceRootView.smokeBodyReads
         var switchTimes: [Double] = []
         var switchGaps: [Double] = []
@@ -2057,7 +2082,13 @@ final class UnifiedMacSmoke {
             return MarkdownMathImageCache.image(for: math, size: 14, scheme: .dark) != nil
         }
         let sorted = mainGaps.sorted()
-        finish(["mathOK": mathOK, "displayOK": displayOK, "tenOwners": tenOwners, "restoredPosition": restoredPosition, "layoutOK": layoutOK, "groupingOK": groupingOK, "switchRootReads": switchRootReads, "switchSeconds": switchTimes, "switchMainP95Seconds": switchP95,
+        if indexWorkload, let library = agent.sourceLibrary {
+            await library.waitForRefresh()
+            guard let status = try? await library.state(), !status.failed, status.indexed >= indexedCount else {
+                finish(["indexRebuildFailed":true]); return
+            }
+        }
+        finish(["indexed": indexedCount, "indexOverlap": indexOverlap, "mathOK": mathOK, "displayOK": displayOK, "tenOwners": tenOwners, "restoredPosition": restoredPosition, "layoutOK": layoutOK, "groupingOK": groupingOK, "switchRootReads": switchRootReads, "switchSeconds": switchTimes, "switchMainP95Seconds": switchP95,
                 "switchMainMaxSeconds": switchGaps.last ?? 0, "selectionOK": selectionOK, "latestWins": latestWins,
                 "reopenedAndSwitched": switched, "editing": editing, "historyRows": loaded, "streamUpdates": textUpdates, "renderedUpdates": renderedUpdates,
                 "workspaceChangesDuringStream": workspaceChanges,
@@ -3053,6 +3084,21 @@ final class UnifiedMacSmoke {
                 try await library.resolveReview(id: pending.id, keep: true)
                 return try await library.list(scope: .userProfile, cursor: nil).entries.contains { $0.id == pending.id }
             }
+            for name in ["memory.search", "memory.sources.read"] {
+                let call = try ToolCall(id: UUID().uuidString, toolName: name,
+                    argumentsJSON: Data(#"{"allSources":true,"query":"fixture"}"#.utf8), scope: .local)
+                let action = ProposedAction(toolCall: call, riskLabels: [], userGoal: "Compare sources", hostAndPathScope: .local)
+                for mode in [TaskApprovalMode.ask, .automatic, .fullAccess] {
+                    let base = MacTaskApprovalPolicy.make(mode: mode, reviewer: nil, primaryIsOnDevice: false, isOffline: false)
+                    let policy = MacMemoryApprovalPolicy(base: MacNativeCommandPolicy(mode: mode, base: base))
+                    let decision = try await policy.decide(action)
+                    switch (mode, decision) {
+                    case (.ask, .escalateToHuman), (.automatic, .escalateToHuman), (.fullAccess, .allow): break
+                    default: finish(["sourceApproval": false]); return
+                    }
+                }
+            }
+            MacMemorySettingsView.smokeSourcesReady = false
             model.openSettings(.memories)
             var shown = false
             var pressed = false
@@ -3060,7 +3106,7 @@ final class UnifiedMacSmoke {
             let deadline = ContinuousClock.now + .seconds(4)
             while ContinuousClock.now < deadline {
                 if let window = model.smokeAgentSettingsSheet, let content = window.contentView,
-                   let frame = MacMemorySettingsView.smokeAddFrame, !frame.isEmpty {
+                   let frame = MacMemorySettingsView.smokeAddFrame, !frame.isEmpty, MacMemorySettingsView.smokeSourcesReady {
                     shown = model.settingsPane == .memories
                     capture(content, extension: "memory-settings.png")
                     pressed = pressAccessibilityButton(content, id: "settings.memory.add")
@@ -3075,7 +3121,7 @@ final class UnifiedMacSmoke {
                 try await Task.sleep(for: .milliseconds(40))
             }
             model.closeSettingsWindow()
-            finish(["savedInWorkbenchStore": saved, "memorySettingsShown": shown, "openedMemoryEditor": editor])
+            finish(["sourceApproval":true, "sourcesShown":MacMemorySettingsView.smokeSourcesReady, "savedInWorkbenchStore": saved, "memorySettingsShown": shown, "openedMemoryEditor": editor])
         } catch {
             finish(["memorySettingsShown": false])
         }

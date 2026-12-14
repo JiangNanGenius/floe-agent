@@ -446,7 +446,27 @@ final class HostAgentWorkspace: ObservableObject {
     @Published var windowCommand: WindowCommand?
     @Published var isSettingsPresented = false
     @Published var windowShowsTask = false
-    @Published var notificationTaskID: UUID?
+    // Selection requests have a single consumer. Do not invalidate every pane
+    // for both setting and clearing the transient notification.
+    let taskNavigationRequests = CurrentValueSubject<UUID?, Never>(nil)
+    var notificationTaskID: UUID? {
+        get { taskNavigationRequests.value }
+        set { taskNavigationRequests.send(newValue) }
+    }
+    let recentTranscripts = MacThreadTranscript.RecentProjections()
+    private var navigation: Task<Void, Never>?
+    func navigate(to id: UUID) {
+        guard isReady, !isTerminating, !isAcceptingPlan, selectedID != id,
+              let runtime, let release = admit() else { return }
+        navigation?.cancel()
+        if !stagedAttachments.isEmpty { clearStagedAttachments() }
+        let selection = resetTaskSelection(to: id)
+        navigation = Task { @MainActor [weak self] in
+            defer { release() }
+            guard let self, historySelection == selection, !Task.isCancelled else { return }
+            await finishSelection(id, selection: selection, runtime: runtime)
+        }
+    }
     var endTaskTerminal: ((UUID) async -> Bool)?
     var draftSelectionID: UUID { historySelection }
     private(set) var previewSelection: UUID?
@@ -980,7 +1000,12 @@ final class HostAgentWorkspace: ObservableObject {
     #endif
     @Published private(set) var modelName: String?
     @Published private(set) var conversations: [ConversationRecord] = [] {
-        didSet { sidebarCache = nil }
+        didSet {
+            sidebarCache = nil
+            #if FLOE_UNIFIED_MAC
+            recentTranscripts.keep(Set(conversations.map(\.id)))
+            #endif
+        }
     }
     @Published private(set) var recentTaskRuns: [UUID: RunRecord] = [:]
     @Published private(set) var taskRunLookupFailed = false
@@ -995,20 +1020,30 @@ final class HostAgentWorkspace: ObservableObject {
     #if FLOE_UNIFIED_MAC
     @Published private(set) var admittedDraftID: UUID?
     let readingCache = MacReadingCache()
-    private var readingPositions: [(owner: UUID, message: UUID)] = []
+    private var readingAnchors: [(owner: UUID, anchor: ThreadTranscriptReadingAnchor)] = []
 
     func readingPosition(in owner: UUID) -> UUID? {
-        readingPositions.last { $0.owner == owner }?.message
+        readingAnchor(in: owner)?.messageID
+    }
+
+    func readingAnchor(in owner: UUID) -> ThreadTranscriptReadingAnchor? {
+        readingAnchors.last(where: { $0.owner == owner })?.anchor
+    }
+
+    func rememberReadingAnchor(_ anchor: ThreadTranscriptReadingAnchor?, in owner: UUID, selection: UUID) {
+        guard selectedID == owner, selection == historySelection, !isLoadingHistory,
+              readingAnchor(in: owner) != anchor else { return }
+        readingAnchors.removeAll { $0.owner == owner }
+        if let anchor {
+            if readingAnchors.count >= 10 { readingAnchors.removeFirst() }
+            readingAnchors.append((owner,anchor))
+        }
     }
 
     func rememberReadingPosition(_ message: UUID?, in owner: UUID, selection: UUID) {
-        guard selectedID == owner, selection == historySelection, !isLoadingHistory,
-              readingPosition(in: owner) != message else { return }
-        readingPositions.removeAll { $0.owner == owner }
-        if let message {
-            if readingPositions.count >= 10 { readingPositions.removeFirst() }
-            readingPositions.append((owner, message))
-        }
+        rememberReadingAnchor(message.map {
+            ThreadTranscriptReadingAnchor(rowID: "", messageID: $0, rowOffset: 0, contentOffsetY: 0)
+        }, in: owner, selection: selection)
     }
 
     private let transcriptPager = ThreadHistoryPager()
@@ -1164,6 +1199,10 @@ final class HostAgentWorkspace: ObservableObject {
     private let admitWork: AdmitWork
     var loadAttachmentDraft: ((UUID?) -> [AttachmentRef])?
     var saveAttachmentDraft: ((UUID?, [AttachmentRef]) -> Void)?
+    #if FLOE_UNIFIED_MAC
+    private(set) var sourceLibrary: MacSourceLibrary?
+    @Published var sourceReveal: MacSourceResult?
+    #endif
     private var runtime: FloeMacSelfRuntime?
     /// Owned background project subagents (shared iOS v1.8.57 delegation on
     /// Mac). One controller for the workspace; every project Agent/Goal run
@@ -1247,6 +1286,13 @@ final class HostAgentWorkspace: ObservableObject {
             guard let runtime else { return }
             try await runtime.bootstrap()
             #if FLOE_UNIFIED_MAC
+            if let library = try? await runtime.sourceIndex() {
+                sourceLibrary = library
+                try? await library.start { @MainActor [weak self] in
+                    guard let self, self.isReady, !self.isTerminating else { return nil }
+                    return self.selectedAuxiliary(.text)?.binding()
+                }
+            }
             await MacScopedToolGrants.shared.bindHostStorage(MacSQLiteScopedToolGrantPersistence(
                 try await runtime.workspaceApprovalRecords()
             ))
@@ -1706,6 +1752,10 @@ final class HostAgentWorkspace: ObservableObject {
         defer { release() }
         let selection = resetTaskSelection(to: id)
         guard let id else { return }
+        await finishSelection(id, selection: selection, runtime: runtime)
+    }
+
+    private func finishSelection(_ id: UUID, selection: UUID, runtime: FloeMacSelfRuntime) async {
         if let handle = liveRuns[id]?.handle { await updateLiveRun(handle) }
         defer {
             if historySelection == selection, isLoadingHistory {
@@ -1722,6 +1772,8 @@ final class HostAgentWorkspace: ObservableObject {
             async let readPolicy = runtime.taskPolicy(conversationID: id)
             async let planning = Self.readPlanning(conversationID: id, runtime: runtime)
             try await refreshTranscript(for: id, runtime: runtime)
+            try fence.guardCurrent()
+            readingCache.prewarm(messages.suffix(12).compactMap { $0.role == "assistant" ? $0.content : nil })
             if let anchor = readingPosition(in: id), !messages.contains(where: { $0.id == anchor }),
                let window = try? await runtime.conversationMessageWindow(conversationID: id, around: anchor) {
                 try fence.guardCurrent()
@@ -2865,32 +2917,100 @@ final class HostAgentWorkspace: ObservableObject {
         try await runtime?.isCompletedScheduleRun(id) == true
     }
 
+    /// Exact run/model target for the independent context-usage observer.
+    /// `selection` is the `historySelection` fence at read time so a late
+    /// result from a replaced conversation selection is discarded.
+    struct ContextUsageTarget: Equatable, Sendable {
+        let conversationID: UUID
+        let runID: UUID?
+        let modelID: UUID?
+        let modelName: String?
+        let contextWindowTokens: Int
+        let isRunning: Bool
+        let selection: UUID
+    }
+
+    struct ContextUsageSession {
+        let target: ContextUsageTarget
+        let handle: FloeMacSelfSessionHandle?
+    }
+
     private func contextModel(for id: UUID) -> ModelProfile? {
         guard selectedID == id else { return nil }
-        let lastRun = transcriptRuns.max { $0.startedAt < $1.startedAt }
-        let modelID = visibleRun?.modelID ?? lastRun?.modelID
-        return taskModelChoices.first { $0.model.id == modelID }?.model ?? composerProvider?.model
+        let lastRun = transcriptRuns.max { ($0.startedAt, $0.id.uuidString) < ($1.startedAt, $1.id.uuidString) }
+        let modelID = liveRuns[id]?.modelID ?? lastRun?.modelID
+        if let modelID {
+            return taskModelChoices.first { $0.model.id == modelID }?.model
+                ?? providers.first { $0.model.id == modelID }?.model
+        }
+        return composerProvider?.model
     }
 
     func hasContextWindow(for id: UUID) -> Bool {
         (contextModel(for: id)?.limits.contextTokens ?? 0) > 0
     }
 
+    /// Synchronous, side-effect-free description of the conversation's live
+    /// run (when present) or latest persisted run. The independent usage view
+    /// keys its observation task on this value; it never touches `@Published`
+    /// state, so observing usage cannot invalidate `MacWorkspaceRootView`.
+    func contextUsageSession(for id: UUID) -> ContextUsageSession? {
+        guard selectedID == id, !isTerminating,
+              let model = contextModel(for: id), model.limits.contextTokens > 0 else { return nil }
+        let liveRun = liveRuns[id]
+        let handle = liveRun?.handle
+        let lastRun = transcriptRuns.max { ($0.startedAt, $0.id.uuidString) < ($1.startedAt, $1.id.uuidString) }
+        let runID = handle?.identity.runID ?? lastRun?.id
+        let runModelID = transcriptRuns.first(where: { $0.id == runID })?.modelID
+        let target = ContextUsageTarget(
+            conversationID: id,
+            runID: runID,
+            modelID: liveRun?.modelID ?? runModelID ?? model.id,
+            modelName: model.displayName,
+            contextWindowTokens: model.limits.contextTokens,
+            isRunning: liveRun != nil,
+            selection: historySelection
+        )
+        return ContextUsageSession(target: target, handle: handle)
+    }
+
+    /// Reads existing persisted `RunUsageRecord` rows once for the exact
+    /// target. Returns `nil` (never a fabricated empty array) when the read
+    /// fails or the selection/run fence moved on while SQLite was in flight.
+    func readPersistedContextUsage(for target: ContextUsageTarget) async -> [RunUsageRecord]? {
+        guard !isTerminating, selectedID == target.conversationID,
+              historySelection == target.selection else { return nil }
+        guard let runID = target.runID else { return [] }
+        guard let runtime else { return nil }
+        do {
+            let records = try await runtime.runUsage(runID: runID)
+            guard !Task.isCancelled, !isTerminating, selectedID == target.conversationID,
+                  historySelection == target.selection else { return nil }
+            return records
+        } catch {
+            return nil
+        }
+    }
+
+    /// One-shot full-field summary for callers outside the live observer.
+    /// Live streaming observation is owned by `MacContextUsageModel`.
     func contextUsage(for id: UUID) async -> ThreadUsageSummary? {
-        guard let model = contextModel(for: id), model.limits.contextTokens > 0 else { return nil }
-        let runID = transcriptLiveRunID ?? transcriptRuns.max { $0.startedAt < $1.startedAt }?.id
-        let records: [RunUsageRecord]
-        if let runID { records = (try? await runtime?.runUsage(runID: runID)) ?? [] }
-        else { records = [] }
-        guard selectedID == id, !Task.isCancelled else { return nil }
-        let latest = records.last
-        let usage = latest.map {
-            $0.inputTokens + $0.outputTokens + ($0.cacheReadTokens ?? 0) + ($0.cacheWriteTokens ?? 0)
-        } ?? 0
-        return ThreadUsageSummary(inputTokens: records.reduce(0) { $0 + $1.inputTokens },
-                                  outputTokens: records.reduce(0) { $0 + $1.outputTokens },
-                                  contextTokens: usage, contextWindowTokens: model.limits.contextTokens,
-                                  isEstimatedLive: latest?.isEstimated ?? false)
+        guard let session = contextUsageSession(for: id) else { return nil }
+        let records = await readPersistedContextUsage(for: session.target) ?? []
+        var streamedTail = ""
+        var running = false
+        if session.target.isRunning, let handle = session.handle,
+           let snapshot = await handle.snapshot(), !snapshot.isTerminal {
+            streamedTail = snapshot.assistantTextTail
+            running = true
+        }
+        guard !Task.isCancelled, selectedID == id, historySelection == session.target.selection else { return nil }
+        return MacContextUsageMath.summary(
+            contextWindowTokens: session.target.contextWindowTokens,
+            records: records,
+            isRunning: running,
+            streamedText: streamedTail
+        )
     }
     #endif
 

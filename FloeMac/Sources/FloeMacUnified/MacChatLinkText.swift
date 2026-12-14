@@ -5,7 +5,14 @@ import SwiftUI
 
 /// A selectable Markdown run routes clicks through the owning SwiftUI window.
 /// AppKit's default link action would open the user's external browser.
+///
+/// Use an explicit read-only TextKit 1 layout for immutable paragraphs.
+/// Keep a weak identity cache for dimensions across task switches. The editor
+/// uses TextKit 2 independently and never shares storage with these rows.
 struct MacChatLinkText: NSViewRepresentable {
+    private static let dimensions = NSMapTable<NSAttributedString, NSValue>(
+        keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: [.strongMemory]
+    )
     let content: AttributedString
     let baseFont: NSFont
     @Environment(\.colorScheme) private var colorScheme
@@ -23,6 +30,7 @@ struct MacChatLinkText: NSViewRepresentable {
         var font: NSFont?
         var scheme: ColorScheme?
         var measured: CGSize?
+        var appliedOutput: NSAttributedString?
         init(open: OpenURLAction) { self.open = open }
         func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
             if let url = link as? URL { open(url) }
@@ -34,14 +42,21 @@ struct MacChatLinkText: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(open: openURL) }
 
     func makeNSView(context: Context) -> NSTextView {
-        let view = NSTextView()
+        let view = NSTextView(usingTextLayoutManager: false)
         view.isEditable = false
         view.isSelectable = true
         view.drawsBackground = false
         view.isHorizontallyResizable = false
+        view.isVerticallyResizable = false
         view.textContainerInset = .zero
         view.textContainer?.lineFragmentPadding = 0
         view.textContainer?.widthTracksTextView = true
+        // Read-only rendered Markdown: links come from `.link` runs and
+        // spelling/data detectors only rescan settled text on the main thread.
+        view.isContinuousSpellCheckingEnabled = false
+        view.isGrammarCheckingEnabled = false
+        view.isAutomaticLinkDetectionEnabled = false
+        view.isAutomaticDataDetectionEnabled = false
         view.delegate = context.coordinator
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         return view
@@ -56,52 +71,51 @@ struct MacChatLinkText: NSViewRepresentable {
         context.coordinator.displayed = content
         context.coordinator.font = baseFont
         let output: NSAttributedString
-        if let cache, baseFont == NSFont.preferredFont(forTextStyle: .callout),
-           !content.runs.contains(where: { $0[MarkdownMath.self] != nil || $0.link != nil }) {
-            output = cache.formatted(content, make: format)
+        if let cache {
+            output = cache.formatted(
+                content, font: baseFont, colorScheme: colorScheme, make: format
+            )
         } else {
-            output = format()
+            let store = MacMarkupPreparedStore.shared
+            if let cached = store.cachedFormatted(content, font: baseFont, colorScheme: colorScheme) {
+                output = cached
+            } else {
+                output = format()
+                store.storeFormatted(output, for: content, font: baseFont, colorScheme: colorScheme)
+            }
         }
-        view.textStorage?.setAttributedString(output)
-        view.invalidateIntrinsicContentSize()
+        if context.coordinator.appliedOutput !== output {
+            view.textStorage?.setAttributedString(output)
+            context.coordinator.appliedOutput = output
+            view.invalidateIntrinsicContentSize()
+        }
     }
 
     private func format() -> NSAttributedString {
-        let output = NSMutableAttributedString()
-        output.beginEditing()
-        for run in content.runs {
-            let intent = run.inlinePresentationIntent
-            var font = intent?.contains(.code) == true ? NSFont.monospacedSystemFont(ofSize: baseFont.pointSize, weight: .regular) : baseFont
-            if intent?.contains(.stronglyEmphasized) == true { font = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask) }
-            if intent?.contains(.emphasized) == true { font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) }
-            if let formula = run[MarkdownMath.self],
-               let rendered = MarkdownMathImageCache.image(for: formula, size: baseFont.pointSize, scheme: colorScheme),
-               rendered.image.size.width <= baseFont.pointSize * 14 {
-                let attachment = NSTextAttachment()
-                attachment.image = rendered.image
-                attachment.bounds = CGRect(x: 0, y: -rendered.descent, width: rendered.image.size.width,
-                                           height: rendered.image.size.height)
-                let segment = NSMutableAttributedString(attachment: attachment)
-                if let url = run.link { segment.addAttribute(.link, value: url, range: NSRange(location: 0, length: segment.length)) }
-                output.append(segment)
-                continue
-            }
-            var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor]
-            if let url = run.link { attributes[.link] = url }
-            if intent?.contains(.strikethrough) == true { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
-            output.append(NSAttributedString(string: String(content[run.range].characters), attributes: attributes))
-        }
-        output.endEditing()
-        return output
+        MacMarkupTextFormatter.format(content, baseFont: baseFont, colorScheme: colorScheme)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView view: NSTextView, context: Context) -> CGSize? {
-        guard let layout = view.layoutManager, let container = view.textContainer else { return nil }
-        let width = max(1, proposal.width ?? view.attributedString().size().width.rounded(.up))
+        let width: CGFloat
+        if let proposed = proposal.width, proposed.isFinite, proposed > 0 {
+            width = proposed
+        } else {
+            width = max(1, ceil(view.attributedString().size().width))
+        }
         if let measured = context.coordinator.measured, measured.width == width { return measured }
+        guard let container = view.textContainer, let layout = view.layoutManager else { return nil }
         container.containerSize = CGSize(width: width, height: .greatestFiniteMagnitude)
+        if let output = context.coordinator.appliedOutput, let saved = Self.dimensions.object(forKey: output)?.sizeValue,
+           saved.width == width {
+            context.coordinator.measured = saved
+            return saved
+        }
         layout.ensureLayout(for: container)
         let measured = CGSize(width: width, height: ceil(layout.usedRect(for: container).height))
+        if let output = context.coordinator.appliedOutput {
+            if Self.dimensions.count >= 512 { Self.dimensions.removeAllObjects() }
+            Self.dimensions.setObject(NSValue(size: measured), forKey: output)
+        }
         context.coordinator.measured = measured
         return measured
     }

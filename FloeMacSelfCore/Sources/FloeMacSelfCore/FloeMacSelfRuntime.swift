@@ -105,6 +105,15 @@ public actor FloeMacSelfRuntime {
     private let authorityLock: FloeMacSelfAuthorityLock
     private let claims = FloeMacSelfConversationClaims()
 
+    private var sourceLibrary: MacSourceLibrary?
+    public func sourceIndex() throws -> MacSourceLibrary {
+        try ensureOpen()
+        try requireAuthority()
+        if let sourceLibrary { return sourceLibrary }
+        let library = MacSourceLibrary(database: database, memories: try requireStores().intelligence)
+        sourceLibrary = library
+        return library
+    }
     private var stores: FloeMacSelfStores?
     private var admissions: FloeMacSelfAdmissionStore?
     /// The one durable user-question owner for this database. Created at
@@ -1971,6 +1980,8 @@ public actor FloeMacSelfRuntime {
         }
 
         claims.reset()
+        await sourceLibrary?.stop()
+        sourceLibrary = nil
         do {
             try await database.close()
         } catch {
@@ -3391,7 +3402,7 @@ public actor FloeMacSelfRuntime {
         try ensureOpen()
         try requireAuthority()
         let stores = try requireStores()
-        return FloeMacMemoryLibrary(entries: stores.intelligence, runs: stores.runs,
+        return FloeMacMemoryLibrary(entries: stores.intelligence, runs: stores.runs, sources: sourceLibrary,
                                     documents: SQLitePersonalizationStore(database: database))
     }
 

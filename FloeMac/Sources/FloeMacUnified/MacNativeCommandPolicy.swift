@@ -30,6 +30,12 @@ struct MacNativeCommandPolicy: ApprovalPolicy, ApprovalReviewRouting {
     var policyName: String { base.policyName }
 
     static func review(_ call: ToolCall) -> Review? {
+        if call.toolName == "memory.search" || call.toolName == "memory.sources.read" {
+            guard let args = try? JSONSerialization.jsonObject(with: call.argumentsJSON) as? [String: Any],
+                  args["allSources"] as? Bool == true else { return nil }
+            let detail = MacPermissionsText.t("在所有已勾选的来源中检索。结果片段会传给当前模型。", "Search all selected sources. Matching excerpts will be sent to the current model.")
+            return Review(risk: .medium, host: true, detail: detail + "\n" + String(decoding: call.argumentsJSON, as: UTF8.self))
+        }
         guard call.toolName == "exec.shell" || call.toolName.hasPrefix("mac.desktop.") else { return nil }
         let object = (try? JSONSerialization.jsonObject(with: call.argumentsJSON)) as? [String: Any] ?? [:]
         if call.toolName.hasPrefix("mac.desktop.") {

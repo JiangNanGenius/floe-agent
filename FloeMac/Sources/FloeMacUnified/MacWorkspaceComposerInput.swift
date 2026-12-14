@@ -53,8 +53,23 @@ struct MacComposerTextInput: View {
     var pasteAttachments: (() -> Void)?
     var submit: (() -> Void)?
 
-    static func hasText(_ text: String) -> Bool {
-        text.unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
+    nonisolated static func hasText(_ text: String) -> Bool {
+        // Fast byte scan for the common ASCII cases (including large pasted
+        // drafts that begin with non-whitespace); fall back to the exact
+        // Unicode whitespace/newline set only if a non-ASCII scalar appears.
+        for byte in text.utf8 {
+            switch byte {
+            case 0x20, 0x09, 0x0A, 0x0D, 0x0B, 0x0C:
+                continue
+            case 0x80...0xFF:
+                return text.unicodeScalars.contains {
+                    !CharacterSet.whitespacesAndNewlines.contains($0)
+                }
+            default:
+                return true
+            }
+        }
+        return false
     }
 
     var body: some View {
@@ -88,6 +103,10 @@ struct MacComposerTextInput: View {
         final class TextView: NSTextView {
             var pasteAttachments: (() -> Void)?
             var submit: (() -> Void)?
+            /// Snapshot kept only while the detached view sits in `documents`,
+            /// so reattaching never has to flatten an 8 MiB TextKit 2 storage
+            /// through `cached.string` just to verify draft identity.
+            var detachedDraftText: String?
 
             override func performKeyEquivalent(with event: NSEvent) -> Bool {
                 if let submit, event.keyCode == 36 || event.keyCode == 76,
@@ -96,6 +115,22 @@ struct MacComposerTextInput: View {
                     return true
                 }
                 return super.performKeyEquivalent(with: event)
+            }
+
+            override func readSelection(from board: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+                guard type == .string, isEditable, !hasMarkedText(), selectedRanges.count == 1,
+                      let storage = textStorage, let text = board.string(forType: type),
+                      text.utf8.count >= 64 * 1024 else {
+                    return super.readSelection(from: board, type: type)
+                }
+                let range = selectedRange()
+                guard shouldChangeText(in: range, replacementString: text) else { return false }
+                // Keep the normal undo transaction but avoid rich paste conversion
+                // and forced scroll/layout of every intervening paragraph.
+                storage.replaceCharacters(in: range, with: text)
+                setSelectedRange(NSRange(location: range.location + (text as NSString).length, length: 0))
+                didChangeText()
+                return true
             }
 
             override func paste(_ sender: Any?) {
@@ -112,16 +147,34 @@ struct MacComposerTextInput: View {
         final class Coordinator: MacDraftUndoSync {
             var editor: Editor
             var displayedText: String
+            /// O(1) UTF-16 length from `NSTextStorage.length`, so `sizeThatFits`
+            /// never scans 2,049 UTF-16 code units on each large-draft layout.
+            var displayedUTF16Length: Int
+            var shortMeasurement: (text: String, width: CGFloat, height: CGFloat)?
             var focusRequest: UUID?
 
             init(_ editor: Editor) {
                 self.editor = editor
                 displayedText = editor.text
+                // Each UTF-16 code unit needs at most 3 UTF-8 bytes, so any
+                // payload above 3 * limit is guaranteed to exceed the limit;
+                // `makeNSView` records the exact `NSTextStorage.length` on mount.
+                displayedUTF16Length = editor.text.utf8.count > Editor.measurementLimit * 3
+                    ? Editor.measurementLimit + 1
+                    : (editor.text as NSString).length
+            }
+
+            func syncLength(from view: NSTextView) {
+                // O(1) TextKit length only: never count UTF-8 bytes per keystroke
+                // on a potentially NSString-backed `view.string`.
+                displayedUTF16Length = view.textStorage?.length ?? (displayedText as NSString).length
             }
 
             override func textDidChange(_ notification: Notification) {
                 guard let view = notification.object as? NSTextView, !view.hasMarkedText() else { return }
+                shortMeasurement = nil
                 displayedText = view.string
+                syncLength(from: view)
                 editor.text = displayedText
             }
         }
@@ -143,10 +196,13 @@ struct MacComposerTextInput: View {
             view.pasteAttachments = nil
             view.delegate = nil
             coordinator.history.removeAllActions()
+            coordinator.shortMeasurement = nil
+            let byteCount = coordinator.displayedText.utf8.count
             guard let owner = coordinator.editor.draftOwner, !view.hasMarkedText(),
-                  (8192...8388608).contains(coordinator.displayedText.utf8.count) else { return }
+                  (8192...8388608).contains(byteCount) else { return }
             scroll.documentView = nil
-            documents.setObject(view, forKey: owner, cost: coordinator.displayedText.utf8.count)
+            view.detachedDraftText = coordinator.displayedText
+            documents.setObject(view, forKey: owner, cost: byteCount)
         }
 
         func makeNSView(context: Context) -> NSScrollView {
@@ -154,35 +210,67 @@ struct MacComposerTextInput: View {
             scroll.drawsBackground = false
             scroll.hasVerticalScroller = true
             scroll.autohidesScrollers = true
+            let coordinator = context.coordinator
             if let draftOwner, let cached = Self.documents.object(forKey: draftOwner) {
                 Self.documents.removeObject(forKey: draftOwner)
-                if MacDraftText.identical(cached.string, text) {
-                    cached.delegate = context.coordinator
+                let candidate = cached.detachedDraftText ?? cached.string
+                if MacDraftText.identical(candidate, text) {
+                    cached.detachedDraftText = nil
+                    cached.delegate = coordinator
                     cached.setAccessibilityLabel(placeholder)
-                    context.coordinator.observeUndo(in: cached)
+                    coordinator.displayedText = candidate
+                    coordinator.displayedUTF16Length = cached.textStorage?.length ?? (candidate as NSString).length
+                    coordinator.shortMeasurement = nil
+                    coordinator.observeUndo(in: cached)
+                    // Attach at the last laid-out width. A throwaway 220pt layout
+                    // invalidates every wrapped paragraph in a large draft.
+                    scroll.setFrameSize(NSSize(width: max(1, cached.frame.width), height: scroll.frame.height))
                     scroll.documentView = cached
                     return scroll
                 }
+                cached.detachedDraftText = nil
             }
             let view = TextView(usingTextLayoutManager: true)
+            let initialWidth = scroll.contentView.bounds.width
             view.frame = scroll.contentView.bounds
             view.autoresizingMask = [.width]
             view.isVerticallyResizable = true
             view.isHorizontallyResizable = false
             view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
             view.textContainer?.widthTracksTextView = true
+            if initialWidth > 1 {
+                view.textContainer?.containerSize = NSSize(
+                    width: initialWidth, height: CGFloat.greatestFiniteMagnitude
+                )
+            }
             view.textContainerInset = NSSize(width: 0, height: Self.verticalInset)
             view.drawsBackground = false
             view.isRichText = false
             view.importsGraphics = false
             view.allowsUndo = true
+            // Plain-text prompt composer: automatic quote/dash substitution and
+            // text replacement can silently rewrite pasted shell flags, JSON
+            // and Markdown, while continuous spell/grammar checking rescans
+            // multi-megabyte drafts and reapplies temporary attributes on the
+            // main thread. Explicit `readSelection` / typing / undo are kept.
+            view.isAutomaticQuoteSubstitutionEnabled = false
+            view.isAutomaticDashSubstitutionEnabled = false
+            view.isAutomaticSpellingCorrectionEnabled = false
+            view.isAutomaticTextReplacementEnabled = false
+            view.isAutomaticLinkDetectionEnabled = false
+            view.isAutomaticDataDetectionEnabled = false
+            view.isContinuousSpellCheckingEnabled = false
+            view.isGrammarCheckingEnabled = false
             view.font = Self.font
             view.textColor = .labelColor
             view.setAccessibilityIdentifier("thread.composer.input")
             view.setAccessibilityLabel(placeholder)
             view.string = text
-            view.delegate = context.coordinator
-            context.coordinator.observeUndo(in: view)
+            coordinator.displayedText = text
+            coordinator.syncLength(from: view)
+            coordinator.shortMeasurement = nil
+            view.delegate = coordinator
+            coordinator.observeUndo(in: view)
             scroll.documentView = view
             return scroll
         }
@@ -197,10 +285,12 @@ struct MacComposerTextInput: View {
             view.submit = submit
             if !view.hasMarkedText(), !MacDraftText.identical(coordinator.displayedText, text) {
                 coordinator.displayedText = text
+                coordinator.shortMeasurement = nil
                 let selected = view.selectedRange()
                 context.coordinator.history.removeAllActions()
                 view.string = text
-                let length = (text as NSString).length
+                let length = view.textStorage?.length ?? (text as NSString).length
+                coordinator.displayedUTF16Length = length
                 let cursor = min(selected.location, length)
                 view.setSelectedRange(NSRange(location: cursor, length: min(selected.length, length - cursor)))
             }
@@ -218,15 +308,24 @@ struct MacComposerTextInput: View {
             let font = Self.font
             let line = ceil(font.ascender - font.descender + font.leading)
             let maxHeight = line * 7
+            let coordinator = context.coordinator
+            // The coordinator tracks TextKit storage. Avoid comparing full Swift
+            // strings during repeated size probes, particularly for CJK drafts.
+            let exceedsLimit = coordinator.displayedUTF16Length > Self.measurementLimit
+                || text.utf16.prefix(Self.measurementLimit + 1).count > Self.measurementLimit
             let height: CGFloat
-            if text.utf16.prefix(Self.measurementLimit + 1).count > Self.measurementLimit {
+            if exceedsLimit {
                 height = maxHeight
+            } else if let cached = coordinator.shortMeasurement,
+                      cached.width == width, cached.text == text {
+                height = cached.height
             } else {
                 let probe = text + " "
                 let used = (probe as NSString).boundingRect(
                     with: NSSize(width: max(1, width - 10), height: maxHeight),
                     options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font])
                 height = min(maxHeight, max(line, ceil(used.height)))
+                coordinator.shortMeasurement = (text, width, height)
             }
             return CGSize(width: width, height: height + Self.verticalInset * 2)
         }

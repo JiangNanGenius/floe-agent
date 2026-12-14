@@ -55,6 +55,8 @@
 		200E12AF77A46D4EC4C0C3C8 /* HostProviderAccount.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4CE38C06CC8FD8D5BCB1045B /* HostProviderAccount.swift */; };
 		20DEDEE654B58D49CDF25244 /* MacWorkspaceToolboxView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CB5353DAA742BC18120C3C1 /* MacWorkspaceToolboxView.swift */; };
 		21433AFDC434DECB8B780D2B /* MacChatLinkText.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6419113B0B354E8DCEB07B30 /* MacChatLinkText.swift */; };
+		9A860EAAB22F23104A171952 /* MacContextUsageView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8549C572A7BB3F10E534E7F1 /* MacContextUsageView.swift */; };
+		DD494F9F8E24823A4A75B253 /* MacMarkupPerformance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 923E4C73CC94D15DF3EEB634 /* MacMarkupPerformance.swift */; };
 		21DF361047B2CE2D01737E9E /* BridgeService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74AFD277E0611BE7C61FA36A /* BridgeService.swift */; };
 		223C3FD00F9DBAB8CD0A823B /* StepGroupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2097A9F82C0901D664BE4782 /* StepGroupView.swift */; };
 		226041EF1D731E29940F7E1A /* ZIPFoundation.txt in Resources */ = {isa = PBXBuildFile; fileRef = 58C4E62E37B0D4DAFFB538C9 /* ZIPFoundation.txt */; };
@@ -406,6 +408,8 @@
 		6216D1E096739C25086B0F50 /* MacMediaAccountSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacMediaAccountSettings.swift; sourceTree = "<group>"; };
 		6260D643F22E807FF27CD1D0 /* MacTaskTerminalInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacTaskTerminalInspector.swift; sourceTree = "<group>"; };
 		6419113B0B354E8DCEB07B30 /* MacChatLinkText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacChatLinkText.swift; sourceTree = "<group>"; };
+		8549C572A7BB3F10E534E7F1 /* MacContextUsageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacContextUsageView.swift; sourceTree = "<group>"; };
+		923E4C73CC94D15DF3EEB634 /* MacMarkupPerformance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacMarkupPerformance.swift; sourceTree = "<group>"; };
 		6479E99AB7FA109B72D85E8D /* ModePreferenceStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModePreferenceStore.swift; sourceTree = "<group>"; };
 		6502E6BD209EFE21D6681A50 /* BridgeServiceRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeServiceRuntime.swift; sourceTree = "<group>"; };
 		6535685D8B79E2E5547AFE0A /* MacScopedApprovalPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacScopedApprovalPolicy.swift; sourceTree = "<group>"; };
@@ -908,6 +912,8 @@
 				C04ACF50412075EC04EEBD39 /* MacCanvasBackupProjection.swift */,
 				4544A92F672EE32C0BDCE69F /* MacCanvasEditor.swift */,
 				6419113B0B354E8DCEB07B30 /* MacChatLinkText.swift */,
+				8549C572A7BB3F10E534E7F1 /* MacContextUsageView.swift */,
+				923E4C73CC94D15DF3EEB634 /* MacMarkupPerformance.swift */,
 				CD013019A5A552E500F69A00 /* MacChildTasksView.swift */,
 				0B3CC77B2731DED3B0840D88 /* MacConversationSheets.swift */,
 				1BC52FE75470569CE7414E5E /* MacConversationTools.swift */,
@@ -1499,6 +1505,8 @@
 				8131F87E104BEA2767AF3B7D /* MacCanvasBackupProjection.swift in Sources */,
 				F05674527F0ED8CBAEC0B1A3 /* MacCanvasEditor.swift in Sources */,
 				21433AFDC434DECB8B780D2B /* MacChatLinkText.swift in Sources */,
+				9A860EAAB22F23104A171952 /* MacContextUsageView.swift in Sources */,
+				DD494F9F8E24823A4A75B253 /* MacMarkupPerformance.swift in Sources */,
 				1DBE00B4AB8BB23AA4CB8781 /* MacChildTasksView.swift in Sources */,
 				C60ED466164390CBDF5B54BE /* MacConversationSheets.swift in Sources */,
 				5F49E9F3BCE3E1A273409F72 /* MacConversationTools.swift in Sources */,

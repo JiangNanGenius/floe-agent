@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-#if canImport(UIKit)
+#if canImport(UIKit) || FLOE_MAC_SOURCE_INDEX
 import Foundation
 import FloeCore
 import FloeAgentRuntime
@@ -65,6 +65,9 @@ nonisolated struct GlobalSourceSearchContext: Sendable {
     var workspaceID: UUID?
     var conversationID: UUID?
     var limit = 8
+    // Filter before candidate limits so a large unrelated project cannot
+    // displace the task's own results. The host still reauthorizes every hit.
+    var owners: [UUID]? = nil
 }
 nonisolated struct GlobalSourceDerivedCandidate: Codable, Sendable {
     var content: String

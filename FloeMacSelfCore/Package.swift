@@ -186,11 +186,20 @@ let package = Package(
             swiftSettings: upstreamSwiftSettings
         ),
 
+        .target(
+            name: "FloeDocuments",
+            dependencies: ["FloeCore", .product(name: "ZIPFoundation", package: "ZIPFoundation"),
+                           .product(name: "Crypto", package: "swift-crypto")],
+            path: "Sources/FloeDocuments",
+            swiftSettings: upstreamSwiftSettings
+        ),
+
         // The new composition layer. No source outside FloeMacSelfCore/ is
         // edited; the upstream targets above are read-only symlinks.
         .target(
             name: "FloeMacSelfCore",
             dependencies: [
+                "FloeDocuments",
                 "FloeCore",
                 "FloeModels",
                 "FloeProviders",
@@ -206,7 +215,7 @@ let package = Package(
                 .product(name: "GRDB", package: "GRDB.swift"),
             ],
             path: "Sources/FloeMacSelfCore",
-            swiftSettings: upstreamSwiftSettings
+            swiftSettings: upstreamSwiftSettings + [.define("FLOE_MAC_SOURCE_INDEX")]
         ),
         .target(
             name: "FloeTestSupport",

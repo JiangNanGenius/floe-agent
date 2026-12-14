@@ -3,6 +3,7 @@
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import plistlib
 import subprocess
@@ -67,6 +68,8 @@ def main(app, evidence):
     assert result["workspaceChangesDuringStream"] == 0, result
     assert len(result["switchSeconds"]) == 12 and result["switchMainP95Seconds"] > 0, result
     assert result["mathOK"] and result["displayOK"], result
+    if os.getenv("FLOE_SMOKE_SOURCE_INDEX") == "1":
+        assert result["indexed"] >= 600 and result["indexOverlap"], result
     assert result["tenOwners"] and result["restoredPosition"], result
     assert result["layoutOK"] and result["groupingOK"] and result["selectionOK"] and result["latestWins"], result
     for size in (900_000, 2 * 1_048_576, 8 * 1_048_576):
