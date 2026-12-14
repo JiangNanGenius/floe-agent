@@ -2,6 +2,17 @@
 <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
   <channel>
     <item>
+      <title>Floe Agent 1.11.35</title>
+      <pubDate>Mon, 14 Dec 2026 03:07:35 +0000</pubDate>
+      <link>https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.35</link>
+      <sparkle:version>65</sparkle:version>
+      <sparkle:shortVersionString>1.11.35</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+      <description>可按项目和会话开启本机索引，改进阅读位置、上下文统计和大草稿编辑。 Opt in to local project and conversation search, improved reading position, usage details and large draft editing.</description>
+      <enclosure url="https://github.com/JiangNanGenius/floe-agent/releases/download/floe-mac-v1.11.35/Floe-Agent-1.11.35.dmg" length="71060002" type="application/octet-stream" sparkle:edSignature="B06cK0lxoJCGDjG5oCmFjHuUpySewDQyKyW+HYZUE+DFLnPjAyfWInIQob6VLYRNnswqvN9P76SDpDc3uL3XBQ==" />
+    </item>
+    <item>
       <title>Floe Agent 1.11.34</title>
       <pubDate>Mon, 14 Dec 2026 01:17:48 +0000</pubDate>
       <link>https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.34</link>
