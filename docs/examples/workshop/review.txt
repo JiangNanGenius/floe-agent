@@ -1,0 +1,5 @@
+Workshop / draft for review
+R2 sign volume: 4800 mm3
+R2 budget for 24 people: 1560
+Video duration: 12 s
+First frame of section C: 239 (zero-based)

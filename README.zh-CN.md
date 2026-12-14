@@ -69,6 +69,12 @@ https://raw.githubusercontent.com/JiangNanGenius/floe-agent/main/feather.json
 
 运行代码时，iOS/iPadOS 使用共享 Linux，Android 按项目管理 Linux，Mac 直接在本机执行。授权前先核对当前项目和命令的目标目录。
 
+### [五个进阶专题 · 办一场工作坊](docs/WORKSHOP.zh-CN.md)
+
+[下载练习包](https://www.floe-agent.com/docs/workshop.zip)，试着改一块展示牌、核对 24 人预算、剪一段 12 秒演示片，再找出评审稿里的两处错误。
+
+[参数化 CAD](docs/CAD_WORKSHOP.zh-CN.md) · [Office 联合交付](docs/OFFICE_WORKSHOP.zh-CN.md) · [音视频剪辑](docs/MEDIA_WORKSHOP.zh-CN.md) · [远程开发](docs/REMOTE_WORKSHOP.zh-CN.md) · [多智能体协作](docs/AGENT_WORKSHOP.zh-CN.md)
+
 ### 跟着数据做一遍
 
 [下载练习包](https://www.floe-agent.com/docs/field-report.zip)，用同一组数据走完下面的流程。

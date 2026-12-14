@@ -2,6 +2,12 @@
   "schemaVersion": 1,
   "documents": [
     {"id": "shared-basics", "audience": "shared", "help": true, "sources": {"en": "SHARED_GUIDE.md", "zh-Hans": "SHARED_GUIDE.zh-CN.md"}},
+    {"id": "workshop", "audience": "ios", "help": false, "sources": {"en": "WORKSHOP.md", "zh-Hans": "WORKSHOP.zh-CN.md"}},
+    {"id": "agent-workshop", "audience": "ios", "help": false, "sources": {"en": "AGENT_WORKSHOP.md", "zh-Hans": "AGENT_WORKSHOP.zh-CN.md"}},
+    {"id": "remote-workshop", "audience": "ios", "help": false, "sources": {"en": "REMOTE_WORKSHOP.md", "zh-Hans": "REMOTE_WORKSHOP.zh-CN.md"}},
+    {"id": "media-workshop", "audience": "ios", "help": false, "sources": {"en": "MEDIA_WORKSHOP.md", "zh-Hans": "MEDIA_WORKSHOP.zh-CN.md"}},
+    {"id": "office-workshop", "audience": "ios", "help": false, "sources": {"en": "OFFICE_WORKSHOP.md", "zh-Hans": "OFFICE_WORKSHOP.zh-CN.md"}},
+    {"id": "cad-workshop", "audience": "ios", "help": false, "sources": {"en": "CAD_WORKSHOP.md", "zh-Hans": "CAD_WORKSHOP.zh-CN.md"}},
     {"id": "field-report", "audience": "ios", "help": false, "sources": {"en": "FIELD_REPORT.md", "zh-Hans": "FIELD_REPORT.zh-CN.md"}},
     {"id": "automation-lab", "audience": "ios", "help": false, "sources": {"en": "AUTOMATION_LAB.md", "zh-Hans": "AUTOMATION_LAB.zh-CN.md"}},
     {"id": "ios-recipes", "audience": "ios", "help": false, "sources": {"en": "IOS_RECIPES.md", "zh-Hans": "IOS_RECIPES.zh-CN.md"}},

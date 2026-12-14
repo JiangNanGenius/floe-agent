@@ -9,7 +9,7 @@
 | `SHARED_GUIDE*.md` | All platforms / 跨平台 | Reused by each platform / 各自组装时复用 |
 | `QUICKSTART*`, `USER_GUIDE*`, `WORKSPACES_GUIDE*` | iOS/iPadOS | iOS only / 仅 iOS |
 | `ANDROID_GUIDE*` | Android | Android only / 仅 Android |
-| `IOS_RECIPES*`, `FIELD_REPORT*`, `AUTOMATION_LAB*` | iOS/iPadOS | GitHub and website only / 仅 GitHub 和官网 |
+| `*WORKSHOP*`, `IOS_RECIPES*`, `FIELD_REPORT*`, `AUTOMATION_LAB*` | iOS/iPadOS | GitHub and website only / 仅 GitHub 和官网 |
 | `MAC_GUIDE*` | Mac | GitHub and website only / 仅 GitHub 和官网 |
 | Legal, channel snapshots and historical references / 法律说明、渠道快照、历史参考 | Explicitly classified / 逐项分类 | Not automatically included / 不自动加入 |
 

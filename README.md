@@ -69,6 +69,12 @@ https://raw.githubusercontent.com/JiangNanGenius/floe-agent/main/feather.json
 
 iOS and iPadOS share an on-device Linux runtime across tasks. Android manages Linux by project. Mac runs commands natively. Check the project and target directory before approving a command.
 
+### [Five advanced workshops · Plan an event](docs/WORKSHOP.md)
+
+[Download the workshop files](https://www.floe-agent.com/docs/workshop.zip). Revise a sign, check a 24-person budget, edit a 12-second clip and find two errors in a draft review.
+
+[Parametric CAD](docs/CAD_WORKSHOP.md) · [Office delivery](docs/OFFICE_WORKSHOP.md) · [Video editing](docs/MEDIA_WORKSHOP.md) · [Remote development](docs/REMOTE_WORKSHOP.md) · [Multi-agent review](docs/AGENT_WORKSHOP.md)
+
 ### Follow the data
 
 [Download the exercise](https://www.floe-agent.com/docs/field-report.zip) and use one dataset throughout.
