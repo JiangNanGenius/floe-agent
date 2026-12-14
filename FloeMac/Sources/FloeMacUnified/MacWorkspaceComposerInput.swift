@@ -48,6 +48,7 @@ struct MacComposerTextInput: View {
     @Environment(\.isEnabled) private var isEnabled
     let placeholder: String
     var focusRequest: UUID?
+    var draftOwner: MacDraftText?
     var isEditable = true
     var pasteAttachments: (() -> Void)?
     var submit: (() -> Void)?
@@ -57,7 +58,7 @@ struct MacComposerTextInput: View {
     }
 
     var body: some View {
-        Editor(text: $text, placeholder: placeholder, focusRequest: focusRequest,
+        Editor(text: $text, placeholder: placeholder, focusRequest: focusRequest, draftOwner: draftOwner,
                isEditable: isEditable && isEnabled, pasteAttachments: pasteAttachments, submit: submit)
             .overlay(alignment: .topLeading) {
                 if text.isEmpty {
@@ -76,6 +77,7 @@ struct MacComposerTextInput: View {
         @Binding var text: String
         let placeholder: String
         let focusRequest: UUID?
+        let draftOwner: MacDraftText?
         let isEditable: Bool
         let pasteAttachments: (() -> Void)?
         let submit: (() -> Void)?
@@ -126,11 +128,42 @@ struct MacComposerTextInput: View {
 
         func makeCoordinator() -> Coordinator { Coordinator(self) }
 
+        // Retain only a detached, unmarked TextKit document for the same
+        // draft. Never retain callbacks, bindings, or an undo manager here.
+        private static let documents: NSCache<MacDraftText, TextView> = {
+            let cache = NSCache<MacDraftText, TextView>()
+            cache.countLimit = 3
+            cache.totalCostLimit = 10 * 1024 * 1024
+            return cache
+        }()
+
+        static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
+            guard let view = scroll.documentView as? TextView else { return }
+            view.submit = nil
+            view.pasteAttachments = nil
+            view.delegate = nil
+            coordinator.history.removeAllActions()
+            guard let owner = coordinator.editor.draftOwner, !view.hasMarkedText(),
+                  (8192...8388608).contains(coordinator.displayedText.utf8.count) else { return }
+            scroll.documentView = nil
+            documents.setObject(view, forKey: owner, cost: coordinator.displayedText.utf8.count)
+        }
+
         func makeNSView(context: Context) -> NSScrollView {
             let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 220, height: 28))
             scroll.drawsBackground = false
             scroll.hasVerticalScroller = true
             scroll.autohidesScrollers = true
+            if let draftOwner, let cached = Self.documents.object(forKey: draftOwner) {
+                Self.documents.removeObject(forKey: draftOwner)
+                if MacDraftText.identical(cached.string, text) {
+                    cached.delegate = context.coordinator
+                    cached.setAccessibilityLabel(placeholder)
+                    context.coordinator.observeUndo(in: cached)
+                    scroll.documentView = cached
+                    return scroll
+                }
+            }
             let view = TextView(usingTextLayoutManager: true)
             view.frame = scroll.contentView.bounds
             view.autoresizingMask = [.width]

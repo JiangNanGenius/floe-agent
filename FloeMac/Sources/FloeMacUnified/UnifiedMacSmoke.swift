@@ -1988,6 +1988,33 @@ final class UnifiedMacSmoke {
                 && composer(in: content)?.string == (owner == historyID ? newestDraft : "") }
             switched = switched && opened
         }
+        // Run extra correctness checks after all timed samples. Read an older
+        // window and then supersede ten independent destination requests.
+        var restoredPosition = false
+        var tenOwners = false
+        if let ids = try? await agent.seedSwitchTasks(), let last = ids.last {
+            await agent.loadEarlierMessages()
+            if let anchor = agent.messages.first?.id {
+                let token = agent.draftSelectionID
+                agent.rememberReadingPosition(anchor, in: historyID, selection: token)
+                let remembered = agent.readingPosition(in: historyID) == anchor
+                for id in ids {
+                    model.openNotifiedTask(id)
+                    try? await Task.sleep(for: .milliseconds(15))
+                }
+                tenOwners = await wait { agent.selectedID == last && !agent.isLoadingHistory
+                    && agent.messages.last?.content == last.uuidString && composer(in: content)?.string == "" }
+                HostAgentWorkspaceView.smokeLocatedMessageID = nil
+                model.openNotifiedTask(historyID)
+                restoredPosition = await wait { agent.selectedID == historyID && !agent.isLoadingHistory
+                    && HostAgentWorkspaceView.smokeLocatedMessageID == anchor }
+                agent.rememberReadingPosition(nil, in: historyID, selection: token)
+                restoredPosition = restoredPosition && agent.readingPosition(in: historyID) == anchor
+                if !restoredPosition {
+                    settingsDiagnostics.append("anchor saved=\(remembered) loaded=\(agent.messages.contains { $0.id == anchor }) current=\(agent.readingPosition(in: historyID) == anchor) located=\(HostAgentWorkspaceView.smokeLocatedMessageID == anchor)")
+                }
+            }
+        }
         // Compare the cached grouping with the original per-project filter.
         let projects = (0..<20).map { _ in UUID() }
         let now = Date()
@@ -2019,9 +2046,18 @@ final class UnifiedMacSmoke {
         joined.append(AttributedString("\n\n"))
         joined.append(bold)
         let layoutOK = batch == [.paragraph(joined), linked, code, paragraph]
-            && MarkdownRendererView.displayBlocks(Array(repeating: paragraph, count: 25)).count == 3
+            && MarkdownRendererView.displayBlocks(Array(repeating: paragraph, count: 97)).count == 3
+        let formulaText = InlineRenderer.render("$x^2$")
+        let mathOK = formulaText.runs.first?[MarkdownMath.self].map { formula in
+            MarkdownMathImageCache.image(for: formula, size: 13, scheme: .light) != nil
+                && MarkdownRendererView.displayBlocks([paragraph, .paragraph(formulaText), paragraph]).count == 3
+        } ?? false
+        let displayOK = MarkdownBlockParser.parse("$$\n\\frac{1}{2}\n$$").contains { block in
+            guard case .paragraph(let text) = block, let math = text.runs.first?[MarkdownMath.self], math.display else { return false }
+            return MarkdownMathImageCache.image(for: math, size: 14, scheme: .dark) != nil
+        }
         let sorted = mainGaps.sorted()
-        finish(["layoutOK": layoutOK, "groupingOK": groupingOK, "switchRootReads": switchRootReads, "switchSeconds": switchTimes, "switchMainP95Seconds": switchP95,
+        finish(["mathOK": mathOK, "displayOK": displayOK, "tenOwners": tenOwners, "restoredPosition": restoredPosition, "layoutOK": layoutOK, "groupingOK": groupingOK, "switchRootReads": switchRootReads, "switchSeconds": switchTimes, "switchMainP95Seconds": switchP95,
                 "switchMainMaxSeconds": switchGaps.last ?? 0, "selectionOK": selectionOK, "latestWins": latestWins,
                 "reopenedAndSwitched": switched, "editing": editing, "historyRows": loaded, "streamUpdates": textUpdates, "renderedUpdates": renderedUpdates,
                 "workspaceChangesDuringStream": workspaceChanges,
@@ -2032,7 +2068,7 @@ final class UnifiedMacSmoke {
                 "returnSeconds": returnSeconds, "independentRepliesSaved": bothSettled
                     && savedHistory.hasPrefix("HISTORY_BEGIN") && savedHistory.contains("HISTORY_DONE")
                     && savedOther.hasPrefix("OTHER_BEGIN") && savedOther.contains("OTHER_DONE"),
-                "diagnostics": agent.smokeRunDiagnostics])
+                "diagnostics": agent.smokeRunDiagnostics + settingsDiagnostics])
     }
 
     private func exerciseComposerPaste(_ model: BridgeAppModel) async {
@@ -3463,7 +3499,8 @@ final class UnifiedMacSmoke {
         let unknown = CommandLine.arguments.contains("--cold-dispatched")
         let automatic = CommandLine.arguments.contains("--cold-automatic-reasoning")
         let modelID = automatic ? "o3" : "recovery-fixture"
-        let expectedState = streaming ? "streamingModel" : unknown ? "executingTool" : "waitingApproval"
+        let rebind = CommandLine.arguments.contains("--rebind-after-failure")
+        let expectedState = rebind ? "failed" : streaming ? "streamingModel" : unknown ? "executingTool" : "waitingApproval"
         guard let agent = await readyFixtureWorkbench(model) else { finish(["ready": false]); return }
         let folder = root.appendingPathComponent("Cold Recovery Project", isDirectory: true)
         let file = folder.appendingPathComponent("cold-proof.txt")
@@ -3481,7 +3518,7 @@ final class UnifiedMacSmoke {
                     clicked = clickApproval(in: agent, allow: true, screenshot: "cold-initial-approval.png")
                 }
                 let fileExists = FileManager.default.fileExists(atPath: file.path)
-                if let run = await agent.latestRecoveryFixtureRun(), run.state == expectedState,
+                if let run = await agent.latestRecoveryFixtureRun(), run.state == expectedState, !rebind || !agent.isSending,
                    (streaming || unknown ? fileExists && clicked : !fileExists && agent.pendingApproval != nil) {
                     preferences.set(root.path, forKey: Self.recoveryPathKey)
                     let reportFields: [String: Any] = ["parked": true, "pid": getpid(), "state": run.state,
@@ -3516,6 +3553,17 @@ final class UnifiedMacSmoke {
             finish(["reopened": false, "stage": "recovery route", "state": await agent.recoveryFixtureState(),
                     "diagnostics": agent.smokeRunDiagnostics + settingsDiagnostics]); return
         }
+        var expectedModel = original.modelID
+        if rebind {
+            guard let chosen = agent.selectReplacementFixture(endpoint: endpoint), chosen != original.modelID else {
+                finish(["rebound": false]); return
+            }
+            expectedModel = chosen
+            await agent.select(nil)
+            await agent.select(task)
+            guard agent.composerProvider?.model.id == chosen else { finish(["modelRestored": false]); return }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
         let priorUsers = agent.messages.filter { $0.role == "user" }.map(\.id)
         let modification = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
         let reviewShown = agent.needsInterruptedRunReview
@@ -3544,7 +3592,7 @@ final class UnifiedMacSmoke {
         let sameOriginal = agent.transcriptRuns.map(\.id) == [original.id]
         let activeBranchCorrect = unknown ? latest?.id != original.id
             && agent.transcriptRuns.contains(where: { $0.id == original.id && $0.state == "interrupted" })
-            : sameOriginal && agent.messages.filter { $0.role == "user" }.map(\.id) == priorUsers
+            : sameOriginal && latest?.modelID == expectedModel && agent.messages.filter { $0.role == "user" }.map(\.id) == priorUsers
         let unchanged = modification == (try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
         finish(["reopened": true, "originalRunID": original.id.uuidString, "activeBranchCorrect": activeBranchCorrect,
                 "state": latest?.state ?? "", "freshDecision": freshDecision, "unchangedExistingFile": unchanged,

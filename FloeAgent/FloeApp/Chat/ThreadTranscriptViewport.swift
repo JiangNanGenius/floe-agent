@@ -34,6 +34,15 @@ struct ThreadTranscriptViewport<Rows: View>: View {
     let hasEarlierMessages: Bool
     let loadingEarlierMessages: Bool
     var maximumLineWidth: CGFloat? = nil
+    #if FLOE_UNIFIED_MAC
+    var readingChanged: (([String]?) -> Void)? = nil
+    // Scroll geometry changes do not need to rebuild the entire timeline.
+    private final class Visibility {
+        var rows: [String] = []
+        var interacted = false
+    }
+    @State private var visibility = Visibility()
+    #endif
     let loadEarlier: () async -> Bool
     @ViewBuilder let rows: (ThreadTranscriptLayout) -> Rows
 
@@ -64,6 +73,9 @@ struct ThreadTranscriptViewport<Rows: View>: View {
                                                     earlierActivityDemand: activityDemand))
                         Color.clear.frame(height: 1).id(latestAnchor)
                     }
+                    #if FLOE_UNIFIED_MAC
+                    .scrollTargetLayout()
+                    #endif
                     .padding()
                     .frame(maxWidth: maximumLineWidth ?? .infinity)
                     .frame(maxWidth: .infinity)
@@ -72,9 +84,22 @@ struct ThreadTranscriptViewport<Rows: View>: View {
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
                 .defaultScrollAnchor(latestFollow.followsLatest && !isUserScrolling && !searchIsActive ? .bottom : nil,
                                      for: .sizeChanges)
+                #if FLOE_UNIFIED_MAC
+                .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { ids in
+                    visibility.rows = ids
+                    if isUserScrolling && !latestFollow.followsLatest { readingChanged?(ids) }
+                }
+                #endif
                 .onScrollPhaseChange { old, phase in
                     if phase == .interacting, old != .interacting { activityDemand &+= 1 }
                     isUserScrolling = phase == .tracking || phase == .interacting || phase == .decelerating
+                    #if FLOE_UNIFIED_MAC
+                    if phase == .interacting { visibility.interacted = true }
+                    if phase == .idle, visibility.interacted {
+                        visibility.interacted = false
+                        readingChanged?(latestFollow.followsLatest ? nil : visibility.rows)
+                    }
+                    #endif
                     if phase == .idle { followLatest(with: proxy) }
                 }
                 .onScrollGeometryChange(for: ScrollMetrics.self) { geometry in
@@ -96,6 +121,9 @@ struct ThreadTranscriptViewport<Rows: View>: View {
                 if showsReturnToLatest {
                     Button {
                         latestFollow.returnToLatest()
+                        #if FLOE_UNIFIED_MAC
+                        readingChanged?(nil)
+                        #endif
                         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.24)) {
                             proxy.scrollTo(latestAnchor, anchor: .bottom)
                         }

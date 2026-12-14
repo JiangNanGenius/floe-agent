@@ -38,6 +38,16 @@ struct MacThreadTranscript: View {
                 transcript(items: snapshot.items, rowIDs: snapshot.rowIDs, decisions: snapshot.decisions)
             }
         }
+        .environment(\.macReadingCache, workspace.readingCache)
+        .task(id: workspace.isLoadingHistory) {
+            guard !workspace.isLoadingHistory, !searchIsActive, requestedMessageID == nil, focusedMessageID == nil,
+                  let conversationID, workspace.selectedID == conversationID,
+                  let anchor = workspace.readingPosition(in: conversationID) else { return }
+            let selection = workspace.draftSelectionID
+            await Task.yield()
+            guard !Task.isCancelled, workspace.draftSelectionID == selection else { return }
+            _ = moveToMessage(anchor)
+        }
         .safeAreaInset(edge: .bottom, spacing: 4) {
             if let approval = workspace.pendingApproval {
                 MacWorkspaceApprovalView(workspace: workspace, approval: approval)
@@ -90,7 +100,23 @@ struct MacThreadTranscript: View {
                 messageCount: workspace.messages.count, isRunning: workspace.isSending),
             firstRowID: items.first?.id, hasEarlierMessages: workspace.hasEarlierMessages,
             loadingEarlierMessages: workspace.isLoadingEarlierMessages || workspace.isTerminating,
-            maximumLineWidth: 824, loadEarlier: {
+            maximumLineWidth: 824, readingChanged: { [selection = workspace.draftSelectionID] visible in
+                guard let conversationID, !searchIsActive, requestedMessageID == nil else { return }
+                var position: UUID?
+                if let visible {
+                    let ids = Set(visible)
+                    for item in items where ids.contains(item.id) {
+                        switch item {
+                        case .userMessage(let message): position = message.id
+                        case .assistantMessage(_, let suffix, _): position = projection.savedMessage(suffix)?.id
+                        default: break
+                        }
+                        if position != nil { break }
+                    }
+                    guard position != nil else { return }
+                }
+                workspace.rememberReadingPosition(position, in: conversationID, selection: selection)
+            }, loadEarlier: {
                 let first = workspace.messages.first?.id
                 await workspace.loadEarlierMessages()
                 return workspace.selectedID == conversationID && workspace.messages.first?.id != first
@@ -263,7 +289,7 @@ struct MacThreadTranscript: View {
 
     private func retryRun(_ id: UUID) -> (() -> Void)? {
         guard let run = workspace.continuableRun, run.id == id else { return nil }
-        return { Task { await workspace.continueFromHistory(run) } }
+        return { workspace.requestContinuation(run) }
     }
 
     @ViewBuilder private func outputLinks(for events: [RunEventRecord]) -> some View {

@@ -6,6 +6,8 @@ include:
 name: FloeMacOTA
 
 packages:
+  SwiftMath:
+    path: ../FloeAgent/Modules/FloeDiagramKit/Vendor/SwiftMath
   FloeDeviceLink:
     path: ../FloeDeviceLink
   FloeCanvasKit:
@@ -131,6 +133,7 @@ targets:
         Debug:
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) FLOE_UNIFIED_MAC FLOE_MAC_HOST_SMOKE"
     dependencies:
+      - package: SwiftMath
       - package: FloeDeviceLink
         product: FloeDeviceSync
       - package: ZIPFoundation

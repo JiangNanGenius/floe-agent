@@ -265,8 +265,12 @@ struct HostAgentWorkspaceView: View {
                             Text(MacPermissionsText.t("已保存的审批请求", "Saved approval request")).font(.callout.weight(.semibold))
                             Text(summary).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                         }
+                        if workspace.resumesOriginalRun, let model = workspace.composerProvider?.model {
+                            Text(MacPermissionsText.t("续跑模型 · ", "Resume with · ") + model.displayName)
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                         Button {
-                            Task { await workspace.continueFromHistory(run) }
+                            workspace.requestContinuation(run)
                         } label: {
                             if workspace.needsInterruptedRunReview {
                                 Label(MacPermissionsText.t("开始新的核对回合", "Start a separate review"), systemImage: "doc.text.magnifyingglass")
@@ -693,7 +697,7 @@ struct HostAgentWorkspaceView: View {
         let editable = !workspace.isTerminating && (!workspace.isSending || workspace.selectedID != nil)
         let paste: (() -> Void)? = acceptsAttachmentImport ? { pasteAttachments() } : nil
         return DraftEditorScope(draft: workspaceDraft, fallback: $standaloneDraft) { text in
-            MacComposerTextInput(text: text, placeholder: composerPlaceholder, focusRequest: promptFocusRequest,
+            MacComposerTextInput(text: text, placeholder: composerPlaceholder, focusRequest: promptFocusRequest, draftOwner: workspaceDraft,
                                     isEditable: editable, pasteAttachments: paste, submit: submitComposer)
         }
             .onChange(of: workspace.draftSelectionID, initial: true) {

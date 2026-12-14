@@ -13,8 +13,12 @@
 #if canImport(SwiftUI) && (canImport(UIKit) || os(macOS))
 import SwiftUI
 import FloeMarkdown
-#if canImport(UIKit) && canImport(SwiftMath)
+#if (canImport(UIKit) || FLOE_UNIFIED_MAC) && canImport(SwiftMath)
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 import SwiftMath
 #endif
 
@@ -35,6 +39,9 @@ struct MarkdownRendererView: View {
     /// terminal document until its exact source bytes change. The cache object never publishes, so
     /// reading/writing it during `body` cannot schedule a render.
     @StateObject private var prefixCache = StreamingPrefixCache()
+    #if FLOE_UNIFIED_MAC
+    @Environment(\.macReadingCache) private var readingCache
+    #endif
 
     var body: some View {
         if isStreaming {
@@ -42,12 +49,20 @@ struct MarkdownRendererView: View {
             // One stable sequence avoids remounting the visible tail whenever
             // a newline moves it into the completed portion. Only new blocks
             // animate; token updates never fade the entire answer.
+            #if FLOE_UNIFIED_MAC
+            // Newline bursts otherwise animate every preceding block while
+            // the viewport is also tracking the live tail.
+            MarkdownBlockSequenceView(blocks: parts.completed + parts.tail, animateInsertions: false)
+            #else
             MarkdownBlockSequenceView(blocks: parts.completed + parts.tail, animateInsertions: true)
+            #endif
         } else {
             // Reuse the actual AST across parent/status redraws, not just
             // the SwiftUI view value. Oversized inputs remain fully rendered.
             #if FLOE_UNIFIED_MAC
-            MarkdownBlockSequenceView(blocks: Self.displayBlocks(prefixCache.parser.blocks(for: source)))
+            MarkdownBlockSequenceView(blocks: readingCache?.blocks(source) {
+                Self.displayBlocks(prefixCache.parser.blocks(for: source))
+            } ?? Self.displayBlocks(prefixCache.parser.blocks(for: source)))
             #else
             MarkdownBlockSequenceView(blocks: prefixCache.parser.blocks(for: source))
             #endif
@@ -73,7 +88,7 @@ struct MarkdownRendererView: View {
         for block in source {
             guard case .paragraph(let text) = block,
                   text.characters.prefix(513).count <= 512,
-                  !text.runs.contains(where: { $0.link != nil }) else {
+                  !text.runs.contains(where: { $0.link != nil || $0[MarkdownMath.self] != nil }) else {
                 // Code, links, tables, lists and other interactive content
                 // keep their existing views and individual actions.
                 flush()
@@ -83,7 +98,7 @@ struct MarkdownRendererView: View {
             if count > 0 { batch.append(AttributedString("\n\n")) }
             batch.append(text)
             count += 1
-            if count == 12 { flush() }
+            if count == 48 { flush() }
         }
         flush()
         return result
@@ -94,6 +109,61 @@ struct MarkdownRendererView: View {
         prefixCache.parser.streamingParts(for: source)
     }
 }
+
+#if FLOE_UNIFIED_MAC
+extension EnvironmentValues {
+    @Entry var macReadingCache: MacReadingCache? = nil
+}
+
+/// Only finalized formatting is reusable. Never cache live rows, tool state,
+/// permissions, or a reference back to a workspace or a message action.
+@MainActor final class MacReadingCache {
+    private var documents: [Data: [MarkdownBlock]] = [:]
+
+    // AppKit otherwise reconstructs every attributed run and asks the system
+    // font manager for the same traits each time a long response reopens.
+    private var layouts: [AttributedString: NSAttributedString] = [:]
+    private var layoutCost = 0
+
+    func formatted(_ source: AttributedString, make: () -> NSAttributedString) -> NSAttributedString {
+        if let layout = layouts[source] { return layout }
+        let layout = make()
+        guard layout.length <= 32_768 else { return layout }
+        if layouts.count >= 32 || layoutCost + layout.length > 128 * 1024 {
+            layouts.removeAll()
+            layoutCost = 0
+        }
+        layouts[source] = layout
+        layoutCost += layout.length
+        return layout
+    }
+    private var recent: [Data] = []
+    private var bytes = 0
+
+    func blocks(_ text: String, render: () -> [MarkdownBlock]) -> [MarkdownBlock] {
+        guard text.utf8.count <= 128 * 1024 else { return render() }
+        let key = Data(text.utf8)
+        if let hit = documents[key] {
+            if recent.last != key {
+                recent.removeAll { $0 == key }
+                recent.append(key)
+            }
+            return hit
+        }
+        let blocks = render()
+        guard blocks.count <= 256 else { return blocks }
+        while recent.count >= 48 || bytes + key.count > 512 * 1024 {
+            let oldest = recent.removeFirst()
+            bytes -= oldest.count
+            documents.removeValue(forKey: oldest)
+        }
+        bytes += key.count
+        recent.append(key)
+        documents[key] = blocks
+        return blocks
+    }
+}
+#endif
 
 /// Non-publishing reference cache; `@StateObject` keeps one instance per
 /// view identity without SwiftUI observing its writes.
@@ -187,7 +257,10 @@ private struct MarkdownBlockView: View {
         }
         #else
         #if FLOE_UNIFIED_MAC
-        if text.runs.contains(where: { $0.link != nil }) {
+        if let formula = text.runs.first?[MarkdownMath.self], formula.display, text.runs.count == 1 {
+            MacDisplayFormula(formula: formula, fallback: text)
+        } else if text.runs.contains(where: { $0.link != nil || $0[MarkdownMath.self] != nil })
+                    || text.characters.contains("\n") {
             MacChatLinkText(text)
         } else {
             Text(text).font(FloeTheme.Typography.body).foregroundStyle(.primary).textSelection(.enabled)
@@ -251,13 +324,38 @@ private struct MarkdownMathText: View {
     }
 }
 
+#elseif FLOE_UNIFIED_MAC
+private struct MacDisplayFormula: View {
+    let formula: MarkdownMath
+    let fallback: AttributedString
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        if let rendered = MarkdownMathImageCache.image(for: formula, size: NSFont.preferredFont(forTextStyle: .body).pointSize, scheme: scheme) {
+            ScrollView(.horizontal) {
+                Image(nsImage: rendered.image).fixedSize().padding(.vertical, 3)
+                    .accessibilityLabel(Text(verbatim: formula.latex))
+            }
+        } else {
+            Text(fallback).font(FloeTheme.Typography.body).textSelection(.enabled)
+        }
+    }
+}
+#endif
+
+#if (canImport(UIKit) || FLOE_UNIFIED_MAC) && canImport(SwiftMath)
 @MainActor
-private enum MarkdownMathImageCache {
+enum MarkdownMathImageCache {
+    #if FLOE_UNIFIED_MAC
+    typealias PlatformImage = NSImage
+    #else
+    typealias PlatformImage = UIImage
+    #endif
     final class Rendered {
-        let image: UIImage
+        let image: PlatformImage
         let descent: CGFloat
 
-        init(image: UIImage, descent: CGFloat) {
+        init(image: PlatformImage, descent: CGFloat) {
             self.image = image
             self.descent = descent
         }
@@ -273,11 +371,28 @@ private enum MarkdownMathImageCache {
     static func image(for formula: MarkdownMath, size: CGFloat, scheme: ColorScheme) -> Rendered? {
         let key = "\(formula.display)|\(size)|\(scheme)|\(formula.latex)" as NSString
         if let cached = cache.object(forKey: key) { return cached }
+        #if FLOE_UNIFIED_MAC
+        var depth = 0
+        for ch in formula.latex {
+            if ch == "{" { depth += 1 }
+            if ch == "}" { depth -= 1 }
+            guard (0...64).contains(depth) else { return nil }
+        }
+        guard depth == 0 else { return nil }
+        let color: NSColor = scheme == .dark ? .white : .black
+        #else
         let color = UIColor.label.resolvedColor(with: UITraitCollection(userInterfaceStyle: scheme == .dark ? .dark : .light))
+        #endif
         var source = MathImage(latex: formula.latex, fontSize: size, textColor: color,
                                labelMode: formula.display ? .display : .text)
         let (error, image, layout) = source.asImage()
+        #if FLOE_UNIFIED_MAC
+        guard error == nil, let image, let layout, image.size.width > 0, image.size.width <= 8192,
+              image.size.height > 0, image.size.height <= 4096,
+              let pixels = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        #else
         guard error == nil, let image, let layout, let pixels = image.cgImage else { return nil }
+        #endif
         let rendered = Rendered(image: image, descent: layout.descent)
         cache.setObject(rendered, forKey: key, cost: pixels.bytesPerRow * pixels.height)
         return rendered
@@ -332,7 +447,7 @@ private struct MarkdownTableView: View {
             Text(cell).font(font).foregroundStyle(isHeader ? .primary : .secondary)
         }
         #elseif FLOE_UNIFIED_MAC
-        if cell.runs.contains(where: { $0.link != nil }) {
+        if cell.runs.contains(where: { $0.link != nil || $0[MarkdownMath.self] != nil }) {
             MacChatLinkText(cell, font: .systemFont(ofSize: NSFont.smallSystemFontSize, weight: isHeader ? .semibold : .regular))
         } else {
             Text(cell).font(isHeader ? FloeTheme.Typography.metadata.weight(.semibold) : FloeTheme.Typography.metadata)

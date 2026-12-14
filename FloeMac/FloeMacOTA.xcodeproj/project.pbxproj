@@ -239,6 +239,7 @@
 		DC31A64C5C40002C4030A7BD /* MacTaskScheduleCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3BD8B53C2B5D2FA7F996183B /* MacTaskScheduleCenter.swift */; };
 		DC38655A407BEF8B5F36AAA0 /* CanvasFrameworkProjection.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEDEF8D66D039E3D6314AC3D /* CanvasFrameworkProjection.swift */; };
 		DC50CC687E81C118C2351917 /* MacSiteMemoryRegistry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 539885ED8A1ED9A79C0B5837 /* MacSiteMemoryRegistry.swift */; };
+		98709B1AE79E7A039894039A /* SwiftMath in Frameworks */ = {isa = PBXBuildFile; productRef = 3FAA1AEC01D42167C517CA1B /* SwiftMath */; };
 		DD29E95EDFC193F9CC6FE23A /* ZIPFoundation in Frameworks */ = {isa = PBXBuildFile; productRef = DF56E6BCF371112F5A250970 /* ZIPFoundation */; };
 		DDE14A8164FA2850E09E472E /* MacManagedStorageService.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC1B47549CE5C8A67AE4DEC5 /* MacManagedStorageService.swift */; };
 		DDFC58152CCE87D945837C14 /* MacTemporaryChat.swift in Sources */ = {isa = PBXBuildFile; fileRef = B04F7C278DA8899C63BD6F71 /* MacTemporaryChat.swift */; };
@@ -526,6 +527,7 @@
 		ECEBBE3AD3686E121D5A9798 /* MacSavedApprovalGrantsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacSavedApprovalGrantsView.swift; sourceTree = "<group>"; };
 		EFF679EE6FDA507191821685 /* SearchProviderCatalog.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = SearchProviderCatalog.json; sourceTree = "<group>"; };
 		F1020C4333F07B7CA506DC95 /* MacWorkspaceFileBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacWorkspaceFileBrowser.swift; sourceTree = "<group>"; };
+		A1C145C5A541F8D9EE4FF017 /* SwiftMath */ = {isa = PBXFileReference; lastKnownFileType = folder; name = SwiftMath; path = ../FloeAgent/Modules/FloeDiagramKit/Vendor/SwiftMath; sourceTree = SOURCE_ROOT; };
 		F2E704A1A691AA0F8DD8CFD0 /* FloeCanvasKit */ = {isa = PBXFileReference; lastKnownFileType = folder; name = FloeCanvasKit; path = ../FloeAgent/Modules/FloeCanvasKit; sourceTree = SOURCE_ROOT; };
 		F46E3F3B74713493EDED60CE /* BridgeAbsoluteFileRead.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeAbsoluteFileRead.swift; sourceTree = "<group>"; };
 		F5083BF927056F60C9695D48 /* LocalStaticFileServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalStaticFileServer.swift; sourceTree = "<group>"; };
@@ -560,6 +562,7 @@
 				9391786C69E4EBB0E41CE750 /* FloeMacSelfCore in Frameworks */,
 				8D39B060E3FBBDD20EAA41F1 /* libFloeMacBridgeProtocolKit.a in Frameworks */,
 				98709B1AE79E7A039894039A /* FloeDeviceSync in Frameworks */,
+				98709B1AE79E7A039894039A /* SwiftMath in Frameworks */,
 				DD29E95EDFC193F9CC6FE23A /* ZIPFoundation in Frameworks */,
 				E9CCD23139FB9F67C128E072 /* Sparkle in Frameworks */,
 				896F59A72771B86CA3F86F0C /* FloeCanvasCore in Frameworks */,
@@ -1154,6 +1157,7 @@
 		E97A2F67C7C22286FDF517F5 /* Packages */ = {
 			isa = PBXGroup;
 			children = (
+				A1C145C5A541F8D9EE4FF017 /* SwiftMath */,
 				F2E704A1A691AA0F8DD8CFD0 /* FloeCanvasKit */,
 				75DA55185FB577224525F9CA /* FloeCanvasTemplates */,
 				6D3B1210EB707706E399522A /* FloeDeviceLink */,
@@ -1296,6 +1300,7 @@
 				38B92699B9D9E56596E9ABAB /* FloeMacToolbox */,
 				DDD538C5EDC2908F0096ACAC /* FloeMacSelfCore */,
 				3E438726EDEF67B279943676 /* FloeDeviceSync */,
+				3FAA1AEC01D42167C517CA1B /* SwiftMath */,
 				DF56E6BCF371112F5A250970 /* ZIPFoundation */,
 				A2CC7F387AB6E44C77104109 /* Sparkle */,
 				1ADFB8FA3A1E14CF8DBE5EFA /* FloeCanvasCore */,
@@ -1350,6 +1355,7 @@
 			packageReferences = (
 				ECF7A18E74350B46DE83DE04 /* XCRemoteSwiftPackageReference "Sparkle" */,
 				0C796EED5F94650581D26ED1 /* XCRemoteSwiftPackageReference "ZIPFoundation" */,
+				3E20B5B0AC3A966FA12ED953 /* XCLocalSwiftPackageReference "../FloeAgent/Modules/FloeDiagramKit/Vendor/SwiftMath" */,
 				70792A2959B73D0BF8035CE0 /* XCLocalSwiftPackageReference "../FloeAgent/Modules/FloeCanvasKit" */,
 				A5489255344A34991ED39EFF /* XCLocalSwiftPackageReference "../FloeAgent/Modules/FloeCanvasTemplates" */,
 				A71D779A35470CD6E52E4154 /* XCLocalSwiftPackageReference "../FloeDeviceLink" */,
@@ -2207,6 +2213,10 @@
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
+		3E20B5B0AC3A966FA12ED953 /* XCLocalSwiftPackageReference "../FloeAgent/Modules/FloeDiagramKit/Vendor/SwiftMath" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../FloeAgent/Modules/FloeDiagramKit/Vendor/SwiftMath;
+		};
 		70792A2959B73D0BF8035CE0 /* XCLocalSwiftPackageReference "../FloeAgent/Modules/FloeCanvasKit" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = ../FloeAgent/Modules/FloeCanvasKit;
@@ -2277,6 +2287,10 @@
 		DDD538C5EDC2908F0096ACAC /* FloeMacSelfCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = FloeMacSelfCore;
+		};
+		3FAA1AEC01D42167C517CA1B /* SwiftMath */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SwiftMath;
 		};
 		DF56E6BCF371112F5A250970 /* ZIPFoundation */ = {
 			isa = XCSwiftPackageProductDependency;

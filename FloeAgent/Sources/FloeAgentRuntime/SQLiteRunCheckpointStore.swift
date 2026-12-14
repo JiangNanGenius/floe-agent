@@ -45,7 +45,8 @@ public actor SQLiteRunCheckpointStore: CheckpointStore {
         replacingSavedCheckpoint: Bool,
         provider: ProviderProfile,
         model: ModelProfile,
-        cancellation: CancellationToken
+        cancellation: CancellationToken,
+        installSelection: Bool = false
     ) async throws -> AgentCheckpoint {
         guard checkpoint.runID == run.id, checkpoint.conversationID == run.conversationID,
               model.providerID == provider.id,
@@ -90,6 +91,9 @@ public actor SQLiteRunCheckpointStore: CheckpointStore {
                 }
             }
             try cancellation.throwIfCancelled()
+            if installSelection {
+                try SQLiteRunLaunchStore.installResumeSelection(provider: provider, model: model, in: db)
+            }
             try db.execute(sql: """
                 UPDATE runs SET provider_id = ?, model_id = ?, provider_name_snapshot = ?,
                     model_name_snapshot = ?, state = 'preparing', ended_at = NULL

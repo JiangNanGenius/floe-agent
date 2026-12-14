@@ -417,6 +417,7 @@ public actor FloeMacSelfRuntime {
     public func resumeCheckpointSession(
         _ request: FloeMacSelfSessionRequest,
         provider: FloeMacSelfProviderBinding,
+        explicitModelID: UUID? = nil,
         tools: FloeMacSelfToolBinding? = nil,
         auxiliary: FloeMacSelfAuxiliaryRoutes = .init()
     ) async throws -> FloeMacSelfSessionHandle {
@@ -425,7 +426,7 @@ public actor FloeMacSelfRuntime {
             throw FloeMacSelfCoreError.invalidRequest("Invalid checkpoint continuation.")
         }
         return try await startSession(request, provider: provider, tools: tools, auxiliary: auxiliary,
-                                      replacingClaim: nil, resumingCheckpoint: true)
+                                      replacingClaim: nil, resumingCheckpoint: true, explicitModelID: explicitModelID)
     }
 
     private func startSession(
@@ -434,7 +435,8 @@ public actor FloeMacSelfRuntime {
         tools: FloeMacSelfToolBinding?,
         auxiliary: FloeMacSelfAuxiliaryRoutes,
         replacingClaim: UUID?,
-        resumingCheckpoint: Bool = false
+        resumingCheckpoint: Bool = false,
+        explicitModelID: UUID? = nil
     ) async throws -> FloeMacSelfSessionHandle {
         guard !shuttingDown, !closed, !authorityCompromised else {
             throw FloeMacSelfCoreError.runtimeClosed
@@ -557,8 +559,10 @@ public actor FloeMacSelfRuntime {
                   candidate.checkpoint.conversationMode == request.mode,
                   effectiveChatFastMode == (candidate.access == .chat),
                   candidate.prepared.run.goal.utf8.elementsEqual(canonicalGoal.utf8),
-                  candidate.prepared.run.providerID == resolvedProvider.provider.id,
-                  candidate.prepared.run.modelID == resolvedProvider.model.id,
+                  (candidate.prepared.run.providerID == resolvedProvider.provider.id
+                    && candidate.prepared.run.modelID == resolvedProvider.model.id)
+                    || (explicitModelID == resolvedProvider.model.id
+                        && ["failed", "interrupted", "checkpointed"].contains(candidate.prepared.run.state)),
                   candidate.prepared.workspace.id == (resolvedTools.boundary?.workspaceID ?? request.workspaceID),
                   candidate.workspaceRootIdentity == nil
                     || candidate.workspaceRootIdentity == FloeMacSelfWorkspaceLease.recoveryIdentity(for: resolvedTools.boundary?.workspaceRootURL) else {
@@ -736,8 +740,10 @@ public actor FloeMacSelfRuntime {
                 throw FloeMacSelfCoreError.preparedIdentityMismatch("durable user input is unavailable")
             }
             try verifyPreparedInput(savedInput)
-            guard prepared.run.providerID == resolvedProvider.provider.id,
-                  prepared.run.modelID == resolvedProvider.model.id else {
+            let rebinding = recovery != nil && explicitModelID == resolvedProvider.model.id
+                && (prepared.run.providerID != resolvedProvider.provider.id || prepared.run.modelID != resolvedProvider.model.id)
+            guard rebinding || (prepared.run.providerID == resolvedProvider.provider.id
+                  && prepared.run.modelID == resolvedProvider.model.id) else {
                 throw FloeMacSelfCoreError.preparedIdentityMismatch(
                     "the durable provider/model rows differ from the selected profiles; reload them from this database"
                 )
@@ -848,11 +854,54 @@ public actor FloeMacSelfRuntime {
                 launchStatusPayloads.append(String(decoding: payload, as: UTF8.self))
             }
             let questionOnlyChat = !resolvedTools.enabled && questionEligible
+            // Ordinary Mac conversations share the iPad conversation memory
+            // policy on this same database: the primary model's private last
+            // line decides pause, resume, single-turn skip or one explicit
+            // user fact, and `memory.remember` cannot bypass that decision.
+            // Temporary chats (separate RAM-only actor), Notes/editor/canvas
+            // owned conversations, non-normal visibility and cleanup-purpose
+            // tasks never enroll. Continuation/admission logic is unchanged.
+            // RunLaunchStore's prepared projection omits editor ownership.
+            // Read the full record before enrolling an existing conversation.
+            let conversation = try await stores.conversations.conversation(id: resolvedConversationID)
+            let isOrdinaryConversation = conversation?.purpose == .ordinary
+                && conversation?.visibility == .normal
+                && conversation?.editorOwnership == nil
+            let cleanupProfile = isOrdinaryConversation
+                ? try await LinuxCacheCleanupTaskStore(database: database)
+                    .profile(conversationID: resolvedConversationID)
+                : nil
+            let isCleanupConversation = cleanupProfile != nil
+            let memoryPolicy: ConversationMemoryPolicy?
+            let memoryPaused: Bool
+            if isOrdinaryConversation, !isCleanupConversation {
+                let policy = ConversationMemoryPolicy(database: database)
+                memoryPolicy = try await policy.prepare(runID: runID, conversationID: resolvedConversationID)
+                    ? policy : nil
+                memoryPaused = try await policy.isPaused(conversationID: resolvedConversationID)
+            } else {
+                memoryPolicy = nil
+                memoryPaused = false
+            }
+            var memoryUnavailableTools: Set<String> = []
+            if memoryPolicy != nil {
+                memoryUnavailableTools.insert(MemoryRememberTool.name)
+                if memoryPaused {
+                    memoryUnavailableTools.formUnion(["memory.update", "memory.batchApply"])
+                }
+            }
             let availableToolNames: Set<String> = {
-                guard questionEligible else { return resolvedTools.allowedToolNames }
-                if questionOnlyChat { return [UserAskTool.name] }
-                guard resolvedTools.enabled else { return resolvedTools.allowedToolNames }
-                return resolvedTools.allowedToolNames.union([UserAskTool.name])
+                let base: Set<String>
+                if !questionEligible {
+                    base = resolvedTools.allowedToolNames
+                } else if questionOnlyChat {
+                    base = [UserAskTool.name]
+                } else if !resolvedTools.enabled {
+                    base = resolvedTools.allowedToolNames
+                } else {
+                    base = resolvedTools.allowedToolNames.union([UserAskTool.name])
+                }
+                return base.subtracting(memoryUnavailableTools)
             }()
             let runtimeToolsEnabled = resolvedTools.enabled || questionOnlyChat
             // Sibling collaboration tools (`delegate.peers` / `delegate.message`)
@@ -916,7 +965,7 @@ public actor FloeMacSelfRuntime {
             } else {
                 savedReasoningEvents = []
             }
-            let savedEffort = AutomaticReasoningEffortDecision.find(in: savedReasoningEvents)
+            let savedEffort = rebinding ? nil : AutomaticReasoningEffortDecision.find(in: savedReasoningEvents)
             var turnModel = resolvedProvider.model
             var reasoningPolicy: ProviderReasoningPolicy = .modelDefault
             var chatUsesAutomaticEffort = false
@@ -943,7 +992,7 @@ public actor FloeMacSelfRuntime {
                 // A model preference edited after an interruption applies
                 // to the next round. This round already chose Automatic.
                 turnModel.reasoningEffort = nil
-            } else if let dispatchedModel = recovery?.checkpoint.providerDispatchRequest?.model {
+            } else if !rebinding, let dispatchedModel = recovery?.checkpoint.providerDispatchRequest?.model {
                 turnModel.reasoningEffort = dispatchedModel.reasoningEffort
             }
             var configuration = FloeAgentRuntime.Configuration(
@@ -1096,6 +1145,8 @@ public actor FloeMacSelfRuntime {
                 conversationHistory: conversationHistory,
                 currentUserImages: needsVision ? [] : currentUserImages,
                 runContext: runContext,
+                memoryPolicy: memoryPolicy,
+                memoryPaused: memoryPaused,
                 personalizationProvider: { try await personalization.liveSnapshot(workspaceID: personalizationWorkspaceID) }
             )
 
@@ -1111,6 +1162,23 @@ public actor FloeMacSelfRuntime {
                 throw FloeMacSelfCoreError.admissionConflict(resolvedConversationID)
             }
 
+            // All ownership, workspace and input checks have succeeded. Use the
+            // same atomic run + canonical checkpoint comparison as iPad.
+            var resume = recovery.map { ($0.checkpoint, $0.admission) }
+            if rebinding, let recovery {
+                try Task.checkCancellation()
+                let cancellation = CancellationToken()
+                let checkpoint = try await withTaskCancellationHandler {
+                    try await stores.checkpoints.rebindModelForResume(
+                        prepared.run, checkpoint: recovery.checkpoint, replacingSavedCheckpoint: true,
+                        provider: resolvedProvider.provider, model: resolvedProvider.model, cancellation: cancellation,
+                        installSelection: true)
+                } onCancel: { cancellation.cancel() }
+                resume = (checkpoint, recovery.admission)
+            }
+            // Compare the exact durable snapshot first. Only the in-memory
+            // dispatch copy sheds the old activation's approval grants.
+            resume?.0.approvals = []
             let identity = FloeMacSelfSessionIdentity(
                 owner: owner,
                 conversationID: prepared.conversation.id,
@@ -1145,7 +1213,7 @@ public actor FloeMacSelfRuntime {
                 questionCenter: questionCenter,
                 questionAnsweringEnabled: questionEligible && runtimeToolsEnabled,
                 launchStatusPayloads: launchStatusPayloads,
-                checkpointResume: recovery.map { ($0.checkpoint, $0.admission) },
+                checkpointResume: resume,
                 eventBufferLimit: options.eventBufferLimit,
                 beforeInputRecheck: preparedInputTestHook,
                 beforeServiceStart: dispatchTestHook,
@@ -3140,11 +3208,7 @@ public actor FloeMacSelfRuntime {
                   attachment.conversationID == conversationID, attachment.messageID == message.id else { return nil }
             attachments.append(attachment)
         }
-        var restored = checkpoint
-        // Run approvals are re-evaluated with current task policy. Durable
-        // task-scoped choices still arrive through the normal grant store.
-        restored.approvals = []
-        return CheckpointCandidate(checkpoint: restored, admission: admission,
+        return CheckpointCandidate(checkpoint: checkpoint, admission: admission,
             prepared: PreparedRun(conversation: conversation, workspace: workspace, run: run, userMessage: message,
                                   attachments: attachments, createdConversation: false), access: access,
             workspaceRootIdentity: frozenOwner.workspaceRootIdentity)

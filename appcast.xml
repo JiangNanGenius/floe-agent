@@ -2,6 +2,17 @@
 <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
   <channel>
     <item>
+      <title>Floe Agent 1.11.34</title>
+      <pubDate>Mon, 14 Dec 2026 01:17:48 +0000</pubDate>
+      <link>https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.34</link>
+      <sparkle:version>64</sparkle:version>
+      <sparkle:shortVersionString>1.11.34</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+      <description>加快会话切换，支持选择模型续跑，改进阅读位置恢复。 Faster conversation switching, model selection for retries and reading position restoration.</description>
+      <enclosure url="https://github.com/JiangNanGenius/floe-agent/releases/download/floe-mac-v1.11.34/Floe-Agent-1.11.34.dmg" length="70579905" type="application/octet-stream" sparkle:edSignature="kIXdEKYkQWRnOepeI4hdKGnieDOhrfcuxOP9TwKpsoSuj0jZ06n4dWMRh52xO3HlGSs9If9GYm34yE/NUKxDDA==" />
+    </item>
+    <item>
       <title>Floe Agent 1.11.33</title>
       <pubDate>Sun, 13 Dec 2026 23:58:18 +0000</pubDate>
       <link>https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.33</link>
