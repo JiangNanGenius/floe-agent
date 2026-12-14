@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import re
 
-PLATFORMS = frozenset(("ios", "android"))
+PLATFORMS = frozenset(("ios", "android", "mac"))
 LOCALES = frozenset(("en", "zh-Hans"))
 
 

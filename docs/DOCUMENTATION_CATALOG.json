@@ -2,9 +2,11 @@
   "schemaVersion": 1,
   "documents": [
     {"id": "shared-basics", "audience": "shared", "help": true, "sources": {"en": "SHARED_GUIDE.md", "zh-Hans": "SHARED_GUIDE.zh-CN.md"}},
+    {"id": "ios-recipes", "audience": "ios", "help": false, "sources": {"en": "IOS_RECIPES.md", "zh-Hans": "IOS_RECIPES.zh-CN.md"}},
     {"id": "quickstart", "audience": "ios", "help": true, "sources": {"en": "QUICKSTART.md", "zh-Hans": "QUICKSTART.zh-CN.md"}},
     {"id": "user-manual", "audience": "ios", "help": true, "sources": {"en": "USER_GUIDE.md", "zh-Hans": "USER_GUIDE.zh-CN.md"}},
     {"id": "workspaces", "audience": "ios", "help": true, "sources": {"en": "WORKSPACES_GUIDE.md", "zh-Hans": "WORKSPACES_GUIDE.zh-CN.md"}},
+    {"id": "mac-guide", "audience": "mac", "help": false, "sources": {"en": "MAC_GUIDE.md", "zh-Hans": "MAC_GUIDE.zh-CN.md"}},
     {"id": "android-guide", "audience": "android", "help": true, "sources": {"en": "ANDROID_GUIDE.md", "zh-Hans": "ANDROID_GUIDE.zh-CN.md"}},
     {"id": "disclaimer", "audience": "shared", "help": false, "sources": {"en": "DISCLAIMER.md", "zh-Hans": "DISCLAIMER.zh-CN.md"}},
     {"id": "channel-status", "audience": "shared", "help": false, "sources": {"zh-Hans": "CURRENT_STATUS.md"}},

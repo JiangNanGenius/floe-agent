@@ -1,14 +1,16 @@
 # 文档来源与平台边界 / Documentation sources and platform boundaries
 
-[`DOCUMENTATION_CATALOG.json`](DOCUMENTATION_CATALOG.json) is the explicit source registry for public guides. Each document has one audience: `shared`, `ios` or `android`, plus its English and Simplified Chinese source paths. A new source must be classified before entering an App help package or website platform index. Missing or unknown classifications fail the build; consumers must not discover help by scanning every Markdown file.
+[`DOCUMENTATION_CATALOG.json`](DOCUMENTATION_CATALOG.json) is the explicit source registry for public guides. Each document has one audience: `shared`, `ios`, `mac` or `android`, plus its English and Simplified Chinese source paths. A new source must be classified before entering an App help package or website platform index. Missing or unknown classifications fail the build; consumers must not discover help by scanning every Markdown file.
 
 公开指南统一在上述目录登记受众和双语源文件。通用操作维护一份，平台入口、权限、安装、运行环境、编辑器和系统差异放在对应平台的指南中。新增文档先分类，不通过扫描全部 Markdown 自动加入 App 帮助。
 
 | Source / 来源 | Audience / 受众 | App help / App 帮助 |
 | --- | --- | --- |
-| `SHARED_GUIDE*.md` | Both platforms / 两端共通 | Reused by each platform / 各自组装时复用 |
+| `SHARED_GUIDE*.md` | All platforms / 跨平台 | Reused by each platform / 各自组装时复用 |
 | `QUICKSTART*`, `USER_GUIDE*`, `WORKSPACES_GUIDE*` | iOS/iPadOS | iOS only / 仅 iOS |
 | `ANDROID_GUIDE*` | Android | Android only / 仅 Android |
+| `IOS_RECIPES*` | iOS/iPadOS | GitHub and website only / 仅 GitHub 和官网 |
+| `MAC_GUIDE*` | Mac | GitHub and website only / 仅 GitHub 和官网 |
 | Legal, channel snapshots and historical references / 法律说明、渠道快照、历史参考 | Explicitly classified / 逐项分类 | Not automatically included / 不自动加入 |
 
 Existing filenames and deep links remain valid. Keep iOS/iPadOS and Android menu instructions out of the shared guide. Link to the shared guide rather than copying its full steps into each platform manual. A platform guide can explain its own menu labels and additional behavior.

@@ -1,4 +1,4 @@
-<!-- docs-updated: 2026-11-24 -->
+<!-- docs-updated: 2026-12-14 -->
 # Space and specialist workbenches
 
 [简体中文](WORKSPACES_GUIDE.zh-CN.md) · [User manual](USER_GUIDE.md) · [Quickstart](QUICKSTART.md)
@@ -11,7 +11,6 @@ Floe's channels carry different feature sets. Labels below identify a workflow's
 
 | Label | Where you get it | What it covers here |
 | --- | --- | --- |
-| **1.7.74** | [App Store](https://apps.apple.com/app/id6801209053), iOS/iPadOS 26+ | The stable public release. Only sections labeled 1.7.74 apply; Space and the specialist workbenches are not in this build yet. |
 | **1.8.5 baseline** | [Original release](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.8.5); follow channel status when choosing a newer installer | Original tutorial baseline for Space, meetings, music, diagrams, manufacturing and printing, the toolbox, and chemistry. |
 | **1.8.6 additions** | [Published unsigned IPA](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.8.6); TestFlight availability is separate | LaTeX, schematic/PCB, biology and CAD engineering-analysis entries are included; advanced PCB and simulation work remains in progress. |
 | **Other specialist editors** | Check the selected release and integration record | GIS, font design, notation and Image Playground have separate scope and qualification; development changes are not automatically in your installer. |

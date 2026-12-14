@@ -59,7 +59,15 @@ https://raw.githubusercontent.com/JiangNanGenius/floe-agent/main/feather.json
 
 </details>
 
-**第一次使用**　安装 Floe → 配置模型 → 新建任务 → 打开成果。从[快速开始](docs/QUICKSTART.zh-CN.md)入手，或阅读 [iOS/iPadOS](docs/USER_GUIDE.zh-CN.md) 与 [Android](docs/ANDROID_GUIDE.zh-CN.md) 指南。基础文档与文件工作可以独立使用；AI 操作使用你配置的模型。
+**第一次使用**　先[连接模型](docs/SHARED_GUIDE.zh-CN.md)，再新建任务，选择一个空文件夹。试着说「把周五交初稿、周一复核整理成清单，保存为 plan.md」。打开文件核对两项日期，再让 Floe 加一列负责人。普通文件编辑可以独立使用。
+
+| 我想做什么 | 从这里开始 |
+| --- | --- |
+| 在 iPad 上制作网页，或在 iPhone 上规划路线 | [第一个网页](docs/IOS_RECIPES.zh-CN.md) · [地图与多站路线](docs/IOS_RECIPES.zh-CN.md#地图与多站路线) |
+| 升级 Mac 版，从一句话找回原文件 | [Mac 使用指南](docs/MAC_GUIDE.zh-CN.md) · [中断后接着做](docs/MAC_GUIDE.zh-CN.md#中断后接着做) |
+| 在 Android 上配置工具或恢复连接 | [安装与更新](docs/ANDROID_GUIDE.zh-CN.md) · [检查任务环境](docs/ANDROID_GUIDE.zh-CN.md#检查任务环境) |
+
+运行代码时，iOS/iPadOS 使用共享 Linux，Android 按项目管理 Linux，Mac 直接在本机执行。授权前先核对当前项目和命令的目标目录。
 
 ## 主要功能
 

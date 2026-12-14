@@ -1,7 +1,5 @@
-<!-- docs-updated: 2026-11-12 -->
+<!-- docs-updated: 2026-12-14 -->
 # Models, tasks and files
-
-These workflows apply to both editions of Floe. Installation, menu locations, device access, local models and editors are covered by each platform's own guide. A shared workflow does not mean every platform has the same tools.
 
 <!-- doc-anchor: section-1 -->
 ## 1. Connect a cloud model

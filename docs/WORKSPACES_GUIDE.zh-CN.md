@@ -1,4 +1,4 @@
-<!-- docs-updated: 2026-11-24 -->
+<!-- docs-updated: 2026-12-14 -->
 # 空间与专用工作台
 
 [English](WORKSPACES_GUIDE.md) · [使用手册](USER_GUIDE.zh-CN.md) · [快速开始](QUICKSTART.zh-CN.md)
@@ -11,7 +11,6 @@ Floe 的各安装渠道包含的功能不同。下方版本标注表示相应工
 
 | 标注 | 获取渠道 | 覆盖内容 |
 | --- | --- | --- |
-| **1.7.74** | [App Store](https://apps.apple.com/app/id6801209053)，iOS/iPadOS 26+ | 稳定的正式版。仅标注 1.7.74 的小节适用；空间和专用工作台尚未进入该版本。 |
 | **1.8.5 基线** | [原始发布](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.8.5)；选择更新安装包时查看渠道状态 | 空间、会议、音乐、图示、加工与打印、工具箱和化学工程的原教程基线。 |
 | **1.8.6 新增** | [已公开的未签名 IPA](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.8.6)；TestFlight 可用性单独核对 | 已包含 LaTeX、原理图／PCB、生物学及 CAD 工程分析入口；高级 PCB 与仿真能力仍在完善。 |
 | **其他专用编辑器** | 按所选版本和接入记录核对 | GIS、字体、制谱、Image Playground 各有独立范围与资格记录，开发修改不自动进入安装包。 |

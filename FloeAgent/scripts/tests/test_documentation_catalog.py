@@ -26,6 +26,12 @@ class DocumentationPlatformTests(unittest.TestCase):
         self.assertIn("android-guide", android)
         self.assertNotIn("user-manual", android)
 
+    def test_mac_guide_is_web_only(self):
+        for platform in ("ios", "android", "mac"):
+            docs = select_documents(self.catalog, platform)
+            self.assertEqual(any(d["id"] == "mac-guide" for d in docs), platform == "mac")
+            self.assertFalse(any(d["id"] == "mac-guide" for d in select_documents(self.catalog, platform, help_only=True)))
+
     def test_android_only_article_never_enters_ios_resources_or_search(self):
         files = help_builder.build_package("", with_images=False)
         manifest = json.loads(files["help/manifest.json"])

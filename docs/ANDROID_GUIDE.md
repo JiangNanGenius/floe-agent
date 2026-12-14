@@ -1,6 +1,6 @@
-<!-- docs-updated: 2026-11-12 -->
+<!-- docs-updated: 2026-12-14 -->
 
-> This guide covers Floe for Android (the Android edition of Floe Agent) and its actual shipped workflows, with a focus on self-ADB activation on older Android versions. This guide follows 1.0.0 (versionCode 108); as of 2026-11-12, GitHub marks it as a prerelease — check the release centre for channel status, distributed only as the standalone Full APK; the Google Play line was discontinued on 2026-11-10. Requires Android 9 (API 28) or later on an ARM64 device. Tasks use your own cloud model configuration; there is no on-device model inference.
+> For ARM64 devices running Android 9 or later, install the standalone Full APK. Configure a cloud model for conversations and file tasks. For device control, see sections 3–5. Update and environment checks use 1.0.32 as the example.
 
 <!-- doc-anchor: section-1 -->
 # Floe for Android User Guide
@@ -35,9 +35,11 @@ Floe for Android turns your phone into a lightweight agent workbench: cloud-mode
 
 1. Download the latest Android Full APK (application ID `com.floe.agent.full`) from the [release centre](https://www.floe-agent.com/en/releases?platform=android) or [GitHub Releases](https://github.com/JiangNanGenius/floe-agent/releases).
 2. Open the APK to install. Installing over an existing copy keeps your tasks, projects and files; no uninstall is needed.
-3. On first use, Floe prompts you to install the **Linux runtime component** (a companion APK from the same release). Confirm it in the system installer. The component matches the main app version one-to-one — always use both packages from the same release.
+3. Open Floe and confirm installation of the bundled **Linux runtime component** when prompted. No separate APK download is needed. The `.delta` asset is for in-app upgrades from a specific version. The `.component` files are optional Office and CAD preview components.
 
 ### 1.2 In-app updates
+
+If GitHub checks are rate-limited, Floe can use the official fallback manifest. After a manual upgrade, reopen Floe and follow any prompt to update older Linux components before testing the original task. The APK and runtime update separately.
 
 Open **Settings → Diagnostics & About → App update**:
 
@@ -49,6 +51,10 @@ Open **Settings → Diagnostics & About → App update**:
 ### 1.3 Upgrading old clients
 
 If the in-app update fails on a very old client, download the latest full APK from the release page and install it over the existing copy once. No uninstall is needed and your data is kept.
+
+### 1.4 Reconnect after changing networks
+
+If a paired device changes networks, refresh its address with that same device’s latest pairing details. This preserves sharing choices. Confirm the peer and scope, then reopen a shared conversation.
 
 ## 2. Your first cloud model and task
 
@@ -172,6 +178,12 @@ If you choose, a task can enter your saved device PIN or password locally to unl
 - **Pattern locks and some system screens need manual help.** Automatic unlock behavior varies by device and lock type; the full observe → act → finish → relock chain is still being verified on real devices. If it fails, follow the prompt and take over manually.
 
 ## 6. Project Linux: terminal and graphical session
+
+### Check a task environment
+
+1. In Settings → Execution Environment → Local Environment, select the affected task and confirm the project. Review missing packages and estimated space for essentials, development, science, media and graphics before installing a group.
+2. Return to that task’s terminal. Run `pwd` and `uname -m`, then check the tool you need, such as `python3 --version`. If it is missing, verify which task received the installation.
+3. For slow video or a blank window, check processor, memory, storage, graphics, video and compute capabilities without starting a Linux desktop. Report the failing check and one command that reproduces the issue.
 
 ### 6.1 Install the local environment
 

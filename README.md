@@ -59,7 +59,15 @@ https://raw.githubusercontent.com/JiangNanGenius/floe-agent/main/feather.json
 
 </details>
 
-**First task** · Install Floe → configure a model → create a task → open the resulting file. Start with the [quickstart](docs/QUICKSTART.md), or choose the [iOS/iPadOS](docs/USER_GUIDE.md) or [Android](docs/ANDROID_GUIDE.md) guide. Basic document and file work can be used without an AI provider; AI actions use the model you configure.
+**First task** · [Connect a model](docs/SHARED_GUIDE.md), start a task and select an empty folder. Try “Make a checklist for a Friday draft and a Monday review. Save it as plan.md.” Open the file, check both dates and ask Floe to add an owner column. Basic file editing works without a model.
+
+| What do you want to do? | Start here |
+| --- | --- |
+| Make a site on iPad or plan a route on iPhone | [First web page](docs/IOS_RECIPES.md) · [Maps and stops](docs/IOS_RECIPES.md#maps-and-multiple-stops) |
+| Upgrade on Mac or find a file from a phrase | [Mac guide](docs/MAC_GUIDE.md) · [Resume interrupted work](docs/MAC_GUIDE.md#resume-interrupted-work) |
+| Set up tools or reconnect on Android | [Install and update](docs/ANDROID_GUIDE.md) · [Check a task environment](docs/ANDROID_GUIDE.md#check-a-task-environment) |
+
+iOS and iPadOS share an on-device Linux runtime across tasks. Android manages Linux by project. Mac runs commands natively. Check the project and target directory before approving a command.
 
 ## Features
 
