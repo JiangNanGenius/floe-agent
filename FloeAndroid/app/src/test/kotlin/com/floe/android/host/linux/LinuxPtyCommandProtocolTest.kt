@@ -83,8 +83,8 @@ class LinuxPtyCommandProtocolTest {
     @Test fun actualPtyReplyEndsAtInventoryMarkerAndWaitsForCompleteExit() {
         val buffer = LinuxPtyCommandProtocol.OutputBuffer()
         buffer.arm(nonce)
-        assertNull(buffer.accept("git\\t2.39\\tii \\t64\\r\\ninventory-end\\r\\n\\r\\nFLOE_TOOL_DONE:$nonce:0"))
-        assertEquals(0, buffer.accept("\\r\\n$ "))
+        assertNull(buffer.accept("git\t2.39\tii \t64\r\ninventory-end\r\n\r\nFLOE_TOOL_DONE:$nonce:0"))
+        assertEquals(0, buffer.accept("\r\n$ "))
         assertNull(buffer.accept("prompt"))
         val payload = LinuxToolGroupCatalog.safeDetails(buffer.snapshot())
         val result = LinuxToolGroupCatalog.parseInventory(payload, setOf("git"), true)
