@@ -973,6 +973,7 @@ final class HostAgentWorkspace: ObservableObject {
         guard !isSending, !isLoadingHistory, !isTerminating,
               taskModelChoices.contains(where: { $0.model.id == id && $0.canSelectAsPrimary }) else { return false }
         taskModelID = id
+        preferences.set(id.uuidString, forKey: modelSelectionKey)
         return true
     }
 
@@ -993,6 +994,23 @@ final class HostAgentWorkspace: ObservableObject {
     @Published private(set) var selectedID: UUID?
     #if FLOE_UNIFIED_MAC
     @Published private(set) var admittedDraftID: UUID?
+    let readingCache = MacReadingCache()
+    private var readingPositions: [(owner: UUID, message: UUID)] = []
+
+    func readingPosition(in owner: UUID) -> UUID? {
+        readingPositions.last { $0.owner == owner }?.message
+    }
+
+    func rememberReadingPosition(_ message: UUID?, in owner: UUID, selection: UUID) {
+        guard selectedID == owner, selection == historySelection, !isLoadingHistory,
+              readingPosition(in: owner) != message else { return }
+        readingPositions.removeAll { $0.owner == owner }
+        if let message {
+            if readingPositions.count >= 10 { readingPositions.removeFirst() }
+            readingPositions.append((owner, message))
+        }
+    }
+
     private let transcriptPager = ThreadHistoryPager()
     private var transcriptObservation: AnyCancellable?
     var messages: [PersistedMessage] { transcriptPager.messages }
@@ -1704,6 +1722,16 @@ final class HostAgentWorkspace: ObservableObject {
             async let readPolicy = runtime.taskPolicy(conversationID: id)
             async let planning = Self.readPlanning(conversationID: id, runtime: runtime)
             try await refreshTranscript(for: id, runtime: runtime)
+            if let anchor = readingPosition(in: id), !messages.contains(where: { $0.id == anchor }),
+               let window = try? await runtime.conversationMessageWindow(conversationID: id, around: anchor) {
+                try fence.guardCurrent()
+                if window.contains(where: { $0.id == anchor }) {
+                    transcriptPager.mergeSearchWindow(window)
+                    let stores = try await runtime.transcriptReadStores()
+                    try fence.guardCurrent()
+                    try await hydrateTranscriptRuns(for: id, store: stores.runs, fence: fence)
+                }
+            }
             let (owner, reasoning, policy) = try await (readOwner, readReasoning, readPolicy)
             try fence.guardCurrent()
             let run = transcriptPager.runs.first
@@ -2874,7 +2902,7 @@ final class HostAgentWorkspace: ObservableObject {
                             provider: FloeMacSelfProviderBinding,
                             workspaceID: UUID? = nil, mode: HostAgentMode = .chat, criterion: String = "",
                             acceptedPlan: PlanConfirmationSnapshot? = nil, resumingGoal: Bool = false,
-                            continuingFromHistory: Bool = false, checkpointRunID: UUID? = nil,
+                            continuingFromHistory: Bool = false, checkpointRunID: UUID? = nil, resumeModelID: UUID? = nil,
                             queued: PendingUserInput? = nil, queuedGoal: ConversationGoal? = nil,
                             automaticGoal: (predecessor: UUID, goal: ConversationGoal)? = nil,
                             queuedAttachments: [HostAgentAttachmentDraft] = [],
@@ -3208,7 +3236,7 @@ final class HostAgentWorkspace: ObservableObject {
                     handle = try await runtime.resumeGoalSession(request, provider: provider, tools: tools,
                                                                  auxiliary: auxRoutes, restoringCheckpoint: checkpointRunID != nil)
                 } else if checkpointRunID != nil {
-                    handle = try await runtime.resumeCheckpointSession(request, provider: provider, tools: tools, auxiliary: auxRoutes)
+                    handle = try await runtime.resumeCheckpointSession(request, provider: provider, explicitModelID: resumeModelID, tools: tools, auxiliary: auxRoutes)
                 } else {
                     handle = try await runtime.startSession(request, provider: provider, tools: tools, auxiliary: auxRoutes)
                 }
@@ -3566,16 +3594,35 @@ final class HostAgentWorkspace: ObservableObject {
         showsModelSettingsForFailure = true
     }
 
-    func continueFromHistory(_ run: RunRecord) async {
-        guard run == continuableRun, let runtime, let release = admit() else { return }
-        defer { release() }
+    private var modelSelectionKey: String { "FloeMac.composerModel." + attachmentOwnerID.uuidString }
+    private var explicitModelID: UUID? {
+        preferences.string(forKey: modelSelectionKey).flatMap(UUID.init(uuidString:))
+    }
+    private var continuingRuns = Set<UUID>()
+
+    func requestContinuation(_ run: RunRecord) {
+        let selection = historySelection
+        let requested = explicitModelID
+        Task {
+            guard historySelection == selection, requested == explicitModelID else { return }
+            await continueFromHistory(run, requested: requested)
+        }
+    }
+
+    func continueFromHistory(_ run: RunRecord, requested: UUID? = nil) async {
+        guard run == continuableRun, !continuingRuns.contains(run.id), let runtime, let release = admit() else { return }
+        continuingRuns.insert(run.id)
+        let initialModel = taskModelID
+        defer { continuingRuns.remove(run.id); release() }
         let selection = historySelection
         do {
             let action = try await runtime.continuation(after: run.id, in: run.conversationID)
-            guard historySelection == selection, run == continuableRun else { return }
+            guard !Task.isCancelled, historySelection == selection, run == continuableRun,
+                  initialModel == taskModelID, requested == nil || requested == explicitModelID else { return }
             guard let action else { historyContinuation = nil; return }
             guard let config = try configuration(), taskModelID == nil || config.model.id == taskModelID,
-                  !action.resumesOriginalRun || (config.model.id == run.modelID && config.profile.id == run.providerID) else {
+                  !action.resumesOriginalRun || (config.model.id == run.modelID && config.profile.id == run.providerID)
+                    || (config.model.id == requested && ["failed", "interrupted", "checkpointed"].contains(run.state)) else {
                 notice = action.resumesOriginalRun ? String(localized: "mac.agent.continueOriginalModel")
                     : String(localized: "host.chat.configureFirst")
                 return
@@ -3587,7 +3634,7 @@ final class HostAgentWorkspace: ObservableObject {
             }
             if action.resumesOriginalRun {
                 _ = beginSend(run.goal, runtime: runtime, provider: config.binding(), workspaceID: selectedConversationWorkspace?.id,
-                              mode: mode, continuingFromHistory: true, checkpointRunID: run.id)
+                              mode: mode, continuingFromHistory: true, checkpointRunID: run.id, resumeModelID: requested)
                 return
             }
             if action.needsReview {
@@ -4549,7 +4596,7 @@ final class HostAgentWorkspace: ObservableObject {
     #if FLOE_UNIFIED_MAC
     private func applyComposerRun(_ run: RunRecord?) {
         historyContinuation = nil
-        taskModelID = run?.modelID
+        taskModelID = explicitModelID ?? run?.modelID
         if let run, ["failed", "blocked", "interrupted"].contains(run.state) {
             failedRunID = run.id
         } else {
@@ -5188,6 +5235,23 @@ final class HostAgentWorkspace: ObservableObject {
         try await database.close()
     }
 
+    func seedSwitchTasks() async throws -> [UUID] {
+        guard vault == nil, let runtime else { throw CancellationError() }
+        let store = try await runtime.transcriptReadStores().conversations
+        var ids: [UUID] = []
+        for i in 0..<10 {
+            let id = UUID()
+            let now = Date()
+            try await store.saveConversationWithCanonicalWorkspace(
+                ConversationRecord(id: id, title: "Switch \(i)", createdAt: now, updatedAt: now))
+            try await store.appendMessage(PersistedMessage(id: UUID(), conversationID: id, role: "user",
+                                                            content: id.uuidString, createdAt: now))
+            ids.append(id)
+        }
+        try await reloadConversations(using: runtime)
+        return ids
+    }
+
     func verifyConversationHistorySmoke(reference: URL) async -> Bool {
         guard vault == nil, let runtime, let id = selectedID, !isSending,
               let config = try? HostAgentProvider(endpoint: "https://example.invalid/v1",
@@ -5604,6 +5668,15 @@ final class HostAgentWorkspace: ObservableObject {
         selectedProviderID = providerID
         selectedModelID = modelID
         return composerProvider?.model.id == modelID
+    }
+
+    func selectReplacementFixture(endpoint: URL) -> UUID? {
+        guard vault == nil, endpoint.host == "127.0.0.1",
+              let replacement = try? HostAgentProvider(endpoint: endpoint.absoluteString,
+                  protocolKind: .openAIChatCompletions, modelID: "replacement-fixture", apiKey: "",
+                  supportsTools: true, allowsPlainHTTP: true) else { return nil }
+        providers.append(replacement)
+        return selectComposerModel(replacement.model.id) ? replacement.model.id : nil
     }
 
     func latestRecoveryFixtureRun() async -> RunRecord? {

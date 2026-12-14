@@ -209,6 +209,22 @@ public actor SQLiteRunLaunchStore: RunLaunchStore {
         return prepared
     }
 
+    /// The Mac picker can select an enabled profile that has never launched
+    /// a run in this database. Persist just this pair in the caller's resume
+    /// transaction, without reconciling or removing other models.
+    public static func installResumeSelection(provider: ProviderProfile, model: ModelProfile, in db: Database) throws {
+        try provider.validate()
+        try ConfigurationCodec.validate(model)
+        guard provider.isEnabled, model.isEnabled, model.providerID == provider.id else {
+            throw FloeError.invalidConfiguration("The selected model is unavailable")
+        }
+        try ConfigurationCodec.write(provider, to: db)
+        let canonical = try ConfigurationCodec.write(model, to: db)
+        guard canonical.id == model.id else {
+            throw FloeError.invalidConfiguration("The selected model identity changed")
+        }
+    }
+
     private static func prepareValidated(_ request: RunLaunchRequest, goal: String, in db: Database) throws -> PreparedRun {
         let now = request.startedAt
         let conversation: ConversationRecord

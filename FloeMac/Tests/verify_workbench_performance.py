@@ -66,6 +66,8 @@ def main(app, evidence):
     assert result.get("renderedUpdates", 0) >= result["streamUpdates"] - 3, result
     assert result["workspaceChangesDuringStream"] == 0, result
     assert len(result["switchSeconds"]) == 12 and result["switchMainP95Seconds"] > 0, result
+    assert result["mathOK"] and result["displayOK"], result
+    assert result["tenOwners"] and result["restoredPosition"], result
     assert result["layoutOK"] and result["groupingOK"] and result["selectionOK"] and result["latestWins"], result
     for size in (900_000, 2 * 1_048_576, 8 * 1_048_576):
         edit = result["editing"][str(size)]
