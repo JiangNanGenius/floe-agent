@@ -3,9 +3,9 @@
 
 本文是 iOS／iPadOS 下一版版本选择的唯一维护入口；各渠道实际交付状态见[当前状态](CURRENT_STATUS.md)与[逐版交付记录](releases/README.md)。Android 版本独立管理。
 
-**1.8.101（422）已上传，版本号和构建号已使用。** 2026-12-14 01:31 UTC Apple 状态为 `PROCESSING`。沿用同一份上传查询进度。GitHub Release 和在线 Feather 已核对。[422 交付记录](releases/builds/FLOE_1.8.101_BUILD422_DELIVERY.md)
+**最近已核验的 iOS 内部构建为 1.8.102（423）。** 标签 `v1.8.102` 冻结于 `1def88e9f73eaf21e05acdb748d08a25935fd671`。2026-12-14 08:35 UTC 确认 Floe QA 可安装，外测已送审，状态为 `WAITING_FOR_BETA_REVIEW`。GitHub Release 和在线 Feather 已核验。[423 交付记录](releases/builds/FLOE_1.8.102_BUILD423_DELIVERY.md)
 
-**最近已核验的 iOS 内部构建为 1.8.100（421）。** Apple 确认 Floe QA 可安装。已提交外测审核，尚未确认公开可安装。 [421 交付记录](releases/builds/FLOE_1.8.100_BUILD421_DELIVERY.md)
+1.8.101（422）已确认内部可安装并提交外测。[422 交付记录](releases/builds/FLOE_1.8.101_BUILD422_DELIVERY.md) · [421 交付记录](releases/builds/FLOE_1.8.100_BUILD421_DELIVERY.md)
 
 ## 依据与判定
 

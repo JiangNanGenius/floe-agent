@@ -7,6 +7,7 @@
 - 冻结源码 `c0a489a77d46a87b80788604f7976770e125db72`，标签 `v1.8.101`，标签对象 `ea8e246764cd74f2d92693fcefbd82afc91004ed`。本地使用 Xcode 27.2（27B52）和 iPhoneOS 27.2 构建设备包。核对主 App 和四个扩展的版本、18 份符号、主程序 UUID、Linux 启动文件及离线加速工具包。
 - [分发签名与上传](https://github.com/JiangNanGenius/floe-agent/actions/runs/49180988990)的包验证及上传步骤成功，最后的 Apple 状态轮询超时。Apple 接收时间为 2026-12-14 00:04 UTC。加密归档、签名和上传回执已独立核验，未重复上传。
 - 2026-12-14 01:31 UTC 回读为 `PROCESSING`，尚未确认 Floe QA 可安装，尚未向 `publictest1` 提交外测。
+- 后续[外测提交](https://github.com/JiangNanGenius/floe-agent/actions/runs/49202283543)已完成。2026-12-14 06:49 UTC 回读为 `VALID`、未过期、Floe QA 可安装，`publictest1` 为 `WAITING_FOR_BETA_REVIEW`。
 - [GitHub Release](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.8.101)和[在线 Feather](https://raw.githubusercontent.com/JiangNanGenius/floe-agent/refs/heads/main/feather.json)指向同一份无签名包。已核对兼容字段、下载的 IPA 和包内资源。文件大小为 751,778,830 字节，SHA-256 为 `23432602982f7e1c472de5896df488bc0a76b812f0f909db22479738955c0a67`。 [发布记录](https://github.com/JiangNanGenius/floe-agent/actions/runs/49182712242)
 
 ## 验证范围
