@@ -51,16 +51,25 @@ jobs:
             audience="$(jq -rn --arg value "$endpoint" '$value | @uri')"
             curl -fsS --max-time 20 -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=$audience" | jq -er '.value'
           }
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+          # HEAD verifies main-branch identities. Release tokens need the tag in PUT metadata.
+          if [[ "$GITHUB_EVENT_NAME" != release ]]; then
             oidc="$(github_identity)"
             printf '::add-mask::%s\n' "$oidc"
-            curl -fsS --head --max-time 30 -H "Authorization: Bearer $oidc" "$endpoint" >/dev/null
+            status="$(curl -fsS --retry 2 --head --max-time 30 -o /dev/null -w '%{http_code}' \
+              -H "Authorization: Bearer $oidc" "$endpoint")"
             unset oidc
+            if [[ "$status" != 200 ]]; then
+              printf 'Unexpected website identity response: HTTP %s\n' "$status" >&2
+              exit 1
+            fi
             printf 'Website verified this GitHub Actions identity.\n'
           fi
 
           if [[ "$GITHUB_EVENT_NAME" == schedule || "$GITHUB_EVENT_NAME" == push ]]; then
-            gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$scratch/releases.json"
+            # Other products publish frequently enough to push Linux images off page one.
+            gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+              --jq '[.[] | select(.tag_name | startswith("floe-linux-arm64-"))]' |
+              jq -s 'add' > "$scratch/releases.json"
           else
             [[ "$RELEASE_TAG" =~ $tag_re ]]
             gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" |
@@ -81,17 +90,21 @@ jobs:
               else . end
             | .[]
           ' "$scratch/releases.json" > "$scratch/images.jsonl"
-          if [[ "$GITHUB_EVENT_NAME" == release || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            test -s "$scratch/images.jsonl"
-          fi
+          test -s "$scratch/images.jsonl"
 
           check_index() {
-            curl -fsS --max-time 30 "$INDEX_URL" |
-              jq -e --arg tag "$tag" --arg name "$name" --arg digest "$sha256"                 --argjson id "$id" --argjson size "$size" '
+            jq -e --arg tag "$tag" --arg name "$name" --arg digest "$sha256" \
+              --argjson id "$id" --argjson size "$size" --arg full "${1:-}" '
                 any(.assets[]; .product == "vm" and .tag == $tag and .name == $name
                     and .github_asset_id == $id and .size == $size and .sha256 == $digest
-                    and (.sha512 | test("^[0-9a-f]{128}$")))' >/dev/null
+                    and (.sha512 // "" | test("^[0-9a-f]{128}$"))
+                    and ($full == "" or .sha512 == $full))' "$scratch/index.json" >/dev/null
           }
+          fetch_index() {
+            curl -fsS --retry 2 --max-time 30 "$INDEX_URL" -o "$scratch/index.json"
+            jq -se 'length == 1 and (.[0].assets | type) == "array"' "$scratch/index.json" >/dev/null
+          }
+          fetch_index
           while IFS= read -r asset; do
             tag="$(jq -er '.tag' <<< "$asset")"
             name="$(jq -er '.name' <<< "$asset")"
@@ -102,19 +115,27 @@ jobs:
             if check_index; then
               printf 'Already mirrored: %s / %s\n' "$tag" "$name"
               continue
+            else
+              # Only a definite miss warrants a large upload. Propagate parser errors.
+              result=$?
+              [[ "$result" == 1 ]] || exit "$result"
             fi
             file="$scratch/$name"
             gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$name" --output "$file"
             [[ "$(stat -c %s "$file")" == "$size" ]]
             printf '%s  %s\n' "$sha256" "$file" | sha256sum --check --status
             sha512="$(sha512sum "$file" | cut -d ' ' -f1)"
-            metadata="$(jq -c --arg sha256 "$sha256" --arg sha512 "$sha512"               '[.tag, .name, .id, .size, $sha256, $sha512, .published_at, .prerelease]' <<< "$asset" | base64 -w 0)"
+            metadata="$(jq -c --arg sha256 "$sha256" --arg sha512 "$sha512" \
+              '[.tag, .name, .id, .size, $sha256, $sha512, .published_at, .prerelease]' <<< "$asset" | base64 -w 0)"
             oidc="$(github_identity)"
             printf '::add-mask::%s\n' "$oidc"
-            curl --fail-with-body --silent --show-error --retry 2 --max-time 1500               -H "Authorization: Bearer $oidc" -H "X-Floe-Release-Image: $metadata"               --upload-file "$file" "$endpoint" > "$scratch/receipt.json"
+            curl --fail-with-body --silent --show-error --retry 2 --max-time 1500 \
+              -H "Authorization: Bearer $oidc" -H "X-Floe-Release-Image: $metadata" \
+              --upload-file "$file" "$endpoint" > "$scratch/receipt.json"
             unset oidc
             jq -e --arg expected "$sha256-$id" '.id == $expected' "$scratch/receipt.json" >/dev/null
-            check_index
+            fetch_index
+            check_index "$sha512"
             rm "$file"
             printf 'Verified on website: %s / %s (%s bytes)\n' "$tag" "$name" "$size"
           done < "$scratch/images.jsonl"
