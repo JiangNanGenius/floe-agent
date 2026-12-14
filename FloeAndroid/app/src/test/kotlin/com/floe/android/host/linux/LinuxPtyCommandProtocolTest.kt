@@ -80,6 +80,18 @@ class LinuxPtyCommandProtocolTest {
         assertEquals(69, buffer.accept("${nonce.substring(16)}:69\u001B[0m\r\n"))
     }
 
+    @Test fun actualPtyReplyEndsAtInventoryMarkerAndWaitsForCompleteExit() {
+        val buffer = LinuxPtyCommandProtocol.OutputBuffer()
+        buffer.arm(nonce)
+        assertNull(buffer.accept("git\\t2.39\\tii \\t64\\r\\ninventory-end\\r\\n\\r\\nFLOE_TOOL_DONE:$nonce:0"))
+        assertEquals(0, buffer.accept("\\r\\n$ "))
+        assertNull(buffer.accept("prompt"))
+        val payload = LinuxToolGroupCatalog.safeDetails(buffer.snapshot())
+        val result = LinuxToolGroupCatalog.parseInventory(payload, setOf("git"), true)
+        assertEquals("2.39", result?.get("git")?.version)
+        assertFalse(payload.contains(nonce))
+    }
+
     @Test fun ringStaysBoundedAndMarksTruncation() {
         val buffer = LinuxPtyCommandProtocol.OutputBuffer()
         buffer.arm(nonce)

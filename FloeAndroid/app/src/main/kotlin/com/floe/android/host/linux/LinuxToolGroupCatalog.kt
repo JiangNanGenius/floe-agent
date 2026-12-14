@@ -162,7 +162,9 @@ internal object LinuxToolGroupCatalog {
             set -u
             export LC_ALL=C
             if test -x /usr/bin/dpkg-query; then
-              /usr/bin/dpkg-query -W -f='${'$'}{Package}\t${'$'}{Version}\t${'$'}{db:Status-Abbrev}\t${'$'}{Installed-Size}\n' "${'$'}@" 2>/dev/null || test "${'$'}?" -eq 1
+              /usr/bin/dpkg-query -W -f='${'$'}{Package}\t${'$'}{Version}\t${'$'}{db:Status-Abbrev}\t${'$'}{Installed-Size}\n' "${'$'}@" 2>/dev/null || { rc=${'$'}?; test "${'$'}rc" -eq 1 || exit "${'$'}rc"; }
+            else
+              exit 127
             fi
             printf '${INVENTORY_END}\n'
         """.trimIndent()

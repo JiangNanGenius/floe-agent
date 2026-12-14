@@ -407,7 +407,7 @@ private fun LinuxToolGroupCard(
                 }
             })
         }
-        if (status.details.isNotEmpty() && status.phase == null) {
+        if ((status.details.isNotEmpty() || status.failureCode != null) && status.phase == null) {
             BoundedDetailsRow(details = status.details, zh = zh, failureCode = status.failureCode)
         }
         if (group == LinuxToolGroup.GRAPHICS) {
@@ -471,6 +471,9 @@ private fun DiagnosticsSection(
                     FloeCapsuleAction(label = stringResource(R.string.retry), onClick = onRetry, enabled = !state.busy)
                 }
             })
+        }
+        if (diagnostics.failed && !diagnostics.running && diagnostics.failureCode != null) {
+            BoundedDetailsRow(details = diagnostics.failureCode, zh = zh)
         }
         LinuxDiagnosticProbe.entries.forEach { probe ->
             val report = diagnostics.reports[probe]

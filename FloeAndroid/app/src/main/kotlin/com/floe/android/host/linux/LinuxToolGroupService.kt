@@ -219,12 +219,12 @@ internal class LinuxToolGroupService(
             updateGroup(op, group) { it.copy(phase = LinuxToolPhase.REFRESHING_INDEX) }
             val aptNames = group.aptPackagesFor(missing)
             val update = channel.run(LinuxToolGroupCatalog.updateIndexCommand(), INDEX_TIMEOUT_MS)
-            ensureSucceeded(update)
             appendDetails(op, group, update.output)
+            ensureSucceeded(update)
             updateGroup(op, group) { it.copy(phase = LinuxToolPhase.ESTIMATING) }
             val preview = channel.run(LinuxToolGroupCatalog.aptCommand(LinuxToolGroupCatalog.AptPhase.PREVIEW, aptNames), PREVIEW_TIMEOUT_MS)
-            ensureSucceeded(preview)
             appendDetails(op, group, preview.output)
+            ensureSucceeded(preview)
             val estimate = LinuxToolGroupCatalog.parseAptEstimate(preview.output)
             val plan = LinuxToolPlan(
                 id = UUID.randomUUID().toString(),
@@ -272,6 +272,7 @@ internal class LinuxToolGroupService(
                 updateGroup(op, plan.group) { it.copy(phase = LinuxToolPhase.DOWNLOADING, canCancel = true) }
                 val download = channel.run(LinuxToolGroupCatalog.aptCommand(LinuxToolGroupCatalog.AptPhase.DOWNLOAD, aptNames), INSTALL_TIMEOUT_MS)
                 details = appendBounded(details, download.output)
+                if (!download.succeeded) updateGroup(op, plan.group) { it.copy(details = details) }
                 ensureSucceeded(download)
                 if (op.cancelRequested.get()) throw LinuxToolCancelledException()
 
@@ -279,6 +280,7 @@ internal class LinuxToolGroupService(
                 updateGroup(op, plan.group) { it.copy(phase = LinuxToolPhase.INSTALLING, canCancel = false) }
                 val install = channel.run(LinuxToolGroupCatalog.aptCommand(LinuxToolGroupCatalog.AptPhase.INSTALL, aptNames), INSTALL_TIMEOUT_MS)
                 details = appendBounded(details, install.output)
+                if (!install.succeeded) updateGroup(op, plan.group) { it.copy(details = details) }
                 ensureSucceeded(install)
             }
             updateGroup(op, plan.group) { it.copy(phase = LinuxToolPhase.VERIFYING, canCancel = true, details = LinuxToolGroupCatalog.safeDetails(details)) }

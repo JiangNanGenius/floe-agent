@@ -52,7 +52,7 @@ internal object LinuxPtyCommandProtocol {
     fun sentinelPattern(nonce: String, kind: String = "DONE"): Regex {
         require(HEX_NONCE.matches(nonce)) { "invalid nonce" }
         require(kind == "DONE" || kind == "READY") { "invalid sentinel kind" }
-        return Regex("(?:^|[\\r\\n])FLOE_TOOL_${kind}:${Regex.escape(nonce)}:(-?[0-9]{1,3})(?=[\\r\\n]|\$)")
+        return Regex("(?:^|[\\r\\n])FLOE_TOOL_${kind}:${Regex.escape(nonce)}:(-?[0-9]{1,3})(?=[\\r\\n])")
     }
 
     fun stripAnsi(text: String): String = ANSI_PATTERN.replace(text, "")
@@ -97,15 +97,20 @@ internal object LinuxPtyCommandProtocol {
         fun accept(text: String): Int? {
             if (text.isEmpty()) return null
             synchronized(this) {
+                val pattern = pendingPattern ?: return null
                 if (buffer.length > MAX_RING_CHARS) {
                     buffer.delete(0, buffer.length - MAX_RING_CHARS / 2)
                     overflowed = true
                 }
                 buffer.append(text)
-                val pattern = pendingPattern ?: return null
                 val start = (buffer.length - SENTINEL_WINDOW_CHARS).coerceAtLeast(0)
                 val window = stripAnsi(buffer.substring(start))
                 val match = pattern.find(window) ?: return null
+                // Keep the PTY framing and subsequent prompt out of the payload.
+                // Only the tail has been decolorized; keep the raw prefix intact.
+                buffer.setLength(start)
+                buffer.append(window, 0, match.range.first)
+                pendingPattern = null
                 return match.groupValues[1].toIntOrNull()
             }
         }
