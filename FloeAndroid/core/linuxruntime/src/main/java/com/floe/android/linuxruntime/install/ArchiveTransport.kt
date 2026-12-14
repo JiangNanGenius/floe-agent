@@ -20,7 +20,7 @@ interface ByteFetch {
 class FetchedStream(val contentLength: Long, val stream: InputStream)
 
 class HttpsByteFetch(
-    private val connectTimeoutMs: Int = 30_000,
+    private val connectTimeoutMs: Int = 15_000,
     private val readTimeoutMs: Int = 60_000,
 ) : ByteFetch {
 
@@ -40,6 +40,9 @@ class HttpsByteFetch(
             connection.readTimeout = readTimeoutMs
             connection.instanceFollowRedirects = true
             connection.useCaches = false
+            if (httpsUrl == DEBIAN_ASSET_API) {
+                connection.setRequestProperty("Accept", "application/octet-stream")
+            }
             val code = connection.responseCode
             if (code != HttpURLConnection.HTTP_OK) {
                 throw RootfsInstallException(
@@ -53,6 +56,9 @@ class HttpsByteFetch(
                     InstallFailure.TRANSPORT_FAILED, "redirect left HTTPS scope",
                 )
             }
+            if (connection.contentType?.substringBefore(';')?.trim()?.endsWith("json", true) == true) {
+                throw RootfsInstallException(InstallFailure.TRANSPORT_FAILED, "received metadata instead of an archive")
+            }
             val length = connection.getHeaderFieldLong("Content-Length", -1L)
             return FetchedStream(length, connection.inputStream)
         } catch (e: RootfsInstallException) {
@@ -61,6 +67,29 @@ class HttpsByteFetch(
         } catch (e: IOException) {
             connection.disconnect()
             throw RootfsInstallException(InstallFailure.TRANSPORT_FAILED, httpsUrl, e)
+        }
+    }
+}
+
+// Release v4.7.0 Debian arm64, same bytes as the catalog download. This
+// identifier is never supplied by a model, server redirect, or manifest.
+private const val DEBIAN_ASSET_API =
+    "https://api.github.com/repos/termux/proot-distro/releases/assets/148933725"
+
+internal fun ByteFetch.openCatalogArchive(entry: RootfsCatalogEntry, cancel: CancellationCheck?): FetchedStream {
+    if (cancel?.isCancelled() == true) throw RootfsCancelledException("before download")
+    return try {
+        open(entry.httpsUrl)
+    } catch (first: RootfsInstallException) {
+        if (first.failure != InstallFailure.TRANSPORT_FAILED ||
+            entry !== FloeRootfsCatalog.debianBookwormAarch64PdV470 ||
+            (first.httpStatus != null && first.httpStatus !in 500..599)) throw first
+        if (cancel?.isCancelled() == true) throw RootfsCancelledException("before alternate route")
+        try {
+            open(DEBIAN_ASSET_API)
+        } catch (second: RootfsInstallException) {
+            if (first !== second) first.addSuppressed(second)
+            throw first
         }
     }
 }

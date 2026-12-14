@@ -12,8 +12,8 @@ import java.util.concurrent.atomic.AtomicReference
 /**
  * Public, credential-free GitHub release feed access.
  *
- * The updater reads only the repository's own Releases API listing (which the
- * repository publishes for the Android channel as `android/v*` prereleases).
+ * The updater reads the Releases API and, on transport failure, the repository's
+ * bounded Android listing. Both routes use the same release and APK validation.
  * No token, cookie, header dump, prompt content or credential is ever read or
  * logged here; requests are anonymous and bounded.
  */
@@ -28,6 +28,22 @@ internal interface ReleaseFeed {
     fun fetchPage(page: Int): FeedPage
 }
 
+/** Never use a mirror as an authority. Preserve the original error on a broken fallback. */
+internal fun withAndroidListing(primary: () -> FeedPage, backup: () -> String): FeedPage {
+    try {
+        return primary()
+    } catch (first: FeedFailure) {
+        val raw = try { backup() } catch (_: FeedFailure) { throw first }
+        val release = AndroidReleaseFeed.parsePage(raw).singleOrNull() ?: throw first
+        val root = "https://github.com/${UpdateConfig.REPOSITORY_OWNER}/${UpdateConfig.REPOSITORY_NAME}" +
+            "/releases/download/${release.tag}/"
+        if ((release.assets.values + release.apk + release.checksums).any {
+                it.downloadUrl != root + it.name
+            }) throw first
+        return FeedPage(raw, null)
+    }
+}
+
 internal class GitHubAndroidReleaseFeed(
     owner: String,
     repo: String,
@@ -39,10 +55,17 @@ internal class GitHubAndroidReleaseFeed(
 
     private val base = "https://api.github.com/repos/$owner/$repo/releases"
 
-    override fun fetchPage(page: Int): FeedPage {
+    private val listing = "https://raw.githubusercontent.com/$owner/$repo/main/FloeAndroid/update-feed.json"
+
+    override fun fetchPage(page: Int): FeedPage = withAndroidListing(
+        primary = { fetch(page, false) },
+        backup = { fetch(1, true).body },
+    )
+
+    private fun fetch(page: Int, backup: Boolean): FeedPage {
         if (page < 1 || page > MAX_PAGES) throw FeedFailure.Transport("page-out-of-range")
         val connection = try {
-            (URI.create("$base?per_page=30&page=$page").toURL().openConnection() as? HttpURLConnection)
+            (URI.create(if (backup) listing else "$base?per_page=30&page=$page").toURL().openConnection() as? HttpURLConnection)
         } catch (failure: IOException) {
             throw FeedFailure.Transport("connection-open-failed")
         } ?: throw FeedFailure.Transport("unsupported-connection")
@@ -50,9 +73,9 @@ internal class GitHubAndroidReleaseFeed(
             connection.requestMethod = "GET"
             connection.connectTimeout = connectTimeoutMs
             connection.readTimeout = readTimeoutMs
-            connection.instanceFollowRedirects = true
+            connection.instanceFollowRedirects = !backup
             connection.useCaches = false
-            connection.setRequestProperty("Accept", "application/vnd.github+json")
+            connection.setRequestProperty("Accept", if (backup) "application/json" else "application/vnd.github+json")
             connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
             // GitHub requires a User-Agent; this identifies the app only.
             connection.setRequestProperty("User-Agent", "floe-android-update")
@@ -68,15 +91,13 @@ internal class GitHubAndroidReleaseFeed(
             if (!connection.url.toString().startsWith("https://")) {
                 throw FeedFailure.Transport("redirect-left-https")
             }
-            val body = connection.inputStream.use { readBounded(it, maxPageBytes) }
+            val body = connection.inputStream.use { readBounded(it, if (backup) 128L * 1024 else maxPageBytes) }
             val nextPage = GitHubLinkHeader.nextPage(connection.getHeaderField("Link"), MAX_PAGES)
             return FeedPage(body = body, nextPage = nextPage)
-        } catch (failure: FeedFailure) {
-            connection.disconnect()
-            throw failure
         } catch (failure: IOException) {
-            connection.disconnect()
             throw FeedFailure.Transport("io")
+        } finally {
+            connection.disconnect()
         }
     }
 

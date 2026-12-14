@@ -1910,12 +1910,17 @@ private fun SpaceFilesPreviewSheet(
                             }
                         }
                         is SpaceFilesPreview.Image -> {
+                            // A compact preview need not allocate a tablet-sized bitmap.
+                            val screen = androidx.compose.ui.platform.LocalConfiguration.current
+                            val density = androidx.compose.ui.platform.LocalDensity.current.density
+                            val maxEdge = (maxOf(screen.screenWidthDp, screen.screenHeightDp) * density * 0.85f)
+                                .toInt().coerceIn(640, 1600)
                             val imageState by produceState<PreviewBitmapState>(
                                 initialValue = PreviewBitmapState.Loading,
-                                key1 = preview.file,
+                                key1 = preview, key2 = maxEdge,
                             ) {
                                 value = withContext(Dispatchers.IO) {
-                                    decodeBoundedImage(preview.file)
+                                    decodeBoundedImage(preview.file, maxEdge)
                                         ?.let { PreviewBitmapState.Ready(it) }
                                         ?: PreviewBitmapState.Failed
                                 }

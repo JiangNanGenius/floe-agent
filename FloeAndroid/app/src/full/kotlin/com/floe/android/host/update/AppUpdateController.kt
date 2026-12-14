@@ -37,6 +37,7 @@ internal data class AppUpdateUiState(
     val pendingSystemIntent: Intent? = null,
     /** A persisted PackageInstaller session still owns an install attempt. */
     val pendingInstall: Boolean = false,
+    val runtimeRepair: Boolean = false,
     val knownIssues: String = "",
     val intermediate: Boolean = false,
     val officeInstallBusy: Boolean = false,
@@ -125,6 +126,8 @@ internal class AppUpdateController private constructor(
     private var suppressed = false
     private var lastPhaseSignature = ""
     private var attached = false
+    private val repairPrefs = context.getSharedPreferences("runtime_repair", Context.MODE_PRIVATE)
+    @Volatile private var repairOffered = false
     private val mutable = MutableStateFlow(build())
     val ui: StateFlow<AppUpdateUiState> = mutable.asStateFlow()
     init {
@@ -151,7 +154,17 @@ internal class AppUpdateController private constructor(
             // record before the downloader could restore that completed target
             // and reject it as "not a newer version" against the new build.
             installer.reconcile()
+            // A manual APK replacement has no PackageInstaller receipt in our store.
+            // Only prompt for an existing, trusted, out-of-date Linux companion.
+            if (installer.state.value is AppInstallState.Idle &&
+                store.pendingInstallJson == null &&
+                repairPrefs.getInt("later", -1) != BuildConfig.VERSION_CODE &&
+                com.floe.android.host.linux.RuntimeComponentMatch.refusal(context) == "componentVersionStale"
+            ) {
+                repairOffered = true
+            }
             downloader.reconcile()
+            refresh()
         }
         scope.launch {
             combine(
@@ -316,6 +329,12 @@ internal class AppUpdateController private constructor(
 
     /** "Later" — persists the dismissed release so it is not re-presented. */
     fun dismissDialog() {
+        if (mutable.value.runtimeRepair) {
+            repairOffered = false
+            repairPrefs.edit().putInt("later", BuildConfig.VERSION_CODE).apply()
+            refresh()
+            return
+        }
         if (installer.state.value is AppInstallState.Succeeded) {
             installer.clearSucceeded()
             suppressed = true
@@ -387,7 +406,8 @@ internal class AppUpdateController private constructor(
         val installVisible = install !is AppInstallState.Idle
         val downloadVisible = download !is AppDownloadState.Idle
         val available = check is AppCheckState.UpdateAvailable && checkController.shouldPresentDialog()
-        val visible = !suppressed && (installVisible || downloadVisible || available)
+        val repair = repairOffered && !installVisible && !downloadVisible && !available
+        val visible = !suppressed && (repair || installVisible || downloadVisible || available)
         val intent = when (install) {
             is AppInstallState.Confirming -> install.intent
             is AppInstallState.NeedsPermission -> install.intent
@@ -401,6 +421,7 @@ internal class AppUpdateController private constructor(
             download = download,
             install = install,
             dialogVisible = visible,
+            runtimeRepair = repair,
             blockingKinds = if (installBlocking) install.blockingKinds else emptySet(),
             pendingSystemIntent = intent,
             pendingInstall = PendingInstall.fromJson(store.pendingInstallJson) != null,

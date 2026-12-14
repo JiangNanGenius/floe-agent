@@ -130,6 +130,24 @@ class TaskContinuityHostControllerTest {
     }
 
     @Test
+    fun unavailableRootAndWrongRunNeverReuseAnotherMarker() {
+        val env = FakeEnv()
+        val api = FakeApi(wire(state()))
+        val controller = TaskContinuityHostController(env, api)
+        controller.load(TASK, RUN)
+        assertNotNull(controller.state.value.pause)
+        env.epoch = null
+        controller.load("other", "new")
+        assertNull(controller.state.value.pause)
+        env.epoch = 7
+        controller.load(TASK, "new")
+        assertNull(controller.state.value.pause)
+        assertEquals("new", controller.state.value.runID)
+        controller.resume()
+        assertEquals(0, api.resumeCalls)
+    }
+
+    @Test
     fun lateSnapshotAfterRootChangeIsDropped() {
         val env = FakeEnv()
         val api = FakeApi(

@@ -224,3 +224,32 @@ class UpdateCheckControllerTest {
         assertEquals(1, blockingFeed.calls)
     }
 }
+
+class Floe32BackupFeedTest {
+    private val base = "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v1.0.32/"
+    private val apk = "Floe-Android-1.0.32-full-arm64-v8a.apk"
+    private val listing = """[{"tag_name":"android/v1.0.32","draft":false,"prerelease":false,"assets":[
+        {"name":"$apk","size":350,"browser_download_url":"$base$apk"},
+        {"name":"SHA256SUMS","size":150,"browser_download_url":"${base}SHA256SUMS"}]}]"""
+
+    @Test fun primaryPageRetainsItsLink() {
+        val page = FeedPage("[]", 2)
+        assertEquals(page, withAndroidListing({ page }, { error("unused") }))
+    }
+
+    @Test fun rateLimitAndTimeoutUseValidatedListingOnce() {
+        for (failure in listOf(FeedFailure.RateLimited(), FeedFailure.Transport("timeout"))) {
+            val result = withAndroidListing({ throw failure }, { listing })
+            assertEquals(FeedPage(listing, null), result)
+            assertEquals(apk, AndroidReleaseFeed.parsePage(result.body).single().apk.name)
+        }
+    }
+
+    @Test fun badListingPreservesOriginalFailure() {
+        for (body in listOf("[]", "invalid", listing.replace("github.com", "example.com"),
+                listing.replace("SHA256SUMS", "bad"), listing.replace("false", "true"))) {
+            val original = FeedFailure.RateLimited()
+            assertTrue(runCatching { withAndroidListing({ throw original }, { body }) }.exceptionOrNull() === original)
+        }
+    }
+}

@@ -76,7 +76,7 @@ class RootfsArchiveFetcher(
         progress?.onProgress(RootfsInstallProgress(InstallPhase.DOWNLOAD, 0, catalogTotal, 0, 0))
         try {
             ops.createNewFile(part).use { sink ->
-                val fetched = transport.open(entry.httpsUrl)
+                val fetched = transport.openCatalogArchive(entry, cancel)
                 fetched.stream.use { source ->
                     fetchedLengthKnown = fetched.contentLength
                     if (fetched.contentLength > entry.maxArchiveBytes) {

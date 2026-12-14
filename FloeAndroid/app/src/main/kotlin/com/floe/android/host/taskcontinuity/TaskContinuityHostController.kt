@@ -53,10 +53,13 @@ class TaskContinuityHostController internal constructor(
     private val mutable = MutableStateFlow(TaskContinuityUiState())
     val state: StateFlow<TaskContinuityUiState> = mutable.asStateFlow()
     private var job: Job? = null
-    private var fence = 0L
+    @Volatile private var fence = 0L
 
     /** Load the pause marker and canonical waits for one durable task. */
     fun load(taskID: String, runID: String? = null) {
+        // Fence an old read even when the replacement route has no native root yet.
+        val token = nextFence()
+        job?.cancel()
         if (taskID.isBlank()) {
             mutable.value = TaskContinuityUiState(
                 loaded = true, errorCode = "invalidTask")
@@ -67,7 +70,7 @@ class TaskContinuityHostController internal constructor(
             return
         }
         val epoch = env.nativeRootEpoch() ?: run {
-            mutable.value = mutable.value.copy(
+            mutable.value = TaskContinuityUiState(
                 loading = false,
                 loaded = true,
                 taskID = taskID,
@@ -78,8 +81,7 @@ class TaskContinuityHostController internal constructor(
             return
         }
         val generation = env.generation()
-        val token = nextFence()
-        mutable.value = mutable.value.copy(
+        mutable.value = TaskContinuityUiState(
             loading = true,
             busy = false,
             taskID = taskID,
@@ -88,7 +90,6 @@ class TaskContinuityHostController internal constructor(
             errorMessage = null,
             notice = null,
         )
-        job?.cancel()
         job = scope.launch(env.ioDispatcher) {
             val result = runCatching { api.snapshot(taskID, runID) }
             if (!current(token, epoch, generation, taskID)) return@launch
@@ -124,7 +125,7 @@ class TaskContinuityHostController internal constructor(
         val epoch = env.nativeRootEpoch() ?: return
         val generation = env.generation()
         val token = nextFence()
-        mutable.value = mutable.value.copy(
+        mutable.value = TaskContinuityUiState(
             loading = false,
             busy = true,
             taskID = taskID,
@@ -187,12 +188,17 @@ class TaskContinuityHostController internal constructor(
         val runID = current.runID ?: return
         if (env.isTemporary(taskID)) return
         val epoch = env.nativeRootEpoch() ?: return
+        if (pause.taskID != taskID || pause.runID != runID || pause.rootEpoch != epoch) {
+            load(taskID, runID)
+            return
+        }
         val generation = env.generation()
         val token = nextFence()
         mutable.value = current.copy(
             busy = true, errorCode = null, errorMessage = null, notice = null)
         job?.cancel()
         job = scope.launch(env.ioDispatcher) {
+            if (!current(token, epoch, generation, taskID)) return@launch
             val result = runCatching {
                 api.resume(
                     taskID = taskID,
@@ -248,6 +254,16 @@ class TaskContinuityHostController internal constructor(
         runID: String?,
         notice: String?,
     ) {
+        val snapshot = reply.state
+        val actualRun = runID ?: snapshot.runID
+        if ((snapshot.taskID != null && snapshot.taskID != taskID) ||
+            (runID != null && snapshot.runID != null && snapshot.runID != runID) ||
+            snapshot.pause?.let { it.taskID != taskID || it.runID != actualRun } == true
+        ) {
+            mutable.value = TaskContinuityUiState(loaded = true, taskID = taskID, runID = runID,
+                errorCode = "continuityUnavailable")
+            return
+        }
         mutable.value = reply.state.copy(
             loading = false,
             busy = false,

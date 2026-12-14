@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -258,7 +260,7 @@ fun SettingsSheet(
             val windowInfo = LocalWindowInfo.current
             var categoryPaneBounds by remember { mutableStateOf<Rect?>(null) }
             var detailPaneBounds by remember { mutableStateOf<Rect?>(null) }
-            var selectedCategoryRowBounds by remember { mutableStateOf<Rect?>(null) }
+            var selectedCategoryRowBounds by remember(section) { mutableStateOf<Rect?>(null) }
             val safeDrawing = WindowInsets.safeDrawing
             val safeBottom = safeDrawing.getBottom(density)
             val imeBottom = WindowInsets.ime.getBottom(density)
@@ -359,13 +361,11 @@ fun SettingsSheet(
                                     onDone = onDismiss,
                                 )
                                 FloeDivider()
-                                Column(
-                                    Modifier
-                                        .fillMaxSize()
-                                        .verticalScroll(rememberScrollState())
-                                        .padding(vertical = 8.dp),
+                                LazyColumn(
+                                    Modifier.fillMaxSize(),
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 8.dp),
                                 ) {
-                                    FloeSettingsSection.visibleCases.forEach { entry ->
+                                    items(FloeSettingsSection.visibleCases, key = { "section-${it.name}" }) { entry ->
                                         FloeSidebarRow(
                                             icon = settingsIcon(entry),
                                             label = settingsTitle(entry),
@@ -388,7 +388,7 @@ fun SettingsSheet(
                                                 ),
                                         )
                                     }
-                                    externalSections.forEach { entry ->
+                                    items(externalSections, key = { "external-${it.key}" }) { entry ->
                                         val externalSelected = activeExternal?.key == entry.key
                                         FloeSidebarRow(
                                             icon = entry.icon,
@@ -580,13 +580,11 @@ fun SettingsSheet(
                             // instead of popping the page underneath it.
                             ImeFirstBackHandler { onBack() }
                         } else {
-                            Column(
-                                Modifier
-                                    .fillMaxSize()
-                                    .verticalScroll(rememberScrollState())
-                                    .padding(vertical = 8.dp),
+                            LazyColumn(
+                                Modifier.fillMaxSize(),
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 8.dp),
                             ) {
-                                FloeSettingsSection.visibleCases.forEach { entry ->
+                                items(FloeSettingsSection.visibleCases, key = { "section-${it.name}" }) { entry ->
                                     FloeSidebarRow(
                                         icon = settingsIcon(entry),
                                         label = settingsTitle(entry),
@@ -597,7 +595,7 @@ fun SettingsSheet(
                                         trailing = { IconGlyph(FloeIcons.ChevronForward, Floe.colors.tertiaryLabel, 14.dp) },
                                     )
                                 }
-                                externalSections.forEach { entry ->
+                                items(externalSections, key = { "external-${it.key}" }) { entry ->
                                     FloeSidebarRow(
                                         icon = entry.icon,
                                         label = stringResource(entry.titleRes),

@@ -7,6 +7,31 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 class RootfsArchiveProgressTest {
+    @Test fun officialAliasUsesSamePinAndStopsBeforeRetryWhenCancelled() {
+        val entry = FloeRootfsCatalog.debianBookwormAarch64PdV470
+        val attempts = mutableListOf<String>()
+        val fetch = object : ByteFetch {
+            override fun open(httpsUrl: String): FetchedStream {
+                attempts.add(httpsUrl)
+                if (httpsUrl == entry.httpsUrl) throw RootfsInstallException(InstallFailure.TRANSPORT_FAILED, "TLS")
+                return FetchedStream(-1, byteArrayOf(7).inputStream())
+            }
+        }
+        val failure = runCatching {
+            RootfsArchiveFetcher(JvmPosixFileOps(), fetch, 0)
+                .fetch(entry, tmp.newFolder(), "d".repeat(32))
+        }.exceptionOrNull()
+        assertEquals(InstallFailure.DIGEST_MISMATCH, (failure as RootfsInstallException).failure)
+        assertEquals(listOf(entry.httpsUrl,
+            "https://api.github.com/repos/termux/proot-distro/releases/assets/148933725"), attempts)
+        attempts.clear()
+        val stopped = runCatching {
+            fetch.openCatalogArchive(entry, CancellationCheck { attempts.isNotEmpty() })
+        }.exceptionOrNull()
+        assertTrue(stopped is RootfsCancelledException)
+        assertEquals(listOf(entry.httpsUrl), attempts)
+    }
+
     @JvmField @Rule val tmp = TemporaryFolder()
     @Test fun initialProgressExistsBeforeTheNetworkOpens() {
         val bytes = ByteArray(1024) { it.toByte() }

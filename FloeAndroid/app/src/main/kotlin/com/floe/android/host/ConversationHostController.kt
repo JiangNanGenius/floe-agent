@@ -3352,11 +3352,11 @@ class ConversationHostController internal constructor(
     private fun recoverRunReadStream(
         entry: ConversationFlowHolderEntry, runID: String, conversationId: String,
         sessionEpoch: Long, streamGeneration: Long, rootGeneration: Long,
-        afterSequence: Long, failureCode: String,
+        afterSequence: Long, failureCode: String, attempt: Int = 0,
     ) {
         if (failureCode == "eventProtocolMismatch") return
         host.scope.launch(host.ioDispatcher) {
-            kotlinx.coroutines.delay(750)
+            kotlinx.coroutines.delay(750L shl attempt)
             fun current() = ownCurrentEntry(entry, conversationId, sessionEpoch) &&
                 currentRunStreamGeneration(conversationId, runID) == streamGeneration &&
                 client().generation() == rootGeneration
@@ -3367,6 +3367,13 @@ class ConversationHostController internal constructor(
                 payload = JsonObject(mapOf("metadataOnly" to JsonPrimitive(true))),
             )) { outcome ->
                 if (!current()) return@trackOperation
+                // A transient unavailable read during a component handoff must not
+                // permanently strand a live run. Only retry the read, never run.retry.
+                if (outcome is HostOperationOutcome.Failed && attempt < 2) {
+                    recoverRunReadStream(entry, runID, conversationId, sessionEpoch,
+                        streamGeneration, rootGeneration, afterSequence, failureCode, attempt + 1)
+                    return@trackOperation
+                }
                 val page = (outcome as? HostOperationOutcome.Completed)?.value
                     ?.let(ConversationWire::decodeSnapshotPage) ?: return@trackOperation
                 if (!sameUUIDIdentity(page.runID, runID) ||

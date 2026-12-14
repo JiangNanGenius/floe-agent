@@ -1,0 +1,52 @@
+[
+  {
+    "tag_name": "android/v1.0.31",
+    "draft": false,
+    "prerelease": false,
+    "body": "### 本次更新\n\n- 接收共享会话时，分别显示消息、附件和工作区的传输进度。中断或撤回授权时保留已保存的内容，并提示还需要重试的项目。\n- 修复多台设备同时读取附件时可能互相中断的问题。重新接收时会继续补齐待恢复的附件。\n- 按会话遵守对端的附件共享设置。同步历史中的工具记录只用于查看；文件改名和删除仍需双方明确启用。\n\n更新后如需本机执行，请按「设置 → 执行环境」的提示更新运行组件。升级无需卸载原应用。\n\n### Changes\n\n- Track messages, attachments and workspace files separately. A stopped transfer or revoked share keeps saved items and shows what still needs attention.\n- Prevent concurrent device transfers from interrupting another attachment read. Receive again to restore pending attachments.\n- Respect per-conversation attachment sharing on the sending device. Imported tool history is read-only. Renames and deletions still require both devices to opt in.\n\nFor local execution, follow any runtime update prompt under Settings → Execution environment. Install over your existing app to keep your data.\n\n### 已知问题 / Known issue\n\n- 设备升级或网络地址变化后，局域网首次反向同步可能连接失败。在「设备同步」刷新配对地址，让对端更新同一设备的配对信息，然后重新查找共享会话。\n- A reverse LAN transfer may fail after an upgrade or an address change. Refresh the pairing address under Device Sync, update the same device on the other end and find shared conversations again.\n\n### 安装与更新 / Install and update\n\n适用于 Android 9 及以上的 ARM64 设备。\n\nFor ARM64 devices running Android 9 or later.\n\n从匹配的 1.0.30 公开版可增量更新。其他版本可下载完整 APK 覆盖安装。\n\nDelta updates apply to the matching public 1.0.30 APK. Use the Full APK for other versions.\n\n- Full APK SHA-256 `fa270ccaa0b034972f23920de0bfebc5c2485aed69e42e8ff4ee5a64c69200a1`\n- [Exact source](https://github.com/JiangNanGenius/floe-agent/tree/ec81e2fffe40e12d48c331be9a35f95ab77ba951) · [License](https://github.com/JiangNanGenius/floe-agent/blob/ec81e2fffe40e12d48c331be9a35f95ab77ba951/LICENSE)\n",
+    "assets": [
+      {
+        "name": "Floe-Android-1.0.31-from-1.0.30.delta",
+        "size": 36693179,
+        "url": "https://api.github.com/repos/JiangNanGenius/floe-agent/releases/assets/876982136",
+        "browser_download_url": "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v1.0.31/Floe-Android-1.0.31-from-1.0.30.delta"
+      },
+      {
+        "name": "Floe-Android-1.0.31-full-arm64-v8a.apk",
+        "size": 189163926,
+        "url": "https://api.github.com/repos/JiangNanGenius/floe-agent/releases/assets/876978713",
+        "browser_download_url": "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v1.0.31/Floe-Android-1.0.31-full-arm64-v8a.apk"
+      },
+      {
+        "name": "Floe-CAD-Preview-1.0.31-full-arm64-v8a.component",
+        "size": 10649569,
+        "url": "https://api.github.com/repos/JiangNanGenius/floe-agent/releases/assets/876984665",
+        "browser_download_url": "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v1.0.31/Floe-CAD-Preview-1.0.31-full-arm64-v8a.component"
+      },
+      {
+        "name": "Floe-Office-Preview-1.0.31-full-arm64-v8a.component",
+        "size": 115007352,
+        "url": "https://api.github.com/repos/JiangNanGenius/floe-agent/releases/assets/876980864",
+        "browser_download_url": "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v1.0.31/Floe-Office-Preview-1.0.31-full-arm64-v8a.component"
+      },
+      {
+        "name": "SHA256SUMS",
+        "size": 643,
+        "url": "https://api.github.com/repos/JiangNanGenius/floe-agent/releases/assets/876985163",
+        "browser_download_url": "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v1.0.31/SHA256SUMS"
+      },
+      {
+        "name": "floe-android-corresponding-source-1.0.31.tar.gz",
+        "size": 3614340,
+        "url": "https://api.github.com/repos/JiangNanGenius/floe-agent/releases/assets/876984818",
+        "browser_download_url": "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v1.0.31/floe-android-corresponding-source-1.0.31.tar.gz"
+      },
+      {
+        "name": "update-delta-v1.json",
+        "size": 1010,
+        "url": "https://api.github.com/repos/JiangNanGenius/floe-agent/releases/assets/876985107",
+        "browser_download_url": "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v1.0.31/update-delta-v1.json"
+      }
+    ]
+  }
+]

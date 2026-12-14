@@ -401,7 +401,7 @@ private fun ThreadTimeline(
     // content/length ticks changed; an intentional scroll-away is respected
     // (content growth is not a user scroll).
     val contentTick = remember(
-        state.rows.map { it.id },
+        state.rows.size,
         state.liveAssistantText.length,
         state.liveReasoningText.length,
         state.liveTextRevision,
@@ -426,7 +426,7 @@ private fun ThreadTimeline(
     LaunchedEffect(
         search.focusRowToken,
         search.focusedMessageId,
-        state.rows,
+        if (search.focusedMessageId != null) state.rows else null,
     ) {
         val messageId = search.focusedMessageId ?: return@LaunchedEffect
         val index = state.rows.indexOfFirst { row ->

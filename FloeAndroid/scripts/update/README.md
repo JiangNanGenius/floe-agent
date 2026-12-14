@@ -129,3 +129,20 @@ Run the existing format tests and the ZIP offset/compression regressions with:
 python3 scripts/update/test_produce_update_delta.py
 python3 scripts/update/test_produce_update_delta_zip.py
 ```
+
+## Android backup listing
+
+The Full app normally checks the GitHub Releases API. If a request fails or
+is rate limited, it can use the single verified Android release in
+`FloeAndroid/update-feed.json` on main. Refresh this file **after** checking
+the public downloads, using Python 3.12 or newer and the exact release assets.
+
+```sh
+gh api "repos/JiangNanGenius/floe-agent/releases/tags/android%2Fv$VERSION" |
+  python3.12 FloeAndroid/scripts/update/publish-listing.py "$VERSION" "$VERIFIED_ASSETS"
+```
+
+Review and commit the resulting JSON on main, then read it back from the
+raw GitHub URL. Keep the original tag immutable. The generator checks the
+release state, asset URLs, lengths and hashes. The app still verifies the
+checksum list, the reconstructed or downloaded APK and its signing identity.

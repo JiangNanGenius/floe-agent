@@ -98,6 +98,10 @@ internal fun AppUpdateDialogHost() {
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 when {
+                    ui.runtimeRepair -> {
+                        FloeText(stringResource(R.string.app_update_runtime_required), color = Floe.colors.secondaryLabel)
+                        LocalRuntimeSettingsCard()
+                    }
                     ui.install !is AppInstallState.Idle -> InstallContent(ui)
                     ui.download is AppDownloadState.InProgress -> ProgressContent(ui)
                     ui.download is AppDownloadState.Applying -> BusyContent(
@@ -125,7 +129,7 @@ internal fun AppUpdateDialogHost() {
                     ui.download is AppDownloadState.Failed || ui.download is AppDownloadState.DeltaFallback ||
                     (ui.download is AppDownloadState.Idle && ui.check is AppCheckState.UpdateAvailable)
                 )) UpdateSourceSelector(controller, ui)
-            SheetActions(controller, ui, context)
+            if (!ui.runtimeRepair) SheetActions(controller, ui, context)
         }
     }
 }
@@ -137,6 +141,7 @@ internal fun AppUpdateDialogHost() {
  * surface: they carry explanation copy plus their pinned actions.
  */
 private fun compactSheet(ui: AppUpdateUiState): Boolean {
+    if (ui.runtimeRepair) return false
     val install = ui.install
     return when {
         install !is AppInstallState.Idle &&
