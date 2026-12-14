@@ -30,7 +30,7 @@ import kotlinx.coroutines.launch
 
 /** Uses the same second-level modal and Floe components as other settings. */
 @Composable
-fun LocalRuntimeSettingsCard() {
+fun LocalRuntimeSettingsCard(onInstalledDismiss: () -> Unit = {}) {
     val context = LocalContext.current
     val app = context.applicationContext as FloeApplication
     val clipboard = LocalClipboardManager.current
@@ -59,8 +59,12 @@ fun LocalRuntimeSettingsCard() {
         }
     }
     if (visible) {
+        val dismiss: () -> Unit = {
+            visible = false
+            if (state.phase == LocalRuntimeSetupHost.Phase.INSTALLED) onInstalledDismiss()
+        }
         val wide = LocalConfiguration.current.screenWidthDp >= 700
-        FloePageSheet(visible = true, onDismiss = { visible = false },
+        FloePageSheet(visible = true, onDismiss = dismiss,
             widthFraction = if (wide) 0.56f else 1f,
             heightFraction = if (wide) 0.66f else 0.74f,
             placement = if (wide) FloeSheetPlacement.CENTER else FloeSheetPlacement.BOTTOM,
@@ -69,7 +73,7 @@ fun LocalRuntimeSettingsCard() {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     FloeText(stringResource(R.string.linux_environment_title), style = Floe.typography.title,
                         color = Floe.colors.label, modifier = Modifier.weight(1f))
-                    FloeCapsuleAction(label = stringResource(R.string.done), onClick = { visible = false })
+                    FloeCapsuleAction(label = stringResource(R.string.done), onClick = dismiss)
                 }
                 FloeText(stringResource(R.string.linux_environment_description), style = Floe.typography.body,
                     color = Floe.colors.secondaryLabel)

@@ -100,7 +100,7 @@ internal fun AppUpdateDialogHost() {
                 when {
                     ui.runtimeRepair -> {
                         FloeText(stringResource(R.string.app_update_runtime_required), color = Floe.colors.secondaryLabel)
-                        LocalRuntimeSettingsCard()
+                        LocalRuntimeSettingsCard(onInstalledDismiss = controller::dismissDialog)
                     }
                     ui.install !is AppInstallState.Idle -> InstallContent(ui)
                     ui.download is AppDownloadState.InProgress -> ProgressContent(ui)

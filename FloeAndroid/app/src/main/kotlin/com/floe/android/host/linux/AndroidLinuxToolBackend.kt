@@ -236,7 +236,10 @@ internal class PtyLinuxToolCommandChannel(
         pending = current
         val wrapped = LinuxPtyCommandProtocol.wrapCommand(command, nonce)
         try {
-            terminal.transportForTab(token).write(wrapped.toByteArray(Charsets.UTF_8))
+            synchronized(cancelRequested) {
+                if (cancelRequested.get()) return cancelledResult()
+                terminal.transportForTab(token).write(wrapped.toByteArray(Charsets.UTF_8))
+            }
             var exit = withTimeoutOrNull(timeoutMillis) { current.completion.await() }
             var timedOut = false
             if (exit == null) {
@@ -277,8 +280,14 @@ internal class PtyLinuxToolCommandChannel(
     }
 
     override fun requestCancel() {
-        if (!cancelRequested.compareAndSet(false, true)) return
-        if (isLive()) runCatching { terminal.transportForTab(token).write(byteArrayOf(3)) }
+        synchronized(cancelRequested) {
+            if (!cancelRequested.compareAndSet(false, true)) return
+            if (isLive()) runCatching { terminal.transportForTab(token).write(byteArrayOf(3)) }
+            // SIGINT can discard the shell's remaining command line, including
+            // the sentinel. Wake the waiter and let withSession close + settle
+            // this exact tab. The cancelled flag supersedes any exit status.
+            pending?.completion?.complete(130)
+        }
     }
 
     fun onOutput(bytes: ByteArray) {

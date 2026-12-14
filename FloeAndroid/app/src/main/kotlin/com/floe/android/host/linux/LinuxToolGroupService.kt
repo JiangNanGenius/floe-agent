@@ -277,7 +277,10 @@ internal class LinuxToolGroupService(
                 if (op.cancelRequested.get()) throw LinuxToolCancelledException()
 
                 // Uncancellable dpkg phase: keep Linux running until the real receipt.
-                updateGroup(op, plan.group) { it.copy(phase = LinuxToolPhase.INSTALLING, canCancel = false) }
+                synchronized(op) {
+                    if (op.cancelRequested.get()) throw LinuxToolCancelledException()
+                    updateGroup(op, plan.group) { it.copy(phase = LinuxToolPhase.INSTALLING, canCancel = false) }
+                }
                 val install = channel.run(LinuxToolGroupCatalog.aptCommand(LinuxToolGroupCatalog.AptPhase.INSTALL, aptNames), INSTALL_TIMEOUT_MS)
                 details = appendBounded(details, install.output)
                 if (!install.succeeded) updateGroup(op, plan.group) { it.copy(details = details) }
@@ -369,16 +372,19 @@ internal class LinuxToolGroupService(
 
     fun cancel() {
         val op = active ?: return
-        val current = mutable.value
-        val group = current.busyGroup
-        val cancellable = if (group != null) {
-            current.groups[group]?.canCancel == true
-        } else current.diagnostics.canCancel
-        if (!cancellable || !op.cancelRequested.compareAndSet(false, true)) return
-        if (group != null) {
-            updateGroup(op, group) { it.copy(phase = LinuxToolPhase.CANCELLING, canCancel = false) }
-        } else {
-            mutable.update { it.copy(diagnostics = it.diagnostics.copy(canCancel = false)) }
+        synchronized(op) {
+            if (active !== op) return
+            val current = mutable.value
+            val group = current.busyGroup
+            val cancellable = if (group != null) {
+                current.groups[group]?.canCancel == true
+            } else current.diagnostics.canCancel
+            if (!cancellable || !op.cancelRequested.compareAndSet(false, true)) return
+            if (group != null) {
+                updateGroup(op, group) { it.copy(phase = LinuxToolPhase.CANCELLING, canCancel = false) }
+            } else {
+                mutable.update { it.copy(diagnostics = it.diagnostics.copy(canCancel = false)) }
+            }
         }
         op.channel?.requestCancel()
     }
