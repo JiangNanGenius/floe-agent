@@ -69,6 +69,14 @@ https://raw.githubusercontent.com/JiangNanGenius/floe-agent/main/feather.json
 
 运行代码时，iOS/iPadOS 使用共享 Linux，Android 按项目管理 Linux，Mac 直接在本机执行。授权前先核对当前项目和命令的目标目录。
 
+### 跟着数据做一遍
+
+[下载练习包](https://www.floe-agent.com/docs/field-report.zip)，用同一组数据走完下面的流程。
+
+- [地图分析与论文交付](docs/FIELD_REPORT.zh-CN.md) · 用 SQL 找到超阈值站点，按分区统计，导出 GeoJSON，再用 Python 复算并排版 PDF。
+- [定时复核与 MCP](docs/AUTOMATION_LAB.zh-CN.md) · 故意删掉一行，检查任务能否发现缺失数据，再接入快捷指令和自定义工具。
+- [会议录音到提醒事项](docs/IOS_RECIPES.zh-CN.md#从会议原声追到提醒事项) · [原理图与 PCB 双向更新](docs/IOS_RECIPES.zh-CN.md#原理图与-pcb-怎样双向更新) · [Mac 跨项目检索](docs/MAC_GUIDE.zh-CN.md#同一句话出现在两个项目里怎样查到正确版本) · [Android 文件冲突](docs/ANDROID_GUIDE.zh-CN.md#73-两个应用都改过文件怎样保住两份修改)
+
 ## 主要功能
 
 ### 在设备上写代码，直接预览

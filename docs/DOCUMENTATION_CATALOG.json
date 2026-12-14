@@ -2,6 +2,8 @@
   "schemaVersion": 1,
   "documents": [
     {"id": "shared-basics", "audience": "shared", "help": true, "sources": {"en": "SHARED_GUIDE.md", "zh-Hans": "SHARED_GUIDE.zh-CN.md"}},
+    {"id": "field-report", "audience": "ios", "help": false, "sources": {"en": "FIELD_REPORT.md", "zh-Hans": "FIELD_REPORT.zh-CN.md"}},
+    {"id": "automation-lab", "audience": "ios", "help": false, "sources": {"en": "AUTOMATION_LAB.md", "zh-Hans": "AUTOMATION_LAB.zh-CN.md"}},
     {"id": "ios-recipes", "audience": "ios", "help": false, "sources": {"en": "IOS_RECIPES.md", "zh-Hans": "IOS_RECIPES.zh-CN.md"}},
     {"id": "quickstart", "audience": "ios", "help": true, "sources": {"en": "QUICKSTART.md", "zh-Hans": "QUICKSTART.zh-CN.md"}},
     {"id": "user-manual", "audience": "ios", "help": true, "sources": {"en": "USER_GUIDE.md", "zh-Hans": "USER_GUIDE.zh-CN.md"}},

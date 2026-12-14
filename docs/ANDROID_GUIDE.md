@@ -221,6 +221,17 @@ Light text, Markdown and code editing happens directly in Floe by default; for p
 
 If no suitable Android app is installed, edit with a Linux graphical application from §6.3 instead.
 
+### 7.3 Reconcile edits made in two apps
+
+Put the [sample CSV](examples/field-report/sites.csv) and [check script](examples/field-report/check.py) in a practice project. Keep the original and duplicate the CSV as `trial.csv`.
+
+1. Hand trial.csv to an external editor from workspace files. Change C from 31 to 41 and save to the opened file. If the editor only offers Save As, note the new path and import that copy manually.
+2. Compare the returned file in Floe. Run `python3 check.py trial.csv` in that project's Linux terminal. Expect East 62 and Total 74.
+3. If there is a conflict, compare each changed row. Suppose the project changed B from 21 to 23 while the external copy changed C. Choosing either loses one edit. Save the two versions separately first. Create `merged.csv` with B=23, C=41 and A=12.
+4. Run `python3 check.py merged.csv`. Expect East 64, mean 32 and total 76. Verify what the original filename now contains, resolve the choice and end editing. Reopen the final file and check again.
+
+For a scheduled check, reuse the project workspace in section 9 and name the final file explicitly. A fresh workspace may lack the script and data. Test a one-time schedule before enabling charging or network triggers.
+
 ## 8. Network tools (More → Network)
 
 The network workbench lives under **More → Network** in the sidebar (also **Settings → System capabilities → Network diagnostics**). Every measurement runs only after you tap **Start**, and results stay on the device. On first use, allow the requested network/local-network permission and start the check again.

@@ -41,3 +41,22 @@ After an interruption, inspect the last tool result and open the destination fil
 ## Decide what to remember
 
 In a regular conversation, say “Skip memory for this turn”, “Pause memory for this conversation” or “Resume memory”. Skipped turns stay excluded when you resume. Pausing memory keeps the conversation in history. To exclude it from source search as well, check its selection in the source list.
+
+## Find the right version across two projects
+
+Add two empty folders as projects. Create a file named `review.txt` in each. Identical filenames make it important to check the source path.
+
+| Project | Full text |
+| --- | --- |
+| Survey-R1 | Birch survey. East sum 52. Three sites total 64. Draft only. |
+| Survey-R2 | Birch survey. East sum 62. Three sites total 74. Verified. |
+
+1. In Settings → Memory → Background sources and memory, select only Survey-R1 for this exercise. Leave the practice conversations unselected. Wait for indexing and search for “Birch survey”. Open the result and verify the folder and draft label.
+2. Add Survey-R2. After indexing, repeat the search. Open both sources. If chat results appear too, check whether conversations mentioning the phrase are selected.
+3. From a regular task in Survey-R1 ask “Find the verified Birch survey in my selected sources. Give the project, filename, quote and three-site total. If it is missing, say what is missing. Do not infer from the draft.” Review the purpose and project of any cross-project approval request.
+4. With access, expect Survey-R2/review.txt and “Three sites total 74.” If you prefer to decline, switch to Survey-R2 and ask again there. Check the tool record and the file itself to distinguish file evidence from chat repetition.
+5. Restore your previous source choices. Avoid clearing all indexes to investigate one file.
+
+**Still seeing 64?** Search manually for “Verified”. If missing, check R2's saved path, access and indexing progress. If manual search finds it but the assistant cannot cite it, check the task project, source scope and approval result. If the assistant quotes R2 yet reports 64, ask it to show both original sentences side by side with their revision labels. Correct the comparison before considering an index rebuild.
+
+To reproduce the totals, unzip the [exercise files](https://www.floe-agent.com/docs/field-report.zip) in Finder, open a terminal in that directory and follow the [Python check](FIELD_REPORT.md#5-cross-check-with-python-and-test-a-bad-input).

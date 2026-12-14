@@ -69,6 +69,14 @@ https://raw.githubusercontent.com/JiangNanGenius/floe-agent/main/feather.json
 
 iOS and iPadOS share an on-device Linux runtime across tasks. Android manages Linux by project. Mac runs commands natively. Check the project and target directory before approving a command.
 
+### Follow the data
+
+[Download the exercise](https://www.floe-agent.com/docs/field-report.zip) and use one dataset throughout.
+
+- [Map analysis and reports](docs/FIELD_REPORT.md) · Query sites, aggregate by district, export GeoJSON, cross-check with Python and typeset a PDF.
+- [Scheduling and MCP](docs/AUTOMATION_LAB.md) · Remove a row to test failure handling, then connect Shortcuts and a custom tool.
+- [Meetings to reminders](docs/IOS_RECIPES.md#from-meeting-audio-to-a-reminder) · [Schematic and PCB updates](docs/IOS_RECIPES.md#update-a-schematic-and-pcb-in-both-directions) · [Mac source search](docs/MAC_GUIDE.md#find-the-right-version-across-two-projects) · [Android file conflicts](docs/ANDROID_GUIDE.md#73-reconcile-edits-made-in-two-apps)
+
 ## Features
 
 ### Write code and preview it on your device

@@ -10,6 +10,7 @@
 | 文档范围 / Scope | 简体中文 | English |
 | --- | --- | --- |
 | 跨平台 / Shared | [模型、任务与文件](SHARED_GUIDE.zh-CN.md) | [Models, tasks and files](SHARED_GUIDE.md) |
+| 进阶练习 / Guided projects | [地图分析与论文](FIELD_REPORT.zh-CN.md) · [自动化与 MCP](AUTOMATION_LAB.zh-CN.md) | [Map analysis and reports](FIELD_REPORT.md) · [Automation and MCP](AUTOMATION_LAB.md) |
 | iOS / iPadOS | [实用教程](IOS_RECIPES.zh-CN.md) · [官网目录](https://www.floe-agent.com/docs/ios/zh.html) · [快速开始](QUICKSTART.zh-CN.md) · [完整手册](USER_GUIDE.zh-CN.md) | [Practical tutorials](IOS_RECIPES.md) · [Website index](https://www.floe-agent.com/docs/ios/en.html) · [Quickstart](QUICKSTART.md) · [Full manual](USER_GUIDE.md) |
 | Mac | [官网目录](https://www.floe-agent.com/docs/mac/zh.html) · [安装、检索与任务恢复](MAC_GUIDE.zh-CN.md) | [Website index](https://www.floe-agent.com/docs/mac/en.html) · [Setup, search and recovery](MAC_GUIDE.md) |
 | Android | [官网目录](https://www.floe-agent.com/docs/android/zh.html) · [使用与本机 ADB](ANDROID_GUIDE.zh-CN.md) | [Website index](https://www.floe-agent.com/docs/android/en.html) · [Guide and self-ADB](ANDROID_GUIDE.md) |
