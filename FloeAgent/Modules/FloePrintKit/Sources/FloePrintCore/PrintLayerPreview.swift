@@ -2,7 +2,7 @@
 import Foundation
 
 public struct PrintPathSegment: Sendable {
-    public enum Kind: String, Sendable { case shell, infill, support, travel }
+    public enum Kind: String, Sendable { case shell, infill, support, travel, extrusion }
     public let start: [Float], end: [Float]
     public let kind: Kind
 }
@@ -15,6 +15,8 @@ public struct PrintGCodePreview: Sendable {
     public let layers: [PrintPathLayer]
     public let summary: GCodeSummary
     public let movementSeconds: Double
+    public let hasUnknownFeed: Bool
+    public let kinds: Set<PrintPathSegment.Kind>
     public let truncated: Bool
 
     /// Preview the validated output bytes; neither the source mesh nor a
@@ -23,94 +25,51 @@ public struct PrintGCodePreview: Sendable {
     /// interpolation and P repeats) are tessellated into bounded segments.
     public static func read(_ data: Data, maximumSegments: Int = 500_000) throws -> Self {
         guard (1...500_000).contains(maximumSegments) else { throw PrintError.sizeLimit }
-        let summary = try GCodeInspector.inspect(data)
-        guard let text = String(data: data, encoding: .utf8) else { throw PrintError.invalidArtifact }
-        var xyz = [0.0, 0, 0], extrusion = 0.0, absolute = true, absoluteE = true, feed = 0.0
-        var planeXY = true
-        var kind = PrintPathSegment.Kind.shell, seconds = 0.0, count = 0, truncated = false
+        var seconds = 0.0, count = 0, truncated = false
+        var hasUnknownFeed = false, kinds = Set<PrintPathSegment.Kind>()
         var paths: [Int64: [PrintPathSegment]] = [:], currentZ: Int64?
-
-        func emit(_ from: [Double], _ to: [Double], extrudes: Bool, bucketZ: Double? = nil) {
-            let distance = sqrt(zip(from, to).reduce(0.0) { $0 + pow($1.1 - $1.0, 2) })
-            if feed > 0 { seconds += distance / feed * 60 }
-            if extrudes {
-                // Helical arc steps all belong to the commanded destination
-                // layer; planar moves keep their own end height.
-                let z = Int64(((bucketZ ?? to[2]) * 10_000).rounded()); currentZ = z
-                if paths[z] == nil { paths[z] = [] }
+        let summary = try GCodeInspector.inspect(data) { move in
+            let start = move.start, end = move.end
+            let dz = end[2] - start[2]
+            if move.feed > 0 {
+                // Compute the true helical length independently of the
+                // display tessellation budget, even after truncation.
+                let planar = move.arc.map { abs($0.radius * $0.sweep) } ?? hypot(end[0] - start[0], end[1] - start[1])
+                let elapsed = hypot(planar, dz) / move.feed * 60
+                guard elapsed.isFinite, seconds + elapsed < 1e12 else { throw PrintError.invalidArtifact }
+                seconds += elapsed
+            } else { hasUnknownFeed = true }
+            if move.kind != .travel {
+                let key = Int64((end[2] * 10_000).rounded())
+                currentZ = key
+                if paths[key] == nil { paths[key] = [] }
             }
             guard let z = currentZ else { return }
+            kinds.insert(move.kind)
+            func emit(_ a: [Double], _ b: [Double]) {
+                paths[z, default: []].append(.init(start: a.map(Float.init), end: b.map(Float.init), kind: move.kind))
+                count += 1
+            }
             guard count < maximumSegments else { truncated = true; return }
-            paths[z, default: []].append(.init(start: from.map(Float.init), end: to.map(Float.init), kind: extrudes ? kind : .travel)); count += 1
-        }
-
-        for raw in text.split(whereSeparator: \.isNewline) {
-            try Task.checkCancellation()
-            if let marker = raw.firstIndex(of: ";") {
-                let comment = raw[marker...].lowercased()
-                if comment.contains("feature") || comment.contains("type:") {
-                    kind = comment.contains("support") ? .support
-                        : (["wall", "shell", "perimeter", "tower", "brim", "skirt"].contains { comment.contains($0) } ? .shell : .infill)
-                }
-            }
-            let code = raw.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false)[0]
-            let words = code.split(whereSeparator: \.isWhitespace)
-            guard let command = words.first else { continue }
-            if command == "G90" { absolute = true }; if command == "G91" { absolute = false }
-            if command == "M82" { absoluteE = true }; if command == "M83" { absoluteE = false }
-            if command == "G17" { planeXY = true }
-            if command == "G18" || command == "G19" { planeXY = false }
-            var values: [Character: Double] = [:]
-            for word in words.dropFirst() {
-                if let key = word.first, "XYZEFIJRP".contains(key), let value = Double(word.dropFirst()), value.isFinite { values[key] = value }
-            }
-            if command == "G92" {
-                for (index, key) in Array("XYZ").enumerated() { if let value = values[key] { xyz[index] = value } }
-                if let value = values["E"] { extrusion = value }; continue
-            }
-            guard ["G0", "G00", "G1", "G01", "G2", "G02", "G3", "G03"].contains(String(command)) else { continue }
-            let isArc = command == "G2" || command == "G02" || command == "G3" || command == "G03"
-            // Arcs exist only in the XY plane; a G18/G19 arc would render
-            // wrong geometry, so the read fails clearly instead.
-            guard planeXY || !isArc else { throw PrintError.unsupportedFormat }
-            let start = xyz
-            var end = xyz
-            for (index, key) in Array("XYZ").enumerated() {
-                if let value = values[key] { end[index] = absolute ? value : end[index] + value }
-            }
-            if let value = values["F"], value > 0 { feed = value }
-            let nextE = values["E"].map { absoluteE ? $0 : extrusion + $0 } ?? extrusion
-            let eDelta = nextE - extrusion
-            if isArc, let geometry = PrintArcGeometry.solve(
-                startX: start[0], startY: start[1], endX: end[0], endY: end[1],
-                i: values["I"], j: values["J"], r: values["R"],
-                clockwise: command == "G2" || command == "G02",
-                repeats: PrintArcGeometry.boundedRepeats(values["P"])) {
-                let steps = max(1, min(720, Int((abs(geometry.sweep) / (.pi / 18)).rounded(.up))))
+            if let arc = move.arc {
+                let steps = max(1, min(720, Int((abs(arc.sweep) / (.pi / 18)).rounded(.up))))
                 var previous = start
                 for step in 1...steps {
+                    guard count < maximumSegments else { truncated = true; return }
                     let fraction = Double(step) / Double(steps)
-                    let angle = geometry.startAngle + geometry.sweep * fraction
-                    var point = [geometry.centerX + geometry.radius * cos(angle),
-                                 geometry.centerY + geometry.radius * sin(angle),
-                                 start[2] + (end[2] - start[2]) * fraction]
-                    if step == steps { point = end } // land exactly on the commanded end
-                    emit(previous, point, extrudes: eDelta > 1e-7, bucketZ: eDelta > 1e-7 ? end[2] : nil)
+                    let angle = arc.startAngle + arc.sweep * fraction
+                    let point = step == steps ? end : [arc.centerX + arc.radius * cos(angle),
+                        arc.centerY + arc.radius * sin(angle), start[2] + dz * fraction]
+                    emit(previous, point)
                     previous = point
                 }
-                xyz = end; extrusion = nextE
-                continue
-            }
-            xyz = end; extrusion = nextE
-            // Zero-motion moves (including degenerate arcs and pure E primes)
-            // never became segments; the inspector skips them identically.
-            guard start != xyz else { continue }
-            emit(start, xyz, extrudes: eDelta > 1e-7)
+            } else { emit(start, end) }
         }
         let layers = paths.keys.sorted().enumerated().map { index, z in
             PrintPathLayer(id: index, z: Double(z) / 10_000, segments: paths[z] ?? [])
         }
-        return Self(layers: layers, summary: summary, movementSeconds: seconds, truncated: truncated)
+        return Self(layers: layers, summary: summary, movementSeconds: seconds,
+                    hasUnknownFeed: hasUnknownFeed, kinds: kinds, truncated: truncated)
     }
 }
 

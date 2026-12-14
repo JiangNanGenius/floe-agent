@@ -102,12 +102,14 @@ struct NativeStudioApprovalIntegrationTests {
         #expect(TypedMutationContract.nativeStudioMediaToolIDs == MediaV2Session.localToolIDs.union(StudioMediaSourceContracts.hostToolIDs).union(StudioMediaSourceContracts.videoHostToolIDs))
         for (name,actions) in [
             ("studio.run",["calculate","exportSTL","exportToolpath","slice","renderWAV","renderMP3","exportMedia","exportOriginal","exportORA","exportPSD","exportOTIO","inspectAudio"]),
-            ("studio.machining",["inspect","prepare","configure","calculate","exportSTL","exportToolpath","preparePrint"]),
+            ("studio.machining",["inspect","prepare","configure","calculate","exportSTL","exportToolpath","preparePrint","print.inspect","print.edit","print.slice"]),
             ("studio.chemistry",["capabilities","history","calculate","status","cancel","apply","export"])
         ] {
             for operation in actions {
                 var args:[String:Any] = ["projectID":UUID().uuidString,"action":operation]
-                if name == "studio.machining" { args["expectedRevision"] = "1" }
+                if name == "studio.machining", operation != "print.inspect" { args["expectedRevision"] = "1" }
+                if ["print.edit","print.slice"].contains(operation) { args["printRevision"] = "0" }
+                if operation == "print.edit" { args["editsJSON"] = #"[{"action":"addPlate"}]"# }
                 #expect(DeterministicLocalApprovalPolicy.isExempt(try proposal(name,args,paths:paths,workspace:root)),"\(name) \(operation)")
             }
         }

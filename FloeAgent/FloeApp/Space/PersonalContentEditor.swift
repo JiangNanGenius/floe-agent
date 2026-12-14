@@ -16,6 +16,12 @@ import FloeElectronicsUI
 struct PersonalContentEditor: View {
     let record: PersonalContentRecord
     var opensAssistantOnLoad = false
+    var opensPrintOnLoad = false
+    @State private var openedInitialPrint = false
+    @State private var printAfterImport: UUID?
+    @State private var programPreview = false
+    @State private var slicedArchive: Data?
+    @State private var assistantAfterPrint = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.isPresented) private var isPresented
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -31,7 +37,7 @@ struct PersonalContentEditor: View {
     @State private var childWork: PersonalContentRecord?
     @State private var sourceNote: NoteDocument?
     @State private var sourceNotes = NotesSession()
-    @State private var printPreparation: PrintPreparationRequest?
+    @State private var printPreparation: CADPrintRoute?
     @State private var printLeave = PrintDeparture()
     @State private var printPreparationError: String?
     @State private var cadImportRequest: PersonalCADImportRequest?
@@ -137,6 +143,12 @@ struct PersonalContentEditor: View {
         .task {
             let generation = presentationGeneration
             await load()
+            if opensPrintOnLoad, !openedInitialPrint, !Task.isCancelled, isPresented,
+               presentationGeneration == generation, case .cad(let document) = content, record.kind == .cad3D {
+                openedInitialPrint = true
+                printPreparation = CADPrintRoute(document:document,owner:record.id)
+                return
+            }
             guard !Task.isCancelled, isPresented, presentationGeneration == generation,
                   content != nil, record.kind != .building, opensAssistantOnLoad, !openedInitialAssistant else { return }
             openedInitialAssistant = true
@@ -170,10 +182,13 @@ struct PersonalContentEditor: View {
         .environment(\.editorCanvasOwnsTextInput, editorOwnsTextInput)
         .environment(\.cadWorkbenchTransientlyCovered,
                      (showingAssistant && horizontalSizeClass != .regular)
-                     || childWork != nil || sourceNote != nil || printPreparation != nil)
-        .sheet(item: $printPreparation, onDismiss: { refreshEditor() }) { request in
-            PrintPreparationSheet(request: request)
+                     || childWork != nil || sourceNote != nil || printPreparation != nil || programPreview)
+        .fullScreenCover(item: $printPreparation, onDismiss: {
+            if assistantAfterPrint { assistantAfterPrint = false; showingAssistant = true }
+        }) { route in
+            CADPrintEditor(route:route,onAssistant:{ assistantAfterPrint = true })
         }
+        .sheet(isPresented:$programPreview) { CADProgramPreview() }
         .alert(IDELanguageRunText.t("打印项目", "Print project"), isPresented: Binding(
             get: { printPreparationError != nil }, set: { if !$0 { printPreparationError = nil } })) {
             Button(IDELanguageRunText.t("好", "OK")) { printPreparationError = nil }
@@ -206,13 +221,13 @@ struct PersonalContentEditor: View {
             if !visible, record.kind != .meeting { refreshEditor() }
         }
         .sheet(item: $childWork, onDismiss: { refreshEditor() }) { value in
-            PersonalContentEditor(record: value)
+            PersonalContentEditor(record: value, opensPrintOnLoad: printAfterImport == value.id)
         }
         .sheet(item: $cadImportRequest, onDismiss: {
             if let value = importedCADRecord { importedCADRecord = nil; childWork = value }
         }) { request in
             PersonalCADImportSheet(request: request) { value in
-                importedCADRecord = value; cadImportRequest = nil
+                printAfterImport = request.directSlice ? value.id : nil; importedCADRecord = value; cadImportRequest = nil
             }
         }
         .sheet(item: $presentedCADRecovery, onDismiss: {
@@ -274,7 +289,9 @@ struct PersonalContentEditor: View {
                     case .diagram(let model):
                         DiagramEditorView(model: model)
                     case .file(let url):
-                        PersonalFilePreview(url: url)
+                        if CADProgramPreview.supportedExtensions.contains(url.pathExtension.lowercased()) {
+                            CADProgramPreview(url:url, sourceData:slicedArchive)
+                        } else { PersonalFilePreview(url: url) }
                     case .printing(let session):
                         PrintProjectView(session: session)
                     case .manufacturing, .building:
@@ -341,8 +358,9 @@ struct PersonalContentEditor: View {
                                     .modifier(CADManufacturingEntry(document: document,
                                         directory: document.url.deletingLastPathComponent().appendingPathComponent("Manufacturing", isDirectory: true),
                                         ownerID: record.id,
-                                        onPreparePrint: { Task { await preparePrint() } },
-                                        onAssistant: { showingAssistant = true }))
+                                        onPreparePrint: { printPreparation = CADPrintRoute(document:document,owner:record.id) },
+                                        onAssistant: { showingAssistant = true },
+                                        onImportProgram: { programPreview = true }))
                                     .modifier(CADSimulationEntry(document: document,
                                         directory: document.url.deletingLastPathComponent().appendingPathComponent("Simulation", isDirectory: true), ownerID: record.id))
                             }
@@ -382,6 +400,11 @@ struct PersonalContentEditor: View {
                 }
                 if canOpenFileInCAD {
                     ToolbarItem(placement: .topBarTrailing) {
+                        Button(IDELanguageRunText.t("直接切片", "Slice directly"), systemImage: "printer") {
+                            if case .file(let file) = content { cadImportRequest = .init(record: record, file: file, directSlice:true) }
+                        }.accessibilityIdentifier("space.editor.sliceInCAD")
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
                         Button(IDELanguageRunText.t("在 CAD 打开", "Open in CAD"), systemImage: "cube") {
                             if case .file(let file) = content { cadImportRequest = .init(record: record, file: file) }
                         }.accessibilityIdentifier("space.editor.openInCAD")
@@ -418,18 +441,10 @@ struct PersonalContentEditor: View {
 
     private var canOpenFileInCAD: Bool {
         switch content {
-        case .file(let url): return CADUnifiedModelImport.extensions.contains(url.pathExtension.lowercased())
+        case .file(let url): return slicedArchive == nil && PrintProjectHandoff.fileExtensions.contains(url.pathExtension.lowercased())
         default: return false
         }
     }
-    @MainActor private func preparePrint() async {
-        do {
-            let document: FloeCADDocument?
-            if case .cad(let value) = content { document = value } else { document = nil }
-            printPreparation = try await PrintProjectHandoff.personalRequest(record: record, document: document)
-        } catch { printPreparationError = error.localizedDescription }
-    }
-
     @MainActor private func load() async {
         // SwiftUI can restart the presentation task when an editor is covered
         // or reconstructed. Keep its existing owner instead of opening the
@@ -483,7 +498,11 @@ struct PersonalContentEditor: View {
                 content = .diagram(DiagramEditorModel(document: document, repository: repository, assets: assets))
             case .document:
                 let file = try await PersonalContentService.shared.originalFile(record.id)
-                if WorkspaceFileType.isOffice(file.lastPathComponent) {
+                if file.pathExtension.lowercased() == "3mf",
+                   case .printing(let bytes) = try await personalPreviewOffMain({ try CADProgramPreview.load(url: file) }) {
+                    slicedArchive = bytes
+                    content = .file(file)
+                } else if WorkspaceFileType.isOffice(file.lastPathComponent) {
                     content = .office(try await PersonalOfficeDocument.open(record: record, directory: value.url, url: file))
                 } else if ["md", "markdown", "txt", "json", "csv", "yaml", "yml"].contains(file.pathExtension.lowercased()) {
                     content = .text(try PersonalTextDocument.open(url: file, projectID: record.id))

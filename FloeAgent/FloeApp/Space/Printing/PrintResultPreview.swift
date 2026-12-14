@@ -12,7 +12,7 @@ import FloePrintCore
 struct PrintResultPreview: View {
     let url: URL
     var machine: PrintMachineConfiguration? = nil
-    /// Immutable workspace snapshot. When supplied for `.3mf`/`.gcode`,
+    /// Immutable workspace snapshot. When supplied,
     /// the disk is never read; the URL is only identity/display name.
     var sourceData: Data? = nil
     @State private var gcode: PrintGCodePreview?
@@ -46,7 +46,7 @@ struct PrintResultPreview: View {
             gcode = nil; resin = nil; raster = nil; failed = false; playing = false
             let ext = url.pathExtension.lowercased()
             // Immutable workspace snapshot: the disk is never read when set.
-            let snapshot = (sourceData != nil && (ext == "3mf" || ext == "gcode")) ? sourceData : nil
+            let snapshot = sourceData
             let requestedPlate = selectedPlate
             do {
                 let work = Task.detached(priority: .userInitiated) { () -> LoadResult in
@@ -56,7 +56,7 @@ struct PrintResultPreview: View {
                     } else {
                         data = try Data(contentsOf: url, options: .mappedIfSafe)
                     }
-                    if ext == "gcode" {
+                    if ext != "3mf", CADProgramPreview.supportedExtensions.contains(ext) {
                         return .gcode(try PrintGCodePreview.read(data), plates: [])
                     }
                     if ext == "3mf" {
@@ -64,8 +64,11 @@ struct PrintResultPreview: View {
                         guard !entries.isEmpty else { return .noPlates }
                         let chosen = entries.contains(where: { $0.plateID == requestedPlate }) ? requestedPlate : entries[0].plateID
                         guard chosen == requestedPlate else { return .redirect(chosen) }
-                        let plate = try PrintThreeMF.plate(chosen, in: data)
-                        return .gcode(try PrintGCodePreview.read(plate.data), plates: entries)
+                        do {
+                            let plate = try PrintThreeMF.plate(chosen, in: data)
+                            return .gcode(try PrintGCodePreview.read(plate.data), plates: entries)
+                        } catch is CancellationError { throw CancellationError() }
+                        catch { return .unreadablePlate(entries) }
                     }
                     return .resin(try PrintCTBPreview(data: data))
                 }
@@ -84,13 +87,19 @@ struct PrintResultPreview: View {
                 case .redirect(let plateID):
                     selectedPlate = plateID
                     return
+                case .unreadablePlate(let entries):
+                    // Retain the picker even when the first plate is damaged.
+                    plates = entries
+                    failed = true
+                    return
                 case .noPlates:
+                    plates = []
                     failed = true
                     return
                 }
                 layer = 1
             } catch is CancellationError {
-            } catch { failed = true }
+            } catch { if !Task.isCancelled, selectedPlate == requestedPlate { failed = true } }
         }
         .task(id: "resin-\(url.absoluteString):\(index):\(resin != nil)") {
             guard let resin else { return }
@@ -148,13 +157,15 @@ struct PrintResultPreview: View {
             Divider()
             VStack(spacing: 8) {
                 HStack {
-                    Button { playing.toggle() } label: { Image(systemName: playing ? "pause.fill" : "play.fill").frame(width: 44, height: 44) }
+                    Button { if !playing && layer >= Double(count) { layer = 1 }; playing.toggle() } label: { Image(systemName: playing ? "pause.fill" : "play.fill").frame(width: 44, height: 44) }
+                        .disabled(count < 2)
                         .accessibilityLabel(playing ? IDELanguageRunText.t("暂停逐层播放", "Pause layer playback") : IDELanguageRunText.t("播放逐层预览", "Play layers"))
                     Button { if layer < Double(count) { layer += 1 } } label: { Image(systemName: "chevron.right").frame(width: 44, height: 44) }
                         .accessibilityLabel(IDELanguageRunText.t("下一层", "Next layer"))
                         .accessibilityIdentifier("printing.layer.next")
                         .disabled(layer >= Double(count))
                     Text(IDELanguageRunText.t("层", "Layer") + " \(index + 1) / \(count)").monospacedDigit()
+                        .lineLimit(1).minimumScaleFactor(0.7)
                         .accessibilityIdentifier("printing.layer.current")
                     if plates.count > 1 {
                         Menu {
@@ -164,37 +175,54 @@ struct PrintResultPreview: View {
                                     : "\(IDELanguageRunText.t("盘", "Plate")) \(entry.plateID)") { selectedPlate = entry.plateID }
                             }
                         } label: {
-                            Label(IDELanguageRunText.t("盘", "Plate") + " \(selectedPlate)/\(plates.count)", systemImage: "rectangle.3.group")
-                                .frame(minHeight: 44)
+                            Text(IDELanguageRunText.t("盘", "Plate") + " \(selectedPlate)")
+                                .lineLimit(1).frame(minHeight: 44)
                         }
                         .accessibilityIdentifier("printing.platePicker")
                     }
                     Spacer()
-                    if let layer = pathLayers.last { Text(String(format: "Z %.2f mm", layer.z)).monospacedDigit() }
+                    if let layer = pathLayers.last {
+                        Text(String(format: "Z %.3f mm", layer.z)).monospacedDigit()
+                            .font(.caption).lineLimit(1).minimumScaleFactor(0.7)
+                    }
                 }
                 Slider(value: $layer, in: 1...Double(max(2, count)), step: 1)
+                    .disabled(count < 2)
                     .accessibilityLabel(IDELanguageRunText.t("当前切片层", "Current sliced layer"))
                     .accessibilityIdentifier("printing.layerSlider")
                 if let gcode {
-                    Toggle(IDELanguageRunText.t("显示下层", "Show lower layers"), isOn: $showLower)
-                        .font(.subheadline)
+                    HStack {
+                        Toggle(IDELanguageRunText.t("显示下层", "Show lower layers"), isOn: $showLower)
+                            .fixedSize().disabled(count < 2)
+                        Spacer()
+                        let mm = gcode.summary.filamentMM
+                        Text(IDELanguageRunText.t("耗材", "Filament") + " " + (mm >= 1000 ? String(format: "%.2f m", mm / 1000) : String(format: "%.2f mm", mm)))
+                            .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+                            .accessibilityIdentifier("printing.filament")
+                    }.font(.subheadline)
                     ScrollView(.horizontal) {
                         HStack {
-                            Label(IDELanguageRunText.t("外壁", "Walls"), systemImage: "circle.fill").foregroundStyle(.blue)
-                            Label(IDELanguageRunText.t("填充", "Infill"), systemImage: "circle.fill").foregroundStyle(.teal)
-                            Label(IDELanguageRunText.t("支撑", "Support"), systemImage: "circle.fill").foregroundStyle(.purple)
-                            Label(IDELanguageRunText.t("空移", "Travel"), systemImage: "circle.fill").foregroundStyle(.secondary)
-                            Text(IDELanguageRunText.t("耗材", "Filament") + String(format: " %.2f m", gcode.summary.filamentMM / 1_000))
+                            if gcode.kinds.contains(.extrusion) { Label(IDELanguageRunText.t("挤出", "Extrusion"), systemImage: "circle.fill").foregroundStyle(.indigo) }
+                            if gcode.kinds.contains(.shell) { Label(IDELanguageRunText.t("外壁", "Walls"), systemImage: "circle.fill").foregroundStyle(.blue) }
+                            if gcode.kinds.contains(.infill) { Label(IDELanguageRunText.t("填充", "Infill"), systemImage: "circle.fill").foregroundStyle(.teal) }
+                            if gcode.kinds.contains(.support) { Label(IDELanguageRunText.t("支撑", "Support"), systemImage: "circle.fill").foregroundStyle(.purple) }
+                            if gcode.kinds.contains(.travel) { Label(IDELanguageRunText.t("空移", "Travel"), systemImage: "circle.fill").foregroundStyle(.secondary) }
                         }.font(.caption)
                     }.scrollIndicators(.hidden)
-                    if gcode.movementSeconds.isFinite, gcode.movementSeconds > 0 {
-                        Text(IDELanguageRunText.t("预计移动时间（不含预热和停顿）", "Est. motion time, excluding warmup and pauses")
-                             + " · " + Duration.seconds(gcode.movementSeconds).formatted(.time(pattern: .hourMinuteSecond)))
+                    if gcode.movementSeconds > 0 {
+                        Text((gcode.hasUnknownFeed
+                              ? IDELanguageRunText.t("已知速度的移动时间", "Motion at known feed rates")
+                              : IDELanguageRunText.t("预计移动时间（不含预热和停顿）", "Est. motion time, excluding warmup and pauses"))
+                            + " · " + Duration.seconds(gcode.movementSeconds).formatted(.time(pattern: .hourMinuteSecond)))
                             .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                            .accessibilityIdentifier("printing.motionTime")
+                    } else {
+                        Text(IDELanguageRunText.t("缺少进给速度，无法估时。", "No feed rates available for timing."))
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     let visibleCount = pathLayers.reduce(0) { $0 + $1.segments.count }
                     if gcode.truncated || visibleCount > 50_000 {
-                        Text(IDELanguageRunText.t("当前视图省略了部分路径；导出文件保留完整结果。", "Some paths are omitted from this view; the export retains the complete result.")).font(.caption).foregroundStyle(.secondary)
+                        Text(IDELanguageRunText.t("当前视图省略了部分路径。", "Some paths are omitted from this view.")).font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }.padding(.horizontal).padding(.bottom, 8).background(.bar)
@@ -212,6 +240,7 @@ private enum LoadResult {
     case gcode(PrintGCodePreview, plates: [PrintThreeMF.PlateEntry])
     case resin(PrintCTBPreview)
     case redirect(Int)
+    case unreadablePlate([PrintThreeMF.PlateEntry])
     case noPlates
 }
 
@@ -355,7 +384,7 @@ private struct PrintLayerScene: UIViewRepresentable {
     }
 
     private func color(for kind: String) -> UIColor {
-        kind.hasPrefix("support") ? .systemPurple : kind.hasPrefix("infill") ? .systemTeal : kind.hasPrefix("travel") ? .secondaryLabel : .systemBlue
+        kind == "extrusion" ? .systemIndigo : kind.hasPrefix("support") ? .systemPurple : kind.hasPrefix("infill") ? .systemTeal : kind.hasPrefix("travel") ? .secondaryLabel : .systemBlue
     }
 }
 #endif

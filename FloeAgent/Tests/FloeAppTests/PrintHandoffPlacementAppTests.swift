@@ -68,6 +68,144 @@ import FloePrintCore
         let saved = await document.save(); try #require(saved.succeeded)
     }
 
+    @Test func blankCADAllowsManualModelsAndInspectionDoesNotCreateOrReplaceAPrint() async throws {
+        let id = UUID(), root = FileManager.default.temporaryDirectory.appendingPathComponent(id.uuidString)
+        let folder = root.appendingPathComponent("Printing")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cad = try await FloeCADDocument.create(at: root.appendingPathComponent("Document.floecad"), name: "Blank")
+        defer { cad.close(); try? PrintProjectSession.prepareForCADMove(id: id) }
+        let absent = try await CADPrintAttachment.inspect(document: cad, id: id, directory: folder)
+        #expect(absent == nil && !FileManager.default.fileExists(atPath: folder.path))
+        let session = try await CADPrintAttachment.open(document: cad, id: id, directory: folder)
+        #expect(!session.cadSourceNeedsUpdate && session.objects.isEmpty)
+        try await session.apply([.init(action: .addCube, sizeMM: 4)], expectedRevision: session.document.revision)
+        let manual = try #require(session.objects.first)
+        session.layerHeight = 0.16
+        #expect(throws: PersonalContentError.self) { try PrintProjectSession.prepareForCADMove(id: id) }
+        try await addBox(cad)
+        let before = try Data(contentsOf: folder.appendingPathComponent("print.json"))
+        let inspected = try await CADPrintAttachment.inspect(document: cad, id: id, directory: folder)
+        #expect(inspected === session && session.cadSourceNeedsUpdate)
+        #expect(try Data(contentsOf: folder.appendingPathComponent("print.json")) == before)
+        let updated = try await CADPrintAttachment.open(document: cad, id: id, directory: folder, synchronize: true)
+        #expect(updated === session && !updated.cadSourceNeedsUpdate && updated.document.layerHeight == 0.16)
+        #expect(updated.objects.count == 2 && updated.objects.first?.id == manual.id)
+        #expect(updated.objects.first?.meshAsset == manual.meshAsset && updated.objects.first?.cadPlacement == nil)
+        #expect(updated.objects.last?.cadPlacement != nil)
+        let revision = updated.document.revision
+        try PrintProjectSession.prepareForCADMove(id: id)
+        let reopened = try await CADPrintAttachment.open(document: cad, id: id, directory: folder, synchronize: true)
+        #expect(reopened !== updated && reopened.document.revision == revision && !reopened.cadSourceNeedsUpdate)
+        #expect(updated.cadSourceNeedsUpdate && updated.result == nil)
+        await #expect(throws: PersonalContentError.self) {
+            try await updated.apply([.init(action: .addCube)], expectedRevision: revision)
+        }
+    }
+
+    @Test(.timeLimit(.minutes(2)))
+    func cadSyncRetainsTransformedCopiesAndImportsAndFencesStaleDelivery() async throws {
+        let id = UUID(), root = FileManager.default.temporaryDirectory.appendingPathComponent(id.uuidString)
+        let folder = root.appendingPathComponent("Printing")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cad = try await FloeCADDocument.create(at: root.appendingPathComponent("Document.floecad"), name: "Bracket")
+        defer { cad.close(); try? PrintProjectSession.prepareForCADMove(id: id) }
+        try await addBox(cad)
+        let session = try await CADPrintAttachment.open(document: cad, id: id, directory: folder)
+        let linked = try #require(session.objects.first)
+        let first = session.document.plateID
+        let raw = try await session.disk.meshAsset(linked.meshAsset)
+        let model = root.appendingPathComponent("Insert.stl")
+        try stl(raw).write(to: model)
+        try await session.apply([
+            .init(action: .transform, objectID: linked.id, x: 15, y: -5, axis: 2, degrees: 90, scale: 1.5),
+            .init(action: .duplicateObject, objectID: linked.id)
+        ], expectedRevision: session.document.revision)
+        let duplicate = try #require(session.selectedObjectID)
+        try await session.apply([.init(action: .addPlate, name: "Second")], expectedRevision: session.document.revision)
+        let second = session.document.plateID
+        try await session.apply([.init(action: .moveObject, objectID: duplicate, plateID: second)],
+                                expectedRevision: session.document.revision)
+        try await session.importModel(model, expectedRevision: session.document.revision)
+        let added = try #require(session.selectedObject)
+        try await session.apply([
+            .init(action: .arrange),
+            .init(action: .selectPlate, plateID: first),
+            .init(action: .settings, layerHeight: 0.2, processSettings: ["sliceShells": 3])
+        ], expectedRevision: session.document.revision)
+        let output = try await session.sliceAndWait()
+        let receipt = PrinterReceipt(id: UUID(), printer: UUID(), project: id, plate: first, revision: session.document.revision,
+            digest: output.deletingPathExtension().lastPathComponent, byteCount: try Data(contentsOf: output).count,
+            created: Date(), phase: .sending)
+        #expect(PrintDeliveryStore.current(receipt, session))
+        let before = try await session.disk.load()
+        let old = try #require(before.objects)
+        try await addBox(cad, offset: 12)
+        #expect(session.cadSourceNeedsUpdate && !session.resultIsCurrent && session.result == nil)
+        #expect(!PrintDeliveryStore.current(receipt, session))
+        await #expect(throws: CADPrintAttachmentError.self) { _ = try await session.sliceAndWait() }
+        try session.releaseSavedSession()
+        let stale = try await CADPrintAttachment.open(document: cad, id: id, directory: folder)
+        #expect(stale.cadSourceNeedsUpdate && stale.document.revision == before.revision && stale.result == nil)
+        let synced = try await CADPrintAttachment.open(document: cad, id: id, directory: folder, synchronize: true)
+        let after = try await synced.disk.load()
+        let current = try #require(after.objects)
+        #expect(!synced.cadSourceNeedsUpdate && after.revision == before.revision + 1)
+        #expect(after.plateID == first && after.plates?.map(\.id) == [first, second])
+        #expect(after.resultAsset == nil && after.plates?.first?.resultAsset == nil)
+        #expect(after.machine == before.machine && after.processSettings == before.processSettings)
+        #expect(current.map(\.id) == old.map(\.id) && current.map(\.plateID) == old.map(\.plateID))
+        #expect(current.filter { $0.cadPlacement != nil }.count == 2)
+        let initial = try #require(after.sourceSnapshot?.initialPlacement)
+        let updatedBounds = bounds(try await synced.disk.meshAsset(initial.geometryAsset))
+        for (prior, now) in zip(old, current) {
+            if now.id == added.id {
+                #expect(now.cadPlacement == nil && now.meshAsset == prior.meshAsset)
+                continue
+            }
+            #expect(now.cadPlacement?.sourceGeometrySHA256 == after.sourceSnapshot?.geometrySHA256)
+            #expect(now.meshAsset != prior.meshAsset)
+            let a = bounds(try await synced.disk.meshAsset(prior.meshAsset))
+            let b = bounds(try await synced.disk.meshAsset(now.meshAsset))
+            for axis in 0..<2 {
+                #expect(abs(a.low[axis] + a.high[axis] - b.low[axis] - b.high[axis]) < 0.001)
+                let expected = (updatedBounds.high[1-axis] - updatedBounds.low[1-axis]) * 1.5
+                #expect(abs(b.high[axis] - b.low[axis] - expected) < 0.001)
+            }
+            #expect(abs(a.low[2] - b.low[2]) < 0.001)
+        }
+        await synced.undo()
+        #expect(synced.cadSourceNeedsUpdate && synced.result == nil && synced.document.sourceSnapshot == before.sourceSnapshot)
+        await synced.redo()
+        #expect(!synced.cadSourceNeedsUpdate && synced.document.sourceSnapshot == after.sourceSnapshot)
+    }
+
+    @Test func missingLinkedObjectRejectsSyncAndCacheNeverChangesDirectoryWithDirtySettings() async throws {
+        let id = UUID(), root = FileManager.default.temporaryDirectory.appendingPathComponent(id.uuidString)
+        let folder = root.appendingPathComponent("Printing")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cad = try await FloeCADDocument.create(at: root.appendingPathComponent("Document.floecad"), name: "Missing")
+        defer { cad.close(); try? PrintProjectSession.prepareForCADMove(id: id) }
+        try await addBox(cad)
+        let session = try await CADPrintAttachment.open(document: cad, id: id, directory: folder)
+        try await session.apply([.init(action: .removeObject), .init(action: .addCube)], expectedRevision: session.document.revision)
+        let before = try Data(contentsOf: folder.appendingPathComponent("print.json"))
+        try await addBox(cad, offset: 10)
+        await #expect(throws: CADPrintAttachmentError.self) {
+            _ = try await CADPrintAttachment.open(document: cad, id: id, directory: folder, synchronize: true)
+        }
+        #expect(try Data(contentsOf: folder.appendingPathComponent("print.json")) == before)
+        let other = root.appendingPathComponent("Independent")
+        try await PrintProjectDisk(root: other).create(.init(projectID: id))
+        session.layerHeight = 0.18
+        await #expect(throws: PersonalContentError.self) { _ = try await PrintProjectSession.open(id: id, directory: other) }
+        session.discardUnsavedSettings()
+        let independent = try await PrintProjectSession.open(id: id, directory: other)
+        #expect(independent !== session && !independent.cadSourceNeedsUpdate && independent.objects.isEmpty)
+    }
+
     @Test func exchangeFileKeepsItsZUpOrientationAndOriginalWhileBeingPlacedOnTheBed() async throws {
         let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("print-placement-\(UUID())")
         try FileManager.default.createDirectory(at:temporary,withIntermediateDirectories:true)

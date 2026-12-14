@@ -811,9 +811,10 @@ public struct WorkspaceFileService: Sendable {
         guard fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
             throw WorkspaceToolError.notFound(path)
         }
-        if let expectedMetadata {
+        func verifySelection(includingCompanion: Bool) throws {
+            guard expectedMetadata != nil || includingCompanion else { return }
             let actual = try deletionMetadata(path, cancellation: cancellation)
-            guard actual == expectedMetadata else {
+            guard expectedMetadata == nil || actual == expectedMetadata else {
                 throw WorkspaceToolError.conflict(expected: "selected file version", actual: "file changed")
             }
         }
@@ -825,6 +826,10 @@ public struct WorkspaceFileService: Sendable {
                 )
             }
         }
+        if isDirectory.boolValue, recursive, try CADMachiningCompanion.deleteIfPresent(source: url,
+            guard: guardResolver, mutationGuard: mutationGuard, cancellation: cancellation,
+            verifySelection: { try verifySelection(includingCompanion: true) }) { return }
+        try verifySelection(includingCompanion: false)
         try fileManager.removeItem(at: url)
     }
 
@@ -868,7 +873,8 @@ public struct WorkspaceFileService: Sendable {
         let digest: String
         if directory {
             #if canImport(Darwin) || canImport(Glibc)
-            digest = try WorkspaceDirectoryDeletionFingerprint.capture(url, cancellation: cancellation)
+            let companion = try CADMachiningCompanion.existingCompanion(for: url, guard: guardResolver)
+            digest = try WorkspaceDirectoryDeletionFingerprint.capture(url, companion: companion, cancellation: cancellation)
             #else
             throw WorkspaceDeletionScanError.unsupported
             #endif
@@ -1248,7 +1254,7 @@ private enum WorkspaceDirectoryDeletionFingerprint {
         }
     }
 
-    static func capture(_ url: URL, cancellation: CancellationToken?) throws -> String {
+    static func capture(_ url: URL, companion: URL?, cancellation: CancellationToken?) throws -> String {
         let deadline = ProcessInfo.processInfo.systemUptime + maximumSeconds
         let descriptor = open(url.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard descriptor >= 0 else { throw WorkspaceDeletionScanError.unsupported }
@@ -1259,6 +1265,13 @@ private enum WorkspaceDirectoryDeletionFingerprint {
             var pass = Pass(deadline: deadline, cancellation: cancellation)
             pass.record("floe.directory-delete.v1")
             try walk(descriptor, relativePath: "", depth: 0, pass: &pass)
+            if let companion {
+                let sidecar = open(companion.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+                guard sidecar >= 0 else { throw changed() }
+                defer { _ = close(sidecar) }
+                pass.record("floe.cad-companion.v1")
+                try walk(sidecar, relativePath: companion.lastPathComponent, depth: 0, pass: &pass)
+            }
             try pass.check()
             return pass.hash.finalize().map { String(format: "%02x", $0) }.joined()
         }

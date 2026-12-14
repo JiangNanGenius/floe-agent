@@ -30,6 +30,14 @@ func L(_ zh: String, _ en: String) -> String {
             if oldValue != study { invalidate() }
         }
     }
+    /// A synchronous guard for exports and restored results. The CAD host
+    /// grants it only after checking the actual geometry for this revision.
+    public var isLiveSourceCurrent: (@MainActor () -> Bool)?
+    public var requiresSourceUpdate: Bool { isLiveSourceCurrent?() == false }
+    private func requireCurrentGeometry() throws {
+        guard !requiresSourceUpdate else { throw ManufacturingError.stale }
+    }
+    public var prepareResearch: (@MainActor (ManufacturingResearchFamily) async throws -> Void)?
     public var validateLiveSource: (@MainActor () async throws -> Void)?
     public private(set) var artifact: ManufacturingArtifact?
     public private(set) var state: State = .prepared
@@ -163,6 +171,7 @@ func L(_ zh: String, _ en: String) -> String {
         guard !isBusy else { return }
         let storageLease: AnyObject?
         do {
+            try requireCurrentGeometry()
             try study.validate()
             try saveDraft()
             storageLease = try storageLeaseProvider?()
@@ -212,6 +221,7 @@ func L(_ zh: String, _ en: String) -> String {
     }
     public func cancel() { guard isBusy else { return }; state = .cancelling; calculation?.cancel() }
     private func commitResult(_ prepared: Data) throws {
+        try requireCurrentGeometry()
         let lease = try storageLeaseProvider?()
         defer { withExtendedLifetime(lease) {} }
         try ManufacturingArchive.writeVerified(prepared,to:archiveURL,limit:ManufacturingArchive.archiveByteLimit)
@@ -228,6 +238,7 @@ func L(_ zh: String, _ en: String) -> String {
 
     public func reopen() {
         do {
+            try requireCurrentGeometry()
             guard !isBusy else { throw ManufacturingError.stale }
             let lease = try storageLeaseProvider?()
             defer { withExtendedLifetime(lease) {} }
@@ -280,6 +291,7 @@ func L(_ zh: String, _ en: String) -> String {
             }.value
         } onCancel: { token.cancel() }
         try await (validateSource ?? validateLiveSource)?()
+        try requireCurrentGeometry()
         try Task.checkCancellation()
         guard generation == epoch, try study.fingerprint() == output.receipt.sourceInputSHA256 else {
             throw ManufacturingError.stale
@@ -299,11 +311,13 @@ func L(_ zh: String, _ en: String) -> String {
     }
 
     public func exportResult() throws -> URL {
+        try requireCurrentGeometry()
         guard let artifact, !isBusy else { throw ManufacturingError.stale }
         try commitResult(ManufacturingArchive.prepare(study:study,artifact:artifact))
         return archiveURL
     }
     public func export(stl: Bool) throws -> URL {
+        try requireCurrentGeometry()
         let lease = try storageLeaseProvider?(); defer { withExtendedLifetime(lease) {} }
         guard let artifact, artifact.inputSHA256 == (try study.fingerprint()) else { throw ManufacturingError.stale }
         let data = try (stl ? ManufacturingArchive.stl(artifact.result) : ManufacturingArchive.toolpath(artifact.result))
@@ -313,6 +327,7 @@ func L(_ zh: String, _ en: String) -> String {
         return url
     }
     public func exportStudy() throws -> URL {
+        try requireCurrentGeometry()
         let lease = try storageLeaseProvider?(); defer { withExtendedLifetime(lease) {} }
         try study.validate(requireOperations:false)
         let url = directory.appendingPathComponent("manufacturing-study.json")

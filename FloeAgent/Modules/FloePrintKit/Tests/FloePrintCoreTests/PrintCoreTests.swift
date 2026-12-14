@@ -486,3 +486,44 @@ private func offsetPart(width: Float, depth: Float, height: Float = 5) throws ->
     for i in 0..<3 { flipped.swapAt(i, i + 3) }
     #expect(try PrintMeshCheck.inspect(PrintMesh(positions: flipped)).inconsistentEdges == 3)
 }
+
+@Test func rawPrintProgramUsesExtrusionsWithoutLayerComments() throws {
+    let raw = Data("\u{feff}n1g90\r\nn2m83\r\nn3g00z.2f600\r\nN4g01x10y0e.5*82\r\nN5y10e+.5\r\nN6G1z.4\r\nN7g1x0e1\r\n".utf8)
+    #expect(GCodeInspector.containsExtruderMotion(raw))
+    let preview = try PrintGCodePreview.read(raw)
+    #expect(preview.layers.map(\.z) == [0.2, 0.4])
+    #expect(preview.layers[0].segments.first?.kind == .extrusion)
+    #expect(preview.layers[1].segments.last?.end == [0,10,0.4])
+    #expect(preview.summary.filamentMM == 2)
+    #expect(preview.summary.extrusionMoves == 3)
+    #expect(abs(preview.movementSeconds - 3.04) < 0.001)
+    let clipped = try PrintGCodePreview.read(raw, maximumSegments: 1)
+    #expect(clipped.truncated && clipped.summary == preview.summary)
+    #expect(clipped.movementSeconds == preview.movementSeconds)
+}
+
+@Test func probeSkipsCNCCommentsAndExtruderResets() throws {
+    for text in ["G01 X4 Y5 (E9)", "(G1X2E1)\nG1X3 ; E9", "G92 E0\nG01 X5\nG1 E2", "M117 G1 E1 X1\nG1 X3"] {
+        let bytes = Data(text.utf8)
+        #expect(!GCodeInspector.containsExtruderMotion(bytes))
+        #expect(throws: PrintError.self) { try PrintGCodePreview.read(bytes) }
+    }
+    let data = Data("G21\nm82\nG92E0\nG1Z.4F1200\n;TYPE:External perimeter\nG1X20(corner)E1\nG1X0E2".utf8)
+    let preview = try PrintGCodePreview.read(data)
+    #expect(preview.summary.layerCount == 1)
+    #expect(preview.layers[0].segments.first?.kind == .shell)
+    #expect(preview.summary.filamentMM == 2)
+    #expect(throws: PrintError.unsupportedFormat) { try PrintGCodePreview.read(Data("n1g20\ng1x10e1".utf8)) }
+    #expect(throws: PrintError.invalidArtifact) { try PrintGCodePreview.read(Data("G1X5E0.1E1".utf8)) }
+}
+
+@Test func compactArcsKeepExtrusionDistinctFromNumericalExponents() throws {
+    let bytes = Data("g21\nm83\ng1z.2f600\ng1x10y0\ng3x0y10i-10j0e1\ng3x-10y0i0j-10e.5".utf8)
+    let parsed = try PrintGCodePreview.read(bytes)
+    #expect(parsed.summary.extrusionMoves == 2)
+    #expect(parsed.summary.filamentMM == 1.5)
+    #expect(parsed.layers[0].segments.count > 10)
+    #expect(abs(parsed.movementSeconds - (1.02 + Double.pi)) < 0.001)
+    #expect(!parsed.hasUnknownFeed)
+    #expect(!GCodeInspector.containsExtruderMotion(Data("G1 X5 (note; E2)\nG1 Y10".utf8)))
+}

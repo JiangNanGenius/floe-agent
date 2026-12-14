@@ -156,6 +156,12 @@ struct PrintProjectView: View {
         .alert(text("操作未完成", "Operation did not finish"), isPresented: $showingIssue) {
             Button(text("关闭", "Close"), role: .cancel) {}
         } message: { Text(session.diagnostic ?? "") }
+        .onAppear {
+            // Reopening a verified plate should resume review, without a new slicing job.
+            if stage == .prepare, session.document.cadAttached == true, session.resultIsCurrent {
+                stage = .preview
+            }
+        }
         .onChange(of: session.completedSliceRevision) { _, revision in
             if revision != nil, session.completed, session.resultIsCurrent { stage = .preview }
         }
@@ -212,13 +218,13 @@ struct PrintProjectView: View {
     }
     private var headerActions: some View {
         HStack(spacing: 4) {
-            Button { showingAssistant.toggle() } label: { Image(systemName: "sparkles").frame(width: 44, height: 44) }
-                .accessibilityLabel(text("打印助手", "Print assistant"))
+            Button { showingAssistant.toggle() } label: { Image(systemName: "slider.horizontal.3").frame(width: 44, height: 44) }
+                .accessibilityLabel(text("快捷调整", "Quick adjustments"))
             Menu {
                 checkButton
                 Button(text("切片所有非空盘", "Slice all populated plates"), systemImage: "square.stack.3d.up") {
                     focusedSetting = nil; stage = .prepare; session.slice(allPlates: true)
-                }.disabled(disabled || session.populatedPlates.count < 2 || invalidLayer)
+                }.disabled(disabled || session.cadSourceNeedsUpdate || session.populatedPlates.count < 2 || invalidLayer)
                     .accessibilityIdentifier("printing.sliceAll")
                 Button(text("机器配置", "Machine configuration"), systemImage: "slider.horizontal.3") { showingMachine = true }.disabled(disabled)
                 importProfileButton
@@ -656,7 +662,7 @@ struct PrintProjectView: View {
                         .font(.subheadline.weight(.semibold)).frame(minHeight: 44).padding(.horizontal, 10)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(disabled || session.objects.isEmpty || invalidLayer)
+                .disabled(disabled || session.cadSourceNeedsUpdate || session.objects.isEmpty || invalidLayer)
                 .accessibilityIdentifier("printing.slice")
             }
         }.padding(.horizontal, 14).padding(.vertical, 8).background(.bar)

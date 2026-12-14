@@ -90,7 +90,7 @@ struct SpaceRootView: View {
     // The accepted Files preview filters the same directory. These choices
     // never create categories, move originals, or expose editor internals.
     private enum PersonalFileFilter: String, CaseIterable, Identifiable {
-        case all, document, drawing, video, building, cad, printing, manufacturing, electronics, geography, chemistry, biology, music, meeting, diagram, game
+        case all, document, drawing, video, building, cad, electronics, geography, chemistry, biology, music, meeting, diagram, game
         var id: Self { self }
         var title: String {
             switch self {
@@ -99,8 +99,6 @@ struct SpaceRootView: View {
             case .drawing: IDELanguageRunText.t("绘画／图片", "Drawing / images")
             case .video: IDELanguageRunText.t("视频", "Video")
             case .building: PersonalContentKind.building.title
-            case .printing: PersonalContentKind.printing.title
-            case .manufacturing: PersonalContentKind.manufacturing.title
             case .electronics: PersonalContentKind.electronics.title
             case .geography: PersonalContentKind.geography.title
             case .chemistry: PersonalContentKind.chemistry.title
@@ -119,8 +117,6 @@ struct SpaceRootView: View {
             case .drawing: [.image, .drawing, .canvas].contains(kind)
             case .video: kind == .video
             case .building: kind == .building
-            case .printing: kind == .printing
-            case .manufacturing: kind == .manufacturing
             case .electronics: kind == .electronics
             case .geography: kind == .geography
             case .chemistry: kind == .chemistry
@@ -129,7 +125,7 @@ struct SpaceRootView: View {
             case .meeting: kind == .meeting
             case .diagram: kind == .diagram
             case .game: kind == .game
-            case .cad: [.cad2D, .cad3D].contains(kind)
+            case .cad: [.cad2D, .cad3D, .printing, .manufacturing].contains(kind)
             }
         }
     }
@@ -528,8 +524,6 @@ struct SpaceRootView: View {
                 overviewEntry(kind.building.title, kind.building.systemImage, .create(.work(.building))),
                 overviewEntry(kind.cad2D.title, kind.cad2D.systemImage, .create(.work(.cad2D))),
                 overviewEntry(kind.cad3D.title, kind.cad3D.systemImage, .create(.work(.cad3D))),
-                overviewEntry(kind.printing.title, kind.printing.systemImage, .create(.work(.printing))),
-                overviewEntry(IDELanguageRunText.t("CAM 加工", "CAM"), kind.manufacturing.systemImage, .create(.work(.manufacturing))),
                 overviewEntry(kind.electronics.title, kind.electronics.systemImage, .create(.work(.electronics))),
                 overviewEntry(kind.geography.title, kind.geography.systemImage, .create(.work(.geography))),
                 overviewEntry(kind.diagram.title, kind.diagram.systemImage, .create(.work(.diagram)))
@@ -829,12 +823,6 @@ struct SpaceRootView: View {
                     }
                 } label: { Label("CAD", systemImage: "cube.transparent") }
                 .accessibilityIdentifier("space.new.cad")
-                Button(PersonalContentKind.printing.title, systemImage: PersonalContentKind.printing.systemImage) {
-                    requestCreation(.work(.printing))
-                }.accessibilityIdentifier("space.create.printing")
-                Button(IDELanguageRunText.t("CAM 加工", "CAM"), systemImage: PersonalContentKind.manufacturing.systemImage) {
-                    requestCreation(.work(.manufacturing))
-                }.accessibilityIdentifier("space.create.manufacturing")
                 ForEach([PersonalContentKind.building, .diagram, .music, .latex, .electronics, .geography], id: \.self) { kind in
                     Button(kind.title, systemImage: kind.systemImage) { requestCreation(.work(kind)) }
                         .accessibilityIdentifier("space.create." + kind.rawValue)
@@ -972,6 +960,11 @@ struct SpaceRootView: View {
                     selection.begin(with: .work(record))
                 }.disabled(busy).accessibilityIdentifier("space.files.select")
             }
+            if record.kind == .printing || record.kind == .manufacturing {
+                Button(IDELanguageRunText.t("另存为 CAD 工程", "Save as CAD project"), systemImage: "cube") {
+                    Task { await saveCADCopy(record) }
+                }.disabled(busy).accessibilityIdentifier("space.files.saveAsCAD")
+            }
             Button(IDELanguageRunText.t("移动", "Move"), systemImage: "folder") {
                 fileActionRequest = .init(record: record, action: .move)
             }.disabled(busy).accessibilityIdentifier("space.files.move")
@@ -1006,6 +999,17 @@ struct SpaceRootView: View {
 
     private func personalPath(_ path: [String]) -> String {
         ([IDELanguageRunText.t("我的文件", "My files")] + path).joined(separator: " / ")
+    }
+
+    @MainActor private func saveCADCopy(_ record: PersonalContentRecord) async {
+        guard !busy else { return }
+        busy = true
+        do {
+            let copy = try await PersonalLibraryFileActions.copyAsCAD(record, title: String(record.title.prefix(64)) + " CAD", to: record.folders)
+            busy = false
+            await refresh()
+            presentWork(copy)
+        } catch { busy = false; notice = error.localizedDescription }
     }
 
     @MainActor private func share(_ record: PersonalContentRecord) async {

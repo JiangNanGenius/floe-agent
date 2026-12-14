@@ -122,6 +122,9 @@ public enum OrdinaryDocumentActionProfile {
             return ["history", "inspectAudio", "inspectFrame"].contains(arguments["action"] as? String ?? "") ? .readOnly:nil
         case "studio.machining":
             guard let id = arguments["projectID"] as? String,UUID(uuidString:id) != nil,let action = arguments["action"] as? String else { return nil }
+            if action == "print.inspect" {
+                return Set(arguments.keys).isSubset(of:["projectID","action","offset","limit"]) ? .readOnly:nil
+            }
             if action == "inspect" {
                 return Set(arguments.keys).isSubset(of:["projectID","action","expectedRevision","studyJSON","title","offset","limit"]) ? .readOnly:nil
             }

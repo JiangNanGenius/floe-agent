@@ -20,12 +20,10 @@ import FloePrintCore
 /// Only a content/encoding refusal routes to Quick Look; read failures,
 /// permissions, size limits and cancellation keep their real errors.
 enum WorkspacePreviewContentProbe {
-    /// Mill programs may also use .gcode. Keep their existing source reader
-    /// unless the program contains a motion with an extruder coordinate.
+    /// Shared with imported files so compact print moves and CNC source
+    /// receive the same routing regardless of which file browser was used.
     nonisolated static func containsExtruderMotion(_ data: Data) -> Bool {
-        guard let text = String(data: data, encoding: .utf8) else { return false }
-        return text.range(of: #"(?m)^[ \t]*G0?[0-3][ \t]+(?:[^;\r\n]*?[ \t])?E[+-]?(?:[0-9]|\.[0-9])"#,
-                          options: .regularExpression) != nil
+        GCodeInspector.containsExtruderMotion(data)
     }
 
     static func usesTextReader(source: any ReaderByteSource, limits: ReaderLimits = .default,
@@ -184,7 +182,8 @@ struct FilePreviewView: View {
     /// bound to this file (a genuine ordinary task, no old form).
     @State private var fileDesignTarget: DesignTarget?
     @State private var basicMachiningSelection: CADSelectionContext?
-    @State private var printPreparation: PrintPreparationRequest?
+    @State private var printPreparation: CADPrintRoute?
+    @State private var programPreview = false
 
     var body: some View {
         Group {
@@ -231,12 +230,12 @@ struct FilePreviewView: View {
                                                 workspaceRoot:center.fileService?.guardResolver.rootURL,
                                                 workspaceID:center.currentWorkspace?.id,
                                                 conversationID:engineeringConversationID,
-                                                externalCoverPresented:isBuildingPresented || printPreparation != nil,
-                                                manufacturingAvailable:canPreparePrint,onPreparePrint:prepareWorkspacePrint))
+                                                externalCoverPresented:isBuildingPresented || printPreparation != nil || programPreview,
+                                                manufacturingAvailable:canPreparePrint,onPreparePrint:prepareWorkspacePrint,onImportProgram:{ programPreview = true }))
                     .modifier(CADSelectionAssistantEntry(document: floecadDocument, selection: basicMachiningSelection,
                         relativePath: displayedPath, root: center.fileService?.guardResolver.rootURL,
                         workspaceID: center.currentWorkspace?.id, conversationID: conversationID))
-                    .modifier(CADManufacturingEntry(document: floecadDocument, available: canPreparePrint, onPreparePrint: prepareWorkspacePrint))
+                    .modifier(CADManufacturingEntry(document: floecadDocument, available: canPreparePrint, onPreparePrint: prepareWorkspacePrint,onImportProgram:{ programPreview = true }))
                     .safeAreaInset(edge: .top) {
                         VStack(spacing: 0) {
                             recoveredCopyBanner
@@ -244,18 +243,10 @@ struct FilePreviewView: View {
                         }
                     }
             } else if let nativeModelImportPath, let service = center.fileService {
-                CADUnifiedModelImportEntry(sourcePath:nativeModelImportPath,service:service) { document,path in
-                    guard relativePath == nativeModelImportPath,
-                          center.fileService?.guardResolver.rootURL == service.guardResolver.rootURL else {
-                        Task { await FloeCAD3DBridge.shared.releaseDocument(at:document.url,expected:document) };return
-                    }
-                    importedModelPath=path
-                    self.nativeModelImportPath=nil
-                    floecadDocument=document
-                    Task { await center.recordRecentFile(relativePath:path,displayName:(path as NSString).lastPathComponent) }
-                }.id(nativeModelImportPath)
+                modelImportEntry(path: nativeModelImportPath, service: service)
+                    .id(nativeModelImportPath)
             } else if let printFile {
-                PrintResultPreview(url: printFile.url, sourceData: printFile.data)
+                CADProgramPreview(url: printFile.url, sourceData: printFile.data)
             } else if let engineeringPackage {
                 if isEngineeringFullScreen {
                     Color.clear
@@ -332,9 +323,10 @@ struct FilePreviewView: View {
                     .labelStyle(.iconOnly).padding(.horizontal, 8).background(.bar)
             }
         }
-        .sheet(item: $printPreparation) { request in
-            PrintPreparationSheet(request: request)
+        .fullScreenCover(item: $printPreparation) { route in
+            CADPrintEditor(route:route)
         }
+        .sheet(isPresented:$programPreview) { CADProgramPreview() }
         .sheet(item: $designTarget) { target in
             // In-conversation file design opens the original task's design
             // page (preview + conversation); the standalone owner form is
@@ -1403,26 +1395,51 @@ struct FilePreviewView: View {
         }
     }
 
+    private func modelImportEntry(path: String, service: WorkspaceFileService) -> some View {
+        let scope = try? WorkspaceFileActionScope(center: center)
+        let owner = engineeringConversationID
+        return CADUnifiedModelImportEntry(sourcePath: path, service: service, canPrint: workspacePrintAvailable,
+            validateRoute: {
+                guard let scope, displayedPath == path, engineeringConversationID == owner, workspacePrintAvailable,
+                      engineeringRoot == service.guardResolver.rootURL,
+                      center.fileService?.guardResolver.rootURL == service.guardResolver.rootURL else {
+                    throw WorkspaceFileDeletionError.changed
+                }
+                try scope.validate(center)
+            }) { document, importedPath, printing in
+                importedModelPath = importedPath
+                nativeModelImportPath = nil
+                floecadDocument = document
+                if printing { presentWorkspacePrint(document: document, path: importedPath) }
+                Task { await center.recordRecentFile(relativePath: importedPath, displayName: (importedPath as NSString).lastPathComponent) }
+            }
+    }
+
     private func prepareWorkspacePrint() {
+        guard let document = floecadDocument else { return }
+        presentWorkspacePrint(document: document, path: displayedPath)
+    }
+
+    private func presentWorkspacePrint(document: FloeCADDocument, path: String) {
         do {
-            guard canPreparePrint else { throw FloeError.unauthorized }
-            let sourceConversation = engineeringConversationID, sourceEnvironment = environment
-            printPreparation = try PrintProjectHandoff.workspaceRequest(center: center,
-                path: displayedPath, conversationID: sourceConversation, document: floecadDocument,
-                validateAccess: { [weak sourceEnvironment] in
-                    guard let sourceEnvironment else { throw FloeError.unauthorized }
-                    if let id = sourceConversation, sourceEnvironment.conversationCenter.isTemporaryConversation(id) {
-                        throw FloeError.unauthorized
-                    }
-                })
+            guard workspacePrintAvailable, !document.isClosed, !document.isReadOnly else { throw FloeError.unauthorized }
+            guard let service = center.fileService,
+                  try service.guardResolver.resolve(path).standardizedFileURL.resolvingSymlinksInPath() == document.url.standardizedFileURL.resolvingSymlinksInPath() else {
+                throw PrintHandoffError.sourceChanged
+            }
+            try service.guardResolver.assertWritable(CADMachiningCompanion.directory(forCADURL: document.url))
+            printPreparation = try CADPrintRoute(workspaceDocument: document)
         } catch { previewError = error.localizedDescription }
     }
 
-    private var canPreparePrint: Bool {
+    private var workspacePrintAvailable: Bool {
         if let id = engineeringConversationID, environment.conversationCenter.isTemporaryConversation(id) { return false }
-        guard loadError == nil, center.currentWorkspace != nil, center.currentRootURL != nil else { return false }
+        return loadError == nil && center.currentWorkspace != nil && center.currentRootURL != nil
+    }
+
+    private var canPreparePrint: Bool {
         guard let floecadDocument else { return false }
-        return !floecadDocument.isClosed
+        return workspacePrintAvailable && !floecadDocument.isClosed && !floecadDocument.isReadOnly
     }
 
     private var quickLookAvailable: Bool {
@@ -1811,18 +1828,10 @@ struct FilePreviewView: View {
             }
             return
         }
-        if CADUnifiedModelImport.extensions.contains((path as NSString).pathExtension.lowercased()),
-           !center.isCloudWorkspacePath(path), !center.isNetworkWorkspacePath(path), let service = center.fileService {
-            do {
-                _ = try service.guardResolver.resolve(path, for: .read(maxBytes:128*1024*1024))
-                nativeModelImportPath=path
-                engineeringRoot=service.guardResolver.rootURL
-            } catch { loadError=error.localizedDescription }
-            return
-        }
         let fileExtension = (name as NSString).pathExtension.lowercased()
         var modelSnapshot: Data?
-        if fileExtension == "3mf" || fileExtension == "gcode" {
+        var geometryOnly3MF = false
+        if CADProgramPreview.supportedExtensions.contains(fileExtension) {
             do {
                 let scope = try WorkspaceFileActionScope(center: center)
                 let bytes = try await readingSource.makeBytes().source
@@ -1832,20 +1841,21 @@ struct FilePreviewView: View {
                         try Task.checkCancellation()
                         let data = try (bytes as? ReaderDataByteSource)?.data ?? bytes.read(offset: 0, length: Int(bytes.byteLength))
                         guard data.count == bytes.byteLength else { throw CocoaError(.fileReadCorruptFile) }
-                        let sliced = fileExtension == "gcode"
-                            ? WorkspacePreviewContentProbe.containsExtruderMotion(data)
-                            : try !PrintThreeMF.plateEntries(in: data).isEmpty
-                        return (data, sliced)
+                        // Preserve model-only 3MF geometry routing. The program
+                        // view distinguishes print extrusion from CNC motion.
+                        let program = fileExtension == "3mf" ? try !PrintThreeMF.plateEntries(in: data).isEmpty : true
+                        return (data, program)
                     }
-                    let (data, sliced) = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+                    let (data, program) = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
                     try scope.validate(center)
                     try Task.checkCancellation()
                     guard displayedPath == path else { return }
-                    if sliced {
+                    if program {
                         printFile = (scope.root.appendingPathComponent(path), data)
                         await center.recordRecentFile(relativePath: path, displayName: name)
                         return
                     }
+                    geometryOnly3MF = true
                     if center.isCloudWorkspacePath(path) || center.isNetworkWorkspacePath(path) { modelSnapshot = data }
                 } else if name.lowercased().hasSuffix(".gcode.3mf") {
                     throw PrintError.sizeLimit
@@ -1855,6 +1865,18 @@ struct FilePreviewView: View {
                 if !Task.isCancelled, displayedPath == path { loadError = error.localizedDescription }
                 return
             }
+        }
+        // A sliced archive must never take the CAD model route even if
+        // it also contains geometry. Other model formats use the same entry.
+        if workspacePrintAvailable, CADUnifiedModelImport.extensions.contains(fileExtension),
+           fileExtension != "3mf" || geometryOnly3MF,
+           !center.isCloudWorkspacePath(path), !center.isNetworkWorkspacePath(path), let service = center.fileService {
+            do {
+                _ = try service.guardResolver.resolve(path, for: .read(maxBytes:128*1024*1024))
+                nativeModelImportPath=path
+                engineeringRoot=service.guardResolver.rootURL
+            } catch { loadError=error.localizedDescription }
+            return
         }
         if EngineeringPreviewKind.identify(path) != nil, let service = center.fileService {
             do {

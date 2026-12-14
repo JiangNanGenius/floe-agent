@@ -21,6 +21,11 @@ private struct CADManufacturingHandoffError: LocalizedError {
         guard models[id]?.isBusy != true,models[id]?.hasActiveResearchWork != true else { throw PersonalFileActionError.busy }
     }
 
+    // URLs built before a companion exists can lack the trailing slash.
+    // The editor and the assistant must still share a single project owner.
+    private static func cadKey(_ directory:URL) -> URL {
+        URL(fileURLWithPath:directory.standardizedFileURL.path,isDirectory:true)
+    }
     private static var cadModels: [URL: ManufacturingModel] = [:]
     private static var cadGenerations: [URL: Data] = [:]
     private final class ResearchOwner {
@@ -33,7 +38,7 @@ private struct CADManufacturingHandoffError: LocalizedError {
     }
     private static var researchOwners:[URL:ResearchOwner] = [:]
     static func researchSessions(document:FloeCADDocument,directory:URL,ownerID:UUID) throws -> ManufacturingResearchSessions {
-        let key = directory.standardizedFileURL,owner = "cad:"+ownerID.uuidString.lowercased()
+        let key = cadKey(directory),owner = "cad:"+ownerID.uuidString.lowercased()
         guard !document.isClosed else { throw ManufacturingError.stale }
         let generation = try CADMachiningCompanion.locationGeneration(directory:key)
         if let existing = researchOwners[key] {
@@ -52,6 +57,39 @@ private struct CADManufacturingHandoffError: LocalizedError {
         researchOwners[key] = .init(document:document,generation:generation,sessions:sessions)
         return sessions
     }
+    /// Machine studies are independent of the cutting mesh. An empty CAD
+    /// document can open one without creating or replacing its cutting draft.
+    static func openResearch(document:FloeCADDocument,directory:URL,ownerID:UUID?,
+                             family:ManufacturingResearchFamily) async throws -> ManufacturingResearchSessions {
+        let key = cadKey(directory)
+        let sessions:ManufacturingResearchSessions
+        if let ownerID {
+            sessions = try researchSessions(document:document,directory:key,ownerID:ownerID)
+        } else if let live = researchOwners[key], live.document === document,
+                  live.generation == (try CADMachiningCompanion.locationGeneration(directory:key)) {
+            sessions = live.sessions
+        } else if let existing = try readExistingCAD(document:document,directory:key) {
+            sessions = existing.researchSessions
+        } else {
+            sessions = try researchSessions(document:document,directory:key,ownerID:UUID())
+        }
+        let prior = try sessions.snapshot(family)
+        guard prior.state == "none", FileManager.default.fileExists(atPath:key.path) else { return sessions }
+        let cadURL = document.url
+        let work = Task.detached(priority:.userInitiated) {
+            try CADSavedManufacturingResearchReader.resumeData(family:family,cadURL:cadURL,directory:key)
+        }
+        let resume = try await withTaskCancellationHandler(operation:{ try await work.value },onCancel:{ work.cancel() })
+        try Task.checkCancellation()
+        guard !document.isClosed, document.url == cadURL, researchOwners[key]?.sessions === sessions else {
+            throw ManufacturingError.stale
+        }
+        if let resume {
+            _ = try sessions.adoptSaved(family,data:resume.data,isArchive:resume.isArchive,expectedFingerprint:prior.fingerprint)
+        }
+        return sessions
+    }
+
     private static var openingCAD: Set<URL> = []
     static func open(id: UUID, directory: URL) -> ManufacturingModel {
         if let value = models[id] { return value }
@@ -60,22 +98,125 @@ private struct CADManufacturingHandoffError: LocalizedError {
         return value
     }
 
+    private static let updateMarker = "pending-cad-update"
+
+    /// Both URLs are project roots. Copy only editable, verified setup values
+    /// into a new companion. Never publish old toolpaths under the new owner.
+    static func copySetup(from:URL,to:URL,newID:UUID) async throws {
+        let source = from.appendingPathComponent("Manufacturing",isDirectory:true)
+        let target = to.appendingPathComponent("Manufacturing",isDirectory:true)
+        let marker = updateMarker
+        guard source.standardizedFileURL != target.standardizedFileURL,
+              cadModels[cadKey(source)]?.isBusy != true,
+              researchOwners[cadKey(source)]?.sessions.isBusy != true else { throw PersonalFileActionError.busy }
+        let work = Task.detached(priority:.userInitiated) {
+            let fm = FileManager.default
+            guard fm.fileExists(atPath:source.path) else { return }
+            guard !fm.fileExists(atPath:target.path) else { throw ManufacturingError.stale }
+            try requirePlainDirectory(source)
+            try requirePlainDirectory(to)
+            let staging = to.appendingPathComponent(".machining-copy-" + UUID().uuidString,isDirectory:true)
+            try fm.createDirectory(at:staging,withIntermediateDirectories:false)
+            defer { try? fm.removeItem(at:staging) }
+            let draft = source.appendingPathComponent("draft.json")
+            let archive = source.appendingPathComponent("latest.floemanufacturing")
+            let decoder = JSONDecoder()
+            var setup:ManufacturingStudy?
+            if try hasRegularFile(draft,limit:ManufacturingArchive.draftByteLimit) {
+                setup = try decoder.decode(ManufacturingStudy.self,from:Data(contentsOf:draft))
+            } else if try hasRegularFile(archive,limit:ManufacturingArchive.archiveByteLimit) {
+                setup = try ManufacturingArchive.open(archive).0
+            }
+            if var study = setup {
+                try study.validate(requireOperations:false)
+                study.id = newID
+                study.source.documentID = "cad:" + newID.uuidString.lowercased()
+                try study.validate(requireOperations:false)
+                try ManufacturingArchive.writeVerified(study.encoded(),to:staging.appendingPathComponent("draft.json"),
+                                                        limit:ManufacturingArchive.draftByteLimit)
+                // Retain the original mesh hash for inspection, even for a
+                // clone with identical geometry. Updating still requires consent.
+                try Data(newID.uuidString.utf8).write(to:staging.appendingPathComponent(marker),options:.withoutOverwriting)
+            }
+            for family in ManufacturingResearchFamily.allCases {
+                try Task.checkCancellation()
+                let folder = source.appendingPathComponent(family.directoryName,isDirectory:true)
+                guard fm.fileExists(atPath:folder.path) else { continue }
+                try requirePlainDirectory(folder)
+                let input = folder.appendingPathComponent("draft.json")
+                let saved = folder.appendingPathComponent(family.fileName)
+                let output = staging.appendingPathComponent(family.directoryName).appendingPathComponent("draft.json")
+                let data:Data?
+                if try hasRegularFile(input,limit:2 * 1_024 * 1_024) {
+                    let bytes = try Data(contentsOf:input)
+                    _ = try ManufacturingResearchSessions.inputFingerprint(bytes,family:family)
+                    data = bytes
+                } else if try hasRegularFile(saved,limit:ResearchArchive.byteLimit) { data = nil }
+                else { continue }
+                switch family {
+                case .manufacturingCell:
+                    var cell = try data.map { try decoder.decode(ManufacturingCellProject.self,from:$0) } ?? ManufacturingCellArchive.open(saved).0
+                    cell.cell.id = UUID()
+                    try cell.validate()
+                    try ResearchArchive.saveInput(cell,to:output)
+                case .virtualMachine:
+                    var twin = try data.map { try decoder.decode(VirtualMachineProject.self,from:$0) } ?? VirtualMachineArchive.open(saved).0
+                    twin.id = UUID()
+                    try twin.validate()
+                    try ResearchArchive.saveInput(twin,to:output)
+                case .engineeringAnalysis:
+                    var analysis = try data.map { try decoder.decode(EngineeringAnalysisProject.self,from:$0) } ?? EngineeringAnalysisArchive.open(saved).0
+                    analysis.id = UUID()
+                    try analysis.validate()
+                    try ResearchArchive.saveInput(analysis,to:output)
+                }
+            }
+            try Task.checkCancellation()
+            if try !fm.contentsOfDirectory(atPath:staging.path).isEmpty {
+                guard renameatx_np(AT_FDCWD,staging.path,AT_FDCWD,target.path,UInt32(RENAME_EXCL)) == 0 else {
+                    throw ManufacturingError.stale
+                }
+            }
+        }
+        try await withTaskCancellationHandler(operation:{ try await work.value },onCancel:{ work.cancel() })
+    }
+    private nonisolated static func requirePlainDirectory(_ url:URL) throws {
+        var info = stat()
+        guard lstat(url.path,&info) == 0, info.st_mode & S_IFMT == S_IFDIR else { throw ManufacturingError.stale }
+    }
+    private nonisolated static func hasRegularFile(_ url:URL,limit:Int) throws -> Bool {
+        var info = stat()
+        if lstat(url.path,&info) != 0 {
+            if errno == ENOENT { return false }
+            throw ManufacturingError.stale
+        }
+        guard info.st_mode & S_IFMT == S_IFREG, info.st_size > 0, info.st_size <= limit else {
+            throw ManufacturingError.archive("Invalid machining input")
+        }
+        return true
+    }
+
     /// Both CAD hosts and task tools resolve the same process-owned model.
     /// The first job contains the actual CAD mesh, never the shaft sample.
     static func openCAD(document: FloeCADDocument, directory: URL, ownerID: UUID? = nil) async throws -> ManufacturingModel {
-        let key = directory.standardizedFileURL
+        let key = cadKey(directory)
         if let existing = try readExistingCAD(document: document, directory: key, ownerID: ownerID) { return existing }
         guard openingCAD.insert(key).inserted else { throw PersonalFileActionError.busy }
         defer { openingCAD.remove(key) }
-        let initial = try await captureCAD(document, ownerID: ownerID)
+        // A workspace may open an independent machine study before it has
+        // any solid geometry. Keep that owner when the first part is added.
+        let existing = researchOwners[key]
+        let sourceID = existing?.document === document ? existing?.sessions.ownerDocumentID : nil
+        let initial = try await captureCAD(document, ownerID: ownerID, existingSourceID:sourceID)
         let value = ManufacturingModel(directory: key, initialStudy: initial)
         try installStorageLease(value, document:document)
+        if matches(initial,value.study) { bindCurrentSource(document,model:value) }
         cadModels[key] = value
         return value
     }
 
     static func prepareForCADMove(directory: URL) throws {
-        let key = directory.standardizedFileURL
+        let key = cadKey(directory)
         guard !openingCAD.contains(key), cadModels[key]?.isBusy != true,
               cadModels[key]?.hasActiveResearchWork != true,researchOwners[key]?.sessions.isBusy != true else { throw PersonalFileActionError.busy }
         researchOwners.removeValue(forKey:key)?.sessions.release()
@@ -86,7 +227,7 @@ private struct CADManufacturingHandoffError: LocalizedError {
     /// Read-only discovery for the CAD assistant. Missing work never creates a
     /// draft or a sample. Corrupt documents are reported rather than replaced.
     static func readExistingCAD(document: FloeCADDocument, directory: URL, ownerID: UUID? = nil) throws -> ManufacturingModel? {
-        let key = directory.standardizedFileURL
+        let key = cadKey(directory)
         if let value = cadModels[key] {
             if cadGenerations[key] != (try CADMachiningCompanion.locationGeneration(directory:key)) {
                 guard !value.isBusy else { throw ManufacturingError.stale }
@@ -122,11 +263,17 @@ private struct CADManufacturingHandoffError: LocalizedError {
         let cadURL = document.url
         let directory = model.directory
         let generation = try CADMachiningCompanion.locationGeneration(directory:directory)
-        cadGenerations[directory.standardizedFileURL] = generation
+        cadGenerations[cadKey(directory)] = generation
         if model.study.source.documentID.hasPrefix("cad:"),
            let ownerID = UUID(uuidString:String(model.study.source.documentID.dropFirst(4))) {
             try model.attachResearchSessions(researchSessions(document:document,directory:directory,ownerID:ownerID))
         }
+        model.prepareResearch = { [weak document, weak model] family in
+            guard let document, let model, !document.isClosed, document.url == cadURL else { throw ManufacturingError.stale }
+            let sessions = try await openResearch(document:document,directory:directory,ownerID:nil,family:family)
+            guard sessions === model.researchSessions else { throw ManufacturingError.stale }
+        }
+        if model.isLiveSourceCurrent == nil { model.isLiveSourceCurrent = { false } }
         model.validateLiveSource = { [weak document, weak model] in
             guard let document, let model, !document.isClosed, document.url == cadURL else { throw ManufacturingError.stale }
             try await validateCADSource(document: document, model: model)
@@ -139,22 +286,111 @@ private struct CADManufacturingHandoffError: LocalizedError {
         }
     }
 
-    static func refreshCAD(document: FloeCADDocument, model: ManufacturingModel, ownerID: UUID? = nil) async throws {
-        guard !model.isBusy else { throw ManufacturingError.invalid(IDELanguageRunText.t("请先停止当前计算。", "Stop the current calculation first.")) }
+    /// An update is a proposal, not a write. The confirmation must refer to
+    /// the same open CAD instance, same geometry and same machining draft.
+    struct CADUpdate: Identifiable {
+        let id = UUID()
+        let proposed: ManufacturingStudy
+        let stockExpanded: Bool
+        fileprivate let expectedFingerprint: String
+        fileprivate let modelID: ObjectIdentifier
+        fileprivate let stillCurrent: @MainActor (FloeCADDocument) -> Bool
+    }
+
+    private static func currentDocument(_ document: FloeCADDocument) -> @MainActor (FloeCADDocument) -> Bool {
+        let revision = document.revision, changes = document.exchangeChangeCount
+        let digest = document.contentSHA256, url = document.url
+        return { [weak document] candidate in
+            document === candidate && !candidate.isClosed && candidate.url == url &&
+            candidate.revision == revision && candidate.exchangeChangeCount == changes && candidate.contentSHA256 == digest
+        }
+    }
+
+    private static func matches(_ captured: ManufacturingStudy, _ study: ManufacturingStudy) -> Bool {
+        captured.source.documentID == study.source.documentID &&
+        captured.source.contentSHA256 == study.source.contentSHA256 &&
+        captured.cam?.partMesh == study.cam?.partMesh
+    }
+
+    private static func bindCurrentSource(_ document: FloeCADDocument, model: ManufacturingModel) {
+        let current = currentDocument(document)
+        let source = model.study.source, mesh = model.study.cam?.partMesh
+        model.isLiveSourceCurrent = { [weak document, weak model] in
+            guard let document, let model, current(document) else { return false }
+            return model.study.source == source && model.study.cam?.partMesh == mesh
+        }
+    }
+
+    private static func changedGeometry(document: FloeCADDocument, model: ManufacturingModel,
+                                        ownerID: UUID?) async throws -> ManufacturingStudy? {
+        let sourceID = model.study.source.documentID
+        guard !document.isClosed, sourceID.hasPrefix("cad:"),
+              ownerID.map({ "cad:" + $0.uuidString.lowercased() == sourceID }) ?? true else { throw ManufacturingError.stale }
+        let key = cadKey(model.directory)
+        guard cadModels[key] === model, researchOwners[key] == nil || researchOwners[key]?.document === document else { throw ManufacturingError.stale }
+        if model.isLiveSourceCurrent?() == true { return nil }
+        let current = currentDocument(document)
+        let fresh = try await captureCAD(document,ownerID:ownerID,existingSourceID:sourceID)
+        try Task.checkCancellation()
+        guard current(document), cadModels[key] === model, model.study.source.documentID == sourceID else {
+            throw ManufacturingError.stale
+        }
+        if matches(fresh,model.study), !FileManager.default.fileExists(atPath:key.appendingPathComponent(updateMarker).path) {
+            bindCurrentSource(document,model:model)
+            return nil
+        }
+        // Keep the last archive and the editable draft. The old path cannot
+        // be replayed or exported as the result for this new geometry.
+        model.isLiveSourceCurrent = { false }
+        if model.artifact != nil && !model.isBusy { model.invalidate() }
+        return fresh
+    }
+
+    static func pendingCADUpdate(document: FloeCADDocument, model: ManufacturingModel,
+                                 ownerID: UUID? = nil) async throws -> CADUpdate? {
+        guard !model.isBusy else { throw PersonalFileActionError.busy }
         let expected = try model.study.fingerprint()
-        let captured = try await captureCAD(document, ownerID: ownerID, existingSourceID: model.study.source.documentID)
-        var fresh = model.study
-        fresh.source = captured.source; fresh.profile = captured.profile
-        if fresh.cam == nil { fresh.cam = captured.cam }
-        else { fresh.cam?.partMesh = captured.cam?.partMesh }
-        try model.replaceStudy(fresh, expectedFingerprint: expected)
+        let current = currentDocument(document)
+        guard let geometry = try await changedGeometry(document:document,model:model,ownerID:ownerID) else { return nil }
+        guard !model.isBusy, current(document), try model.study.fingerprint() == expected else { throw ManufacturingError.stale }
+        var proposed = model.study
+        proposed.source = geometry.source
+        proposed.profile = geometry.profile
+        if proposed.cam == nil { proposed.cam = geometry.cam }
+        else { proposed.cam?.partMesh = geometry.cam?.partMesh }
+        // Box stock can intentionally cover only part of a model. For turning,
+        // the radial profile must fit the cylindrical blank to remain editable.
+        if proposed.turning.enabled || proposed.milling.enabled {
+            proposed.stock.radiusMM = max(proposed.stock.radiusMM, geometry.stock.radiusMM)
+            proposed.stock.zMinMM = min(proposed.stock.zMinMM, geometry.stock.zMinMM)
+            proposed.stock.zMaxMM = max(proposed.stock.zMaxMM, geometry.stock.zMaxMM)
+            let bounds = proposed.stock.bounds
+            while proposed.stock.resolutionMM < 4,
+                  zip(bounds.min,bounds.max).reduce(1.0, { $0 * (ceil(($1.1-$1.0)/proposed.stock.resolutionMM)+1) }) > Double(proposed.budget.maxCells) {
+                proposed.stock.resolutionMM = min(4, proposed.stock.resolutionMM * 1.1)
+            }
+        }
+        try proposed.validate(requireOperations:false)
+        return CADUpdate(proposed:proposed,stockExpanded:proposed.stock != model.study.stock,
+                         expectedFingerprint:expected,modelID:ObjectIdentifier(model),stillCurrent:current)
+    }
+
+    static func confirmCADUpdate(_ update: CADUpdate, document: FloeCADDocument, model: ManufacturingModel) throws {
+        guard !document.isReadOnly, update.stillCurrent(document), update.modelID == ObjectIdentifier(model),
+              cadModels[cadKey(model.directory)] === model,
+              update.proposed.source.documentID == model.study.source.documentID else { throw ManufacturingError.stale }
+        let lease = try model.storageLeaseProvider?()
+        defer { withExtendedLifetime(lease) {} }
+        try model.replaceStudy(update.proposed,expectedFingerprint:update.expectedFingerprint)
+        let marker = model.directory.appendingPathComponent(updateMarker)
+        if unlink(marker.path) != 0, errno != ENOENT { throw ManufacturingError.stale }
+        bindCurrentSource(document,model:model)
     }
 
     static func validateCADSource(document: FloeCADDocument, model: ManufacturingModel, ownerID: UUID? = nil) async throws {
-        let fresh = try await captureCAD(document, ownerID: ownerID, existingSourceID: model.study.source.documentID)
-        guard fresh.source.documentID == model.study.source.documentID,
-              fresh.source.contentSHA256 == model.study.source.contentSHA256,
-              fresh.cam?.partMesh == model.study.cam?.partMesh else { throw ManufacturingError.stale }
+        guard try await changedGeometry(document:document,model:model,ownerID:ownerID) == nil else {
+            throw ManufacturingError.stale
+        }
     }
 
     /// The resolved personal-work owner and file-use lease are supplied by the
@@ -266,8 +502,33 @@ private enum CADSavedManufacturingCellReader {
 }
 
 enum CADSavedManufacturingResearchReader {
+    private struct ArchiveHeader: Decodable { let inputSHA256: String }
+
+    static func resumeData(family:ManufacturingResearchFamily,cadURL:URL,directory:URL) throws -> (data:Data,isArchive:Bool)? {
+        let parent = directory.deletingLastPathComponent()
+        let workspace = directory.standardizedFileURL.path == CADMachiningCompanion.directory(forCADURL:cadURL).standardizedFileURL.path
+        guard workspace || directory.lastPathComponent == "Manufacturing" else { throw ManufacturingError.stale }
+        let cancellation = CancellationToken()
+        return try withData(family:family,cadURL:cadURL,projectDirectory:parent,workspace:workspace,cancellation:cancellation) { archive in
+            try withData(family:family,isDraft:true,cadURL:cadURL,projectDirectory:parent,workspace:workspace,cancellation:cancellation) { draft in
+                guard let draft else { return archive.map { ($0,true) } }
+                let digest = try ManufacturingResearchSessions.inputFingerprint(draft,family:family)
+                // The full envelope is validated by adoptSaved. An older
+                // result must not displace a newer, uncomputed draft.
+                if let archive, let header = try? JSONDecoder().decode(ArchiveHeader.self,from:archive),
+                   header.inputSHA256 == digest { return (archive,true) }
+                return (draft,false)
+            }
+        }
+    }
+
     static func withData<Value>(family:ManufacturingResearchFamily,isDraft:Bool = false,cadURL:URL,projectDirectory:URL,
-                                cancellation:CancellationToken,body:(Data?) throws -> Value) throws -> Value {
+                                workspace:Bool = false,cancellation:CancellationToken,body:(Data?) throws -> Value) throws -> Value {
+        let directory = workspace ? CADMachiningCompanion.directory(forCADURL:cadURL) :
+            projectDirectory.appendingPathComponent("Manufacturing",isDirectory:true)
+        guard directory.deletingLastPathComponent().standardizedFileURL.path == projectDirectory.standardizedFileURL.path else {
+            throw ManufacturingError.stale
+        }
         let leaf = isDraft ? "draft.json":family.fileName
         let limit = isDraft ? 2 * 1_024 * 1_024:ResearchArchive.byteLimit
         func checkCancellation() throws { try Task.checkCancellation();try cancellation.throwIfCancelled() }
@@ -277,7 +538,7 @@ enum CADSavedManufacturingResearchReader {
         guard root >= 0 else { throw ManufacturingError.stale }
         defer { Darwin.close(root) }
         let rootIdentity = try status(root,directory:true)
-        guard let manufacturing = try openDirectory(root,"Manufacturing") else { return try none() }
+        guard let manufacturing = try openDirectory(root,directory.lastPathComponent) else { return try none() }
         defer { Darwin.close(manufacturing) }
         let manufacturingIdentity = try status(manufacturing,directory:true)
         guard let cell = try openDirectory(manufacturing,family.directoryName) else { return try none() }
@@ -291,7 +552,6 @@ enum CADSavedManufacturingResearchReader {
         guard before.st_size >= 0, before.st_size <= limit else {
             throw ManufacturingError.archive("Saved manufacturing research exceeds the inspection byte budget")
         }
-        let directory = projectDirectory.appendingPathComponent("Manufacturing",isDirectory:true)
         let storageLease = try CADMachiningCompanion.storageLease(cadURL:cadURL,directory:directory)
         defer { withExtendedLifetime(storageLease) {} }
         let generation = try CADMachiningCompanion.locationGeneration(directory:directory)
@@ -319,7 +579,7 @@ enum CADSavedManufacturingResearchReader {
             guard sameFile(before,after), bytes.count == after.st_size,
                   sameFile(after,try namedStatus(cell,leaf)),
                   sameIdentity(rootIdentity,try namedStatus(AT_FDCWD,projectDirectory.path)),
-                  sameIdentity(manufacturingIdentity,try namedStatus(root,"Manufacturing")),
+                  sameIdentity(manufacturingIdentity,try namedStatus(root,directory.lastPathComponent)),
                   sameIdentity(cellIdentity,try namedStatus(manufacturing,family.directoryName)),
                   try CADMachiningCompanion.locationGeneration(directory:directory) == generation else {
                 throw ManufacturingError.stale

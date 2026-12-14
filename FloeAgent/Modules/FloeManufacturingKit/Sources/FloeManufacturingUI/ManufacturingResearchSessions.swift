@@ -176,6 +176,14 @@ enum ManufacturingResearchRunState:String,Codable,Sendable { case prepared,openi
         }
         return try snapshot(family)
     }
+    public func saveForExit(_ family:ManufacturingResearchFamily) throws {
+        guard !isBusy else {
+            throw ManufacturingError.invalid(L("请等待计算完成或先取消计算。","Wait for the calculation to finish or cancel it first."))
+        }
+        let active = try snapshot(family)
+        let saved = try persistConfiguration(family,expectedFingerprint:active.fingerprint)
+        if saved.hasResult { _ = try save(family,expectedFingerprint:saved.fingerprint) }
+    }
     public func persistConfiguration(_ family:ManufacturingResearchFamily,expectedFingerprint:String) throws -> Snapshot {
         try requireFingerprint(family,expectedFingerprint)
         guard let input = try values(family).input else { throw ManufacturingError.invalid("Configure this research program first") }

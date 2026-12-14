@@ -510,7 +510,7 @@ enum StudioToolOutput {
                 guard !document.isClosed, document.revision == cadRevision, document.exchangeChangeCount == cadChanges,
                       document.contentSHA256 == cadContent else { throw ManufacturingError.stale }
                 snapshot = try JSONSerialization.jsonObject(with: document.snapshotJSON()) as? [String: Any] ?? [:]
-                var machining: [String: Any] = ["actions": ["prepare", "configure", "calculate", "exportSTL", "exportToolpath", "exportGCode", "preparePrint"]]
+                var machining: [String: Any] = ["actions": ["prepare", "configure", "calculate", "exportSTL", "exportToolpath", "exportGCode", "preparePrint", "print.inspect", "print.edit", "print.slice"]]
                 if let model = try ManufacturingSessions.readExistingCAD(document: document, directory: value.url.appendingPathComponent("Manufacturing"), ownerID: value.record.id) {
                     var editable = model.study
                     editable.cam?.partMesh = nil // Geometry stays owned by the CAD document.
@@ -518,9 +518,19 @@ enum StudioToolOutput {
                     let fingerprint = try model.study.fingerprint()
                     machiningFingerprint = fingerprint
                     machining["fingerprint"] = fingerprint
-                    machining["hasSavedResult"] = model.artifact != nil
+                    do {
+                        try await ManufacturingSessions.validateCADSource(document:document,model:model,ownerID:value.record.id)
+                        machining["hasSavedResult"] = model.artifact != nil
+                        machining["needsUpdate"] = false
+                    } catch {
+                        try Task.checkCancellation(); try context.cancellation.throwIfCancelled()
+                        machining["hasSavedResult"] = false
+                        machining["needsUpdate"] = true
+                    }
                 }
                 machining["manufacturingCell"] = try JSONSerialization.jsonObject(with:StudioToolOutput.data(cell))
+                guard !document.isClosed, document.revision == cadRevision, document.exchangeChangeCount == cadChanges,
+                      document.contentSHA256 == cadContent else { throw ManufacturingError.stale }
                 snapshot["machining"] = machining
             } else { snapshot = try JSONSerialization.jsonObject(with: document.snapshotJSON()) as? [String: Any] ?? [:] }
             try context.cancellation.throwIfCancelled()
@@ -1249,15 +1259,33 @@ enum StudioToolOutput {
     /// Manufacturing is owned by the selected CAD original. The task cannot
     /// choose a host path, substitute a mesh, or create a standalone job.
     func machining(id: UUID, action: String, expectedRevision: String?, studyJSON: String?,
-                   title: String?, offset: Int, limit: Int, researchJSON:String? = nil, context: ToolContext) async throws -> ToolExecutionOutput {
+                   title: String?, offset: Int, limit: Int, researchJSON:String? = nil, printRevision: String? = nil, editsJSON: String? = nil, context: ToolContext) async throws -> ToolExecutionOutput {
         let researchAction = StudioManufacturingResearchContract.Action(rawValue:action)
-        let readOnly = action == "inspect" || researchAction?.isReadOnly == true
+        let readOnly = action == "inspect" || action == "print.inspect" || researchAction?.isReadOnly == true
         let value = try await location(id, context: context, editing: !readOnly)
         guard value.record.kind != .cad2D else {
             throw FloeError.validationFailed("CAM, manufacturing research, simulation and preparePrint are not available on a standalone 2D original. Use its sketch tools; 3D work retains the manufacturing route.")
         }
         guard value.record.kind == .cad3D else { throw PersonalContentError.invalidProject }
         if action == "inspect" { return try await read(id: id, offset: offset, limit: limit, context: context) }
+        if action == "print.inspect" {
+            let use = try PersonalLibraryFileActions.acquireUse(id:id,directory:value.url)
+            defer { use.release() }
+            let document = try await PersonalCADSessions.open(id:id,directory:value.url)
+            let session = try await CADPrintAttachment.inspect(document:document,id:id,directory:value.url.appendingPathComponent("Printing"))
+            let bytes = try await session?.inspectionData(cancellation:context.cancellation) ?? Data("{}".utf8)
+            guard bytes.count <= 2_097_152 else { throw PersonalContentError.invalidProject }
+            let text = String(decoding:bytes,as:UTF8.self)
+            guard offset >= 0, offset <= text.count, (1...12000).contains(limit) else { throw PersonalContentError.invalidProject }
+            let part = String(text.dropFirst(offset).prefix(limit))
+            let end = offset + part.count
+            let fresh = try await location(id,context:context,editing:false)
+            try context.cancellation.throwIfCancelled()
+            guard fresh.url == value.url, !document.isClosed else { throw PersonalContentError.changedDocument }
+            return try StudioToolOutput.make(StudioCADPrintPage(projectID:id, prepared:session != nil,
+                printRevision:session.map { String($0.document.revision) }, needsUpdate:session?.cadSourceNeedsUpdate ?? false,
+                stateJSON:part,nextOffset:end < text.count ? end:nil,editFormat:Self.editFormat(.printing)))
+        }
         if let researchAction {
             let request = try StudioManufacturingResearchContract.Request.decode(researchJSON)
             try request.validate(action:researchAction)
@@ -1302,27 +1330,58 @@ enum StudioToolOutput {
             guard (1...160).contains(name.count) else { throw PersonalContentError.invalidName }
             let authority = try access.get()
             let digest = StudioToolOutput.hash(try StudioToolOutput.data([id.uuidString, action, expectedRevision, name]))
-            let printID = try await authority.reserveCreation(operationKey: "\(context.runID)/\(call)", digest: digest)
-            let library = try await PersonalContentService.shared.library()
-            let work: PersonalContentRecord
-            if let existing = try await library.records().first(where: { $0.id == printID }) {
-                guard existing.kind == .printing else { throw PersonalContentError.invalidProject }
-                let original = try await library.resolve(printID)
-                let printDocument = try await PrintProjectDisk(root: original.url.appendingPathComponent("Printing")).load()
-                guard printDocument.sourceSnapshot?.sourceOwnerID == id.uuidString else { throw PersonalContentError.invalidProject }
-                work = existing
-            } else {
-                let request = try await PrintProjectHandoff.personalRequest(record: value.record, document: document, projectID: printID)
-                work = try await request.prepare(name, 1, nil)
-            }
+            try await authority.reserveCompanionCreation(operationKey:"\(context.runID)/\(call)",digest:digest,parentID:id)
             try checkSource()
-            try await authority.finishCreation(conversationID: try await conversation(context), projectID: printID)
-            changed(printID)
-            return try StudioToolOutput.make(StudioCreatedWork(record: work, openURL: "floe://work/" + printID.uuidString.lowercased()))
+            let session = try await CADPrintAttachment.open(document:document,id:id,directory:value.url.appendingPathComponent("Printing"))
+            try checkSource()
+            try await PersonalContentService.shared.library().markChanged(id)
+            changed(id)
+            return try StudioToolOutput.make(StudioCADPrintReady(record:value.record,openURL:"floe://work/"+id.uuidString.lowercased(),
+                printRevision:String(session.document.revision),needsUpdate:session.cadSourceNeedsUpdate))
+        }
+        if action == "print.edit" || action == "print.slice" {
+            guard let session = try await CADPrintAttachment.inspect(document:document,id:id,directory:value.url.appendingPathComponent("Printing")),
+                  let printRevision, String(session.document.revision) == printRevision, !session.hasUnsavedSettings,
+                  !session.isBusy, !session.isEditing else { throw PersonalContentError.changedDocument }
+            try checkSource()
+            guard !session.cadSourceNeedsUpdate else { throw FloeError.validationFailed("Model changed. Confirm the update in CAD → Manufacture → 3D Printing before slicing.") }
+            if action == "print.edit" {
+                guard let editsJSON, editsJSON.utf8.count <= 2_097_152 else { throw PersonalContentError.invalidProject }
+                let edits = try JSONDecoder().decode([PrintProjectEdit].self,from:Data(editsJSON.utf8))
+                guard (1...100).contains(edits.count) else { throw PersonalContentError.invalidProject }
+                try await session.apply(edits,expectedRevision:session.document.revision)
+                try checkSource()
+                try await PersonalContentService.shared.library().markChanged(id)
+                changed(id)
+                return try StudioToolOutput.make(StudioCADPrintReady(record:value.record,openURL:"floe://work/"+id.uuidString.lowercased(),
+                    printRevision:String(session.document.revision),needsUpdate:session.cadSourceNeedsUpdate))
+            }
+            let file = try await session.sliceAndWait()
+            try checkSource()
+            let completed = session.document.revision
+            let published = try await StudioResultPublication.publish(file:file,projectRoot:value.url,action:"slice",context:context,
+                validateSource: { @MainActor in
+                    let current = try await self.location(id,context:context,editing:true)
+                    try checkSource()
+                    guard current.url == value.url, session.resultIsCurrent, session.result == file,
+                          session.document.revision == completed else { throw PersonalContentError.changedDocument }
+                })
+            try await PersonalContentService.shared.library().markChanged(id)
+            changed(id)
+            var receipt = StudioRunReceipt(projectID:id, action:action, fileName:file.lastPathComponent,
+                bytes:published.bytes,sha256:published.sha256,openURL:"floe://work/"+id.uuidString.lowercased())
+            receipt.outputFile = published.file
+            var output = try StudioToolOutput.make(receipt); output.outputFiles = [published.file]
+            return output
         }
         let directory = value.url.appendingPathComponent("Manufacturing")
         let model = try await ManufacturingSessions.openCAD(document: document, directory: directory, ownerID: id)
         try checkSource()
+        if ["prepare","calculate","configure"].contains(action) {
+            do { try await ManufacturingSessions.validateCADSource(document:document,model:model,ownerID:id) }
+            catch ManufacturingError.stale { throw FloeError.validationFailed("Model changed. Confirm the update in CAD → Manufacture → Machining before continuing.") }
+            try checkSource()
+        }
         let file: URL
         switch action {
         case "prepare":
@@ -1343,7 +1402,6 @@ enum StudioToolOutput {
             try model.replaceStudy(study, expectedFingerprint: currentFingerprint)
             file = directory.appendingPathComponent("draft.json")
         case "calculate":
-            try await ManufacturingSessions.refreshCAD(document: document, model: model, ownerID: id)
             try checkSource()
             let work = Task { try await model.calculateAndWait() }
             let monitor = Task {
@@ -1538,7 +1596,7 @@ enum StudioToolOutput {
             if kind == .cad2D {
                 return base + " This standalone 2D original offers only sketch-side native services: updateSketchEntity, deleteSketchEntity, addSketchConstraint, updateSketchConstraint, removeSketchConstraint, setSketchDimension, removeSketchDimension, trimSketchCurve, extendSketchCurve, offsetSketchCurve, unlinkSketchOffset, projectExternalEdges, detachExternalReferences, sketch.setSupport, sketch.clearSupport, undo, redo and document.importDrawing. nativeCAD.geometryOperations is limited to sketch.create/addEntities/addText/item.setHidden; every 3D feature/mesh name is listed only in threeDOnlyGeometryOperations and is refused without change. nativeCAD.entities/constraints carry this sketch's actual rows and continuation offsets; request the next page with cad.sketchOffset/cad.entityOffset/cad.constraintOffset. Measurements are native query scope=measure (body, distance, bounds, entity, angle, area, check). DXF export of this standalone 2D sketch uses studio.run action=export with inputJSON {expectedRevision:the exact fresh read token,format:'dxf',sketchID:an actual sketch UUID from nativeCAD.sketches}; do not pass pageID instead of a sketch. Engineering drawing formats still need a saved page with real resolvable sources. Without pageID, render/inspectFrame uses a read-only orthographic observation of this original's visible coplanar sketches; empty or ambiguous planes refuse without mutation."
             }
-            return base + " This 3D original keeps its legitimate 3D feature/mesh operations; sketch edits still use explicit sketches and do not turn the work into a standalone 2D original. nativeCAD.nativeOperations also exposes the same sketch constraint/dimension/curve services and undo/redo. Export uses studio.run action=export; render/inspectFrame returns the saved drawing page PNG, never a viewport screenshot."
+            return base + " Use studio.machining preparePrint, print.inspect, print.edit and print.slice with this same projectID. This 3D original keeps its legitimate 3D feature/mesh operations; sketch edits still use explicit sketches and do not turn the work into a standalone 2D original. nativeCAD.nativeOperations also exposes the same sketch constraint/dimension/curve services and undo/redo. Export uses studio.run action=export; render/inspectFrame returns the saved drawing page PNG, never a viewport screenshot."
         case .canvas: return "CanvasEditBatch JSON: {pageID,scope:{kind:wholeDocument},operations:[{updateTitle:{nodeID:UUID,title:String}}]}. Cases insertNode(_0), updateContent(nodeID,content), updateTitle(nodeID,title), move(nodeID,center), resize(nodeID,size), insertConnection(_0), removeConnection(connectionID), removeNode(nodeID), setRegionCollapsed(regionID,isCollapsed), setPencilDrawingData(_0). Use actual IDs and Codable content from state; locked nodes cannot be unlocked."
         case .diagram:
             let guide = "JSON array of Codable DiagramEdit: [{rename:{_0:String}}], upsertElement:{pageID,element}, moveElements:{pageID,ids,delta,includeDescendants}, upsertConnection:{pageID,connection}, upsertTask:{_0:task}, upsertDependency:{_0:dependency}, deleteElements:{pageID,ids,includeDescendants}. Elements and connections require ALL encoded nonoptional fields; use the complete example below rather than inventing a reduced schema. Locked content cannot be unlocked. The example uses this document's actual first page and fresh IDs for two NEW rectangles and one directed connection; reuse existing IDs when editing existing content."
@@ -1562,6 +1620,21 @@ enum StudioToolOutput {
     }
 }
 
+private struct StudioCADPrintReady: Encodable {
+    let record: PersonalContentRecord
+    let openURL: String
+    let printRevision: String
+    let needsUpdate: Bool
+}
+private struct StudioCADPrintPage: Encodable {
+    let projectID: UUID
+    let prepared: Bool
+    let printRevision: String?
+    let needsUpdate: Bool
+    let stateJSON: String
+    let nextOffset: Int?
+    let editFormat: String
+}
 private struct StudioCreatedWork: Encodable { let record: PersonalContentRecord; let openURL: String }
 private struct StudioWorkList: Encodable {
     let activeProjectID: UUID?
@@ -1814,24 +1887,37 @@ private struct StudioEditTool: AgentTool {
 private struct StudioMachiningTool: AgentTool {
     struct Arguments: Decodable, Sendable {
         let projectID: UUID; let action: String
-        let expectedRevision: String?; let studyJSON: String?; let title: String?; let researchJSON:String?
+        let expectedRevision: String?; let studyJSON: String?; let title: String?; let researchJSON:String?; let printRevision: String?; let editsJSON: String?
         let offset: Int?; let limit: Int?
     }
     static let name = "studio.machining"
-    static let toolDescription = "Cell/Virtual/Engineering / 制造单元、虚拟机床、工程分析 use research.inspect/status/configure/calculate/cancel/save/openSaved with researchJSON {family:manufacturingCell|virtualMachine|engineeringAnalysis,expectedFingerprint?,inputJSON?,operationID?,content:input|result|savedInput|savedResult,offset?,limit?}. Read actual input/result pages first; use the returned research fingerprint in addition to the CAD expectedRevision for mutations. Saved reads never calculate. openSaved explicitly replaces the inspected UI configuration with the actual saved original; cancel names the exact current operationID. These independent authored programs do not prove use of the current CAD geometry. Read saved 制造单元/多主轴/多刀塔 (manufacturing cell/multi-spindle/multi-turret) results with inspect: total schedule seconds, computed operations, transfer records and remaining workpiece volume. Use machining INSIDE the selected 3D CAD original; standalone 2D originals refuse CAM, research, simulation and preparePrint. inspect returns the same read-only studio.read CAD state: ordinary machining.study/fingerprint stay separate from machining.manufacturingCell. Every 3D CAD page also includes a compact top-level manufacturingCell with status none or saved, validated archive/input SHA, scheduleTotalSeconds, computedOperationCount, transferRecordCount and remainingWorkpieces (mm3). A cell is its independently saved program, not proof of ordinary CAM or current-CAD geometry computation. Never calculate to answer a saved-result read. prepare captures actual CAD geometry and saves the initial machining setup; then inspect, configure machine/stock/fixtures/tools/operations, calculate, inspect simulation, and export. configure takes the study JSON from inspection; preserve its id/source/profile and omit CAD-owned cam.partMesh. Every mutation requires the exact studio.read expectedRevision. preparePrint copies this CAD's current complete geometry into its print job, returns its bound work link, and is idempotent for the approved call; edit/slice that returned project through studio.edit/run. No path or demo geometry input is accepted."
-    static let parametersJSON = #"{"type":"object","properties":{"projectID":{"type":"string","format":"uuid"},"action":{"type":"string","description":"inspect reads saved ordinary CAM/cell; research.inspect/status read the selected independent Cell/Virtual/Engineering program without recalculation; other explicit research actions edit, run, save or cancel that program","enum":["inspect","prepare","configure","calculate","exportSTL","exportToolpath","exportGCode","preparePrint","research.inspect","research.status","research.configure","research.calculate","research.cancel","research.save","research.openSaved"]},"expectedRevision":{"type":"string"},"studyJSON":{"type":"string","maxLength":2097152},"researchJSON":{"type":"string","maxLength":2097152},"title":{"type":"string","minLength":1,"maxLength":160},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":12000}},"required":["projectID","action"],"additionalProperties":false}"#
+    static let toolDescription = "Cell/Virtual/Engineering / 制造单元、虚拟机床、工程分析 use research.inspect/status/configure/calculate/cancel/save/openSaved with researchJSON {family:manufacturingCell|virtualMachine|engineeringAnalysis,expectedFingerprint?,inputJSON?,operationID?,content:input|result|savedInput|savedResult,offset?,limit?}. Read actual input/result pages first; use the returned research fingerprint in addition to the CAD expectedRevision for mutations. Saved reads never calculate. openSaved explicitly replaces the inspected UI configuration with the actual saved original; cancel names the exact current operationID. These independent authored programs do not prove use of the current CAD geometry. Read saved 制造单元/多主轴/多刀塔 (manufacturing cell/multi-spindle/multi-turret) results with inspect: total schedule seconds, computed operations, transfer records and remaining workpiece volume. Use machining INSIDE the selected 3D CAD original; standalone 2D originals refuse CAM, research, simulation and preparePrint. inspect returns the same read-only studio.read CAD state: ordinary machining.study/fingerprint stay separate from machining.manufacturingCell. Every 3D CAD page also includes a compact top-level manufacturingCell with status none or saved, validated archive/input SHA, scheduleTotalSeconds, computedOperationCount, transferRecordCount and remainingWorkpieces (mm3). A cell is its independently saved program, not proof of ordinary CAM or current-CAD geometry computation. Never calculate to answer a saved-result read. prepare captures actual CAD geometry and saves the initial machining setup; then inspect, configure machine/stock/fixtures/tools/operations, calculate, inspect simulation, and export. configure takes the study JSON from inspection; preserve its id/source/profile and omit CAD-owned cam.partMesh. Every mutation requires the exact studio.read expectedRevision. preparePrint opens a print plate INSIDE this same CAD project. print.inspect reads its paged stateJSON, editFormat and printRevision without creating it. For print.edit pass editsJSON and for print.slice receive a local output. Both require the current printRevision string plus CAD expectedRevision. When needsUpdate, ask the user to confirm geometry in Manufacture first. Never send or start a machine. No path or demo geometry input is accepted."
+    static let parametersJSON = #"{"type":"object","properties":{"projectID":{"type":"string","format":"uuid"},"action":{"type":"string","description":"inspect reads saved ordinary CAM/cell; research.inspect/status read the selected independent Cell/Virtual/Engineering program without recalculation; other explicit research actions edit, run, save or cancel that program","enum":["inspect","prepare","configure","calculate","exportSTL","exportToolpath","exportGCode","preparePrint","print.inspect","print.edit","print.slice","research.inspect","research.status","research.configure","research.calculate","research.cancel","research.save","research.openSaved"]},"expectedRevision":{"type":"string"},"printRevision":{"type":"string","maxLength":20},"editsJSON":{"type":"string","maxLength":2097152},"studyJSON":{"type":"string","maxLength":2097152},"researchJSON":{"type":"string","maxLength":2097152},"title":{"type":"string","minLength":1,"maxLength":160},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":12000}},"required":["projectID","action"],"additionalProperties":false}"#
     static let riskLabels: Set<RiskLabel> = [.persistsPersonalData]
     static let isSideEffecting = true
     static let toolEffect: ToolEffect = .internalState
     let coordinator: StudioCoordinator
     func validate(_ args: Arguments) throws {
+        if args.action == "print.edit" || args.action == "print.slice" {
+            guard let revision = args.printRevision, UInt64(revision) != nil, args.expectedRevision?.isEmpty == false,
+                  args.studyJSON == nil, args.title == nil, args.researchJSON == nil, args.limit == nil, args.offset == nil,
+                  (args.action == "print.edit") == (args.editsJSON != nil),
+                  (args.editsJSON?.utf8.count ?? 0) <= 2_097_152 else { throw PersonalContentError.invalidProject }
+            return
+        }
+        guard args.printRevision == nil, args.editsJSON == nil else { throw PersonalContentError.invalidProject }
+        if args.action == "print.inspect" {
+            guard args.studyJSON == nil, args.title == nil, args.researchJSON == nil,
+                  (args.offset ?? 0) >= 0, (1...12000).contains(args.limit ?? 12000) else { throw PersonalContentError.invalidProject }
+            return
+        }
         if let action = StudioManufacturingResearchContract.Action(rawValue:args.action) {
             guard args.studyJSON == nil,args.title == nil,args.offset == nil,args.limit == nil,
                   action.isReadOnly || args.expectedRevision?.isEmpty == false else { throw PersonalContentError.invalidProject }
             let request = try StudioManufacturingResearchContract.Request.decode(args.researchJSON)
             try request.validate(action:action);return
         }
-        guard args.researchJSON == nil, ["inspect", "prepare", "configure", "calculate", "exportSTL", "exportToolpath", "exportGCode", "preparePrint"].contains(args.action),
+        guard args.researchJSON == nil, ["inspect", "prepare", "configure", "calculate", "exportSTL", "exportToolpath", "exportGCode", "preparePrint", "print.inspect", "print.edit", "print.slice"].contains(args.action),
               args.action == "inspect" || args.expectedRevision?.isEmpty == false,
               (args.studyJSON?.utf8.count ?? 0) <= 2 * 1_024 * 1_024,
               (args.offset ?? 0) >= 0, (1...12_000).contains(args.limit ?? 12_000) else {
@@ -1843,7 +1929,7 @@ private struct StudioMachiningTool: AgentTool {
         try validate(args)
         return try await coordinator.machining(id: args.projectID, action: args.action,
             expectedRevision: args.expectedRevision, studyJSON: args.studyJSON, title: args.title,
-            offset: args.offset ?? 0, limit: args.limit ?? 12_000, researchJSON:args.researchJSON, context: context)
+            offset: args.offset ?? 0, limit: args.limit ?? 12_000, researchJSON:args.researchJSON, printRevision:args.printRevision, editsJSON:args.editsJSON, context: context)
     }
 }
 private struct StudioRunTool: AgentTool {

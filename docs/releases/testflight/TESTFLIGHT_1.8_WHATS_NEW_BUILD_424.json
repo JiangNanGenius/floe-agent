@@ -1,0 +1,4 @@
+{
+  "en-US": "In a 3D CAD project, open Tools > Manufacturing. Slice a plate, return to the model, then reopen printing and check the layout. Try changing the model and confirming the update before recalculating. Test direct model import, read-only G-code preview and saving an older project as CAD. Please include your device, file type and last action with feedback. Start printing on the device only.",
+  "zh-Hans": "在三维 CAD 的「工具 → 加工」中切片，返回建模后再打开打印，检查排版是否保留。修改模型，确认更新后重新计算。请试用外部模型直接切片、G-code 只读预览和旧项目另存为 CAD。反馈时请附设备、文件类型和最后一步操作。打印请在设备端启动。"
+}

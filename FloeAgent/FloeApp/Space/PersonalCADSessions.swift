@@ -69,6 +69,7 @@ import FloeCAD
         // after draining its commit fence. Do not close another live editor.
             guard document.isClosed else { throw PersonalFileActionError.closeFirst }
         }
+        try PrintProjectSession.prepareForCADMove(id:id)
         try ManufacturingSessions.prepareForCADMove(directory: directory.appendingPathComponent("Manufacturing", isDirectory: true))
         documents.removeValue(forKey: id)
     }

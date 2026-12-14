@@ -69,6 +69,31 @@ final class MachiningWorkflowTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf:archive),archiveBytes)
     }
 
+    func testAttachedCADRevisionFencesEveryOutputUntilGeometryIsVerified() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let model = ManufacturingModel(directory:root,initialStudy:.featureCAM())
+        model.isLiveSourceCurrent = { true }
+        let result = try await model.calculateAndWait()
+        let archive = try Data(contentsOf:model.archiveURL)
+        model.isLiveSourceCurrent = { false }
+        XCTAssertTrue(model.requiresSourceUpdate)
+        XCTAssertThrowsError(try model.export(stl:true))
+        XCTAssertThrowsError(try model.export(stl:false))
+        XCTAssertThrowsError(try model.exportStudy())
+        XCTAssertThrowsError(try model.exportResult())
+        do {
+            _ = try await model.exportGCode()
+            XCTFail("Stale G-code was exported")
+        } catch ManufacturingError.stale {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath:root.appendingPathComponent("nc").path))
+        model.save()
+        XCTAssertFalse(model.diagnostic.isEmpty)
+        XCTAssertEqual(try Data(contentsOf:model.archiveURL),archive)
+        model.isLiveSourceCurrent = { true }
+        XCTAssertEqual(try Data(contentsOf:model.export(stl:false)),try ManufacturingArchive.toolpath(result.result))
+    }
+
     func testAssistantCellTwinAndAnalysisCalculateSaveHydrateAndExport() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
@@ -89,6 +114,8 @@ final class MachiningWorkflowTests: XCTestCase {
             var checks = 0
             let computed = try await sessions.calculateAndSave(family,expectedFingerprint:ready.fingerprint) { checks += 1 }
             XCTAssertTrue(computed.hasResult)
+            try sessions.saveForExit(family)
+            XCTAssertEqual(try sessions.snapshot(family).resultSHA256,computed.resultSHA256)
             XCTAssertEqual(checks,2)
             let file = root.appendingPathComponent(family.directoryName).appendingPathComponent(family.fileName)
             let bytes = try Data(contentsOf:file)

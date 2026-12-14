@@ -17,13 +17,15 @@ public struct ManufacturingCellWorkbenchView:View {
     private let directory:URL
     private let initialFile:URL?
     private let embedded:Bool
+    private let onClose:(() -> Void)?
+    private let onAssistant:(() -> Void)?
     @State private var didLoadInitialFile = false
     @State private var lastInitialFile:URL?
     private enum Sheet:Identifiable {
         case step(String),complete
         var id:String { switch self { case .step(let id):"step:"+id;case .complete:"complete" } }
     }
-    public init(project:ManufacturingCellProject,directory:URL,initialFile:URL? = nil,embedded:Bool = false,sessions:ManufacturingResearchSessions? = nil) { self.directory = directory;self.initialFile = initialFile;self.embedded = embedded;_model = State(initialValue:sessions?.cell(project:project) ?? CellWorkbenchModel(project:project,directory:directory)) }
+    public init(project:ManufacturingCellProject,directory:URL,initialFile:URL? = nil,embedded:Bool = false,sessions:ManufacturingResearchSessions? = nil,onClose:(() -> Void)? = nil,onAssistant:(() -> Void)? = nil) { self.onClose = onClose; self.onAssistant = onAssistant; self.directory = directory;self.initialFile = initialFile;self.embedded = embedded;_model = State(initialValue:sessions?.cell(project:project) ?? CellWorkbenchModel(project:project,directory:directory)) }
     public var body:some View {
         Group {
             if embedded { workbenchContent }
@@ -64,7 +66,15 @@ public struct ManufacturingCellWorkbenchView:View {
             .navigationTitle(L("多主轴与多刀塔","Spindles and turrets"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement:.confirmationAction) { Button(L("完成","Done")) { dismiss() }.accessibilityIdentifier("cell.done") }
+                if let onAssistant {
+                    ToolbarItem(placement:.primaryAction) {
+                        Button(L("作品助手","Work assistant"),systemImage:"sparkles",action:onAssistant)
+                            .accessibilityIdentifier("space.editor.assistant")
+                    }
+                }
+                ToolbarItem(placement:.confirmationAction) { Button(onClose == nil ? L("完成","Done") : L("保存并退出","Save and exit")) {
+                    if let onClose { onClose() } else { dismiss() }
+                }.accessibilityIdentifier("cell.done") }
                 ToolbarItemGroup(placement:.primaryAction) {
                     if let artifact = model.artifact {
                         Button(L("加工仿真","Simulate machining"),systemImage:"play.rectangle") { camPreview = .init(source:.cell(.init(cell:model.project),artifact)) }.accessibilityIdentifier("cell.simulate")

@@ -4,6 +4,7 @@ import Foundation
 import CryptoKit
 import Darwin
 import Observation
+import simd
 import FloePrintCore
 import enum FloeManufacturingCore.ManufacturingMeshImport
 import enum FloeManufacturingCore.ManufacturingError
@@ -21,6 +22,60 @@ struct PrintObjectDocument: Codable, Sendable, Identifiable {
     var name: String
     var meshAsset: String
     var toolID = 0
+    /// Never infer a CAD link from a filename. An imported file can be byte-identical.
+    var cadPlacement: CADPrintPlacement?
+}
+
+/// A CAD snapshot includes the whole part/assembly. Each duplicate of that
+/// snapshot follows the same source but has its own orientation and scale.
+/// Translation, including automatic layout, is read from the actual bed mesh.
+nonisolated struct CADPrintPlacement: Codable, Sendable {
+    var sourceGeometrySHA256: String
+    var rotation = SIMD4<Double>(0, 0, 0, 1)
+    var scale = 1.0
+    var repair = false
+
+    mutating func record(_ edit: PrintProjectEdit) throws {
+        if let degrees = edit.degrees {
+            var axis = SIMD3<Double>.zero
+            axis[edit.axis ?? 2] = 1 // already validated by transform
+            rotation = (simd_quatd(angle: degrees * .pi / 180, axis: axis) * simd_quatd(vector: rotation)).normalized.vector
+        }
+        scale *= edit.scale ?? 1
+        try validate()
+    }
+
+    func validate() throws {
+        guard scale.isFinite, scale > 0, abs(simd_length(rotation) - 1) < 1e-6 else {
+            throw CADPrintAttachmentError.unmatched
+        }
+    }
+
+    func placing(_ newMesh: PrintMesh, like previous: PrintMesh) throws -> PrintMesh {
+        try validate()
+        let old = PrintProjectSession.bounds(previous)
+        var positions = newMesh.positions
+        let orientation = simd_quatd(vector: rotation)
+        var low = SIMD3<Double>(repeating: .infinity), high = -low
+        for i in stride(from: 0, to: positions.count, by: 3) {
+            if i % 12_288 == 0 { try Task.checkCancellation() }
+            let point = SIMD3(Double(positions[i]), Double(positions[i+1]), Double(positions[i+2]))
+            let placed = orientation.act(point) * scale
+            low = simd_min(low, placed)
+            high = simd_max(high, placed)
+            for axis in 0..<3 { positions[i + axis] = Float(placed[axis]) }
+        }
+        // Keep the XY footprint centre and the actual distance from the bed
+        // even when the new geometry has a different size or triangle count.
+        let offset = SIMD3((old.low[0] + old.high[0] - low.x - high.x) * 0.5,
+                           (old.low[1] + old.high[1] - low.y - high.y) * 0.5, old.low[2] - low.z)
+        for i in stride(from: 0, to: positions.count, by: 3) {
+            if i % 12_288 == 0 { try Task.checkCancellation() }
+            for axis in 0..<3 { positions[i + axis] += Float(offset[axis]) }
+        }
+        let result = try PrintMesh(positions: positions)
+        return repair ? try PrintMeshCheck.removingRedundantFaces(from: result) : result
+    }
 }
 struct PrintProjectDocument: Codable, Sendable {
     var projectID: UUID
@@ -34,6 +89,8 @@ struct PrintProjectDocument: Codable, Sendable {
     var resultLayerCount: Int?
     var meshName: String?
     var sourceSnapshot: PrintSourceSnapshot?
+    /// Absent on independent print files, including 423 CAD exports.
+    var cadAttached: Bool?
     var processSettings: [String: Double]?
     var machine: PrintMachineConfiguration?
     var plates: [PrintPlateDocument]?
@@ -95,9 +152,25 @@ actor PrintProjectDisk {
     let root: URL
     init(root: URL) { self.root = root }
     private var manifest: URL { root.appendingPathComponent("print.json") }
+    private func exists(_ url: URL, directory: Bool = false) throws -> Bool {
+        var info = stat()
+        if Darwin.lstat(url.path, &info) != 0 {
+            guard errno == ENOENT else { throw PersonalContentError.storageUnavailable }
+            return false
+        }
+        guard (info.st_mode & S_IFMT) == (directory ? S_IFDIR : S_IFREG) else { throw PersonalContentError.invalidProject }
+        return true
+    }
+    func hasManifest() throws -> Bool {
+        guard root.isFileURL else { throw PersonalContentError.invalidProject }
+        return try exists(root, directory: true) && exists(manifest)
+    }
+    func geometryDigest(_ mesh: PrintMesh) -> String { mesh.sha256 }
     private func hash(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
     private func locked<T>(_ operation: () throws -> T) throws -> T {
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        if try !exists(root, directory: true) {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        }
         let fd = Darwin.open(root.appendingPathComponent(".print.lock").path, O_CREAT | O_RDWR | O_NOFOLLOW, S_IRUSR | S_IWUSR)
         guard fd >= 0 else { throw PersonalContentError.storageUnavailable }
         defer { Darwin.close(fd) }
@@ -112,11 +185,12 @@ actor PrintProjectDisk {
     }
     func create(_ document: PrintProjectDocument) throws {
         try locked {
-            guard !FileManager.default.fileExists(atPath: manifest.path) else { throw PersonalContentError.changedDocument }
+            guard try !exists(manifest) else { throw PersonalContentError.changedDocument }
             try persist(document)
         }
     }
     func load() throws -> PrintProjectDocument {
+        guard try hasManifest() else { throw PersonalContentError.invalidProject }
         let bytes = try Data(contentsOf: manifest)
         guard bytes.count < 512 * 1_024 else { throw PersonalContentError.invalidProject }
         let document = try JSONDecoder().decode(PrintProjectDocument.self, from: bytes)
@@ -135,7 +209,7 @@ actor PrintProjectDisk {
     private func store(_ asset: Data, fileExtension: String) throws -> String {
         guard ["mesh", "gcode", "ctb"].contains(fileExtension), asset.count <= 128 * 1_024 * 1_024 else { throw PrintError.sizeLimit }
         let digest = hash(asset), name = digest + "." + fileExtension, url = root.appendingPathComponent(digest + "." + fileExtension)
-        if FileManager.default.fileExists(atPath: url.path) {
+        if try exists(url) {
             guard hash(try Data(contentsOf: url, options: .mappedIfSafe)) == digest else { throw PrintError.invalidArtifact }
         } else { try asset.write(to: url, options: .atomic) }
         return name
@@ -177,6 +251,7 @@ actor PrintProjectDisk {
     }
     func meshAsset(_ name: String) throws -> PrintMesh {
         try validateAssetName(name)
+        guard try exists(root.appendingPathComponent(name)) else { throw PrintError.invalidMesh }
         let data = try Data(contentsOf: root.appendingPathComponent(name), options: .mappedIfSafe)
         guard data.count <= 36_000_000, data.count % 4 == 0, name == hash(data) + ".mesh" else { throw PrintError.invalidMesh }
         var positions = [Float](); positions.reserveCapacity(data.count / 4)
@@ -217,6 +292,75 @@ actor PrintProjectDisk {
             return try storeMesh(mesh)
         }
     }
+    func installingCAD(_ mesh: PrintMesh, source: PrintSourceSnapshot, into original: PrintProjectDocument) async throws -> PrintProjectDocument {
+        var next = original
+        var objects = original.objects ?? []
+        let linked = objects.indices.filter { objects[$0].cadPlacement != nil }
+        let plates = original.plates ?? []
+        guard original.cadAttached == true, Set(plates.map(\.id)).count == plates.count,
+              plates.contains(where: { $0.id == original.plateID }),
+              Set(objects.map(\.id)).count == objects.count,
+              linked.isEmpty == (original.sourceSnapshot == nil) else { throw CADPrintAttachmentError.unmatched }
+        if linked.isEmpty && objects.count >= 200 { throw PrintError.sizeLimit }
+        var perPlate = [UUID: Int]()
+        for index in linked {
+            let object = objects[index]
+            guard let placement = object.cadPlacement, let prior = original.sourceSnapshot, prior.kind == .cad,
+                  placement.sourceGeometrySHA256 == prior.geometrySHA256,
+                  plates.contains(where: { $0.id == object.plateID }) else { throw CADPrintAttachmentError.unmatched }
+            try placement.validate()
+            perPlate[object.plateID, default: 0] += mesh.triangleCount
+            guard perPlate[object.plateID, default: 0] <= 1_000_000 else { throw PrintError.sizeLimit }
+        }
+        let prepared = try await PrintInitialPlacement.prepare(mesh, sourceFrame: .cadWorldYUp)
+        var metadata = source
+        metadata.geometryAsset = try storeMesh(mesh)
+        metadata.geometrySHA256 = prepared.placement.sourceGeometrySHA256
+        metadata.initialPlacement = prepared.placement
+        try metadata.validate()
+        let initial = try storeMesh(prepared.mesh)
+        guard initial == prepared.placement.geometryAsset else { throw PrintError.invalidArtifact }
+        var changedPlates = Set<UUID>()
+        if !linked.isEmpty {
+            for index in linked {
+                try Task.checkCancellation()
+                let object = objects[index]
+                guard var placement = object.cadPlacement else { throw CADPrintAttachmentError.unmatched }
+                let previous = try meshAsset(object.meshAsset)
+                let placed = try placement.placing(prepared.mesh, like: previous)
+                objects[index].meshAsset = try storeMesh(placed)
+                placement.sourceGeometrySHA256 = metadata.geometrySHA256
+                objects[index].cadPlacement = placement
+                changedPlates.insert(object.plateID)
+            }
+        } else {
+            let tool = (original.machine ?? .generic(for: original.preset)).selectedTool
+            objects.append(.init(plateID: original.plateID, name: String(source.sourceName.prefix(160)),
+                                 meshAsset: initial, toolID: tool, cadPlacement: .init(sourceGeometrySHA256: metadata.geometrySHA256)))
+            changedPlates.insert(original.plateID)
+        }
+        next.objects = objects
+        next.sourceSnapshot = metadata
+        next.meshAsset = objects.first(where: { $0.plateID == next.plateID })?.meshAsset
+        next.meshName = objects.first(where: { $0.plateID == next.plateID })?.name
+        // Validate every affected plate before committing. Do not modify any
+        // unaffected result or silently scale a large part to fit a bed.
+        for index in (next.plates ?? []).indices {
+            guard let plate = next.plates?[index], changedPlates.contains(plate.id) else { continue }
+            var check = next
+            check.plateID = plate.id
+            _ = try self.mesh(check)
+            next.plates?[index].resultAsset = nil
+            next.plates?[index].resultFingerprint = nil
+            next.plates?[index].resultLayerCount = nil
+        }
+        if changedPlates.contains(next.plateID) {
+            next.resultAsset = nil
+            next.resultFingerprint = nil
+            next.resultLayerCount = nil
+        }
+        return next
+    }
     func mesh(_ document: PrintProjectDocument) throws -> PrintMesh {
         if let objects = document.objects {
             let plateObjects = objects.filter { $0.plateID == document.plateID }
@@ -248,7 +392,9 @@ actor PrintProjectDisk {
     func resultURL(_ document: PrintProjectDocument) throws -> URL? {
         guard let name = document.resultAsset else { return nil }
         try validateAssetName(name)
-        let url = root.appendingPathComponent(name), data = try Data(contentsOf: root.appendingPathComponent(name), options: .mappedIfSafe)
+        let url = root.appendingPathComponent(name)
+        guard try exists(url) else { throw PrintError.invalidArtifact }
+        let data = try Data(contentsOf: url, options: .mappedIfSafe)
         guard data.count <= 128 * 1_024 * 1_024, name.hasPrefix(hash(data) + ".") else { throw PrintError.invalidArtifact }
         return url
     }
@@ -257,7 +403,42 @@ actor PrintProjectDisk {
 @MainActor @Observable final class PrintProjectSession {
     private static var sessions: [UUID: PrintProjectSession] = [:]
     static func requireIdleForDeletion(id: UUID) throws {
-        guard sessions[id]?.isBusy != true, sessions[id]?.isEditing != true else { throw PersonalFileActionError.busy }
+        guard sessions[id]?.isBusy != true, sessions[id]?.isEditing != true,
+              (sessions[id]?.activeDeliveries ?? 0) == 0 else { throw PersonalFileActionError.busy }
+    }
+
+    static func prepareForCADMove(id: UUID) throws {
+        guard !CADPrintAttachment.isAccessing(id) else { throw PersonalFileActionError.busy }
+        guard let session = sessions[id] else { return }
+        try session.releaseSavedSession()
+    }
+
+    private var activeDeliveries = 0
+    func beginDelivery() { activeDeliveries += 1 }
+    func finishDelivery() { activeDeliveries -= 1 }
+    private var retired = false
+    private var cadCheck: (@MainActor () -> Bool)?
+    var cadSourceNeedsUpdate: Bool { document.cadAttached == true && cadCheck?() != true }
+
+    func bindCAD(check: @escaping @MainActor () -> Bool) {
+        // Undoing a synchronization restores the old snapshot. It must not
+        // inherit the verification performed for its replacement.
+        let verified = document.sourceSnapshot
+        cadCheck = { [weak self] in check() && self?.document.sourceSnapshot == verified }
+    }
+
+    func synchronizeCAD(mesh: PrintMesh, source: PrintSourceSnapshot, validate: () throws -> Void) async throws {
+        guard !retired, !isBusy, !isEditing, activeDeliveries == 0 else { throw PrintError.busy }
+        isEditing = true
+        defer { isEditing = false }
+        let previous = document
+        let next = try await disk.installingCAD(mesh, source: source, into: applyingDraft())
+        try validate()
+        document = try await disk.commit(next, expectedRevision: previous.revision)
+        remember(previous)
+        try await refresh()
+        diagnostic = nil
+        try validate()
     }
 
     private static let service = PrintSlicingService(backend: NativePrintBackend())
@@ -292,7 +473,8 @@ actor PrintProjectDisk {
     /// Changes only after a newly sliced artifact is durably committed.
     /// A Bool can return to true within one UI update on a repeated slice.
     private(set) var completedSliceRevision: UInt64?
-    private(set) var result: URL?
+    private var storedResult: URL?
+    var result: URL? { retired || cadSourceNeedsUpdate ? nil : storedResult }
     private(set) var resultMatchesConfiguration = false
     var diagnostic: String?
     private(set) var isEditing = false
@@ -320,11 +502,20 @@ actor PrintProjectDisk {
         selectedObjectID = self.document.objects?.first?.id
     }
     static func open(id: UUID, directory: URL) async throws -> PrintProjectSession {
-        if let existing = sessions[id] { return existing }
+        if let existing = sessions[id] {
+            if existing.disk.root.standardizedFileURL.path == directory.standardizedFileURL.path { return existing }
+            try existing.releaseSavedSession()
+        }
         let disk = PrintProjectDisk(root: directory), document = try await disk.load()
         guard document.projectID == id else { throw PersonalContentError.invalidProject }
         let value = PrintProjectSession(document: document, disk: disk)
         try await value.refresh()
+        if let existing = sessions[id] {
+            guard existing.disk.root.standardizedFileURL.path == directory.standardizedFileURL.path else {
+                throw PersonalContentError.changedDocument
+            }
+            return existing
+        }
         sessions[id] = value; return value
     }
     /// Evict only the exact idle owner. A stale editor must not drop a newer
@@ -332,6 +523,8 @@ actor PrintProjectDisk {
     func releaseSavedSession() throws {
         guard Self.sessions[id] === self, !hasUnsavedSettings else { throw PersonalContentError.changedDocument }
         try Self.requireIdleForDeletion(id: id)
+        retired = true
+        cadCheck = nil
         Self.sessions.removeValue(forKey: id)
     }
     private func refresh() async throws {
@@ -339,8 +532,8 @@ actor PrintProjectDisk {
         resultMatchesConfiguration = false
         let activeMesh = objects.isEmpty ? nil : try await disk.mesh(document)
         triangleCount = activeMesh?.triangleCount ?? 0
-        result = try await disk.resultURL(document); completed = result != nil
-        if result != nil, let fingerprint = document.resultFingerprint, let activeMesh,
+        storedResult = try await disk.resultURL(document); completed = storedResult != nil
+        if storedResult != nil, let fingerprint = document.resultFingerprint, let activeMesh,
            Set(objects.map(\.toolID)).count == 1 {
             var job = document
             job.machine = plateMachine
@@ -384,7 +577,7 @@ actor PrintProjectDisk {
         } catch { diagnostic = error.localizedDescription }
     }
     func importModel(_ url: URL, expectedRevision: UInt64) async throws {
-        guard !isBusy, !isEditing, document.revision == expectedRevision else { throw PrintError.busy }
+        guard !retired, !isBusy, !isEditing, document.revision == expectedRevision else { throw PrintError.busy }
         guard (document.objects?.count ?? 0) < 200 else { throw PrintError.sizeLimit }
         isEditing = true; defer { isEditing = false }
         var next = try applyingDraft()
@@ -436,7 +629,7 @@ actor PrintProjectDisk {
     }
 
     func repairObject(_ id: UUID, expectedRevision: UInt64) async throws {
-        guard !isEditing, !isBusy, document.revision == expectedRevision,
+        guard !retired, !isEditing, !isBusy, document.revision == expectedRevision,
               let index = document.objects?.firstIndex(where: { $0.id == id && $0.plateID == document.plateID }),
               let object = document.objects?[index] else { throw PersonalContentError.changedDocument }
         isEditing = true
@@ -445,6 +638,7 @@ actor PrintProjectDisk {
         let asset = try await disk.repair(object.meshAsset)
         guard asset != object.meshAsset else { return }
         next.objects?[index].meshAsset = asset
+        next.objects?[index].cadPlacement?.repair = true
         next.meshAsset = next.objects?.first(where: { $0.plateID == next.plateID })?.meshAsset
         invalidate(&next, plateID: next.plateID)
         try Task.checkCancellation()
@@ -456,7 +650,7 @@ actor PrintProjectDisk {
     }
 
     func apply(_ edits: [PrintProjectEdit], expectedRevision: UInt64) async throws {
-        guard !isBusy, !isEditing, document.revision == expectedRevision else { throw PersonalContentError.changedDocument }
+        guard !retired, !isBusy, !isEditing, document.revision == expectedRevision else { throw PersonalContentError.changedDocument }
         guard (1...100).contains(edits.count) else { throw PrintError.sizeLimit }
         isEditing = true; defer { isEditing = false }
         var next = document
@@ -520,7 +714,7 @@ actor PrintProjectDisk {
                 case .duplicateObject:
                     guard (next.objects?.count ?? 0) < 200 else { throw PrintError.sizeLimit }
                     let moved = try Self.transform(try await disk.meshAsset(object.meshAsset), .translate(10, 10, 0))
-                    let copy = PrintObjectDocument(plateID: object.plateID, name: object.name + IDELanguageRunText.t(" 副本", " copy"), meshAsset: try await disk.storeMesh(moved), toolID: object.toolID)
+                    let copy = PrintObjectDocument(plateID: object.plateID, name: object.name + IDELanguageRunText.t(" 副本", " copy"), meshAsset: try await disk.storeMesh(moved), toolID: object.toolID, cadPlacement: object.cadPlacement)
                     next.objects?.append(copy); selection = copy.id
                 case .removeObject: next.objects?.remove(at: index)
                 case .moveObject:
@@ -537,6 +731,7 @@ actor PrintProjectDisk {
                     if edit.x != nil || edit.y != nil || edit.z != nil { mesh = try Self.transform(mesh, .translate(edit.x ?? 0, edit.y ?? 0, edit.z ?? 0)) }
                     if let degrees = edit.degrees { mesh = try Self.transform(mesh, .rotate(axis: edit.axis ?? 2, degrees: degrees)) }
                     if let scale = edit.scale { mesh = try Self.transform(mesh, .scale(scale)) }
+                    try next.objects?[index].cadPlacement?.record(edit)
                     next.objects?[index].meshAsset = try await disk.storeMesh(mesh)
                 default: break
                 }
@@ -563,7 +758,7 @@ actor PrintProjectDisk {
         machine = document.machine ?? .generic(for: preset)
     }
     func saveSettingsForClose() async throws {
-        guard !isBusy, !isEditing else { throw PrintError.busy }
+        guard !retired, !isBusy, !isEditing else { throw PrintError.busy }
         guard hasUnsavedSettings else { return }
         try await applyConfiguration(draftSettings, expectedRevision: document.revision)
     }
@@ -573,7 +768,7 @@ actor PrintProjectDisk {
     }
     func applyConfiguration(_ settings: PrintSettingsFile, expectedRevision: UInt64) async throws {
         let configuration = try settings.validated()
-        guard !isBusy, !isEditing, document.revision == expectedRevision else { throw PersonalContentError.changedDocument }
+        guard !retired, !isBusy, !isEditing, document.revision == expectedRevision else { throw PersonalContentError.changedDocument }
         let tools = Set(configuration.machine.tools.map(\.id))
         guard (document.objects ?? []).allSatisfy({ tools.contains($0.toolID) }) else {
             throw PrintError.invalidSetting(IDELanguageRunText.t("新配置缺少已分配的工具，请先调整模型的工具。", "Reassign objects before applying a profile that omits their tools."))
@@ -593,7 +788,7 @@ actor PrintProjectDisk {
     func undo() async { await restoreHistory(undoing: true) }
     func redo() async { await restoreHistory(undoing: false) }
     private func restoreHistory(undoing: Bool) async {
-        guard !isBusy, !isEditing, let stored = undoing ? undoDocuments.last : redoDocuments.last else { return }
+        guard !retired, !isBusy, !isEditing, let stored = undoing ? undoDocuments.last : redoDocuments.last else { return }
         isEditing = true; defer { isEditing = false }
         do {
             let previous = document; document = try await disk.commit(stored, expectedRevision: document.revision)
@@ -624,7 +819,12 @@ actor PrintProjectDisk {
         return defaults.merging(normalized) { _, explicit in explicit }
     }
     func slice(allPlates: Bool = false) {
-        guard !isBusy, !isEditing else { return }
+        guard !retired, !isBusy, !isEditing else { return }
+        guard !cadSourceNeedsUpdate else {
+            diagnostic = CADPrintAttachmentError.stale.localizedDescription
+            lastError = CADPrintAttachmentError.stale
+            return
+        }
         let active = populatedPlates.filter { $0.id == document.plateID }
         let queue = active + (allPlates ? populatedPlates.filter { $0.id != document.plateID } : [])
         guard !queue.isEmpty else { return }
@@ -658,6 +858,7 @@ actor PrintProjectDisk {
     /// Keep the editor on its selected plate. Each result is committed independently so
     /// a failure or cancellation cannot discard a previously completed plate.
     private func slicePlate(_ plate: PrintPlateDocument, settings: PrintSettingsFile, offset: Int, count: Int) async throws {
+        guard !cadSourceNeedsUpdate else { throw CADPrintAttachmentError.stale }
         let assigned = Set((document.objects ?? []).filter { $0.plateID == plate.id }.map(\.toolID))
         guard assigned.count == 1, let tool = assigned.first else {
             throw PrintError.invalidSetting(IDELanguageRunText.t("请将不同工具的模型分盘切片。", "Move objects that use different tools to separate plates."))
@@ -677,6 +878,7 @@ actor PrintProjectDisk {
             resultMatchesConfiguration = isSelected && result != nil && document.resultFingerprint == input.fingerprint
         }
         try Task.checkCancellation()
+        guard !cadSourceNeedsUpdate else { throw CADPrintAttachmentError.stale }
         let request = PrintRequest(identity: .init(projectID: id, plateID: plate.id, revision: document.revision), input: input)
         identity = request.identity
         progressTitle = IDELanguageRunText.t("正在分层", "Slicing layers")
@@ -690,6 +892,7 @@ actor PrintProjectDisk {
             }
         }
         try Task.checkCancellation()
+        guard !cadSourceNeedsUpdate else { throw CADPrintAttachmentError.stale }
         guard identity == artifact.identity, document.revision == request.identity.revision,
               artifact.inputFingerprint == input.fingerprint else { throw PrintError.staleResult }
         progressTitle = IDELanguageRunText.t("正在保存", "Saving")
@@ -698,13 +901,15 @@ actor PrintProjectDisk {
             plateResult: (plate.id, artifact.inputFingerprint, artifact.layerCount))
         if isSelected {
             resultMatchesConfiguration = false
-            result = try await disk.resultURL(document)
-            completed = result != nil; resultMatchesConfiguration = completed
+            storedResult = try await disk.resultURL(document)
+            completed = storedResult != nil; resultMatchesConfiguration = completed
         }
+        guard !cadSourceNeedsUpdate else { throw CADPrintAttachmentError.stale }
     }
 
     func exportConfiguration() async -> URL? {
         do {
+            guard !retired else { throw PersonalContentError.changedDocument }
             let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             let bytes = try encoder.encode(draftSettings.validated())
             guard bytes.count <= 512 * 1024 else { throw PrintError.sizeLimit }
@@ -718,7 +923,8 @@ actor PrintProjectDisk {
     }
     func cancel() { guard isBusy else { return }; isCancelling = true; operation?.cancel() }
     func sliceAndWait(allPlates: Bool = false) async throws -> URL {
-        guard !isBusy, !isEditing else { throw PrintError.busy }
+        guard !retired, !isBusy, !isEditing else { throw PrintError.busy }
+        guard !cadSourceNeedsUpdate else { throw CADPrintAttachmentError.stale }
         guard !objects.isEmpty else { throw PrintError.invalidMesh }; slice(allPlates: allPlates)
         await withTaskCancellationHandler { await operation?.value } onCancel: { Task { @MainActor in self.cancel() } }
         try Task.checkCancellation(); if let lastError { throw lastError }; guard completed, let result else { throw PrintError.invalidArtifact }; return result

@@ -11,6 +11,42 @@ import Testing
 @MainActor
 struct NativePrintingIntegrationTests {
     @Test
+    func importedPlainProgramsUseImmutableSnapshotsAndKeepCNCReadOnly() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("program-\(UUID())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("sample.GCODE")
+        let printData = Data("N1g90\nn2m83\nn3g1z.2f600\nn4g1x10e.5\nn5g1z.4\nn6g1x0e.5\n".utf8)
+        let cnc = "G21 G90\nG0 X0 Y0 Z2\nG1 X10 Y0 F120 (E9)\nM30\n"
+        try Data(cnc.utf8).write(to: file)
+        #expect(WorkspacePreviewContentProbe.containsExtruderMotion(printData))
+        #expect(!WorkspacePreviewContentProbe.containsExtruderMotion(Data(cnc.utf8)))
+        guard case .printing(let bytes) = try CADProgramPreview.load(url: file, sourceData: printData) else {
+            Issue.record("Workspace snapshot was replaced by the live file")
+            return
+        }
+        let preview = try PrintGCodePreview.read(bytes)
+        #expect(preview.layers.map(\.z) == [0.2, 0.4])
+        #expect(preview.summary.filamentMM == 1 && preview.summary.extrusionMoves == 2)
+        #expect(abs(preview.movementSeconds - 2.04) < 1e-6)
+        guard case .machining(let source) = try CADProgramPreview.load(url: file) else {
+            Issue.record("Milling source was misrouted to extrusion preview")
+            return
+        }
+        #expect(source == cnc)
+        let plain = root.appendingPathComponent("print.gco")
+        try printData.write(to: plain)
+        guard case .printing(let imported) = try CADProgramPreview.load(url: plain) else {
+            Issue.record("Imported plain print program was not previewable")
+            return
+        }
+        #expect(imported == printData)
+        #expect(try String(contentsOf: file, encoding: .utf8) == cnc)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).sorted() == ["print.gco", "sample.GCODE"])
+        #expect(throws: PrintError.self) { try CADProgramPreview.load(url: file, sourceData: Data()) }
+    }
+
+    @Test
     func configurationRoundTripAndRejectedEditPreserveTheProject() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("plate-profile-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }

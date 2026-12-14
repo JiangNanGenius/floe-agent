@@ -8,6 +8,7 @@ import FloeDiagramCore
 import FloeDiagramIntegration
 import FloeDiagramExchange
 import FloePrintCore
+import FloeCAD
 import FloeLaTeXCore
 import FloeBuildingProject
 
@@ -328,7 +329,7 @@ nonisolated struct PersonalLibraryTrashRestoreResult: Sendable {
                 // The owned journal was created only after preparation.
                 for record in plan.members {
                     switch record.kind {
-                    case .printing: try PrintProjectSession.requireIdleForDeletion(id: record.id)
+                    case .cad3D, .printing: try PrintProjectSession.requireIdleForDeletion(id: record.id)
                     case .manufacturing: try ManufacturingSessions.requireIdleForDeletion(id: record.id)
                     case .music: try MusicProjectSession.requireIdleForDeletion(id: record.id)
                     case .image, .drawing, .video: try MediaV2Session.requireIdleForDeletion(id: record.id)
@@ -458,7 +459,7 @@ nonisolated struct PersonalLibraryTrashRestoreResult: Sendable {
     static func supports(_ action: PersonalFileAction, kind: PersonalContentKind) -> Bool {
         switch action {
         case .move: [.document, .building, .cad2D, .cad3D, .biology, .latex, .electronics, .geography].contains(kind)
-        case .duplicate: [.document, .building, .printing, .latex, .electronics, .geography].contains(kind)
+        case .duplicate: [.document, .building, .cad3D, .printing, .latex, .electronics, .geography].contains(kind)
         case .share: [.document, .building, .diagram, .printing, .latex, .electronics, .geography].contains(kind)
         }
     }
@@ -506,7 +507,91 @@ nonisolated struct PersonalLibraryTrashRestoreResult: Sendable {
         return result
     }
 
+    /// Copies are built in the library's unpublished staging directory. Old
+    /// projects, assistant history and device receipts stay with their owner.
+    static func copyAsCAD(_ record: PersonalContentRecord, title: String, to folders: [String]) async throws -> PersonalContentRecord {
+        guard [.cad3D, .printing, .manufacturing].contains(record.kind) else { throw PersonalFileActionError.unsupported }
+        try begin(record.id); defer { active.remove(record.id) }
+        guard uses[record.id]?.isEmpty != false else { throw PersonalFileActionError.closeFirst }
+        let library = try await PersonalContentService.shared.library()
+        let source = try await library.resolve(record.id)
+        guard source.record.kind == record.kind, source.record.relativePath == record.relativePath else { throw PersonalFileActionError.changed }
+        switch record.kind {
+        case .cad3D: try PersonalCADSessions.prepareForLibraryMove(id: record.id, directory: source.url)
+        case .printing: try PrintProjectSession.prepareForCADMove(id: record.id)
+        case .manufacturing: try ManufacturingSessions.prepareForCADMove(directory: source.url.appendingPathComponent("Manufacturing"))
+        default: throw PersonalFileActionError.unsupported
+        }
+        let result = try await library.create(kind: .cad3D, title: title, in: folders) { directory, id in
+            try await prepareCADCopy(record, from: source.url, to: directory, title: title, id: id)
+            try await verifyLocation(record.id, expected: record.relativePath)
+            try Task.checkCancellation()
+        }
+        changed(result.id)
+        return result
+    }
+
+    private static func prepareCADCopy(_ record: PersonalContentRecord, from source: URL, to destination: URL,
+                                       title: String, id: UUID) async throws {
+        let target = destination.appendingPathComponent("Document.floecad")
+        let disk = PrintProjectDisk(root: source.appendingPathComponent("Printing"))
+        let frozen = try await disk.hasManifest() ? try await disk.load() : nil
+        guard frozen == nil || frozen?.projectID == record.id else { throw PersonalFileActionError.changed }
+        let printRoot = destination.appendingPathComponent("Printing")
+        var revision = "legacy"
+        if record.kind == .cad3D {
+            let original = try checkedChildDirectory("Document.floecad", under: source)
+            guard let before = await FloeCADDocument.storedIdentity(at: original) else { throw PersonalContentError.invalidProject }
+            try await files.copyCADPackage(original, to: target)
+            guard let copy = await FloeCADDocument.storedIdentity(at: target), copy == before,
+                  let after = await FloeCADDocument.storedIdentity(at: original), after == before else { throw PersonalFileActionError.changed }
+            revision = before.contentSHA256
+        } else {
+            let cad = try await FloeCADDocument.create(at: target, name: title)
+            defer { cad.close() }
+            if record.kind == .printing {
+                guard var setup = frozen, setup.cadAttached != true else { throw PersonalFileActionError.changed }
+                setup.cadAttached = true
+                setup.sourceSnapshot = nil
+                // A legacy plate has no durable parametric links. Promote one
+                // actual object to modelling and retain every other placement.
+                var objects = setup.objects ?? setup.meshAsset.map {
+                    [.init(plateID: setup.plateID, name: setup.meshName ?? title, meshAsset: $0)]
+                } ?? []
+                if let index = objects.firstIndex(where: { $0.plateID == setup.plateID }) ?? objects.indices.first {
+                    let mesh = try await disk.meshAsset(objects[index].meshAsset)
+                    let token = MeshImportCancellation()
+                    let plan = try await CADPrintGeometry.parse(mesh, fileName: "Model.stl", cancellation: token)
+                    guard try CADMeshImportService.applySingleMesh(plan, to: cad, cancellation: token).isOK,
+                          await cad.save().succeeded else { throw PersonalContentError.invalidProject }
+                    let capture = try await PrintProjectHandoff.captureCAD(cad, sourceID: "cad:" + id.uuidString,
+                        ownerID: id.uuidString, locator: "CAD/" + id.uuidString, sourceName: title,
+                        workspaceID: nil, conversationID: nil, accepted: nil)
+                    var blank = PrintProjectDocument(projectID: id)
+                    blank.cadAttached = true
+                    blank.plates = [.init(id: blank.plateID, name: "1")]
+                    let attached = try await PrintProjectDisk(root: printRoot).installingCAD(capture.mesh, source: capture.source, into: blank)
+                    setup.sourceSnapshot = attached.sourceSnapshot
+                    objects[index].cadPlacement = attached.objects?.first?.cadPlacement
+                }
+                setup.objects = objects
+                _ = try await copyEditablePrint(setup, from: disk, to: printRoot, newID: id, installedSource: true)
+                revision = "print:" + String(setup.revision)
+            }
+        }
+        if record.kind != .printing {
+            try await ManufacturingSessions.copySetup(from: source, to: destination, newID: id)
+            if let frozen {
+                guard frozen.cadAttached == true else { throw PersonalContentError.invalidProject }
+                _ = try await copyEditablePrint(frozen, from: disk, to: printRoot, newID: id)
+            }
+        }
+        if let frozen, try await disk.load().revision != frozen.revision { throw PersonalFileActionError.changed }
+        try writeCopyReceipt(directory: destination, source: record, newID: id, revision: revision)
+    }
+
     static func duplicate(_ selection: PersonalContentRecord, title: String, to folders: [String]) async throws -> PersonalContentRecord {
+        if selection.kind == .cad3D { return try await copyAsCAD(selection, title: title, to: folders) }
         guard supports(.duplicate, kind: selection.kind) else { throw PersonalFileActionError.unsupported }
         try begin(selection.id); defer { active.remove(selection.id) }
         let library = try await PersonalContentService.shared.library(), source = try await library.resolve(selection.id)
@@ -665,7 +750,7 @@ nonisolated struct PersonalLibraryTrashRestoreResult: Sendable {
         }
     }
 
-    private static func copyEditablePrint(_ frozen: PrintProjectDocument, from source: PrintProjectDisk, to root: URL, newID: UUID) async throws -> PrintProjectDocument {
+    private static func copyEditablePrint(_ frozen: PrintProjectDocument, from source: PrintProjectDisk, to root: URL, newID: UUID, installedSource: Bool = false) async throws -> PrintProjectDocument {
         let disk = PrintProjectDisk(root: root)
         let plates = frozen.plates ?? [.init(id: frozen.plateID, name: "Plate 1")]
         guard !plates.isEmpty, plates.count <= 32, Set(plates.map(\.id)).count == plates.count else { throw PrintError.invalidMesh }
@@ -691,12 +776,22 @@ nonisolated struct PersonalLibraryTrashRestoreResult: Sendable {
             objects[index].plateID = plate
             if rebase { objects[index].id = UUID() }
         }
-        if let provenance = frozen.sourceSnapshot {
-            try checkRegularAsset(provenance.geometryAsset, under: sourceRoot)
-            let mesh = try await source.meshAsset(provenance.geometryAsset)
-            if stored.insert(provenance.geometryAsset).inserted { bytes += mesh.positions.count * 4 }
-            guard bytes <= PersonalLibraryFileIO.maximumBytes,
-                  try await disk.storeMesh(mesh) == provenance.geometryAsset else { throw PrintError.invalidMesh }
+        if var provenance = frozen.sourceSnapshot {
+            if !installedSource {
+                for asset in [provenance.geometryAsset, provenance.initialPlacement?.geometryAsset].compactMap({ $0 }) {
+                    guard stored.insert(asset).inserted else { continue }
+                    try checkRegularAsset(asset, under: sourceRoot)
+                    let mesh = try await source.meshAsset(asset)
+                    bytes += mesh.positions.count * 4
+                    guard bytes <= PersonalLibraryFileIO.maximumBytes, try await disk.storeMesh(mesh) == asset else { throw PrintError.invalidMesh }
+                }
+            }
+            if rebase && frozen.cadAttached == true {
+                provenance.sourceDocumentID = "cad:" + newID.uuidString
+                provenance.sourceOwnerID = newID.uuidString
+                provenance.sourceLocator = "CAD/" + newID.uuidString
+                next.sourceSnapshot = provenance
+            }
         }
         next.objects = objects
         next.meshAsset = objects.first(where: { $0.plateID == next.plateID })?.meshAsset
@@ -740,6 +835,28 @@ nonisolated struct PersonalLibraryTrashRestoreResult: Sendable {
 
 private actor PersonalLibraryFileIO {
     nonisolated static let maximumBytes = 128 * 1_024 * 1_024
+    func copyCADPackage(_ root: URL, to destination: URL) throws {
+        var pending = [(root, destination, 0)], remaining = Self.maximumBytes, count = 0
+        let manager = FileManager.default
+        while let (directory, target, depth) = pending.popLast() {
+            guard depth <= 32 else { throw PersonalFileActionError.tooLarge }
+            try manager.createDirectory(at: target, withIntermediateDirectories: false)
+            for child in try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+                try Task.checkCancellation()
+                count += 1
+                let info = try child.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey, .isDirectoryKey, .fileSizeKey])
+                guard count <= 16_384, info.isSymbolicLink != true,
+                      child.standardizedFileURL.path == child.resolvingSymlinksInPath().path else { throw PersonalContentError.invalidProject }
+                let output = target.appendingPathComponent(child.lastPathComponent)
+                if info.isDirectory == true { pending.append((child, output, depth + 1)) }
+                else {
+                    guard info.isRegularFile == true, let size = info.fileSize, size <= remaining else { throw PersonalFileActionError.tooLarge }
+                    remaining -= size
+                    _ = try Self.copyBounded(child, to: output)
+                }
+            }
+        }
+    }
     func copyRegular(_ source: URL, to target: URL) throws -> String { try Self.copyBounded(source, to: target) }
     /// A bounded descriptor copy, not a path-recursive project clone. Original
     /// bytes stay intact; cancellation removes only our incomplete output.

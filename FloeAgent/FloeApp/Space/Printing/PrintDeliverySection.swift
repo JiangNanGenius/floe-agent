@@ -144,8 +144,9 @@ private extension PrinterReceipt.Phase {
         next.jobs.insert(job, at: 0)
         try persist(next)
         progress[job.id] = 0
+        session.beginDelivery()
         uploads[job.id] = Task {
-            defer { uploads[job.id] = nil; progress[job.id] = nil }
+            defer { session.finishDelivery(); uploads[job.id] = nil; progress[job.id] = nil }
             var updated = job
             do {
                 try await client.upload(job, from: url, validate: {

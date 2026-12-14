@@ -25,6 +25,7 @@ public struct ManufacturingWorkbenchView: View {
     @Environment(\.horizontalSizeClass) private var width
     @State private var showingIssue = false
     @State private var confirmingRestore = false
+    @State private var researchProblem: String?
     @State private var checkingSource = false
     @State private var sourceCheck: Task<Void,Never>?
     private var onClose: (() -> Void)?
@@ -86,10 +87,10 @@ public struct ManufacturingWorkbenchView: View {
                 }
                 Section {
                     Button(L("加工仿真","Simulate machining"),systemImage:"play.rectangle") { openSimulation() }
-                        .disabled(model.artifact == nil).accessibilityIdentifier("study.simulate.sidebar")
+                        .disabled(model.artifact == nil || model.requiresSourceUpdate).accessibilityIdentifier("study.simulate.sidebar")
                     if model.artifact == nil { Text(L("设置工序后生成刀路，再进入仿真。","Set up operations, generate toolpaths, then simulate.")).font(.caption).foregroundStyle(.secondary) }
                     Button(L("后处理与 G-code","Post process and G-code"),systemImage:"curlybraces") { editor = .ncPost }
-                        .disabled(model.artifact == nil).accessibilityIdentifier("study.postProcess")
+                        .disabled(model.artifact == nil || model.requiresSourceUpdate).accessibilityIdentifier("study.postProcess")
                 }
                 DisclosureGroup(L("详细工艺参数","Detailed process parameters")) { parameterSections }
                 if !hostedInCAD { DisclosureGroup(L("示例与专业研究","Examples and professional research")) {
@@ -107,9 +108,9 @@ public struct ManufacturingWorkbenchView: View {
                     Button(L("打开工艺单或结果","Open study or result"),systemImage:"folder") { importFile = true }.accessibilityIdentifier("study.import")
                 } }
                 if hostedInCAD { DisclosureGroup(L("机床与工程工具","Machine and engineering tools")) {
-                    Button(L("多主轴与多刀塔配置","Multi-spindle and multi-turret setup"),systemImage:"gearshape.2") { researchFile = nil; editor = .cell }.accessibilityIdentifier("research.cell")
-                    Button(L("虚拟机床配置","Virtual machine setup"),systemImage:"cube.transparent") { researchFile = nil; editor = .virtual }.accessibilityIdentifier("research.virtual")
-                    Button(L("材料与工程分析","Materials and engineering analysis"),systemImage:"function") { researchFile = nil; editor = .engineering }.accessibilityIdentifier("research.engineering")
+                    Button(L("多主轴与多刀塔配置","Multi-spindle and multi-turret setup"),systemImage:"gearshape.2") { openResearch(.manufacturingCell,editor:.cell) }.accessibilityIdentifier("research.cell")
+                    Button(L("虚拟机床配置","Virtual machine setup"),systemImage:"cube.transparent") { openResearch(.virtualMachine,editor:.virtual) }.accessibilityIdentifier("research.virtual")
+                    Button(L("材料与工程分析","Materials and engineering analysis"),systemImage:"function") { openResearch(.engineeringAnalysis,editor:.engineering) }.accessibilityIdentifier("research.engineering")
                     Text(L("这些工具各自保存机床或分析设置，不会替换当前 CAD 模型。","These tools save their own machine or analysis setup and do not replace the current CAD model.")).font(.footnote).foregroundStyle(.secondary)
                 } }
             }
@@ -144,7 +145,7 @@ public struct ManufacturingWorkbenchView: View {
                         Toggle(L("夹具","Fixtures"),isOn:$model.showFixtures).toggleStyle(.button)
                     }
                     Spacer()
-                    Button(L("加工仿真","Simulate machining"),systemImage:"play.rectangle") { openSimulation() }.disabled(model.artifact == nil || model.isBusy).accessibilityIdentifier("study.simulate")
+                    Button(L("加工仿真","Simulate machining"),systemImage:"play.rectangle") { openSimulation() }.disabled(model.artifact == nil || model.isBusy || model.requiresSourceUpdate).accessibilityIdentifier("study.simulate")
                 }.frame(minHeight:44).padding(.horizontal,16).background(.bar)
                 if visibilityBeforeExpansion == nil {
                     Divider()
@@ -206,11 +207,11 @@ public struct ManufacturingWorkbenchView: View {
                         Button(L("取消","Cancel"),systemImage:"stop.circle") { model.cancel() }.accessibilityIdentifier("study.cancel")
                     } else {
                         Button(checkingSource ? L("正在检查模型","Checking model") : L("生成刀路","Generate toolpaths"),systemImage:"point.topleft.down.to.point.bottomright.curvepath",action:calculate)
-                            .disabled(checkingSource).buttonStyle(.borderedProminent).accessibilityIdentifier("study.calculate")
+                            .disabled(checkingSource || model.requiresSourceUpdate).buttonStyle(.borderedProminent).accessibilityIdentifier("study.calculate")
                     }
                     Menu {
                         Button(L("刀具与工序","Tools and operations"),systemImage:"list.bullet.rectangle") { editor = .cam }.disabled(model.isBusy).accessibilityIdentifier("study.cam")
-                        Button(L("生成 G-code","Generate G-code"),systemImage:"curlybraces") { editor = .ncPost }.disabled(model.artifact == nil || model.isBusy).accessibilityIdentifier("study.gcode")
+                        Button(L("生成 G-code","Generate G-code"),systemImage:"curlybraces") { editor = .ncPost }.disabled(model.artifact == nil || model.isBusy || model.requiresSourceUpdate).accessibilityIdentifier("study.gcode")
                         Button(L("打开 G-code 轨迹","Open G-code trajectory"),systemImage:"point.topleft.down.to.point.bottomright.curvepath") { ncRequest = .init(file:nil) }.accessibilityIdentifier("study.nc")
                         Button(L("机床与坐标系","Machine and coordinates")) { editor = .machine }.disabled(model.isBusy)
                         Button(L("毛坯与装夹","Stock and fixtures")) { openStockEditor() }.disabled(model.isBusy)
@@ -222,9 +223,15 @@ public struct ManufacturingWorkbenchView: View {
             }
             .navigationDestination(item:researchEditor) { item in
                 switch item {
-                case .cell: ManufacturingCellWorkbenchView(project:.demonstration(),directory:model.directory.appendingPathComponent("cell"),initialFile:researchFile,embedded:true,sessions:model.researchSessions)
-                case .virtual: VirtualMachineWorkbenchView(project:.demonstration(),directory:model.directory.appendingPathComponent("virtual"),initialFile:researchFile,embedded:true,sessions:model.researchSessions)
-                case .engineering: EngineeringWorkbenchView(directory:model.directory.appendingPathComponent("engineering"),initialFile:researchFile,embedded:true,sessions:model.researchSessions)
+                case .cell: ManufacturingCellWorkbenchView(project:.demonstration(),directory:model.directory.appendingPathComponent("cell"),initialFile:researchFile,embedded:true,sessions:model.researchSessions,
+                    onClose:hostedInCAD ? { finishResearch(.manufacturingCell,assistant:false) } : nil,
+                    onAssistant:onAssistant == nil ? nil : { finishResearch(.manufacturingCell,assistant:true) })
+                case .virtual: VirtualMachineWorkbenchView(project:.demonstration(),directory:model.directory.appendingPathComponent("virtual"),initialFile:researchFile,embedded:true,sessions:model.researchSessions,
+                    onClose:hostedInCAD ? { finishResearch(.virtualMachine,assistant:false) } : nil,
+                    onAssistant:onAssistant == nil ? nil : { finishResearch(.virtualMachine,assistant:true) })
+                case .engineering: EngineeringWorkbenchView(directory:model.directory.appendingPathComponent("engineering"),initialFile:researchFile,embedded:true,sessions:model.researchSessions,
+                    onClose:hostedInCAD ? { finishResearch(.engineeringAnalysis,assistant:false) } : nil,
+                    onAssistant:onAssistant == nil ? nil : { finishResearch(.engineeringAnalysis,assistant:true) })
                 default: EmptyView()
                 }
             }
@@ -242,6 +249,9 @@ public struct ManufacturingWorkbenchView: View {
                 .accessibilityIdentifier("stock.inspector")
             }
         }
+        .alert(L("无法完成操作","Unable to complete"),isPresented:Binding(get:{ researchProblem != nil },set:{ if !$0 { researchProblem = nil } })) {
+            Button(L("关闭","Close"),role:.cancel) {}
+        } message: { Text(researchProblem ?? "") }
         .alert(L("问题详情","Issue details"),isPresented:$showingIssue) {
             Button(L("关闭","Close"),role:.cancel) {}
         } message: { Text(model.diagnostic) }
@@ -266,6 +276,12 @@ public struct ManufacturingWorkbenchView: View {
             if !model.isBusy { do { try model.saveDraft() } catch { model.report(error) } }
         }
         .onChange(of:model.generation) { _,_ in exportItem = nil }
+        .onChange(of:model.requiresSourceUpdate) { _,stale in
+            if stale {
+                exportItem = nil; camPreview = nil; playing = false
+                if editor == .ncPost { editor = nil }
+            }
+        }
         .onOpenURL { loadDocument($0) }
         .onDisappear { sourceCheck?.cancel(); sourceCheck = nil; checkingSource = false }
         .fileImporter(isPresented:$importFile,allowedContentTypes:[.json,.data]) { outcome in
@@ -320,7 +336,10 @@ public struct ManufacturingWorkbenchView: View {
     }
     private var workflow: some View {
         VStack(alignment:.leading,spacing:8) {
-            if checkingSource {
+            if model.requiresSourceUpdate && !model.isBusy {
+                Label(L("可以编辑设置。请先返回加工首页同步模型，再生成、仿真或导出刀路。","You can edit the setup. Update the model in Machining before generating, simulating or exporting toolpaths."),systemImage:"exclamationmark.triangle")
+                    .font(.footnote).foregroundStyle(.orange)
+            } else if checkingSource {
                 ProgressView(L("正在核对工件","Checking the workpiece"))
             } else if model.isBusy {
                 ProgressView(value:model.progress) {
@@ -361,18 +380,39 @@ public struct ManufacturingWorkbenchView: View {
     }
     @ViewBuilder private var resultActions: some View {
         Button(L("保存结果","Save result"),systemImage:"square.and.arrow.down") { withCurrentSource { model.save() } }
-            .disabled(model.artifact == nil || model.isBusy).accessibilityIdentifier("study.save")
+            .disabled(model.artifact == nil || model.isBusy || model.requiresSourceUpdate).accessibilityIdentifier("study.save")
         Button(L("重新打开","Reopen"),systemImage:"arrow.clockwise") {
             if model.artifact == nil { confirmingRestore = true } else { withCurrentSource { model.reopen() } }
-        }.disabled(model.isBusy).accessibilityIdentifier("study.reopen")
+        }.disabled(model.isBusy || model.requiresSourceUpdate).accessibilityIdentifier("study.reopen")
         Button(L("导出工艺单","Export process sheet")) {
             withCurrentSource { exportItem = .init(url:try model.exportStudy()) }
-        }.disabled(model.isBusy).accessibilityIdentifier("study.exportInput")
+        }.disabled(model.isBusy || model.requiresSourceUpdate).accessibilityIdentifier("study.exportInput")
         Button(L("导出加工项目","Export machining project")) {
             withCurrentSource { exportItem = .init(url:try model.exportResult()) }
-        }.disabled(model.artifact == nil || model.isBusy).accessibilityIdentifier("study.exportResult")
-        Button(L("导出余料 STL","Export remaining stock STL")) { export(stl:true) }.disabled(model.artifact == nil || model.isBusy).accessibilityIdentifier("study.exportSTL")
-        Button(L("导出刀路","Export toolpath")) { export(stl:false) }.disabled(model.artifact == nil || model.isBusy).accessibilityIdentifier("study.exportPath")
+        }.disabled(model.artifact == nil || model.isBusy || model.requiresSourceUpdate).accessibilityIdentifier("study.exportResult")
+        Button(L("导出余料 STL","Export remaining stock STL")) { export(stl:true) }.disabled(model.artifact == nil || model.isBusy || model.requiresSourceUpdate).accessibilityIdentifier("study.exportSTL")
+        Button(L("导出刀路","Export toolpath")) { export(stl:false) }.disabled(model.artifact == nil || model.isBusy || model.requiresSourceUpdate).accessibilityIdentifier("study.exportPath")
+    }
+
+    private func openResearch(_ family:ManufacturingResearchFamily,editor route:EditorSheet) {
+        guard !checkingSource else { return }
+        researchFile = nil
+        guard let prepare = model.prepareResearch else { editor = route; return }
+        checkingSource = true
+        sourceCheck = Task { @MainActor in
+            defer { if !Task.isCancelled { checkingSource = false; sourceCheck = nil } }
+            do {
+                try await prepare(family)
+                try Task.checkCancellation()
+                editor = route
+            } catch { if !Task.isCancelled { researchProblem = error.localizedDescription } }
+        }
+    }
+    private func finishResearch(_ family:ManufacturingResearchFamily,assistant:Bool) {
+        do {
+            try model.researchSessions.saveForExit(family)
+            if assistant { onAssistant?() } else { editor = nil }
+        } catch { researchProblem = error.localizedDescription }
     }
 
     private func withCurrentSource(_ action: @escaping @MainActor () throws -> Void) {

@@ -10,7 +10,7 @@ import FloePrintCore
 
 /// Provenance only: none of these identifiers/locators grants file access.
 /// The printable geometry is an independent content-addressed .mesh asset.
-nonisolated struct PrintSourceSnapshot: Codable, Sendable {
+nonisolated struct PrintSourceSnapshot: Codable, Sendable, Equatable {
     enum Kind: String, Codable, Sendable { case file, cad }
     var kind: Kind
     var sourceDocumentID: String
@@ -36,6 +36,7 @@ nonisolated struct PrintSourceSnapshot: Codable, Sendable {
     var includedBodyIDs: [UUID] = []
     var includedInstanceIDs: [UUID] = []
     var acceptedPartialGeometry = false
+    var cadPartialSHA256: String?
     var excludedObjectCount = 0
     var formatLoss: [String] = []
 
@@ -50,6 +51,10 @@ nonisolated struct PrintSourceSnapshot: Codable, Sendable {
               includedBodyIDs.count <= 512, includedInstanceIDs.count <= 512,
               excludedObjectCount >= 0, excludedObjectCount <= 512,
               formatLoss.count <= 16, formatLoss.allSatisfy({ $0.utf8.count <= 2_048 }) else { throw PrintError.invalidMesh }
+        if let cadPartialSHA256 {
+            guard acceptedPartialGeometry, cadPartialSHA256.count == 64,
+                  cadPartialSHA256.allSatisfy(\.isHexDigit) else { throw PrintError.invalidMesh }
+        }
         if let sourceContentSHA256 {
             guard sourceContentSHA256.count == 64, sourceContentSHA256.allSatisfy(\.isHexDigit) else { throw PrintError.invalidMesh }
         }
@@ -200,16 +205,20 @@ private nonisolated enum PrintHandoffGeometry: Sendable {
         }
     }
 
-    private static func captureCAD(_ document: FloeCADDocument, sourceID: String, ownerID: String,
+    static func captureCAD(_ document: FloeCADDocument, sourceID: String, ownerID: String,
                                    locator: String, sourceName: String, workspaceID: UUID?, conversationID: UUID?,
-                                   accepted: CADExchangeCoverage?) async throws -> (mesh: PrintMesh, source: PrintSourceSnapshot, coverage: CADExchangeCoverage) {
+                                   accepted: CADExchangeCoverage?, inspectingAcceptedPartial: Bool = false) async throws -> (mesh: PrintMesh, source: PrintSourceSnapshot, coverage: CADExchangeCoverage) {
         guard !document.isClosed else { throw PrintHandoffError.sourceChanged }
         if let accepted { try checkCAD(document, coverage: accepted) }
         let revision = document.revision, changeCount = document.exchangeChangeCount, content = document.contentSHA256
         let outcome = document.nativePrintGeometrySnapshot(expectedRevision: revision, expectedChangeCount: changeCount,
-            expectedContentSHA256: content, acceptPartial: accepted != nil)
+            expectedContentSHA256: content, acceptPartial: accepted != nil || inspectingAcceptedPartial)
         switch outcome {
         case let .success(data, _, coverage):
+            if let accepted {
+                guard accepted.scope == coverage.scope, accepted.items == coverage.items,
+                      accepted.format == coverage.format else { throw PrintHandoffError.sourceChanged }
+            }
             guard data.count <= PrintSourceFileReader.maximumBytes, coverage.includedCount > 0 else { throw PrintHandoffError.emptyGeometry }
             let mesh = try await meshSnapshot(data)
             var source = PrintSourceSnapshot(kind: .cad, sourceDocumentID: sourceID, sourceOwnerID: ownerID,
@@ -222,6 +231,13 @@ private nonisolated enum PrintHandoffGeometry: Sendable {
             source.includedBodyIDs = Array(Set(coverage.items.filter(\.included).map(\.bodyID))).sorted { $0.uuidString < $1.uuidString }
             source.includedInstanceIDs = coverage.items.filter(\.included).compactMap(\.instanceID)
             source.acceptedPartialGeometry = coverage.acceptedPartial
+            if coverage.acceptedPartial {
+                // A new exclusion or material warning needs its own confirmation,
+                // even if the geometry that remains printable is byte-identical.
+                let affected = coverage.items.filter { !$0.included || !$0.materialWarnings.isEmpty }
+                let rows = affected.map { [$0.bodyID.uuidString, $0.instanceID?.uuidString ?? "", $0.reason ?? ""] + $0.materialWarnings.sorted() }
+                source.cadPartialSHA256 = hash(try JSONEncoder().encode(rows))
+            }
             source.excludedObjectCount = coverage.excludedCount
             source.formatLoss = coverage.formatLoss
             try checkCAD(document, coverage: coverage)
@@ -363,6 +379,134 @@ private nonisolated enum PrintHandoffGeometry: Sendable {
         return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
     }
     private nonisolated static func hash(_ bytes: Data) -> String { SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined() }
+}
+
+nonisolated enum CADPrintAttachmentError: LocalizedError {
+    case unmatched, stale
+
+    var errorDescription: String? {
+        switch self {
+        case .unmatched: IDELanguageRunText.t("无法匹配原来的 CAD 模型。请检查排盘或撤销删除，现有模型已保留。",
+            "Couldn’t match the linked CAD model. Check the layout or undo the deletion. Existing objects were kept.")
+        case .stale: IDELanguageRunText.t("CAD 模型已更改，请先同步再切片。", "The CAD model changed. Sync it before slicing.")
+        }
+    }
+}
+
+/// The caller resolves both the live CAD owner and its authorized Printing
+/// directory. Inspection never creates a manifest, accepts a new partial
+/// export, or updates a layout on disk.
+@MainActor enum CADPrintAttachment {
+    private static var accessing = Set<UUID>()
+    static func isAccessing(_ id: UUID) -> Bool { accessing.contains(id) }
+
+    static func open(document: FloeCADDocument, id: UUID, directory: URL,
+                     synchronize: Bool = false, acceptedCoverage: CADExchangeCoverage? = nil) async throws -> PrintProjectSession {
+        guard let session = try await resolve(document, id: id, directory: directory, create: true,
+                                              synchronize: synchronize, accepted: acceptedCoverage) else {
+            throw PersonalContentError.invalidProject
+        }
+        return session
+    }
+
+    static func inspect(document: FloeCADDocument, id: UUID, directory: URL) async throws -> PrintProjectSession? {
+        try await resolve(document, id: id, directory: directory, create: false, synchronize: false, accepted: nil)
+    }
+
+    private static func resolve(_ document: FloeCADDocument, id: UUID, directory: URL, create: Bool,
+                                synchronize: Bool, accepted: CADExchangeCoverage?) async throws -> PrintProjectSession? {
+        guard !document.isClosed else { throw PrintHandoffError.sourceChanged }
+        guard accessing.insert(id).inserted else { throw PersonalFileActionError.busy }
+        defer { accessing.remove(id) }
+        try Task.checkCancellation()
+        let disk = PrintProjectDisk(root: directory)
+        let existing: PrintProjectSession?
+        if try await disk.hasManifest() {
+            let session = try await PrintProjectSession.open(id: id, directory: directory)
+            guard session.document.cadAttached == true else { throw CADPrintAttachmentError.unmatched }
+            existing = session
+        } else {
+            guard create else { return nil }
+            existing = nil
+        }
+
+        let changes = document.exchangeChangeCount
+        let saved = document.contentSHA256
+        let revision = document.revision
+        func validate() throws {
+            try Task.checkCancellation()
+            guard !document.isClosed, document.exchangeChangeCount == changes,
+                  document.contentSHA256 == saved, document.revision == revision else {
+                throw PrintHandoffError.sourceChanged
+            }
+        }
+        func bind(_ session: PrintProjectSession, matches: Bool) {
+            session.bindCAD { [weak document] in
+                guard let document, !document.isClosed else { return false }
+                return matches && document.exchangeChangeCount == changes
+            }
+        }
+
+        let previous = existing?.document.sourceSnapshot
+        let readOnly = existing != nil && !synchronize
+        let captured: (mesh: PrintMesh, source: PrintSourceSnapshot, coverage: CADExchangeCoverage)?
+        do {
+            captured = try await PrintProjectHandoff.captureCAD(document, sourceID: "cad:" + id.uuidString,
+                ownerID: id.uuidString, locator: "CAD/" + id.uuidString, sourceName: String(document.name.prefix(160)),
+                workspaceID: nil, conversationID: nil, accepted: readOnly ? nil : accepted,
+                inspectingAcceptedPartial: readOnly && previous?.acceptedPartialGeometry == true)
+        } catch let error as CADDocumentError where error.code == "empty_selection" {
+            captured = nil
+        } catch {
+            try validate()
+            guard readOnly, let existing else { throw error }
+            // Deleted/unsupported geometry still permits inspecting old plates.
+            bind(existing, matches: false)
+            return existing
+        }
+        try validate()
+        if let existing {
+            let matches: Bool
+            if let captured, let previous {
+                let digest = await disk.geometryDigest(captured.mesh)
+                try validate()
+                matches = previous.kind == .cad && previous.geometrySHA256 == digest &&
+                    previous.cadScope == captured.source.cadScope &&
+                    previous.includedBodyIDs == captured.source.includedBodyIDs &&
+                    previous.includedInstanceIDs == captured.source.includedInstanceIDs &&
+                    previous.acceptedPartialGeometry == captured.source.acceptedPartialGeometry &&
+                    previous.cadPartialSHA256 == captured.source.cadPartialSHA256 &&
+                    previous.excludedObjectCount == captured.source.excludedObjectCount
+            } else {
+                matches = captured == nil && previous == nil
+            }
+            guard existing.document.sourceSnapshot == previous else { throw PersonalContentError.changedDocument }
+            bind(existing, matches: matches)
+            if synchronize && !matches {
+                guard let captured else { throw PrintHandoffError.emptyGeometry }
+                try await existing.synchronizeCAD(mesh: captured.mesh, source: captured.source, validate: validate)
+                bind(existing, matches: true)
+            }
+            return existing
+        }
+
+        var initial = PrintProjectDocument(projectID: id)
+        initial.cadAttached = true
+        initial.plates = [.init(id: initial.plateID, name: IDELanguageRunText.t("盘 1", "Plate 1"))]
+        initial.objects = []
+        if let captured {
+            initial = try await disk.installingCAD(captured.mesh, source: captured.source, into: initial)
+        }
+        try validate()
+        try await disk.create(initial)
+        let created = try await PrintProjectSession.open(id: id, directory: directory)
+        try validate()
+        guard created.document.cadAttached == true, created.document.sourceSnapshot == initial.sourceSnapshot else {
+            throw PersonalContentError.changedDocument
+        }
+        bind(created, matches: true)
+        return created
+    }
 }
 
 private nonisolated struct PrintSourceFileData: Sendable {

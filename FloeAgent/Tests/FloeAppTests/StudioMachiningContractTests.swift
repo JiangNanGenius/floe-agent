@@ -343,7 +343,61 @@ import FloeTestSupport
         }
     }
 
-    @Test func approvedPrintPreparationReplaysItsEditedChildAndKeepsOtherTasksOut() async throws {
+    private final class Resources {}
+
+    @Test func direct3MFImportAndDuplicateKeepOneIndependentCADOwner() async throws {
+        let service = PersonalContentService.shared
+        let library = try await service.library()
+        let fixture = try #require(Bundle(for:Resources.self).url(forResource:"bambu-cube",withExtension:"3mf"))
+        let name = "Plate " + UUID().uuidString
+        let original = try await service.importFile(fixture,folders:[])
+        let record = try await PersonalCADImport.open(record:original,title:name,unitScale:nil,cancellation:MeshImportCancellation())
+        let src = try await library.resolve(record.id)
+        let model = try await PersonalCADSessions.open(id:record.id,directory:src.url)
+        defer { if !model.isClosed { model.close() } }
+        let session = try await CADPrintAttachment.open(document:model,id:record.id,directory:src.url.appendingPathComponent("Printing"))
+        #expect(session.document.objects?.count == 1)
+        #expect(!session.cadSourceNeedsUpdate)
+        let provenance = try #require(session.document.sourceSnapshot)
+        let before = try Data(contentsOf:src.url.appendingPathComponent("Printing/print.json"))
+        model.close()
+        let clone = try await PersonalLibraryFileActions.duplicate(record,title:name+" copy",to:[])
+        #expect(clone.id != record.id && clone.kind == .cad3D)
+        let dst = try await library.resolve(clone.id)
+        let copied = try await PersonalCADSessions.open(id:clone.id,directory:dst.url)
+        defer { copied.close() }
+        let printCopy = try #require(try await CADPrintAttachment.inspect(document:copied,id:clone.id,directory:dst.url.appendingPathComponent("Printing")))
+        #expect(printCopy.document.sourceSnapshot?.sourceOwnerID == clone.id.uuidString)
+        #expect(printCopy.document.sourceSnapshot?.geometrySHA256 == provenance.geometrySHA256)
+        #expect(!printCopy.cadSourceNeedsUpdate)
+        try await printCopy.apply([.init(action:.addPlate)],expectedRevision:printCopy.document.revision)
+        #expect(try Data(contentsOf:src.url.appendingPathComponent("Printing/print.json")) == before)
+        let sourceFile = try await service.originalFile(original.id)
+        #expect(try Data(contentsOf:sourceFile) == Data(contentsOf:fixture))
+    }
+
+    @Test func saveOldPrintingAsCADPreservesGeometryAndSettingsWithoutTouchingOriginal() async throws {
+        let service = PersonalContentService.shared
+        let library = try await service.library()
+        let legacy = try await service.create(kind:.printing,title:"Legacy "+UUID().uuidString)
+        let source = try await library.resolve(legacy.id)
+        let root = source.url.appendingPathComponent("Printing")
+        let old = try await PrintProjectSession.open(id:legacy.id,directory:root)
+        try await old.apply([.init(action:.addCube), .init(action:.settings,layerHeight:0.25)],expectedRevision:old.document.revision)
+        let before = try Data(contentsOf:root.appendingPathComponent("print.json"))
+        let saved = try await PersonalLibraryFileActions.copyAsCAD(legacy,title:legacy.title+" CAD",to:[])
+        let dst = try await library.resolve(saved.id)
+        let cad = try await PersonalCADSessions.open(id:saved.id,directory:dst.url)
+        defer { cad.close() }
+        let attached = try #require(try await CADPrintAttachment.inspect(document:cad,id:saved.id,directory:dst.url.appendingPathComponent("Printing")))
+        #expect(!attached.cadSourceNeedsUpdate)
+        #expect(attached.document.layerHeight == 0.25 && attached.document.objects?.count == 1)
+        #expect(attached.document.objects?.first?.cadPlacement != nil)
+        #expect(attached.document.resultAsset == nil)
+        #expect(try Data(contentsOf:root.appendingPathComponent("print.json")) == before)
+    }
+
+    @Test func approvedPrintPreparationReplaysInSameCADAndKeepsOtherTasksOut() async throws {
         try await withContexts { owner,other in
             var context = owner
             let id = try await createCAD(context),library = try await PersonalContentService.shared.library()
@@ -365,9 +419,13 @@ import FloeTestSupport
             let record = try #require(prepared["record"] as? [String:Any])
             let childText = try #require(record["id"] as? String)
             let childID = try #require(UUID(uuidString:childText))
-            #expect(childID != id)
-            let child = try await inspect(childID,context,tool:"studio.read")
-            let childDocument = try JSONDecoder().decode(PrintProjectDocument.self,from:JSONSerialization.data(withJSONObject:child.state))
+            #expect(childID == id)
+            let read:[String:Any] = ["projectID":id.uuidString,"action":"print.inspect"]
+            let child = try json(try await invoke("studio.machining",read,context))
+            #expect(child["needsUpdate"] as? Bool == false)
+            let state = try #require(child["stateJSON"] as? String)
+            let childDocument = try JSONDecoder().decode(PrintProjectDocument.self,from:Data(state.utf8))
+            #expect(childDocument.cadAttached == true)
             #expect(childDocument.sourceSnapshot?.sourceOwnerID == id.uuidString)
             #expect(childDocument.sourceSnapshot?.kind == .cad)
             #expect(childDocument.sourceSnapshot?.includedBodyIDs.count == 1)
@@ -395,11 +453,19 @@ import FloeTestSupport
             _ = try PrintInput(mesh:placedMesh,preset:childDocument.preset)
             #expect(childDocument.objects?.count == 1 && childDocument.meshAsset != nil)
             #expect(!FileManager.default.fileExists(atPath:location.url.appendingPathComponent("Manufacturing/draft.json").path))
-            context.toolCallID = "edit-returned-print-child"
-            _ = try await invoke("studio.edit",["projectID":childID.uuidString,"expectedRevision":child.revision,
-                "operationsJSON":"[{\"action\":\"settings\",\"layerHeight\":0.25}]"],context)
-            context.toolCallID = "slice-returned-print-child"
-            let sliced = try json(try await invoke("studio.run",["projectID":childID.uuidString,"action":"slice"],context))
+            context.toolCallID = "edit-attached-print"
+            let initial = try #require(child["printRevision"] as? String)
+            let edit:[String:Any] = ["projectID":id.uuidString,"expectedRevision":source.revision,
+                "action":"print.edit","printRevision":initial,"editsJSON":"[{\"action\":\"settings\",\"layerHeight\":0.25}]"]
+            let updated = try json(try await invoke("studio.machining",edit,context))
+            let current = try #require(updated["printRevision"] as? String)
+            #expect(initial != current)
+            context.toolCallID = "stale-print-edit"
+            do { _ = try await invoke("studio.machining",edit,context);Issue.record("Accepted stale layout") }
+            catch PersonalContentError.changedDocument {}
+            context.toolCallID = "slice-attached-print"
+            let sliced = try json(try await invoke("studio.machining",["projectID":id.uuidString,"expectedRevision":source.revision,
+                "action":"print.slice","printRevision":current],context))
             let saved = try await disk.load()
             #expect(saved.layerHeight == 0.25 && saved.resultLayerCount == 8)
             #expect(try await disk.mesh(saved).sha256 == placement.geometrySHA256)
@@ -424,6 +490,8 @@ import FloeTestSupport
             do { _ = try await invoke("studio.machining",different,approved);Issue.record("An approved call was rebound to another print intent") }
             catch PersonalContentError.changedDocument {}
             #expect(try Data(contentsOf:printing.appendingPathComponent("print.json")) == beforeReplay)
+            await expectForeignDenial("studio.machining",read,other)
+            await expectForeignDenial("studio.machining",edit,other)
             await expectForeignDenial("studio.read",["projectID":childID.uuidString],other)
             await expectForeignDenial("studio.edit",["projectID":childID.uuidString,"expectedRevision":String(saved.revision),
                 "operationsJSON":"[{\"action\":\"settings\",\"layerHeight\":0.5}]"],other)

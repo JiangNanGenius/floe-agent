@@ -38,6 +38,8 @@ struct FloeCADHostChrome: ViewModifier {
     var externalCoverPresented = false
     var manufacturingAvailable = true
     var onPreparePrint: (() -> Void)? = nil
+    var onImportProgram: (() -> Void)? = nil
+    @State private var programAfterFullscreen = false
 
     @State private var filePresentation = CADFilePresentationLease()
     @State private var saving = false
@@ -98,6 +100,7 @@ struct FloeCADHostChrome: ViewModifier {
                 CADBuildingWorkspaceView(document:document,root:workspaceRoot,workspaceID:workspaceID,conversationID:conversationID)
             }
             .fullScreenCover(isPresented: $fullScreen, onDismiss: {
+                if programAfterFullscreen { programAfterFullscreen = false; onImportProgram?() }
                 if printAfterFullscreen { printAfterFullscreen = false; onPreparePrint?() }
             }) {
                 NavigationStack {
@@ -111,7 +114,8 @@ struct FloeCADHostChrome: ViewModifier {
                         .modifier(CADLibrarySketchImportEntry(document: document, onCoverChange: { libraryCovered = $0 }))
                         .modifier(CADManufacturingEntry(document: document,
                             available: manufacturingAvailable, offered: onPreparePrint != nil,
-                            onPreparePrint: { printAfterFullscreen = true; fullScreen = false }))
+                            onPreparePrint: { printAfterFullscreen = true; fullScreen = false },
+                            onImportProgram: { programAfterFullscreen = true; fullScreen = false }))
                         .navigationTitle(document.name)
                         .navigationBarTitleDisplayMode(.inline)
                         .modifier(CADOfflineRenderEntry(document:document,root:workspaceRoot,workspaceID:workspaceID,conversationID:conversationID))

@@ -19,9 +19,11 @@ public struct EngineeringWorkbenchView:View {
     private enum SetupSheet:String,Identifiable { case complete;var id:String { rawValue } }
     private let initialFile:URL?
     private let embedded:Bool
+    private let onClose:(() -> Void)?
+    private let onAssistant:(() -> Void)?
     @State private var didLoadInitialFile = false
     @State private var lastInitialFile:URL?
-    public init(directory:URL,initialFile:URL? = nil,embedded:Bool = false,sessions:ManufacturingResearchSessions? = nil) { self.initialFile = initialFile;self.embedded = embedded;_model = State(initialValue:sessions?.engineering() ?? EngineeringWorkbenchModel(directory:directory)) }
+    public init(directory:URL,initialFile:URL? = nil,embedded:Bool = false,sessions:ManufacturingResearchSessions? = nil,onClose:(() -> Void)? = nil,onAssistant:(() -> Void)? = nil) { self.onClose = onClose; self.onAssistant = onAssistant; self.initialFile = initialFile;self.embedded = embedded;_model = State(initialValue:sessions?.engineering() ?? EngineeringWorkbenchModel(directory:directory)) }
     public var body:some View {
         Group {
             if embedded { workbenchContent }
@@ -71,7 +73,15 @@ public struct EngineeringWorkbenchView:View {
             .navigationTitle(L("材料与工程分析","Materials and engineering analysis"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement:.confirmationAction) { Button(L("完成","Done")) { dismiss() }.accessibilityIdentifier("engineering.done") }
+                if let onAssistant {
+                    ToolbarItem(placement:.primaryAction) {
+                        Button(L("作品助手","Work assistant"),systemImage:"sparkles",action:onAssistant)
+                            .accessibilityIdentifier("space.editor.assistant")
+                    }
+                }
+                ToolbarItem(placement:.confirmationAction) { Button(onClose == nil ? L("完成","Done") : L("保存并退出","Save and exit")) {
+                    if let onClose { onClose() } else { dismiss() }
+                }.accessibilityIdentifier("engineering.done") }
                 ToolbarItemGroup(placement:.primaryAction) {
                     if model.busy { Button(L("取消","Cancel")) { model.cancel() } }
                     else { Button(L("计算","Calculate")) { model.calculate();tab = 1 }.accessibilityIdentifier("engineering.solve") }

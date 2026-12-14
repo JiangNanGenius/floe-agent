@@ -129,15 +129,24 @@ final class PredevelopmentWorkspaceEntryUITests: XCTestCase {
         app.launch()
         defer { app.terminate() }
         openNewFileMenu(app)
-        let printing = app.buttons["space.create.printing"]
-        XCTAssertTrue(printing.waitForExistence(timeout: 10))
-        printing.tap()
+        XCTAssertFalse(app.buttons["space.create.printing"].exists)
+        XCTAssertFalse(app.buttons["space.create.manufacturing"].exists)
+        app.buttons["space.new.cad"].tap()
+        app.buttons["三维 CAD"].firstMatch.tap()
         let title = app.textFields["space.creation.title"]
         XCTAssertTrue(title.waitForExistence(timeout: 10))
         title.tap()
         title.typeKey("a", modifierFlags: .command)
         title.typeText("QA-Print-" + String(UUID().uuidString.prefix(8)))
         app.buttons["space.creation.create"].tap()
+        func openPrinting() {
+            for id in ["CADWorkbenchToolsButton", "cad.manufacturing.open", "cad.manufacturing.printing"] {
+                let entry = app.buttons[id].firstMatch
+                XCTAssertTrue(entry.waitForExistence(timeout: 25))
+                entry.tap()
+            }
+        }
+        openPrinting()
         let cube = app.buttons["printing.cube"].firstMatch
         XCTAssertTrue(cube.waitForExistence(timeout: 25))
         cube.tap()
@@ -157,6 +166,12 @@ final class PredevelopmentWorkspaceEntryUITests: XCTestCase {
         XCTAssertTrue(app.buttons["printing.delivery.test"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["printing.delivery.test"].isEnabled)
         app.buttons["取消"].firstMatch.tap()
+        let done = app.buttons["cad.print.done"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 10))
+        done.tap()
+        openPrinting()
+        XCTAssertTrue(slice.waitForExistence(timeout: 20))
+        XCTAssertTrue(slice.wait(for: \.label, toEqual: "导出文件", timeout: 15))
         let assistant = app.buttons["space.editor.assistant"].firstMatch
         XCTAssertTrue(assistant.waitForExistence(timeout: 10))
         assistant.tap()

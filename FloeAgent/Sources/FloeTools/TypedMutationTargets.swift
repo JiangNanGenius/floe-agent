@@ -580,7 +580,15 @@ public enum TypedMutationContract {
                       ["calculate","cancel","apply","export"].contains(action), inputIsNative() else { return [] }
             case "studio.machining":
                 guard let action = arguments["action"] as? String,text("expectedRevision",4096) != nil else { return [] }
-                if ["research.configure","research.calculate","research.cancel","research.save","research.openSaved"].contains(action) {
+                if action == "print.slice" || action == "print.edit" {
+                    guard keys(["projectID","action","expectedRevision","printRevision","editsJSON"]),
+                          let revision = text("printRevision",20), UInt64(revision) != nil else { return [] }
+                    if action == "print.edit" {
+                        guard let json = text("editsJSON",2_097_152),
+                              let edits = try? JSONSerialization.jsonObject(with:Data(json.utf8)) as? [[String:Any]],
+                              (1...100).contains(edits.count) else { return [] }
+                    } else if arguments["editsJSON"] != nil { return [] }
+                } else if ["research.configure","research.calculate","research.cancel","research.save","research.openSaved"].contains(action) {
                     guard keys(["projectID","action","expectedRevision","researchJSON"]),let json = text("researchJSON",2_097_152),
                           let request = try? JSONSerialization.jsonObject(with:Data(json.utf8)) as? [String:Any],
                           Set(request.keys).isSubset(of:["family","expectedFingerprint","inputJSON","operationID","content","offset","limit"]),

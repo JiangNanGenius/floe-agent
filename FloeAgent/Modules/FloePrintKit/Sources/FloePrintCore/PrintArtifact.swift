@@ -13,44 +13,50 @@ public enum GCodeInspector {
     /// helical Z), plus G90/G91, M82/M83 and G92 state. Inch-mode output and
     /// unknown units are rejected rather than silently mis-scaled.
     public static func inspect(_ data: Data) throws -> GCodeSummary {
-        guard data.count <= 64*1024*1024, let text = String(data: data, encoding: .utf8) else { throw PrintError.invalidArtifact }
-        var position = [0.0, 0, 0], e = 0.0, absolute = true, absoluteE = true
+        try inspect(data, onMove: nil)
+    }
+
+    struct Move {
+        let start, end: [Double]
+        let arc: PrintArcGeometry.Solution?
+        let kind: PrintPathSegment.Kind
+        let feed: Double
+    }
+
+    static func inspect(_ data: Data, onMove: ((Move) throws -> Void)?) throws -> GCodeSummary {
+        var position = [0.0, 0, 0], e = 0.0, absolute = true, absoluteE = true, feed = 0.0
         var planeXY = true
         var lo = [Double](repeating: .infinity, count: 3), hi = [Double](repeating: -.infinity, count: 3)
         var layers = Set<Int64>(), moves = 0, used = 0.0
-        for raw in text.split(whereSeparator: \.isNewline) {
-            let line = raw.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false)[0]
-            let words = line.split(whereSeparator: \.isWhitespace)
-            guard let command = words.first else { continue }
-            if command == "G20" { throw PrintError.unsupportedFormat }
-            if command == "G90" { absolute = true }; if command == "G91" { absolute = false }
-            if command == "M82" { absoluteE = true }; if command == "M83" { absoluteE = false }
-            if command == "G17" { planeXY = true }
-            if command == "G18" || command == "G19" { planeXY = false }
-            let isArc = command == "G2" || command == "G02" || command == "G3" || command == "G03"
-            let isMotion = ["G0", "G00", "G1", "G01"].contains(String(command)) || isArc
-            // Word validation is strict only for commands the inspector
-            // consumes. Firmware dialects (G28 X, M73 L0, ...) carry bare or
-            // non-numeric words and must be ignored, not treated as corrupt.
-            guard command == "G92" || isMotion else { continue }
-            var values: [Character: Double] = [:]
-            for word in words.dropFirst() {
-                if let key = word.first, "XYZEFIJR".contains(key) {
-                    guard let value = Double(word.dropFirst()), value.isFinite else { throw PrintError.invalidArtifact }
-                    values[key] = value
+        try PrintGCodeReader.scan(data) { block in
+            let command = block.command, values = block.words
+            switch command {
+            case 20: throw PrintError.unsupportedFormat
+            case 90: absolute = true
+            case 91: absolute = false
+            case -82: absoluteE = true
+            case -83: absoluteE = false
+            case 17: planeXY = true
+            case 18, 19: planeXY = false
+            case 92:
+                for (i, key) in "XYZ".enumerated() {
+                    if let v = values[key] {
+                        guard abs(v) <= 1_000_000 else { throw PrintError.invalidArtifact }
+                        position[i] = v
+                    }
                 }
+                if let v = values["E"] {
+                    guard abs(v) <= 1_000_000_000 else { throw PrintError.invalidArtifact }
+                    e = v
+                }
+            default: break
             }
-            if command == "G92" {
-                for (i,key) in Array("XYZ").enumerated() { if let v = values[key] { position[i] = v } }
-                if let v = values["E"] { e = v }; continue
-            }
+            guard block.isMotion else { return true }
+            let isArc = command == 2 || command == 3
+            guard !isArc || planeXY else { throw PrintError.unsupportedFormat }
             let start = position
-            // Arcs exist only in the XY plane; a G18/G19 arc would render
-            // wrong geometry, so it is rejected instead of approximated.
-            guard planeXY || !isArc else { throw PrintError.unsupportedFormat }
-            // Commit the move in place before any extrusion guard: Z-only
-            // layer moves carry no E and must still advance the model.
-            for (i,key) in Array("XYZ").enumerated() { if let v = values[key] { position[i] = absolute ? v : position[i]+v } }
+            for (i,key) in "XYZ".enumerated() { if let v = values[key] { position[i] = absolute ? v : position[i]+v } }
+            if let v = values["F"] { feed = v }
             let nextE = values["E"].map { absoluteE ? $0 : e+$0 } ?? e
             guard position.allSatisfy({ $0.isFinite && abs($0) <= 1_000_000 }), nextE.isFinite, abs(nextE) <= 1_000_000_000 else { throw PrintError.invalidArtifact }
             let delta = nextE-e; e = nextE
@@ -59,13 +65,12 @@ public enum GCodeInspector {
                 geometry = PrintArcGeometry.solve(
                     startX: start[0], startY: start[1], endX: position[0], endY: position[1],
                     i: values["I"], j: values["J"], r: values["R"],
-                    clockwise: command == "G2" || command == "G02",
-                    repeats: PrintArcGeometry.boundedRepeats(values["P"]))
+                    clockwise: command == 2, repeats: PrintArcGeometry.boundedRepeats(values["P"]))
             }
-            // Pure deretract primes (E only, no carriage motion) never counted
-            // as extrusion moves; a full-circle arc sweeps even when its end
-            // equals its start.
-            guard delta > 1e-7, start != position || geometry != nil else { continue }
+            guard start != position || geometry != nil else { return true }
+            try onMove?(Move(start: start, end: position, arc: geometry,
+                             kind: delta > 1e-7 ? block.kind : .travel, feed: feed))
+            guard delta > 1e-7 else { return true }
             func bound(_ p: [Double]) {
                 for i in 0..<3 { lo[i] = min(lo[i], p[i]); hi[i] = max(hi[i], p[i]) }
             }
@@ -82,7 +87,9 @@ public enum GCodeInspector {
                 }
             }
             moves += 1; layers.insert(Int64((position[2]*10000).rounded()))
+            guard layers.count <= 100_000 else { throw PrintError.sizeLimit }
             used += delta
+            return true
         }
         guard moves > 0, !layers.isEmpty else { throw PrintError.invalidArtifact }
         return GCodeSummary(layerCount: layers.count, extrusionMoves: moves, filamentMM: used, minimum: lo, maximum: hi)

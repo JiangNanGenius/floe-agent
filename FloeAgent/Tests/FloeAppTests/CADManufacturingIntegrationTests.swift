@@ -22,6 +22,158 @@ final class CADManufacturingIntegrationTests: XCTestCase {
         }
     }
 
+    func testCADGeometryChangeRequiresConfirmationAndRetainsOperations() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = root.appendingPathComponent("Manufacturing"), owner = UUID()
+        defer { try? ManufacturingSessions.prepareForCADMove(directory:directory); try? FileManager.default.removeItem(at:root) }
+        let document = try await FloeCADDocument.create(at:root.appendingPathComponent("Document.floecad"),name:"Mounting block")
+        defer { document.close() }
+        try addBox(document,min:[-4,-4],max:[4,4],height:8)
+        let model = try await ManufacturingSessions.openCAD(document:document,directory:directory,ownerID:owner)
+        var configured = try model.study.applyingMachineSetup(.init(kind:.milling3Axis,coordinateFrame:.init(originMM:[0,0,8])))
+        let tool = ManufacturingCAM.Tool.researchExample(id:"retained-tool")
+        var op = ManufacturingCAM.Operation(id:"retained-face",name:"Face",strategy:"face",toolID:tool.id)
+        op.frame.originMM = [0,0,8]; op.minUVMM = [-4,-4]; op.maxUVMM = [4,4]
+        configured.cam?.tools = [tool]; configured.cam?.operations = [op]
+        try model.replaceStudy(configured,expectedFingerprint:model.study.fingerprint())
+        _ = try await model.calculateAndWait()
+        let draft = directory.appendingPathComponent("draft.json")
+        let originalDraft = try Data(contentsOf:draft), archive = try Data(contentsOf:model.archiveURL)
+        try addBox(document,min:[6,6],max:[8,8],height:2)
+        XCTAssertTrue(model.requiresSourceUpdate)
+        XCTAssertThrowsError(try model.export(stl:true))
+        let pending = try await ManufacturingSessions.pendingCADUpdate(document:document,model:model,ownerID:owner)
+        let first = try XCTUnwrap(pending)
+        XCTAssertEqual(model.study,configured)
+        XCTAssertNil(model.artifact)
+        XCTAssertEqual(try Data(contentsOf:draft),originalDraft)
+        XCTAssertThrowsError(try model.export(stl:false))
+        try addBox(document,min:[10,10],max:[11,11],height:3)
+        XCTAssertThrowsError(try ManufacturingSessions.confirmCADUpdate(first,document:document,model:model))
+        let second = try await ManufacturingSessions.pendingCADUpdate(document:document,model:model,ownerID:owner)
+        var edit = model.study
+        edit.name = "Revised setup"
+        try model.replaceStudy(edit,expectedFingerprint:model.study.fingerprint())
+        let prior = try XCTUnwrap(second)
+        XCTAssertThrowsError(try ManufacturingSessions.confirmCADUpdate(prior,document:document,model:model))
+        let latest = try await ManufacturingSessions.pendingCADUpdate(document:document,model:model,ownerID:owner)
+        try ManufacturingSessions.confirmCADUpdate(XCTUnwrap(latest),document:document,model:model)
+        XCTAssertFalse(model.requiresSourceUpdate)
+        XCTAssertNotEqual(model.study.source.contentSHA256,configured.source.contentSHA256)
+        XCTAssertEqual(model.study.cam?.operations,configured.cam?.operations)
+        XCTAssertEqual(model.study.cam?.tools,configured.cam?.tools)
+        XCTAssertEqual(model.study.stock,configured.stock)
+        XCTAssertEqual(model.study.machineSetup,configured.machineSetup)
+        XCTAssertEqual(model.study.name,edit.name)
+        model.reopen()
+        XCTAssertNil(model.artifact)
+        XCTAssertEqual(try Data(contentsOf:model.archiveURL),archive)
+        XCTAssertEqual(try JSONDecoder().decode(ManufacturingStudy.self,from:Data(contentsOf:draft)),model.study)
+    }
+
+    func testCopyLegacyCAMSetupIntoEmptyCADLeavesOriginalAndRequiresGeometryUpdate() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let source = root.appendingPathComponent("Old"), target = root.appendingPathComponent("CAD")
+        let directory = target.appendingPathComponent("Manufacturing"), owner = UUID()
+        defer { try? ManufacturingSessions.prepareForCADMove(directory:directory); try? FileManager.default.removeItem(at:root) }
+        let document = try await FloeCADDocument.create(at:target.appendingPathComponent("Document.floecad"),name:"Converted CAM")
+        defer { document.close() }
+        let original = source.appendingPathComponent("Manufacturing")
+        let block = ManufacturingStudy.featureCAM()
+        let old = ManufacturingSessions.open(id:UUID(),directory:original)
+        try old.replaceStudy(block,expectedFingerprint:old.study.fingerprint())
+        _ = try await old.calculateAndWait()
+        let saved = try Data(contentsOf:old.archiveURL)
+        try await ManufacturingSessions.copySetup(from:source,to:target,newID:owner)
+        let copy = try await ManufacturingSessions.openCAD(document:document,directory:directory,ownerID:owner)
+        XCTAssertTrue(copy.requiresSourceUpdate)
+        XCTAssertEqual(copy.study.source.documentID,"cad:"+owner.uuidString.lowercased())
+        XCTAssertEqual(copy.study.cam?.operations,block.cam?.operations)
+        XCTAssertEqual(copy.study.cam?.tools,block.cam?.tools)
+        XCTAssertNil(copy.artifact)
+        XCTAssertFalse(FileManager.default.fileExists(atPath:copy.archiveURL.path))
+        XCTAssertThrowsError(try copy.exportStudy())
+        try addBox(document,min:[-4,-4],max:[4,4],height:8)
+        let update = try await ManufacturingSessions.pendingCADUpdate(document:document,model:copy,ownerID:owner)
+        try ManufacturingSessions.confirmCADUpdate(XCTUnwrap(update),document:document,model:copy)
+        XCTAssertFalse(copy.requiresSourceUpdate)
+        XCTAssertEqual(copy.study.cam?.operations,block.cam?.operations)
+        XCTAssertEqual(try Data(contentsOf:old.archiveURL),saved)
+        do {
+            try await ManufacturingSessions.copySetup(from:source,to:target,newID:UUID())
+            XCTFail("Overwrote an existing CAD machining project")
+        } catch ManufacturingError.stale {}
+    }
+
+    func testCADCopyWithIdenticalGeometryRequiresExplicitBinding() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let source = root.appendingPathComponent("Source"), target = root.appendingPathComponent("Target")
+        let oldCAM = source.appendingPathComponent("Manufacturing"), newCAM = target.appendingPathComponent("Manufacturing")
+        let oldID = UUID(), newID = UUID()
+        defer {
+            try? ManufacturingSessions.prepareForCADMove(directory:oldCAM)
+            try? ManufacturingSessions.prepareForCADMove(directory:newCAM)
+            try? FileManager.default.removeItem(at:root)
+        }
+        let originalURL = source.appendingPathComponent("Document.floecad")
+        let original = try await FloeCADDocument.create(at:originalURL,name:"Fixture")
+        defer { original.close() }
+        try addBox(original,min:[-4,-4],max:[4,4],height:8)
+        let saved = await original.save()
+        XCTAssertTrue(saved.succeeded)
+        let model = try await ManufacturingSessions.openCAD(document:original,directory:oldCAM,ownerID:oldID)
+        try model.saveDraft()
+        try FileManager.default.createDirectory(at:target,withIntermediateDirectories:true)
+        let targetURL = target.appendingPathComponent("Document.floecad")
+        try FileManager.default.copyItem(at:originalURL,to:targetURL)
+        try await ManufacturingSessions.copySetup(from:source,to:target,newID:newID)
+        let clone = try await FloeCADDocument.open(at:targetURL)
+        defer { clone.close() }
+        let copy = try await ManufacturingSessions.openCAD(document:clone,directory:newCAM,ownerID:newID)
+        XCTAssertEqual(model.study.source.contentSHA256,copy.study.source.contentSHA256)
+        do {
+            try await ManufacturingSessions.validateCADSource(document:clone,model:copy,ownerID:newID)
+            XCTFail("A new owner was implicitly authorized by a matching mesh hash")
+        } catch ManufacturingError.stale {}
+        let update = try await ManufacturingSessions.pendingCADUpdate(document:clone,model:copy,ownerID:newID)
+        try ManufacturingSessions.confirmCADUpdate(XCTUnwrap(update),document:clone,model:copy)
+        let second = try await ManufacturingSessions.openCAD(document:clone,directory:URL(fileURLWithPath:newCAM.path,isDirectory:true),ownerID:newID)
+        XCTAssertTrue(second === copy)
+        try await ManufacturingSessions.validateCADSource(document:clone,model:second,ownerID:newID)
+        XCTAssertFalse(second.requiresSourceUpdate)
+    }
+
+    func testEmptyWorkspaceCanRecoverIndependentAnalysisBeforeAddingASolid() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let url = root.appendingPathComponent("Workspace.floecad")
+        let directory = CADMachiningCompanion.directory(forCADURL:url)
+        defer { try? ManufacturingSessions.prepareForCADMove(directory:directory); try? FileManager.default.removeItem(at:root) }
+        let document = try await FloeCADDocument.create(at:url,name:"Empty CAD")
+        defer { document.close() }
+        let sessions = try await ManufacturingSessions.openResearch(document:document,directory:directory,ownerID:nil,family:.engineeringAnalysis)
+        let empty = try sessions.snapshot(.engineeringAnalysis)
+        var input = EngineeringAnalysisProject.demonstration()
+        input.name = "Bridge loads"
+        let ready = try sessions.configure(.engineeringAnalysis,inputJSON:ManufacturingStudy.encoder.encode(input),expectedFingerprint:empty.fingerprint)
+        _ = try await sessions.calculateAndSave(.engineeringAnalysis,expectedFingerprint:ready.fingerprint) {}
+        try sessions.saveForExit(.engineeringAnalysis)
+        try ManufacturingSessions.prepareForCADMove(directory:directory)
+        let restored = try await ManufacturingSessions.openResearch(document:document,directory:directory,ownerID:nil,family:.engineeringAnalysis)
+        let first = try restored.snapshot(.engineeringAnalysis)
+        XCTAssertTrue(first.hasResult)
+        input.name = "Revised bridge loads"
+        let revised = try restored.configure(.engineeringAnalysis,inputJSON:ManufacturingStudy.encoder.encode(input),expectedFingerprint:first.fingerprint)
+        try ManufacturingSessions.prepareForCADMove(directory:directory)
+        let newest = try await ManufacturingSessions.openResearch(document:document,directory:directory,ownerID:nil,family:.engineeringAnalysis)
+        let current = try newest.snapshot(.engineeringAnalysis)
+        XCTAssertFalse(current.hasResult)
+        XCTAssertEqual(current.inputSHA256,revised.inputSHA256)
+        XCTAssertFalse(FileManager.default.fileExists(atPath:directory.appendingPathComponent("draft.json").path))
+        try addBox(document,min:[-4,-4],max:[4,4],height:8)
+        let model = try await ManufacturingSessions.openCAD(document:document,directory:directory)
+        XCTAssertTrue(model.researchSessions === newest)
+    }
+
     func testActualCADMeshSurvivesSaveAndRejectsChangedGeometry() async throws {
         var stage = "create CAD source"
         do {

@@ -18,11 +18,13 @@ public struct VirtualMachineWorkbenchView:View {
     private let directory:URL
     private let initialFile:URL?
     private let embedded:Bool
+    private let onClose:(() -> Void)?
+    private let onAssistant:(() -> Void)?
     @State private var didLoadInitialFile = false
     @State private var lastInitialFile:URL?
     private let autoCalculate:Bool
     private let autoPlay:Bool
-    public init(project:VirtualMachineProject,directory:URL,cellArtifact:CellSimulationArtifact? = nil,initialFile:URL? = nil,autoCalculate:Bool = false,autoPlay:Bool = false,embedded:Bool = false,sessions:ManufacturingResearchSessions? = nil) {
+    public init(project:VirtualMachineProject,directory:URL,cellArtifact:CellSimulationArtifact? = nil,initialFile:URL? = nil,autoCalculate:Bool = false,autoPlay:Bool = false,embedded:Bool = false,sessions:ManufacturingResearchSessions? = nil,onClose:(() -> Void)? = nil,onAssistant:(() -> Void)? = nil) { self.onClose = onClose; self.onAssistant = onAssistant;
         _model = State(initialValue:sessions?.virtual(project:project,cellArtifact:cellArtifact) ?? VirtualMachineModel(project:project,directory:directory,cellArtifact:cellArtifact))
         self.directory = directory;self.initialFile = initialFile;self.autoCalculate = autoCalculate;self.autoPlay = autoPlay;self.embedded = embedded
     }
@@ -54,7 +56,15 @@ public struct VirtualMachineWorkbenchView:View {
             .navigationTitle(L("虚拟机床配置","Virtual machine setup"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement:.confirmationAction) { Button(L("完成","Done")) { dismiss() }.accessibilityIdentifier("virtual.done") }
+                if let onAssistant {
+                    ToolbarItem(placement:.primaryAction) {
+                        Button(L("作品助手","Work assistant"),systemImage:"sparkles",action:onAssistant)
+                            .accessibilityIdentifier("space.editor.assistant")
+                    }
+                }
+                ToolbarItem(placement:.confirmationAction) { Button(onClose == nil ? L("完成","Done") : L("保存并退出","Save and exit")) {
+                    if let onClose { onClose() } else { dismiss() }
+                }.accessibilityIdentifier("virtual.done") }
                 ToolbarItemGroup(placement:.primaryAction) {
                     if model.busy { Button(L("取消","Cancel")) { model.cancel() } }
                     else { Button(L("计算","Calculate")) { model.calculate() }.accessibilityIdentifier("virtual.calculate") }

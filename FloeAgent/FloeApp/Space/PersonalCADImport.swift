@@ -3,6 +3,44 @@
 import SwiftUI
 import CryptoKit
 import FloeCAD
+import FloePrintCore
+
+@MainActor enum CADPrintGeometry {
+    static func parse3MF(data: Data, fileName: String, cancellation: MeshImportCancellation) async throws -> CADSingleMeshImportPlan {
+        let worker = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            guard try PrintThreeMF.plateEntries(in: data).isEmpty else { throw PrintError.unsupportedFormat }
+            return try PrintThreeMF.model(in: data)
+        }
+        let mesh = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+        return try await parse(mesh, fileName: fileName, cancellation: cancellation)
+    }
+
+    static func parse(_ mesh: PrintMesh, fileName: String, cancellation: MeshImportCancellation) async throws -> CADSingleMeshImportPlan {
+        // Preserve millimetres and undo the CAD-to-print rotation exactly once.
+        let worker = Task.detached(priority: .userInitiated) {
+            var bytes = Data(count: 84 + mesh.triangleCount * 50)
+            try bytes.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
+                buffer.storeBytes(of: UInt32(mesh.triangleCount).littleEndian, toByteOffset: 80, as: UInt32.self)
+                for triangle in 0..<mesh.triangleCount {
+                    if triangle % 1024 == 0 { try Task.checkCancellation() }
+                    for vertex in 0..<3 {
+                        let i = triangle * 9 + vertex * 3, offset = 96 + triangle * 50 + vertex * 12
+                        for (axis, value) in [mesh.positions[i], mesh.positions[i+2], -mesh.positions[i+1]].enumerated() {
+                            buffer.storeBytes(of: value.bitPattern.littleEndian, toByteOffset: offset + axis * 4, as: UInt32.self)
+                        }
+                    }
+                }
+            }
+            return bytes
+        }
+        let bytes = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+        try Task.checkCancellation()
+        return try await CADMeshImportService.parseSingleMeshOffMain(data: bytes, fileName: (fileName as NSString).deletingPathExtension + ".stl",
+            format: "stl", unitScale: 1, cancellation: cancellation)
+    }
+}
+
 
 /// Ordinary model files enter the same CAD editor before printing or cutting.
 /// The source stays an independent original; the library publishes the native
@@ -16,11 +54,13 @@ enum PersonalCADImport {
         try PersonalLibraryFileActions.requireAvailable(record.id)
         let source = try await service.originalFile(record.id)
         let format = source.pathExtension.lowercased()
-        guard CADUnifiedModelImport.extensions.contains(format) else { throw PersonalContentError.invalidProject }
+        guard PrintProjectHandoff.fileExtensions.contains(format) else { throw PersonalContentError.invalidProject }
         let bytes = try await read(source)
         let digest = SHA256.hash(data:bytes)
         let prepared:Prepared
-        if ["stl","obj"].contains(format) {
+        if format == "3mf" {
+            prepared = .mesh(try await CADPrintGeometry.parse3MF(data:bytes,fileName:source.lastPathComponent,cancellation:cancellation))
+        } else if ["stl","obj"].contains(format) {
             guard let unitScale,unitScale.isFinite,unitScale > 0 else { throw PersonalContentError.invalidProject }
             prepared = .mesh(try await CADMeshImportService.parseSingleMeshOffMain(data:bytes,fileName:source.lastPathComponent,format:format,unitScale:unitScale,cancellation:cancellation))
         } else {
@@ -62,7 +102,7 @@ enum PersonalCADImport {
     }
 }
 
-struct PersonalCADImportRequest: Identifiable { let id = UUID(); let record:PersonalContentRecord; let file:URL }
+struct PersonalCADImportRequest: Identifiable { let id = UUID(); let record:PersonalContentRecord; let file:URL; var directSlice = false }
 
 struct PersonalCADImportSheet: View {
     let request:PersonalCADImportRequest
@@ -94,7 +134,7 @@ struct PersonalCADImportSheet: View {
                             Text("m").tag(Double?.some(1000)); Text("inch").tag(Double?.some(25.4))
                         }.accessibilityIdentifier("space.cadImport.units")
                     }
-                    Button(IDELanguageRunText.t("导入并打开","Import and open"),action:start)
+                    Button(request.directSlice ? IDELanguageRunText.t("导入并准备打印","Import for printing") : IDELanguageRunText.t("导入并打开","Import and open"),action:start)
                         .disabled(importing || title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || (unitless && scale == nil))
                         .accessibilityIdentifier("space.cadImport.open")
                     if importing { ProgressView(IDELanguageRunText.t("正在导入模型","Importing model")) }
@@ -104,7 +144,7 @@ struct PersonalCADImportSheet: View {
                     DisclosureGroup(IDELanguageRunText.t("详情","Details")) { Text(problem).font(.footnote).textSelection(.enabled) }
                 } }
             }
-            .navigationTitle(IDELanguageRunText.t("在 CAD 打开","Open in CAD"))
+            .navigationTitle(request.directSlice ? IDELanguageRunText.t("直接切片","Slice directly") : IDELanguageRunText.t("在 CAD 打开","Open in CAD"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement:.cancellationAction) { Button(IDELanguageRunText.t("取消","Cancel")) {
                 token?.cancel(); work?.cancel(); dismiss()
