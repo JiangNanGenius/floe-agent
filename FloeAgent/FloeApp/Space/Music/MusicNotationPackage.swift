@@ -119,10 +119,50 @@ nonisolated enum MusicNotationPackage {
                   case .array = document.content["history"]["past"], case .array = document.content["history"]["future"] else { throw PersonalContentError.invalidProject }
         }
     }
+    /// A store lock alone is not a score. Never interpret a partial binding,
+    /// unknown contents or a redirected lock as a vacant notation project.
+    static func isVacantNotationDirectory(_ directory: URL) throws -> Bool {
+        _ = try directoryIdentity(directory)
+        let entries = try FileManager.default.contentsOfDirectory(atPath:directory.path)
+        if entries.isEmpty { return true }
+        guard entries == [".document.lock"] else { return false }
+        var info = stat()
+        guard lstat(directory.appendingPathComponent(".document.lock").path,&info) == 0,
+              (info.st_mode & S_IFMT) == S_IFREG, info.st_size == 0, info.st_nlink == 1 else {
+            throw PersonalContentError.invalidProject
+        }
+        return true
+    }
+
+    static func recoverFirstOpen(from staged: URL, to directory: URL, expected: (UInt64, UInt64)) throws {
+        let fd = Darwin.open(directory.path,O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard fd >= 0 else { throw PersonalContentError.changedDocument }
+        defer { Darwin.close(fd) }
+        var info = stat()
+        guard fstat(fd,&info) == 0, UInt64(UInt32(bitPattern:info.st_dev)) == expected.0,
+              UInt64(info.st_ino) == expected.1 else { throw PersonalContentError.changedDocument }
+        let lock = openat(fd,".document.lock",O_CREAT | O_RDWR | O_NOFOLLOW | O_NONBLOCK,S_IRUSR | S_IWUSR)
+        guard lock >= 0 else { throw PersonalContentError.changedDocument }
+        defer { Darwin.close(lock) }
+        guard flock(lock,LOCK_EX | LOCK_NB) == 0 else { throw PersonalFileActionError.busy }
+        defer { _ = flock(lock,LOCK_UN) }
+        guard try directoryIdentity(directory) == expected, try isVacantNotationDirectory(directory) else {
+            throw PersonalContentError.changedDocument
+        }
+        // Install Document first. If interrupted here, openController's
+        // existing ID-checked binding recovery can finish on the next open.
+        for file in ["Document.json", "Binding.json"] {
+            guard renameatx_np(AT_FDCWD,staged.appendingPathComponent(file).path,fd,file,UInt32(RENAME_EXCL)) == 0 else {
+                throw PersonalContentError.changedDocument
+            }
+        }
+        guard try directoryIdentity(directory) == expected else { throw PersonalContentError.changedDocument }
+    }
+
     static func readOriginal(root: URL, parentID: UUID) throws -> MusicNotationOriginal? {
         let directory = notationRoot(root)
         guard FileManager.default.fileExists(atPath: directory.path) else { return nil }
-        _ = try directoryIdentity(directory)
+        if try isVacantNotationDirectory(directory) { return nil }
         let bindingData = try regularData(directory.appendingPathComponent("Binding.json"), maximum: 4096)
         let binding = try JSONDecoder().decode(MusicNotationBinding.self, from: bindingData)
         guard binding.schemaVersion == 1, binding.musicProjectID == parentID, binding.scoreDocumentID == parentID else { throw PersonalContentError.invalidProject }

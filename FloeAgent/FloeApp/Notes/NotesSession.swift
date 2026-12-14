@@ -182,6 +182,7 @@ final class NotesSession {
             if let existingStore { store = existingStore }
             else { store = try await NotesRepository.shared.store() }
             if let store {
+                NotesLiveSessionBinding.register(self)
                 // Subscribe before the first read so a tool commit during opening is not lost.
                 let changes = await store.changes()
                 observation = Task { [weak self] in
@@ -691,6 +692,27 @@ final class NotesSession {
         for key in pendingInk.keys { scheduleInk(key) }
     }
 
+    /// Assistant read/edit/export fence: visible strokes that have not yet
+    /// finished their gesture or left the debounce/queue must commit through
+    /// this session's own production save chain before a tool reads the store.
+    /// A save that still fails (or a conflict copy awaiting review) refuses
+    /// the tool call instead of silently exporting or editing stale bytes.
+    func flushForExternalAccess(documentID: UUID, store expectedStore: NotesStore) async throws {
+        guard store === expectedStore else { return }
+        NotePencilView.Coordinator.flushPendingStrokes(pageIDs: Set(documents.first { $0.id == documentID }?.pages.map(\.id) ?? []))
+        await tail?.value
+        if pendingInk.keys.contains(where: { $0.documentID == documentID }) {
+            retrySaving()
+            await tail?.value
+        }
+        guard !pendingInk.keys.contains(where: { $0.documentID == documentID }),
+              !unsavedDocumentIDs.contains(documentID) else {
+            throw NoteError.invalidOperation(IDELanguageRunText.t(
+                "当前手记有尚未保存的笔迹，已保留在编辑器中。请先重试保存或处理冲突副本，再重新读取或导出。",
+                "This note has ink that could not be saved yet and is retained in the editor. Retry saving or resolve the conflict copy, then read or export again."))
+        }
+    }
+
     private func scheduleInk(_ key: PendingKey) {
         guard scheduledInk.insert(key).inserted else { return }
         enqueue { [self] in
@@ -883,6 +905,35 @@ final class NotesSession {
             await previous?.value
             defer { finishWrite() }
             do { try await operation() } catch { errorMessage = error.localizedDescription }
+        }
+    }
+}
+
+/// Identity-checked weak registry of live Notes sessions, scoped to the exact
+/// `NotesStore` instance they opened. Assistant tools only ever flush the live
+/// session that owns the same store; test overrides or retired sessions never
+/// block or mutate another store.
+@MainActor enum NotesLiveSessionBinding {
+    private final class WeakEntry {
+        weak var session: NotesSession?
+        init(_ session: NotesSession) { self.session = session }
+    }
+    private static var entries: [WeakEntry] = []
+
+    static func register(_ session: NotesSession) {
+        entries.removeAll { $0.session == nil || $0.session === session }
+        entries.append(WeakEntry(session))
+    }
+
+    static func unregister(_ session: NotesSession) {
+        entries.removeAll { $0.session == nil || $0.session === session }
+    }
+
+    static func flushForExternalAccess(documentID: UUID, store: NotesStore) async throws {
+        entries.removeAll { $0.session == nil }
+        for entry in entries {
+            guard let session = entry.session, session.store === store else { continue }
+            try await session.flushForExternalAccess(documentID: documentID, store: store)
         }
     }
 }

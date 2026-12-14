@@ -2,12 +2,199 @@
 #if canImport(UIKit)
 import Foundation
 import FloePrintCore
+import FloeTools
+import FloePersistence
 import Testing
 @testable import FloeApp
 
 @Suite("Native printing runtime", .serialized)
 @MainActor
 struct NativePrintingIntegrationTests {
+    @Test
+    func configurationRoundTripAndRejectedEditPreserveTheProject() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("plate-profile-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = UUID(), disk = PrintProjectDisk(root: root)
+        try await disk.create(PrintProjectDocument(projectID: id))
+        let session = try await PrintProjectSession.open(id: id, directory: root)
+        session.layerHeight = 0.3
+        session.machine.name = "Fixture"
+        session.machine.scripts.beforeLayer = "; layer {layer}"
+        let exported = await session.exportConfiguration()
+        let url = try #require(exported)
+        let bytes = try await PrintProjectHandoff.selectedFile(url, limit: 512 * 1024)
+        let profile = try JSONDecoder().decode(PrintSettingsFile.self, from: bytes).validated()
+        #expect(profile == session.draftSettings)
+        session.discardUnsavedSettings()
+        #expect(!session.hasUnsavedSettings && session.layerHeight == 0.2)
+        session.processSettings["outputTemp"] = 212
+        try await session.saveSettingsForClose()
+        #expect(!session.hasUnsavedSettings)
+        try await session.applyConfiguration(profile, expectedRevision: session.document.revision)
+        #expect(session.draftSettings == profile)
+        #expect(session.processSettings["outputTemp"] == nil)
+        await session.undo()
+        #expect(session.processSettings["outputTemp"] == 212)
+        let before = session.document.revision
+        var invalid = profile
+        invalid.machine.scripts.end = "{unknown}"
+        await #expect(throws: PrintError.self) {
+            try await session.applyConfiguration(invalid, expectedRevision: before)
+        }
+        await #expect(throws: PrintError.self) {
+            try await session.apply([.init(action: .addCube), .init(action: .moveObject, plateID: UUID())], expectedRevision: before)
+        }
+        let saved = try await disk.load()
+        #expect(saved.revision == before)
+        #expect(session.selectedObjectID == nil && session.objects.isEmpty)
+    }
+
+    @Test
+    func duplicateFaceRepairIsUndoableAndStaleRequestsCannotOverwriteEdits() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("plate-repair-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = UUID(), disk = PrintProjectDisk(root: root)
+        let face: [Float] = [0,0,0, 1,0,0, 0,1,0]
+        var document = PrintProjectDocument(projectID: id)
+        document.meshAsset = try await disk.storeMesh(PrintMesh(positions: face + face))
+        try await disk.create(document)
+        let session = try await PrintProjectSession.open(id: id, directory: root)
+        let checks = try await disk.inspect(session.objects)
+        let row = try #require(checks.first)
+        #expect(row.geometry.duplicateFaces == 1 && row.geometry.boundaryEdges == 3)
+        let revision = session.document.revision
+        try await session.repairObject(row.id, expectedRevision: revision)
+        #expect(session.triangleCount == 1)
+        await #expect(throws: PersonalContentError.self) {
+            try await session.repairObject(row.id, expectedRevision: revision)
+        }
+        await session.undo()
+        #expect(session.triangleCount == 2 && session.document.meshAsset == document.meshAsset)
+    }
+
+    @Test(.timeLimit(.minutes(2)))
+    func slicesPopulatedPlatesWithoutChangingTheSelectionAndRetainsCompletedWorkOnFailure() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("plate-batch-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = UUID(), disk = PrintProjectDisk(root: root)
+        try await disk.create(PrintProjectDocument(projectID: id))
+        let session = try await PrintProjectSession.open(id: id, directory: root)
+        let first = session.document.plateID
+        try await session.apply([
+            .init(action: .addCube, sizeMM: 4),
+            .init(action: .addPlate, name: "Empty"),
+            .init(action: .addPlate, name: "Second"),
+            .init(action: .addCube, sizeMM: 6)
+        ], expectedRevision: session.document.revision)
+        let second = session.document.plateID
+        let secondObject = try #require(session.selectedObjectID)
+        let secondURL = try await session.sliceAndWait(allPlates: true)
+        let saved = try await disk.load()
+        #expect(session.finishedPlates == 2 && session.progress == 1)
+        #expect(saved.plateID == second && session.selectedObjectID == secondObject)
+        #expect(saved.plates?[1].resultAsset == nil)
+        #expect(saved.plates?[2].resultAsset == secondURL.lastPathComponent)
+        try await session.apply([.init(action: .selectPlate, plateID: first)], expectedRevision: saved.revision)
+        #expect(session.resultIsCurrent && session.result != secondURL)
+        let previousFirst = try #require(session.result)
+        try await session.apply([.init(action: .transform, objectID: secondObject, x: 300)], expectedRevision: session.document.revision)
+        #expect(session.resultIsCurrent)
+        await #expect(throws: PrintError.outsideBed) { _ = try await session.sliceAndWait(allPlates: true) }
+        #expect(session.finishedPlates == 1 && session.resultIsCurrent)
+        #expect(session.document.plateID == first)
+        #expect(FileManager.default.fileExists(atPath: previousFirst.path))
+        try await session.apply([.init(action: .selectPlate, plateID: second)], expectedRevision: session.document.revision)
+        #expect(!session.resultIsCurrent && session.result == secondURL)
+    }
+
+    @Test(.timeLimit(.minutes(2)))
+    func printAssistantEditsAnExistingWorkAndPublishesAReopenableSlice() async throws {
+        let environment = FloeAgentApp.liveEnvironment
+        try await environment.ensureDurableAutomationReady()
+        let library = try await PersonalContentService.shared.library()
+        let id = UUID()
+        let record = try await library.create(kind: .printing, title: "QA print assistant \(id.uuidString.prefix(8))", id: id) { directory, projectID in
+            try await PrintProjectDisk(root: directory.appendingPathComponent("Printing"))
+                .create(PrintProjectDocument(projectID: projectID))
+        }
+        let root = try await library.resolve(id).url.appendingPathComponent("Printing")
+        let seed = try await PrintProjectSession.open(id: id, directory: root)
+        try await seed.apply([.init(action: .addCube, name: "Spacer", sizeMM: 8)], expectedRevision: seed.document.revision)
+        let part = try #require(seed.selectedObject)
+        try seed.releaseSavedSession()
+
+        let conversation = try await environment.studioCoordinator.assistant(for: record)
+        do {
+            let run = UUID()
+            try await environment.runStore.saveRun(.init(id: run, conversationID: conversation, state: "executing",
+                goal: "Scale the spacer to 4 mm and prepare a local slice", startedAt: Date()))
+            @MainActor func invoke(_ name: String, _ arguments: [String: Any]) async throws -> ToolExecutionOutput {
+                let runner = try #require(ToolRunnerRegistry.shared.runner(named: name))
+                // The host supplies the same project-scoped grant used by the other native Studio tests.
+                var context = ToolContext(runID: run, toolCallID: UUID().uuidString, allowedToolNames: StudioCoordinator.names,
+                    cancellation: CancellationToken(), conversationID: conversation)
+                context.frozenEffectiveCatalogNames = StudioCoordinator.names
+                context.approvalGrantID = UUID()
+                return try await runner.execute(argumentsJSON: JSONSerialization.data(withJSONObject: arguments), context: context)
+            }
+            @MainActor func json(_ output: ToolExecutionOutput) throws -> [String: Any] {
+                try #require(JSONSerialization.jsonObject(with: Data((output.capturedOutput ?? output.summary).utf8)) as? [String: Any])
+            }
+            let read: [String: Any] = ["projectID": id.uuidString, "offset": 0, "limit": 12000]
+            let original = try json(try await invoke("studio.read", read))
+            let revision = try #require(original["revision"] as? String)
+            let edits = """
+                [{"action":"transform","objectID":"\(part.id.uuidString)","scale":0.5},
+                 {"action":"settings","layerHeight":0.25,"processSettings":{"sliceFillSparse":0.35}}]
+                """
+            let edited = try json(try await invoke("studio.edit", ["projectID": id.uuidString,
+                "expectedRevision": revision, "operationsJSON": edits]))
+            let disk = PrintProjectDisk(root: root)
+            let saved = try await disk.load()
+            #expect(edited["revision"] as? String == String(saved.revision))
+            #expect(saved.revision == seed.document.revision + 1 && saved.layerHeight == 0.25)
+            #expect(saved.processSettings?["sliceFillSparse"] == 0.35)
+            let changed = try #require(saved.objects?.first)
+            #expect(changed.id == part.id && changed.meshAsset != part.meshAsset)
+            let bounds = PrintProjectSession.bounds(try await disk.mesh(saved))
+            #expect(bounds.high[2] - bounds.low[2] == 4)
+
+            let output = try await invoke("studio.run", ["projectID": id.uuidString, "action": "slice"])
+            let receipt = try json(output)
+            let artifact = try #require(output.outputFiles.first)
+            guard case .verified(let snapshot) = RunOutputSnapshotStore.verify(artifact) else {
+                throw PrintError.invalidArtifact
+            }
+            let originalSession = try await PrintProjectSession.open(id: id, directory: root)
+            try originalSession.releaseSavedSession()
+            let reopened = try await PrintProjectSession.open(id: id, directory: root)
+            #expect(reopened !== originalSession && reopened.resultIsCurrent)
+            #expect(reopened.document.resultLayerCount == 16)
+            let file = try #require(reopened.result)
+            let bytes = try Data(contentsOf: file)
+            #expect(try Data(contentsOf: snapshot) == bytes)
+            #expect(artifact.byteCount == bytes.count && artifact.sha256 == StudioToolOutput.hash(bytes))
+            #expect(receipt["sha256"] as? String == artifact.sha256)
+            #expect(receipt["fileName"] as? String == file.lastPathComponent)
+            #expect(String(decoding: bytes, as: UTF8.self).contains("; sliceFillSparse = 0.35"))
+            let preview = try PrintGCodePreview.read(bytes)
+            #expect(!preview.layers.isEmpty && preview.summary.filamentMM > 0)
+            let final = try json(try await invoke("studio.read", read))
+            #expect(final["revision"] as? String == String(reopened.document.revision))
+            let content = try #require(final["contentJSON"] as? String)
+            let state = try #require(JSONSerialization.jsonObject(with: Data(content.utf8)) as? [String: Any])
+            #expect(state["resultIsCurrent"] as? Bool == true)
+            #expect(state["needsSlicing"] as? Bool == false)
+            try reopened.releaseSavedSession()
+        } catch {
+            try? await environment.conversationStore.deleteConversation(id: conversation)
+            throw error
+        }
+        try await environment.conversationStore.deleteConversation(id: conversation)
+        let finished = try await library.resolve(id)
+        _ = try await library.softDelete(finished.record)
+    }
+
     @Test
     func plateEditsDoNotPersistInvalidLayerDrafts() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("plate-draft-\(UUID())")

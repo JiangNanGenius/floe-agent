@@ -25,8 +25,11 @@ struct MediaV2AudioEffectsInspector: View {
                     }.frame(minHeight:44)
                 } else if selected.track.kind == .audio {
                     Toggle(WorkbenchText.t("片段静音", "Mute clip"),isOn:Binding(get:{selected.clip.isMuted},set:{ value in
-                        var clip = selected.clip;clip.isMuted = value
-                        session.submit([.replaceClip(trackID:selected.track.id,clipID:clip.id,expectedRevision:selected.clip.revision,clip:clip)])
+                        session.submit { session in
+                            guard let located = session.document.trackGraph.clip(id: selected.clip.id) else { return [] }
+                            var clip = located.clip; clip.isMuted = value
+                            return [.replaceClip(trackID: located.track.id, clipID: clip.id, expectedRevision: located.clip.revision, clip: clip)]
+                        }
                     })).frame(minHeight:44)
                     if session.tool == "video.eq" { equalizer }
                     else { dynamics }

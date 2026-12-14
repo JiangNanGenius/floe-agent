@@ -119,4 +119,46 @@ final class RepositoryTests: XCTestCase {
         // Deterministic: saving identical content again yields the same hash.
         XCTAssertEqual(token.contentHash.count, 64)
     }
+
+    func testSMFRoundTripThroughStoreRejectsStaleClipOverwrite() async throws {
+        let repository = InMemoryMusicRepository()
+        let document = try MusicFixtures.emptyDocument()
+        let store = try await MusicProjectStore(document: document, repository: repository)
+        let first = await store.beginSession(ownerToken: "first")
+        let track = try MusicTrack(name: "Keys", kind: .midi)
+        let clip = try MusicClip(name: "Phrase", trackID: track.id, offset: .init(0),
+                                 body: .midi(.init(durationTicks: 960, notes: [
+                                     try MusicMIDINote(pitch: 60, startTick: .init(0), durationTicks: 480, velocity: 100),
+                                     try MusicMIDINote(pitch: 64, startTick: .init(480), durationTicks: 480, velocity: 96)
+                                 ])))
+        let committed = try await store.commit(.init(baseRevision: document.revision, author: "native",
+                                                     ops: [.insertTrack(track), .insertClip(clip)]), as: first)
+        let smf = try MusicMIDIFileExchange.write(committed)
+        XCTAssertEqual(Array(smf.prefix(4)), Array("MThd".utf8))
+        let parsed = try MusicMIDIFileExchange.read(smf, sampleRate: committed.tempoMap.sampleRate,
+                                                    ticksPerQuarter: committed.tempoMap.ticksPerQuarter)
+        guard case .midi(let importedPayload) = parsed.tracks.first?.clips.first?.body else {
+            return XCTFail("Expected an imported MIDI clip")
+        }
+        XCTAssertEqual(importedPayload.notes.map(\.pitch), [60, 64])
+
+        // Another writer (assistant or UI) renames the clip while a take switch is reading.
+        let second = await store.beginSession(ownerToken: "second")
+        var renamed = clip
+        renamed.name = "User rename"
+        let newer = try await store.commit(.init(baseRevision: committed.revision, author: "assistant",
+                                                 ops: [.updateClip(renamed)]), as: second)
+        // The first writer resumes with a clip snapshot from the old revision.
+        var stale = clip
+        stale.name = "Stale take switch"
+        do {
+            _ = try await store.commit(.init(baseRevision: committed.revision, author: "stale-take",
+                                             ops: [.updateClip(stale)]), as: first)
+            XCTFail("A stale clip snapshot overwrote a newer committed edit")
+        } catch MusicError.staleRevision {}
+        let reloaded = try await MusicProjectStore.open(projectID: document.id, repository: repository)
+        let snapshot = try await reloaded.currentSnapshot()
+        XCTAssertEqual(snapshot, newer)
+        XCTAssertEqual(snapshot.tracks.first?.clips.first?.name, "User rename")
+    }
 }

@@ -53,6 +53,9 @@ public struct EDWorkbenchFailure: Error, Hashable, Sendable {
     public private(set) var isClosed = false
     private var closing = false
     public private(set) var lastError: EDWorkbenchFailure?
+    /// Brief non-blocking outcome (for example a PCB synchronization that
+    /// added parts or found the board already current). Cleared on the next edit.
+    public private(set) var notice: String?
     public private(set) var conflictWithOriginal = false
     public private(set) var isChecking = false
     public private(set) var isRouting = false
@@ -109,7 +112,7 @@ public struct EDWorkbenchFailure: Error, Hashable, Sendable {
         try requireOpen(expectedRevision: expectedRevision)
         guard !isRouting else { throw EDAError.invalid("routing is still running") }
         guard !conflictWithOriginal else { throw EDAError.invalid("resolve the saved original conflict first") }
-        busy = true; defer { busy = false }
+        busy = true; notice = nil; defer { busy = false }
         var candidate = editing
         var enteredStore = false
         do {
@@ -184,7 +187,7 @@ public struct EDWorkbenchFailure: Error, Hashable, Sendable {
         do {
             let saved = try await store.load()
             editing = try EDAEditingSession(project: saved.project, savedDigest: saved.digest)
-            copperFillReport = nil; copperFillIssues = []
+            copperFillReport = nil; copperFillIssues = []; notice = nil
             conflictWithOriginal = false; lastError = nil; onChange?()
         } catch { report(error, operation: "refresh"); throw error }
     }
@@ -251,10 +254,47 @@ public struct EDWorkbenchFailure: Error, Hashable, Sendable {
     public func erc() throws -> EDAERCReport { try requireOpen(); return try EDAERC.check(project) }
     public func drc(boardID: UUID) throws -> EDADRCReport { try requireOpen(); return try EDADRC.check(project, boardID: boardID) }
     public func forwardAnnotation(boardID: UUID, expectedRevision: UInt64? = nil) async throws {
+        var outcome: String?
         try await perform("synchronize", expectedRevision: expectedRevision) { candidate in
             let plan = try EDAForwardAnnotation.plan(candidate.project, boardID: boardID)
+            guard plan.canApply else { throw EDAError.invalid("annotation_blocker:" + Self.annotationBlocker(plan, project: candidate.project)) }
+            let changed = plan.updatedBoard != candidate.project.boards.first(where: { $0.id == boardID })
             try EDAForwardAnnotation.apply(plan, to: &candidate)
+            let total = plan.updatedBoard.footprints.count, added = plan.addedComponentIDs.count, orphaned = plan.orphanedFootprintIDs.count
+            if !changed {
+                outcome = edText("PCB 已是最新，共 \(total) 个封装。", "PCB is up to date (\(total) footprints).")
+            } else if orphaned > 0 {
+                outcome = edText("PCB 已更新：新增 \(added) 个，共 \(total) 个封装；保留 \(orphaned) 个未关联封装。",
+                                 "PCB updated: \(added) added, \(total) total; \(orphaned) unlinked retained.")
+            } else {
+                outcome = edText("PCB 已更新：新增 \(added) 个，共 \(total) 个封装。",
+                                 "PCB updated: \(added) added, \(total) total.")
+            }
         }
+        if !isClosed, !closing, let outcome { notice = outcome }
+    }
+    private static func annotationBlocker(_ plan: EDAForwardAnnotationPlan, project: EDAProject) -> String {
+        func labels(_ ids: [UUID], reference: (UUID) -> String?) -> String {
+            let names = ids.prefix(8).map { id in
+                let value = reference(id)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                return String((value?.isEmpty == false ? value! : id.uuidString).prefix(80))
+            }.joined(separator: ", ")
+            return names + (ids.count > 8 ? edText(" 等\(ids.count)项", " (\(ids.count) total)") : "")
+        }
+        var reasons: [String] = []
+        if !plan.missingFootprintComponentIDs.isEmpty {
+            let names = labels(plan.missingFootprintComponentIDs) { id in project.components.first { $0.id == id }?.reference }
+            reasons.append(edText("请先选择封装：", "Assign footprints to: ") + names)
+        }
+        if !plan.conflictingNetIDs.isEmpty {
+            reasons.append(edText("已有布线网络冲突（\(plan.conflictingNetIDs.count) 个），请先检查原理图连线或拆线。",
+                                  "Resolve routed net conflicts (\(plan.conflictingNetIDs.count)) before updating."))
+        }
+        if !plan.lockedFootprintIDs.isEmpty {
+            let names = labels(plan.lockedFootprintIDs) { id in plan.updatedBoard.footprints.first { $0.id == id }?.reference }
+            reasons.append(edText("请先解锁需要更改的封装：", "Unlock footprints that need changes: ") + names)
+        }
+        return edText("PCB 同步尚未完成。", "PCB synchronization is not ready. ") + reasons.joined(separator: edText("；", "; "))
     }
     /// Commit a plan that the caller already validated and reported. The
     /// existing CAS, revision fence and undo path remain authoritative.
@@ -421,6 +461,7 @@ public struct EDWorkbenchFailure: Error, Hashable, Sendable {
     public func runCheck(boardID: UUID? = nil) async {
         do {try requireOpen()} catch {report(error);return}
         guard !isChecking else{return}
+        notice=nil
         let snapshot=project
         let task=Task.detached(priority:.userInitiated) { () throws -> CheckResult in
             if let boardID{return .drc(try EDADRC.check(snapshot,boardID:boardID,cancelled:{Task.isCancelled}))}
@@ -448,6 +489,12 @@ public struct EDWorkbenchFailure: Error, Hashable, Sendable {
             message = chinese ? "终点属于另一个网络，请重新选择。" : "The endpoint belongs to another net. Choose a different endpoint."
         } else if case EDAError.invalid(let reason) = error, reason.hasPrefix("route violates ") {
             message = chinese ? "这条路径违反间距、板边或禁布规则，请调整走线。" : "This route violates a clearance, board-edge or keepout rule. Adjust the path."
+        } else if case EDAError.invalid(let reason) = error, reason.hasPrefix("annotation_blocker:") {
+            message = String(reason.dropFirst("annotation_blocker:".count))
+        } else if case EDAError.invalid(let reason) = error, reason == "net label" {
+            message = chinese ? "请先输入非空网络名称，再点按画布放置标签。" : "Enter a non-empty net name before tapping the canvas to place a label."
+        } else if case EDAError.invalid(let reason) = error, reason == "hole diameter" {
+            message = chinese ? "请输入大于 0 且不超过 100000 mm 的有效孔径。" : "Enter a valid hole diameter greater than 0 and up to 100000 mm."
         } else if error is EDACopperFillFailure {
             message = chinese ? "未能重填铜区，请检查铜区设置和详细原因。" : "Copper zones could not be refilled. Review their settings and details."
         } else {

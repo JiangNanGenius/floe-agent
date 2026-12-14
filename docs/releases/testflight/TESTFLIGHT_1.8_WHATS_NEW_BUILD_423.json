@@ -1,0 +1,4 @@
+{
+  "en-US": "In Space, try saving a 2D drawing as a 3D project, slicing multiple plates and replaying a CAM operation. With a local Moonraker or OctoPrint service, send a reviewed FDM file and check its receipt. Printing starts on the device. Try one edit with the work assistant, reopen the project and check the exported file. Include the device, project type and last action with feedback.",
+  "zh-Hans": "请在「空间」试用二维图纸另存为三维工程、多盘切片和 CAM 工序回放。如有局域网 Moonraker 或 OctoPrint 服务，可发送已复核的 FDM 文件并查看收件状态。打印由设备端启动。也请试用作品助手，重开工程并核对导出文件。反馈时请附设备、项目类型和最后一步操作。"
+}

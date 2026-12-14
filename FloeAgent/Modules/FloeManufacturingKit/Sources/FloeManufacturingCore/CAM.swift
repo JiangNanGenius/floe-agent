@@ -32,6 +32,7 @@ public struct ManufacturingCAM: Codable, Equatable, Sendable {
         }
     }
     public struct Mesh: Codable, Equatable, Sendable {
+        static let minimumDoubleAreaMM2 = 1e-12
         public var vertices: [[Double]]
         public var triangles: [[Int]]
         public init(vertices:[[Double]],triangles:[[Int]]) { self.vertices = vertices; self.triangles = triangles }
@@ -43,7 +44,7 @@ public struct ManufacturingCAM: Codable, Equatable, Sendable {
                 let a = vertices[t[0]], b = vertices[t[1]], c = vertices[t[2]]
                 let u = zip(a,b).map { $1-$0 }, v = zip(a,c).map { $1-$0 }
                 let cross = [u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]]
-                try CAMCheck.require(CAMCheck.norm(cross) > 1e-12,"degenerate reference triangle")
+                try CAMCheck.require(CAMCheck.norm(cross) > Self.minimumDoubleAreaMM2,"degenerate reference triangle")
             }
         }
     }

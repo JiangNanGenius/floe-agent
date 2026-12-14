@@ -197,6 +197,9 @@ public struct DiagramPreparedMerge: Identifiable {
         perform(DL("手写批注", "Ink annotation")) { doc in guard doc.page(p)?.ink != data else { return [] }; return [.setInk(pageID: p, data: data)] }
     }
     public func undo(redo: Bool = false) {
+        // Commit the debounced stroke first so undo targets the post-ink
+        // revision instead of running before the stroke and being overwritten.
+        flushPendingInk()
         enqueue { model in
             guard model.failedBatch == nil else { return }
             model.accept(try await model.session.undo(expectedRevision: model.document.revision, redo: redo))
@@ -238,6 +241,7 @@ public struct DiagramPreparedMerge: Identifiable {
         }
     }
     public func reload() {
+        flushPendingInk()
         enqueue { model in
             guard model.failedBatch == nil else { throw DiagramError.invalid(DL("请先恢复尚未保存的修改", "Recover unsaved changes first")) }
             model.accept(try await model.session.snapshot())
@@ -278,9 +282,16 @@ public struct DiagramPreparedMerge: Identifiable {
     }
     public func close() async {
         guard !isClosed, !isClosing else { return }
-        flushPendingInk(); isClosing = true; await queue?.value
+        flushPendingInk()
+        await queue?.value
+        // In-flight attachments/imports call `perform`, which refuses new work
+        // once `isClosing` is set. Drain them before closing the commit queue
+        // instead of cancelling them mid-save.
+        for task in Array(asyncOperations.values) { await task.value }
+        await queue?.value
+        isClosing = true
         isClosed = true; generation += 1
-        queue?.cancel(); layoutTask?.cancel(); imageTask?.cancel(); asyncOperations.values.forEach { $0.cancel() }; asyncOperations.removeAll()
+        queue?.cancel(); layoutTask?.cancel(); imageTask?.cancel(); asyncOperations.removeAll()
         await session.close()
     }
     public func rebuildScene() {

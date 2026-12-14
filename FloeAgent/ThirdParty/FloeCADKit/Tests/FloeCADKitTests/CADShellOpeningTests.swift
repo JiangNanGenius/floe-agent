@@ -238,6 +238,42 @@ final class CADShellOpeningTests: XCTestCase {
             "Refusing an old operand must leave current geometry selection usable")
     }
 
+    func testShellHistoryRejectsImpossibleThicknessThenRepairsAndReopens() async throws {
+        let f = try await fixture()
+        let feature = try shell(f)
+        let model = f.document.viewModel()
+        let undo = f.document.session.undoStack.undoCommands.count
+        let before = await f.document.save()
+        XCTAssertTrue(before.succeeded)
+        model.editFeatureDistance(feature.id, 1_000)
+        XCTAssertEqual(f.document.session.undoStack.undoCommands.count, undo)
+        XCTAssertTrue(model.rejectedHistoryIDs.contains(feature.id))
+        XCTAssertNotNil(model.errorMessage)
+        XCTAssertFalse(f.document.hasUnsavedChanges)
+        try assertWall(f, thickness: 1)
+        model.editFeatureDistance(feature.id, 2)
+        XCTAssertTrue(model.rejectedHistoryIDs.isEmpty)
+        XCTAssertEqual(f.document.session.undoStack.undoCommands.count, undo + 1)
+        try assertWall(f, thickness: 2)
+        let saved = await f.document.save()
+        XCTAssertTrue(saved.succeeded, saved.error ?? "")
+        f.document.close()
+        let reopened = try await FloeCADDocument.open(at: f.document.url)
+        documents.append(reopened)
+        try assertWall(Fixture(document: reopened, source: f.source, body: f.body, curvedFace: f.curvedFace), thickness: 2)
+    }
+
+    func testHistoryArithmeticRejectsWrongUnitFractionalOrOverflowedPatternCounts() {
+        XCTAssertEqual(HistoryParameterInput.number("25.4/2 mm", unit: "mm"), 12.7)
+        XCTAssertEqual(HistoryParameterInput.number("45°", unit: "°"), 45)
+        XCTAssertNil(HistoryParameterInput.number("10 cm", unit: "mm"))
+        XCTAssertEqual(HistoryParameterInput.count("8/2"), 4)
+        XCTAssertEqual(HistoryParameterInput.count("10000"), 10000)
+        for text in ["0", "1/2", "2.5", "3mm", "1/0", "10001", "1e25", String(repeating: "9", count: 300)] {
+            XCTAssertNil(HistoryParameterInput.count(text), text)
+        }
+    }
+
     func testKernelFailurePreservesSavedModelAndRedo() async throws {
         let f = try await fixture()
         _ = try shell(f)

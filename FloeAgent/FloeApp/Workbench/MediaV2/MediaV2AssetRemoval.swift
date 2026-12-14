@@ -31,8 +31,14 @@ extension MediaV2Session {
         }
         let clips = Set(document.trackGraph.tracks.flatMap(\.clips).map(\.id))
         selectedClipIDs.formIntersection(clips)
-        if let selectedClipID, !clips.contains(selectedClipID) { self.selectedClipID = nil }
-        if let selectedTrackID, document.trackGraph.track(selectedTrackID) == nil { self.selectedTrackID = nil }
+        if let selectedClipID, !clips.contains(selectedClipID) {
+            self.selectedClipID = selectedClipIDs.sorted { $0.uuidString < $1.uuidString }.last
+        }
+        if let selectedClipID, let located = document.trackGraph.clip(id: selectedClipID) {
+            selectedTrackID = located.track.id
+        } else if let selectedTrackID, document.trackGraph.track(selectedTrackID) == nil {
+            self.selectedTrackID = nil
+        }
     }
     func removeAsset(_ asset: MediaAssetReference) {
         var input = MediaV2ToolInput(); input.objectID = asset.id; input.expectedRevision = document.revision

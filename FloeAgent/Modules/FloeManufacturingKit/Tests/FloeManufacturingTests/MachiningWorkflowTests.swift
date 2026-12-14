@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: MPL-2.0
+import XCTest
+import FloeManufacturingCore
+@testable import FloeManufacturingUI
+
+@MainActor
+final class MachiningWorkflowTests: XCTestCase {
+    func testAssistantRevisionThroughCalculationReviewExportAndColdRestore() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let model = ManufacturingModel(directory:root)
+        let old = try model.study.fingerprint()
+        var block = ManufacturingStudy.featureCAM()
+        block.name = "Mounting plate"
+        // The editor and studio.edit both use replaceStudy with the revision they read.
+        try model.replaceStudy(block,expectedFingerprint:old)
+        XCTAssertThrowsError(try model.replaceStudy(.shaft(),expectedFingerprint:old))
+        let result = try await model.calculateAndWait()
+        XCTAssertFalse(result.result.paths.isEmpty)
+        XCTAssertEqual(result.inputSHA256,try block.fingerprint())
+        let preview = try CAMPreviewProgram(source:.study(block,result))
+        let frame = try preview.frame(at:0.5)
+        XCTAssertFalse(frame.tools.isEmpty)
+        let archive = try model.exportResult()
+        let archiveBytes = try Data(contentsOf:archive)
+        XCTAssertEqual(try ManufacturingArchive.open(archive).0,block)
+        XCTAssertEqual(try Data(contentsOf:model.exportStudy()),try block.encoded())
+        let stl = try Data(contentsOf:model.export(stl:true))
+        XCTAssertEqual(stl.count,84 + 50 * result.result.triangles.count)
+        let imported = try ManufacturingMeshImport.read(stl,extension:"stl")
+        XCTAssertEqual(imported.mesh.triangles.count,result.result.triangles.count)
+        var collapsed = result.result
+        collapsed.vertices = [[40,0,0],[40.0000001,0,0],[40,1,0]]
+        collapsed.triangles = [[0,1,2]]
+        XCTAssertThrowsError(try ManufacturingArchive.stl(collapsed))
+        collapsed.vertices = [[0,0,0],[1,1,1],[2,2,2]]
+        XCTAssertThrowsError(try ManufacturingArchive.stl(collapsed))
+        let json = try JSONSerialization.jsonObject(with:Data(contentsOf:model.export(stl:false)))
+        let paths = (json as? [String:Any])?["paths"] as? [Any] ?? (json as? [Any])
+        XCTAssertEqual(paths?.count,result.result.paths.count)
+        let program = try await model.exportGCode()
+        XCTAssertTrue(try String(contentsOf:program,encoding:.utf8).contains("G1 X"))
+        let reopened = ManufacturingModel(directory:root)
+        XCTAssertEqual(reopened.study,block)
+        XCTAssertEqual(reopened.artifact?.inputSHA256,result.inputSHA256)
+        reopened.study.name = "Edited block"
+        XCTAssertNil(reopened.artifact)
+        XCTAssertThrowsError(try CAMPreviewProgram(source:.study(reopened.study,result)))
+        XCTAssertThrowsError(try reopened.export(stl:true))
+        try reopened.saveDraft()
+        let edited = ManufacturingModel(directory:root)
+        XCTAssertNil(edited.artifact)
+        XCTAssertEqual(edited.study.name,"Edited block")
+        edited.reopen()
+        XCTAssertEqual(edited.study,block)
+        XCTAssertEqual(edited.artifact?.inputSHA256,result.inputSHA256)
+
+        // Simulate the host changing the CAD model during the native calculation.
+        edited.study.name = "Obsolete"
+        var checks = 0
+        edited.validateLiveSource = { checks += 1; throw ManufacturingError.stale }
+        do {
+            _ = try await edited.calculateAndWait()
+            XCTFail("Saved an obsolete result")
+        } catch {}
+        XCTAssertEqual(checks,1)
+        XCTAssertEqual(edited.state,.failed)
+        XCTAssertNil(edited.artifact)
+        XCTAssertEqual(try Data(contentsOf:archive),archiveBytes)
+    }
+
+    func testAssistantCellTwinAndAnalysisCalculateSaveHydrateAndExport() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let cell = ManufacturingCellProject.demonstration()
+        let twin = VirtualMachineProject.demonstration()
+        let analysis = EngineeringAnalysisProject.demonstration()
+        for family in ManufacturingResearchFamily.allCases {
+            let sessions = ManufacturingResearchSessions(directory:root,ownerDocumentID:"cad:case")
+            let data: Data
+            switch family {
+            case .manufacturingCell: data = try ManufacturingStudy.encoder.encode(cell)
+            case .virtualMachine: data = try ManufacturingStudy.encoder.encode(twin)
+            case .engineeringAnalysis: data = try ManufacturingStudy.encoder.encode(analysis)
+            }
+            let initial = try sessions.snapshot(family)
+            let ready = try sessions.configure(family,inputJSON:data,expectedFingerprint:initial.fingerprint)
+            XCTAssertThrowsError(try sessions.configure(family,inputJSON:data,expectedFingerprint:initial.fingerprint))
+            var checks = 0
+            let computed = try await sessions.calculateAndSave(family,expectedFingerprint:ready.fingerprint) { checks += 1 }
+            XCTAssertTrue(computed.hasResult)
+            XCTAssertEqual(checks,2)
+            let file = root.appendingPathComponent(family.directoryName).appendingPathComponent(family.fileName)
+            let bytes = try Data(contentsOf:file)
+            let restored = ManufacturingResearchSessions(directory:root,ownerDocumentID:"cad:case")
+            let empty = try restored.snapshot(family)
+            let snapshot = try restored.adoptSaved(family,data:bytes,isArchive:true,expectedFingerprint:empty.fingerprint)
+            XCTAssertEqual(snapshot.resultSHA256,computed.resultSHA256)
+            let export: (Bool) throws -> URL
+            switch family {
+            case .manufacturingCell: export = restored.cell(project:cell).export
+            case .virtualMachine: export = restored.virtual(project:twin).export
+            case .engineeringAnalysis: export = restored.engineering().export
+            }
+            XCTAssertEqual(try Data(contentsOf:export(true)),data)
+            let output = try export(false)
+            let result = try Data(contentsOf:output)
+            XCTAssertFalse(result.isEmpty)
+            restored.storageLeaseProvider = { throw ManufacturingError.stale }
+            XCTAssertThrowsError(try export(false))
+            XCTAssertEqual(try Data(contentsOf:output),result)
+            XCTAssertEqual(try Data(contentsOf:file),bytes)
+            restored.release()
+            sessions.release()
+        }
+    }
+}

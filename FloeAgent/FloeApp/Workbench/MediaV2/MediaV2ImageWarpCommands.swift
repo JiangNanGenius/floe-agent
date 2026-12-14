@@ -72,7 +72,7 @@ extension MediaV2Session {
             try token.throwIfCancelled(); try Task.checkCancellation()
             guard document.revision == base, selection == originalSelection else { throw MediaPreparedCoreError.documentChanged }
             let selectionDelta = region != nil ? try MediaV2WarpSelectionDelta(layerID: layer.id, before: originalSelection, after: moved) : nil
-            let commit = try await commitRenderedImage(result.image, replacing: layer, revision: base, actor: actor)
+            let commit = try await commitRenderedImage(result.image, replacing: layer, revision: base, actor: actor, allowingImageWarpDraft: true)
             if region != nil, selectedLayerID == layer.id, selection == originalSelection {
                 if let selectionDelta {
                     imageWarpSelections[commit.groupID] = selectionDelta; imageWarpSelectionOrder.append(commit.groupID)

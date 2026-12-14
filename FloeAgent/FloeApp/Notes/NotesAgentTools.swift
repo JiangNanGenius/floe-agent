@@ -1866,8 +1866,15 @@ struct NotesEditTool: AgentTool {
         let expectedRevision = try Self.requiredRevision(args)
         let title = Self.batchTitle(args)
         let operations = try Self.requiredOperations(args)
-        var draft = try await store.document(args.documentID)
         let officeOperations = operations.filter { $0.action == "updateOfficeText" }
+        if officeOperations.isEmpty {
+            // Flush visible notebook ink through the live editor's own save
+            // chain first; an unsaved stroke refuses the edit, and a committed
+            // stroke advances the revision so a stale expectedRevision fails
+            // CAS instead of overwriting or racing the user's page.
+            try await NotesLiveSessionBinding.flushForExternalAccess(documentID: args.documentID, store: store)
+        }
+        var draft = try await store.document(args.documentID)
         if !officeOperations.isEmpty {
             guard officeOperations.count == operations.count else {
                 throw NoteError.invalidOperation(FloeL10n.l("notes.notes_agent_tools.updateofficetext_cannot_be_mixed_with_other"))
@@ -2926,6 +2933,10 @@ struct NotesExportTool: AgentTool {
             throw NoteError.invalidOperation(FloeL10n.l("notes.notes_agent_tools.invalid_export_parameters"))
         }
         let store = try await NotesRepository.shared.store()
+        // Match the manual export menu's disabled-while-unsaved contract:
+        // commit visible strokes through the live session first, or fail with
+        // an explicit bilingual reason rather than exporting stale ink.
+        try await NotesLiveSessionBinding.flushForExternalAccess(documentID: args.documentID, store: store)
         let request = DocumentExportRequest(
             documentID: args.documentID,
             format: format,

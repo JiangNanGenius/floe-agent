@@ -30,7 +30,8 @@ import UIKit
            ProcessInfo.processInfo.environment["FLOE_QA_ENABLE_EDITOR_INPUT_OBSERVATION"] == "1" {
             app.launchArguments.append("--floe-editor-input-ownership-observation")
         }
-        if name.contains("testDiagnosticsRefreshExpandAndFeedbackAreIndependent")
+        if name.contains("testNewWordOriginalReachesNativeEditorAndReopens")
+            || name.contains("testDiagnosticsRefreshExpandAndFeedbackAreIndependent")
             || name.contains("testMusicTimbreWaveformWithoutRecordedClips") {
             app.launchArguments += ["--ui-test-skip-onboarding", "-ui-testing", "-ui-testing-ipad"]
             XCUIDevice.shared.orientation = .landscapeLeft
@@ -2200,7 +2201,12 @@ import UIKit
 
     private func openFiles() {
         let space = app.collectionViews["sidebar.list"].cells.containing(.staticText, identifier: "sidebar.notes").firstMatch
-        XCTAssertTrue(space.waitForExistence(timeout: 25)); space.tap()
+        if !space.waitForExistence(timeout: 25) {
+            capture("Space unavailable at launch")
+            XCTFail("Space missing from iPad sidebar")
+            return
+        }
+        space.tap()
         let files = app.segmentedControls["space.sections"].buttons["文件"]
         XCTAssertTrue(files.waitForExistence(timeout: 15)); files.tap()
     }

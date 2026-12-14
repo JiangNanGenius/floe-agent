@@ -6,6 +6,9 @@ import AVFoundation
 import FloeCore
 import FloeMeetings
 import FloeMeetingsAV
+import FloeNotes
+import FloePersistence
+import FloeTools
 @testable import FloeApp
 
 @Suite("Personal meeting storage")
@@ -241,6 +244,168 @@ struct MeetingLiveTranscriptionRecoveryTests {
         let empty = AssistantAudioTranscriptionResult(text: " \n ", segments: [], service: result.service, engine: "cloud", language: nil)
         let silent = try await MeetingLiveTranscription.transcript(empty, from: file)
         #expect(silent.segments.isEmpty)
+    }
+}
+
+@Suite("Meeting project closed loop", .serialized)
+@MainActor struct MeetingProjectClosedLoopTests {
+    private func call(_ name: String, _ args: [String: Any], _ context: ToolContext) async throws -> [String: Any] {
+        let runner = try #require(ToolRunnerRegistry.shared.runner(named: name))
+        let output = try await runner.execute(argumentsJSON: JSONSerialization.data(withJSONObject: args), context: context)
+        let data = Data((output.capturedOutput ?? output.summary).utf8)
+        #expect(StudioToolOutput.hash(data) == output.fullOutputSHA256)
+        return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    private func readState(_ id: UUID, context: ToolContext) async throws -> (revision: String, state: [String: Any]) {
+        var offset = 0, text = "", revision: String?
+        for _ in 0..<64 {
+            let page = try await call("studio.read", ["projectID": id.uuidString, "offset": offset, "limit": 1024], context)
+            let current = try #require(page["revision"] as? String)
+            if let revision { #expect(revision == current) } else { revision = current }
+            text += try #require(page["contentJSON"] as? String)
+            if let next = page["nextOffset"] as? Int {
+                try #require(next > offset); offset = next; continue
+            }
+            let object = try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+            return (revision: try #require(revision), state: object)
+        }
+        throw PersonalContentError.changedDocument
+    }
+
+    @Test func importedAudioTranscriptAssistantNoteAndWordExportSurviveReopen() async throws {
+        let environment = FloeAgentApp.liveEnvironment
+        try await environment.ensureDurableAutomationReady()
+        let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("meeting-closed-loop-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
+        let previousStore = try await NotesRepository.shared.existingStore()
+        let store = try NotesStore(root: temporary.appendingPathComponent("Notes"))
+        await NotesRepository.shared.setStoreOverride(store)
+        var record: PersonalContentRecord?
+        var conversation: UUID?
+        var run: UUID?
+        @MainActor func cleanup() async {
+            if let record { try? await MeetingProjectSession.prepareForDeletion(id: record.id) }
+            if let run { try? await environment.runStore.updateRunState(id: run, state: "completed", endedAt: Date()) }
+            if let conversation { try? await environment.conversationStore.deleteConversation(id: conversation) }
+            await NotesRepository.shared.setStoreOverride(previousStore)
+            try? FileManager.default.removeItem(at: temporary)
+            if let record {
+                if let location = try? await PersonalContentService.shared.library().resolve(record.id) {
+                    try? FileManager.default.removeItem(at: location.url)
+                }
+            }
+        }
+        do {
+            let created = try await PersonalContentService.shared.create(kind: .meeting, title: "Synthetic closed loop " + String(UUID().uuidString.prefix(8)))
+            record = created
+            let location = try await PersonalContentService.shared.library().resolve(created.id)
+            let session = try await MeetingProjectSession.open(id: created.id,
+                directory: location.url.appendingPathComponent("Meeting"), environment: environment, createNotebookIfMissing: false)
+
+            // 1. Real import of a synthetic voiced 1.2 s PCM WAV.
+            let format = try #require(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false))
+            let sourceURL = temporary.appendingPathComponent("synthetic-voice.wav")
+            do {
+                let audioFile = try AVAudioFile(forWriting: sourceURL, settings: format.settings)
+                let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 19_200))
+                buffer.frameLength = 19_200
+                let samples = try #require(buffer.floatChannelData?[0])
+                for index in 0..<19_200 { samples[index] = Float(sin(Double(index) * 2 * .pi * 440 / 16_000)) * 0.08 }
+                try audioFile.write(from: buffer)
+            }
+            await session.importFile(sourceURL)
+            #expect(session.diagnostic == nil)
+            let material = try #require(session.recordingMaterials.first)
+            #expect(material.canPlay && material.parts.count == 1)
+            let capture = material.parts[0]
+            let prepared = try await MeetingRecordingPlayback.prepare(
+                sources: [.init(session: capture.id, file: try session.mediaFile(for: capture))], root: session.root)
+            #expect(prepared.timeline.duration > 1.1 && prepared.timeline.duration < 1.3)
+
+            // A rejected non-audio import must not leave an orphan file in Media/.
+            let badURL = temporary.appendingPathComponent("not-audio.txt")
+            try Data("plain text".utf8).write(to: badURL)
+            await session.importFile(badURL)
+            #expect(session.diagnostic != nil)
+            session.diagnostic = nil
+            let mediaFiles = try FileManager.default.contentsOfDirectory(atPath: session.root.appendingPathComponent("Media").path)
+            #expect(mediaFiles.count == 1)
+
+            // 2. Real transcript commit + user correction (no external ASR service).
+            let first = try await session.service.appendFinal(meeting: MeetingID(created.id), session: capture.id,
+                text: "Draft launch date", range: try MediaTimeRange(start: 0.0, end: 0.5))
+            _ = try await session.service.appendFinal(meeting: MeetingID(created.id), session: capture.id,
+                text: "Owner is Li Si", range: try MediaTimeRange(start: 0.6, end: 1.1))
+            await session.correct(first, text: "Confirmed launch date is Friday")
+            #expect(session.transcript.first?.text == "Confirmed launch date is Friday")
+
+            // 3. Concurrent first-open must create exactly ONE bound notebook.
+            async let openA: Void = session.loadNotebook()
+            async let openB: Void = session.loadNotebook()
+            _ = await (openA, openB)
+            #expect(try await store.documents(includeTrash: true).count == 1)
+            let boundNote = try #require(session.notebook.document)
+
+            // 4. Real assistant studio.read -> studio.edit(note) -> studio.read readback.
+            let boundConversation = try await environment.studioCoordinator.assistant(for: created)
+            conversation = boundConversation
+            let runID = UUID(); run = runID
+            try await environment.runStore.saveRun(.init(id: runID, conversationID: boundConversation,
+                state: "executing", goal: "Append meeting minute", startedAt: Date()))
+            var context = ToolContext(runID: runID, toolCallID: UUID().uuidString,
+                allowedToolNames: StudioCoordinator.names, cancellation: CancellationToken(), conversationID: boundConversation)
+            context.frozenEffectiveCatalogNames = StudioCoordinator.names
+            context.approvalGrantID = UUID()
+            let before = try await readState(created.id, context: context)
+            let assistantText = "Assistant minute: ship Friday; owner Li Si."
+            let command = try JSONSerialization.data(withJSONObject: ["action": "note", "text": assistantText])
+            _ = try await call("studio.edit", ["projectID": created.id.uuidString, "expectedRevision": before.revision,
+                "operationsJSON": String(decoding: command, as: UTF8.self)], context)
+            let after = try await readState(created.id, context: context)
+            let afterNote = try StudioMeetingNotesContract.expectedNotebook(inState: JSONSerialization.data(withJSONObject: after.state))
+            let persistedNote = try await store.document(boundNote.id)
+            #expect(persistedNote.revision == boundNote.revision + 1)
+            #expect(NoteTextContent.reading(persistedNote).text.contains(assistantText))
+            #expect(afterNote.id == boundNote.id && afterNote.revision == persistedNote.revision)
+            #expect(NoteTextContent.reading(afterNote).text.contains(assistantText))
+            #expect(session.notebook.document?.revision == persistedNote.revision)
+
+            // 5. Timestamped quick notes with revision-guarded editing.
+            #expect(await session.addNote("Check Q3 budget"))
+            let quick = try #require(session.notes.first { $0.body == "Check Q3 budget" })
+            _ = try await session.service.addNote(meeting: MeetingID(created.id), body: "Anchored decision",
+                source: .recording(session: capture.id, range: try MediaTimeRange(start: 0.1, end: 0.6)))
+            await session.refresh()
+            #expect(session.notes.count == 2)
+            #expect(session.notes.contains { session.sourceDescription($0.source) != nil })
+            #expect(await session.updateNote(quick, body: "Check Q3 budget sheet"))
+            #expect(await session.updateNote(quick, body: "Stale overwrite") == false)
+            session.diagnostic = nil
+            #expect(session.notes.first { $0.id == quick.id }?.body == "Check Q3 budget sheet")
+
+            // 6. Real staged Word + source-index export, then fresh disk reopen.
+            let wordURL = try await session.exportDocumentAndWait(.word)
+            #expect(wordURL.pathExtension == "docx" && FileManager.default.fileExists(atPath: wordURL.path))
+            let indexURL = try #require(session.exportSourceIndex)
+            let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
+            let index = try decoder.decode(MeetingSourceIndex.self, from: Data(contentsOf: indexURL))
+            #expect(index.meetingID == created.id && index.personalNoteRevision == persistedNote.revision)
+            #expect(index.exportedFileName == wordURL.lastPathComponent)
+            #expect(index.exportedSHA256 == (try FloeDigest.sha256Hex(ofFileAt: wordURL)))
+            #expect(index.segments.contains { $0.text == "Confirmed launch date is Friday" })
+            #expect(index.notes.contains { $0.text == "Check Q3 budget sheet" })
+
+            let reopenedService = MeetingService(database: try MeetingDatabase(path: session.root.appendingPathComponent("meeting.sqlite").path))
+            #expect(try await reopenedService.transcript(meeting: MeetingID(created.id)).first?.text == "Confirmed launch date is Friday")
+            #expect(try await reopenedService.notes(meeting: MeetingID(created.id)).count == 2)
+            let reopenedNotes = try NotesStore(root: temporary.appendingPathComponent("Notes"))
+            #expect(NoteTextContent.reading(try await reopenedNotes.document(boundNote.id)).text.contains(assistantText))
+            await cleanup()
+        } catch {
+            await cleanup()
+            throw error
+        }
     }
 }
 #endif

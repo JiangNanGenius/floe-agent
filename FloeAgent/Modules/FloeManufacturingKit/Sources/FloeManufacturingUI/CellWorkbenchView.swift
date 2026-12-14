@@ -10,7 +10,7 @@ public struct ManufacturingCellWorkbenchView:View {
     @State private var tab = 0
     @State private var importing = false
     @State private var selectedStep:Sheet?
-    @State private var exported:URL?
+    @State private var exported:ExportItem?
     @State private var camPreview:CAMPreviewRequest?
     @State private var confirmingSavedOpen = false
     @State private var pendingSavedOpen:CellWorkbenchModel.SavedOpenRequest?
@@ -101,7 +101,7 @@ public struct ManufacturingCellWorkbenchView:View {
             .sheet(item:$selectedStep) { item in
                 switch item {
                 case .complete:
-                    ResearchSetupEditor(value:model.project,validate:{ try $0.validate() }) { value in model.project = value }
+                    ResearchSetupEditor(value:model.project,current:{ model.busy ? nil : model.generation },validate:{ try $0.validate() }) { value in model.project = value }
                 case .step(let id):
                     if let index = model.project.cell.steps.firstIndex(where:{ $0.id == id }) {
                         CellStepEditor(step:model.project.cell.steps[index],cell:model.project.cell,directory:directory) { step in
@@ -110,6 +110,8 @@ public struct ManufacturingCellWorkbenchView:View {
                     }
                 }
             }
+            .sheet(item:$exported) { item in MachiningExportReview(url:item.url) }
+            .onChange(of: model.generation) { _, _ in exported = nil }
             .task(id:initialFile) {
                 model.refreshSavedResultAvailability()
                 if !didLoadInitialFile || lastInitialFile != initialFile {
@@ -257,11 +259,10 @@ public struct ManufacturingCellWorkbenchView:View {
                         .accessibilityIdentifier("cell.openSavedResult").disabled(model.busy)
                 }
             } else { ContentUnavailableView(L("尚无结果","No results yet"),systemImage:"gearshape.2",description:Text(L("完成设置后计算。","Calculate after completing the setup."))) }
-            if let exported { ShareLink(item:exported) { Label(L("分享导出文件","Share exported file"),systemImage:"square.and.arrow.up") } }
             if !model.diagnostic.isEmpty { DisclosureGroup(L("问题详情","Problem details")) { Text(model.diagnostic).textSelection(.enabled).font(.caption) } }
         }
     }
-    private func export(input:Bool) { do { exported = try model.export(input:input); tab = 2 } catch { model.report(error) } }
+    private func export(input:Bool) { do { exported = ExportItem(url:try model.export(input:input)); tab = 2 } catch { model.report(error) } }
     private func machineState(_ result:MachineQueryResult)->String {
         if !result.hasCollisionCoverage { return L("没有待查询部件对","No body pairs selected") }
         if result.hasInterference { return L("发现干涉","Interference found") }

@@ -19,6 +19,10 @@ struct MeetingProjectView: View {
     @State private var settings = false
     @State private var todo = ""
     @FocusState private var todoFocused: Bool
+    @State private var quickNote = ""
+    @FocusState private var noteFocused: Bool
+    @State private var editingNote: NoteEntry?
+    @State private var editedNoteText = ""
     @State private var composerEditingSources: Set<UUID> = []
     @State private var correction: TranscriptSegment?
     @State private var correctedText = ""
@@ -33,7 +37,7 @@ struct MeetingProjectView: View {
         // Measure before reserving the recorder. Its removal in compact input
         // mode must never increase the measured height and flip the mode back.
         GeometryReader { available in
-            let compactInput = (todoFocused || !composerEditingSources.isEmpty)
+            let compactInput = (todoFocused || noteFocused || !composerEditingSources.isEmpty)
                 && available.size.height > 0 && available.size.height < 440
             meetingContent(compactInput: compactInput)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -42,7 +46,7 @@ struct MeetingProjectView: View {
         }
         // Only this page's actual text editors own its keyboard avoidance.
         // A covered library/search field must not shorten the whole meeting.
-        .ignoresSafeArea(.keyboard, edges: todoFocused || !composerEditingSources.isEmpty ? [] : .bottom)
+        .ignoresSafeArea(.keyboard, edges: todoFocused || noteFocused || !composerEditingSources.isEmpty ? [] : .bottom)
         .onPreferenceChange(NativeComposerEditingSourcesKey.self) { sources in
             if composerEditingSources != sources { composerEditingSources = sources }
         }
@@ -72,6 +76,18 @@ struct MeetingProjectView: View {
                 if let speaker { Task { await session.renameSpeaker(speaker, label: speakerName) } }; speaker = nil
             }
             Button(t("取消", "Cancel"), role: .cancel) { speaker = nil }
+        }
+        .alert(t("编辑速记", "Edit note"), isPresented: Binding(get: { editingNote != nil }, set: { if !$0 { editingNote = nil } })) {
+            TextField(t("速记内容", "Note text"), text: $editedNoteText, axis: .vertical)
+            Button(t("保存", "Save")) {
+                if let editingNote {
+                    let text = editedNoteText
+                    Task { _ = await session.updateNote(editingNote, body: text) }
+                }
+                editingNote = nil
+            }
+            .disabled(editedNoteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Button(t("取消", "Cancel"), role: .cancel) { editingNote = nil }
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.audio, .movie]) { result in
             switch result {
@@ -483,6 +499,40 @@ struct MeetingProjectView: View {
                     Button(t("添加", "Add"), systemImage: "plus.circle") {
                         let text = todo; Task { if await session.addTodo(text), todo == text { todo = "" } }
                     }.labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44).disabled(todo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                Divider()
+                Text(t("会议速记", "Meeting notes")).font(.headline)
+                if session.notes.isEmpty {
+                    Text(t("记录要点；录音或回放时会自动带上时间位置。", "Jot down a note; the recording or playback position is attached automatically."))
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                ForEach(session.notes) { note in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(note.body).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        HStack(spacing: 8) {
+                            if let source = session.sourceDescription(note.source) {
+                                Button { session.play(note.source) } label: {
+                                    Label(source, systemImage: "play.fill").font(.caption.monospacedDigit()).lineLimit(1)
+                                }.buttonStyle(.plain).foregroundStyle(.secondary).frame(minHeight: 44)
+                                    .disabled(session.isRecording)
+                            }
+                            Spacer(minLength: 4)
+                            Button(t("编辑", "Edit"), systemImage: "square.and.pencil") {
+                                editedNoteText = note.body; editingNote = note
+                            }.labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+                                .accessibilityIdentifier("meeting.note.edit." + note.id.rawValue.uuidString)
+                        }
+                    }
+                }
+                HStack {
+                    TextField(t("添加速记", "Add a note"), text: $quickNote, axis: .vertical)
+                        .focused($noteFocused)
+                        .accessibilityIdentifier("meeting.note.input")
+                    Button(t("添加", "Add"), systemImage: "plus.circle") {
+                        let text = quickNote; Task { if await session.addNote(text), quickNote == text { quickNote = "" } }
+                    }.labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+                        .disabled(quickNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .accessibilityIdentifier("meeting.note.add")
                 }
                 if !session.markers.isEmpty {
                     Text(t("时间标记", "Time markers")).font(.headline)

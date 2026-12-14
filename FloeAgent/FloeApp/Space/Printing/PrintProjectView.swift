@@ -9,6 +9,9 @@ struct PrintProjectView: View {
     @Bindable var session: PrintProjectSession
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var importing = false
+    @State private var showingChecks = false
+    @State private var importingProfile = false
+    @State private var incomingProfile: PrintProfileReview?
     @State private var stage: Stage = .prepare
     @State private var inspector: Inspector = .process
     @State private var showingMachine = false
@@ -120,7 +123,16 @@ struct PrintProjectView: View {
         .onChange(of: importing) { _, presented in if presented { focusedSetting = nil } }
         .onChange(of: session.preset) { _, _ in focusedSetting = nil }
         .sheet(isPresented: $showingMachine) { PrintMachineEditor(session: session) }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [UTType(filenameExtension: "stl") ?? .data, UTType(filenameExtension: "obj") ?? .data], allowsMultipleSelection: true) { result in
+        .sheet(isPresented: $showingChecks) { PrintPlateChecks(session: session) }
+        .sheet(item: $incomingProfile) { review in
+            PrintProfileConfirmation(session: session, review: review)
+        }
+        .fileImporter(isPresented: $importingProfile, allowedContentTypes: [.json]) { result in
+            Task { await readProfile(result) }
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: PrintProjectHandoff.fileExtensions.sorted().map {
+            UTType(filenameExtension: $0) ?? .data
+        }, allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls):
                 stage = .prepare
@@ -148,7 +160,7 @@ struct PrintProjectView: View {
             if revision != nil, session.completed, session.resultIsCurrent { stage = .preview }
         }
         .onChange(of: session.document.plateID) { _, _ in stage = .prepare }
-        .task(id: session.document.resultAsset) { exportConfiguration = nil }
+        .onChange(of: session.draftSettings) { _, _ in exportConfiguration = nil }
         .accessibilityIdentifier("printing.workbench")
     }
 
@@ -203,13 +215,35 @@ struct PrintProjectView: View {
             Button { showingAssistant.toggle() } label: { Image(systemName: "sparkles").frame(width: 44, height: 44) }
                 .accessibilityLabel(text("打印助手", "Print assistant"))
             Menu {
-                Button(text("机器配置", "Machine configuration"), systemImage: "slider.horizontal.3") { showingMachine = true }
+                checkButton
+                Button(text("切片所有非空盘", "Slice all populated plates"), systemImage: "square.stack.3d.up") {
+                    focusedSetting = nil; stage = .prepare; session.slice(allPlates: true)
+                }.disabled(disabled || session.populatedPlates.count < 2 || invalidLayer)
+                    .accessibilityIdentifier("printing.sliceAll")
+                Button(text("机器配置", "Machine configuration"), systemImage: "slider.horizontal.3") { showingMachine = true }.disabled(disabled)
+                importProfileButton
                 Button(text("保存项目", "Save project"), systemImage: "square.and.arrow.down") { Task { await session.saveSettings() } }.disabled(disabled)
                 Button(text("撤销", "Undo"), systemImage: "arrow.uturn.backward") { Task { await session.undo() } }.disabled(!session.canUndo)
                 Button(text("重做", "Redo"), systemImage: "arrow.uturn.forward") { Task { await session.redo() } }.disabled(!session.canRedo)
             } label: { Image(systemName: "ellipsis.circle").frame(width: 44, height: 44) }
             .accessibilityLabel(text("项目菜单", "Project menu"))
         }
+    }
+    private func readProfile(_ result: Result<URL, any Error>) async {
+        let revision = session.document.revision, draft = session.draftSettings
+        do {
+            let data = try await PrintProjectHandoff.selectedFile(result.get(), limit: 512 * 1024)
+            let settings = try JSONDecoder().decode(PrintSettingsFile.self, from: data).validated()
+            incomingProfile = PrintProfileReview(settings: settings, revision: revision, draft: draft)
+        } catch {
+            session.diagnostic = text("无法读取打印配置。", "Cannot read print settings.") + " " + error.localizedDescription
+            showingIssue = true
+        }
+    }
+    private var checkButton: some View {
+        Button(text("检查打印盘", "Check plate"), systemImage: "checklist") {
+            focusedSetting = nil; showingChecks = true
+        }.disabled(disabled || session.objects.isEmpty).accessibilityIdentifier("printing.checkPlate")
     }
     private var commandBar: some View {
         ViewThatFits(in: .horizontal) {
@@ -301,7 +335,7 @@ struct PrintProjectView: View {
     }
     private var addObjectMenu: some View {
         Menu {
-            Button(text("导入 STL 或 OBJ", "Import STL or OBJ"), systemImage: "square.and.arrow.down") { importing = true }
+            Button(text("导入模型文件", "Import model file"), systemImage: "square.and.arrow.down") { importing = true }
             Button(text("添加 20 mm 立方体", "Add 20 mm cube"), systemImage: "cube") { Task { await session.addCube() } }
         } label: { Image(systemName: "plus").frame(width: 44, height: 44) }.disabled(disabled).accessibilityIdentifier("printing.addObject")
     }
@@ -310,10 +344,14 @@ struct PrintProjectView: View {
             HStack(spacing: 9) {
                 Image(systemName: "square.3.layers.3d").font(compact ? .body : .title2).foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(plate.name).font(.subheadline.weight(.medium))
+                    Text(plate.name).font(.subheadline.weight(.medium)).lineLimit(1).truncationMode(.middle)
                     if !compact { Text(text("模型", "Objects") + " \((session.document.objects ?? []).filter { $0.plateID == plate.id }.count)").font(.caption).foregroundStyle(.secondary) }
                 }
                 if !compact { Spacer(minLength: 0) }
+                if plate.resultAsset != nil {
+                    Image(systemName: "doc.text").foregroundStyle(.secondary)
+                        .accessibilityLabel(text("有切片记录", "Has slice history"))
+                }
             }.padding(.horizontal, 10).frame(minHeight: compact ? 44 : 62)
                 .background(plate.id == session.document.plateID ? Color.accentColor.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
         }.buttonStyle(.plain).disabled(disabled)
@@ -338,7 +376,7 @@ struct PrintProjectView: View {
                 if stage == .prepare {
                     PrintMeshPreview(disk: session.disk, document: session.document, machine: session.machine, selectedObjectID: session.selectedObject?.id, reset: viewReset) { id in session.selectedObjectID = id }
                 } else if stage == .preview, session.resultIsCurrent, let result = session.result {
-                    PrintResultPreview(url: result, machine: session.document.machine ?? .generic(for: session.document.preset))
+                    PrintResultPreview(url: result, machine: session.plateMachine)
                 } else if stage == .export { exportPanel }
                 else {
                     ContentUnavailableView {
@@ -357,7 +395,7 @@ struct PrintProjectView: View {
             .overlay(alignment: .bottom) {
                 if stage == .prepare, session.objects.isEmpty {
                     HStack(spacing: 12) {
-                        Button(text("导入 STL / OBJ", "Import STL / OBJ")) { importing = true }.buttonStyle(.borderedProminent).disabled(disabled)
+                        Button(text("导入模型文件", "Import model file")) { importing = true }.buttonStyle(.borderedProminent).disabled(disabled)
                         Button(text("添加立方体", "Add cube")) { Task { await session.addCube() } }.frame(minHeight: 44).disabled(disabled).accessibilityIdentifier("printing.cube")
                     }.padding(.bottom, 42).frame(maxWidth: .infinity)
                 }
@@ -375,7 +413,12 @@ struct PrintProjectView: View {
             .overlay(alignment: .bottom) {
                 if session.isBusy {
                     VStack(alignment: .leading, spacing: 10) {
-                        ProgressView(value: session.progress) { Text(session.isCancelling ? text("正在停止", "Stopping") : text("正在切片", "Slicing")) }
+                        Text(session.plateProgress).font(.caption).lineLimit(1)
+                        ProgressView(value: session.progress) {
+                            Text(session.isCancelling ? text("正在停止", "Stopping") : session.progressTitle)
+                        } currentValueLabel: {
+                            Text(session.progress, format: .percent.precision(.fractionLength(0))).monospacedDigit()
+                        }
                     }.padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12)).padding().accessibilityIdentifier("printing.progress")
                 }
             }
@@ -505,6 +548,7 @@ struct PrintProjectView: View {
     private var modelInspector: some View {
         VStack(alignment: .leading, spacing: 14) {
             if let object = session.selectedObject {
+                checkButton
                 Label(object.name, systemImage: "cube.fill").font(.subheadline.weight(.semibold)).foregroundStyle(.teal)
                 if tool == .select || tool == .move {
                     numberField("ΔX · mm", value: $transformX); numberField("ΔY · mm", value: $transformY); numberField("ΔZ · mm", value: $transformZ)
@@ -543,22 +587,36 @@ struct PrintProjectView: View {
             Text(text("这些快捷调整会直接应用，可撤销。也可在对话中让 AI 编辑此项目。", "Quick adjustments apply directly and can be undone. You can also ask AI to edit this project in a conversation.")).font(.caption).foregroundStyle(.secondary)
         }.padding(.horizontal, 14).padding(.bottom, 12).background(.bar)
     }
+    private var importProfileButton: some View {
+        Button(text("导入配置", "Import settings"), systemImage: "square.and.arrow.down") {
+            focusedSetting = nil; importingProfile = true
+        }.disabled(disabled).accessibilityIdentifier("printing.importSettings")
+    }
     private var exportPanel: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 Label(text("导出打印文件", "Export print file"), systemImage: "square.and.arrow.up").font(.title2.weight(.semibold))
                 if let result = session.result {
-                    Text(result.lastPathComponent).font(.caption).foregroundStyle(.secondary).lineLimit(2).textSelection(.enabled)
+                    LabeledContent(text("打印盘", "Plate"), value: plateName).lineLimit(2)
                     if !session.resultIsCurrent { Label(text("设置或模型已更改，请重新切片。", "Settings or objects changed. Slice again."), systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
                     LabeledContent(text("文件格式", "Format"), value: result.pathExtension.uppercased())
                     if let count = session.document.resultLayerCount { LabeledContent(session.resultIsCurrent ? text("层数", "Layers") : text("上次结果层数", "Previous result layers"), value: count.formatted()) }
                     ShareLink(item: result) { Label(text("存储或共享完整文件", "Save or share complete file"), systemImage: "square.and.arrow.up").frame(maxWidth: .infinity, minHeight: 44) }.buttonStyle(.borderedProminent).disabled(!session.resultIsCurrent).accessibilityIdentifier("printing.export")
-                    Button(text("保存配置副本", "Save configuration copy"), systemImage: "doc.badge.gearshape") { Task { exportConfiguration = await session.exportConfiguration() } }.frame(minHeight: 44)
-                    if let exportConfiguration { ShareLink(item: exportConfiguration) { Label(text("共享机器与工艺配置", "Share machine and process settings"), systemImage: "square.and.arrow.up") }.frame(minHeight: 44) }
-                    Text(text("如需发送到打印机，请在共享菜单中选择设备支持的应用。", "To send to a printer, choose its supported app from the share menu.")).font(.caption).foregroundStyle(.secondary)
                 } else {
                     Text(text("完成切片后可以导出完整 G-code 或 CTB 文件。", "Slice first to export a complete G-code or CTB file.")).foregroundStyle(.secondary)
                     Button(text("返回准备", "Back to prepare")) { stage = .prepare }.buttonStyle(.bordered)
+                }
+                PrintDeliverySection(session: session)
+                Divider()
+                Text(text("机器与工艺配置", "Machine and process settings")).font(.headline)
+                importProfileButton
+                Button(text("保存配置副本", "Save settings copy"), systemImage: "doc.badge.gearshape") {
+                    Task { exportConfiguration = await session.exportConfiguration() }
+                }.disabled(disabled || invalidLayer).accessibilityIdentifier("printing.exportSettings")
+                if let exportConfiguration {
+                    ShareLink(item: exportConfiguration) {
+                        Label(text("共享配置", "Share settings"), systemImage: "square.and.arrow.up")
+                    }
                 }
             }.padding(24).frame(maxWidth: 480).frame(maxWidth: .infinity)
         }.accessibilityIdentifier("printing.export.scroll")
@@ -666,4 +724,181 @@ private struct PrintInspectorLayoutCompletion: UIViewRepresentable {
     }
 }
 private extension Double { func clamped(to range: ClosedRange<Double>) -> Double { min(range.upperBound, max(range.lowerBound, self)) } }
+
+private struct PrintProfileReview: Identifiable {
+    let id = UUID()
+    let settings: PrintSettingsFile
+    let revision: UInt64
+    let draft: PrintSettingsFile
+}
+
+private struct PrintProfileConfirmation: View {
+    let session: PrintProjectSession
+    let review: PrintProfileReview
+    @Environment(\.dismiss) private var dismiss
+    @State private var failure: String?
+    private func t(_ zh: String, _ en: String) -> String { IDELanguageRunText.t(zh, en) }
+
+    var body: some View {
+        let machine = review.settings.machine
+        NavigationStack {
+            Form {
+                Section {
+                    LabeledContent(t("机器", "Machine"), value: machine.name)
+                    LabeledContent(t("构建空间", "Build volume"), value: String(format: "%.1f × %.1f × %.1f mm", machine.bedWidth, machine.bedDepth, machine.buildHeight))
+                    LabeledContent(t("工艺", "Process"), value: review.settings.preset == .genericMarlinPLA ? "FDM" : "CTB v3")
+                    LabeledContent(t("层高", "Layer height"), value: review.settings.layerHeight.formatted() + " mm")
+                } footer: {
+                    Text(t("替换所有盘的机器和工艺设置，包括未保存的更改。应用后需要重新切片。",
+                           "Replaces machine and process settings for all plates, including unsaved changes. Slice again after applying."))
+                }
+                if machine.scripts != review.draft.machine.scripts || machine.scripts != PrintGCodeScripts() {
+                    Section(t("自定义 G-code", "Custom G-code")) {
+                        Text(t("请先检查以下指令。仅导入可信来源的配置。", "Review these commands. Only apply trusted settings."))
+                            .foregroundStyle(.orange)
+                        block(t("开始", "Start"), machine.scripts.start)
+                        block(t("结束", "End"), machine.scripts.end)
+                        block(t("换工具", "Tool change"), machine.scripts.toolChange)
+                        block(t("每层前", "Before layer"), machine.scripts.beforeLayer)
+                        block(t("每层后", "After layer"), machine.scripts.afterLayer)
+                        block(t("暂停", "Pause"), machine.scripts.pause)
+                    }
+                }
+                if let failure { Text(failure).foregroundStyle(.red) }
+            }
+            .navigationTitle(t("复核打印配置", "Review settings"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button(t("取消", "Cancel")) { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(t("应用", "Apply")) {
+                        Task {
+                            do {
+                                guard review.draft == session.draftSettings else { throw PersonalContentError.changedDocument }
+                                try await session.applyConfiguration(review.settings, expectedRevision: review.revision)
+                                dismiss()
+                            } catch { failure = error.localizedDescription }
+                        }
+                    }
+                    .disabled(session.isBusy || session.isEditing)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func block(_ label: String, _ value: String) -> some View {
+        if !value.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(label).font(.caption).foregroundStyle(.secondary)
+                Text(verbatim: value).font(.footnote.monospaced()).textSelection(.enabled)
+            }
+        }
+    }
+}
+
+private struct PrintPlateChecks: View {
+    let session: PrintProjectSession
+    @Environment(\.dismiss) private var dismiss
+    @State private var rows: [PrintObjectCheck] = []
+    @State private var revision: UInt64?
+    @State private var failure: String?
+    @State private var selection = Set<UUID>()
+    private func t(_ zh: String, _ en: String) -> String { IDELanguageRunText.t(zh, en) }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let failure { Text(failure).foregroundStyle(.red) }
+                if let revision, revision == session.document.revision {
+                    Section {
+                        if Set(rows.map(\.tool)).count > 1 {
+                            warning(t("请将不同工具的模型分盘。", "Separate objects by tool onto different plates."))
+                        }
+                        Button(t("自动排布", "Arrange all"), systemImage: "square.grid.2x2") {
+                            commit([.init(action: .arrange)], revision: revision)
+                        }.disabled(rows.isEmpty)
+                        if !selection.isEmpty {
+                            Menu {
+                                ForEach(session.plates.filter { $0.id != session.document.plateID }) { plate in
+                                    Button(plate.name) {
+                                        commit(selection.map { .init(action: .moveObject, objectID: $0, plateID: plate.id) }, revision: revision)
+                                    }
+                                }
+                            } label: {
+                                Label(t("移动到其他盘", "Move to plate") + " (\(selection.count))", systemImage: "square.stack")
+                            }.disabled(session.plates.count < 2 || selection.count > 100)
+                        }
+                    } footer: {
+                        Text(t("勾选模型可批量移盘，每次最多 100 个。检查结果仅供复核，不会自动修改模型。",
+                               "Select up to 100 objects to move between plates. Checks do not modify the models."))
+                    }
+                    ForEach(rows) { row in
+                        Section { object(row, revision: revision) }
+                    }
+                } else if failure == nil {
+                    ProgressView(t("正在检查模型", "Checking models"))
+                }
+            }
+            .disabled(session.isBusy || session.isEditing)
+            .navigationTitle(t("检查打印盘", "Check plate"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button(t("完成", "Done")) { dismiss() } }
+            }
+            .task(id: session.document.revision) {
+                let key = session.document.revision
+                failure = nil
+                do {
+                    let values = try await session.disk.inspect(session.objects)
+                    guard !Task.isCancelled, key == session.document.revision else { return }
+                    selection.removeAll()
+                    rows = values
+                    revision = key
+                } catch { if !Task.isCancelled { failure = error.localizedDescription } }
+            }
+        }
+    }
+
+    private func warning(_ issue: String) -> some View {
+        Label(issue, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+    }
+
+    @ViewBuilder private func object(_ row: PrintObjectCheck, revision: UInt64) -> some View {
+        let geometry = row.geometry
+        let size = geometry.maximum - geometry.minimum
+        Button {
+            if !selection.insert(row.id).inserted { selection.remove(row.id) }
+        } label: {
+            Label(row.name, systemImage: selection.contains(row.id) ? "checkmark.circle.fill" : "circle")
+        }
+        LabeledContent("T\(row.tool)", value: String(format: "%.2f × %.2f × %.2f mm", size.x, size.y, size.z))
+        if !geometry.fits(session.machine) { warning(t("超出构建空间", "Outside the build volume")) }
+        if geometry.minimum.z > 0.001 { warning(t("未接触平台", "Above the bed")) }
+        if rows.contains(where: { $0.id != row.id && geometry.overlapsBounds(of: $0.geometry) }) {
+            warning(t("包围盒重叠，请确认模型间距。", "Bounding boxes overlap. Check spacing."))
+        }
+        if !geometry.isClosedAndConsistent {
+            warning(t("表面连接异常，请在原模型中修复。", "Review surface connections in the source model."))
+            LabeledContent(t("开放边", "Open edges"), value: geometry.boundaryEdges.formatted())
+            LabeledContent(t("非流形边", "Non-manifold edges"), value: geometry.nonManifoldEdges.formatted())
+            LabeledContent(t("方向不一致的边", "Inconsistent edges"), value: geometry.inconsistentEdges.formatted())
+        } else if geometry.removableFaces == 0 {
+            Label(t("表面闭合，边方向一致", "Closed surface with consistent edges"), systemImage: "checkmark.circle").foregroundStyle(.green)
+        }
+        if geometry.removableFaces > 0 {
+            Button(t("移除重复面和退化面", "Remove duplicate and degenerate faces") + " (\(geometry.removableFaces))") {
+                Task {
+                    do { try await session.repairObject(row.id, expectedRevision: revision) }
+                    catch { failure = error.localizedDescription }
+                }
+            }
+        }
+    }
+    private func commit(_ edits: [PrintProjectEdit], revision: UInt64) {
+        Task {
+            do { try await session.apply(edits, expectedRevision: revision) }
+            catch { failure = error.localizedDescription }
+        }
+    }
+}
 #endif

@@ -79,7 +79,17 @@ nonisolated struct MeetingIntelligenceProvider: Sendable {
 
 extension MeetingProjectSession {
     func loadNotebook() async {
-        guard notebook.document == nil else { return }
+        if notebook.document != nil, didLoadIntelligence { return }
+        if let notebookOpenTask { await notebookOpenTask.value; return }
+        let task = Task { @MainActor [self] in
+            defer { notebookOpenTask = nil }
+            await openNotebookAndIntelligence()
+        }
+        notebookOpenTask = task
+        await task.value
+    }
+
+    private func openNotebookAndIntelligence() async {
         do {
             let store = try await NotesRepository.shared.store()
             await notebook.open(using: store)
@@ -92,18 +102,23 @@ extension MeetingProjectSession {
                 guard document.deletedAt == nil else { throw PersonalContentError.missingDocument }
             } else {
                 document = try await store.create(NoteDocument(title: meeting.title))
-                try JSONEncoder().encode(document.id).write(to: link, options: .atomic)
+                try JSONEncoder().encode(document.id).write(to: link, options: .withoutOverwriting)
             }
             try await notebook.reload()
             _ = await notebook.select(document)
+        } catch { diagnostic = error.localizedDescription; return }
+        if !didLoadIntelligence {
             let state = root.appendingPathComponent("intelligence.json")
             if FileManager.default.fileExists(atPath: state.path) {
-                let data = try Data(contentsOf: state)
-                guard data.count <= 4 * 1_024 * 1_024 else { throw PersonalContentError.invalidProject }
-                intelligence = try JSONDecoder().decode(MeetingIntelligenceState.self, from: data)
+                do {
+                    let data = try Data(contentsOf: state)
+                    guard data.count <= 4 * 1_024 * 1_024 else { throw PersonalContentError.invalidProject }
+                    intelligence = try JSONDecoder().decode(MeetingIntelligenceState.self, from: data)
+                } catch { diagnostic = error.localizedDescription }
             }
-            configureLiveTranscription()
-        } catch { diagnostic = error.localizedDescription }
+            didLoadIntelligence = true
+        }
+        configureLiveTranscription()
     }
 
     func appendToNotebook(_ text: String, aiGenerated: Bool = false) async throws {

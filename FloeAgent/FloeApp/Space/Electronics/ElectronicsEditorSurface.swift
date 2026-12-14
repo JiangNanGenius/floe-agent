@@ -48,10 +48,23 @@ private struct ElectronicsExportPreviewRoute: Identifiable {
     @State private var preparation: Task<Void, Never>?
 
     var body: some View {
-        EDWorkbenchView(session: session.workbench, onExportPreview: { file, revision in
-            requestPreview(file, revision: revision)
-        }, onLibraryUpdates: { showingLibraryUpdates = true },
-           onRemoteLibrary: { presentRemoteLibrary() })
+        VStack(spacing: 0) {
+            if let listingError = session.listingError {
+                HStack(spacing: 6) {
+                    Image(systemName: "info.circle")
+                    Text(listingError).font(.caption).lineLimit(2)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.yellow.opacity(0.12))
+                .accessibilityIdentifier("electronics.listingError")
+            }
+            EDWorkbenchView(session: session.workbench, onExportPreview: { file, revision in
+                requestPreview(file, revision: revision)
+            }, onLibraryUpdates: { showingLibraryUpdates = true },
+               onRemoteLibrary: { presentRemoteLibrary() })
+        }
         .sheet(isPresented: $showingRemoteLibrary) {
             if let remoteLibrary {
                 EDRemoteLibrarySheet(controller: remoteLibrary)

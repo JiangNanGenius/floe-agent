@@ -16,6 +16,7 @@ import CryptoKit
     private(set) var isClosing = false
     var diagnostic: String?
     private var pending: Task<Void, Never>?
+    private var activeSave: Task<Bool, Never>?
     private var editRevision = 0
     private init(url: URL, projectID: UUID, data: Data) throws {
         guard data.count <= 4 * 1_024 * 1_024, let text = String(data: data, encoding: .utf8) else { throw PersonalContentError.invalidProject }
@@ -49,17 +50,29 @@ import CryptoKit
     }
     @discardableResult func close() async -> Bool {
         if isClosed { return true }
-        guard !saving, !isClosing else {
-            diagnostic = IDELanguageRunText.t("仍在保存，请稍后再关闭。", "Still saving. Close again shortly."); return false
-        }
+        guard !isClosing else { return false }
         isClosing = true; defer { isClosing = false }
         pending?.cancel(); pending = nil
+        // Join an autosave already writing to disk instead of refusing Done
+        // with "Still saving"; then flush any remaining edit before closing.
+        if let activeSave, await activeSave.value == false { return false }
         guard await save() else { return false }
         isClosed = true
         if Self.sessions[url] === self { Self.sessions.removeValue(forKey: url) }
         return true
     }
     @discardableResult func save() async -> Bool {
+        if let activeSave { return await activeSave.value }
+        let task = Task { @MainActor [weak self] () -> Bool in
+            guard let self else { return false }
+            return await self.performSave()
+        }
+        activeSave = task
+        let result = await task.value
+        activeSave = nil
+        return result
+    }
+    private func performSave() async -> Bool {
         guard !isClosed else {
             diagnostic = IDELanguageRunText.t("文档已关闭，请重新打开。", "This document is closed. Reopen it to edit."); return false
         }

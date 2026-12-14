@@ -16,11 +16,50 @@ extension MediaV2Session {
         return depth
     }
     func shiftLayer(_ layer: MediaPreparedLayer, by amount: Int) {
-        let siblings = document.layers.filter { $0.parentID == layer.parentID }
-        guard let index = siblings.firstIndex(where: { $0.id == layer.id }),
-              siblings.indices.contains(index + amount),
-              let position = document.layers.firstIndex(where: { $0.id == siblings[index + amount].id }) else { return }
-        submit([.moveLayer(id: layer.id, expectedRevision: layer.revision, parentID: layer.parentID, index: position)])
+        submit { session in
+            guard let current = session.document.layer(layer.id) else { return [] }
+            let siblings = session.document.layers.filter { $0.parentID == current.parentID }
+            guard let index = siblings.firstIndex(where: { $0.id == current.id }),
+                  siblings.indices.contains(index + amount),
+                  let position = session.document.layers.firstIndex(where: { $0.id == siblings[index + amount].id }) else { return [] }
+            return [.moveLayer(id: current.id, expectedRevision: current.revision, parentID: current.parentID, index: position)]
+        }
+    }
+    func toggleLayerVisibility(_ layer: MediaPreparedLayer) {
+        submit { session in
+            guard let current = session.document.layer(layer.id) else { return [] }
+            return [.updateLayerFlags(id: current.id, expectedRevision: current.revision, name: nil, isVisible: !current.isVisible, isLocked: nil, opacity: nil)]
+        }
+    }
+    func toggleLayerLocked(_ layer: MediaPreparedLayer) {
+        submit { session in
+            guard let current = session.document.layer(layer.id) else { return [] }
+            return [.updateLayerFlags(id: current.id, expectedRevision: current.revision, name: nil, isVisible: nil, isLocked: !current.isLocked, opacity: nil)]
+        }
+    }
+    func removeLayer(_ layer: MediaPreparedLayer) {
+        submit { session in
+            guard let current = session.document.layer(layer.id), !current.isLocked else { return [] }
+            return [.removeLayer(id: current.id, expectedRevision: current.revision)]
+        }
+    }
+    func toggleTrackMuted(_ track: MediaPreparedTrack) {
+        submit { session in
+            guard let current = session.document.trackGraph.track(track.id) else { return [] }
+            return [.updateTrackFlags(id: current.id, expectedRevision: current.revision, name: nil, isMuted: !current.isMuted, isLocked: nil, volume: nil)]
+        }
+    }
+    func toggleTrackLocked(_ track: MediaPreparedTrack) {
+        submit { session in
+            guard let current = session.document.trackGraph.track(track.id) else { return [] }
+            return [.updateTrackFlags(id: current.id, expectedRevision: current.revision, name: nil, isMuted: nil, isLocked: !current.isLocked, volume: nil)]
+        }
+    }
+    func removeEmptyTrack(_ track: MediaPreparedTrack) {
+        submit { session in
+            guard let current = session.document.trackGraph.track(track.id), current.clips.isEmpty else { return [] }
+            return [.removeTrack(id: current.id, expectedRevision: current.revision)]
+        }
     }
     func duplicateLayerActions(_ root: MediaPreparedLayer) -> (id: UUID, actions: [MediaPreparedAction]) {
         var ids: Set<UUID> = [root.id]
@@ -44,26 +83,28 @@ extension MediaV2Session {
         return (mapping[root.id]!, actions)
     }
     func insertExistingAsset(_ asset: MediaAssetReference) {
-        do {
-            if project.kind == .image {
-                guard asset.kind == .image else { throw MediaV2CommandError.invalidInput }
-                addLayer(.raster(.init(source: .asset(asset.id))), name: asset.originalName)
-            } else {
-                let kind: MediaPreparedTrackKind = asset.kind == .audio ? .audio : .visual
-                let track = document.trackGraph.tracks.first { $0.id == selectedTrackID && $0.kind == kind && !$0.isLocked }
-                    ?? document.trackGraph.tracks.first { $0.kind == kind && !$0.isLocked }
-                    ?? .init(kind: kind, name: asset.originalName)
-                let seconds = asset.kind == .image ? 5 : asset.metadata?.durationSeconds ?? 0
-                guard seconds > 0 else { throw MediaV2CommandError.invalidInput }
-                var actions: [MediaPreparedAction] = []
-                if document.trackGraph.track(track.id) == nil { actions.append(.insertTrack(track: track, index: nil)) }
-                let clip = MediaPreparedClip(assetID: asset.id,
-                    timelineRange: try Self.range(start: playhead, duration: seconds),
-                    sourceRange: try Self.range(start: 0, duration: seconds))
-                actions.append(.insertClip(trackID: track.id, clip: clip, index: nil))
-                selectedTrackID = track.id; selectedClipID = clip.id; submit(actions)
-            }
-        } catch { diagnostic = error.localizedDescription }
+        if project.kind == .image {
+            guard asset.kind == .image else { diagnostic = MediaV2CommandError.invalidInput.localizedDescription; return }
+            addLayer(.raster(.init(source: .asset(asset.id))), name: asset.originalName)
+            return
+        }
+        submit { session in
+            guard session.document.asset(asset.id) != nil else { throw MediaPreparedCoreError.documentChanged }
+            let kind: MediaPreparedTrackKind = asset.kind == .audio ? .audio : .visual
+            let track = session.document.trackGraph.tracks.first { $0.id == session.selectedTrackID && $0.kind == kind && !$0.isLocked }
+                ?? session.document.trackGraph.tracks.first { $0.kind == kind && !$0.isLocked }
+                ?? .init(kind: kind, name: asset.originalName)
+            let seconds = asset.kind == .image ? 5 : asset.metadata?.durationSeconds ?? 0
+            guard seconds > 0 else { throw MediaV2CommandError.invalidInput }
+            var actions: [MediaPreparedAction] = []
+            if session.document.trackGraph.track(track.id) == nil { actions.append(.insertTrack(track: track, index: nil)) }
+            let clip = MediaPreparedClip(assetID: asset.id,
+                timelineRange: try Self.range(start: session.playhead, duration: seconds),
+                sourceRange: try Self.range(start: 0, duration: seconds))
+            actions.append(.insertClip(trackID: track.id, clip: clip, index: nil))
+            session.selectedTrackID = track.id; session.selectedClipID = clip.id
+            return actions
+        }
     }
 
     func snapTime(_ seconds: Double, excluding clipID: UUID? = nil) -> Double {
@@ -227,28 +268,32 @@ extension MediaV2Session {
         } catch { return nil }
     }
     func removeKeyframe(property: String, time: MediaRationalTime) {
-        guard let selected = selectedClip else { return }
-        var tracks = selected.clip.keyframeTracks
-        for index in tracks.indices where tracks[index].property == property {
-            tracks[index].keyframes.removeAll { abs($0.time.seconds - time.seconds) < 0.000_01 }
+        submit { session in
+            guard let selected = session.selectedClip else { return [] }
+            var tracks = selected.clip.keyframeTracks
+            for index in tracks.indices where tracks[index].property == property {
+                tracks[index].keyframes.removeAll { abs($0.time.seconds - time.seconds) < 0.000_01 }
+            }
+            tracks.removeAll { $0.keyframes.isEmpty }
+            return [.replaceClipKeyframes(trackID: selected.track.id, clipID: selected.clip.id,
+                expectedRevision: selected.clip.revision, keyframeTracks: tracks)]
         }
-        tracks.removeAll { $0.keyframes.isEmpty }
-        submit([.replaceClipKeyframes(trackID: selected.track.id, clipID: selected.clip.id,
-            expectedRevision: selected.clip.revision, keyframeTracks: tracks)])
     }
     func shiftCaptions(by seconds: Double) throws {
         guard seconds.isFinite else { throw MediaV2CommandError.invalidInput }
-        var actions: [MediaPreparedAction] = []
-        for track in document.trackGraph.tracks where track.kind == .caption {
-            for clip in track.clips {
-                let start = clip.timelineRange.startSeconds + seconds
-                guard start >= 0 else { throw MediaV2CommandError.invalidInput }
-                var next = clip; next.timelineRange = try Self.range(start: start, duration: clip.timelineRange.durationSeconds)
-                actions.append(.replaceClip(trackID: track.id, clipID: clip.id, expectedRevision: clip.revision, clip: next))
+        submit { session in
+            var actions: [MediaPreparedAction] = []
+            for track in session.document.trackGraph.tracks where track.kind == .caption {
+                for clip in track.clips {
+                    let start = clip.timelineRange.startSeconds + seconds
+                    guard start >= 0 else { throw MediaV2CommandError.invalidInput }
+                    var next = clip; next.timelineRange = try Self.range(start: start, duration: clip.timelineRange.durationSeconds)
+                    actions.append(.replaceClip(trackID: track.id, clipID: clip.id, expectedRevision: clip.revision, clip: next))
+                }
             }
+            guard !actions.isEmpty else { throw MediaV2CommandError.missingSelection }
+            return actions
         }
-        guard !actions.isEmpty else { throw MediaV2CommandError.missingSelection }
-        submit(actions)
     }
 
     /// Viewport crop points are converted into the currently displayed source

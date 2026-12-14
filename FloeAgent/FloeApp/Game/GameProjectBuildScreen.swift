@@ -365,7 +365,7 @@ struct GameProjectBuildScreen: View {
                               : IDELanguageRunText.t("未就绪", "Not ready"),
                               systemImage: outcome.ready ? "checkmark.seal" : "exclamationmark.triangle")
                             .foregroundStyle(outcome.ready ? .green : .orange)
-                        ForEach(outcome.artifacts, id: \.name) { artifact in
+                        ForEach(exportArtifacts(of: outcome), id: \.name) { artifact in
                             VStack(alignment: .leading) {
                                 let artifactURL = session.support.appendingPathComponent("BuildRecords/artifacts-" + outcome.record.buildID)
                                     .appendingPathComponent(artifact.name)
@@ -445,6 +445,17 @@ struct GameProjectBuildScreen: View {
                 }
             }
         }
+    }
+
+    /// A Web/native export also publishes the exact verified source snapshot;
+    /// surface both so the source archive is exportable from the result too.
+    private func exportArtifacts(of outcome: GameBuildOutcome) -> [GameBuildArtifact] {
+        var values = outcome.artifacts
+        if let source = outcome.sourceArchive,
+           !values.contains(where: { $0.name == source.name }) {
+            values.append(source)
+        }
+        return values
     }
 
     private func hookExplanation(_ engine: GameEngineID) -> String {

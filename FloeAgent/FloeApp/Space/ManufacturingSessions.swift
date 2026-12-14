@@ -127,6 +127,10 @@ private struct CADManufacturingHandoffError: LocalizedError {
            let ownerID = UUID(uuidString:String(model.study.source.documentID.dropFirst(4))) {
             try model.attachResearchSessions(researchSessions(document:document,directory:directory,ownerID:ownerID))
         }
+        model.validateLiveSource = { [weak document, weak model] in
+            guard let document, let model, !document.isClosed, document.url == cadURL else { throw ManufacturingError.stale }
+            try await validateCADSource(document: document, model: model)
+        }
         model.storageLeaseProvider = { [weak document] in
             guard let document,!document.isClosed,document.url == cadURL else { throw ManufacturingError.stale }
             let lease = try CADMachiningCompanion.storageLease(cadURL:cadURL,directory:directory)
@@ -149,7 +153,8 @@ private struct CADManufacturingHandoffError: LocalizedError {
     static func validateCADSource(document: FloeCADDocument, model: ManufacturingModel, ownerID: UUID? = nil) async throws {
         let fresh = try await captureCAD(document, ownerID: ownerID, existingSourceID: model.study.source.documentID)
         guard fresh.source.documentID == model.study.source.documentID,
-              fresh.source.contentSHA256 == model.study.source.contentSHA256 else { throw ManufacturingError.stale }
+              fresh.source.contentSHA256 == model.study.source.contentSHA256,
+              fresh.cam?.partMesh == model.study.cam?.partMesh else { throw ManufacturingError.stale }
     }
 
     /// The resolved personal-work owner and file-use lease are supplied by the

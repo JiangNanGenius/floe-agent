@@ -367,6 +367,10 @@ final class OfficeFileSession: ObservableObject {
     private var session: DocumentSession?
     private var requestedURL: URL?
     private var operating = false
+    /// Coalesces concurrent in-place saves (engine Save, Command-S, PDF export)
+    /// so a caller arriving while a save owns the session joins its real
+    /// receipt instead of reporting a spurious save failure.
+    private var inFlightSave: Task<Bool, Never>?
     private var releaseRequested = false
     /// Terminal once `release()` is called (tab close / IDE close). A replayed
     /// queued intent must never re-open a working copy on a released session.
@@ -2144,6 +2148,21 @@ final class OfficeFileSession: ObservableObject {
     }
 
     private func save(returnToPreview: Bool) async -> Bool {
+        if !returnToPreview {
+            if let running = inFlightSave { return await running.value }
+            let task = Task { @MainActor [weak self] in
+                guard let self else { return false }
+                return await self.performSave(returnToPreview: false)
+            }
+            inFlightSave = task
+            let result = await task.value
+            inFlightSave = nil
+            return result
+        }
+        return await performSave(returnToPreview: true)
+    }
+
+    private func performSave(returnToPreview: Bool) async -> Bool {
         // The loaded/editable/visible distinction is explicit at the save
         // boundary: a session that never reached its verified ready state (an
         // unrendered presentation included) must never flush the engine — an
@@ -2163,6 +2182,50 @@ final class OfficeFileSession: ObservableObject {
                 "A previous command batch could not be restored, so saving is paused to protect the document. Reopen the document to discard the unverified working copy, then retry.")
             recordStage("save.refused.unverifiedBatch")
             return false
+        }
+        // A clean editor whose original still matches its committed baseline
+        // has nothing to write back. Re-serializing an untouched document on
+        // Save/Back would rewrite its bytes (and can strip unsupported OOXML
+        // parts) while falsely marking the original as edited. Same strict
+        // proof as `performPDFExportPreparation`, fenced against a remount.
+        let cleanFence = capturePassiveExitFence()
+        if !(await hasLocalEditsToProtect()) {
+            do {
+                try await workspace.verifyCommittedOriginal(session)
+                try Task.checkCancellation()
+                guard canAct, !readOnly, passiveExitFenceIsCurrent(cleanFence) else {
+                    recordStage("save.refused.staleAfterCleanProof")
+                    return false
+                }
+            } catch {
+                guard canAct, !readOnly, passiveExitFenceIsCurrent(cleanFence) else { return false }
+                if let officeError = error as? OfficeDocumentError, case .revisionConflict = officeError {
+                    hasSaveConflict = true
+                }
+                recordStage("save.failed", ["domain": (error as NSError).domain,
+                                            "code": String((error as NSError).code),
+                                            "conflict": hasSaveConflict ? "true" : "false",
+                                            "guardAt": "cleanProof"])
+                self.error = error.localizedDescription
+                return false
+            }
+            hasSaveConflict = false
+            hasUncommittedChanges = false
+            recordStage("save.cleanNoop", ["returnToPreview": returnToPreview ? "true" : "false"])
+            if returnToPreview {
+                operating = true
+                defer { finishOperation() }
+                do {
+                    try await closeController()
+                } catch {
+                    self.error = error.localizedDescription
+                    phase = runtimeFailed || controller == nil ? .failed : .ready
+                    return false
+                }
+                readOnly = true
+                phase = .idle
+            }
+            return true
         }
         operating = true
         defer { finishOperation() }

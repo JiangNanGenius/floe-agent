@@ -57,6 +57,11 @@ public final class BuildingEditorToolContext {
     public func exportProject(pageID:UUID?=nil) async throws -> (URL,FloeBuildingCADDeliveryReceipt) {
         let value=try await current().exportProject(pageID:pageID);_=try current();return value
     }
+    public func exportFloorPlan(storeyID:UUID?=nil,format:BuildingInterchangeFormat = .pdf,
+                                title:String?=nil) async throws -> (URL,FloeBuildingCADDeliveryReceipt) {
+        let value=try await current().exportFloorPlan(storeyID:storeyID,format:format,title:title)
+        _=try current();return value
+    }
     public func wallSnapshot() throws -> BuildingWallSnapshot {
         let value=try current().wallSnapshot();_=try current();return value
     }

@@ -203,11 +203,25 @@ nonisolated enum MediaV2ImportIO {
             let value = try MediaV2StagedAsset.copy(source: source, destinationRoot: root, token: token, ephemeralSource: ephemeralSource)
             let type = UTType(filenameExtension: source.pathExtension)
             let kind: MediaAssetKind
-            var metadata: MediaAssetMetadata?
+            let metadata: MediaAssetMetadata
             if type?.conforms(to: .image) == true {
                 guard let image = CGImageSourceCreateWithURL(value.url as CFURL, nil), CGImageSourceGetCount(image) > 0,
-                      CGImageSourceCopyPropertiesAtIndex(image, 0, nil) != nil else { throw MediaV2CommandError.invalidInput }
+                      let properties = CGImageSourceCopyPropertiesAtIndex(image, 0, nil) as? [CFString: Any],
+                      let rawWidth = properties[kCGImagePropertyPixelWidth] as? Int, rawWidth > 0,
+                      let rawHeight = properties[kCGImagePropertyPixelHeight] as? Int, rawHeight > 0 else { throw MediaV2CommandError.invalidInput }
                 kind = .image
+                // Rendering and non-destructive crop operate on the displayed
+                // (EXIF-oriented) frame, so record its dimensions explicitly.
+                let orientation = (properties[kCGImagePropertyOrientation] as? Int) ?? 1
+                let swapsAxes = (5...8).contains(orientation)
+                let rotation: Double = switch orientation {
+                case 6: 90
+                case 3, 4: 180
+                case 8: 270
+                default: 0
+                }
+                metadata = .init(width: swapsAxes ? rawHeight : rawWidth, height: swapsAxes ? rawWidth : rawHeight,
+                    rotationDegrees: rotation, hasAlpha: (properties[kCGImagePropertyHasAlpha] as? Bool) ?? false)
             } else {
                 if type?.conforms(to: .audio) == true { kind = .audio }
                 else if type?.conforms(to: .movie) == true || type?.conforms(to: .video) == true { kind = .video }
@@ -217,7 +231,22 @@ nonisolated enum MediaV2ImportIO {
                 let audio = try await asset.loadTracks(withMediaType: .audio)
                 let video = try await asset.loadTracks(withMediaType: .video)
                 guard duration.isFinite, duration > 0, (kind == .audio ? !audio.isEmpty : !video.isEmpty) else { throw MediaV2CommandError.invalidInput }
-                metadata = .init(durationSeconds: duration, audioTracks: audio.count)
+                var width: Int?, height: Int?, frameRate: Double?, rotation: Double?
+                if let track = video.first {
+                    let size = try await track.load(.naturalSize)
+                    let transform = try await track.load(.preferredTransform)
+                    let fps = try await track.load(.nominalFrameRate)
+                    let displayed = size.applying(transform)
+                    if displayed.width.isFinite, displayed.height.isFinite, abs(displayed.width) >= 1, abs(displayed.height) >= 1 {
+                        width = Int(abs(displayed.width).rounded())
+                        height = Int(abs(displayed.height).rounded())
+                    }
+                    if fps.isFinite, fps > 0 { frameRate = Double(fps) }
+                    let degrees = atan2(transform.b, transform.a) * 180 / .pi
+                    if degrees.isFinite { rotation = (degrees.truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360) }
+                }
+                metadata = .init(width: width, height: height, durationSeconds: duration,
+                    frameRate: frameRate, audioTracks: audio.count, rotationDegrees: rotation)
             }
             try value.validate(); try Task.checkCancellation(); try token?.throwIfCancelled()
             return (value, MediaAssetReference(kind: kind, relativePath: "Assets/" + value.url.lastPathComponent,

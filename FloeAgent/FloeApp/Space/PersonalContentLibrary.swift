@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import Foundation
 import CryptoKit
+import Darwin
 
 /// The personal library organizes durable originals. It never changes a task's
 /// workspace, execution environment, or the native editor's commit authority.
@@ -233,10 +234,68 @@ actor PersonalContentLibrary {
         return result.filter { includingDeleted || $0.deletedAt == nil }.sorted { ($0.lastOpenedAt ?? $0.modifiedAt) > ($1.lastOpenedAt ?? $1.modifiedAt) }
     }
 
-    func resolve(_ id: UUID) throws -> (record: PersonalContentRecord, url: URL) {
-        guard let record = try records(includingDeleted: true).first(where: { $0.id == id }) else {
-            throw PersonalContentError.missingDocument
+    // Each assistant page used to materialize and sort the entire library, including
+    // a full trash scan for every unrelated work. Cache only manifest identities.
+    // Re-enumerate on every lookup so duplicate IDs, moved files and new folders
+    // remain visible. Never authorize a read using cached metadata.
+    private struct ManifestStamp: Equatable {
+        let device: dev_t
+        let inode: ino_t
+        let size: off_t
+        let modified, modifiedNanos, changed, changedNanos: Int
+        init?(_ url: URL) {
+            var info = stat()
+            guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+            device = info.st_dev
+            inode = info.st_ino
+            size = info.st_size
+            modified = info.st_mtimespec.tv_sec
+            modifiedNanos = info.st_mtimespec.tv_nsec
+            changed = info.st_ctimespec.tv_sec
+            changedNanos = info.st_ctimespec.tv_nsec
         }
+    }
+    private var manifestIDs: [String: (ManifestStamp, UUID)] = [:]
+
+    func resolve(_ id: UUID) throws -> (record: PersonalContentRecord, url: URL) {
+        try ensureRoot()
+        var pending = [root]
+        var seen = Set<UUID>()
+        var fresh: [String: (ManifestStamp, UUID)] = [:]
+        var match: PersonalContentRecord?
+        while let directory = pending.popLast() {
+            for entry in try fileManager.contentsOfDirectory(at: directory,
+                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles]) {
+                let info = try entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                guard info.isDirectory == true, info.isSymbolicLink != true else { continue }
+                guard entry.pathExtension == "floeproject" else {
+                    pending.append(try confined(entry))
+                    continue
+                }
+                let manifest = entry.appendingPathComponent(manifestName)
+                let key = manifest.path
+                guard let stamp = ManifestStamp(manifest) else { continue }
+                if let cached = manifestIDs[key], cached.0 == stamp, cached.1 != id {
+                    guard seen.insert(cached.1).inserted else { throw PersonalContentError.invalidProject }
+                    fresh[key] = cached
+                    continue
+                }
+                let checked = try confined(entry)
+                guard let bytes = try? Data(contentsOf: checked.appendingPathComponent(manifestName)),
+                      var value = try? decoder.decode(PersonalContentRecord.self, from: bytes),
+                      value.schemaVersion == 1 else { continue }
+                guard seen.insert(value.id).inserted else { throw PersonalContentError.invalidProject }
+                if fresh.count < 10_000 { fresh[key] = (stamp, value.id) }
+                if value.id == id {
+                    value.relativePath = String(checked.path.dropFirst(root.path.count + 1))
+                    value.folders = Array(value.relativePath.split(separator: "/").dropLast()).map(String.init)
+                    match = value
+                }
+            }
+        }
+        manifestIDs = fresh
+        guard var record = match else { throw PersonalContentError.missingDocument }
+        record.deletedAt = try PersonalLibraryTrashStore.read(root: root).deletionDate(projectID: id, path: record.relativePath)
         guard record.deletedAt == nil else { throw PersonalContentError.deleted }
         let url = try confined(root.appendingPathComponent(record.relativePath, isDirectory: true))
         try PersonalLibraryTrashStore.requireActive(root: root, directory: url, id: id)

@@ -149,3 +149,27 @@ private func expectFailure<T>(_ action: () async throws -> T) async {
     let rich = DiagramExamples.large(count: 500, rich: true); try rich.validate()
     #expect(try DiagramCodec.decode(DiagramDocument.self, from: DiagramCodec.encode(rich)) == rich)
 }
+
+@Test func scopedFlowStepNeedsASelectedUnlockedSourceAndANewDestination() throws {
+    var document = DiagramDocument(title: "Review")
+    let start = DiagramElement(kind: .rectangle, title: "Draft")
+    let other = DiagramElement(kind: .rectangle, title: "Other")
+    let locked = DiagramElement(kind: .rectangle, title: "Protected", isLocked: true)
+    let next = DiagramElement(kind: .rectangle, title: "Review")
+    document.pages[0].elements = [start, other, locked]
+    let page = document.pages[0].id
+    let scope = DiagramEditScope(pageID: page, elementIDs: [start.id, locked.id])
+    let context = DiagramEditContext(scope: scope, allowsSelectedFlowStep: true)
+    func batch(_ source: UUID, _ target: UUID, add: Bool = true) -> DiagramEditBatch {
+        var edits: [DiagramEdit] = add ? [.upsertElement(pageID: page, element: next)] : []
+        edits.append(.upsertConnection(pageID: page, connection: .init(from: source, to: target, kind: .flow)))
+        return .init(documentID: document.id, expectedRevision: document.revision, edits: edits)
+    }
+    let valid = batch(start.id, next.id)
+    let result = try DiagramEditEngine.applying(valid, to: document, context: context)
+    #expect(result.pages[0].connections.first?.to == next.id)
+    #expect(throws: DiagramError.self) { try DiagramEditEngine.applying(valid, to: document, context: .init(scope: scope)) }
+    for invalid in [batch(other.id, next.id), batch(locked.id, next.id), batch(start.id, other.id, add: false)] {
+        #expect(throws: DiagramError.self) { try DiagramEditEngine.applying(invalid, to: document, context: context) }
+    }
+}

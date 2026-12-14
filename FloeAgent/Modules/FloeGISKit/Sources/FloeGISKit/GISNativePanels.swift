@@ -198,9 +198,19 @@ private struct GISSnapshot {
 
 @MainActor struct GISNativeCanvasToolbar: View {
     let controller: HeavyEditorController
+    @State private var confirmingClearAnnotations = false
     private var actions: GISNativeActions { .init(controller: controller) }
     private var snapshot: GISSnapshot { actions.snapshot }
     private var layerPreset: [String: EditorJSON] { snapshot.layer.map { ["layer": .string($0.id)] } ?? [:] }
+    /// Place a new annotation at the live map centre by default: an omitted
+    /// coordinate in the JS handler would otherwise silently fall back to 0°N
+    /// 0°E, outside the exported map.
+    private var annotationPreset: [String: EditorJSON] {
+        let center = snapshot.raw["view"]["center"].array
+        guard center.count == 2, let lon = center[0].number, let lat = center[1].number,
+              lon.isFinite, lat.isFinite else { return [:] }
+        return ["x": .number(lon), "y": .number(lat)]
+    }
     var body: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 12) {
@@ -262,9 +272,32 @@ private struct GISSnapshot {
         }
     }
     private var layoutControls: some View {
-        HStack {
+        let annotationCount = snapshot.raw["layout"]["annotationCount"].gisInt
+        return HStack {
             Button(gisText("纸张与比例尺", "Paper & scale")) { actions.form("layout.settings", snapshot.raw["layout"].gisObject) }
-            Button(gisText("添加标注", "Add annotation")) { actions.form("layout.annotation") }
+            Menu {
+                Button(gisText("在视图中心添加标注…", "Add annotation at view center…")) {
+                    actions.form("layout.annotation", annotationPreset)
+                }
+                Button(gisText("清除全部标注", "Clear all annotations"), role: .destructive) {
+                    confirmingClearAnnotations = true
+                }.disabled(annotationCount == 0)
+            } label: {
+                Label(annotationCount > 0
+                    ? gisText("标注 (\(annotationCount))", "Annotations (\(annotationCount))")
+                    : gisText("添加标注", "Add annotation"),
+                      systemImage: "text.bubble")
+            }
+            .accessibilityIdentifier("gis.layout.annotations")
+            .confirmationDialog(
+                gisText("清除全部 \(annotationCount) 条标注？", "Clear all \(annotationCount) annotations?"),
+                isPresented: $confirmingClearAnnotations, titleVisibility: .visible
+            ) {
+                Button(gisText("清除标注", "Clear annotations"), role: .destructive) {
+                    actions.run("layout.clearAnnotations")
+                }
+                Button(gisText("取消", "Cancel"), role: .cancel) {}
+            }
             Button(gisText("导出地图", "Export map")) { actions.form("layout.export") }
         }
     }

@@ -32,6 +32,7 @@ struct PersonalContentEditor: View {
     @State private var sourceNote: NoteDocument?
     @State private var sourceNotes = NotesSession()
     @State private var printPreparation: PrintPreparationRequest?
+    @State private var printLeave = PrintDeparture()
     @State private var printPreparationError: String?
     @State private var cadImportRequest: PersonalCADImportRequest?
     @State private var importedCADRecord: PersonalContentRecord?
@@ -144,6 +145,7 @@ struct PersonalContentEditor: View {
         .interactiveDismissDisabled()
         .documentAssistantLeavePresentation(assistantLeave)
         .meetingRecordingLeavePresentation(recordingLeave)
+        .modifier(PrintDepartureDialog(leave: printLeave))
         .environment(\.documentAssistantLeaveIntent, DocumentAssistantLeaveIntent(authorize: {
             guard !closing else { return false }
             closing = true; defer { closing = false }
@@ -152,7 +154,7 @@ struct PersonalContentEditor: View {
         .onChange(of: isPresented) { _, presented in
             if !presented {
                 presentationGeneration = UUID()
-                recordingLeave.cancel()
+                recordingLeave.cancel(); printLeave.resolve(.stay)
                 biologyNotesReturn.cancel()
                 if case .biology(let session) = content { Task { await session.close() } }
                 if case .geography(let session, let owner) = content { Task { await session.presentationEnded(owner) } }
@@ -172,13 +174,13 @@ struct PersonalContentEditor: View {
         .sheet(item: $printPreparation, onDismiss: { refreshEditor() }) { request in
             PrintPreparationSheet(request: request)
         }
-        .alert(IDELanguageRunText.t("无法准备打印", "Unable to prepare print"), isPresented: Binding(
+        .alert(IDELanguageRunText.t("打印项目", "Print project"), isPresented: Binding(
             get: { printPreparationError != nil }, set: { if !$0 { printPreparationError = nil } })) {
             Button(IDELanguageRunText.t("好", "OK")) { printPreparationError = nil }
         } message: { Text(printPreparationError ?? "") }
         .onChange(of: record.id) { _, _ in
             presentationGeneration = UUID()
-            recordingLeave.cancel()
+            recordingLeave.cancel(); printLeave.resolve(.stay)
             editorOwnsTextInput = false
             biologyNotesReturn.cancel()
             showingAssistant = false
@@ -330,6 +332,7 @@ struct PersonalContentEditor: View {
                         Group {
                             if record.kind == .cad2D {
                                 FloeCAD2DWorkbenchView(document: document)
+                                    .modifier(PersonalCADPromoteEntry(record: record, document: document, onCreated: { childWork = $0 }))
                             } else {
                                 // The work's editor kind owns these entries. A 3D
                                 // workbench remains 3D while editing a sketch.
@@ -604,7 +607,34 @@ struct PersonalContentEditor: View {
                 record.id == id && presentationGeneration == generation && isPresented
             }) else { return false }
         }
-        return await authorizeAssistantDeparture()
+        guard await authorizeAssistantDeparture() else { return false }
+        guard case .printing(let session) = content else { return true }
+        if session.isEditing {
+            printPreparationError = IDELanguageRunText.t("正在更新打印盘，请稍后再退出。", "The plate is updating. Try closing again shortly.")
+            return false
+        }
+        let revision = session.document.revision
+        let dirty = session.hasUnsavedSettings
+        guard dirty || session.isBusy else { return true }
+        let decision = await printLeave.ask(busy: session.isBusy)
+        guard record.id == id, generation == presentationGeneration, isPresented, !session.isEditing else { return false }
+        if decision == .continueSlicing {
+            // Let the first plate commit its captured draft before releasing the editor.
+            guard !session.hasUnsavedSettings else {
+                printPreparationError = IDELanguageRunText.t("打印设置尚未保存，请在首盘检查结束后再退出。", "Print settings are still unsaved. Try closing after the first plate check.")
+                return false
+            }
+            return true
+        }
+        guard !session.isBusy, dirty, revision == session.document.revision else { return false }
+        switch decision {
+        case .discard: session.discardUnsavedSettings()
+        case .save:
+            do { try await session.saveSettingsForClose() }
+            catch { printPreparationError = error.localizedDescription; return false }
+        default: return false
+        }
+        return isPresented && record.id == id && generation == presentationGeneration && !session.hasUnsavedSettings
     }
     @MainActor private func finish() async {
         guard !closing else { return }

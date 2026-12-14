@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #if os(iOS)
 import Foundation
+import CryptoKit
 import FloeCAD
 import FloeBuildingCAD
 import FloeInteriorCore
@@ -63,20 +64,33 @@ public enum BuildingWallCommand: Sendable, Equatable {
     case swapFinishes(wallID: UUID)
 }
 
-/// One accepted wall command. The before/after finish arrays and change counts
-/// let undo restore both the native geometry and the project-level faces. A
-/// record is only applied while the live building change count still matches
-/// `afterChangeCount`, so an interleaved CAD edit refuses the undo instead of
-/// reverting the wrong wall.
+/// One accepted wall command. The before/after finish arrays and native
+/// Building models let undo restore both the native geometry and the
+/// project-level faces. Native `changeCount` is monotonic (undo/redo advance
+/// it rather than rewinding), so live generation fences use the change count
+/// while the post-undo/redo check compares the actual restored Building model.
 struct BuildingWallHistoryEntry: Equatable {
     let beforeFinishes: [InteriorWallFinishAssignment]
     let afterFinishes: [InteriorWallFinishAssignment]
-    let beforeChangeCount: Int
-    let afterChangeCount: Int
+    let beforeBuilding: CADBuildingDocument?
+    let afterBuilding: CADBuildingDocument?
     let geometryChanged: Bool
 }
 
 public extension BuildingEditorProjectSession {
+    /// A new project need not have a native building yet (room creation and
+    /// imported CAD both rely on that). Offer one stable floor even across
+    /// separate read/edit mounts, without creating geometry during discovery.
+    private func initialWallBuilding() -> CADBuildingDocument {
+        var model = CADBuildingDocument(name: cad.document.name)
+        let key = "floe.building.initial-floor/" + projectID.rawValue.uuidString
+        var bytes = SHA256.hash(data: Data(key.utf8)).withUnsafeBytes { $0.loadUnaligned(as: uuid_t.self) }
+        bytes.6 = (bytes.6 & 0x0f) | 0x80
+        bytes.8 = (bytes.8 & 0x3f) | 0x80
+        model.storeys[0].id = UUID(uuid: bytes)
+        return model
+    }
+
     /// Current walls and finish catalog, used by the plan editor and by
     /// registered `studio.read` discovery.
     func wallSnapshot() throws -> BuildingWallSnapshot {
@@ -90,10 +104,10 @@ public extension BuildingEditorProjectSession {
             wallRedoRecords.removeAll()
         }
         lastObservedWallChangeCount = currentChange
-        let building = try cad.building()
+        let building = try cad.building() ?? initialWallBuilding()
         let finishes = Dictionary(uniqueKeysWithValues: state.wallFinishes.map { ($0.wallID, $0) })
         let catalog = InteriorWallFinishCatalog.all
-        let walls = (building?.elements ?? [])
+        let walls = building.elements
             .filter { $0.kind == .wall }
             .map { element -> BuildingWallSnapshot.Wall in
                 let assignment = finishes[element.id]
@@ -122,7 +136,7 @@ public extension BuildingEditorProjectSession {
             recordsRevision: recordsRevision,
             changeCount: currentChange,
             wallRevision: state.wallRevision,
-            storeys: (building?.storeys ?? []).map {
+            storeys: building.storeys.map {
                 .init(id: $0.id, name: $0.name, elevationMM: $0.elevationMM, heightMM: $0.heightMM)
             },
             walls: walls,
@@ -140,13 +154,17 @@ public extension BuildingEditorProjectSession {
                           expectedWallRevision: Int) async throws -> BuildingWallEditResult {
         guard !closed else { throw BuildingEditorProjectError.closed }
         guard !busy else { throw BuildingEditorProjectError.busy }
+        guard !cad.document.isReadOnly else { throw FloeBuildingCADError.readOnly }
         busy = true
         defer { busy = false }
         let actual = cad.document.buildingChangeCount
         guard actual == expectedChangeCount else { throw BuildingEditorProjectError.staleBuilding }
         guard state.wallRevision == expectedWallRevision else { throw BuildingEditorProjectError.staleBuilding }
 
-        var model = try cad.building() ?? CADBuildingDocument(name: cad.document.name)
+        if let observed = lastObservedWallChangeCount, observed != actual { clearWallHistory() }
+        let nativeBuilding = try cad.building()
+        let beforeBuilding = nativeBuilding ?? initialWallBuilding()
+        var model = beforeBuilding
         var finishes = state.wallFinishes
         let beforeFinishes = finishes
         var changedGeometry = false
@@ -283,35 +301,63 @@ public extension BuildingEditorProjectSession {
                 recordsRevision: recordsRevision)
         }
 
-        if changedGeometry {
-            try cad.document.setBuilding(model, expectedChangeCount: actual)
-            try refreshBuildingReferences()
-            model = try cad.building() ?? model
+        // Geometry, manifest projection and editor-state persistence form one
+        // synchronous MainActor batch: a failure after setBuilding restores the
+        // exact native document + undo/redo histories instead of leaving a
+        // mutated wall behind a reported failure.
+        let checkpoint = cad.document.captureEditCheckpoint()
+        let manifestBefore = cad.manifest
+        let stateBefore = state
+        let stateChangedBefore = stateChanged
+        let afterBuilding: CADBuildingDocument?
+        let afterChange: Int
+        do {
+            if changedGeometry {
+                // Establish the empty floor as the native starting point for
+                // the first wall. Both writes share this rollback checkpoint.
+                // Undo must restore the same floor and leave its ID usable.
+                if nativeBuilding == nil {
+                    try cad.document.setBuilding(beforeBuilding, expectedChangeCount: actual)
+                }
+                try cad.document.setBuilding(model, expectedChangeCount: cad.document.buildingChangeCount)
+                try refreshBuildingReferences()
+                model = try cad.building() ?? model
+            }
+            afterBuilding = try cad.building()
+            let validWalls = Set(model.elements.filter { $0.kind == .wall }.map(\.id))
+            var seen: Set<UUID> = []
+            var pruned: [InteriorWallFinishAssignment] = []
+            for assignment in finishes {
+                guard validWalls.contains(assignment.wallID), seen.insert(assignment.wallID).inserted else { continue }
+                let validated = try assignment.validated()
+                if !validated.isEmpty { pruned.append(validated) }
+            }
+            state.wallFinishes = pruned
+            afterChange = cad.document.buildingChangeCount
+            state.wallRevision += 1
+            lastObservedWallChangeCount = afterChange
+            try retainNativeReferences()
+            if beforeFinishes != pruned || actual != afterChange {
+                wallUndoRecords.append(BuildingWallHistoryEntry(
+                    beforeFinishes: beforeFinishes,
+                    afterFinishes: pruned,
+                    beforeBuilding: beforeBuilding,
+                    afterBuilding: afterBuilding,
+                    geometryChanged: changedGeometry
+                ))
+                if wallUndoRecords.count > 256 { wallUndoRecords.removeFirst(wallUndoRecords.count - 256) }
+                wallRedoRecords.removeAll()
+            }
+        } catch {
+            if cad.document.buildingChangeCount != actual {
+                cad.document.restoreEditCheckpoint(checkpoint)
+            }
+            try? cad.installManifest(manifestBefore)
+            state = stateBefore
+            stateChanged = stateChangedBefore
+            lastObservedWallChangeCount = actual
+            throw error
         }
-        let validWalls = Set(model.elements.filter { $0.kind == .wall }.map(\.id))
-        var seen: Set<UUID> = []
-        var pruned: [InteriorWallFinishAssignment] = []
-        for assignment in finishes {
-            guard validWalls.contains(assignment.wallID), seen.insert(assignment.wallID).inserted else { continue }
-            let validated = try assignment.validated()
-            if !validated.isEmpty { pruned.append(validated) }
-        }
-        state.wallFinishes = pruned
-        let afterChange = cad.document.buildingChangeCount
-        if beforeFinishes != pruned || actual != afterChange {
-            wallUndoRecords.append(BuildingWallHistoryEntry(
-                beforeFinishes: beforeFinishes,
-                afterFinishes: pruned,
-                beforeChangeCount: actual,
-                afterChangeCount: afterChange,
-                geometryChanged: changedGeometry
-            ))
-            if wallUndoRecords.count > 256 { wallUndoRecords.removeFirst(wallUndoRecords.count - 256) }
-            wallRedoRecords.removeAll()
-        }
-        state.wallRevision += 1
-        lastObservedWallChangeCount = afterChange
-        try retainNativeReferences()
         return BuildingWallEditResult(
             changeCount: afterChange,
             wallRevision: state.wallRevision,
@@ -328,30 +374,53 @@ public extension BuildingEditorProjectSession {
     func undoWallChange(expectedChangeCount: Int, expectedWallRevision: Int) throws -> BuildingWallEditResult {
         guard !closed else { throw BuildingEditorProjectError.closed }
         guard !busy else { throw BuildingEditorProjectError.busy }
+        guard !cad.document.isReadOnly else { throw FloeBuildingCADError.readOnly }
         let actual = cad.document.buildingChangeCount
         guard actual == expectedChangeCount, state.wallRevision == expectedWallRevision else {
             clearWallHistory()
             throw BuildingEditorProjectError.staleBuilding
         }
-        guard let record = wallUndoRecords.last, record.afterChangeCount == actual else {
+        // Native undo and redo both advance changeCount. Fence against the
+        // last observed live generation and verify both halves of the entry,
+        // never against a historical generation that cannot recur.
+        guard let record = wallUndoRecords.last, lastObservedWallChangeCount == actual,
+              state.wallFinishes == record.afterFinishes,
+              try cad.building() == record.afterBuilding else {
             clearWallHistory()
             throw FloeBuildingCADError.invalidInput("This wall history is stale; no earlier wall change was undone.")
         }
-        if record.geometryChanged {
-            guard cad.document.canUndo else {
-                throw FloeBuildingCADError.invalidInput("There is no native change to undo.")
+        let checkpoint = cad.document.captureEditCheckpoint()
+        let manifestBefore = cad.manifest
+        let stateBefore = state
+        let stateChangedBefore = stateChanged
+        do {
+            if record.geometryChanged {
+                guard cad.document.canUndo else {
+                    throw FloeBuildingCADError.invalidInput("There is no native change to undo.")
+                }
+                cad.document.undo()
+                // Native undo advances the monotonic changeCount; verify the
+                // restored Building model itself rather than a rewound counter.
+                guard try cad.building() == record.beforeBuilding else {
+                    throw BuildingEditorProjectError.staleBuilding
+                }
+                try refreshBuildingReferences()
             }
-            cad.document.undo()
-            guard cad.document.buildingChangeCount == record.beforeChangeCount else {
-                clearWallHistory()
-                throw BuildingEditorProjectError.staleBuilding
+            state.wallFinishes = record.beforeFinishes
+            state.wallRevision += 1
+            lastObservedWallChangeCount = cad.document.buildingChangeCount
+            try retainNativeReferences()
+        } catch {
+            if cad.document.buildingChangeCount != actual {
+                cad.document.restoreEditCheckpoint(checkpoint)
             }
-            try refreshBuildingReferences()
+            try? cad.installManifest(manifestBefore)
+            state = stateBefore
+            stateChanged = stateChangedBefore
+            lastObservedWallChangeCount = actual
+            if error is BuildingEditorProjectError { clearWallHistory() }
+            throw error
         }
-        state.wallFinishes = record.beforeFinishes
-        state.wallRevision += 1
-        lastObservedWallChangeCount = cad.document.buildingChangeCount
-        try retainNativeReferences()
         wallUndoRecords.removeLast()
         wallRedoRecords.append(record)
         return BuildingWallEditResult(
@@ -367,30 +436,48 @@ public extension BuildingEditorProjectSession {
     func redoWallChange(expectedChangeCount: Int, expectedWallRevision: Int) throws -> BuildingWallEditResult {
         guard !closed else { throw BuildingEditorProjectError.closed }
         guard !busy else { throw BuildingEditorProjectError.busy }
+        guard !cad.document.isReadOnly else { throw FloeBuildingCADError.readOnly }
         let actual = cad.document.buildingChangeCount
         guard actual == expectedChangeCount, state.wallRevision == expectedWallRevision else {
             clearWallHistory()
             throw BuildingEditorProjectError.staleBuilding
         }
-        guard let record = wallRedoRecords.last, record.beforeChangeCount == actual else {
+        guard let record = wallRedoRecords.last, lastObservedWallChangeCount == actual,
+              state.wallFinishes == record.beforeFinishes,
+              try cad.building() == record.beforeBuilding else {
             clearWallHistory()
             throw FloeBuildingCADError.invalidInput("This wall history is stale; no later wall change was redone.")
         }
-        if record.geometryChanged {
-            guard cad.document.canRedo else {
-                throw FloeBuildingCADError.invalidInput("There is no native change to redo.")
+        let checkpoint = cad.document.captureEditCheckpoint()
+        let manifestBefore = cad.manifest
+        let stateBefore = state
+        let stateChangedBefore = stateChanged
+        do {
+            if record.geometryChanged {
+                guard cad.document.canRedo else {
+                    throw FloeBuildingCADError.invalidInput("There is no native change to redo.")
+                }
+                cad.document.redo()
+                guard try cad.building() == record.afterBuilding else {
+                    throw BuildingEditorProjectError.staleBuilding
+                }
+                try refreshBuildingReferences()
             }
-            cad.document.redo()
-            guard cad.document.buildingChangeCount == record.afterChangeCount else {
-                clearWallHistory()
-                throw BuildingEditorProjectError.staleBuilding
+            state.wallFinishes = record.afterFinishes
+            state.wallRevision += 1
+            lastObservedWallChangeCount = cad.document.buildingChangeCount
+            try retainNativeReferences()
+        } catch {
+            if cad.document.buildingChangeCount != actual {
+                cad.document.restoreEditCheckpoint(checkpoint)
             }
-            try refreshBuildingReferences()
+            try? cad.installManifest(manifestBefore)
+            state = stateBefore
+            stateChanged = stateChangedBefore
+            lastObservedWallChangeCount = actual
+            if error is BuildingEditorProjectError { clearWallHistory() }
+            throw error
         }
-        state.wallFinishes = record.afterFinishes
-        state.wallRevision += 1
-        lastObservedWallChangeCount = cad.document.buildingChangeCount
-        try retainNativeReferences()
         wallRedoRecords.removeLast()
         wallUndoRecords.append(record)
         return BuildingWallEditResult(
@@ -414,6 +501,43 @@ public extension BuildingEditorProjectSession {
         guard let value else { return nil }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty || trimmed.utf8.count > 1024 ? nil : trimmed
+    }
+
+    /// Bilingual wall/face-finish schedule accompanying a projected floor plan.
+    /// Native PDF/DXF plans carry projected linework only; this UTF-8 CSV keeps
+    /// each wall's exact left/right finish assignment readable after export.
+    nonisolated static func wallFinishScheduleCSV(walls: [BuildingWallSnapshot.Wall]) -> Data {
+        let columns = [
+            "wall_id", "name", "storey_id", "start_u_mm", "start_v_mm", "end_u_mm", "end_v_mm",
+            "length_mm", "thickness_mm", "height_mm",
+            "left_finish_id", "left_finish_zh", "left_finish_en",
+            "right_finish_id", "right_finish_zh", "right_finish_en",
+        ]
+        func cell(_ value: String) -> String {
+            if value.contains(",") || value.contains("\"") || value.contains("\n") || value.contains("\r") {
+                return "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+            }
+            return value
+        }
+        func number(_ value: Double) -> String {
+            value.formatted(.number.grouping(.never).precision(.fractionLength(0...3)))
+        }
+        func face(_ id: String?) -> (String, String, String) {
+            guard let id, let finish = InteriorWallFinishCatalog.finish(id: id) else { return ("", "", "") }
+            return (finish.id, finish.nameZH, finish.nameEN)
+        }
+        var rows = [columns.map(cell).joined(separator: ",")]
+        for wall in walls {
+            let left = face(wall.leftFinishID), right = face(wall.rightFinishID)
+            let length = hypot(wall.b[0] - wall.a[0], wall.b[1] - wall.a[1])
+            rows.append([
+                wall.id.uuidString, wall.name, wall.storeyID.uuidString,
+                number(wall.a[0]), number(wall.a[1]), number(wall.b[0]), number(wall.b[1]),
+                number(length), number(wall.thicknessMM), number(wall.heightMM),
+                left.0, left.1, left.2, right.0, right.1, right.2,
+            ].map(cell).joined(separator: ","))
+        }
+        return Data(("\u{FEFF}" + rows.joined(separator: "\r\n") + "\r\n").utf8)
     }
 }
 #endif

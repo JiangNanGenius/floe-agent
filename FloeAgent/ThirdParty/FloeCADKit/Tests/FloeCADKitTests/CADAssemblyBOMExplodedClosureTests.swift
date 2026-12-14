@@ -188,6 +188,42 @@ final class CADAssemblyBOMExplodedClosureTests: XCTestCase {
 
     // MARK: - E09: two named views, display-only preview, selected-view export
 
+    func testAssemblyFocusMatchesNestedPlacementAndReopenedGLB() async throws {
+        let bodyID = try makeBox()
+        let group = try addSubassembly(name: "Carrier")
+        let first = try addInstance(bodyID, name: "Left", parentID: group, position: [0, 0, 0])
+        let second = try addInstance(bodyID, name: "Right", parentID: group, position: [35, 0, 0])
+        let model = document.viewModel()
+        let left = try XCTUnwrap(UUID(uuidString: first))
+        let right = try XCTUnwrap(UUID(uuidString: second))
+        let parent = try XCTUnwrap(UUID(uuidString: group))
+        let generation = document.liveChangeCount
+        model.selection = [BodyID(raw: bodyID)]
+        model.selectAssemblyPlacement(right, fit: true)
+        XCTAssertTrue(model.selection.isEmpty)
+        XCTAssertEqual(model.selectedAssemblyInstances, [right])
+        let a = try XCTUnwrap(model.assemblyFocusBounds(left))
+        let b = try XCTUnwrap(model.assemblyFocusBounds(right))
+        let all = try XCTUnwrap(model.assemblyFocusBounds(parent))
+        XCTAssertEqual(b.0.x - a.0.x, 35, accuracy: 0.001)
+        XCTAssertEqual(all.0.x, a.0.x, accuracy: 0.001)
+        XCTAssertEqual(all.1.x, b.1.x, accuracy: 0.001)
+        XCTAssertEqual(generation, document.liveChangeCount)
+        let reply = service().handle(action: "setVisible", args: ["id": second, "hidden": true])
+        XCTAssertEqual(reply["ok"] as? Bool, true)
+        XCTAssertNil(model.assemblyFocusBounds(right))
+        let receipt = await CADAssemblyCommit.persist(reply, in: document)
+        XCTAssertEqual(receipt["assemblySaved"] as? Bool, true)
+        let url = document.url
+        document.close()
+        document = try await FloeCADDocument.open(at: url)
+        XCTAssertNil(document.viewModel().assemblyFocusBounds(right))
+        let export = document.nativeExchangeExport(format: "glb", pageID: nil,
+            selection: .init(scope: .assembly, instanceIDs: [left]), dryRun: false)
+        guard case let .success(bytes, _, _) = export else { return XCTFail("Missing GLB") }
+        XCTAssertEqual(Array(bytes.prefix(4)), [0x67, 0x6c, 0x54, 0x46])
+    }
+
     func testTwoNamedExplodedViewsPreviewExportAndBOMStayConsistent() async throws {
         let bodyID = try makeBox()
         let subA = try addSubassembly(name: "Sub A")

@@ -10,10 +10,11 @@ import FloeBiologyEngine
 @MainActor final class BiologyToolCallBoundary {
     let access: BiologyHostAccess
     let hooks: BiologyLibraryHooks
+    private let store: BiologyProjectStore?
     private let didMutate: @MainActor @Sendable (Set<UUID>, String) async throws -> Void
-    init(access: BiologyHostAccess, hooks: BiologyLibraryHooks,
+    init(access: BiologyHostAccess, hooks: BiologyLibraryHooks, store: BiologyProjectStore? = nil,
          didMutate: @escaping @MainActor @Sendable (Set<UUID>, String) async throws -> Void = { _, _ in }) {
-        self.access = access; self.hooks = hooks; self.didMutate = didMutate
+        self.access = access; self.hooks = hooks; self.store = store; self.didMutate = didMutate
     }
     func wrap(_ original: AnyAgentTool) -> AnyAgentTool {
         var result = original
@@ -41,6 +42,10 @@ import FloeBiologyEngine
         let leases = try await access.acquire(targets)
         defer { for lease in leases { lease.release() } }
         let output = try await BiologyHostOperation.$scope.withValue(scope) { try await tool.run(data, context) }
+        if output.exitStatus == 0, tool.descriptor.name == "biology.read",
+           value["assetID"] == nil, value["runID"] == nil {
+            return try await enrichSummary(output, arguments: value)
+        }
         if output.exitStatus == 0, !BiologyToolSchemas.readOnlyNames.contains(tool.descriptor.name) {
             var changed = Set<UUID>()
             if let id = value["projectID"]?.string.flatMap(UUID.init(uuidString:)) { changed.insert(id) }
@@ -52,6 +57,57 @@ import FloeBiologyEngine
             try await didMutate(changed, tool.descriptor.name)
         }
         return output
+    }
+    /// Adds a compact, bounded locating index to a read-only project summary
+    /// so a read-only assistant can find the right dataset, record, annotation
+    /// or notes without N+1 reads. Never mutates the original or grants access.
+    private func enrichSummary(_ output: ToolExecutionOutput, arguments: BiologyJSON) async throws -> ToolExecutionOutput {
+        let text = output.capturedOutput ?? output.summary
+        guard let decoded = try? JSONDecoder().decode(BiologyJSON.self, from: Data(text.utf8)),
+              var fields = decoded.object,
+              let rawID = arguments["projectID"]?.string, let id = UUID(uuidString: rawID),
+              fields["id"]?.string?.lowercased() == id.uuidString.lowercased() else { return output }
+        let notes = fields["notes"]?.string ?? ""
+        var index: [String: BiologyJSON] = [
+            "notesCharacters": .number(Double(notes.count)),
+            "notesPreview": .string(String(notes.prefix(500)))
+        ]
+        if let store {
+            let project = try await store.load(id)
+            index["assets"] = .array(project.assets.prefix(128).map { asset in
+                var entry: [String: BiologyJSON] = [
+                    "assetID": .string(asset.id.uuidString),
+                    "title": .string(String(asset.title.prefix(300))),
+                    "kind": .string(asset.kind.rawValue),
+                    "revision": .number(Double(asset.revision))
+                ]
+                if case .sequence(let records) = asset.payload {
+                    entry["records"] = .array(records.prefix(16).enumerated().map { offset, record in
+                        .object([
+                            "record": .number(Double(offset)),
+                            "name": .string(String(record.name.prefix(200))),
+                            "symbols": .number(Double(record.sequence.count)),
+                            "annotations": .array(record.annotations.prefix(32).map {
+                                .object(["id": .string($0.id.uuidString), "name": .string(String($0.name.prefix(200))),
+                                         "start": .number(Double($0.start)), "end": .number(Double($0.end))])
+                            }),
+                            "annotationCount": .number(Double(record.annotations.count))
+                        ])
+                    })
+                }
+                return .object(entry)
+            })
+            index["truncatedAssets"] = .bool(project.assets.count > 128)
+        }
+        fields["referenceIndex"] = .object(index)
+        let encoded = try BiologyCoding.encode(BiologyJSON.object(fields))
+        var enriched = output
+        let encodedText = String(decoding: encoded, as: UTF8.self)
+        enriched.summary = String(encodedText.prefix(4096))
+        enriched.summaryTruncated = encodedText.count > 4096
+        enriched.capturedOutput = encodedText
+        enriched.fullOutputSHA256 = StudioToolOutput.hash(encoded)
+        return enriched
     }
 }
 #endif

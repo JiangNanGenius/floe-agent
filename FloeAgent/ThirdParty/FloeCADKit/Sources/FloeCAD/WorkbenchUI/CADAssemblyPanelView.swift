@@ -260,11 +260,23 @@ func localizedConstraintKind(_ raw: String) -> String {
     return FloeCADStrings.text(key, fallback)
 }
 
+/// A successful mutation is already in the undo stack. Preserve the service
+/// reply so sheets dismiss once, and retry only persistence after a write error.
+@MainActor enum CADAssemblyCommit {
+    static func persist(_ reply: [String: Any], in document: FloeCADDocument) async -> [String: Any] {
+        guard reply["mutated"] as? Bool == true else { return reply }
+        var result = reply
+        result["assemblySaved"] = (await document.save()).succeeded
+        return result
+    }
+}
+
 // MARK: - Panel
 
 struct CADAssemblyPanelView: View {
     let document: FloeCADDocument
     @Bindable var viewModel: EditorViewModel
+    @State private var saveFailed = false
     @State private var report = CADAssemblyReport()
     @State private var outcome: [String: Any] = [:]
     @State private var busy = false
@@ -340,6 +352,24 @@ struct CADAssemblyPanelView: View {
             }
 
             if busy { ProgressView().controlSize(.small) }
+            if saveFailed {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label(CAD2DDraftingText.text("装配修改尚未保存。请在关闭工程前重试。",
+                                                 "Assembly edits are unsaved. Retry before closing the project."),
+                          systemImage: "exclamationmark.triangle")
+                        .font(.callout).foregroundStyle(.orange)
+                    Button(CAD2DDraftingText.text("重试保存", "Retry Save")) {
+                        busy = true
+                        Task { @MainActor in
+                            let result = await document.save()
+                            saveFailed = !result.succeeded
+                            busy = false
+                        }
+                    }
+                    .disabled(busy)
+                    .accessibilityIdentifier("CADAssemblyRetrySave")
+                }
+            }
             PanelOutcome(reply: outcome)
             // The transient exploded preview lives in the document session, so
             // it can also be started by an assistant read and outlives the
@@ -374,12 +404,12 @@ struct CADAssemblyPanelView: View {
                 preferredSourceBodyID: selectedBodyID,
                 busy: $busy,
                 onPlaced: { reply in
-                    outcome = reply
+                    receive(reply)
                     if reply["ok"] as? Bool == true {
                         // Select the new instance so the viewport highlights
                         // exactly the placement that was just created.
                         if let id = reply["id"] as? String, let uuid = UUID(uuidString: id) {
-                            viewModel.selectedAssemblyInstances = [uuid]
+                            viewModel.selectAssemblyPlacement(uuid)
                         }
                         refresh()
                     }
@@ -391,7 +421,7 @@ struct CADAssemblyPanelView: View {
                 instance: instance,
                 busy: $busy,
                 onApplied: { reply in
-                    outcome = reply
+                    receive(reply)
                     if reply["ok"] as? Bool == true { refresh() }
                 })
         }
@@ -401,7 +431,7 @@ struct CADAssemblyPanelView: View {
                 instance: instance,
                 busy: $busy,
                 onApplied: { reply in
-                    outcome = reply
+                    receive(reply)
                     if reply["ok"] as? Bool == true { refresh() }
                 })
         }
@@ -410,7 +440,7 @@ struct CADAssemblyPanelView: View {
                                   preview: viewModel.explodedPreview,
                                   busy: $busy,
                                   onChanged: { reply in
-                                      outcome = reply
+                                      receive(reply)
                                       if reply["mutated"] as? Bool == true { refresh() }
                                   })
         }
@@ -421,7 +451,7 @@ struct CADAssemblyPanelView: View {
                 initialSelection: viewModel.selectedAssemblyInstances,
                 busy: $busy,
                 onFinished: { reply in
-                    outcome = reply
+                    receive(reply)
                 })
         }
         .sheet(isPresented: $showConstraintSheet) {
@@ -430,7 +460,7 @@ struct CADAssemblyPanelView: View {
                 report: report,
                 busy: $busy,
                 onSaved: { reply in
-                    outcome = reply
+                    receive(reply)
                     if reply["ok"] as? Bool == true { refresh() }
                 })
         }
@@ -441,7 +471,7 @@ struct CADAssemblyPanelView: View {
                 busy: $busy,
                 editing: constraint,
                 onSaved: { reply in
-                    outcome = reply
+                    receive(reply)
                     if reply["ok"] as? Bool == true { refresh() }
                 })
         }
@@ -604,6 +634,14 @@ struct CADAssemblyPanelView: View {
                         Button(FloeCADStrings.label("cad.workbench.assembly.selectInstance", "Select in viewport")) {
                             select(instance)
                         }
+                        Button {
+                            if let id = UUID(uuidString: instance.id) {
+                                viewModel.selectAssemblyPlacement(id, fit: true)
+                            }
+                        } label: {
+                            Label(CAD2DDraftingText.text("定位零件", "Fit Placement"), systemImage: "scope")
+                        }
+                        .accessibilityIdentifier("CADAssemblyFocus-" + instance.id)
                         Button(FloeCADStrings.label("cad.workbench.assembly.editInstance", "Edit transform")) {
                             editingInstance = instance
                         }
@@ -924,7 +962,7 @@ struct CADAssemblyPanelView: View {
     /// Selects an instance in the viewport highlight (runtime selection only).
     private func select(_ instance: CADAssemblyReport.Instance) {
         guard let uuid = UUID(uuidString: instance.id) else { return }
-        viewModel.selectedAssemblyInstances = [uuid]
+        viewModel.selectAssemblyPlacement(uuid)
     }
 
     private func isSelected(_ instance: CADAssemblyReport.Instance) -> Bool {
@@ -945,17 +983,22 @@ struct CADAssemblyPanelView: View {
         run { await $0.handleAsync(action: "removeConstraint", args: ["id": constraint.id]) }
     }
 
+    private func receive(_ reply: [String: Any]) {
+        if let saved = reply["assemblySaved"] as? Bool { saveFailed = !saved }
+        outcome = reply
+    }
+
     private func run(_ operation: @escaping @MainActor (CADAssemblyService) async -> [String: Any]) {
         busy = true
         Task { @MainActor in
             let service = CADAssemblyService(document: document)
             let reply = await operation(service)
-            if reply["mutated"] as? Bool == true {
-                _ = await document.save()
-            }
-            outcome = reply
+            receive(await CADAssemblyCommit.persist(reply, in: document))
             let fresh = await service.handleAsync(action: "report", args: [:])
             report = CADAssemblyReport(reply: fresh)
+            if fresh["ok"] as? Bool == true {
+                viewModel.selectedAssemblyInstances.formIntersection(report.instances.compactMap { UUID(uuidString: $0.id) })
+            }
             busy = false
         }
     }
@@ -1737,9 +1780,9 @@ private struct CADAssemblyPlaceSheet: View {
                 "transform": transform,
                 "independentCopy": independentCopy,
             ])
-            if reply["mutated"] as? Bool == true { _ = await document.save() }
+            let receipt = await CADAssemblyCommit.persist(reply, in: document)
             busy = false
-            onPlaced(reply)
+            onPlaced(receipt)
             if reply["ok"] as? Bool == true {
                 dismiss()
             } else {
@@ -1847,9 +1890,9 @@ private struct CADPartInfoSheet: View {
                 "material": material,
                 "version": version,
             ])
-            if reply["mutated"] as? Bool == true { _ = await document.save() }
+            let receipt = await CADAssemblyCommit.persist(reply, in: document)
             busy = false
-            onApplied(reply)
+            onApplied(receipt)
             if reply["ok"] as? Bool == true {
                 dismiss()
             } else {
@@ -1958,9 +2001,9 @@ private struct CADInstanceTransformSheet: View {
                     "scale": [scaleValue, scaleValue, scaleValue],
                 ],
             ])
-            if reply["mutated"] as? Bool == true { _ = await document.save() }
+            let receipt = await CADAssemblyCommit.persist(reply, in: document)
             busy = false
-            onApplied(reply)
+            onApplied(receipt)
             if reply["ok"] as? Bool == true {
                 dismiss()
             } else {
@@ -2449,9 +2492,9 @@ private struct CADConstraintEditorSheet: View {
             Task { @MainActor in
                 let service = CADAssemblyService(document: document)
                 let reply = await service.handleAsync(action: "updateConstraint", args: args)
-                if reply["mutated"] as? Bool == true { _ = await document.save() }
+                let receipt = await CADAssemblyCommit.persist(reply, in: document)
                 busy = false
-                onSaved(reply)
+                onSaved(receipt)
                 if reply["ok"] as? Bool == true {
                     dismiss()
                 } else {
@@ -2504,9 +2547,9 @@ private struct CADConstraintEditorSheet: View {
         Task { @MainActor in
             let service = CADAssemblyService(document: document)
             let reply = await service.handleAsync(action: "addConstraint", args: args)
-            if reply["mutated"] as? Bool == true { _ = await document.save() }
+            let receipt = await CADAssemblyCommit.persist(reply, in: document)
             busy = false
-            onSaved(reply)
+            onSaved(receipt)
             if reply["ok"] as? Bool == true {
                 dismiss()
             } else {
@@ -3035,9 +3078,9 @@ private struct CADExplodedViewsSheet: View {
             let service = CADAssemblyService(document: document)
             let reply = service.handle(action: editingID == nil ? "addExplodedView" : "updateExplodedView",
                                        args: args)
-            if reply["mutated"] as? Bool == true { _ = await document.save() }
+            let receipt = await CADAssemblyCommit.persist(reply, in: document)
             busy = false
-            onChanged(reply)
+            onChanged(receipt)
             if reply["ok"] as? Bool == true {
                 resetForm()
                 loadViews()
@@ -3052,9 +3095,9 @@ private struct CADExplodedViewsSheet: View {
         Task { @MainActor in
             let service = CADAssemblyService(document: document)
             let reply = service.handle(action: "removeExplodedView", args: ["id": id])
-            if reply["mutated"] as? Bool == true { _ = await document.save() }
+            let receipt = await CADAssemblyCommit.persist(reply, in: document)
             busy = false
-            onChanged(reply)
+            onChanged(receipt)
             // Removing the previewed view resets the document's transient
             // state in the service; the sheet derives its rows from that state,
             // so the offset list disappears with it.

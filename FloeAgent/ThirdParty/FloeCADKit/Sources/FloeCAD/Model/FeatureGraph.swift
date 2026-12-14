@@ -103,8 +103,10 @@ nonisolated struct PatternSpec: Codable, Hashable, Sendable {
         featureSeed = try c.decodeIfPresent(PatternFeatureSeed.self, forKey: .featureSeed)
     }
 
+    static let allowedCounts = 1...10_000
+
     func validate() throws {
-        guard (1...10_000).contains(count), spacing.isFinite, (kind != .curve || spacing >= 0),
+        guard Self.allowedCounts.contains(count), spacing.isFinite, (kind != .curve || spacing >= 0),
               totalAngle.isFinite, [axis, center].allSatisfy({ $0.x.isFinite && $0.y.isFinite && $0.z.isFinite }),
               simd_length(axis) > 1e-9 else {
             throw SweepPathDefinition.Failure(message: "The pattern parameters are invalid.")

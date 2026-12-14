@@ -305,5 +305,92 @@ private actor CanvasReferenceProbe: CanvasEditorGateway, CanvasSourceOpening {
         } catch {}
         let counts = await probe.counts(); XCTAssertEqual(counts.0, 0)
     }
+
+    func testAssistantMarkdownCaptionEditKeepsFrameworkMediaSceneAndShapeAndReplays() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("canvas-md-envelope-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let size = FloeCore.CanvasSize(width: 300, height: 200)
+        let media = FloeCore.CanvasNode(kind: .image, text: "Caption", position: .init(x: 0, y: 0), size: size,
+            asset: .init(contentHash: "sha-original", localRelativePath: "Materials/photo.png", mimeType: "image/png", byteCount: 321),
+            metadata: ["origin": "import"])
+        let scene = FloeCore.CanvasNode(kind: .scene3D, text: "Scene", position: .init(x: 360, y: 0), size: size,
+            scene3D: .init(objects: []), sourceURLs: [URL(string: "https://example.org/ref")!])
+        let shape = FloeCore.CanvasNode(kind: .shape, text: "Shape", position: .init(x: 720, y: 0), size: size, shape: .diamond)
+        let page = FloeCore.CanvasDocument(name: "Envelope", nodes: [media, scene, shape])
+        let project = FloeCore.CanvasProject(id: UUID(), name: "Envelope", documents: [page], selectedDocumentID: page.id)
+        let snapshot = try CanvasFrameworkProjection.snapshot(project)
+        let record = PersonalContentRecord(id: project.id, kind: .canvas, title: project.name,
+            createdAt: project.createdAt, modifiedAt: project.updatedAt, folders: [], relativePath: "Envelope.floeproject")
+        let repository = try FileCanvasRepository(root: root.appendingPathComponent("Canvas"))
+        try await repository.create(canvasID: project.id, snapshot: snapshot, requestID: UUID())
+
+        let batch = CanvasEditBatch(pageID: page.id, scope: .wholeDocument, operations: page.nodes.map {
+            .updateContent(nodeID: $0.id, content: .markdown(document: "Markdown " + $0.text, previewText: nil))
+        })
+        let requestID = UUID()
+        let receipt = try await CanvasHostServices.edit(record: record, directory: root, batch: batch, expectedRevision: 0, requestID: requestID)
+        XCTAssertEqual(receipt.revision, 1)
+        let replay = try await CanvasHostServices.edit(record: record, directory: root, batch: batch, expectedRevision: 0, requestID: requestID)
+        XCTAssertEqual(replay, receipt)
+
+        let reopened = try FileCanvasRepository(root: root.appendingPathComponent("Canvas"))
+        let saved = try await reopened.load(canvasID: project.id)
+        XCTAssertEqual(saved.revision, 1)
+        let projected = try CanvasFrameworkProjection.project(saved, record: record)
+        for old in page.nodes {
+            let updated = try XCTUnwrap(projected.documents[0].nodes.first { $0.id == old.id })
+            XCTAssertEqual(updated.kind, old.kind)
+            XCTAssertEqual(updated.asset, old.asset)
+            XCTAssertEqual(updated.scene3D, old.scene3D)
+            XCTAssertEqual(updated.shape, old.shape)
+            XCTAssertEqual(updated.sourceURLs, old.sourceURLs)
+            XCTAssertEqual(updated.metadata, old.metadata)
+            XCTAssertEqual(updated.text, "Markdown " + old.text)
+        }
+
+        // Locking is a user ownership gesture, and replacing a native envelope
+        // with media/child content is refused rather than flattened.
+        XCTAssertThrowsError(try CanvasHostServices.assistantSafeBatch(
+            .init(pageID: page.id, operations: [.setLocked(nodeID: media.id, isLocked: true)]), in: saved))
+        XCTAssertThrowsError(try CanvasHostServices.assistantSafeBatch(
+            .init(pageID: page.id, operations: [.updateContent(nodeID: media.id, content: .media(.init(id: UUID(), mimeType: "image/png")))]), in: saved))
+        let finalRevision = try await reopened.load(canvasID: project.id).revision
+        XCTAssertEqual(finalRevision, 1)
+    }
+
+    func testApplyEditorResultRebindsToFreshHostRevisionAfterAssistantCommit() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("canvas-ref-rebind-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let editor = CanvasEditorReference(projectID: UUID(), appliedRevision: 4, editorKind: "cad3D")
+        let node = CanvasNodeSnapshot(content: .editor(editor), frame: .init(center: .zero, size: .init(width: 300, height: 200)))
+        let page = CanvasPageSnapshot(nodes: [node])
+        let snapshot = CanvasSnapshot(name: "Rebind", pages: [page])
+        let repo = try FileCanvasRepository(root: root)
+        try await repo.create(canvasID: snapshot.id, snapshot: snapshot, requestID: UUID())
+        let probe = CanvasReferenceProbe()
+        let store = CanvasEditorStore(canvasID: snapshot.id, services: .init(documentStore: repo, editorGateway: probe))
+        await store.load()
+        XCTAssertEqual(store.revision, 0)
+
+        // An assistant commit lands before the board's cached revision catches up.
+        _ = try await repo.commit(.init(pageID: page.id, operations: [.updateTitle(nodeID: node.id, title: "Assistant rename")]),
+            canvasID: snapshot.id, expectedRevision: 0, requestID: UUID())
+        let receipt = try await CanvasFrameworkReferenceActions.perform(.applyEditor, store: store,
+            canvasID: snapshot.id, pageID: page.id, nodeID: node.id, revision: 0, isCurrent: { true })
+        XCTAssertEqual(receipt?.revision, 2)
+        let saved = try await FileCanvasRepository(root: root).load(canvasID: snapshot.id)
+        guard case .editor(let applied) = saved.pages[0].nodes[0].content else { return XCTFail("Missing editor content") }
+        XCTAssertEqual(applied.appliedRevision, 5)
+        XCTAssertEqual(saved.pages[0].nodes[0].title, "Assistant rename")
+    }
+
+    func testPrunedSelectionDropsDeletedNodesSoExportFallsBackToWholePage() {
+        let kept = CanvasNodeSnapshot(content: .text("Kept"), frame: .init(center: .zero, size: .init(width: 200, height: 100)))
+        let removedID = UUID()
+        let page = CanvasPageSnapshot(nodes: [kept])
+        XCTAssertEqual(CanvasModuleTools.prunedSelection([kept.id, removedID], on: page), [kept.id])
+        XCTAssertTrue(CanvasModuleTools.prunedSelection([removedID], on: page).isEmpty)
+    }
 }
 #endif

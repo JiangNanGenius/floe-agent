@@ -2,6 +2,25 @@ import XCTest
 @testable import FloeManufacturingCore
 
 final class ManufacturingTests: XCTestCase {
+    func testOutputVerificationPreservesPreviousBytesAndCleansStage() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("toolpath.json")
+        let original = Data("[1]".utf8)
+        try ManufacturingArchive.writeVerified(original, to: file, limit: 3)
+        for invalid in [Data(), Data("[1,2]".utf8)] {
+            XCTAssertThrowsError(try ManufacturingArchive.writeVerified(invalid, to: file, limit: 3))
+            XCTAssertEqual(try Data(contentsOf: file), original)
+        }
+        let changed = Data("[2]".utf8)
+        try ManufacturingArchive.writeVerified(changed, to: file, limit: 3)
+        XCTAssertEqual(try Data(contentsOf: file), changed)
+        let conflict = root.appendingPathComponent("existing-directory")
+        try FileManager.default.createDirectory(at: conflict, withIntermediateDirectories: false)
+        XCTAssertThrowsError(try ManufacturingArchive.writeVerified(original, to: conflict, limit: 3))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path).sorted(), ["existing-directory", "toolpath.json"])
+    }
+
     func testRadiusContractAndShoulders() throws {
         let study = ManufacturingStudy.shaft()
         try study.validate()

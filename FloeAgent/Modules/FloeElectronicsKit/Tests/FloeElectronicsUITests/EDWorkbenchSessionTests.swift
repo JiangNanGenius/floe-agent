@@ -85,4 +85,59 @@ import FloeElectronicsCore
         var bottom=placed;bottom.side="B.Cu";bottom.angle=90;project.boards[0].footprints=[bottom]
         XCTAssertEqual(try EDAInteractiveRouting.anchor(project,boardID:board,at:bottom.point(.init(4,0)),layer:"B.Cu")?.netID,b)
     }
+    func testBuiltinDIP8PlatedPadsBridgeFrontAndBottomCopperInDRC() async throws {
+        let root=temporary();defer{try? FileManager.default.removeItem(at:root)}
+        var project=EDABuiltinLibrary.makeProject(title:"DIP-8 plated linkage")
+        let ic=try XCTUnwrap(project.symbols.first{$0.name=="IC 8 pins"}),dip=try XCTUnwrap(project.footprints.first{$0.name=="DIP-8"})
+        let part=EDAComponent(symbolID:ic.id,footprintID:dip.id,reference:"U1",value:"LM358")
+        project.components=[part]
+        project.sheets[0].symbols=[.init(componentID:part.id,position:.init(20,20))]
+        project.sheets[0].wires=[.init(points:[.init(12.38,23.81),.init(8,23.81)])]
+        project.sheets[0].labels=[.init(name:"SIG",position:.init(8,23.81))]
+        let store=try await EDAProjectStore.create(root:root,project:project),session=try await EDWorkbenchSession(store:store)
+        let boardID=project.boards[0].id
+        try await session.forwardAnnotation(boardID:boardID)
+        XCTAssertTrue(session.notice?.contains("1") == true)
+        var fp=try XCTUnwrap(session.project.boards[0].footprints.first)
+        XCTAssertEqual(fp.padNets["1"],try EDAConnectivity.derive(session.project).nets.first{$0.name=="SIG"}?.id)
+        fp.position = .init(30,30)
+        let pad1=fp.point(.init(-3.81,0)),net=try XCTUnwrap(fp.padNets["1"])
+        try await session.apply([.putFootprint(board:boardID,fp),
+            .putTrack(board:boardID,.init(netID:net,layer:"F.Cu",width:0.25,points:[pad1,.init(20,pad1.y)])),
+            .putTrack(board:boardID,.init(netID:net,layer:"B.Cu",width:0.25,points:[pad1,.init(20,pad1.y-2)]))],expectedRevision:session.revision)
+        let report=try session.drc(boardID:boardID)
+        XCTAssertFalse(report.issues.contains{$0.code=="pad_plating_unspecified"})
+        let status=try XCTUnwrap(report.routing.first{$0.netID==net})
+        XCTAssertEqual(status.copperComponents.count,1)
+        XCTAssertTrue(status.remainingConnections.isEmpty)
+        XCTAssertEqual(report.coverage.first{$0.rule == .unconnectedNet}?.isComplete,true)
+        let closed=await session.flushForClose();XCTAssertTrue(closed)
+    }
+    func testForwardAnnotationBlockersNoOpNoticeAndCanvasInputMessages() async throws {
+        let root=temporary();defer{try? FileManager.default.removeItem(at:root)}
+        var project=EDABuiltinLibrary.makeProject(title:"Sync feedback")
+        let symbol=try XCTUnwrap(project.symbols.first)
+        var part=EDAComponent(symbolID:symbol.id,reference:"U1",value:"IC")
+        project.components=[part];project.sheets[0].symbols=[.init(componentID:part.id,position:.init(20,20))]
+        let store=try await EDAProjectStore.create(root:root,project:project),session=try await EDWorkbenchSession(store:store)
+        let boardID=project.boards[0].id
+        do{try await session.forwardAnnotation(boardID:boardID);XCTFail("Missing footprint sync succeeded")}catch{session.report(error)}
+        XCTAssertTrue(session.lastError?.message.contains("U1") == true)
+        XCTAssertNil(session.notice)
+        part.footprintID=project.footprints.first{$0.name=="DIP-8"}?.id
+        try await session.apply([.putComponent(part)],expectedRevision:session.revision)
+        try await session.forwardAnnotation(boardID:boardID)
+        XCTAssertTrue(session.notice?.contains("1") == true)
+        let revision=session.revision
+        try await session.forwardAnnotation(boardID:boardID)
+        XCTAssertEqual(session.revision,revision)
+        let noOp=session.notice
+        XCTAssertTrue(noOp?.contains("up to date") == true || noOp?.contains("已是最新") == true)
+        session.report(EDAError.invalid("net label"))
+        let labelMessage=session.lastError?.message
+        session.report(EDAError.invalid("hole diameter"))
+        let holeMessage=session.lastError?.message
+        XCTAssertNotNil(labelMessage);XCTAssertNotNil(holeMessage);XCTAssertNotEqual(labelMessage,holeMessage)
+        let closed=await session.flushForClose();XCTAssertTrue(closed)
+    }
 }

@@ -143,6 +143,7 @@ public enum EDADRC {
         let netlist: EDANetlist
         let budget: EDADRCBudget
         var copper: [Copper] = []
+        var platedPadKeys: Set<String> = []
         var issues: [EDADRCIssue] = []
         var limitations: [EDADRCRule: Set<String>] = [:]
         var boardObject: EDADRCObject { .init(kind: .board, objectID: board.id) }
@@ -166,12 +167,21 @@ public enum EDADRC {
             guard copper.count <= 50_000 else { throw EDAError.invalid("DRC copper budget") }
             var graph = EDAUnionFind()
             for _ in copper { _ = graph.add() }
-            // The via model explicitly spans a plated barrel. Pads do not carry
-            // a plating flag; their layer islands are never silently bridged.
+            // Vias and explicitly plated through-hole pads (drillPlated == true)
+            // span a plated barrel across their copper layers. Unspecified or
+            // explicitly non-plated pad islands are never silently bridged.
             var viaNode: [UUID: Int] = [:]
             for i in copper.indices where copper[i].object.kind == .via {
                 if let other = viaNode[copper[i].object.objectID] { graph.join(i, other) }
                 else { viaNode[copper[i].object.objectID] = i }
+            }
+            var platedPadNode: [String: Int] = [:]
+            for i in copper.indices where copper[i].object.kind == .pad {
+                guard let footprintID = copper[i].object.footprintID else { continue }
+                let key = footprintID.uuidString + "/" + copper[i].object.objectID.uuidString
+                guard platedPadKeys.contains(key) else { continue }
+                if let other = platedPadNode[key] { graph.join(i, other) }
+                else { platedPadNode[key] = i }
             }
             for i in copper.indices {
                 try budget.step()
@@ -310,7 +320,11 @@ public enum EDADRC {
                                    details: ["shape": pad.shape.rawValue]); continue
                     }
                     if pad.drill != nil && layers.count > 1 {
-                        try limitation("pad_plating_unspecified", rules: [.unconnectedNet], objects: [ref], position: position)
+                        if pad.drillPlated == true {
+                            platedPadKeys.insert(fp.id.uuidString + "/" + pad.id.uuidString)
+                        } else if pad.drillPlated == nil {
+                            try limitation("pad_plating_unspecified", rules: [.unconnectedNet], objects: [ref], position: position)
+                        }
                     }
                     let net = fp.padNets[pad.number].flatMap { $0.isEmpty ? nil : $0 }
                     for layer in layers { try append(.init(object: ref, net: net, layer: layer, shape: shape, anchor: position)) }

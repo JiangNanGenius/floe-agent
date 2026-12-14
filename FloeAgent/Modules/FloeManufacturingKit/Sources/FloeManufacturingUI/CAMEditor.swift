@@ -23,6 +23,7 @@ struct CAMEditor: View {
         if value.cam == nil { value.cam = .init(tools:[.researchExample()],operations:[]) }
         _draft = State(initialValue:value); self.directory = directory; self.apply = apply
     }
+    private var usesCAD: Bool { draft.source.documentID.hasPrefix("cad:") }
     var body:some View {
         NavigationStack {
             List {
@@ -30,7 +31,10 @@ struct CAMEditor: View {
                     LabeledContent(L("已启用工序","Enabled operations")) {
                         Text("\(draft.cam?.enabledOperations.count ?? 0) / \(draft.cam?.operations.count ?? 0)").monospacedDigit()
                     }
-                    if draft.cam?.operations.isEmpty == true {
+                    if draft.cam?.tools.isEmpty == true {
+                        Label(L("先添加刀具，再添加工序并核对尺寸。","Add a tool first, then add an operation and check its dimensions."),systemImage:"wrench.and.screwdriver")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else if draft.cam?.operations.isEmpty == true {
                         Label(L("添加工序后，点按工序设置刀具与尺寸。", "Add an operation, then tap it to set the tool and dimensions."), systemImage:"list.number")
                             .font(.footnote).foregroundStyle(.secondary)
                     } else {
@@ -100,17 +104,25 @@ struct CAMEditor: View {
                             LabeledContent(L("尺寸 XYZ", "Size XYZ"), value: meshSize)
                                 .monospacedDigit().accessibilityIdentifier("cam.mesh.size")
                         }
-                        Button(L("移除参考网格","Remove reference mesh"),role:.destructive) { draft.cam?.partMesh = nil; meshSize = nil }
+                        if !usesCAD { Button(L("移除参考网格","Remove reference mesh"),role:.destructive) { draft.cam?.partMesh = nil; meshSize = nil } }
                     }
-                    Picker(L("文件长度单位","File length unit"),selection:$scale) { Text("mm").tag(1.0); Text("inch").tag(25.4); Text("m").tag(1000.0) }
-                    Button(draft.cam?.partMesh == nil ? L("导入 STL / OBJ","Import STL / OBJ") : L("替换 STL / OBJ","Replace STL / OBJ"),systemImage:"folder") { importing = true }.accessibilityIdentifier("cam.importMesh")
-                    Text(L("单位只用于下次导入，保留模型坐标。限 32 MB，OBJ 需已三角化。","Units apply to the next import. Coordinates are preserved. Use a triangulated mesh up to 32 MB.")).font(.caption).foregroundStyle(.secondary)
+                    if usesCAD {
+                        Label(L("参考网格来自当前 CAD。需要更换时，请回到 CAD 更新模型。","This mesh comes from CAD. Return to CAD to update it."),systemImage:"link")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Picker(L("文件长度单位","File length unit"),selection:$scale) { Text("mm").tag(1.0); Text("inch").tag(25.4); Text("m").tag(1000.0) }
+                        Button(draft.cam?.partMesh == nil ? L("导入 STL / OBJ","Import STL / OBJ") : L("替换 STL / OBJ","Replace STL / OBJ"),systemImage:"folder") { importing = true }.accessibilityIdentifier("cam.importMesh")
+                        Text(L("单位只用于下次导入，保留模型坐标。限 32 MB，OBJ 需已三角化。","Units apply to the next import. Coordinates are preserved. Use a triangulated mesh up to 32 MB.")).font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 Section {
                     Button(L("移除 CAM 工序与刀具库","Remove CAM operations and library"),role:.destructive) { confirmingRemoval = true }
-                        .confirmationDialog(L("移除所有铣削工序、刀具和参考网格？","Remove all milling operations, tools and the reference mesh?"), isPresented: $confirmingRemoval, titleVisibility: .visible) {
+                        .confirmationDialog(L("移除所有铣削工序和刀具？参考网格会保留。","Remove all milling operations and tools? The reference mesh will be kept."), isPresented: $confirmingRemoval, titleVisibility: .visible) {
                             Button(L("移除","Remove"), role: .destructive) {
-                                var edited = draft; edited.cam = nil
+                                var edited = draft
+                                edited.cam?.operations = []
+                                edited.cam?.tools = []
+                                if edited.cam?.partMesh == nil { edited.cam = nil }
                                 do { try edited.validate(requireOperations:false); apply(edited); dismiss() } catch { problem = error.localizedDescription }
                             }
                         }
@@ -137,12 +149,12 @@ struct CAMEditor: View {
             .navigationDestination(for:Route.self) { route in
                 switch route {
                 case .tool(let id):
-                    if let index = draft.cam?.tools.firstIndex(where:{ $0.id == id }) {
-                        CAMToolEditor(tool:toolBinding(index)) { parameters = .init(scope:.tool(id)) }
+                    if let item = draft.cam?.tools.first(where:{ $0.id == id }) {
+                        CAMToolEditor(tool:toolBinding(item)) { parameters = .init(scope:.tool(id)) }
                     }
                 case .operation(let id):
-                    if let index = draft.cam?.operations.firstIndex(where:{ $0.id == id }) {
-                        CAMOperationEditor(operation:operationBinding(index),tools:draft.cam?.tools ?? [],hasMesh:draft.cam?.partMesh != nil) { parameters = .init(scope:.operation(id)) }
+                    if let item = draft.cam?.operations.first(where:{ $0.id == id }) {
+                        CAMOperationEditor(operation:operationBinding(item),tools:draft.cam?.tools ?? [],hasMesh:draft.cam?.partMesh != nil) { parameters = .init(scope:.operation(id)) }
                     }
                 }
             }
@@ -182,15 +194,22 @@ struct CAMEditor: View {
             }
         }.presentationDetents([.large])
     }
-    private func toolBinding(_ index:Int) -> Binding<ManufacturingCAM.Tool> {
-        Binding(get:{ draft.cam!.tools[index] },set:{ draft.cam?.tools[index] = $0 })
+    private func toolBinding(_ item:ManufacturingCAM.Tool) -> Binding<ManufacturingCAM.Tool> {
+        Binding(get: { draft.cam?.tools.first { $0.id == item.id } ?? item }, set: { value in
+            guard let index = draft.cam?.tools.firstIndex(where: { $0.id == item.id }) else { return }
+            draft.cam?.tools[index] = value
+        })
     }
-    private func operationBinding(_ index:Int) -> Binding<ManufacturingCAM.Operation> {
-        Binding(get:{ draft.cam!.operations[index] },set:{ draft.cam?.operations[index] = $0 })
+    private func operationBinding(_ item:ManufacturingCAM.Operation) -> Binding<ManufacturingCAM.Operation> {
+        Binding(get: { draft.cam?.operations.first { $0.id == item.id } ?? item }, set: { value in
+            guard let index = draft.cam?.operations.firstIndex(where: { $0.id == item.id }) else { return }
+            draft.cam?.operations[index] = value
+        })
     }
     private func deleteTools(_ indices:IndexSet) {
         let referenced = Set(draft.cam?.operations.map(\.toolID) ?? [])
-        if indices.contains(where:{ referenced.contains(draft.cam!.tools[$0].id) }) { problem = L("请先更换使用此刀具的工序。","Reassign operations before removing their tool."); return }
+        guard let tools = draft.cam?.tools, indices.allSatisfy(tools.indices.contains) else { return }
+        if indices.contains(where:{ referenced.contains(tools[$0].id) }) { problem = L("请先更换使用此刀具的工序。","Reassign operations before removing their tool."); return }
         draft.cam?.tools.remove(atOffsets:indices)
     }
     private func duplicate(_ op:ManufacturingCAM.Operation) {

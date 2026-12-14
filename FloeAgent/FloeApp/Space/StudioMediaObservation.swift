@@ -25,6 +25,10 @@ nonisolated struct StudioMediaSelectionObservation: Codable, Sendable {
     let selectedLayerIDsTruncated: Bool
     let selectedTrackID: UUID?
     let selectedClipID: UUID?
+    /// All currently selected timeline clips, sorted and bounded for display.
+    /// Optional so observations encoded before multi-clip fencing still decode.
+    let selectedClipIDs: [UUID]?
+    let selectedClipCount: Int?
     let playheadSeconds: Double
     let imageRegion: StudioImageRegionObservation?
     /// Actual native palette state, not an assertion that a sample succeeded.
@@ -74,9 +78,10 @@ nonisolated struct StudioSelectionObservation: Encodable, Sendable {
         let layerID = session.selectedLayerID.flatMap { document.layer($0)?.id }
         let layers = session.selectedLayerSet.filter { document.layer($0) != nil }.sorted { $0.uuidString < $1.uuidString }
         let trackID = session.selectedTrackID.flatMap { document.trackGraph.track($0)?.id }
-        let clipID = session.selectedClipID.flatMap { id in
-            document.trackGraph.clip(id: id).flatMap { $0.track.id == trackID ? id : nil }
-        }
+        // Match performTool's implicit target exactly; never hide a selected
+        // clip from the observation while an implicit edit would still use it.
+        let clipID = session.selectedClip?.clip.id
+        let clips = session.compoundSelectedIDs.filter { document.trackGraph.clip(id: $0) != nil }.sorted { $0.uuidString < $1.uuidString }
         guard session.playhead.isFinite else { throw PersonalContentError.changedDocument }
         let region: StudioImageRegionObservation?
         if let native = session.selection {
@@ -91,13 +96,14 @@ nonisolated struct StudioSelectionObservation: Encodable, Sendable {
         // Bind ALL selected IDs, even when the bounded display list is truncated.
         struct Identity: Encodable {
             let epoch: UUID; let revision: Int64; let layer: UUID?; let layers: [UUID]
-            let track: UUID?; let clip: UUID?; let playhead: Double; let region: StudioImageRegionObservation?
+            let track: UUID?; let clip: UUID?; let clips: [UUID]; let playhead: Double; let region: StudioImageRegionObservation?
         }
         let token = StudioToolOutput.hash(try StudioToolOutput.data(Identity(epoch: session.observationIdentity,
-            revision: document.revision, layer: layerID, layers: layers, track: trackID, clip: clipID, playhead: session.playhead, region: region)))
+            revision: document.revision, layer: layerID, layers: layers, track: trackID, clip: clipID, clips: clips, playhead: session.playhead, region: region)))
         return .init(projectID: session.id, revision: document.revision, selectionFence: token, selectedLayerID: layerID,
             selectedLayerIDs: Array(layers.prefix(256)), selectedLayerCount: layers.count, selectedLayerIDsTruncated: layers.count > 256,
-            selectedTrackID: trackID, selectedClipID: clipID, playheadSeconds: session.playhead, imageRegion: region,
+            selectedTrackID: trackID, selectedClipID: clipID, selectedClipIDs: Array(clips.prefix(256)), selectedClipCount: clips.count,
+            playheadSeconds: session.playhead, imageRegion: region,
             paletteColorHex: session.colorHex, previewReady: document.kind == .image && session.preview != nil)
     }
 

@@ -240,7 +240,7 @@ import FloeDiagramExchange
             let request = try DiagramAssistantRequest(document: model.document, pageID: p, scope: scope, instruction: instruction)
             let batch = try await callback(request)
             guard !model.isClosed, !Task.isCancelled else { return }
-            model.perform(batch.title, context: .init(scope: scope)) { doc in
+            model.perform(batch.title, context: .init(scope: scope, allowsSelectedFlowStep: !project)) { doc in
                 guard batch.documentID == doc.id, batch.expectedRevision == doc.revision else { throw DiagramError.conflict(expected: batch.expectedRevision, actual: doc.revision) }; return batch.edits
             }
         }

@@ -19452,8 +19452,53 @@ final class EditorViewModel {
         cancelTransientPicks()
         cancelTool()
         selectedImageID = nil
+        selectedAssemblyInstances.removeAll()
         selection = [id]
         mode = body.primitive != nil ? .editingPrimitive(id) : .selected(id)
+    }
+
+    /// Resolve the exact same visible occurrences as the viewport, including
+    /// nested placements and temporary exploded offsets. Do not fit the source
+    /// part at its original position when the requested placement is hidden.
+    func assemblyFocusBounds(_ id: UUID) -> (SIMD3<Float>, SIMD3<Float>)? {
+        guard let assembly = try? CADAssembly.decode(from: session.document.assemblyData) else { return nil }
+        let viewID = CADExplodedViewPreview.current(for: session)?.resolvedViewID(in: assembly)
+        var lo = SIMD3<Float>(repeating: .infinity)
+        var hi = -lo
+        for occurrence in assembly.occurrences(viewID: viewID, includeHidden: false)
+                where occurrence.path.contains(id) && occurrence.subassemblyID == nil {
+            let placement = occurrence.explodedWorldTransform ?? occurrence.worldTransform
+            guard placement.isPlaceable, let effective = occurrence.effectiveBodyID,
+                  var body = session.document.body(with: BodyID(raw: effective)) else { continue }
+            body.transform = placement.placement3D().composed(onto: body.transform)
+            let bounds = Self.worldBounds(of: body)
+            lo = simd_min(lo, SIMD3(Float(bounds.min.x), Float(bounds.min.y), Float(bounds.min.z)))
+            hi = simd_max(hi, SIMD3(Float(bounds.max.x), Float(bounds.max.y), Float(bounds.max.z)))
+        }
+        guard lo.x.isFinite, lo.y.isFinite, lo.z.isFinite, hi.x.isFinite, hi.y.isFinite, hi.z.isFinite else { return nil }
+        return (lo, hi)
+    }
+
+    func selectAssemblyPlacement(_ id: UUID, fit: Bool = false) {
+        guard let assembly = try? CADAssembly.decode(from: session.document.assemblyData),
+              assembly.instance(id) != nil else { return }
+        if case .sketching = mode { finishSketch() }
+        cancelTransientPicks()
+        cancelTool()
+        selectedPlaneID = nil
+        selectedImageID = nil
+        selectedSketchEntityIDs.removeAll()
+        selectedSketchPoints.removeAll()
+        selectedHistoryFeatureIDs.removeAll()
+        selection.removeAll()
+        mode = .idle
+        selectedAssemblyInstances = [id]
+        guard fit else { return }
+        guard let bounds = assemblyFocusBounds(id) else {
+            showNotice(CAD2DDraftingText.text("没有可见零件，请检查显示状态。", "No visible parts. Check visibility."))
+            return
+        }
+        cameraControl?.fitTo(bounds: bounds)
     }
 
     /// Presentation hit routing shares the editor's runtime selection and
@@ -20995,15 +21040,56 @@ final class EditorViewModel {
         cameraControl?.fitTo(bounds: (lo, hi))
     }
 
+    /// A failed replay did not replace the model. Keep its diagnostics separate
+    /// from errors on committed features, and retire them with this generation.
+    private var historyRejectionGeneration: Int?
+    private(set) var historyInputReset: Int = 0
+    var rejectedHistoryIDs: Set<FeatureID> {
+        guard session.changeCount == historyRejectionGeneration else { return [] }
+        var ids = Set(session.lastRejectedFeatureErrors.keys)
+        for case let .feature(id) in session.lastRebuildRejection.keys { ids.insert(id) }
+        return ids
+    }
+
+    private func commitHistoryParameter(_ id: FeatureID, kind: FeatureKind) {
+        guard let node = session.document.features.node(id) else { return }
+        prepareForHistoryChange()
+        let accepted: Bool
+        if case let .pattern(_, spec) = kind {
+            accepted = session.editPatternFeature(id, spec: spec, rejectNewErrors: true)
+        } else {
+            let edit = EditFeatureCommand(featureID: id, before: node.kind, after: kind)
+            accepted = session.rebuildFrom(id, edit: edit, rejectNewErrors: true)
+        }
+        guard accepted else {
+            historyInputReset &+= 1
+            historyRejectionGeneration = session.changeCount
+            let ids = rejectedHistoryIDs
+            let dependent = session.document.features.nodes.first { ids.contains($0.id) }
+            let reason = CAD2DDraftingText.text("无法重建，已保留原模型。请检查参数和引用。",
+                                                "Rebuild failed. The original model was kept. Check the values and references.")
+            errorMessage = dependent.map { $0.name + " · " + reason } ?? reason
+            return
+        }
+        historyRejectionGeneration = nil
+        errorMessage = nil
+        sanitizeAfterHistoryChange()
+        session.save()
+    }
+
+    private func commitPattern(_ id: FeatureID, _ spec: PatternSpec) {
+        guard let node = session.document.features.node(id),
+              case let .pattern(ref, _) = node.kind else { return }
+        commitHistoryParameter(id, kind: .pattern(body: ref, spec: spec))
+    }
+
     /// Edit a feature's primary scalar (extrude/push-pull distance, revolve
     /// angle) and rebuild downstream via the session's `EditFeatureCommand` path.
     func editFeatureDistance(_ id: FeatureID, _ value: Double) {
         guard let node = session.document.features.node(id),
               let after = Self.kind(node.kind, replacingScalar: value)
         else { return }
-        prepareForHistoryChange()
-        session.editFeature(id, to: after)
-        session.save()
+        commitHistoryParameter(id, kind: after)
     }
 
     /// Edit one of a feature's scalars by key (History row fields). The
@@ -21032,20 +21118,16 @@ final class EditorViewModel {
                   case let .draftExtrude(profile, plane, distance, taperAngle, symmetric, boolean) = node.kind,
                   taperAngle.value != value
             else { return }
-            prepareForHistoryChange()
-            session.editFeature(id, to: .draftExtrude(
+            commitHistoryParameter(id, kind: .draftExtrude(
                 profile: profile, plane: plane, distance: distance,
                 taperAngle: Expr(value: value), symmetric: symmetric, boolean: boolean))
-            session.save()
         case .rotateAngle:
             guard let node = session.document.features.node(id),
                   case let .rotateFace(face, angle, axis) = node.kind
             else { return }
             let radians = value * Double.pi / 180
             guard abs(radians - angle.value) > 1e-12 else { return }
-            prepareForHistoryChange()
-            session.editFeature(id, to: .rotateFace(face: face, angle: Expr(value: radians), axis: axis))
-            session.save()
+            commitHistoryParameter(id, kind: .rotateFace(face: face, angle: Expr(value: radians), axis: axis))
         }
     }
 
@@ -21070,9 +21152,7 @@ final class EditorViewModel {
         default:
             return
         }
-        prepareForHistoryChange()
-        session.editFeature(id, to: after)
-        session.save()
+        commitHistoryParameter(id, kind: after)
     }
 
     /// Pick one of a feature's choice options by its label (History row
@@ -21090,9 +21170,7 @@ final class EditorViewModel {
               let picked = Self.booleanKindChoices.first(where: { $0.label == choice })?.kind,
               picked != current
         else { return }
-        prepareForHistoryChange()
-        session.editFeature(id, to: .boolean(kind: picked, target: target, tools: tools))
-        session.save()
+        commitHistoryParameter(id, kind: .boolean(kind: picked, target: target, tools: tools))
     }
 
     /// The same feature kind with its primary scalar replaced, or nil if it has
@@ -21158,9 +21236,7 @@ final class EditorViewModel {
         }
         let formula = ExpressionEvaluator.identifiers(in: text).isEmpty ? nil : text
         guard let after = Self.kind(node.kind, replacingExpr: Expr(value: value, formula: formula)) else { return }
-        prepareForHistoryChange()
-        session.editFeature(id, to: after)
-        session.save()
+        commitHistoryParameter(id, kind: after)
     }
 
     /// The current `PatternSpec` of a `.pattern` node, or nil if `id` isn't a
@@ -21178,12 +21254,9 @@ final class EditorViewModel {
     /// undo step. No-op unless `id` is a pattern.
     func editPatternCount(_ id: FeatureID, _ count: Int) {
         guard var spec = patternSpec(of: id) else { return }
-        let clamped = max(1, count)
-        guard clamped != spec.count else { return }
-        spec.count = clamped
-        prepareForHistoryChange()
-        session.editPatternFeature(id, spec: spec)
-        session.save()
+        guard count != spec.count else { return }
+        spec.count = count
+        commitPattern(id, spec)
     }
 
     /// History-panel edit: change a linear pattern's adjacent-center spacing.
@@ -21192,9 +21265,7 @@ final class EditorViewModel {
         guard var spec = patternSpec(of: id) else { return }
         guard v != spec.spacing else { return }
         spec.spacing = v
-        prepareForHistoryChange()
-        session.editPatternFeature(id, spec: spec)
-        session.save()
+        commitPattern(id, spec)
     }
 
     /// History-panel edit: change a circular pattern's first→last sweep, given
@@ -21205,9 +21276,7 @@ final class EditorViewModel {
         let radians: Double = deg * Double.pi / 180
         guard radians != spec.totalAngle else { return }
         spec.totalAngle = radians
-        prepareForHistoryChange()
-        session.editPatternFeature(id, spec: spec)
-        session.save()
+        commitPattern(id, spec)
     }
 
     /// Construction axes offered by a feature row's axis menu, named the way
@@ -21254,6 +21323,7 @@ final class EditorViewModel {
         _ id: FeatureID, changes: [String: Any]
     ) -> [String: Any]? {
         guard let datumActionHandler else {
+            historyInputReset &+= 1
             errorMessage = FloeCADStrings.text("cad.feature.editUnavailable",
                 "Reopen the document before editing a feature.")
             return nil
@@ -21271,6 +21341,7 @@ final class EditorViewModel {
             errorMessage = nil
             return reply
         }
+        historyInputReset &+= 1
         switch reply["error"] as? String {
         case "axis_not_in_plane":
             errorMessage = FloeCADStrings.text("cad.feature.axisNotInPlane",

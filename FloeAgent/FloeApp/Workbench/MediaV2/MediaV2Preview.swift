@@ -47,7 +47,14 @@ struct MediaV2Preview: View {
         .onDisappear { cancelInteraction() }
         .onChange(of: session.tool) { _, tool in
             cancelInteraction()
-            if !MediaV2Session.imageWarpToolIDs.contains(tool) { session.discardImageWarpDraft() }
+            if !MediaV2Session.imageWarpToolIDs.contains(tool) {
+                if session.hasUnappliedImageWarp {
+                    session.diagnostic = session.unappliedImageWarpReason
+                    session.tool = session.imageWarpDraft?.mode == .perspective ? "image.perspective" : "image.distort"
+                } else {
+                    session.discardImageWarpDraft()
+                }
+            }
         }
         .onChange(of: session.viewportResetID) { _, _ in cancelInteraction() }
         .accessibilityElement(children: .contain)

@@ -259,6 +259,7 @@ struct MediaV2LayerInspector: View {
         guard session.selectedLayerID == layer.id, session.selectedLayer?.revision == layer.revision,
               !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               opacity.isFinite, (0...1).contains(opacity), transform.scale.isFinite, transform.scale > 0 else { session.diagnostic = MediaV2CommandError.invalidInput.localizedDescription; return }
+        let name = name, transform = transform, opacity = opacity, blend = blend
         session.updateLayer { value in
             value.name = name; value.transform = transform; value.opacity = opacity
             if case .group(var group) = value.content { group.blendMode = blend; value.content = .group(group) }
@@ -328,9 +329,23 @@ struct MediaV2ImageExportSheet: View {
     @State private var error: String?
     private struct PreviewKey: Hashable { let revision: Int64; let options: ImageExportOptions }
     private var previewKey: PreviewKey { .init(revision: session.project.revision, options: options) }
+    /// Saved explicit dimensions belong to the canvas aspect they were
+    /// entered for. After a resize/canvas-size edit, stale dimensions would
+    /// silently stretch the export while "Keep aspect ratio" appears on.
+    static func normalizedOptions(_ options: ImageExportOptions, for canvas: MediaCanvas?) -> ImageExportOptions {
+        var value = options
+        if !value.format.supportsAlpha { value.preserveTransparency = false }
+        guard let canvas, canvas.width > 0, canvas.height > 0,
+              let width = value.width, let height = value.height, width > 0, height > 0 else { return value }
+        let expected = Double(width) * Double(canvas.height) / Double(canvas.width)
+        if abs(expected - Double(height)) > 1.0 {
+            value.width = nil; value.height = nil
+        }
+        return value
+    }
     init(session: MediaV2Session) {
         self.session = session
-        _options = State(initialValue: session.imageExportOptions)
+        _options = State(initialValue: Self.normalizedOptions(session.imageExportOptions, for: session.document.canvas))
     }
     var body: some View {
         NavigationStack {
@@ -376,6 +391,9 @@ struct MediaV2ImageExportSheet: View {
             }
         }
         .onChange(of: options.format) { _, format in if !format.supportsAlpha { options.preserveTransparency = false } }
+        .onChange(of: session.document.canvas) { _, canvas in
+            options = Self.normalizedOptions(options, for: canvas)
+        }
         .task(id: previewKey) { await updatePreview() }
     }
     private func dimension(width: Bool) -> Binding<Int> {

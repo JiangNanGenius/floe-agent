@@ -193,7 +193,7 @@ struct MediaV2Workspace: View {
                 else { Image(systemName: "square.and.arrow.up").frame(width: 44, height: 44) }
             }.accessibilityLabel(session.project.kind == .image ? WorkbenchText.t("文件操作", "File actions") : WorkbenchText.t("导出", "Export"))
                 .accessibilityIdentifier("media.v2.fileActions")
-                .disabled(session.rendering || session.processingTool || session.saving || session.imageWarpDraft != nil)
+                .disabled(session.rendering || session.processingTool || session.saving || session.hasPendingSubmissions || session.hasUnappliedImageWarp)
             Spacer(minLength: 8)
             if wide {
                 Label(session.saving ? WorkbenchText.t("正在保存…", "Saving…")
@@ -214,7 +214,7 @@ struct MediaV2Workspace: View {
                 }.buttonStyle(.borderedProminent)
                     .accessibilityLabel(WorkbenchText.t("导出图片", "Export image"))
                     .accessibilityIdentifier("media.v2.export")
-                    .disabled(session.rendering || session.processingTool || session.saving || session.imageWarpDraft != nil)
+                    .disabled(session.rendering || session.processingTool || session.saving || session.hasPendingSubmissions || session.hasUnappliedImageWarp)
             }
         }.padding(.horizontal, compact ? 6 : 10).background(Color(uiColor: .secondarySystemBackground))
     }
@@ -456,6 +456,11 @@ struct MediaV2Workspace: View {
     }
     private func selectTool(_ id: String, wide: Bool) {
         guard !session.saving, !session.processingTool else { return }
+        if !MediaV2Session.imageWarpToolIDs.contains(id), !["view.zoom-in", "view.zoom-out", "view.fit"].contains(id),
+           let reason = session.unappliedImageWarpReason {
+            session.diagnostic = reason
+            return
+        }
         // Selection refinements are actions on a region, never drawing tools.
         if id == "image.feather" {
             guard session.selection != nil else {
@@ -591,14 +596,14 @@ struct MediaV2Workspace: View {
                         ForEach(session.document.trackGraph.tracks) { track in
                             HStack {
                                 Button { session.select(track) } label: { Label(track.name, systemImage: track.kind == .audio ? "waveform" : track.kind == .caption ? "captions.bubble" : "film").font(.caption).lineLimit(1).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading) }
-                                Button { session.submit([.updateTrackFlags(id: track.id, expectedRevision: track.revision, name: nil, isMuted: !track.isMuted, isLocked: nil, volume: nil)]) } label: { Image(systemName: track.isMuted ? "speaker.slash" : "speaker.wave.1").frame(width: 36, height: 44) }
+                                Button { session.toggleTrackMuted(track) } label: { Image(systemName: track.isMuted ? "speaker.slash" : "speaker.wave.1").frame(width: 36, height: 44) }
                             }.padding(.horizontal, 8).background(session.selectedTrackID == track.id ? Color.accentColor.opacity(0.1) : .clear)
                             .contextMenu {
                                 Button(track.isLocked ? WorkbenchText.t("解锁轨道", "Unlock track") : WorkbenchText.t("锁定轨道", "Lock track")) {
-                                    session.submit([.updateTrackFlags(id: track.id, expectedRevision: track.revision, name: nil, isMuted: nil, isLocked: !track.isLocked, volume: nil)])
+                                    session.toggleTrackLocked(track)
                                 }
                                 Button(WorkbenchText.t("删除空轨道", "Delete empty track"), role: .destructive) {
-                                    session.submit([.removeTrack(id: track.id, expectedRevision: track.revision)])
+                                    session.removeEmptyTrack(track)
                                 }.disabled(!track.clips.isEmpty)
                             }
                         }
@@ -633,7 +638,7 @@ struct MediaV2Workspace: View {
                     Spacer(minLength: 0)
                 }.frame(minHeight: 50)
             }.buttonStyle(.plain)
-            Button { session.submit([.updateLayerFlags(id: layer.id, expectedRevision: layer.revision, name: nil, isVisible: !layer.isVisible, isLocked: nil, opacity: nil)]) } label: { Image(systemName: layer.isVisible ? "eye" : "eye.slash").frame(width: 44, height: 44) }.buttonStyle(.plain)
+            Button { session.toggleLayerVisibility(layer) } label: { Image(systemName: layer.isVisible ? "eye" : "eye.slash").frame(width: 44, height: 44) }.buttonStyle(.plain)
                 .accessibilityLabel((layer.isVisible ? WorkbenchText.t("隐藏图层：", "Hide layer: ") : WorkbenchText.t("显示图层：", "Show layer: ")) + layer.name)
         }.padding(.leading, CGFloat(min(8, session.layerDepth(layer))) * 8).padding(.horizontal, 7)
             .disabled(session.saving || session.processingTool)
@@ -641,12 +646,12 @@ struct MediaV2Workspace: View {
             .contextMenu { layerActions(layer) }
     }
     @ViewBuilder private func layerActions(_ layer: MediaPreparedLayer) -> some View {
-        Button(layer.isLocked ? WorkbenchText.t("解锁", "Unlock") : WorkbenchText.t("锁定", "Lock"), systemImage: layer.isLocked ? "lock.open" : "lock") { session.submit([.updateLayerFlags(id: layer.id, expectedRevision: layer.revision, name: nil, isVisible: nil, isLocked: !layer.isLocked, opacity: nil)]) }
+        Button(layer.isLocked ? WorkbenchText.t("解锁", "Unlock") : WorkbenchText.t("锁定", "Lock"), systemImage: layer.isLocked ? "lock.open" : "lock") { session.toggleLayerLocked(layer) }
         Button(WorkbenchText.t("复制图层", "Duplicate layer"), systemImage: "square.on.square") { objectAction("image.duplicate-layer", layer: layer) }
         if layer.contentKind == .group { Button(WorkbenchText.t("取消编组", "Ungroup"), systemImage: "folder.badge.minus") { objectAction("image.group-layer", layer: layer, flag: false) } }
         Button(WorkbenchText.t("上移", "Move up"), systemImage: "arrow.up") { session.shiftLayer(layer, by: 1) }
         Button(WorkbenchText.t("下移", "Move down"), systemImage: "arrow.down") { session.shiftLayer(layer, by: -1) }
-        Button(WorkbenchText.t("删除图层", "Delete layer"), systemImage: "trash", role: .destructive) { session.submit([.removeLayer(id: layer.id, expectedRevision: layer.revision)]) }
+        Button(WorkbenchText.t("删除图层", "Delete layer"), systemImage: "trash", role: .destructive) { session.removeLayer(layer) }
             .disabled(layer.isLocked)
     }
     private var propertiesPanel: some View {

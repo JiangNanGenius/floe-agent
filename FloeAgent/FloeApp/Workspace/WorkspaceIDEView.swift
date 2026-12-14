@@ -199,6 +199,7 @@ struct WorkspaceIDEView: View {
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
                 seedInitialSidebar()
+                Task { await reloadCleanBuffersIfChangedOnDisk() }
                 probeGameRootIfNeeded()
             }
             .toolbar {
@@ -690,9 +691,22 @@ struct WorkspaceIDEView: View {
     private var runVisible: Bool {
         if projectRunExtension != nil { return true }
         if gameRootRecognition == .recognized { return true }
-        guard let path = state.activePath, !path.isEmpty else { return false }
+        // The language runner acts on the visible code buffer; while a PDF or
+        // Office tab is in front, offering to run a hidden background script
+        // would execute a file the user is not looking at.
+        guard codeTabVisible, let path = state.activePath else { return false }
+        return Self.canRunOrPreviewActiveFile(path)
+    }
+
+    /// Whether an ordinary workspace's visible code buffer has a real run or
+    /// preview destination: a runnable language definition, or an HTML page
+    /// handled by `IDELanguageRunView`'s static web-preview surface. Merely
+    /// having an `index.html` somewhere in the tree never enables this when
+    /// the active file is plain text or a document.
+    nonisolated static func canRunOrPreviewActiveFile(_ path: String) -> Bool {
+        guard !path.isEmpty, IDELanguageRunPolicy.isSafeWorkspaceRelativePath(path) else { return false }
         return IDELanguageRunPolicy.definition(forRelativePath: path) != nil
-            && IDELanguageRunPolicy.isSafeWorkspaceRelativePath(path)
+            || IDEWebServicePolicy.runtime(for: path) == "static"
     }
 
     /// Probes the pinned root once per IDE presentation so the Run affordance
@@ -765,7 +779,7 @@ struct WorkspaceIDEView: View {
     }
 
     private func presentLanguageRun() {
-        guard let workspaceID, root != nil, let path = state.activePath, !path.isEmpty else { return }
+        guard codeTabVisible, let workspaceID, root != nil, let path = state.activePath, !path.isEmpty else { return }
         let controller = runController ?? IDELanguageRunController(
             workspaceID: workspaceID, root: root, center: center, state: state
         )
@@ -920,6 +934,7 @@ struct WorkspaceIDEView: View {
 
     private func openNativeText(_ path: String) {
         Task {
+            await reloadCleanBuffersIfChangedOnDisk(paths: [path])
             await state.nativeText.open(path)
             state.updateNativeActivePath(state.nativeText.activePath)
             // A refused open (full dirty budget or invalid path) is reported
@@ -928,6 +943,74 @@ struct WorkspaceIDEView: View {
                 nativeOpenRefusal = refusal
             }
         }
+    }
+
+    /// Identity of an unmodified buffer at the moment a disk check starts.
+    struct IDECleanBufferBaseline: Sendable, Equatable {
+        let path: String
+        let text: String
+        let sha256: String?
+    }
+
+    /// Pure decision for the IDE's reopen/return refresh. Only a buffer that
+    /// is still clean and whose on-disk UTF-8 snapshot actually differs from
+    /// its loaded baseline is remounted; dirty drafts, conflicts and missing
+    /// or unreadable files are always preserved untouched.
+    nonisolated static func shouldReloadCleanBuffer(
+        baseline: IDECleanBufferBaseline,
+        current: WorkspaceEditConflict?,
+        stillClean: Bool
+    ) -> Bool {
+        guard stillClean, let current, current.path == baseline.path else { return false }
+        return current.currentSHA256 != baseline.sha256 || current.current != baseline.text
+    }
+
+    private func captureCleanBaselines(paths: [String]?) -> [IDECleanBufferBaseline] {
+        state.nativeText.buffers.compactMap { buffer in
+            guard paths == nil || paths?.contains(buffer.relativePath) == true,
+                  buffer.isLoaded, !buffer.isDirty, !buffer.isSaving,
+                  buffer.conflict == nil else { return nil }
+            return IDECleanBufferBaseline(
+                path: buffer.relativePath, text: buffer.baselineText, sha256: buffer.baseSHA256)
+        }
+    }
+
+    private func cleanBuffer(_ path: String, stillMatches baseline: IDECleanBufferBaseline) -> Bool {
+        guard let buffer = state.nativeText.buffer(path) else { return false }
+        return buffer.isLoaded && !buffer.isDirty && !buffer.isSaving && buffer.conflict == nil
+            && buffer.baselineText == baseline.text && buffer.baseSHA256 == baseline.sha256
+    }
+
+    /// Assistant, workspace-tool and Git writes land on disk outside the
+    /// native buffer model. Remount only clean buffers whose disk bytes moved
+    /// so returning to the IDE or re-tapping a file never displays stale code
+    /// (or runs different bytes than the editor shows). Every baseline is
+    /// re-validated on the MainActor after the detached read, so a keystroke
+    /// typed during the check keeps its draft.
+    private func reloadCleanBuffersIfChangedOnDisk(paths: [String]? = nil) async {
+        guard let service = center.fileService else { return }
+        let baselines = captureCleanBaselines(paths: paths)
+        guard !baselines.isEmpty else { return }
+        let changed: [IDECleanBufferBaseline] = await Task.detached(priority: .userInitiated) {
+            baselines.filter { baseline in
+                let current = try? service.editConflict(
+                    path: baseline.path, base: baseline.text, draft: baseline.text)
+                return Self.shouldReloadCleanBuffer(
+                    baseline: baseline, current: current, stillClean: true)
+            }
+        }.value
+        guard !changed.isEmpty, !Task.isCancelled else { return }
+        let active = state.nativeText.activePath
+        var reopened: [String] = []
+        for baseline in changed where cleanBuffer(baseline.path, stillMatches: baseline) {
+            state.nativeText.close(baseline.path, force: true)
+            reopened.append(baseline.path)
+        }
+        for path in reopened {
+            await state.nativeText.open(path)
+        }
+        if let active, reopened.contains(active) { state.nativeText.activate(active) }
+        if !reopened.isEmpty { state.updateNativeActivePath(state.nativeText.activePath) }
     }
 
     private func requestNativeClose(_ path: String) {

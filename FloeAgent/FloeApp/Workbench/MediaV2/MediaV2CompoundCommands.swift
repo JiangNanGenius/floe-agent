@@ -20,17 +20,34 @@ extension MediaV2Session {
     var compoundSelectedIDs:Set<UUID> { selectedClipIDs.isEmpty ? Set(selectedClipID.map{[$0]} ?? []):selectedClipIDs }
     func toggleCompoundSelection(_ clip:MediaPreparedClip,in track:MediaPreparedTrack) {
         if selectedClipIDs.isEmpty,let selectedClipID { selectedClipIDs.insert(selectedClipID) }
-        if selectedClipIDs.contains(clip.id) { selectedClipIDs.remove(clip.id) } else { selectedClipIDs.insert(clip.id) }
-        selectedTrackID=track.id;selectedClipID=clip.id
+        if selectedClipIDs.contains(clip.id) {
+            selectedClipIDs.remove(clip.id)
+            if selectedClipID == clip.id { selectedClipID = selectedClipIDs.sorted { $0.uuidString < $1.uuidString }.last }
+        } else {
+            selectedClipIDs.insert(clip.id)
+            selectedClipID = clip.id
+        }
+        if let selectedClipID, let located = document.trackGraph.clip(id: selectedClipID) {
+            selectedTrackID = located.track.id
+        } else {
+            selectedTrackID = track.id
+        }
     }
     func duplicateTimelineClip(_ clip:MediaPreparedClip,in track:MediaPreparedTrack) {
-        if clip.compound != nil { do { submit(try MediaPreparedCompounds.duplicateOperations(clipID:clip.id,in:document).map(\.action)) } catch { diagnostic=error.localizedDescription };return }
-        var next=clip;next.id=UUID();next.revision=0
-        if let range=try? Self.range(start:clip.timelineRange.endSeconds,duration:clip.timelineRange.durationSeconds) { next.timelineRange=range;submit([.insertClip(trackID:track.id,clip:next,index:nil)]) }
+        submit { session in
+            guard let current = session.document.trackGraph.clip(id: clip.id)?.clip else { return [] }
+            if current.compound != nil { return try MediaPreparedCompounds.duplicateOperations(clipID: current.id, in: session.document).map(\.action) }
+            var next = current; next.id = UUID(); next.revision = 0
+            next.timelineRange = try Self.range(start: current.timelineRange.endSeconds, duration: current.timelineRange.durationSeconds)
+            return [.insertClip(trackID: track.id, clip: next, index: nil)]
+        }
     }
     func deleteTimelineClip(_ clip:MediaPreparedClip,in track:MediaPreparedTrack) {
-        if clip.compound != nil { do { submit(try MediaPreparedCompounds.deleteOperations(clipID:clip.id,in:document).map(\.action)) } catch { diagnostic=error.localizedDescription };return }
-        submit([.removeClip(trackID:track.id,clipID:clip.id,expectedRevision:clip.revision)])
+        submit { session in
+            guard let located = session.document.trackGraph.clip(id: clip.id) else { return [] }
+            if located.clip.compound != nil { return try MediaPreparedCompounds.deleteOperations(clipID: located.clip.id, in: session.document).map(\.action) }
+            return [.removeClip(trackID: located.track.id, clipID: located.clip.id, expectedRevision: located.clip.revision)]
+        }
     }
     func openCompound(_ clipID:UUID) async throws {
         guard compoundScopeID == nil,let compound=document.trackGraph.clip(id:clipID)?.clip.compound else { throw MediaV2CommandError.missingSelection }
@@ -44,6 +61,7 @@ extension MediaV2Session {
         let child=MediaV2Session(project:projection,root:root,store:store,coordinator:scoped)
         child.compoundScopeID=clipID;child.compoundCanonicalCoordinator=coordinator
         child.onCommit=onCommit
+        child.publishWorkspaceExport=publishWorkspaceExport
         if preview { child.refreshPreview() }
         return child
     }

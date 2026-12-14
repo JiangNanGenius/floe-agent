@@ -343,6 +343,33 @@ struct EDADRCTests {
         #expect(report.coverage.first { $0.rule == .unconnectedNet }?.isComplete == false)
     }
 
+    @Test func explicitlyPlatedThroughHolePadBridgesFrontAndBottomCopper() throws {
+        var f = try Fixture()
+        _ = f.pad(.init(10, 10), net: f.a, size: .init(2, 2), layers: ["F.Cu", "B.Cu"], drill: 0.8)
+        f.project.footprints[0].pads[0].drillPlated = true
+        _ = f.track([.init(5, 10), .init(10, 10)], net: f.a, layer: "F.Cu")
+        _ = f.track([.init(10, 10), .init(15, 10)], net: f.a, layer: "B.Cu")
+        let report = try f.report()
+        #expect(!report.issues.contains { $0.code == "pad_plating_unspecified" })
+        #expect(!report.issues.contains { $0.rule == .unconnectedNet && $0.severity == .error })
+        #expect(report.routing.count == 1 && report.routing[0].copperComponents.count == 1)
+        #expect(report.routing[0].remainingConnections.isEmpty)
+        #expect(report.coverage.first { $0.rule == .unconnectedNet }?.isComplete == true)
+    }
+
+    @Test func explicitlyNonPlatedThroughHolePadStaysSeparateWithoutUnspecifiedWarning() throws {
+        var f = try Fixture()
+        _ = f.pad(.init(10, 10), net: f.a, size: .init(2, 2), layers: ["F.Cu", "B.Cu"], drill: 0.8)
+        f.project.footprints[0].pads[0].drillPlated = false
+        _ = f.track([.init(5, 10), .init(10, 10)], net: f.a, layer: "F.Cu")
+        _ = f.track([.init(10, 10), .init(15, 10)], net: f.a, layer: "B.Cu")
+        let report = try f.report()
+        #expect(!report.issues.contains { $0.code == "pad_plating_unspecified" })
+        #expect(report.routing.count == 1 && report.routing[0].copperComponents.count == 2)
+        #expect(report.routing[0].remainingConnections.count == 1)
+        #expect(report.coverage.first { $0.rule == .unconnectedNet }?.isComplete == true)
+    }
+
     @Test func unmatchedSchematicTerminalsAndUnknownBoardNetsAreExplicitlyUnverified() throws {
         var f = try Fixture()
         let sym = EDASymbolDefinition(name: "Pin", pins: [.init(number: "1", position: .zero)])

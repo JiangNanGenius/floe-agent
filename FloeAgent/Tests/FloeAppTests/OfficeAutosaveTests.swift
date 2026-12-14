@@ -17,6 +17,8 @@
 #if canImport(UIKit)
 import XCTest
 import Foundation
+import UIKit
+import WebKit
 import FloeCore
 import FloeNotes
 import FloeDocuments
@@ -296,25 +298,181 @@ final class OfficeAutosaveTests: XCTestCase {
         _ = try FloeDigest.sha256Hex(ofFileAt: original)
     }
 
+    // MARK: - Word / PowerPoint format parity
+
+    /// Real `.docx` paragraphs through the same coordinator, real Notes CAS
+    /// conflict, re-baseline and reopened-package read-back.
+    func testWordParagraphsSurviveCoalescedSaveCASConflictAndReopen() async throws {
+        let fixture = try await makeFixture(format: .word)
+        fixture.typeKeyboardText("WORD-1")
+        fixture.coordinator.recheck(reason: "word1")
+        fixture.typeKeyboardText("WORD-2")
+        fixture.coordinator.recheck(reason: "word2")
+        try await fixture.waitForSaved(timeout: .seconds(5))
+        XCTAssertEqual(fixture.flushCount, 1)
+        XCTAssertEqual(fixture.promoteCount, 1)
+        try await fixture.assertReopenedResourceContains(["ORIGINAL-CONTENT-KEEP", "WORD-1", "WORD-2"])
+
+        fixture.promoteGate = true
+        fixture.typeKeyboardText("WORD-HELD")
+        fixture.coordinator.recheck(reason: "word3")
+        try await fixture.waitForCondition("Word promotion parked before CAS") { fixture.promoteGateSuspended }
+        try await fixture.replaceResourceExternally(marker: "WORD-EXTERNAL")
+        fixture.openPromoteGate()
+        let conflict = try await fixture.waitForProof(timeout: .seconds(5)) {
+            $0.outcome == .failed && $0.reason == "autosave.notesResourceConflict"
+        }
+        XCTAssertNil(conflict.packageSHA256)
+        try await fixture.waitForCondition("Word bounded retry held") {
+            fixture.stageCount("autosave.retryHeld") == 1
+        }
+        try await fixture.rebaselineToCurrentStoreState()
+        let manual = await fixture.coordinator.requestTransaction(reason: "wordManualRetry")
+        XCTAssertEqual(manual.outcome, .saved)
+        try await fixture.assertReopenedResourceContains(["ORIGINAL-CONTENT-KEEP", "WORD-1", "WORD-2", "WORD-HELD"])
+    }
+
+    /// Real `.pptx` slide bullets through the same coordinator, real Notes CAS
+    /// conflict and reopened-package read-back.
+    func testPresentationSlideContentSurvivesCASConflictAndReopen() async throws {
+        let fixture = try await makeFixture(format: .presentation)
+        fixture.typeKeyboardText("SLIDE-1")
+        fixture.coordinator.recheck(reason: "slide1")
+        try await fixture.waitForSaved(timeout: .seconds(5))
+        try await fixture.assertReopenedResourceContains(["ORIGINAL-CONTENT-KEEP", "SLIDE-1"])
+
+        fixture.promoteGate = true
+        fixture.typeKeyboardText("SLIDE-2")
+        fixture.coordinator.recheck(reason: "slide2")
+        try await fixture.waitForCondition("Presentation promotion parked before CAS") { fixture.promoteGateSuspended }
+        try await fixture.replaceResourceExternally(marker: "SLIDE-EXTERNAL")
+        fixture.openPromoteGate()
+        _ = try await fixture.waitForProof(timeout: .seconds(5)) {
+            $0.outcome == .failed && $0.reason == "autosave.notesResourceConflict"
+        }
+        try await fixture.waitForCondition("Presentation bounded retry held") {
+            fixture.stageCount("autosave.retryHeld") == 1
+        }
+        try await fixture.rebaselineToCurrentStoreState()
+        let manual = await fixture.coordinator.requestTransaction(reason: "slideManualRetry")
+        XCTAssertEqual(manual.outcome, .saved)
+        try await fixture.assertReopenedResourceContains(["ORIGINAL-CONTENT-KEEP", "SLIDE-1", "SLIDE-2"])
+    }
+
+    /// Real WKWebView + script-message bridge: a second `floeCommitDocument`
+    /// arriving while the first explicit commit is still in flight must run
+    /// one bounded follow-up pass (never concurrent, never dropped) and ack
+    /// the engine exactly once with the follow-up's real result.
+    func testExplicitSaveBridgeRunsOneFollowUpWhenSaveArrivesWhilePending() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("office-save-bridge-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let page = directory.appendingPathComponent("cool.html")
+        try Data("<!doctype html><html><body>save bridge</body></html>".utf8).write(to: page)
+
+        let controller = UIViewController()
+        controller.loadViewIfNeeded()
+        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        controller.view.addSubview(webView)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = controller
+        window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil }
+        var calls = 0
+        var concurrent = 0
+        var maxConcurrent = 0
+        var releaseFirst: (() -> Void)?
+        let bridge = try OfficeExplicitSaveBridge(controller: controller) {
+            calls += 1
+            concurrent += 1
+            maxConcurrent = max(maxConcurrent, concurrent)
+            if calls == 1 {
+                await withCheckedContinuation { continuation in
+                    releaseFirst = { continuation.resume() }
+                }
+            }
+            concurrent -= 1
+            return true
+        }
+        defer { bridge.invalidate() }
+        // Mount message handlers before navigation, as the native controller does.
+        var loaded = false
+        let navDelegate = SaveBridgeNavigationDelegate { loaded = true }
+        webView.navigationDelegate = navDelegate
+        defer { webView.navigationDelegate = nil; withExtendedLifetime(navDelegate) {} }
+        webView.loadFileURL(page, allowingReadAccessTo: directory)
+        try await waitUntil("cool.html loaded", timeout: 15) { loaded }
+
+        _ = try await webView.evaluateJavaScript("""
+        (() => {
+            window.__floeAcks = [];
+            const original = window.floeCompleteOriginalSave;
+            window.floeCompleteOriginalSave = (ok) => {
+                window.__floeAcks.push(ok === true);
+                if (typeof original === 'function') original(ok);
+            };
+            return true;
+        })()
+        """)
+
+        _ = try await webView.evaluateJavaScript("window.webkit.messageHandlers.floeCommitDocument.postMessage('save'); true")
+        try await waitUntil("first save entered native bridge") { calls == 1 }
+        _ = try await webView.evaluateJavaScript("window.webkit.messageHandlers.floeCommitDocument.postMessage('save'); true")
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(calls, 1, "A pending save must never overlap a second native save")
+        let unwrappedRelease = try XCTUnwrap(releaseFirst)
+        unwrappedRelease()
+        try await waitUntil("coalesced follow-up save completed") { calls == 2 && concurrent == 0 }
+        XCTAssertEqual(maxConcurrent, 1)
+        try await waitUntil("engine completion acknowledged once with true") {
+            let acks = (try? await webView.evaluateJavaScript("JSON.stringify(window.__floeAcks)")) as? String
+            return acks == "[true]"
+        }
+    }
+
+    private func waitUntil(_ description: String, timeout: TimeInterval = 5,
+                           _ condition: @escaping () async -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !(await condition()) {
+            if Date() >= deadline {
+                print("Office save bridge timed out: " + description)
+                XCTFail(description)
+                throw CocoaError(.coderInvalidValue)
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+    }
+
     // MARK: - Fixture
 
     private func makeFixture(documentID: UUID? = nil, store: NotesStore? = nil,
                              session: NotesSession? = nil, draftURL: URL? = nil,
                              baselineResourceID: UUID? = nil,
-                             baselineRevision: Int? = nil) async throws -> AutosaveFixture {
+                             baselineRevision: Int? = nil,
+                             format: AutosaveFixture.Format = .workbook) async throws -> AutosaveFixture {
         let fixture: AutosaveFixture
         if let documentID, let store, let session, let draftURL,
            let baselineResourceID, let baselineRevision {
-            let rows = try await AutosaveFixture.rowsSnapshot(store: store, resourceID: baselineResourceID)
+            let rows = try await AutosaveFixture.rowsSnapshot(store: store, resourceID: baselineResourceID, format: format)
             fixture = try AutosaveFixture(adoptingDocumentID: documentID, store: store, session: session,
                                           draftURL: draftURL, baselineResourceID: baselineResourceID,
-                                          baselineRevision: baselineRevision, rows: rows)
+                                          baselineRevision: baselineRevision, rows: rows, format: format)
         } else {
-            fixture = try await AutosaveFixture()
+            fixture = try await AutosaveFixture(format: format)
         }
         fixtures.append(fixture)
         return fixture
     }
+}
+
+@MainActor private final class SaveBridgeNavigationDelegate: NSObject, WKNavigationDelegate {
+    let onFinish: () -> Void
+    init(onFinish: @escaping () -> Void) {
+        self.onFinish = onFinish
+        super.init()
+    }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { onFinish() }
 }
 
 // MARK: - Test fixture (file-backed, real store CAS)
@@ -340,11 +498,23 @@ private final class ImportedDigestFailureSwitch: @unchecked Sendable {
 
 @MainActor
 private final class AutosaveFixture {
+    enum Format {
+        case workbook, word, presentation
+        var ext: String {
+            switch self {
+            case .workbook: "xlsx"
+            case .word: "docx"
+            case .presentation: "pptx"
+            }
+        }
+    }
+
     struct StageEntry {
         let name: String
         let facts: [String: String]
     }
 
+    let format: Format
     let root: URL
     let store: NotesStore
     let session: NotesSession
@@ -383,16 +553,15 @@ private final class AutosaveFixture {
 
     /// Fresh document: real builder package, real import, real create, real
     /// draft copy. Everything downstream operates on these real bytes.
-    init() async throws {
+    init(format: Format = .workbook) async throws {
         initialGeneration = 1
+        self.format = format
         root = FileManager.default.temporaryDirectory
             .appendingPathComponent("office-autosave-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let source = root.appendingPathComponent("Autosave.xlsx")
+        let source = root.appendingPathComponent("Autosave.\(format.ext)")
         rows = [["ORIGINAL-CONTENT-KEEP"]]
-        try OfficeDocumentBuilder.createWorkbook(at: source, sheets: [
-            .init(name: "Ink", rows: rows)
-        ])
+        try Self.write(format: format, rows: rows, to: source)
         let store = try NotesStore(root: root.appendingPathComponent("store"))
         self.store = store
         let session = NotesSession()
@@ -408,8 +577,8 @@ private final class AutosaveFixture {
         initialRevision = document.revision
         baselineResourceID = resourceID
         baselineRevision = document.revision
-        draftURL = root.appendingPathComponent("draft.xlsx")
-        workingURL = root.appendingPathComponent("working.xlsx")
+        draftURL = root.appendingPathComponent("draft.\(format.ext)")
+        workingURL = root.appendingPathComponent("working.\(format.ext)")
         try FileManager.default.copyItem(at: source, to: draftURL)
         try FileManager.default.copyItem(at: source, to: workingURL)
         lastSavedDigest = try FloeDigest.sha256Hex(ofFileAt: draftURL)
@@ -422,14 +591,15 @@ private final class AutosaveFixture {
     /// reopened editor renders from the committed package.
     init(adoptingDocumentID: UUID, store: NotesStore, session: NotesSession,
          draftURL: URL, baselineResourceID: UUID, baselineRevision: Int,
-         rows: [[String]]) throws {
+         rows: [[String]], format: Format = .workbook) throws {
         initialGeneration = 2
+        self.format = format
         self.root = draftURL.deletingLastPathComponent()
         self.store = store
         self.session = session
         self.documentID = adoptingDocumentID
         self.draftURL = draftURL
-        self.workingURL = root.appendingPathComponent("working-adopt-\(UUID().uuidString).xlsx")
+        self.workingURL = root.appendingPathComponent("working-adopt-\(UUID().uuidString).\(format.ext)")
         self.baselineResourceID = baselineResourceID
         self.baselineRevision = baselineRevision
         self.initialResourceID = baselineResourceID
@@ -441,21 +611,45 @@ private final class AutosaveFixture {
         coordinator.installOwner(makeOwner())
     }
 
-    static func rowsSnapshot(store: NotesStore, resourceID: UUID) async throws -> [[String]] {
+    private static func write(format: Format, rows: [[String]], to url: URL) throws {
+        switch format {
+        case .workbook:
+            try OfficeDocumentBuilder.createWorkbook(at: url, sheets: [.init(name: "Ink", rows: rows)])
+        case .word:
+            try OfficeDocumentBuilder.createWord(at: url, title: "Autosave", paragraphs: rows.map { $0.joined(separator: " ") })
+        case .presentation:
+            try OfficeDocumentBuilder.createPresentation(at: url, title: "Autosave", slides: [
+                .init(title: "Slide", bullets: rows.map { $0.joined(separator: " ") })
+            ])
+        }
+    }
+
+    static func rowsSnapshot(store: NotesStore, resourceID: UUID, format: Format = .workbook) async throws -> [[String]] {
         let resource = try await store.resourceURL(resourceID)
         let temp = FileManager.default.temporaryDirectory
-            .appendingPathComponent("autosave-seed-\(UUID().uuidString).xlsx")
+            .appendingPathComponent("autosave-seed-\(UUID().uuidString).\(format.ext)")
         try FileManager.default.copyItem(at: resource, to: temp)
         defer { try? FileManager.default.removeItem(at: temp) }
         let snapshot = try OfficeDocumentService.inspect(url: temp)
-        let cells = snapshot.fields.compactMap { field -> (row: Int, text: String)? in
-            guard let separator = field.id.range(of: "|c|", options: .backwards) else { return nil }
-            let address = field.id[separator.upperBound...]
-            guard address.first == "A", let row = Int(address.dropFirst()), row > 0 else { return nil }
-            return (row, field.text)
-        }.sorted { $0.row < $1.row }
-        guard !cells.isEmpty else { throw CocoaError(.coderInvalidValue) }
-        return cells.map { [$0.text] }
+        let entries: [(row: Int, text: String)]
+        switch format {
+        case .workbook:
+            entries = snapshot.fields.compactMap { field in
+                guard let separator = field.id.range(of: "|c|", options: .backwards) else { return nil }
+                let address = field.id[separator.upperBound...]
+                guard address.first == "A", let row = Int(address.dropFirst()), row > 0 else { return nil }
+                return (row, field.text)
+            }
+        case .word, .presentation:
+            let prefix = format == .word ? "word/document.xml|p|" : "ppt/slides/slide1.xml|p|"
+            entries = snapshot.fields.compactMap { field in
+                guard field.id.hasPrefix(prefix), let index = Int(field.id.dropFirst(prefix.count)), index > 0 else { return nil }
+                return (index, field.text)
+            }
+        }
+        let sorted = entries.sorted { $0.row < $1.row }
+        guard !sorted.isEmpty else { throw CocoaError(.coderInvalidValue) }
+        return sorted.map { [$0.text] }
     }
 
     private func makeCoordinator(generation: Int) -> OfficeAutosaveCoordinator {
@@ -620,16 +814,12 @@ private final class AutosaveFixture {
 
     private func rewriteWorkingCopy() {
         try? FileManager.default.removeItem(at: workingURL)
-        try? OfficeDocumentBuilder.createWorkbook(at: workingURL, sheets: [
-            .init(name: "Ink", rows: rows)
-        ])
+        try? Self.write(format: format, rows: rows, to: workingURL)
     }
 
     func replaceResourceExternally(marker: String) async throws {
-        let external = root.appendingPathComponent("external-\(UUID().uuidString).xlsx")
-        try OfficeDocumentBuilder.createWorkbook(at: external, sheets: [
-            .init(name: "Ink", rows: rows + [[marker]])
-        ])
+        let external = root.appendingPathComponent("external-\(UUID().uuidString).\(format.ext)")
+        try Self.write(format: format, rows: rows + [[marker]], to: external)
         let resource = try await store.importResource(from: external, mediaType: "application/octet-stream")
         let current = try await store.document(documentID)
         _ = try await session.commit([.replaceOfficeResource(resource)],
@@ -689,7 +879,7 @@ private final class AutosaveFixture {
         let document = try await store.document(documentID)
         guard let resourceID = document.officeResourceID else { throw CocoaError(.coderInvalidValue) }
         let resource = try await store.resourceURL(resourceID)
-        let reopened = root.appendingPathComponent("reopen-\(UUID().uuidString).xlsx")
+        let reopened = root.appendingPathComponent("reopen-\(UUID().uuidString).\(format.ext)")
         try FileManager.default.copyItem(at: resource, to: reopened)
         defer { try? FileManager.default.removeItem(at: reopened) }
         let snapshot = try OfficeDocumentService.inspect(url: reopened)

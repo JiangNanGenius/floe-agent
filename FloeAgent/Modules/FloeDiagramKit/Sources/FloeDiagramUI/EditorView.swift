@@ -23,6 +23,7 @@ public struct DiagramEditorView: View {
     private let onClose: (() -> Void)?
     private let onAssistant: (() -> Void)?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.scenePhase) private var scenePhase
     public init(model: DiagramEditorModel, onClose: (() -> Void)? = nil, onAssistant: (() -> Void)? = nil) {
         self.model = model
         self.onClose = onClose
@@ -91,6 +92,11 @@ public struct DiagramEditorView: View {
         .fileExporter(isPresented: $exporting, document: exportFile, contentType: exportType, defaultFilename: exportName) { result in
             if case .failure(let error) = result { model.report(error) }
         }
+        .onChange(of: scenePhase) { _, phase in
+            // Locking/backgrounding the iPad must not leave a 500 ms debounced
+            // stroke only in RAM if the process is suspended before it fires.
+            if phase != .active { model.flushPendingInk() }
+        }
     }
     private func columnVisibility(narrow: Bool) -> Binding<NavigationSplitViewVisibility> {
         Binding(get: { !narrow && model.showNavigator && model.mode != .outline && !model.isPresenting ? .all : .detailOnly }, set: { value in
@@ -152,6 +158,31 @@ public struct DiagramEditorView: View {
             }
         }
     }
+    private var failureBanner: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                failureBannerLabel
+                Spacer(minLength: 4)
+                failureBannerButtons
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                failureBannerLabel
+                HStack(spacing: 16) { failureBannerButtons }
+            }
+        }
+        .padding(12).background(.yellow.opacity(0.12))
+    }
+    private var failureBannerLabel: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "exclamationmark.arrow.triangle.2.circlepath")
+            Text(DL("修改已保留，等待恢复保存", "Changes retained, waiting to save")).font(.subheadline)
+        }
+    }
+    @ViewBuilder private var failureBannerButtons: some View {
+        Button(DL("重试", "Retry")) { model.retrySave() }
+        Button(DL("合并", "Merge")) { model.prepareConflictRecovery() }
+        Button(DL("导出副本", "Export copy")) { prepareExport(.floemap, allPages: true, draft: true) }
+    }
     private var saveStatus: String {
         model.failedBatch != nil ? DL("修改等待保存", "Changes waiting to save") : model.isSaving ? DL("正在保存…", "Saving…") : DL("已保存在此设备", "Saved on this device")
     }
@@ -178,16 +209,7 @@ public struct DiagramEditorView: View {
     }
     @ViewBuilder private var workspace: some View {
         VStack(spacing: 0) {
-            if model.failedBatch != nil {
-                HStack {
-                    Image(systemName: "exclamationmark.arrow.triangle.2.circlepath")
-                    Text(DL("修改已保留，等待恢复保存", "Changes retained, waiting to save")).font(.subheadline)
-                    Spacer()
-                    Button(DL("重试", "Retry")) { model.retrySave() }
-                    Button(DL("合并", "Merge")) { model.prepareConflictRecovery() }
-                    Button(DL("导出副本", "Export copy")) { prepareExport(.floemap, allPages: true, draft: true) }
-                }.padding(12).background(.yellow.opacity(0.12))
-            }
+            if model.failedBatch != nil { failureBanner }
             if model.isPresenting { presentationBar }
             if model.mode == .outline { DiagramNavigator(model: model, fullWidth: true) }
             else if let scene = model.scene {

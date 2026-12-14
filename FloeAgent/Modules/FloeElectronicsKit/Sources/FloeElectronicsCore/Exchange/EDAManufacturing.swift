@@ -465,6 +465,13 @@ enum EDAManufacturing {
             guard let definition = definitions[fp.definitionID] else { throw failure("missing_footprint_definition", "footprint.definitionID", fp.id) }
             for pad in definition.pads.sorted(by: uuidOrder) {
                 guard let diameter = pad.drill else { continue }
+                let hasCopper = pad.layers.contains { raw in
+                    let layer = fp.side == "B.Cu" ? opposite(raw) : raw
+                    return layers.contains(where: { $0.id == layer })
+                }
+                if hasCopper, diameter + EDAGeometry.tolerance >= min(pad.size.x, pad.size.y) {
+                    throw failure("pad_drill_exceeds_copper", "pad.drill", pad.id)
+                }
                 guard let plated = pad.drillPlated else { throw failure("pad_drill_plating_unspecified", "pad.drillPlated", pad.id) }
                 result.append(.init(id: pad.id, start: fp.point(pad.position), end: nil, diameter: try dimension(diameter, path: "pad.drill", id: pad.id),
                                     plated: plated, from: 1, to: layers.count))

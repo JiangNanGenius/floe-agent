@@ -63,7 +63,12 @@ struct CanvasModuleExportMenu<Legacy: View>: View {
 
     func body(content: Content) -> some View {
         content
-            .onReceive(NotificationCenter.default.publisher(for: .floeStudioDocumentDidChange)) { _ in
+            .onReceive(NotificationCenter.default.publisher(for: .floeStudioDocumentDidChange)) { message in
+                guard message.object == nil || (message.object as? UUID) == record.id else { return }
+                Task { await store.refreshFromHost() }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .floeCanvasProjectDidChange)) { message in
+                guard (message.userInfo?["canvasID"] as? UUID) == record.id else { return }
                 Task { await store.refreshFromHost() }
             }
             .onReceive(NotificationCenter.default.publisher(for: .floeCanvasFrameworkExportRequested)) { message in
@@ -171,7 +176,7 @@ struct CanvasModuleExportMenu<Legacy: View>: View {
                 Divider()
                 Button(IDELanguageRunText.t("询问选区", "Ask about selection"), systemImage: "bubble.left.and.text.bubble.right") {
                     let request = CanvasAssistantRequest(context: .init(canvasID: record.id,
-                        pageID: store.selectedPageID, revision: store.revision), selectedNodeIDs: Array(store.selection), instruction: "")
+                        pageID: store.selectedPageID, revision: store.revision), selectedNodeIDs: Array(liveSelection), instruction: "")
                     Task { do { try await open(request) } catch { diagnostic = error.localizedDescription } }
                 }
             }
@@ -192,6 +197,16 @@ struct CanvasModuleExportMenu<Legacy: View>: View {
         }
         .disabled(busy || store.isMutating)
         .accessibilityIdentifier("canvas.export")
+    }
+
+    /// Host refreshes keep `store.selection` untouched when an assistant
+    /// deletes a selected node. Never export, template or ask about dead IDs.
+    private var liveSelection: Set<UUID> {
+        Self.prunedSelection(store.selection, on: store.page)
+    }
+
+    static func prunedSelection(_ selection: Set<UUID>, on page: CanvasPageSnapshot) -> Set<UUID> {
+        selection.intersection(Set(page.nodes.map(\.id)))
     }
 
     @MainActor private func session() async throws -> CanvasHostSession {
@@ -248,6 +263,7 @@ struct CanvasModuleExportMenu<Legacy: View>: View {
             _ = try await session.repository.commit(.init(pageID: store.selectedPageID, scope: .wholeDocument, operations: [.insertNode(node)]),
                 canvasID: record.id, expectedRevision: store.revision, requestID: UUID())
             await store.refreshFromHost(); store.select(node.id)
+            if providedSession == nil { try await PersonalContentService.shared.library().markChanged(record.id) }
         } catch { diagnostic = error.localizedDescription }
     }
     @MainActor private func draft(_ goal: String) async {
@@ -255,27 +271,33 @@ struct CanvasModuleExportMenu<Legacy: View>: View {
             diagnostic = IDELanguageRunText.t("请先选择画布或文本模型，再生成初稿。", "Choose a canvas or text model before creating a draft."); return
         }
         busy = true; defer { busy = false }
+        // Freeze the request baseline before the network await. Validating a
+        // proposal against a newer revision that arrived during generation
+        // would bypass CAS and apply a stale branch onto someone else's edit.
+        let baseRevision = store.revision, baseSnapshot = store.snapshot
+        let basePageID = store.selectedPageID, baseSelection = liveSelection
         do {
-            let request = CanvasAssistantRequest(context: .init(canvasID: record.id, pageID: store.selectedPageID, revision: store.revision),
-                selectedNodeIDs: Array(store.selection), instruction: goal, disposition: .branch)
+            let request = CanvasAssistantRequest(context: .init(canvasID: record.id, pageID: basePageID, revision: baseRevision),
+                selectedNodeIDs: Array(baseSelection), instruction: goal, disposition: .branch)
             let proposal = try await gateway.propose(request: request)
-            let host = CanvasHostEditContext(canvasID: record.id, pageID: store.selectedPageID,
-                revision: store.revision, selectedNodeIDs: store.selection, allowsCreation: true)
-            let verified = try CanvasAssistantEditGuard.validatedProposal(proposal, request: host, against: store.snapshot)
+            let host = CanvasHostEditContext(canvasID: record.id, pageID: basePageID,
+                revision: baseRevision, selectedNodeIDs: baseSelection, allowsCreation: true)
+            let verified = try CanvasAssistantEditGuard.validatedProposal(proposal, request: host, against: baseSnapshot)
             let session = try await session()
             switch verified {
             case .canvasBatch(let batch):
-                _ = try await session.repository.commit(batch, canvasID: record.id, expectedRevision: store.revision, requestID: UUID())
+                _ = try await session.repository.commit(batch, canvasID: record.id, expectedRevision: baseRevision, requestID: UUID())
             case .documentBatch(let batch):
-                _ = try await session.repository.commitDocument(batch, canvasID: record.id, expectedRevision: store.revision, requestID: UUID())
+                _ = try await session.repository.commitDocument(batch, canvasID: record.id, expectedRevision: baseRevision, requestID: UUID())
             }
             await store.refreshFromHost(); store.fitToContent()
+            if providedSession == nil { try await PersonalContentService.shared.library().markChanged(record.id) }
         } catch { diagnostic = error.localizedDescription }
     }
     @MainActor private func saveTemplate(_ title: String) async {
         do {
             let template = try CanvasTemplateEngine.capture(snapshot: store.snapshot, title: .init(title, title),
-                category: .ideas, selectedNodeIDs: store.selection.isEmpty ? nil : store.selection)
+                category: .ideas, selectedNodeIDs: liveSelection.isEmpty ? nil : liveSelection)
             _ = try await CanvasHostServices.templateLibrary().save(template, expectedRevision: nil)
         } catch { diagnostic = error.localizedDescription }
     }
@@ -315,7 +337,7 @@ struct CanvasModuleExportMenu<Legacy: View>: View {
             let snapshot = store.snapshot
             let output = try await CanvasExchange.export(snapshot, format: format,
                 options: .init(pageID: store.selectedPageID, assetResolver: CanvasHostExchangeAssets(assets: session.assets),
-                    scope: store.selection.isEmpty ? .wholePage : .selection(store.selection)))
+                    scope: liveSelection.isEmpty ? .wholePage : .selection(liveSelection)))
             let directory = session.root.appendingPathComponent("Exports/" + UUID().uuidString)
             try CanvasExchange.save(output, to: directory)
             let urls = output.files.map { directory.appendingPathComponent($0.name) }
@@ -323,7 +345,7 @@ struct CanvasModuleExportMenu<Legacy: View>: View {
             if !output.issues.isEmpty {
                 diagnostic = output.issues.prefix(8).map(\.detail).joined(separator: "\n")
             }
-            CanvasHostShare.present(urls)
+            try CanvasHostShare.present(urls)
         } catch { diagnostic = error.localizedDescription }
     }
     @MainActor private func exportSnapshot() async {
@@ -335,7 +357,7 @@ struct CanvasModuleExportMenu<Legacy: View>: View {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let file = directory.appendingPathComponent("Canvas.json")
             try JSONEncoder().encode(snapshot).write(to: file, options: .atomic)
-            CanvasHostShare.present([file])
+            try CanvasHostShare.present([file])
         } catch { diagnostic = error.localizedDescription }
     }
     private func frame(_ index: Int) -> CanvasGeometry.Frame {
@@ -449,9 +471,13 @@ private struct CanvasHostTextSheet: View {
 }
 
 @MainActor private enum CanvasHostShare {
-    static func present(_ urls: [URL]) {
+    static func present(_ urls: [URL]) throws {
         guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first(where: { $0.activationState == .foregroundActive }),
-              let root = scene.windows.first(where: \.isKeyWindow)?.rootViewController else { return }
+              let root = scene.windows.first(where: \.isKeyWindow)?.rootViewController else {
+            throw FloeError.validationFailed(IDELanguageRunText.t(
+                "画布已导出，但当前没有可显示分享窗口的前台页面。请回到画布后重试。",
+                "The canvas was exported, but no foreground window is available to show the share sheet. Return to the canvas and try again."))
+        }
         var presenter = root
         while let presented = presenter.presentedViewController { presenter = presented }
         let controller = UIActivityViewController(activityItems: urls, applicationActivities: nil)

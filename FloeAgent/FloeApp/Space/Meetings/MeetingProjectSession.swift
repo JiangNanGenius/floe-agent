@@ -18,6 +18,8 @@ import FloeTools
     private let audio: NativeCreativeAudioSession
     let environment: AppEnvironment
     let notebook = NotesSession()
+    var notebookOpenTask: Task<Void, Never>?
+    var didLoadIntelligence = false
     var intelligence = MeetingIntelligenceState()
     var isAnalyzing = false
     var intelligenceTask: Task<Void, Never>?
@@ -419,22 +421,31 @@ import FloeTools
             let imported = try await Task.detached(priority: .userInitiated) {
                 let access = source.startAccessingSecurityScopedResource()
                 defer { if access { source.stopAccessingSecurityScopedResource() } }
+                try Task.checkCancellation()
                 let size = try source.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? Int.max
                 guard size <= 2_147_483_648 else { throw PersonalContentError.invalidProject }
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 let name = UUID().uuidString + "." + source.pathExtension.lowercased()
                 let target = directory.appendingPathComponent(name)
                 try FileManager.default.copyItem(at: source, to: target)
+                var keep = false
+                defer { if !keep { try? FileManager.default.removeItem(at: target) } }
                 let info = try await AudioFileProbe.probe(target)
+                try Task.checkCancellation()
                 guard info.hasAudioTrack else { throw PersonalContentError.invalidProject }
+                keep = true
                 return target
             }.value
+            try Task.checkCancellation()
+            var committed = false
+            defer { if !committed { try? FileManager.default.removeItem(at: imported) } }
             _ = try await service.importFile(meeting: MeetingID(id), file: imported,
                 kind: ["mp4", "mov", "m4v"].contains(imported.pathExtension) ? .importedVideo : .importedAudio,
                 displayName: source.lastPathComponent,
                 duration: AudioFileProbe.durationRange)
+            committed = true
             await refresh()
-        } catch { diagnostic = error.localizedDescription }
+        } catch is CancellationError {} catch { diagnostic = error.localizedDescription }
     }
     func mediaFile(for session: CaptureSessionSnapshot) throws -> URL {
         let file: URL
@@ -703,8 +714,20 @@ import FloeTools
         }
     }
     func addNote(_ text: String) async -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.utf8.count <= 128_000 else { return false }
         do {
-            _ = try await service.addNote(meeting: MeetingID(id), body: text, source: await currentSource())
+            _ = try await service.addNote(meeting: MeetingID(id), body: trimmed, source: await currentSource())
+            await refresh()
+            savedToNotes = false
+            return true
+        } catch { diagnostic = error.localizedDescription; return false }
+    }
+    func updateNote(_ note: NoteEntry, body: String) async -> Bool {
+        let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.utf8.count <= 128_000 else { return false }
+        do {
+            _ = try await service.updateNoteBody(note.id, meeting: MeetingID(id), body: trimmed, expectedRevision: note.revision)
             await refresh()
             savedToNotes = false
             return true

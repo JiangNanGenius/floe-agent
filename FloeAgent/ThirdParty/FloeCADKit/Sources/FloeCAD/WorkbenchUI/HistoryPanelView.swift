@@ -15,9 +15,56 @@ struct HistoryPanelView: View {
     @Bindable var viewModel: EditorViewModel
 
     var body: some View {
+        let rows = viewModel.historyRows
+        let rejected = viewModel.rejectedHistoryIDs
+        let issues = rows.filter { $0.hasError || rejected.contains($0.id) }
+        let selected = rows.first { viewModel.selectedHistoryFeatureIDs.contains($0.id) }
+        return ScrollViewReader { proxy in
+            VStack(spacing: 0) {
+                HStack {
+                    sectionHeader(FloeCADStrings.text("cad.toolbar.history", "Feature Tree"))
+                    Spacer()
+                    if !issues.isEmpty {
+                        Menu {
+                            ForEach(issues) { row in
+                                Button(row.name) {
+                                    viewModel.selectFeature(row.id)
+                                    viewModel.zoomToFeature(row.id)
+                                    proxy.scrollTo(row.id, anchor: .center)
+                                }
+                            }
+                        } label: {
+                            Label(String(issues.count), systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(.orange)
+                        }
+                        .accessibilityLabel(CAD2DDraftingText.text("定位重建问题", "Locate rebuild issues"))
+                        .accessibilityIdentifier("HistoryIssues")
+                    }
+                    if let selected {
+                        Button {
+                            proxy.scrollTo(selected.id, anchor: .center)
+                            viewModel.zoomToFeature(selected.id)
+                        } label: { Image(systemName: "scope").frame(width: 36, height: 36) }
+                        .accessibilityLabel(CAD2DDraftingText.text("定位所选特征", "Locate selected feature"))
+                        .accessibilityIdentifier("HistoryLocateSelected")
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 4)
+                Divider()
+                timeline(rows, rejected: rejected)
+            }
+        }
+        .frame(width: 290)
+        .frame(maxHeight: 520)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+        .shadow(color: .black.opacity(0.15), radius: 10, y: 3)
+        .accessibilityIdentifier("HistoryPanel")
+    }
+
+    private func timeline(_ rows: [EditorViewModel.FeatureRow], rejected: Set<FeatureID>) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 2) {
-                sectionHeader(FloeCADStrings.text("cad.toolbar.history", "Feature Tree"))
                 if !viewModel.historyConstructionPlanes.isEmpty {
                     sectionHeader(FloeCADStrings.text("cad.ui.items.planes", "Planes"))
                     ForEach(viewModel.historyConstructionPlanes, id: \.id) { plane in
@@ -35,17 +82,19 @@ struct HistoryPanelView: View {
                         .accessibilityAddTraits(selected ? .isSelected : [])
                     }
                 }
-                if viewModel.historyRows.isEmpty {
+                if rows.isEmpty {
                     emptyRow(FloeCADStrings.text("cad.ui.history.noFeatures", "No features yet"))
                 }
-                ForEach(Array(viewModel.historyRows.enumerated()), id: \.element.id) { index, row in
+                ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                     // Subtle divider marking where rollback begins: the first
                     // rolled-back row (the one whose predecessor is still active).
                     if row.isRolledBack,
-                       index == 0 || viewModel.historyRows[index - 1].isRolledBack == false {
+                       index == 0 || rows[index - 1].isRolledBack == false {
                         rollbackDivider
                     }
                     HistoryRowView(
+                        inputReset: viewModel.historyInputReset,
+                        wasRejected: rejected.contains(row.id),
                         icon: iconName(for: row.id),
                         row: row,
                         isSelected: viewModel.selectedHistoryFeatureIDs.contains(row.id),
@@ -69,6 +118,7 @@ struct HistoryPanelView: View {
                         axisChoices: viewModel.featureAxisChoices,
                         onEditAxis: { viewModel.setFeatureConstructionAxis(row.id, axis: $0) }
                     )
+                    .id(row.id)
                     // Drag-to-reorder: the payload is the node's UUID; dropping it
                     // onto another row moves it to that row's position. Replaying
                     // out of dependency order surfaces a broken-ref badge (handled
@@ -88,11 +138,6 @@ struct HistoryPanelView: View {
             }
             .padding(12)
         }
-        .frame(width: 290)
-        .frame(maxHeight: 520)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
-        .shadow(color: .black.opacity(0.15), radius: 10, y: 3)
-        .accessibilityIdentifier("HistoryPanel")
     }
 
     /// Move the dragged feature (by UUID payload) to the drop row's index.
@@ -192,7 +237,28 @@ struct HistoryPanelView: View {
 /// angle, radius, setback, thickness, factor, draft), a suppress toggle; tap
 /// selects, an error badge surfaces the last eval error, and a context menu
 /// offers Zoom to / Delete.
+nonisolated enum HistoryParameterInput {
+    static func number(_ raw: String, unit: String = "") -> Double? {
+        guard raw.utf8.count <= 256 else { return nil }
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !unit.isEmpty, text.hasSuffix(unit) { text.removeLast(unit.count) }
+        guard let value = Double(text.trimmingCharacters(in: .whitespacesAndNewlines))
+                ?? ExpressionEvaluator.evaluateStrict(text, variables: [:]),
+              value.isFinite else { return nil }
+        return value
+    }
+
+    static func count(_ text: String) -> Int? {
+        guard let value = number(text), let count = Int(exactly: value),
+              PatternSpec.allowedCounts.contains(count) else { return nil }
+        return count
+    }
+}
+
 private struct HistoryRowView: View {
+    let inputReset: Int
+    let wasRejected: Bool
+    @State private var inputError: String?
     let icon: String
     let row: EditorViewModel.FeatureRow
     let isSelected: Bool
@@ -313,6 +379,17 @@ private struct HistoryRowView: View {
                 .accessibilityIdentifier("HistoryDelete-\(row.name)")
             }
 
+            if let inputError {
+                Text(inputError)
+                    .font(.caption).foregroundStyle(.orange)
+                    .accessibilityIdentifier("HistoryInputError")
+            } else if wasRejected {
+                Label(CAD2DDraftingText.text("上次重建失败，已保留原值。请检查参数或引用。",
+                                             "The last rebuild failed. Previous values kept. Check parameters or references."),
+                      systemImage: "arrow.uturn.backward.circle")
+                    .font(.caption).foregroundStyle(.orange)
+                    .accessibilityIdentifier("HistoryRejected")
+            }
             if row.hasError, let text = row.errorText {
                 Text(text)
                     .font(.caption2)
@@ -496,10 +573,10 @@ private struct HistoryRowView: View {
                         Stepper(
                             "",
                             value: Binding(
-                                get: { Int(countText) ?? row.patternCount ?? 1 },
-                                set: { countText = String($0); onEditPatternCount($0) }
+                                get: { HistoryParameterInput.count(countText) ?? row.patternCount ?? 1 },
+                                set: { countText = String($0); commitCount() }
                             ),
-                            in: 1...999
+                            in: PatternSpec.allowedCounts
                         )
                         .labelsHidden()
                         .accessibilityIdentifier("PatternCountStepper-\(row.name)")
@@ -634,6 +711,11 @@ private struct HistoryRowView: View {
             seedScalarText()
             seedPatternText()
         }
+        .onChange(of: inputReset) { _, _ in
+            seedScalarText()
+            seedPatternText()
+            inputError = nil
+        }
         .onChange(of: row.name) { _, updated in draft = updated }
         .onChange(of: row.scalars) { _, _ in seedScalarText() }
         .onChange(of: row.patternCount) { _, updated in
@@ -666,30 +748,46 @@ private struct HistoryRowView: View {
         )
     }
 
+    private func invalidInput(count: Bool = false) {
+        inputError = count
+            ? CAD2DDraftingText.text("数量须为 1 到 10000 的整数。", "Enter a whole number from 1 to 10,000.")
+            : CAD2DDraftingText.text("请输入数值或算式，并检查单位。", "Enter a number or expression and check the unit.")
+        seedScalarText()
+        seedPatternText()
+    }
+
     private func commitScalar(_ key: EditorViewModel.FeatureScalarKey) {
-        // Accept plain numbers and simple arithmetic ("25.4/2").
-        guard let value = ExpressionEvaluator.evaluate(scalarTexts[key] ?? "") else { return }
+        guard let field = row.scalars.first(where: { $0.key == key }),
+              let value = HistoryParameterInput.number(scalarTexts[key] ?? "", unit: field.unit)
+        else { invalidInput(); return }
+        inputError = nil
         onEditScalar(key, value)
     }
 
     private func commitCount() {
-        // Accept plain integers and simple arithmetic; round to nearest int.
-        guard let value = ExpressionEvaluator.evaluate(countText) else { return }
-        onEditPatternCount(Int(value.rounded()))
+        guard let count = HistoryParameterInput.count(countText) else { invalidInput(count: true); return }
+        inputError = nil
+        onEditPatternCount(count)
     }
 
     private func commitSpacing() {
-        guard let value = ExpressionEvaluator.evaluate(spacingText) else { return }
+        guard let value = HistoryParameterInput.number(spacingText, unit: "mm") else { invalidInput(); return }
+        inputError = nil
         onEditPatternSpacing(value)
     }
 
     private func commitAngle() {
-        guard let value = ExpressionEvaluator.evaluate(angleText) else { return }
+        guard let value = HistoryParameterInput.number(angleText, unit: "°") else { invalidInput(); return }
+        inputError = nil
         onEditPatternAngle(value)
     }
 
     private nonisolated static func fmt(_ v: Double) -> String {
-        String(format: "%g", (v * 1000).rounded() / 1000)
+        // Suppress roundoff from the radians-to-degrees conversion without
+        // truncating a user's precise dimension to three decimal places.
+        let rounded = v.rounded()
+        let text = String(abs(rounded - v) <= 4 * v.ulp ? rounded : v)
+        return text.hasSuffix(".0") ? String(text.dropLast(2)) : text
     }
 }
 

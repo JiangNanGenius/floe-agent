@@ -394,7 +394,7 @@ targets:
         NSHealthShareUsageDescription: Floe reads the Health data you request after you authorize access.
         NSHealthUpdateUsageDescription: Floe only reads the Health data you authorize; it does not save or modify Health data.
         NFCReaderUsageDescription: Floe reads a nearby NFC tag when you request a scan.
-        NSLocalNetworkUsageDescription: Floe uses the local network to check for nearby devices on request and to sync selected conversations with devices you pair.
+        NSLocalNetworkUsageDescription: Floe uses the local network to find nearby devices, sync selected conversations with paired devices, send files to a print service you choose and check print progress.
         NSBluetoothAlwaysUsageDescription: Floe uses Bluetooth only when you ask it to connect to a nearby BLE serial device.
         NSContactsUsageDescription: Floe reads the contacts you ask it to find.
         NSAlarmKitUsageDescription: Floe schedules the alarms and timers you create in the app.
@@ -810,8 +810,8 @@ targets:
         # Xcode's debug dylib moves those callbacks out of that image.
         ENABLE_DEBUG_DYLIB: NO
         SWIFT_STRICT_CONCURRENCY: complete
-        MARKETING_VERSION: "1.8.101"
-        CURRENT_PROJECT_VERSION: "422"
+        MARKETING_VERSION: "1.8.102"
+        CURRENT_PROJECT_VERSION: "423"
         FLOE_GITHUB_OAUTH_CLIENT_ID: "Ov23litEyLPjXVLEDzWW"
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGN_ENTITLEMENTS: FloeApp/Entitlements/Floe.entitlements
@@ -894,8 +894,8 @@ targets:
         PRODUCT_MODULE_NAME: FloeScreenShare
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "6.0"
-        MARKETING_VERSION: "1.8.101"
-        CURRENT_PROJECT_VERSION: "422"
+        MARKETING_VERSION: "1.8.102"
+        CURRENT_PROJECT_VERSION: "423"
         GENERATE_INFOPLIST_FILE: NO
         ENABLE_USER_SCRIPT_SANDBOXING: YES
       configs:
@@ -945,8 +945,8 @@ targets:
         PRODUCT_MODULE_NAME: FloeShare
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "6.0"
-        MARKETING_VERSION: "1.8.101"
-        CURRENT_PROJECT_VERSION: "422"
+        MARKETING_VERSION: "1.8.102"
+        CURRENT_PROJECT_VERSION: "423"
         GENERATE_INFOPLIST_FILE: NO
         ENABLE_USER_SCRIPT_SANDBOXING: YES
       configs:
@@ -989,8 +989,8 @@ targets:
         PRODUCT_MODULE_NAME: FloeWidgets
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "6.0"
-        MARKETING_VERSION: "1.8.101"
-        CURRENT_PROJECT_VERSION: "422"
+        MARKETING_VERSION: "1.8.102"
+        CURRENT_PROJECT_VERSION: "423"
         GENERATE_INFOPLIST_FILE: NO
         ENABLE_USER_SCRIPT_SANDBOXING: YES
       configs:
@@ -1042,8 +1042,8 @@ targets:
         PRODUCT_MODULE_NAME: FloeFileProvider
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "6.0"
-        MARKETING_VERSION: "1.8.101"
-        CURRENT_PROJECT_VERSION: "422"
+        MARKETING_VERSION: "1.8.102"
+        CURRENT_PROJECT_VERSION: "423"
         GENERATE_INFOPLIST_FILE: NO
         ENABLE_USER_SCRIPT_SANDBOXING: YES
       configs:
@@ -2338,6 +2338,7 @@ targets:
       - path: ThirdParty/FloeCADKit/Tests/FloeCADKitTests/CADSculptPressureRouteTests.swift
       - path: Tests/FloeAppTests/CADSimulationIntegrationTests.swift
       - path: Tests/FloeAppTests/FloeNoteIntentsIntegrationTests.swift
+      - path: Tests/FloeAppTests/PrinterDeliveryTests.swift
       - path: Tests/FloeAppTests/NativePrintingIntegrationTests.swift
       - path: Tests/FloeAppTests/PredevelopmentClosureTests.swift
       - path: Tests/FloeAppTests/CADManufacturingIntegrationTests.swift

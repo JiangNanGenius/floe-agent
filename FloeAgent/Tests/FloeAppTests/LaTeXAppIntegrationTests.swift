@@ -493,6 +493,174 @@ import FloeLaTeXHostAdapter
         }
     }
 
+    /// Tapping Done while the 600 ms debounced save is already writing used
+    /// to fail `flushForClose()` with "Saving is in progress". The real store
+    /// write below is observed mid-flight (`editor.saving == true`), then Done
+    /// must join it and close cleanly with the draft persisted.
+    func testLaTeXFlushForCloseJoinsInFlightDebouncedSave() async throws {
+        let app=try await appQualificationEnvironment()
+        _ = try await app.latexComposition.host()
+        let task=try await app.conversationCenter.createConversation(title:"QA-LaTeX-flush-"+UUID().uuidString.prefix(8),purpose:.ordinary)
+        let original=try await app.latexComposition.createNative(owner:.init(kind:.task,id:task.id),title:"Flush race contract",templateID:"article")
+        let store=try LaTeXProjectStore(root:original.root)
+        let session=try await LaTeXProjectSession.open(id:original.id,composition:app.latexComposition)
+        let marker="% IN-FLIGHT-DEBOUNCE-MARKER-"+UUID().uuidString
+        session.editor.update(session.editor.source+"\n"+marker+"\n")
+        // Simulate the debounce timer firing immediately, then catch the real
+        // `saving == true` suspension inside `LaTeXEditorSession.save()`.
+        let inFlight=Task { @MainActor in try? await session.editor.save() }
+        while !session.editor.saving {await Task.yield()}
+        XCTAssertTrue(session.editor.dirty)
+        let flushed=await session.flushForClose()
+        await inFlight.value
+        XCTAssertTrue(flushed,"Done must join an in-flight debounced save instead of failing with 'Saving is in progress'")
+        XCTAssertNil(session.editor.error)
+        XCTAssertFalse(session.editor.dirty)
+        let saved=try await store.text("main.tex")
+        XCTAssertTrue(saved.contains(marker))
+        let reopened=try await LaTeXProjectSession.open(id:original.id,composition:app.latexComposition)
+        XCTAssertEqual(reopened.editor.source,saved)
+        XCTAssertFalse(reopened.editor.dirty)
+        let cleanFlush=await reopened.flushForClose()
+        XCTAssertTrue(cleanFlush)
+        let afterCleanClose=try await store.manifest()
+        XCTAssertEqual(afterCleanClose.revision,session.editor.manifest?.revision,"A clean close must not create a spurious revision")
+    }
+
+    /// Real registered LaTeX assistant tools (`latex.inspect` -> `latex.edit`
+    /// -> stale CAS conflict + idempotent replay -> `latex.export` ZIP) with
+    /// real SQLite run/approval/runtime-authority receipts and NO Linux boot,
+    /// followed by a native editor reopen of the assistant-committed bytes.
+    func testLaTeXAssistantToolsEditConflictExportAndReopenRoundTrip() async throws {
+        let app=try await appQualificationEnvironment(),host=try await app.latexComposition.host()
+        let task=try await app.conversationCenter.createConversation(title:"QA-LaTeX-tools-"+UUID().uuidString.prefix(8),purpose:.ordinary)
+        let original=try await app.latexComposition.createNative(owner:.init(kind:.task,id:task.id),title:"Assistant closure paper",templateID:"article")
+        let environmentID="synthetic-latex-closure-"+UUID().uuidString.lowercased()
+        let pin=try await TaskExecutionBindingStore(database:app.database).bindInitial(.init(
+            conversationID:task.id,
+            target:TaskExecutionTarget(environmentID:environmentID,backend:.linuxVM,remoteHostID:nil,operatingSystem:"linux",architecture:"arm64")))
+        let runID=UUID()
+        try await app.runStore.saveRun(.init(id:runID,conversationID:task.id,state:"executing",goal:"LaTeX assistant tool closure",startedAt:Date(),executionBinding:pin))
+        let workspace=try await SQLiteWorkspaceStore(database:app.database).ensureWorkspace(conversationID:task.id,title:task.title)
+        let rootLease=try await app.workspaceCenter.acquireTaskRoot(workspace,conversationID:task.id)
+        let allowed: Set<String>=["latex.inspect","latex.edit","latex.export"]
+        let store=try LaTeXProjectStore(root:original.root)
+        defer {
+            _ = Task { @MainActor in
+                _ = await RuntimeAuthorityStore.shared.revoke(runID:runID)
+                try? await app.runStore.updateRunState(id:runID,state:"completed",endedAt:Date())
+                rootLease.release()
+            }
+        }
+
+        // 1. Read the real project receipt through the registered inspect tool.
+        let inspected=try await runLaTeXTool("latex.inspect",arguments:["projectID":original.id.uuidString,"action":"project"],
+            app:app,host:host,taskID:task.id,runID:runID,workspace:rootLease.url,environmentID:environmentID,generation:pin.generation,allowed:allowed)
+        let inspection=try JSONDecoder().decode(LaTeXProjectInspection.self,from:Data(inspected.summary.utf8))
+        XCTAssertEqual(inspection.manifest.id,original.id)
+        XCTAssertEqual(inspection.manifest.revision,0)
+        let initialSource=try await store.text(inspection.manifest.mainFile)
+
+        // 2. Commit a real source edit through `latex.edit` with real approval + runtime authority.
+        let marker="QA-LATEX-ASSISTANT-"+UUID().uuidString
+        let edited=initialSource+"\n\\section{Closure Verification}\n"+marker+"\n"
+        let mutationID=UUID()
+        let editArguments:[String:Any]=["projectID":original.id.uuidString,"expectedRevision":0,"mutationID":mutationID.uuidString,
+            "operations":[["operation":"write","path":"main.tex","text":edited]]]
+        let editedOutput=try await runLaTeXTool("latex.edit",arguments:editArguments,
+            app:app,host:host,taskID:task.id,runID:runID,workspace:rootLease.url,environmentID:environmentID,generation:pin.generation,allowed:allowed)
+        let editReceipt=try JSONDecoder().decode(LaTeXMutationResult.self,from:Data(editedOutput.summary.utf8))
+        XCTAssertEqual(editReceipt.revision,1)
+        XCTAssertFalse(editReceipt.replayed)
+        let afterEdit=try await store.manifest()
+        XCTAssertEqual(afterEdit.revision,1)
+        let storedEdited=try await store.text("main.tex")
+        XCTAssertEqual(storedEdited,edited)
+        let editHistory=try await store.history()
+        XCTAssertTrue(editHistory.contains{$0.manifest.revision==1 && $0.origin=="ai:"+runID.uuidString})
+
+        // 3. Same mutationID replays without a second write; stale revision is refused and preserved.
+        let replayed=try await runLaTeXTool("latex.edit",arguments:editArguments,
+            app:app,host:host,taskID:task.id,runID:runID,workspace:rootLease.url,environmentID:environmentID,generation:pin.generation,allowed:allowed)
+        let replayReceipt=try JSONDecoder().decode(LaTeXMutationResult.self,from:Data(replayed.summary.utf8))
+        XCTAssertTrue(replayReceipt.replayed)
+        let replayRevision=try await store.manifest().revision
+        XCTAssertEqual(replayRevision,1)
+        var staleArguments=editArguments
+        staleArguments["mutationID"]=UUID().uuidString
+        staleArguments["operations"]=[["operation":"write","path":"main.tex","text":"STALE-OVERWRITE"]]
+        do {
+            _ = try await runLaTeXTool("latex.edit",arguments:staleArguments,
+                app:app,host:host,taskID:task.id,runID:runID,workspace:rootLease.url,environmentID:environmentID,generation:pin.generation,allowed:allowed)
+            XCTFail("A stale expectedRevision must fail closed")
+        } catch let error as LaTeXError {
+            guard case .revisionConflict=error else {throw error}
+        }
+        let afterStale=try await store.manifest()
+        XCTAssertEqual(afterStale.revision,1)
+        let afterStaleText=try await store.text("main.tex")
+        XCTAssertEqual(afterStaleText,edited)
+
+        // 4. Export the real ZIP through `latex.export` and verify the published snapshot bytes.
+        let exported=try await runLaTeXTool("latex.export",arguments:["projectID":original.id.uuidString,"format":"zip","expectedRevision":1],
+            app:app,host:host,taskID:task.id,runID:runID,workspace:rootLease.url,environmentID:environmentID,generation:pin.generation,allowed:allowed)
+        let outputFile=try XCTUnwrap(exported.outputFiles.first)
+        XCTAssertEqual(outputFile.producerTool,"latex.export")
+        XCTAssertEqual(outputFile.runID,runID)
+        let zipURL=try FloeArtifactStore.root().appendingPathComponent(outputFile.relativePath)
+        XCTAssertEqual(try FloeDigest.sha256Hex(ofFileAt:zipURL),outputFile.sha256)
+        let importRoot=FileManager.default.temporaryDirectory.appendingPathComponent("latex-export-readback-"+UUID().uuidString)
+        defer {try? FileManager.default.removeItem(at:importRoot)}
+        let imported=try await PersonalContentService(root:importRoot.appendingPathComponent("Library")).importLaTeX(zipURL,folders:[])
+        XCTAssertEqual(imported.kind,.latex)
+
+        // 5. Reopen the same original in the native editor and close without spurious writes.
+        let session=try await LaTeXProjectSession.open(id:original.id,composition:app.latexComposition)
+        XCTAssertEqual(session.editor.source,edited)
+        let finalFlush=await session.flushForClose()
+        XCTAssertTrue(finalFlush)
+        let finalManifest=try await store.manifest()
+        XCTAssertEqual(finalManifest.revision,1)
+        XCTAssertTrue(session.editor.error==nil)
+    }
+
+    private struct LaTeXProjectIDBox:Decodable {let projectID:UUID}
+
+    private func runLaTeXTool(_ name:String,arguments:[String:Any],app:AppEnvironment,host:LaTeXHostServices,
+                              taskID:UUID,runID:UUID,workspace:URL,environmentID:String,generation:Int64,
+                              allowed:Set<String>) async throws -> ToolExecutionOutput {
+        let runner=try XCTUnwrap(host.registry.runner(named:name))
+        let data=try JSONSerialization.data(withJSONObject:arguments,options:[.sortedKeys])
+        try runner.validateArguments(data)
+        let call=try ToolCall(id:"qa.latex.closure."+UUID().uuidString.lowercased(),toolName:name,argumentsJSON:data,scope:.local)
+        var context=ToolContext(runID:runID,toolCallID:call.id,toolIdempotencyKey:call.idempotencyKey,scope:.local,
+            allowedToolNames:allowed,workspaceRootURL:workspace,cancellation:CancellationToken(),
+            environmentID:environmentID,executionBindingGeneration:generation,conversationID:taskID,
+            environment:ToolEnvironment(id:environmentID,writableLayerURL:workspace,layerURLs:[],variables:[:]),
+            clientSessionID:"latex.closure."+runID.uuidString.lowercased(),frozenEffectiveCatalogNames:allowed)
+        context.executionToolName=name
+        if runner.descriptor.isSideEffecting {
+            let projectID=try JSONDecoder().decode(LaTeXProjectIDBox.self,from:data).projectID
+            let action=ProposedAction(toolCall:call,riskLabels:Set(runner.descriptor.riskLabels.map(\.rawValue)),
+                userGoal:"LaTeX project closure verification",hostAndPathScope:.local)
+            let validation=context
+            let grant=try await app.conversationCenter.recordNativeWorkbenchApproval(action,context:context,descriptor:runner.descriptor,
+                projectID:projectID,requestID:call.id,payloadDigest:RuntimeAuthorityDigest.payloadDigest(data),
+                allowedToolNames:allowed,requiredPurpose:.ordinary,validateOriginal:{
+                    _ = try await app.latexComposition.authorizeOriginal(projectID,context:validation,editing:true)
+                })
+            context.approvalGrantID=grant.id
+            let target=RuntimeAuthorityDigest.canonicalTarget(for:call,descriptor:runner.descriptor,workspaceRootURL:workspace,serviceStorePaths:context.serviceStorePaths)
+            let binding=context.runtimeAuthorityBinding(toolName:name,operation:"apply",canonicalTarget:target,
+                baseRevision:RuntimeAuthorityDigest.baseRevision(in:data),payloadDigest:RuntimeAuthorityDigest.payloadDigest(data))
+            context.runtimeAuthority=await RuntimeAuthorityStore.shared.issue(.init(runID:runID,taskID:taskID,
+                environmentBinding:binding.environmentBinding,canonicalTarget:target,toolName:name,operation:"apply",
+                operationID:call.id,idempotencyKey:call.idempotencyKey,baseRevision:binding.baseRevision,
+                payloadDigest:binding.payloadDigest,approvalGrantID:grant.id))
+        }
+        return try await runner.run(data,context)
+    }
+
     func testSpaceOriginalAndImportedZIPKeepNativeIdentity() async throws {
         let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer {try? FileManager.default.removeItem(at:root)}

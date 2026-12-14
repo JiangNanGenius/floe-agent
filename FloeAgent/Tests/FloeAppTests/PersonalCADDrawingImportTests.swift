@@ -35,6 +35,53 @@ import Testing
                 try #require(points.map(\.x).max()),try #require(points.map(\.y).max())]
     }
 
+    @Test func promoteBracketTo3DThenAssistantExtrudesReopensAndExportsSTEP() async throws {
+        let root = try directory(), service = PersonalContentService(root: root)
+        var opened: [Opened] = []; defer { remove(opened, root: root) }
+        let source = try await create(service, kind: .cad2D, title: "Mounting bracket")
+        opened.append(source)
+        source.document.activate2DWorkspace()
+        let record = try await service.library().resolve(source.id).record
+        let sketch = try #require(source.document.viewModel().activeSketch)
+        let id = sketch.id.raw.uuidString
+        let profiles: [[String: Any]] = [
+            ["kind": "rect", "min": [0, 0], "max": [40, 20]],
+            ["kind": "circle", "center": [10, 10], "radius": 2],
+            ["kind": "circle", "center": [30, 10], "radius": 2]
+        ]
+        let draw = source.document.execute(["op": "sketch.addEntities",
+            "args": ["sketchID": id, "entities": profiles]])
+        try #require(draw.isOK)
+        let copy = try await PersonalCADSketchImport.promote(record: record, document: source.document, service: service)
+        #expect(copy.kind == .cad3D)
+        #expect(copy.id != source.id)
+        #expect(copy.folders == record.folders)
+        #expect(!source.document.hasUnsavedChanges)
+        let hash = source.document.contentSHA256
+        let folder = try await service.library().resolve(copy.id).url
+        let model = try await PersonalCADSessions.open(id: copy.id, directory: folder)
+        opened.append((copy.id, folder, model))
+        let extrude = model.execute(["op": "feature.extrude",
+            "args": ["sketchID": id, "seedPoint": [3, 3], "distance": 4]])
+        try #require(extrude.isOK)
+        let node = try #require(model.session.document.features.nodes.last)
+        let edit = CADParameterService(document: model).handle(action: "update",
+            args: ["feature_id": node.id.raw.uuidString, "changes": ["distance": 6]])
+        try #require(edit["ok"] as? Bool == true)
+        try #require((await model.save()).succeeded)
+        model.close()
+        let reopened = try await PersonalCADSessions.open(id: copy.id, directory: folder)
+        opened.append((copy.id, folder, reopened))
+        let shape = try #require(reopened.session.document.bodies.first?.brep)
+        #expect(abs(OCCTKernel.volume(shape) - (800 - 8 * Double.pi) * 6) < 0.001)
+        let result = reopened.nativeExchangeExport(format: "step", pageID: nil, selection: .init(), dryRun: false)
+        guard case let .success(data, _, _) = result else { Issue.record("STEP export failed"); return }
+        #expect(String(decoding: data.prefix(32), as: UTF8.self).contains("ISO-10303-21"))
+        let verified = try await PersonalCADSketchImport.load(projectID: source.id, service: service)
+        #expect(verified.native.contentSHA256 == hash)
+        #expect(source.document.session.document.bodies.isEmpty)
+    }
+
     @Test func space2DNativeDXFExportDecodesImportsAndSurvivesColdReopen() async throws {
         let root=try directory(),service=PersonalContentService(root:root)
         var opened:[Opened]=[];defer { remove(opened,root:root) }

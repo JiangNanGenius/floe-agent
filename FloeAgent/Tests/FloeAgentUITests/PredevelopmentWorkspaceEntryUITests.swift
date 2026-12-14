@@ -122,6 +122,47 @@ final class PredevelopmentWorkspaceEntryUITests: XCTestCase {
         new.tap()
     }
 
+    func testPrintProjectSlicesAndOpensLocalDeliveryAndAssistant() {
+        continueAfterFailure = false
+        let app = application()
+        app.launchArguments += ["-floe.settings.language", "zh-Hans"]
+        app.launch()
+        defer { app.terminate() }
+        openNewFileMenu(app)
+        let printing = app.buttons["space.create.printing"]
+        XCTAssertTrue(printing.waitForExistence(timeout: 10))
+        printing.tap()
+        let title = app.textFields["space.creation.title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        title.tap()
+        title.typeKey("a", modifierFlags: .command)
+        title.typeText("QA-Print-" + String(UUID().uuidString.prefix(8)))
+        app.buttons["space.creation.create"].tap()
+        let cube = app.buttons["printing.cube"].firstMatch
+        XCTAssertTrue(cube.waitForExistence(timeout: 25))
+        cube.tap()
+        let slice = app.buttons["printing.slice"].firstMatch
+        XCTAssertTrue(slice.wait(for: \.isEnabled, toEqual: true, timeout: 20))
+        slice.tap()
+        XCTAssertTrue(slice.wait(for: \.label, toEqual: "导出文件", timeout: 120))
+        slice.tap()
+        XCTAssertTrue(app.buttons["printing.export"].firstMatch.waitForExistence(timeout: 10))
+        let connect = app.buttons["printing.delivery.add"].firstMatch
+        let proof = XCTAttachment(screenshot: app.screenshot())
+        proof.name = "Sliced project delivery"
+        proof.lifetime = .keepAlways
+        add(proof)
+        XCTAssertTrue(connect.waitForExistence(timeout: 10))
+        connect.tap()
+        XCTAssertTrue(app.buttons["printing.delivery.test"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["printing.delivery.test"].isEnabled)
+        app.buttons["取消"].firstMatch.tap()
+        let assistant = app.buttons["space.editor.assistant"].firstMatch
+        XCTAssertTrue(assistant.waitForExistence(timeout: 10))
+        assistant.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["composer.input"].firstMatch.waitForExistence(timeout: 20))
+    }
+
     func testBiologyEmptyProjectOffersImportAndReturnsToFiles() {
         let app = application()
         app.launchArguments += ["-floe.settings.language", "zh-Hans"]

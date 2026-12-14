@@ -786,5 +786,103 @@ struct TaskWorkspaceMirrorTests: Sendable {
         #expect(try String(contentsOf: note, encoding: .utf8) == "base")
         #expect(!FileManager.default.fileExists(atPath: directory.path))
     }
+
+    // MARK: - Code project workspace contracts
+
+    @Test("code project inventory excludes nested dependency, venv and cache trees")
+    func codeProjectInventoryExcludesNestedDependencies() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try write("export const ready = true;\n", path: "packages/app/src/index.ts", in: root)
+        try write("#!/bin/sh\nset -e\n", path: "scripts/build.sh", in: root, mode: 0o755)
+        try write("phaser", path: "packages/app/package.json", in: root)
+        try write("{}", path: ".floe-owner", in: root)
+        try write("cached", path: "packages/app/node_modules/phaser/dist/phaser.js", in: root)
+        try write("cached", path: "src/__pycache__/main.cpython-312.pyc", in: root)
+        try write("cached", path: ".venv/bin/python3", in: root)
+        try write("cached", path: "venv/lib/site.py", in: root)
+        try write("cached", path: ".floe-env/layer", in: root)
+        try write("cached", path: "nested/.floe-node/bin/node", in: root)
+
+        let files = try TaskWorkspaceMirror.files(root: root)
+        #expect(files.map(\.path) == [
+            "packages/app/package.json", "packages/app/src/index.ts", "scripts/build.sh"
+        ])
+        #expect(files[2].executable)
+        #expect(!files[0].executable)
+        #expect(files[1].digest == FloeDigest.sha256Hex(Data("export const ready = true;\n".utf8)))
+    }
+
+    @Test("code project inventory rejects a symlinked source directory and a FIFO")
+    func codeProjectInventoryRejectsSymlinkedDirectoryAndFIFO() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try write("print('ok')\n", path: "src/main.py", in: root)
+        try FileManager.default.createSymbolicLink(
+            atPath: root.appendingPathComponent("linked-src").path, withDestinationPath: "src")
+        #expect(throws: FloeError.self) {
+            _ = try TaskWorkspaceMirror.files(root: root)
+        }
+
+        let fifoRoot = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: fifoRoot) }
+        let fifo = fifoRoot.appendingPathComponent("src/stream.pipe")
+        try FileManager.default.createDirectory(at: fifo.deletingLastPathComponent(), withIntermediateDirectories: true)
+        #expect(fifo.path.withCString { mkfifo($0, 0o600) } == 0)
+        #expect(throws: FloeError.self) {
+            _ = try TaskWorkspaceMirror.files(root: fifoRoot)
+        }
+    }
+
+    @Test("plan preserves both copies when one side edits a code file and the other deletes it")
+    func planModifyVersusDeleteConflicts() throws {
+        let base = file("src/main.py", "print(1)\n")
+        let edited = file("src/main.py", "print(2)\n")
+        let keep = file("README.md", "keep")
+
+        let remoteDeleted = try TaskWorkspaceMirror.plan(
+            local: [edited, keep], remote: [keep], baseline: [base, keep])
+        #expect(remoteDeleted.conflicts == ["src/main.py"])
+        #expect(remoteDeleted.uploads.isEmpty)
+        #expect(remoteDeleted.downloads.isEmpty)
+
+        let localDeleted = try TaskWorkspaceMirror.plan(
+            local: [keep], remote: [edited, keep], baseline: [base, keep])
+        #expect(localDeleted.conflicts == ["src/main.py"])
+        #expect(localDeleted.uploads.isEmpty)
+        #expect(localDeleted.downloads.isEmpty)
+    }
+
+    @Test("remote manifest rejects nested dependency/cache/owner paths in code projects")
+    func parseManifestRejectsNestedCodeProjectExclusions() throws {
+        let digest = String(repeating: "a", count: 64)
+        for path in [".floe-owner", "nested/.venv/bin/python3", "nested/__pycache__/a.pyc",
+                     "nested/.floe-env/x", "nested/.floe-node/bin/node", "packages/a/node_modules/b/index.js"] {
+            #expect(throws: FloeError.self) {
+                _ = try TaskWorkspaceMirror.parseRemoteManifest(Data(manifestLine(path, bytes: 1, digest: digest).utf8))
+            }
+        }
+    }
+
+    @Test("mirror recovery restores an interrupted code project with executable scripts and new files")
+    func mirrorRecoveryRestoresCodeProject() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let script = try write("#!/bin/sh\necho v1\n", path: "scripts/run.sh", in: root, mode: 0o755)
+        let source = try write("print('v1')\n", path: "src/main.py", in: root)
+        try crashTransaction(root: root,
+            paths: ["scripts/run.sh", "src/main.py", "src/new.py"],
+            writes: ["scripts/run.sh": "#!/bin/sh\necho v2\n",
+                     "src/main.py": "print('v2')\n", "src/new.py": "print('new')\n"])
+
+        #expect(try TaskWorkspaceMirror.recoverInterruptedFileTransaction(root: root))
+        #expect(try String(contentsOf: script, encoding: .utf8) == "#!/bin/sh\necho v1\n")
+        #expect(try String(contentsOf: source, encoding: .utf8) == "print('v1')\n")
+        let mode = try FileManager.default.attributesOfItem(atPath: script.path)[.posixPermissions] as? NSNumber
+        #expect(mode?.intValue == 0o755)
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("src/new.py").path))
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent(
+            EnvironmentFileTransaction.directoryName).path))
+    }
 }
 #endif

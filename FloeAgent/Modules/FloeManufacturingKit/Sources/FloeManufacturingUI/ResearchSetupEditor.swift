@@ -9,10 +9,14 @@ struct ResearchSetupEditor<Value:Codable>:View {
     @Environment(\.dismiss) private var dismiss
     @State private var text:String
     @State private var error = ""
+    @State private var original: UUID?
+    let current: () -> UUID?
     let validate:(Value)throws->Void
     let apply:(Value)->Void
-    init(value:Value,validate:@escaping(Value)throws->Void,apply:@escaping(Value)->Void) {
+    init(value:Value,current:@escaping () -> UUID?,validate:@escaping(Value)throws->Void,apply:@escaping(Value)->Void) {
         self.validate = validate;self.apply = apply
+        self.current = current
+        _original = State(initialValue:current())
         do {
             let encoder = JSONEncoder();encoder.outputFormatting = [.prettyPrinted,.sortedKeys,.withoutEscapingSlashes]
             let data = try encoder.encode(value)
@@ -32,6 +36,10 @@ struct ResearchSetupEditor<Value:Codable>:View {
                 ToolbarItem(placement:.cancellationAction) { Button(L("取消","Cancel")) { dismiss() } }
                 ToolbarItem(placement:.confirmationAction) { Button(L("校验并应用","Validate and apply")) {
                     do {
+                        guard let original, current() == original else {
+                            error = L("项目已更改或正在计算。请复制要保留的设置，稍后重新打开。","The project changed or is busy. Copy any changes you need, then reopen this setup.")
+                            return
+                        }
                         guard text.utf8.count <= 2_000_000 else { throw ManufacturingError.invalid("configuration editor byte budget; import a file instead") }
                         let value = try JSONDecoder().decode(Value.self,from:Data(text.utf8))
                         try validate(value);apply(value);dismiss()

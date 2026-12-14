@@ -183,9 +183,15 @@ struct PrintResultPreview: View {
                             Label(IDELanguageRunText.t("外壁", "Walls"), systemImage: "circle.fill").foregroundStyle(.blue)
                             Label(IDELanguageRunText.t("填充", "Infill"), systemImage: "circle.fill").foregroundStyle(.teal)
                             Label(IDELanguageRunText.t("支撑", "Support"), systemImage: "circle.fill").foregroundStyle(.purple)
+                            Label(IDELanguageRunText.t("空移", "Travel"), systemImage: "circle.fill").foregroundStyle(.secondary)
                             Text(IDELanguageRunText.t("耗材", "Filament") + String(format: " %.2f m", gcode.summary.filamentMM / 1_000))
                         }.font(.caption)
                     }.scrollIndicators(.hidden)
+                    if gcode.movementSeconds.isFinite, gcode.movementSeconds > 0 {
+                        Text(IDELanguageRunText.t("预计移动时间（不含预热和停顿）", "Est. motion time, excluding warmup and pauses")
+                             + " · " + Duration.seconds(gcode.movementSeconds).formatted(.time(pattern: .hourMinuteSecond)))
+                            .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    }
                     let visibleCount = pathLayers.reduce(0) { $0 + $1.segments.count }
                     if gcode.truncated || visibleCount > 50_000 {
                         Text(IDELanguageRunText.t("当前视图省略了部分路径；导出文件保留完整结果。", "Some paths are omitted from this view; the export retains the complete result.")).font(.caption).foregroundStyle(.secondary)
@@ -210,7 +216,7 @@ private enum LoadResult {
 }
 
 /// Holds only the active viewport and the camera at a presentation change.
-private final class PrintPreviewCamera {
+@MainActor private final class PrintPreviewCamera {
     private weak var viewport: SCNView?
     private var activeIdentity: String?
     private var activeExpanded = false

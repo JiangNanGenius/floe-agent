@@ -12,7 +12,9 @@ public enum GISWorkbench {
         HeavyEditorDocument(id: id, kind: .gis, title: title, content: .object([
             "title": .string(title), "crs": .string("EPSG:4326"), "layers": .array([]),
             "bookmarks": .array([]), "view": .object(["center": .array([.number(0), .number(20)]), "zoom": .number(2)]),
-            "layout": .object(["title": .string(title), "paper": .string("A4"), "legend": .bool(true), "north": .bool(true), "scale": .bool(true)])
+            // Empty layout title follows the map title (matching createGIS()),
+            // so renaming or duplicating a map never prints a stale title.
+            "layout": .object(["title": .string(""), "paper": .string("A4"), "legend": .bool(true), "north": .bool(true), "scale": .bool(true)])
         ]))
     }
     @MainActor public static func open(directory: URL, documentID: UUID, owner: HeavyEditorOwner,

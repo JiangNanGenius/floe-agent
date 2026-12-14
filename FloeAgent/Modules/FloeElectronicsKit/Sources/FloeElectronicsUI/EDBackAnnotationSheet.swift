@@ -139,7 +139,10 @@ struct EDBackAnnotationSheet: View {
         Task { @MainActor in
             defer { applying = false }
             do { try await session.backAnnotation(plan); dismiss() }
-            catch { message = edText("未能保存更新，请检查当前设计后重试。", "Could not save the update. Review the current design and retry.") }
+            catch {
+                session.report(error)
+                message = session.lastError?.message ?? edText("未能保存更新，请检查当前设计后重试。", "Could not save the update. Review the current design and retry.")
+            }
         }
     }
 }

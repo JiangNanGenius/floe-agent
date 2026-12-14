@@ -29,7 +29,7 @@ let package = Package(
         .target(name: "FloeManufacturingUI", dependencies: ["FloeManufacturingCore", "FloeManufacturingParameters", "FloeEngineeringCore", "FloeNCProgram", "FloeManufacturingNC"]),
         .executableTarget(name: "ManufacturingQualify", dependencies: ["FloeManufacturingCore", "FloeManufacturingParameters", "FloeEngineeringCore", "FloeNCProgram", "FloeManufacturingNC"]),
         .testTarget(name: "FloeEngineeringCoreTests", dependencies: ["FloeEngineeringCore"]),
-        .testTarget(name: "FloeManufacturingTests", dependencies: ["FloeManufacturingCore", "FloeManufacturingParameters", "FloeManufacturingNC", "FloeNCProgram"],resources:[.copy("Fixtures")]),
+        .testTarget(name: "FloeManufacturingTests", dependencies: ["FloeManufacturingUI", "FloeManufacturingCore", "FloeManufacturingParameters", "FloeManufacturingNC", "FloeNCProgram"],resources:[.copy("Fixtures")]),
         .testTarget(name: "FloeManufacturingParametersTests", dependencies: ["FloeManufacturingParameters"])
     ],
     cxxLanguageStandard: .cxx17

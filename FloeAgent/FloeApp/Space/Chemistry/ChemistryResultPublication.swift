@@ -37,9 +37,12 @@ nonisolated struct ChemistryResultProvenance: Encodable, Sendable {
     }
 }
 nonisolated struct ChemistryResultPageReceipt: Encodable, Sendable {
+    let projectID: UUID
+    let title: String
     let provenance: ChemistryResultProvenance
     let page: ChemistryResultData.Page
     init(projectID: UUID, run: ChemistryRun, page: ChemistryResultData.Page, owner: ChemistryHostRunOwner? = nil) {
+        self.projectID = projectID; title = run.input.title
         provenance = .init(projectID: projectID, run: run, resultSHA256: page.resultSHA256, owner: owner); self.page = page
     }
 }
@@ -64,6 +67,8 @@ nonisolated private struct ChemistryCSVProvenance: Encodable, Sendable {
     let valuePolicy = "Actual finite numeric cells only; null is an empty cell. No imputation, unit conversion or curve interpolation. Use the JSON export for the complete saved result."
 }
 nonisolated private struct ChemistryResultExportReceipt: Encodable, Sendable {
+    let projectID: UUID
+    let title: String
     let provenance: ChemistryResultProvenance
     let format: String
     let resultKey: String?
@@ -111,14 +116,97 @@ nonisolated enum ChemistryResultPreparation {
             return .init(name: file.name, data: file.data, sha256: ChemistryProjectStore.digest(file.data))
         }
         let metadata = prepared.map { ChemistryResultExportReceipt.File(name: $0.name, byteCount: $0.data.count, sha256: $0.sha256) }
-        let receipt = try encode(ChemistryResultExportReceipt(provenance: source, format: format, resultKey: resultKey, files: metadata))
+        let receipt = try encode(ChemistryResultExportReceipt(projectID: projectID, title: run.input.title,
+            provenance: source, format: format, resultKey: resultKey, files: metadata))
         guard receipt.count <= 96 * 1_024 else { throw ChemistryError.invalid("Read a smaller page of this result.") }
         try checkCancellation()
         return .init(files: prepared, receipt: receipt)
     }
 }
 
+/// Produces one safe, deterministic basename for an exported Chemistry object.
+/// Titles are teaching labels, never paths; revision keeps distinct saved
+/// revisions in distinct slots while exact retries stay idempotent.
+nonisolated enum ChemistryExportFileName {
+    static func make(title: String, fallbackStem: String, revision: UInt64, format: String) -> String {
+        let ext = format.lowercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }
+        let cleaned = String(String.UnicodeScalarView(title.unicodeScalars.map { scalar -> UnicodeScalar in
+            if scalar == "/" || scalar == "\\" || scalar == ":" || scalar.value < 0x20 || scalar.value == 0x7F {
+                return "-"
+            }
+            return scalar
+        })).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        let stem = cleaned.isEmpty ? fallbackStem : cleaned
+        let suffix = "-r\(revision)." + (ext.isEmpty ? "txt" : ext)
+        var bounded = ""
+        for character in stem {
+            let candidate = bounded + String(character)
+            if candidate.utf8.count + suffix.utf8.count > 160 { break }
+            bounded = candidate
+        }
+        let finalStem = bounded.trimmingCharacters(in: CharacterSet(charactersIn: ". ")).isEmpty
+            ? fallbackStem : bounded.trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        return finalStem + suffix
+    }
+}
+
 extension ChemistryProjectSession {
+    /// Verified confined staging shared by saved-result and original-object
+    /// exports. Refuses aliased ancestors/directories inside this original.
+    private func makeResultExportStage() throws -> URL {
+        let base = root.standardizedFileURL
+        guard base == base.resolvingSymlinksInPath() else { throw PersonalContentError.changedDocument }
+        var parent = base
+        for part in ["Chemistry", "ResultExports"] {
+            parent.appendPathComponent(part, isDirectory: true)
+            if FileManager.default.fileExists(atPath: parent.path) {
+                let values = try parent.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                guard values.isDirectory == true, values.isSymbolicLink != true else { throw PersonalContentError.changedDocument }
+            } else { try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: false) }
+            guard parent == parent.resolvingSymlinksInPath().standardizedFileURL else { throw PersonalContentError.changedDocument }
+        }
+        let stage = parent.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: false)
+        return stage
+    }
+
+    /// Exports the exact saved object revision as a verified run-owned
+    /// outputFile so the assistant's export is actually saveable/shareable.
+    func exportObject(_ object: ChemicalObject, projectTitle: String, format: String,
+                      context: ToolContext) async throws -> ToolExecutionOutput {
+        guard !closing else { throw PersonalContentError.changedDocument }
+        let validate: @MainActor @Sendable () async throws -> Void = { [self] in
+            try context.cancellation.throwIfCancelled(); try Task.checkCancellation()
+            guard !closing else { throw PersonalContentError.changedDocument }
+            let current = try await service.project(projectID)
+            try context.cancellation.throwIfCancelled(); try Task.checkCancellation()
+            guard !closing, current.objects.first(where: { $0.id == object.id }) == object else {
+                throw PersonalContentError.changedDocument
+            }
+        }
+        try await validate()
+        let source = try await service.export(projectID, objectID: object.id, format: format)
+        let bytes = Data(source.utf8)
+        guard !bytes.isEmpty, bytes.count <= 64 * 1_024 * 1_024 else { throw PersonalContentError.invalidProject }
+        let fileName = ChemistryExportFileName.make(title: object.title,
+            fallbackStem: "chemical-" + object.id.uuidString.lowercased(), revision: object.revision, format: format)
+        let stage = try makeResultExportStage()
+        defer { try? FileManager.default.removeItem(at: stage) }
+        let url = stage.appendingPathComponent(fileName)
+        try await personalPreviewOffMain { try bytes.write(to: url, options: .withoutOverwriting) }
+        try await validate()
+        let published = try await StudioResultPublication.publish(file: url, projectRoot: root,
+            action: "chemistry-object", fileKey: fileName, context: context, validateSource: validate).file
+        try await validate()
+        let receipt = ChemistryExportReceipt(projectID: projectID, objectID: object.id, title: projectTitle,
+            revision: object.revision, fileName: fileName, bytes: bytes.count,
+            sha256: ChemistryProjectStore.digest(bytes), openURL: "floe://work/" + projectID.uuidString.lowercased())
+        var output = try StudioToolOutput.make(receipt)
+        output.outputFiles = [published]
+        return output
+    }
+
     func exportSavedResult(_ run: ChemistryRun, input: ChemistryNativeInput, context: ToolContext) async throws -> ToolExecutionOutput {
         guard !closing, run.status == .succeeded, run.result != nil, let format = input.format,
               ["json", "csv"].contains(format) else { throw PersonalContentError.invalidProject }
@@ -139,21 +227,8 @@ extension ChemistryProjectSession {
             guard !closing, matches else { throw PersonalContentError.changedDocument }
         }
         try await validate()
-        // The verified Chemistry folder belongs to this exact personal original.
-        // Refuse aliased ancestors/directories, rather than stage outside it.
         let base = root.standardizedFileURL
-        guard base == base.resolvingSymlinksInPath() else { throw PersonalContentError.changedDocument }
-        var parent = base
-        for part in ["Chemistry", "ResultExports"] {
-            parent.appendPathComponent(part, isDirectory: true)
-            if FileManager.default.fileExists(atPath: parent.path) {
-                let values = try parent.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-                guard values.isDirectory == true, values.isSymbolicLink != true else { throw PersonalContentError.changedDocument }
-            } else { try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: false) }
-            guard parent == parent.resolvingSymlinksInPath().standardizedFileURL else { throw PersonalContentError.changedDocument }
-        }
-        let stage = parent.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: false)
+        let stage = try makeResultExportStage()
         defer { try? FileManager.default.removeItem(at: stage) }
         var published: [RunOutputFile] = []
         for file in files {

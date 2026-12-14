@@ -142,6 +142,66 @@ struct ElectronicsOutputPublicationTests {
         #expect(single.outputID == RunOutputFile.derivedOutputID(runID: legacy.runID, producerCallID: "legacy-single-output", slot: "studio-eda.netlist"))
     }
 
+    @Test("BOM receipts inline the exact verified CSV and oversize pad drills publish no partial Excellon")
+    func bomInlineReadbackAndOversizeDrillPublishesNothing() async throws {
+        let directory = try scratch()
+        var binding = context()
+        defer {
+            try? FileManager.default.removeItem(at: directory)
+            if let root = try? runRoot(binding) { try? FileManager.default.removeItem(at: root) }
+        }
+        var original = project()
+        let symbol = EDASymbolDefinition(name: "R", referencePrefix: "R", pins: [.init(number: "1", position: .zero)])
+        let footprint = EDAFootprintDefinition(name: "THT", pads: [.init(number: "1", position: .zero, size: .init(1.8, 1.8), drill: 0.8, layers: ["F.Cu", "B.Cu"], drillPlated: true)])
+        original.symbols = [symbol]; original.footprints = [footprint]
+        for (index, ref) in ["R10", "R2"].enumerated() {
+            let c = EDAComponent(symbolID: symbol.id, footprintID: footprint.id, reference: ref, value: "10k")
+            original.components.append(c)
+            original.sheets[0].symbols.append(.init(componentID: c.id, position: .init(Double(index) * 10, 0)))
+            original.boards[0].footprints.append(.init(definitionID: footprint.id, componentID: c.id, reference: ref, value: "10k", position: .init(Double(index) * 10 + 5, 5)))
+        }
+        let store = try await EDAProjectStore.create(root: directory.appendingPathComponent("Electronics"), project: original)
+        let before = try await store.load(), saved = try ElectronicsSavedSnapshot(id: original.id, directory: directory)
+        func input(_ extra: [String: Any]) throws -> String {
+            var value: [String: Any] = ["expectedRevision": "7", "boardID": original.boards[0].id.uuidString]
+            value.merge(extra) { _, new in new }
+            return String(decoding: try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]), as: UTF8.self)
+        }
+        binding.toolCallID = "publish-bom-readback"
+        let bom = try await StudioElectronicsRuntime.run(record: record(original), directory: directory, action: "eda.export",
+            inputJSON: try input(["format": "bom"]), context: binding) { try saved.validate() }
+        let receipt = try #require(JSONSerialization.jsonObject(with: Data(bom.summary.utf8)) as? [String: Any])
+        let preview = try #require(receipt["textPreview"] as? String)
+        let publishedBOM = try #require(bom.outputFiles.first)
+        try exact(publishedBOM, file: EDAExchangeFile(name: "BOM.csv", mimeType: "text/csv", data: Data(preview.utf8)), context: binding)
+        guard case .verified(let bomURL) = RunOutputSnapshotStore.verify(publishedBOM) else { Issue.record("BOM snapshot did not verify"); return }
+        #expect(try String(decoding: Data(contentsOf: bomURL), as: UTF8.self) == preview)
+        let refs = preview.components(separatedBy: "\r\n").dropFirst().filter { !$0.isEmpty }
+            .map { $0.split(separator: ",").first.map(String.init)?.trimmingCharacters(in: CharacterSet(charactersIn: "\"")) ?? "" }
+        #expect(refs == ["R2", "R10"])
+
+        var broken = original; broken.revision = 8; broken.footprints[0].pads[0].drill = 1.8
+        _ = try await store.save(broken, expectedRevision: 7, expectedDigest: before.digest)
+        let savedBroken = try ElectronicsSavedSnapshot(id: original.id, directory: directory)
+        var failingCall = binding; failingCall.runID = UUID(); failingCall.toolCallID = "refuse-oversize-excellon"
+        defer { if let root = try? runRoot(failingCall) { try? FileManager.default.removeItem(at: root) } }
+        do {
+            _ = try await StudioElectronicsRuntime.run(record: record(original), directory: directory, action: "eda.export",
+                inputJSON: try input(["expectedRevision": "8", "format": "excellon"]), context: failingCall) { try savedBroken.validate() }
+            Issue.record("Excellon accepted a pad drill that removes its copper annulus")
+        } catch let error as FloeError {
+            guard case .validationFailed(let message) = error else { Issue.record("Unexpected error: \(error)"); return }
+            #expect(message.contains("pad_drill_exceeds_copper"))
+        }
+        #expect(!FileManager.default.fileExists(atPath: try runRoot(failingCall).path))
+        let exports = directory.appendingPathComponent("Electronics/Exports")
+        if FileManager.default.fileExists(atPath: exports.path) {
+            #expect(try FileManager.default.contentsOfDirectory(atPath: exports.path).isEmpty)
+        }
+        #expect(try ElectronicsSavedSnapshot(id: original.id, directory: directory).digest == savedBroken.digest)
+        #expect(try await store.history().count == 1)
+    }
+
     @Test("A file key grants no path access and an aliased export directory cannot publish")
     func sourceAndExportDirectoryBoundariesStillRefuseAliases() async throws {
         let directory = try scratch(), binding = context(), original = project()

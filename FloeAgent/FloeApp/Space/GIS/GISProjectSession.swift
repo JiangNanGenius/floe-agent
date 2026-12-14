@@ -15,6 +15,9 @@ import FloeHeavyEditorSupport
     private var sourceFile: PersonalPreviewFile
     private var sourceRevision: UInt64
     private var sourceSHA256: String
+    // Valid only while checking a verified external replacement against the
+    // still-live camera. Never use this file to authorize edits or exports.
+    private var replacementProbe: PersonalPreviewFile?
     private(set) var isClosed = false
     private(set) var isRefreshing = false
     private var presentationID: UUID?
@@ -88,12 +91,35 @@ import FloeHeavyEditorSupport
     }
     private func authorize(_ request: HeavyEditorAccessRequest) async throws {
         guard request.documentID == id, request.owner == .space(id), request.revision == controller.document.revision else { throw HeavyEditorError.wrongDocument }
-        guard !isRefreshing || (request.access == .read && request.command == "document.presentation") else { throw PersonalFileActionError.busy }
+        if isRefreshing {
+            guard request.access == .read, request.command == "document.presentation" else { throw PersonalFileActionError.busy }
+            if let probe = replacementProbe {
+                _ = try await location()
+                guard isRefreshing, replacementProbe?.identity == probe.identity,
+                      sourceRevision == request.revision, controller.document.revision == request.revision else {
+                    throw HeavyEditorError.revisionConflict
+                }
+                try probe.validate()
+                try Task.checkCancellation()
+                return
+            }
+        }
         try await requireOriginal()
     }
     private func saved(_ document: HeavyEditorDocument) async {
         do {
             try await refreshSourcePin(document)
+        } catch {
+            // The commit already reached Document.json, but this controller can
+            // no longer be paired with the file identity on disk. Evict this
+            // mount so closing succeeds and the next open reads the durable
+            // original instead of failing on a stale in-memory pin forever.
+            await retireChangedOriginal(message: IDELanguageRunText.t(
+                "地图已写入，但磁盘文件已被其他操作更新。请重新打开以载入最新版本。",
+                "The map was written, but the file changed on disk. Reopen it to load the latest version."))
+            return
+        }
+        do {
             try await requireOriginal()
             try await PersonalContentService.shared.library().markChanged(id, title: document.title)
             listingError = nil
@@ -101,6 +127,13 @@ import FloeHeavyEditorSupport
         } catch {
             listingError = IDELanguageRunText.t("地图已保存，文件列表暂未更新。请稍后刷新。", "The map was saved; refresh the file list shortly.")
         }
+    }
+    private func retireChangedOriginal(message: String) async {
+        isClosed = true; presentationID = nil; controller.cancel()
+        if Self.sessions[id] === self { Self.sessions[id] = nil }
+        await controller.endPresentation()
+        listingError = message
+        NotificationCenter.default.post(name: .floeStudioDocumentDidChange, object: id)
     }
     private func refreshSourcePin(_ document: HeavyEditorDocument) async throws {
         let projectID = id, root = directory
@@ -177,6 +210,7 @@ import FloeHeavyEditorSupport
         guard !isRefreshing, !controller.isWorking, modelUses.isEmpty else { throw PersonalFileActionError.busy }
         isRefreshing = true
         defer { isRefreshing = false; closeIfUnused() }
+        var beganReload = false
         do {
             _ = try await location()
             let projectID = id, root = directory
@@ -186,21 +220,45 @@ import FloeHeavyEditorSupport
             // reload() assigns its new document before invoking our normal
             // presentation authorization. Bind only this verified same-ID,
             // same-location snapshot first; all other operations stay fenced.
+            let unchanged = controller.document == saved.document
+            if !unchanged {
+                guard saved.document.revision > sourceRevision, sourceRevision == controller.document.revision,
+                      controller.isReady else { throw HeavyEditorError.revisionConflict }
+                // A camera gesture need not have reached the native snapshot
+                // yet. Read the old live page before replacing its document.
+                replacementProbe = saved.file
+                defer { replacementProbe = nil }
+                try await controller.refreshPresentation()
+                guard presentationID == owner, !controller.isWorking, modelUses.isEmpty,
+                      presentationViewMatchesSaved() else { throw HeavyEditorError.revisionConflict }
+                try saved.validate()
+            }
             sourceFile = saved.file; sourceRevision = saved.document.revision; sourceSHA256 = saved.sha256
-            try await controller.reload()
-            guard controller.document == saved.document else { throw HeavyEditorError.revisionConflict }
+            // Our own commits echo .floeStudioDocumentDidChange back into the
+            // open editor. When the live controller already holds this exact
+            // document, reloading the WKWebView would rebuild the map for no
+            // reason and interrupt the user's current interaction.
+            if !unchanged {
+                beganReload = true
+                try await controller.reload()
+                guard controller.document == saved.document else { throw HeavyEditorError.revisionConflict }
+            }
             try await requireOriginal(); try saved.validate()
             listingError = nil
         } catch {
             guard presentationID == owner else { throw CancellationError() }
+            // Failure before switching the Web page must retain local gestures.
+            if !beganReload {
+                listingError = IDELanguageRunText.t(
+                    "地图已在其他地方更新，当前视图已保留。", "The map changed elsewhere. Your current view was kept.")
+                throw error
+            }
             // A racing commit or failed reload may have changed the controller.
             // Never leave that controller paired with another revision's pin.
             // Its immutable disk original remains untouched; next open creates
             // a fresh session, and this surface can still close without saving.
-            isClosed = true; presentationID = nil; controller.cancel()
-            if Self.sessions[id] === self { Self.sessions[id] = nil }
-            await controller.endPresentation()
-            listingError = IDELanguageRunText.t("地图已改变，请关闭后重新打开。", "The map changed. Close and reopen it.")
+            await retireChangedOriginal(message: IDELanguageRunText.t(
+                "地图已改变，请关闭后重新打开。", "The map changed. Close and reopen it."))
             throw error
         }
     }
@@ -220,20 +278,35 @@ import FloeHeavyEditorSupport
         if isClosed { return true }
         guard presentationID == owner, !isRefreshing, !controller.isWorking, modelUses.isEmpty else { return false }
         do {
-            // Closing an untouched map must not append a bare revision. Ask
-            // the live page for its current camera first; a moved view still
-            // commits exactly as before, and the CAS/source pin remain.
-            try await controller.refreshPresentation()
-            guard presentationID == owner, !controller.isWorking, modelUses.isEmpty else { return false }
-            if controller.document.revision != sourceRevision || !presentationViewMatchesSaved() {
-                try await controller.save()
+            // refreshPresentation itself requests access to the pinned file.
+            // Handle a stale identity at that boundary too, before any save.
+            do {
+                try await controller.refreshPresentation()
+                try await requireOriginal()
+            } catch PersonalContentPreviewError.sourceChanged {
+                try await refresh(owner)
+                try await controller.refreshPresentation()
+                try await requireOriginal()
             }
-            try await requireOriginal()
+            guard presentationID == owner, !isRefreshing, !controller.isWorking, modelUses.isEmpty,
+                  controller.isReady, controller.document.revision == sourceRevision else { return false }
+            if !presentationViewMatchesSaved() {
+                try await controller.save()
+                try await requireOriginal()
+            }
             guard presentationID == owner, !controller.isWorking, modelUses.isEmpty else { return false }
             await presentationEnded(owner)
             return true
         } catch {
-            if presentationID == owner { listingError = error.localizedDescription }
+            if presentationID == owner {
+                if case HeavyEditorError.revisionConflict = error {
+                    listingError = IDELanguageRunText.t(
+                        "地图已在其他地方更新，当前修改未覆盖原文件。请关闭后重新打开。",
+                        "The map was updated elsewhere. Your changes did not overwrite the original; close and reopen it.")
+                } else {
+                    listingError = error.localizedDescription
+                }
+            }
             return false
         }
     }

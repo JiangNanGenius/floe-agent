@@ -27,9 +27,11 @@ struct MediaV2ClipTimingInspector: View {
             MediaV2NumberField(title: WorkbenchText.t("源长度", "Source length"), value: $sourceDuration, suffix: "s")
             Toggle(WorkbenchText.t("本轨波纹修剪", "Ripple this track"), isOn: $session.rippleCurrentTrack).frame(minHeight: 44)
             Button(WorkbenchText.t("应用片段范围", "Apply clip range")) {
-                do { session.submit(try session.trimActions(track: track, clip: clip, sourceStart: sourceStart,
-                    sourceDuration: sourceDuration, timelineStart: start, ripple: session.rippleCurrentTrack)) }
-                catch { session.diagnostic = error.localizedDescription }
+                session.submit { session in
+                    guard let located = session.document.trackGraph.clip(id: clip.id) else { return [] }
+                    return try session.trimActions(track: located.track, clip: located.clip, sourceStart: sourceStart,
+                        sourceDuration: sourceDuration, timelineStart: start, ripple: session.rippleCurrentTrack)
+                }
             }.frame(minHeight: 44)
             if track.kind == .visual || track.kind == .audio {
                 MediaV2NumberField(title: WorkbenchText.t("速度", "Speed"), value: $speed, suffix: "×")
@@ -45,15 +47,10 @@ struct MediaV2ClipTimingInspector: View {
             HStack {
                 Button(WorkbenchText.t("分割", "Split")) { run("video.split") }
                 Spacer()
-                Button(WorkbenchText.t("复制", "Duplicate")) {
-                    var copy = clip; copy.id = UUID(); copy.revision = 0
-                    if let range = try? MediaV2Session.range(start: clip.timelineRange.endSeconds, duration: clip.timelineRange.durationSeconds) {
-                        copy.timelineRange = range; session.submit([.insertClip(trackID: track.id, clip: copy, index: nil)])
-                    }
-                }
+                Button(WorkbenchText.t("复制", "Duplicate")) { session.duplicateTimelineClip(clip, in: track) }
             }.frame(minHeight: 44)
             Button(WorkbenchText.t("删除片段", "Delete clip"), role: .destructive) {
-                session.submit([.removeClip(trackID: track.id, clipID: clip.id, expectedRevision: clip.revision)])
+                session.deleteTimelineClip(clip, in: track)
             }.frame(minHeight: 44)
         }.disabled(track.isLocked || session.saving)
             .onChange(of: clip.revision) { _, _ in
@@ -184,11 +181,13 @@ struct MediaV2VideoMaskInspector: View {
             }
     }
     private func apply(remove: Bool) {
-        guard let selected = session.selectedClip, selected.clip.id == clip.id, let canvas = session.document.canvas else { return }
-        var next = clip
-        next.videoMask = remove ? nil : .init(shapes: [.init(kind: kind, points: [.init(x: x / 100, y: y / 100), .init(x: (x + width) / 100, y: (y + height) / 100)])],
-            feather: feather / Double(min(canvas.width, canvas.height)), inverted: inverted)
-        session.submit([.replaceClip(trackID: selected.track.id, clipID: clip.id, expectedRevision: clip.revision, clip: next)])
+        session.submit { session in
+            guard let selected = session.selectedClip, selected.clip.id == clip.id, let canvas = session.document.canvas else { return [] }
+            var next = selected.clip
+            next.videoMask = remove ? nil : .init(shapes: [.init(kind: kind, points: [.init(x: x / 100, y: y / 100), .init(x: (x + width) / 100, y: (y + height) / 100)])],
+                feather: feather / Double(min(canvas.width, canvas.height)), inverted: inverted)
+            return [.replaceClip(trackID: selected.track.id, clipID: next.id, expectedRevision: selected.clip.revision, clip: next)]
+        }
     }
 }
 
@@ -207,7 +206,7 @@ struct MediaV2CaptionInspector: View {
             MediaV2NumberField(title: WorkbenchText.t("开始", "Start"), value: $start, suffix: "s")
             MediaV2NumberField(title: WorkbenchText.t("长度", "Duration"), value: $duration, suffix: "s")
             Button(WorkbenchText.t("应用字幕", "Apply caption")) { apply() }.frame(minHeight: 44)
-            Button(WorkbenchText.t("新建下一条", "New caption")) { session.selectedClipID = nil; text = ""; start = session.playhead; duration = 3 }.frame(minHeight: 44)
+            Button(WorkbenchText.t("新建下一条", "New caption")) { session.selectedClipID = nil; session.selectedClipIDs = []; text = ""; start = session.playhead; duration = 3 }.frame(minHeight: 44)
             Divider()
             MediaV2NumberField(title: WorkbenchText.t("全部字幕偏移", "Shift all captions"), value: $shift, suffix: "s")
             Button(WorkbenchText.t("应用时间偏移", "Apply time shift")) { do { try session.shiftCaptions(by: shift) } catch { session.diagnostic = error.localizedDescription } }.frame(minHeight: 44)
@@ -275,7 +274,10 @@ private struct MediaV2AudioTrackControls: View {
             MediaV2NumberField(title: WorkbenchText.t("音轨增益", "Track gain"), value: $volume, suffix: "×")
             Toggle(WorkbenchText.t("静音音轨", "Mute track"), isOn: $muted).frame(minHeight: 44)
             Button(WorkbenchText.t("应用音轨", "Apply track")) {
-                session.submit([.updateTrackFlags(id: track.id, expectedRevision: track.revision, name: name, isMuted: muted, isLocked: nil, volume: volume)])
+                session.submit { session in
+                    guard let current = session.document.trackGraph.track(track.id) else { return [] }
+                    return [.updateTrackFlags(id: current.id, expectedRevision: current.revision, name: name, isMuted: muted, isLocked: nil, volume: volume)]
+                }
             }.frame(minHeight: 44)
         }.disabled(track.isLocked || session.saving)
             .onChange(of: track.revision) { _, _ in volume = track.volume; muted = track.isMuted; name = track.name }
@@ -304,14 +306,16 @@ private struct MediaV2AudioClipControls: View {
             MediaV2NumberField(title: WorkbenchText.t("淡出", "Fade out"), value: $fadeOut, suffix: "s")
             Toggle(WorkbenchText.t("静音片段", "Mute clip"), isOn: $muted).frame(minHeight: 44)
             Button(WorkbenchText.t("应用音频片段", "Apply audio clip")) {
-                do {
-                    guard [volume, fadeIn, fadeOut, start].allSatisfy(\.isFinite), volume >= 0, fadeIn >= 0, fadeOut >= 0,
-                          fadeIn <= clip.timelineRange.durationSeconds, fadeOut <= clip.timelineRange.durationSeconds else { throw MediaV2CommandError.invalidInput }
-                    var next = clip; next.volume = volume; next.isMuted = muted
+                session.submit { session in
+                    guard let selected = session.document.trackGraph.clip(id: clip.id) else { return [] }
+                    let current = selected.clip
+                    guard [volume, fadeIn, fadeOut, start].allSatisfy(\.isFinite), volume >= 0, start >= 0, fadeIn >= 0, fadeOut >= 0,
+                          fadeIn <= current.timelineRange.durationSeconds, fadeOut <= current.timelineRange.durationSeconds else { throw MediaV2CommandError.invalidInput }
+                    var next = current; next.volume = volume; next.isMuted = muted
                     next.fadeIn = try MediaV2Session.time(fadeIn); next.fadeOut = try MediaV2Session.time(fadeOut)
-                    next.timelineRange = try MediaV2Session.range(start: start, duration: clip.timelineRange.durationSeconds)
-                    session.submit([.replaceClip(trackID: track.id, clipID: clip.id, expectedRevision: clip.revision, clip: next)])
-                } catch { session.diagnostic = error.localizedDescription }
+                    next.timelineRange = try MediaV2Session.range(start: start, duration: current.timelineRange.durationSeconds)
+                    return [.replaceClip(trackID: selected.track.id, clipID: next.id, expectedRevision: current.revision, clip: next)]
+                }
             }.frame(minHeight: 44)
         }.disabled(track.isLocked || session.saving)
             .onChange(of: clip.revision) { _, _ in

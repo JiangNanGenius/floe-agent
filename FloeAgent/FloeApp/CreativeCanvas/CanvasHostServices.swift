@@ -22,10 +22,53 @@ import FloeCanvasTemplates
     }
     static func edit(record: PersonalContentRecord, directory: URL, batch: CanvasEditBatch,
                      expectedRevision: Int64, requestID: UUID) async throws -> CanvasCommitReceipt {
-        // Framework body adaptation happens inside the shared edit engine;
-        // forwarding the original batch preserves its idempotent request hash.
-        return try await repository(record: record, directory: directory).commit(batch, canvasID: record.id,
+        let repository = try repository(record: record, directory: directory)
+        let snapshot = try await repository.load(canvasID: record.id)
+        let adapted = try assistantSafeBatch(batch, in: snapshot)
+        // Normalization is deterministic for both the initial call and an
+        // exact request-ID replay: the framework envelope stays an envelope
+        // after the text edit, so the retried batch hashes identically and
+        // the repository returns the original receipt without a second write.
+        return try await repository.commit(adapted, canvasID: record.id,
             expectedRevision: expectedRevision, requestID: requestID)
+    }
+
+    /// Assistant boundary for `studio.edit` on a canvas. Locking is a user
+    /// ownership gesture, and rich/framework cards keep their native media,
+    /// child project, shape and scene payload when the model rewrites text.
+    static func assistantSafeBatch(_ batch: CanvasEditBatch, in snapshot: CanvasSnapshot) throws -> CanvasEditBatch {
+        guard snapshot.pages.contains(where: { $0.id == batch.pageID }) else {
+            throw PersonalContentError.missingDocument
+        }
+        let nodes = Dictionary(uniqueKeysWithValues: (snapshot.pages.first { $0.id == batch.pageID }?.nodes ?? []).map { ($0.id, $0) })
+        var result = batch
+        result.operations = try batch.operations.map { operation in
+            switch operation {
+            case .setLocked:
+                throw FloeError.validationFailed(IDELanguageRunText.t(
+                    "助手不能锁定或解锁画布卡片，请在画布中手动操作。",
+                    "The assistant cannot lock or unlock canvas cards; change locks in the canvas editor."))
+            case .updateContent(let nodeID, let content):
+                guard let node = nodes[nodeID],
+                      case .unknown(let kind, _) = node.content,
+                      kind == CanvasFrameworkProjection.frameworkNodeKind else { return operation }
+                switch content {
+                case .text:
+                    return operation
+                case .markdown(let document, _), .code(_, let document), .formula(let document, _):
+                    return .updateContent(nodeID: nodeID, content: .text(document))
+                case .richText(let rich):
+                    return .updateContent(nodeID: nodeID, content: .text(rich.plainText))
+                default:
+                    throw FloeError.validationFailed(IDELanguageRunText.t(
+                        "此卡片包含原生媒体、子项目或图形，助手只能修改其文字说明，不能替换内容类型。",
+                        "This card holds native media, a child project or a shape; the assistant can edit its text caption only, not replace its content type."))
+                }
+            default:
+                return operation
+            }
+        }
+        return result
     }
     static func make(record: PersonalContentRecord, directory: URL, environment: AppEnvironment,
                      navigation: CanvasHostNavigation, repository: (any CanvasFrameworkRepository)? = nil,

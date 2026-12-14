@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-#if canImport(UIKit)
+#if canImport(UIKit) || os(macOS)
 import Foundation
 import Observation
 import FloeManufacturingCore
@@ -61,7 +61,9 @@ import FloeManufacturingCore
                         guard let self,self.generation == token,self.busy else { return };self.progress = max(self.progress,fraction)
                     }
                 }
-                guard let self,self.generation == token,!Task.isCancelled else { return }
+                guard let self,self.generation == token else { return }
+                try Task.checkCancellation()
+                try value.validate(for:self.project)
                 try self.install(value);self.busy = false;self.work = nil;self.runState = .completed;self.notice = L("虚拟主轴已准备好","Virtual spindles are ready")
             } catch {
                 guard let self,self.generation == token else { return };self.busy = false;self.work = nil;self.runState = Task.isCancelled ? .cancelled:.failed;self.report(error)
@@ -155,6 +157,9 @@ import FloeManufacturingCore
         if let artifact { try install(artifact);runState = .completed }
     }
     func export(input:Bool) throws -> URL {
+        guard !busy else { throw ManufacturingError.stale }
+        let lease = try operationLeaseProvider?()
+        defer { withExtendedLifetime(lease) {} }
         let url = directory.appendingPathComponent(input ? "virtual-machine-input.json" : "virtual-machine-result.json")
         if input { try project.validate();try ResearchArchive.saveInput(project,to:url) }
         else { guard let artifact,artifact.inputSHA256 == (try ResearchArchive.digest(project)) else { throw ManufacturingError.stale };try ResearchArchive.saveInput(artifact,to:url) }

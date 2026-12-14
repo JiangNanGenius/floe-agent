@@ -93,7 +93,7 @@ private nonisolated enum PrintHandoffGeometry: Sendable {
 /// Shared native entry for Files and CAD. Existing access owners supply the
 /// source; PersonalContentLibrary owns staging/promotion and recovery.
 @MainActor enum PrintProjectHandoff {
-    static let fileExtensions: Set<String> = ["stl", "obj", "step", "stp", "iges", "igs"]
+    static let fileExtensions: Set<String> = ["stl", "obj", "step", "stp", "iges", "igs", "3mf"]
     private static let reader = PrintSourceFileReader()
 
     static func workspaceRequest(center: WorkspaceCenter, path: String,
@@ -279,12 +279,42 @@ private nonisolated enum PrintHandoffGeometry: Sendable {
         return record
     }
 
+    /// Both existing plates and new CAD handoffs use the same validated file snapshot.
+    static func selectedFile(_ url: URL, limit: Int = 50_000_084) async throws -> Data {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        return try await reader.read(url, limit: limit).data
+    }
+
+    static func importedMesh(_ url: URL) async throws -> PrintMesh {
+        let bytes = try await selectedFile(url)
+        let format = url.pathExtension.lowercased()
+        let mesh: PrintMesh
+        if ["step", "stp", "iges", "igs"].contains(format) {
+            let staging = FileManager.default.temporaryDirectory.appendingPathComponent("print-import-" + UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: staging) }
+            mesh = try await convertedMesh(.file(bytes, url.lastPathComponent, 1), staging: staging)
+        } else {
+            mesh = try await meshFromFile(bytes, format: format)
+        }
+        return try await PrintInitialPlacement.prepare(mesh, sourceFrame: .fileCoordinatesZUp).mesh
+    }
+
+    private static func meshFromFile(_ bytes: Data, format: String) async throws -> PrintMesh {
+        let worker = Task.detached(priority: .userInitiated) {
+            try PrintProjectSession.readImportedModel(bytes, fileExtension: format)
+        }
+        return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+    }
+
     private static func convertedMesh(_ geometry: PrintHandoffGeometry, staging: URL) async throws -> PrintMesh {
         switch geometry {
         case .mesh(let mesh): return mesh
         case .file(let bytes, let name, let scale):
             let format = (name as NSString).pathExtension.lowercased()
             guard fileExtensions.contains(format), scale.isFinite, scale > 0, scale <= 1_000_000 else { throw PrintHandoffError.unsupported }
+            if format == "3mf" { return try await meshFromFile(bytes, format: format) }
             let token = MeshImportCancellation()
             return try await withTaskCancellationHandler {
                 let url = staging.appendingPathComponent(".print-import.floecad", isDirectory: true)
@@ -344,7 +374,7 @@ private nonisolated struct PrintSourceFileData: Sendable {
 /// The URL is supplied by an existing native owner/guard, never model input.
 private actor PrintSourceFileReader {
     nonisolated static let maximumBytes = 50_000_084
-    func read(_ url: URL) throws -> PrintSourceFileData {
+    func read(_ url: URL, limit: Int = PrintSourceFileReader.maximumBytes) throws -> PrintSourceFileData {
         try Task.checkCancellation()
         guard url.isFileURL else { throw PrintHandoffError.unsupported }
         let descriptor = Darwin.open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
@@ -352,13 +382,13 @@ private actor PrintSourceFileReader {
         defer { Darwin.close(descriptor) }
         var before = stat()
         guard fstat(descriptor, &before) == 0, (before.st_mode & S_IFMT) == S_IFREG,
-              before.st_size > 0, before.st_size <= Int64(Self.maximumBytes) else { throw PrintError.sizeLimit }
+              before.st_size > 0, before.st_size <= Int64(min(limit, Self.maximumBytes)) else { throw PrintError.sizeLimit }
         var bytes = Data(), buffer = [UInt8](repeating: 0, count: 64 * 1_024)
         while true {
             try Task.checkCancellation()
             let count = buffer.withUnsafeMutableBytes { Darwin.read(descriptor, $0.baseAddress!, $0.count) }
             if count < 0, errno == EINTR { continue }
-            guard count >= 0, count <= Self.maximumBytes - bytes.count else { throw PrintError.sizeLimit }
+            guard count >= 0, count <= min(limit, Self.maximumBytes) - bytes.count else { throw PrintError.sizeLimit }
             if count == 0 { break }
             bytes.append(contentsOf: buffer.prefix(count))
         }

@@ -128,6 +128,45 @@ public nonisolated enum CADSketchImportError: Error, LocalizedError, Sendable {
         } onCancel: { worker.cancel() }
     }
 
+    /// Promote a saved drawing into a separate, unpublished library staging
+    /// package. Preserve the native graph, including dimensions and constraints.
+    /// The source and its version history remain owned by the drawing.
+    static func createModelCopy(from source: CADLibrarySketchSource, at destination: URL,
+                                name: String) async throws {
+        guard source.sketches.contains(where: { $0.entityCount > $0.constructionCount }) else {
+            throw CADSketchImportError.emptySketch
+        }
+        try Task.checkCancellation()
+        let original = FileCADDocumentStore(packageURL: source.packageURL)
+        let project = try await Task.detached(priority: .userInitiated) {
+            try original.readWithoutRecovery()
+        }.value
+        try Task.checkCancellation()
+        guard original.revision == source.revision, original.contentSHA256 == source.contentSHA256,
+              original.schemaVersion == source.schemaVersion else { throw CADSketchImportError.sourceChanged }
+        guard project.formatVersion <= Project.currentFormatVersion, !project.hasOpaqueAssociations else {
+            throw CADSketchImportError.unsupportedSource
+        }
+        project.name = name
+        project.createdAt = Date()
+        project.modifiedAt = project.createdAt
+        project.folderID = nil
+        project.hasNamedVersions = false
+        let payload = try FileCADDocumentStore(packageURL: destination).makePayload(project)
+        let worker = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            try FileCADDocumentStore.createPackage(at: destination, payload: payload, overwrite: false)
+        }
+        try await withTaskCancellationHandler {
+            try await worker.value
+        } onCancel: { worker.cancel() }
+        try Task.checkCancellation()
+        let verified = try await readSketchLibrarySource(at: destination)
+        guard verified.sketches == source.sketches, verified.displayUnit == source.displayUnit else {
+            throw CADSketchImportError.resultNeedsReview
+        }
+    }
+
     /// The App re-resolves/leases its exact source record and compares a fresh
     /// saved source before calling this synchronous commit. Native coordinates
     /// are already mm regardless of the source/target display unit.

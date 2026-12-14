@@ -34,6 +34,130 @@ struct ChemistryResultWorkflowTests {
             Issue.record("A project-read permission was used as an export grant")
         } catch let error as ChemistryError { #expect(error == .unavailable("Export denied by the existing authorizer")) }
     }
+    @Test("Inert teaching reference saves, reopens with one title, searches read-only, locates assistant edits and exports a verified object file")
+    func teachingReferenceSaveReopenSearchLocateAndVerifiedObjectExport() async throws {
+        let environment = FloeAgentApp.liveEnvironment
+        try await environment.ensureDurableAutomationReady()
+        let conversation = UUID(), runID = UUID(), now = Date()
+        try await environment.conversationStore.saveConversation(.init(id:conversation,title:"Chemistry teaching reference",createdAt:now,updatedAt:now))
+        try await environment.conversationStore.setArchived(id:conversation,archived:true)
+        let workspace = try await SQLiteWorkspaceStore(database:environment.database).ensureWorkspace(conversationID:conversation,title:"Chemistry teaching reference")
+        let lease = try await environment.workspaceCenter.acquireTaskRoot(workspace,conversationID:conversation)
+        defer { lease.release(); try? FileManager.default.removeItem(at:lease.url) }
+        try await environment.runStore.saveRun(.init(id:runID,conversationID:conversation,state:"executing",goal:"Closed-loop chemistry reference",startedAt:now))
+        let names = StudioCoordinator.names
+        var context = ToolContext(runID:runID,toolCallID:"teaching-create",allowedToolNames:names,
+            workspaceRootURL:lease.url,cancellation:CancellationToken(),conversationID:conversation)
+        context.frozenEffectiveCatalogNames = names; context.approvalGrantID = UUID()
+        var originalID: UUID?
+        var readerConversation: UUID?
+        func cleanup() async {
+            if let originalID, let record = try? await PersonalContentService.shared.library().resolve(originalID).record {
+                try? await PersonalLibraryFileActions.delete(record,environment:environment)
+            }
+            try? await environment.conversationStore.deleteConversation(id:conversation)
+            if let readerConversation { try? await environment.conversationStore.deleteConversation(id:readerConversation) }
+            if let root = try? FloeArtifactStore.root() { try? FileManager.default.removeItem(at:root.appendingPathComponent("RunOutputs/"+runID.uuidString)) }
+        }
+        do {
+            let longTitle = "教学参考资料：常见缓冲体系与指示剂变色区间对照 / Buffer & Indicator Notes（长标题保存重开测试）"
+            let created = try parsed(try await invoke("studio.create",["kind":"chemistry","title":"初始化学资料"],context))
+            let record = try #require(created["record"] as? [String:Any]), id = try #require((record["id"] as? String).flatMap(UUID.init(uuidString:)))
+            originalID = id
+            let location = try await PersonalContentService.shared.library().resolve(id)
+            let session = try await ChemistryProjectSession.open(id:id,directory:location.url,environment:environment)
+            try await session.rename(title: longTitle)
+            #expect(try await session.projectForRead().title == longTitle)
+            #expect(try await PersonalContentService.shared.library().resolve(id).record.title == longTitle)
+            // Simulate the Space/Files wrapper rename path; refreshing must
+            // reconcile the native original instead of showing a stale title.
+            let wrapperTitle = longTitle + " · 已重命名"
+            try await PersonalContentService.shared.library().markChanged(id, title: wrapperTitle)
+            await session.refreshFromHost()
+            #expect(session.editor.project?.title == wrapperTitle)
+            #expect(try await session.projectForRead().title == wrapperTitle)
+            // Real assistant studio.read + studio.edit import an inert text
+            // reference and a document note, then locate the imported object.
+            context.toolCallID = "teaching-read-0"
+            let page0 = try parsed(try await invoke("studio.read",["projectID":id.uuidString],context))
+            #expect(page0["title"] as? String == wrapperTitle)
+            let revision0 = try #require(page0["revision"] as? String)
+            context.toolCallID = "teaching-import-note"
+            let importedOutput = try await invoke("studio.edit",["projectID":id.uuidString,"expectedRevision":revision0,
+                "operationsJSON":try json(["action":"importObject","title":"参考样品 A / 乙酸-乙酸钠（教学文本）","kind":"note","format":"text",
+                    "source":"惰性教学文本：乙酸 pKa 4.76，示例缓冲区间 3.76–5.76。"])],context)
+            #expect(importedOutput.exitStatus == 0)
+            let afterImport = try await session.projectForRead()
+            let noteObject = try #require(afterImport.objects.first(where: { $0.title.contains("参考样品 A") }))
+            #expect(session.editor.project?.revision == afterImport.revision)
+            #expect(session.editor.selectedID == noteObject.id)
+            let textRevision = afterImport.revision
+            context.toolCallID = "teaching-add-text"
+            _ = try await invoke("studio.edit",["projectID":id.uuidString,"expectedRevision":String(textRevision),
+                "operationsJSON":try json(["action":"addText","text":"教学备注：甲基橙变色范围 3.1–4.4，酚酞 8.2–10.0。仅作资料检索演示。"])],context)
+            let withText = try await session.projectForRead()
+            let block = try #require(withText.blocks.first(where: { $0.objectID == nil }))
+            #expect(session.editor.project?.revision == withText.revision)
+            #expect(session.editor.project?.blocks.first(where: { $0.id == block.id })?.text == block.text)
+            // Read-only reference search finds both the object and the note.
+            #expect(try await session.searchReference("乙酸").contains(where: { $0.kind == .object && $0.objectID == noteObject.id }))
+            #expect(try await session.searchReference("酚酞").contains(where: { $0.kind == .text && $0.id == block.id }))
+            // Typing schedules a debounced save; closing immediately must wait
+            // for the real in-flight write rather than failing spuriously.
+            session.editor.setText(block.id, text: "更新后的教学备注：甲基橙 3.1–4.4，酚酞 8.2–10.0。")
+            #expect(await session.flushForClose())
+            #expect(!session.editor.hasPendingEdits)
+            #expect(try await session.textBlock(block.id) == "更新后的教学备注：甲基橙 3.1–4.4，酚酞 8.2–10.0。")
+            let reopenedStore = try await ChemistryHostFactory.verifiedStore(id: id, directory: location.url)
+            let saved = try await reopenedStore.load(id)
+            #expect(saved.revision > withText.revision && saved.title == wrapperTitle)
+            #expect(saved.blocks.first(where: { $0.id == block.id })?.text == "更新后的教学备注：甲基橙 3.1–4.4，酚酞 8.2–10.0。")
+            // Real studio.chemistry object export publishes a verified file.
+            context.toolCallID = "teaching-export-object"
+            let exportArgs: [String:Any] = ["projectID":id.uuidString,"action":"export",
+                "inputJSON":try json(["objectID":noteObject.id.uuidString,"format":"text"])]
+            let exported = try await invoke("studio.chemistry",exportArgs,context)
+            #expect(exported.exitStatus == 0 && exported.outputFiles.count == 1)
+            let file = try #require(exported.outputFiles.first)
+            #expect(file.runID == runID && file.taskID == conversation && file.producerCallID == "teaching-export-object" && file.producerTool == "studio.chemistry")
+            #expect(!file.displayName.contains("/") && !file.displayName.contains(":") && file.displayName.hasSuffix(".text"))
+            guard case .verified(let url) = RunOutputSnapshotStore.verify(file) else { Issue.record("Exported object snapshot not verifiable"); return }
+            let bytes = try Data(contentsOf:url)
+            #expect(bytes.count == file.byteCount && StudioToolOutput.hash(bytes) == file.sha256)
+            #expect(String(decoding:bytes,as:UTF8.self).contains("pKa 4.76"))
+            let receipt = try parsed(exported)
+            #expect(receipt["projectID"] as? String == id.uuidString && receipt["title"] as? String == wrapperTitle)
+            #expect(try await invoke("studio.chemistry",exportArgs,context).outputFiles == exported.outputFiles)
+            // A read-only assistant task can read and locate the original but
+            // cannot edit it or invoke the mutating export path.
+            let readerID = UUID(), readerRun = UUID()
+            readerConversation = readerID
+            try await environment.conversationStore.saveConversation(.init(id:readerID,title:"Read-only chemistry reader",createdAt:now,updatedAt:now))
+            try await environment.runStore.saveRun(.init(id:readerRun,conversationID:readerID,state:"executing",goal:"Read only",startedAt:now))
+            try await environment.studioCoordinator.access.get().setUserSelectedWork(id,conversationID:readerID,editable:false)
+            var reader = context; reader.conversationID = readerID; reader.runID = readerRun; reader.toolCallID = "reader-chem-read"
+            let readOnlyPage = try parsed(try await invoke("studio.read",["projectID":id.uuidString],reader))
+            #expect(readOnlyPage["title"] as? String == wrapperTitle)
+            let readOnlyState = try JSONDecoder().decode(StudioChemistryContractSnapshot.self,
+                from: Data(try #require(readOnlyPage["contentJSON"] as? String).utf8))
+            #expect(readOnlyState.project.title == wrapperTitle)
+            #expect(readOnlyState.project.objects.contains(where: { $0.id == noteObject.id }))
+            reader.toolCallID = "reader-chem-history"
+            let history = try await invoke("studio.chemistry",["projectID":id.uuidString,"action":"history"],reader)
+            #expect(history.exitStatus == 0)
+            do {
+                _ = try await invoke("studio.chemistry",exportArgs,reader)
+                Issue.record("Read-only assistant exported through the editing-gated path")
+            } catch { }
+            do {
+                _ = try await invoke("studio.edit",["projectID":id.uuidString,"expectedRevision":readOnlyPage["revision"] as? String ?? "",
+                    "operationsJSON":try json(["action":"addText","text":"must not write"])],reader)
+                Issue.record("Read-only assistant edited the chemistry original")
+            } catch { }
+            await cleanup()
+        } catch { await cleanup(); throw error }
+    }
+
     @Test("The real registered native engine returns all samples, pages and exports actual CSV/JSON, then native statistics and saved Office outputs reuse those values")
     func realRegisteredSpectrumCSVStatisticsAndSavedPresentation() async throws {
         let environment = FloeAgentApp.liveEnvironment

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #if canImport(UIKit)
 import Foundation
+import SwiftUI
 import FloeCAD
 
 struct PersonalCADSketchSource: Sendable {
@@ -42,6 +43,38 @@ enum PersonalCADSketchImportIssue: Error, LocalizedError {
         return PersonalCADSketchSource(record: current.record, directory: current.url, native: native)
     }
 
+    static func promote(record: PersonalContentRecord, document: FloeCADDocument,
+                        service: PersonalContentService = .shared) async throws -> PersonalContentRecord {
+        try require2D(record)
+        let library = try await service.library()
+        let current = try await library.resolve(record.id)
+        try require2D(current.record)
+        guard !document.isClosed, !document.isReadOnly,
+              current.url.appendingPathComponent("Document.floecad").standardizedFileURL == document.url.standardizedFileURL
+        else { throw CADSketchImportError.sourceChanged }
+        let lease = try PersonalLibraryFileActions.acquireUse(id: record.id, directory: current.url, libraryRoot: library.root)
+        defer { lease.release() }
+        try Task.checkCancellation()
+        if document.hasUnsavedChanges {
+            let result = await document.save()
+            guard result.succeeded else { throw PersonalCADSketchImportIssue.saveSourceFirst }
+        }
+        let source = try await load(projectID: record.id, service: service)
+        guard source.directory == current.url, !document.isClosed, !document.hasUnsavedChanges,
+              source.native.revision == document.revision, source.native.contentSHA256 == document.contentSHA256 else {
+            throw CADSketchImportError.sourceChanged
+        }
+        let title = String(source.record.title.prefix(40)) + " · 3D"
+        return try await library.create(kind: .cad3D, title: title, in: source.record.folders) { directory, _ in
+            try await FloeCADDocument.createModelCopy(from: source.native,
+                at: directory.appendingPathComponent("Document.floecad"), name: title)
+            let checked = try await load(projectID: record.id, service: service)
+            guard checked.directory == source.directory, checked.native.revision == source.native.revision,
+                  checked.native.contentSHA256 == source.native.contentSHA256 else { throw CADSketchImportError.sourceChanged }
+            try Task.checkCancellation()
+        }
+    }
+
     static func append(_ source: PersonalCADSketchSource, sketchID: UUID,
                        to document: FloeCADDocument, context: CADSketchImportContext,
                        service: PersonalContentService = .shared) async throws -> CADSketchImportReceipt {
@@ -70,6 +103,56 @@ enum PersonalCADSketchImportIssue: Error, LocalizedError {
         try PersonalLibraryFileActions.requireAvailable(record.id)
         guard record.schemaVersion == 1, record.kind == .cad2D,
               !record.needsRecovery, record.deletedAt == nil else { throw PersonalContentError.invalidProject }
+    }
+}
+
+@MainActor struct PersonalCADPromoteEntry: ViewModifier {
+    let record: PersonalContentRecord
+    let document: FloeCADDocument
+    let onCreated: (PersonalContentRecord) -> Void
+    @State private var confirming = false
+    @State private var pending: Task<Void, Never>?
+    @State private var failure: String?
+    private var title: String { IDELanguageRunText.t("存为三维工程", "Save as 3D Project") }
+
+    func body(content: Content) -> some View {
+        content.toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button { confirming = true } label: {
+                    if pending != nil { ProgressView() }
+                    else { Label(title, systemImage: "cube") }
+                }
+                .disabled(pending != nil || document.isReadOnly)
+                .accessibilityLabel(title)
+                .accessibilityIdentifier("cad.2d.create3D")
+                .confirmationDialog(title, isPresented: $confirming, titleVisibility: .visible) {
+                    Button(IDELanguageRunText.t("创建并打开", "Create and Open")) { create() }
+                        .accessibilityIdentifier("cad.2d.confirm3D")
+                } message: {
+                    Text(IDELanguageRunText.t("保存当前图纸，在同一文件夹创建独立工程。草图、约束和尺寸可继续编辑。",
+                                              "Save this drawing and create a separate project in the same folder. Sketches, constraints and dimensions stay editable."))
+                }
+            }
+        }
+        .alert(title, isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+            Button(IDELanguageRunText.t("好", "OK"), role: .cancel) {}
+        } message: { Text(failure ?? "") }
+        .onDisappear { pending?.cancel(); pending = nil }
+        .onChange(of: record.id) { _, _ in pending?.cancel(); pending = nil; failure = nil; confirming = false }
+    }
+
+    private func create() {
+        guard pending == nil else { return }
+        pending = Task { @MainActor in
+            defer { if !Task.isCancelled { pending = nil } }
+            do {
+                let model = try await PersonalCADSketchImport.promote(record: record, document: document)
+                guard !Task.isCancelled, !document.isClosed else { return }
+                onCreated(model)
+            } catch {
+                if !Task.isCancelled { failure = error.localizedDescription }
+            }
+        }
     }
 }
 #endif

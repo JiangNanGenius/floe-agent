@@ -90,7 +90,7 @@ struct SpaceRootView: View {
     // The accepted Files preview filters the same directory. These choices
     // never create categories, move originals, or expose editor internals.
     private enum PersonalFileFilter: String, CaseIterable, Identifiable {
-        case all, document, drawing, video, building, cad
+        case all, document, drawing, video, building, cad, printing, manufacturing, electronics, geography, chemistry, biology, music, meeting, diagram, game
         var id: Self { self }
         var title: String {
             switch self {
@@ -99,6 +99,16 @@ struct SpaceRootView: View {
             case .drawing: IDELanguageRunText.t("绘画／图片", "Drawing / images")
             case .video: IDELanguageRunText.t("视频", "Video")
             case .building: PersonalContentKind.building.title
+            case .printing: PersonalContentKind.printing.title
+            case .manufacturing: PersonalContentKind.manufacturing.title
+            case .electronics: PersonalContentKind.electronics.title
+            case .geography: PersonalContentKind.geography.title
+            case .chemistry: PersonalContentKind.chemistry.title
+            case .biology: PersonalContentKind.biology.title
+            case .music: PersonalContentKind.music.title
+            case .meeting: PersonalContentKind.meeting.title
+            case .diagram: PersonalContentKind.diagram.title
+            case .game: PersonalContentKind.game.title
             case .cad: "CAD"
             }
         }
@@ -109,6 +119,16 @@ struct SpaceRootView: View {
             case .drawing: [.image, .drawing, .canvas].contains(kind)
             case .video: kind == .video
             case .building: kind == .building
+            case .printing: kind == .printing
+            case .manufacturing: kind == .manufacturing
+            case .electronics: kind == .electronics
+            case .geography: kind == .geography
+            case .chemistry: kind == .chemistry
+            case .biology: kind == .biology
+            case .music: kind == .music
+            case .meeting: kind == .meeting
+            case .diagram: kind == .diagram
+            case .game: kind == .game
             case .cad: [.cad2D, .cad3D].contains(kind)
             }
         }
@@ -508,6 +528,8 @@ struct SpaceRootView: View {
                 overviewEntry(kind.building.title, kind.building.systemImage, .create(.work(.building))),
                 overviewEntry(kind.cad2D.title, kind.cad2D.systemImage, .create(.work(.cad2D))),
                 overviewEntry(kind.cad3D.title, kind.cad3D.systemImage, .create(.work(.cad3D))),
+                overviewEntry(kind.printing.title, kind.printing.systemImage, .create(.work(.printing))),
+                overviewEntry(IDELanguageRunText.t("CAM 加工", "CAM"), kind.manufacturing.systemImage, .create(.work(.manufacturing))),
                 overviewEntry(kind.electronics.title, kind.electronics.systemImage, .create(.work(.electronics))),
                 overviewEntry(kind.geography.title, kind.geography.systemImage, .create(.work(.geography))),
                 overviewEntry(kind.diagram.title, kind.diagram.systemImage, .create(.work(.diagram)))
@@ -807,6 +829,12 @@ struct SpaceRootView: View {
                     }
                 } label: { Label("CAD", systemImage: "cube.transparent") }
                 .accessibilityIdentifier("space.new.cad")
+                Button(PersonalContentKind.printing.title, systemImage: PersonalContentKind.printing.systemImage) {
+                    requestCreation(.work(.printing))
+                }.accessibilityIdentifier("space.create.printing")
+                Button(IDELanguageRunText.t("CAM 加工", "CAM"), systemImage: PersonalContentKind.manufacturing.systemImage) {
+                    requestCreation(.work(.manufacturing))
+                }.accessibilityIdentifier("space.create.manufacturing")
                 ForEach([PersonalContentKind.building, .diagram, .music, .latex, .electronics, .geography], id: \.self) { kind in
                     Button(kind.title, systemImage: kind.systemImage) { requestCreation(.work(kind)) }
                         .accessibilityIdentifier("space.create." + kind.rawValue)

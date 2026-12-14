@@ -39,8 +39,14 @@ import FloeScoreKit
         let task = Task { @MainActor [self] in
             try await requireParent()
             let directory = MusicNotationPackage.notationRoot(root)
-            if !FileManager.default.fileExists(atPath: directory.path) {
+            let documentFile = directory.appendingPathComponent("Document.json")
+            if !FileManager.default.fileExists(atPath: documentFile.path) {
                 guard allowCreation else { throw PersonalContentError.missingDocument }
+                let existingIdentity = FileManager.default.fileExists(atPath: directory.path)
+                    ? try MusicNotationPackage.directoryIdentity(directory) : nil
+                if existingIdentity != nil, try !MusicNotationPackage.isVacantNotationDirectory(directory) {
+                    throw PersonalContentError.invalidProject
+                }
                 try await authorizeCreation?()
                 // Stage the original and binding together. Revocation/cancellation
                 // before the never-overwrite move cannot leave a half-created score.
@@ -54,7 +60,15 @@ import FloeScoreKit
                 _ = try MusicNotationPackage.readOriginal(root: staging, parentID: parentID)
                 guard identity == generation else { throw CancellationError() }
                 try await requireParent(); try await authorizeCreation?(); try Task.checkCancellation()
-                try FileManager.default.moveItem(at: stagedOriginal, to: directory)
+                guard !FileManager.default.fileExists(atPath: documentFile.path) else { throw PersonalContentError.changedDocument }
+                if let existingIdentity {
+                    // An interrupted first open may have created Notation/ (and its
+                    // lock) before Document.json was written. Adopt only that exact
+                    // still-empty directory; never overwrite an existing original.
+                    try MusicNotationPackage.recoverFirstOpen(from: stagedOriginal, to: directory, expected: existingIdentity)
+                } else {
+                    try FileManager.default.moveItem(at: stagedOriginal, to: directory)
+                }
             }
             // A partially created original is recoverable only under the exact
             // parent identity; no imported path or title can attach it elsewhere.

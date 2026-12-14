@@ -163,7 +163,7 @@
 	<key>NSHomeKitUsageDescription</key>
 	<string>Floe accesses your Home only when you enable Home tools and request an automation action.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Floe uses the local network to check for nearby devices on request and to sync selected conversations with devices you pair.</string>
+	<string>Floe uses the local network to find nearby devices, sync selected conversations with paired devices, send files to a print service you choose and check print progress.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Floe uses your location for directions, the location toolbox, weather, and nearby places. Active navigation uses precise location while your screen is locked. Wi-Fi diagnostics needs precise location to show the connected network and access point. Running tasks may use approximate location in the background.</string>
 	<key>NSMicrophoneUsageDescription</key>

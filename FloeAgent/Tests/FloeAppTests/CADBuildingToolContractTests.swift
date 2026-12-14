@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
 #if canImport(UIKit)
 import Foundation
+import CoreGraphics
 import Testing
 import FloeCore
+import FloeModels
 import FloeTools
 import FloeWorkbench
 import FloeSecurity
 import FloeCAD
+import FloeInteriorCore
+import FloeBuildingProject
+@testable import FloeBuildingEditor
 @testable import FloeAgentRuntime
 @testable import FloeApp
 
@@ -217,5 +222,218 @@ import FloeCAD
         }
     }
     #endif
+
+    // MARK: - Space building project closure (walls, finishes, drawings)
+
+    private func studioContext(conversation: UUID, run: UUID) -> ToolContext {
+        var value = ToolContext(runID: run, toolCallID: "building-closure",
+            allowedToolNames: StudioCoordinator.names, cancellation: CancellationToken(), conversationID: conversation)
+        value.frozenEffectiveCatalogNames = StudioCoordinator.names
+        return value
+    }
+
+    private func invokeStudio(_ name: String, _ args: [String: Any], template: ToolContext) async throws -> ToolExecutionOutput {
+        var value = template
+        value.executionToolName = name; value.toolCallID = "building-closure-" + UUID().uuidString
+        value.runtimeAuthority = nil; value.approvalGrantID = nil
+        let data = try JSONSerialization.data(withJSONObject: args)
+        let runner = try #require(ToolRunnerRegistry.shared.runner(named: name))
+        if runner.descriptor.isSideEffecting {
+            let approval = UUID(); value.approvalGrantID = approval
+            var call = try ToolCall(id: value.toolCallID!, toolName: name, argumentsJSON: data, scope: value.scope)
+            call.idempotencyKey = value.toolIdempotencyKey
+            let binding = value.runtimeAuthorityBinding(toolName: name, operation: "apply",
+                canonicalTarget: RuntimeAuthorityDigest.canonicalTarget(for: call, descriptor: runner.descriptor,
+                    workspaceRootURL: value.workspaceRootURL, stagedDocument: value.canvasStagedDocument, serviceStorePaths: value.serviceStorePaths),
+                baseRevision: RuntimeAuthorityDigest.baseRevision(in: data), payloadDigest: RuntimeAuthorityDigest.payloadDigest(data))
+            value.runtimeAuthority = await RuntimeAuthorityStore.shared.issue(.init(runID: binding.runID, taskID: binding.taskID,
+                environmentBinding: binding.environmentBinding, canonicalTarget: binding.canonicalTarget, toolName: binding.toolName,
+                operation: binding.operation, operationID: binding.operationID, idempotencyKey: binding.idempotencyKey,
+                baseRevision: binding.baseRevision, payloadDigest: binding.payloadDigest, approvalGrantID: approval))
+        }
+        return try await runner.execute(argumentsJSON: data, context: value)
+    }
+
+    private func studioObject(_ output: ToolExecutionOutput) throws -> [String: Any] {
+        let text = output.capturedOutput ?? output.summary
+        return try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+    }
+
+    private func jsonText(_ object: [String: Any]) throws -> String {
+        String(decoding: try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), as: UTF8.self)
+    }
+
+    private func studioWallSnapshot(id: UUID, template: ToolContext) async throws -> (BuildingWallSnapshot, String) {
+        let page = try studioObject(try await invokeStudio("studio.read",
+            ["projectID": id.uuidString, "limit": 12_000, "building": ["action": "walls"]], template: template))
+        let json = try #require(page["contentJSON"] as? String)
+        return (try JSONDecoder().decode(BuildingWallSnapshot.self, from: Data(json.utf8)), try #require(page["revision"] as? String))
+    }
+
+    @Test func spaceBuildingAssistantWallsFinishesSaveReopenAndDrawingOutput() async throws {
+        let environment = FloeAgentApp.liveEnvironment
+        try await environment.ensureDurableAutomationReady()
+        let record = try await PersonalContentService.shared.create(kind: .building, title: "Closure house " + UUID().uuidString.prefix(8))
+        let conversation = try await environment.studioCoordinator.assistant(for: record), run = UUID()
+        func cleanup() async {
+            try? await environment.conversationStore.deleteConversation(id: conversation)
+            if let current = try? await PersonalContentService.shared.library().resolve(record.id) {
+                try? await PersonalLibraryFileActions.deleteFromFiles(.work(current.record), usingTrash: false, environment: environment)
+            }
+        }
+        do {
+            try await environment.runStore.saveRun(.init(id: run, conversationID: conversation, state: "executing",
+                goal: "Building closure", startedAt: Date()))
+            let context = studioContext(conversation: conversation, run: run)
+
+            let (initial, revision0) = try await studioWallSnapshot(id: record.id, template: context)
+            let storeyID = try #require(initial.storeys.first?.id)
+            let (blankAgain, sameRevision) = try await studioWallSnapshot(id: record.id, template: context)
+            #expect(blankAgain.storeys == initial.storeys && blankAgain.walls.isEmpty)
+            #expect(sameRevision == revision0 && blankAgain.changeCount == initial.changeCount)
+            #expect(initial.finishCatalog.contains { $0.id == "wood-oak" && $0.nameZH == "橡木饰面" })
+
+            let added = try studioObject(try await invokeStudio("studio.edit", [
+                "projectID": record.id.uuidString, "expectedRevision": revision0,
+                "operationsJSON": try jsonText(["action": "addWall", "name": "North wall",
+                    "a": [0, 0], "b": [5000, 0], "thicknessMM": 240, "heightMM": 3000, "storeyID": storeyID.uuidString,
+                    "expectedChangeCount": initial.changeCount, "expectedWallRevision": initial.wallRevision])
+            ], template: context))
+            #expect(added["result"] as? String == "wallAdded" && added["saveScope"] as? String == "publishedOriginal")
+            let afterAdd = try await studioWallSnapshot(id: record.id, template: context)
+            let firstWall = try #require(afterAdd.0.walls.first { $0.name == "North wall" })
+            #expect(firstWall.storeyID == storeyID)
+            let wallID = firstWall.id
+
+            var current = afterAdd
+            for (side, finish) in [("left", "wood-oak"), ("right", "paint-white")] {
+                let receipt = try studioObject(try await invokeStudio("studio.edit", [
+                    "projectID": record.id.uuidString, "expectedRevision": current.1,
+                    "operationsJSON": try jsonText(["action": "setWallFinish", "wallID": wallID.uuidString,
+                        "side": side, "finishID": finish, "expectedChangeCount": current.0.changeCount,
+                        "expectedWallRevision": current.0.wallRevision])
+                ], template: context))
+                #expect(receipt["result"] as? String == "wallFinishSet")
+                current = try await studioWallSnapshot(id: record.id, template: context)
+            }
+
+            for format in ["pdf", "dxf"] {
+                let exported = try await invokeStudio("studio.edit", [
+                    "projectID": record.id.uuidString, "expectedRevision": current.1,
+                    "operationsJSON": try jsonText(["action": "exportExchange", "format": format,
+                        "scope": "storey", "storeyID": storeyID.uuidString, "title": "NorthPlan"])
+                ], template: context)
+                let receipt = try studioObject(exported)
+                #expect(receipt["result"] as? String == "exchangeFileSaved")
+                let file = try #require(exported.outputFiles.first)
+                guard case .verified(let snapshot) = RunOutputSnapshotStore.verify(file) else {
+                    Issue.record("Assistant building plan export was not a verifiable run output"); continue
+                }
+                let bytes = try Data(contentsOf: snapshot)
+                if format == "pdf" {
+                    #expect(CGPDFDocument(try #require(CGDataProvider(data: bytes as CFData)))?.numberOfPages == 1)
+                } else {
+                    let dxf = String(decoding: bytes, as: UTF8.self)
+                    #expect(dxf.contains("\nENTITIES\n") && dxf.contains("North"))
+                }
+            }
+
+            let location = try await PersonalContentService.shared.library().resolve(record.id)
+            let reopened = try await BuildingEditorProjectSession.open(
+                at: BuildingProjectSpaceOriginal.projectURL(directory: location.url),
+                assetLibraryDirectory: BuildingProjectSpaceOriginal.assetLibraryURL(directory: location.url),
+                spaceRecordID: record.id)
+            do {
+                let snapshot = try reopened.wallSnapshot()
+                let wall = try #require(snapshot.walls.first { $0.id == wallID })
+                #expect(wall.leftFinishID == "wood-oak" && wall.rightFinishID == "paint-white")
+                #expect(wall.leftFinishName == "Oak veneer" && wall.rightFinishName == "White paint")
+                #expect(snapshot.wallRevision == current.0.wallRevision && !reopened.hasUnpublishedChanges)
+                try await reopened.close(discardWorkingCopy: true)
+            } catch { try? await reopened.close(discardWorkingCopy: false); throw error }
+        } catch { await cleanup(); throw error }
+        await cleanup()
+    }
+
+    @Test func wallUndoRedoRestoresGeometryAndFinishesAndPrunesExternalDeletions() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("BuildingWallUndo-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let project = root.appendingPathComponent("Project.floebuilding", isDirectory: true)
+        let session = try await BuildingEditorProjectSession.create(at: project, name: "Wall undo", assetLibraryDirectory: root.appendingPathComponent("Library"))
+        do {
+            let tool = session.assistantContext()
+            var state = try tool.wallSnapshot()
+            let floor = try #require(state.storeys.first?.id)
+            #expect(!session.hasUnpublishedChanges)
+            let added = try await tool.applyWallCommand(.addWall(storeyID: nil, a: [0, 0], b: [4000, 0],
+                thicknessMM: 200, heightMM: 2800, name: "Undo wall"),
+                expectedChangeCount: state.changeCount, expectedWallRevision: state.wallRevision)
+            let wallID = try #require(added.wallID)
+            state = try tool.wallSnapshot()
+            _ = try await tool.applyWallCommand(.setFinish(wallID: wallID, side: .left, finishID: "wood-walnut"),
+                expectedChangeCount: state.changeCount, expectedWallRevision: state.wallRevision)
+            state = try tool.wallSnapshot()
+            _ = try await tool.applyWallCommand(.setFinish(wallID: wallID, side: .right, finishID: "tile-ceramic"),
+                expectedChangeCount: state.changeCount, expectedWallRevision: state.wallRevision)
+
+            func step(_ undo: Bool) throws -> BuildingWallSnapshot {
+                let live = try tool.wallSnapshot()
+                if undo { _ = try session.undoWallChange(expectedChangeCount: live.changeCount, expectedWallRevision: live.wallRevision) }
+                else { _ = try session.redoWallChange(expectedChangeCount: live.changeCount, expectedWallRevision: live.wallRevision) }
+                return try tool.wallSnapshot()
+            }
+            // Undo right finish, undo left finish, then undo the wall itself.
+            #expect(try step(true).walls.first?.rightFinishID == nil)
+            #expect(try step(true).walls.first?.leftFinishID == nil)
+            let undoneGeometry = try step(true)
+            #expect(undoneGeometry.walls.isEmpty && session.state.wallFinishes.isEmpty)
+            #expect(undoneGeometry.storeys.map(\.id) == [floor])
+            #expect(try session.cad.building()?.storeys.map(\.id) == [floor])
+            #expect(session.cad.manifest.building?.storeyIDs == [floor])
+            #expect(try session.cad.building()?.elements.isEmpty == true)
+            #expect(session.cad.manifest.building?.elementIDs.isEmpty == true)
+
+            // Redo wall, left finish and right finish; the monotonic native
+            // changeCount must not be mistaken for a rewound counter.
+            let restored = try step(false)
+            #expect(restored.changeCount > undoneGeometry.changeCount)
+            #expect(restored.walls.count == 1 && restored.walls.first?.id == wallID)
+            #expect(restored.walls.first?.storeyID == floor && session.state.wallFinishes.isEmpty)
+            #expect(session.cad.manifest.building?.elementIDs == [wallID])
+            #expect(try step(false).walls.first?.leftFinishID == "wood-walnut")
+            let redone = try step(false)
+            #expect(redone.walls.first?.rightFinishID == "tile-ceramic")
+            #expect(redone.walls.first?.leftFinishID == "wood-walnut")
+            #expect(try step(true).walls.first?.rightFinishID == nil)
+            #expect(try step(false).walls == redone.walls)
+
+            let (directory, receipt) = try await tool.exportFloorPlan(storeyID: nil, format: .pdf)
+            #expect(receipt.files.map(\.format).sorted() == ["csv", "pdf"])
+            let schedule = try String(contentsOf: directory.appendingPathComponent("WallFinishes.csv"), encoding: .utf8)
+            #expect(schedule.contains(wallID.uuidString) && schedule.contains("胡桃木饰面") && schedule.contains("Walnut veneer"))
+            #expect(schedule.contains("陶瓷墙砖") && schedule.contains("Ceramic tile"))
+            try await session.checkpoint()
+            #expect(!session.hasUnpublishedChanges)
+
+            // Delete the wall through the native CAD session rather than the
+            // wall editor; checkpoint must prune its finish row instead of
+            // accumulating an orphan that eventually blocks saving.
+            var model = try #require(try session.cad.building())
+            model.elements.removeAll { $0.id == wallID }
+            _ = try await session.cad.applyBuilding(model, expectedChangeCount: session.nativeDocument.buildingChangeCount)
+            _ = try session.wallSnapshot()
+            try await session.checkpoint()
+            #expect(session.state.wallFinishes.isEmpty)
+            try await session.close()
+
+            let reopened = try await BuildingEditorProjectSession.open(at: project, assetLibraryDirectory: root.appendingPathComponent("Library"))
+            #expect(try reopened.wallSnapshot().walls.isEmpty && reopened.state.wallFinishes.isEmpty)
+            let delivery = try #require(reopened.deliveries)
+            delivery.reload(); await delivery.waitForIdle()
+            #expect(delivery.errorDetails == nil && delivery.records.contains { $0.id.uuidString.lowercased() == directory.lastPathComponent })
+            try await reopened.close()
+        } catch { if !session.closed { try? await session.close(discardWorkingCopy: false) }; throw error }
+    }
 }
 #endif

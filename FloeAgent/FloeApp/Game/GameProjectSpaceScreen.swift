@@ -122,7 +122,10 @@ struct GameProjectSpaceScreen: View {
             .onChange(of: showingAssistant) { _, visible in
                 if !visible { engineQuestion = nil }
             }
-            .fullScreenCover(isPresented: $showingQuickEdit) {
+            .fullScreenCover(isPresented: $showingQuickEdit, onDismiss: {
+                guard let session else { return }
+                Task { await refresh(session) }
+            }) {
                 if let session {
                     GameProjectQuickEditScreen(session: session)
                         .environmentObject(environment)
@@ -213,9 +216,15 @@ struct GameProjectSpaceScreen: View {
                         })
                 }
             }
-            .fullScreenCover(item: $ideRequestBox) { box in
+            .fullScreenCover(item: $ideRequestBox, onDismiss: {
+                guard let session else { return }
+                Task { await refresh(session) }
+            }) { box in
                 GameProjectIDEPresentation(request: box.request, session: session,
-                    environment: environment)
+                    environment: environment, onSaved: {
+                        guard let session else { return }
+                        Task { await refresh(session) }
+                    })
             }
             .confirmationDialog(
                 IDELanguageRunText.t("手动使用这个引擎？", "Use this engine manually?"),
@@ -780,8 +789,12 @@ struct GameProjectSpaceScreen: View {
     }
 
     private func refresh(_ session: GameWorkspaceSession) async {
+        guard !session.project.isClosed else { return }
         do { try await session.project.refresh(allowRecognitionFailure: true) }
-        catch { self.error = error.localizedDescription }
+        catch is CancellationError {}
+        catch {
+            if !session.project.isClosed { self.error = error.localizedDescription }
+        }
     }
 
     private func load() async {
@@ -1339,6 +1352,7 @@ struct GameProjectIDEPresentation: View {
     let request: GameIDEOpenRequest
     let session: GameWorkspaceSession?
     let environment: AppEnvironment
+    var onSaved: () -> Void = {}
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -1350,7 +1364,7 @@ struct GameProjectIDEPresentation: View {
                     == request.workspace.rootURL.pathComponents {
                     WorkspaceIDEView(initialRelativePath: initialPath, center: session.center,
                         initialSidebarMode: initialSidebar, projectRunExtension: nil,
-                        onSaved: {})
+                        onSaved: onSaved)
                         .environmentObject(environment)
                 } else {
                     ContentUnavailableView {
@@ -1428,6 +1442,9 @@ struct GameProjectHistoryScreen: View {
         loading = true
         defer { loading = false }
         do {
+            // Adopt IDE/workspace saves first so history reads the current
+            // head instead of failing on the overview's cached revision.
+            try await session.project.refresh(allowRecognitionFailure: true)
             let context = try session.project.context
             let docs = GameProjectDocumentService(repository: session.project.repository)
             revisions = try await docs.history(context, limit: 64)

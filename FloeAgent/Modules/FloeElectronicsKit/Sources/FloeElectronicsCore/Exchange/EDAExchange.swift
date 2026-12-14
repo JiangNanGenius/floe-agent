@@ -69,7 +69,7 @@ public enum EDAExchange {
         case .bom:
             guard project.variants.contains(variant) else{throw EDAError.missing("assembly variant")}
             var rows=[["Reference","Value","Footprint","Manufacturer","PartNumber","Variant"]]
-            for item in project.components.sorted(by:{$0.reference.localizedStandardCompare($1.reference) == .orderedAscending}) where !item.excludedVariants.contains(variant){
+            for item in project.components.sorted(by:{referenceLess($0.reference,$0.id,$1.reference,$1.id)}) where !item.excludedVariants.contains(variant){
                 guard !cancelled() else{throw EDAError.cancelled}
                 rows.append([item.reference,item.value,project.footprints.first{$0.id==item.footprintID}?.name ?? "",item.fields["Manufacturer"] ?? "",item.fields["PartNumber"] ?? "",variant])
             }
@@ -79,7 +79,7 @@ public enum EDAExchange {
             guard let board else{throw EDAError.missing("board")}
             guard project.variants.contains(variant) else{throw EDAError.missing("assembly variant")}
             var rows=[["Reference","Value","Footprint","X_mm","Y_mm","Rotation_deg","Side"]]
-            for item in board.footprints.sorted(by:{$0.reference<$1.reference}){
+            for item in board.footprints.sorted(by:{referenceLess($0.reference,$0.id,$1.reference,$1.id)}){
                 guard !cancelled() else{throw EDAError.cancelled}
                 if let id=item.componentID,project.components.first(where:{$0.id==id})?.excludedVariants.contains(variant)==true{continue}
                 rows.append([item.reference,item.value,project.footprints.first{$0.id==item.definitionID}?.name ?? "",number(item.position.x),number(item.position.y),number(item.angle),item.side=="B.Cu" ? "bottom":"top"])
@@ -99,6 +99,14 @@ public enum EDAExchange {
         return .init(projectID:project.id,revision:project.revision,files:files,limitations:limitations)
     }
     private static func number(_ value:Double)->String{String(format:"%.6f",locale:Locale(identifier:"en_US_POSIX"),value)}
+    /// Locale-independent natural reference order (R2 before R10), shared by
+    /// BOM and placement CSVs, with deterministic case/UUID tie-breakers.
+    private static func referenceLess(_ a:String,_ aID:UUID,_ b:String,_ bID:UUID)->Bool {
+        let order=a.compare(b,options:[.numeric,.caseInsensitive],range:nil,locale:Locale(identifier:"en_US_POSIX"))
+        if order != .orderedSame { return order == .orderedAscending }
+        if a != b { return a < b }
+        return aID.uuidString < bID.uuidString
+    }
     private static func xml(_ value:String)->String {value.replacingOccurrences(of:"&",with:"&amp;").replacingOccurrences(of:"<",with:"&lt;").replacingOccurrences(of:">",with:"&gt;").replacingOccurrences(of:"\"",with:"&quot;").replacingOccurrences(of:"'",with:"&apos;")}
     private static func csv(_ rows:[[String]],numericColumns:Set<Int>=[])->String {
         rows.enumerated().map{rowIndex,row in row.enumerated().map { column,raw in

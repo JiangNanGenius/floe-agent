@@ -439,7 +439,10 @@ public final class CADParameterService {
         } else { exactSweepBodies = [] }
 
         if case let .pattern(_, spec) = edited {
-            document.session.editPatternFeature(featureID, spec: spec)
+            guard document.session.editPatternFeature(featureID, spec: spec) else {
+                return Self.rebuildRejection(document)
+                    ?? Self.fail("rebuild_failed", "Check pattern parameters. The previous model was kept.")
+            }
         } else {
             // The undo entry a user actually sees must name the operation.
             // "Edit Feature" stays the shared editor default; hole edits are

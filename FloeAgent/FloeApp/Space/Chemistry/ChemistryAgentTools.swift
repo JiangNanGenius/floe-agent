@@ -52,16 +52,18 @@ nonisolated struct ChemistryRunReceipt: Encodable, Sendable {
     let engineVersion: String
     let status: ChemistryRunStatus
     let error: String?
+    let title: String
     let result: ChemistryHostJSON
     let resultComplete: Bool
     let resultSHA256: String?
     let resultBytes: Int?
     let resultFields: [ChemistryResultData.Field]
     let openURL: String
-    init(projectID: UUID, run: ChemistryRun) throws {
+    init(projectID: UUID, run: ChemistryRun, projectTitle: String? = nil) throws {
         self.projectID = projectID; runID = run.id; objectID = run.input.id; inputRevision = run.input.revision
         inputDigest = run.inputDigest; method = run.method; environmentID = run.environmentID
         engineVersion = run.engineVersion; status = run.status; error = run.error
+        title = projectTitle ?? run.input.title
         if let value = run.result {
             let snapshot = try ChemistryResultData.snapshot(value)
             result = snapshot.preview; resultComplete = snapshot.complete
@@ -106,18 +108,19 @@ struct ChemistryStudioState: Encodable {
 extension ChemistryProjectSession {
     func applyAgentEdit(_ command: ChemistryHostEdit, expectedRevision: UInt64) async throws {
         try await requireReadyForAgentEdit(expectedRevision: expectedRevision)
+        var locatedObjectID: UUID?
         switch command.action {
         case .importObject:
             guard let title = command.title, let format = command.format, let source = command.source else { throw PersonalContentError.invalidProject }
-            _ = try await service.importObject(projectID, title: title, kind: command.kind ?? .molecule,
-                format: format, source: source, deferPreparation: command.deferPreparation ?? false)
+            locatedObjectID = try await service.importObject(projectID, title: title, kind: command.kind ?? .molecule,
+                format: format, source: source, deferPreparation: command.deferPreparation ?? false).id
         case .replaceObject:
             guard let objectID = command.objectID, let revision = command.expectedObjectRevision,
                   let format = command.format, let source = command.source else { throw PersonalContentError.invalidProject }
-            _ = try await service.replaceObject(projectID, objectID: objectID, expectedObjectRevision: revision, format: format, source: source)
+            locatedObjectID = try await service.replaceObject(projectID, objectID: objectID, expectedObjectRevision: revision, format: format, source: source).id
         case .editObject:
             guard let objectID = command.objectID, let revision = command.expectedObjectRevision, let edits = command.edits else { throw PersonalContentError.invalidProject }
-            _ = try await service.editObject(projectID, objectID: objectID, expectedObjectRevision: revision, edits: edits)
+            locatedObjectID = try await service.editObject(projectID, objectID: objectID, expectedObjectRevision: revision, edits: edits).id
         case .addText:
             guard let text = command.text else { throw PersonalContentError.invalidProject }
             _ = try await service.addText(projectID, text: text)
@@ -136,6 +139,7 @@ extension ChemistryProjectSession {
             _ = try await service.restore(revision, expectedRevision: expectedRevision)
         }
         await refreshFromHost()
+        if let locatedObjectID { locateObject(locatedObjectID) }
     }
     private func validatePreparedResult(_ run: ChemistryRun, context: ToolContext) async throws {
         try context.cancellation.throwIfCancelled(); try Task.checkCancellation()
@@ -193,7 +197,7 @@ extension ChemistryProjectSession {
                 sourceSHA256: preview.key.sourceDigest, origin: preview.origin.rawValue,
                 atomCount: preview.atomCount, bondCount: preview.bondCount,
                 optimizationStatus: preview.optimizationStatus,
-                openURL: "floe://work/" + projectID.uuidString.lowercased()))
+                openURL: "floe://work/" + projectID.uuidString.lowercased(), title: project.title))
         case "history":
             let offset = input.offset ?? 0, limit = input.limit ?? 50
             guard offset >= 0, (1...200).contains(limit) else { throw PersonalContentError.invalidProject }
@@ -268,25 +272,17 @@ extension ChemistryProjectSession {
             guard let runID = input.runID, let revision = input.expectedObjectRevision else { throw PersonalContentError.invalidProject }
             let object = try await service.apply(projectID, runID: runID, expectedObjectRevision: revision)
             await refreshFromHost()
-            return try StudioToolOutput.make(ChemistryObjectReceipt(projectID: projectID, objectID: object.id, revision: object.revision, format: object.format))
+            locateObject(object.id)
+            return try StudioToolOutput.make(ChemistryObjectReceipt(projectID: projectID, objectID: object.id, title: project.title, revision: object.revision, format: object.format))
         case "export":
             if let runID = input.runID {
                 guard input.objectID == nil, let run = project.runs.first(where: { $0.id == runID }) else { throw PersonalContentError.invalidProject }
                 return try await exportSavedResult(run, input: input, context: context)
             }
-            guard let objectID = input.objectID, let format = input.format,
-                  format.range(of: "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$", options: .regularExpression) != nil else { throw PersonalContentError.invalidProject }
-            let source = try await service.export(projectID, objectID: objectID, format: format)
-            let bytes = Data(source.utf8)
-            guard !bytes.isEmpty, bytes.count <= 64 * 1_024 * 1_024 else { throw PersonalContentError.invalidProject }
-            let exports = root.appendingPathComponent("Exports", isDirectory: true)
-            guard exports.resolvingSymlinksInPath().path.hasPrefix(root.resolvingSymlinksInPath().path + "/") else { throw PersonalContentError.outsideLibrary }
-            try FileManager.default.createDirectory(at: exports, withIntermediateDirectories: true)
-            let file = exports.appendingPathComponent("chemical-" + UUID().uuidString.lowercased()).appendingPathExtension(format.lowercased())
-            try context.cancellation.throwIfCancelled(); try Task.checkCancellation()
-            try bytes.write(to: file, options: .atomic)
-            return try StudioToolOutput.make(ChemistryExportReceipt(projectID: projectID, fileName: file.lastPathComponent,
-                bytes: bytes.count, sha256: ChemistryProjectStore.digest(bytes), openURL: "floe://work/" + projectID.uuidString.lowercased()))
+            guard input.runID == nil, let objectID = input.objectID, let format = input.format,
+                  format.range(of: "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$", options: .regularExpression) != nil,
+                  let object = project.objects.first(where: { $0.id == objectID }) else { throw PersonalContentError.invalidProject }
+            return try await exportObject(object, projectTitle: project.title, format: format.lowercased(), context: context)
         default: throw PersonalContentError.invalidProject
         }
     }
@@ -309,15 +305,25 @@ struct ChemistryPreviewReceipt: Encodable {
     let bondCount: Int
     let optimizationStatus: String?
     let openURL: String
+    var title: String? = nil
 }
 struct ChemistryHistoryPage: Encodable { let projectID: UUID; let revisions: [ChemistryRevision]; let nextOffset: Int? }
-struct ChemistryObjectReceipt: Encodable { let projectID: UUID; let objectID: UUID; let revision: UInt64; let format: String }
-struct ChemistryExportReceipt: Encodable { let projectID: UUID; let fileName: String; let bytes: Int; let sha256: String; let openURL: String }
+struct ChemistryObjectReceipt: Encodable { let projectID: UUID; let objectID: UUID; let title: String; let revision: UInt64; let format: String }
+struct ChemistryExportReceipt: Encodable {
+    let projectID: UUID
+    let objectID: UUID
+    let title: String
+    let revision: UInt64
+    let fileName: String
+    let bytes: Int
+    let sha256: String
+    let openURL: String
+}
 
 struct StudioChemistryTool: AgentTool {
     struct Arguments: Decodable, Sendable { let projectID: UUID; let action: String; let inputJSON: String? }
     static let name = "studio.chemistry"
-    static let toolDescription = "Use the actual chemistry original and fixed on-device engine. Read studio.read first for project/object revisions and methods. actions: capabilities, history, preview3D, calculate, status, result, cancel, apply, export. preview3D takes objectID and expectedObjectRevision, uses stored coordinates or generates a local preview, and preserves the original drawing. Its receipt identifies the source revision, origin, atom and bond counts. calculate inputJSON requires objectID, expectedObjectRevision, method, optional options/environmentID (native.local only). status/cancel use runID. calculate/status include complete small results or explicit resultComplete=false plus resultFields/resultSHA256; result reads runID+optional exact resultKey/offset/limit (1...1000), with expectedResultSHA256 required for continuation. apply uses runID+expectedObjectRevision and refuses stale structures. export uses objectID+format for the original, or runID+format=json for the complete saved successful result, or runID+format=csv+resultKey for a real numeric table and a provenance sidecar. Result exports return verified run-owned outputFiles; no strings/nested CSV coercion or new calculation. Failed/cancelled calculations retain their actual status and never masquerade as success. External jobs are handled by the separately configured environment adapter, never by this tool."
+    static let toolDescription = "Use the actual chemistry original and fixed on-device engine. Read studio.read first for project/object/block/run IDs, revisions and methods; read-only questions use studio.read without modifying the original. actions: capabilities, history, preview3D, calculate, status, result, cancel, apply, export. preview3D takes objectID and expectedObjectRevision, uses stored coordinates or generates a local preview, and preserves the original drawing. Its receipt identifies the source revision, origin, atom and bond counts. calculate inputJSON requires objectID, expectedObjectRevision, method, optional options/environmentID (native.local only). status/cancel use runID. calculate/status include complete small results or explicit resultComplete=false plus resultFields/resultSHA256; result reads runID+optional exact resultKey/offset/limit (1...1000), with expectedResultSHA256 required for continuation. apply uses runID+expectedObjectRevision and refuses stale structures. export uses objectID+format for the saved original object, or runID+format=json for the complete saved successful result, or runID+format=csv+resultKey for a real numeric table and a provenance sidecar. Both object and result exports return verified run-owned outputFiles; no strings/nested CSV coercion or new calculation. Failed/cancelled calculations retain their actual status and never masquerade as success. External jobs are handled by the separately configured environment adapter, never by this tool."
     static let parametersJSON = #"{"type":"object","properties":{"projectID":{"type":"string","format":"uuid"},"action":{"type":"string","enum":["capabilities","history","preview3D","calculate","status","result","cancel","apply","export"]},"inputJSON":{"type":"string","maxLength":262144}},"required":["projectID","action"],"additionalProperties":false}"#
     static let riskLabels: Set<RiskLabel> = [.persistsPersonalData]
     static let isSideEffecting = true

@@ -21,8 +21,7 @@ public enum ResearchArchive {
                                 inputSHA256:try digest(input),outputSHA256:try digest(output))
         let data = try ManufacturingStudy.encoder.encode(envelope)
         guard data.count <= byteLimit else { throw ManufacturingError.archive("research document byte budget") }
-        try FileManager.default.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true)
-        try data.write(to:url,options:.atomic)
+        try ManufacturingArchive.writeVerified(data, to: url, limit: byteLimit)
     }
     public static func open<Input:Codable,Output:Codable>(_ url:URL,input:Input.Type,output:Output.Type,family:Family,
                                                         validate:(Input,Output)throws->Void) throws -> (Input,Output) {
@@ -45,8 +44,7 @@ public enum ResearchArchive {
     public static func saveInput<Input:Encodable>(_ input:Input,to url:URL) throws {
         let data = try ManufacturingStudy.encoder.encode(input)
         guard data.count <= byteLimit else { throw ManufacturingError.archive("research input byte budget") }
-        try FileManager.default.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true)
-        try data.write(to:url,options:.atomic)
+        try ManufacturingArchive.writeVerified(data, to: url, limit: byteLimit)
     }
     public static func openInput<Input:Decodable>(_ url:URL,as type:Input.Type) throws -> Input {
         try JSONDecoder().decode(type,from:read(url))

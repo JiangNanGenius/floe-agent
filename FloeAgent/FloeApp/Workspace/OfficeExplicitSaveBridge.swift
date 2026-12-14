@@ -12,6 +12,7 @@ final class OfficeExplicitSaveBridge: NSObject, WKScriptMessageHandler {
     private weak var webView: WKWebView?
     private var save: (@MainActor () async -> Bool)?
     private var pending = false
+    private var saveAgain = false
     /// The engine's own accepted content-change EDGE (`.uno:ModifiedStatus`
     /// transitioning clean -> modified). This is the runtime dirty signal the
     /// session's autosave coordinator debounces on; it is a schedule/recheck
@@ -42,6 +43,8 @@ final class OfficeExplicitSaveBridge: NSObject, WKScriptMessageHandler {
         content?.removeScriptMessageHandler(forName: Self.dirtyHandler)
         save = nil
         onDocumentModified = nil
+        pending = false
+        saveAgain = false
         webView = nil
     }
 
@@ -57,12 +60,24 @@ final class OfficeExplicitSaveBridge: NSObject, WKScriptMessageHandler {
             onDocumentModified?()
             return
         }
-        guard !pending, message.name == Self.handler, body == "save", let save else { return }
+        guard message.name == Self.handler, body == "save", let save else { return }
+        if pending {
+            // A Save request that lands while the previous explicit commit is
+            // still running is coalesced into ONE bounded follow-up pass, never
+            // dropped and never run concurrently with the active save.
+            saveAgain = true
+            return
+        }
         pending = true
         Task { @MainActor [weak self, weak webView] in
-            let success = await save()
+            var success = await save()
             guard let self else { return }
+            if self.saveAgain, self.webView === webView, self.save != nil {
+                self.saveAgain = false
+                success = await save()
+            }
             self.pending = false
+            self.saveAgain = false
             guard let webView, self.webView === webView else { return }
             // A UI failure cannot turn a failed original-file commit into a
             // success. Never replay a save if this acknowledgement is lost.

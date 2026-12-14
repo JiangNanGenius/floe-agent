@@ -28,9 +28,13 @@ import FloeCanvasUI
                         canvasID: UUID, pageID: UUID, nodeID: UUID, revision: Int64,
                         isCurrent: @MainActor () -> Bool) async throws -> CanvasCommitReceipt? {
         await store.refreshFromHost()
+        // The caller's board revision can lag a just-completed assistant
+        // commit. Rebind to the freshly refreshed host revision after checking
+        // owner, page, node and cancellation, then CAS against that revision.
+        let liveRevision = store.revision
         let node = try checked(store, canvasID: canvasID, pageID: pageID, nodeID: nodeID,
-                               revision: revision, isCurrent: isCurrent)
-        let context = CanvasRuntimeContext(canvasID: canvasID, pageID: pageID, revision: revision)
+                               revision: liveRevision, isCurrent: isCurrent)
+        let context = CanvasRuntimeContext(canvasID: canvasID, pageID: pageID, revision: liveRevision)
         switch action {
         case .openEditor, .applyEditor:
             guard !node.isLocked else { throw FloeError.validationFailed(IDELanguageRunText.t("请先解锁这张卡片。", "Unlock this card first.")) }
@@ -47,14 +51,14 @@ import FloeCanvasUI
             }
             let updated = try await gateway.applyEditorResult(reference, context: context)
             _ = try checked(store, canvasID: canvasID, pageID: pageID, nodeID: nodeID,
-                            revision: revision, isCurrent: isCurrent)
+                            revision: liveRevision, isCurrent: isCurrent)
             guard updated.projectID == reference.projectID, updated.editorKind == reference.editorKind else {
                 throw PersonalContentError.changedDocument
             }
             guard updated != reference else { return nil }
             let receipt = try await store.services.documentStore.commit(.init(pageID: pageID,
                 operations: [.updateContent(nodeID: nodeID, content: .editor(updated))]),
-                canvasID: canvasID, expectedRevision: revision, requestID: UUID())
+                canvasID: canvasID, expectedRevision: liveRevision, requestID: UUID())
             await store.refreshFromHost()
             return receipt
         case .openSource:

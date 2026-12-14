@@ -1,8 +1,30 @@
 // SPDX-License-Identifier: MPL-2.0
 import Foundation
 import simd
+import Darwin
 
 public enum ManufacturingArchive {
+    public static let archiveByteLimit = 64_000_000
+    public static let draftByteLimit = 32_000_000
+
+    /// Verify a private sibling before replacing a reusable result. A failed
+    /// export must leave the last successfully delivered file untouched.
+    public static func writeVerified(_ data: Data, to url: URL, limit: Int) throws {
+        guard url.isFileURL, !data.isEmpty, data.count <= limit else {
+            throw ManufacturingError.archive("empty or oversized output")
+        }
+        let directory = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let temporary = directory.appendingPathComponent(".machining-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        try data.write(to: temporary, options: .withoutOverwriting)
+        let bytes = try Data(contentsOf: temporary, options: .mappedIfSafe)
+        guard bytes == data else { throw ManufacturingError.archive("output verification failed") }
+        guard rename(temporary.path, url.path) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+    }
+
     private struct Envelope: Codable {
         var formatVersion: Int
         var study: ManufacturingStudy
@@ -10,6 +32,12 @@ public enum ManufacturingArchive {
         var artifactSHA256: String
     }
     public static func save(study: ManufacturingStudy, artifact: ManufacturingArtifact, to url: URL) throws {
+        try writeVerified(prepare(study:study,artifact:artifact), to:url, limit:archiveByteLimit)
+    }
+
+    /// Validate the encoded representation before publishing it. A caller
+    /// may do this off the main actor, then recheck ownership before writing.
+    package static func prepare(study: ManufacturingStudy, artifact: ManufacturingArtifact) throws -> Data {
         try study.validate()
         guard artifact.studyID == study.id, artifact.inputSHA256 == (try study.fingerprint()) else { throw ManufacturingError.stale }
         guard artifact.startingStockSHA256 == nil else { throw ManufacturingError.archive("continued jobs must be saved in their complete cell archive") }
@@ -17,13 +45,17 @@ public enum ManufacturingArchive {
         let body = try ManufacturingStudy.encoder.encode(artifact)
         let envelope = Envelope(formatVersion:1,study:study,artifact:artifact,artifactSHA256:ManufacturingStudy.digest(body))
         let data = try ManufacturingStudy.encoder.encode(envelope)
-        try FileManager.default.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true)
-        try data.write(to:url,options:.atomic)
+        let (input, output) = try decode(data)
+        guard input == study, output.inputSHA256 == artifact.inputSHA256 else { throw ManufacturingError.stale }
+        return data
     }
     public static func open(_ url: URL) throws -> (ManufacturingStudy,ManufacturingArtifact) {
         let size = try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? Int.max
-        guard size <= 64_000_000 else { throw ManufacturingError.archive("file budget") }
-        let data = try Data(contentsOf:url)
+        guard size <= archiveByteLimit else { throw ManufacturingError.archive("file budget") }
+        return try decode(Data(contentsOf:url))
+    }
+    private static func decode(_ data:Data) throws -> (ManufacturingStudy,ManufacturingArtifact) {
+        guard data.count <= archiveByteLimit else { throw ManufacturingError.archive("file budget") }
         let envelope = try JSONDecoder().decode(Envelope.self,from:data)
         guard envelope.formatVersion == 1 else { throw ManufacturingError.archive("unsupported version; original bytes retained") }
         try envelope.study.validate()
@@ -35,7 +67,7 @@ public enum ManufacturingArchive {
         return (envelope.study,artifact)
     }
     public static func stl(_ result: ManufacturingResult) throws -> Data {
-        guard result.triangles.count <= 180_000 else { throw ManufacturingError.archive("mesh budget") }
+        guard (1...180_000).contains(result.triangles.count) else { throw ManufacturingError.archive("mesh budget") }
         var data = Data("Floe native manufacturing prototype; sampled stock".utf8)
         data.append(Data(repeating:0,count:max(0,80-data.count)))
         func append<T>(_ value: T) { var v = value; withUnsafeBytes(of:&v) { data.append(contentsOf:$0) } }
@@ -47,9 +79,17 @@ public enum ManufacturingArchive {
                 guard p.count == 3, p.allSatisfy({ $0.isFinite && abs($0) < 100_000 }) else { throw ManufacturingError.archive("mesh coordinate") }
                 return SIMD3(Float(p[0]),Float(p[1]),Float(p[2]))
             }
-            let raw = simd_cross(points[1]-points[0],points[2]-points[0])
-            guard simd_length_squared(raw) > 1e-16 else { throw ManufacturingError.archive("degenerate STL face") }
-            for p in [simd_normalize(raw)]+points { for value in [p.x,p.y,p.z] { append(value.bitPattern.littleEndian) } }
+            // Check the coordinates the STL reader will actually see. A small
+            // stock facet may be valid even when its squared cross product
+            // falls below 1e-16. Reject triangles collapsed by Float rounding.
+            let a = SIMD3<Double>(points[0])
+            let raw = simd_cross(SIMD3<Double>(points[1])-a,SIMD3<Double>(points[2])-a)
+            guard simd_length(raw) > ManufacturingCAM.Mesh.minimumDoubleAreaMM2 else {
+                throw ManufacturingError.archive("degenerate STL face")
+            }
+            for p in [SIMD3<Float>(simd_normalize(raw))]+points {
+                for value in [p.x,p.y,p.z] { append(value.bitPattern.littleEndian) }
+            }
             append(UInt16(0))
         }
         return data

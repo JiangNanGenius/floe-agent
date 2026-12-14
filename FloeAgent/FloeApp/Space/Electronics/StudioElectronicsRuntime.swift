@@ -85,6 +85,7 @@ import FloeElectronicsUI
         let resultJSON: String?
         let limitations: [String]
         let openURL: String
+        var textPreview: String? = nil
     }
     private struct Computation: Sendable {
         let files: [EDAExchangeFile]
@@ -267,9 +268,13 @@ import FloeElectronicsUI
         try await validate()
         let inline = result.files.count == 1 && result.files[0].mimeType == "application/json" && result.files[0].data.count <= 48_000
             ? String(decoding: result.files[0].data, as: UTF8.self) : nil
+        // A single small BOM CSV is also read back inline so the assistant can
+        // verify the actual exported rows, not just a filename receipt.
+        let inlineText = result.files.count == 1 && result.files[0].mimeType == "text/csv" && result.files[0].data.count <= 48_000
+            ? String(decoding: result.files[0].data, as: UTF8.self) : nil
         var output = try StudioToolOutput.make(Receipt(projectID: record.id, action: action, revision: String(source.project.revision), sourceSHA256: source.digest,
             summary: result.summary.merging(["files": String(files.count)], uniquingKeysWith: { _, new in new }),
-            resultJSON: inline, limitations: result.limitations, openURL: "floe://work/" + record.id.uuidString.lowercased()))
+            resultJSON: inline, limitations: result.limitations, openURL: "floe://work/" + record.id.uuidString.lowercased(), textPreview: inlineText))
         output.outputFiles = files
         return output
     }

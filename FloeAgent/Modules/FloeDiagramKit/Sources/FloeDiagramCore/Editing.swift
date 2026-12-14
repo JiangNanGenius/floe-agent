@@ -21,7 +21,12 @@ public struct DiagramEditContext: Sendable {
     public var scope: DiagramEditScope
     /// Only trusted, explicit user actions may unlock. Model-supplied commands cannot grant this.
     public var permitsUnlock: Bool
-    public init(scope: DiagramEditScope = .document, permitsUnlock: Bool = false) { self.scope = scope; self.permitsUnlock = permitsUnlock }
+    /// Only the host may allow a plain new shape connected directly from
+    /// a selected flow step. This is never decoded from an assistant batch.
+    public var allowsSelectedFlowStep: Bool
+    public init(scope: DiagramEditScope = .document, permitsUnlock: Bool = false, allowsSelectedFlowStep: Bool = false) {
+        self.scope = scope; self.permitsUnlock = permitsUnlock; self.allowsSelectedFlowStep = allowsSelectedFlowStep
+    }
 }
 public enum DiagramEdit: Codable, Hashable, Sendable {
     case rename(String)
@@ -225,12 +230,29 @@ public enum DiagramEditEngine {
                     if let protected = old.descendants(of: [node.id]).first(where: { old.isEffectivelyLocked($0) }) { throw DiagramError.protectedContent(protected) }
                 }
             }
+            let oldEdgeIDs = Set(oldPage.connections.map(\.id))
+            var flowSteps = Set<UUID>(), flowEdges = Set<UUID>()
             if let newPage, let new {
+                // Flowchart shapes cannot use topic parent IDs. The new flow
+                // edge itself provides the anchor, never an existing peer or
+                // another new step, and never an unselected or locked node.
+                if onPage, context.allowsSelectedFlowStep, let selected = scope.elementIDs {
+                    let shapes: Set<DiagramElementKind> = [.rectangle, .roundedRectangle, .diamond, .ellipse, .parallelogram]
+                    for edge in newPage.connections where edge.kind == .flow && !oldEdgeIDs.contains(edge.id) {
+                        guard selected.contains(edge.from), let source = old.elements[edge.from],
+                              shapes.contains(source.kind), !old.isEffectivelyLocked(source.id),
+                              old.elements[edge.to] == nil, let step = new.elements[edge.to],
+                              shapes.contains(step.kind), !step.isLocked, step.containerID == nil, step.parentID == nil,
+                              step.memberIDs.isEmpty, step.taskID == nil, step.content.isEmpty,
+                              step.sources.isEmpty, step.links.isEmpty else { continue }
+                        flowSteps.insert(step.id); flowEdges.insert(edge.id)
+                    }
+                }
                 for added in newPage.elements where old.elements[added.id] == nil {
                     if scope.elementIDs != nil {
                         var candidate = added.parentID, visited: Set<UUID> = []
                         while let p = candidate, !allowed.contains(p), visited.insert(p).inserted { candidate = new.elements[p]?.parentID }
-                        guard onPage, candidate.map(allowed.contains) == true else { throw DiagramError.outsideSelection(added.id) }
+                        guard onPage, candidate.map(allowed.contains) == true || flowSteps.contains(added.id) else { throw DiagramError.outsideSelection(added.id) }
                     } else if !onPage { throw DiagramError.outsideSelection(added.id) }
                     if let parent = added.parentID, old.isEffectivelyLocked(parent) { throw DiagramError.protectedContent(parent) }
                     if let container = added.containerID, old.isEffectivelyLocked(container) { throw DiagramError.protectedContent(container) }
@@ -246,9 +268,8 @@ public enum DiagramEditEngine {
                 if limited && !scope.connectionIDs.contains(edge.id) && !(allowed.contains(edge.from) && allowed.contains(edge.to)) && !cascadeDelete { throw DiagramError.outsideSelection(edge.id) }
                 if old.isEffectivelyLocked(edge.from) || old.isEffectivelyLocked(edge.to) { throw DiagramError.protectedContent(edge.id) }
             }
-            let oldEdgeIDs = Set(oldPage.connections.map(\.id))
             for edge in newPage?.connections ?? [] where !oldEdgeIDs.contains(edge.id) {
-                if limited && !scope.connectionIDs.contains(edge.id) && !(allowed.contains(edge.from) && allowed.contains(edge.to)) { throw DiagramError.outsideSelection(edge.id) }
+                if limited && !flowEdges.contains(edge.id) && !scope.connectionIDs.contains(edge.id) && !(allowed.contains(edge.from) && allowed.contains(edge.to)) { throw DiagramError.outsideSelection(edge.id) }
                 if old.isEffectivelyLocked(edge.from) || old.isEffectivelyLocked(edge.to) { throw DiagramError.protectedContent(edge.id) }
             }
         }

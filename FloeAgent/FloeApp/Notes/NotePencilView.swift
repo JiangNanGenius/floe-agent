@@ -76,6 +76,7 @@ struct NotePencilView: UIViewRepresentable {
         canvas.maximumSupportedContentVersion = .latest
         canvas.tool = tool
         canvas.delegate = context.coordinator
+        Coordinator.register(canvas, pageID: page.id, coordinator: context.coordinator)
         canvas.addInteraction(UIPencilInteraction(delegate: context.coordinator))
         canvas.minimumZoomScale = 0.1; canvas.maximumZoomScale = 5
         canvas.contentInsetAdjustmentBehavior = .never
@@ -106,6 +107,7 @@ struct NotePencilView: UIViewRepresentable {
     func updateUIView(_ canvas: PKCanvasView, context: Context) {
         let coordinator = context.coordinator
         coordinator.parent = self
+        Coordinator.updatePage(canvas, pageID: page.id)
         coordinator.regionGesture?.isEnabled = regionSelection
         if canvas.drawingGestureRecognizer.isEnabled == regionSelection {
             canvas.drawingGestureRecognizer.isEnabled = !regionSelection
@@ -212,7 +214,53 @@ struct NotePencilView: UIViewRepresentable {
             }
         }
     }
-    final class Coordinator: NSObject, PKCanvasViewDelegate, UIPencilInteractionDelegate {
+    static func dismantleUIView(_ canvas: PKCanvasView, coordinator: Coordinator) {
+        coordinator.flushPendingDrawing()
+        Coordinator.unregister(canvas)
+    }
+    @MainActor final class Coordinator: NSObject, PKCanvasViewDelegate, UIPencilInteractionDelegate {
+        private struct MountedCanvas {
+            weak var canvas: PKCanvasView?
+            weak var coordinator: Coordinator?
+            var pageID: UUID
+        }
+        private static var mounted: [ObjectIdentifier: MountedCanvas] = [:]
+        private var backgroundObserver: NSObjectProtocol?
+
+        static func register(_ canvas: PKCanvasView, pageID: UUID, coordinator: Coordinator) {
+            coordinator.observeBackground()
+            mounted[ObjectIdentifier(canvas)] = MountedCanvas(canvas: canvas, coordinator: coordinator, pageID: pageID)
+        }
+        static func updatePage(_ canvas: PKCanvasView, pageID: UUID) {
+            let key = ObjectIdentifier(canvas)
+            guard var entry = mounted[key] else { return }
+            entry.pageID = pageID
+            mounted[key] = entry
+        }
+        static func unregister(_ canvas: PKCanvasView) {
+            mounted.removeValue(forKey: ObjectIdentifier(canvas))?.coordinator?.stopObservingBackground()
+        }
+        /// Flushes any visible mid-gesture bytes for the given pages through
+        /// each canvas's own frozen reporter before assistant reads/exports.
+        static func flushPendingStrokes(pageIDs: Set<UUID>) {
+            mounted = mounted.filter { $0.value.canvas != nil && $0.value.coordinator != nil }
+            for entry in mounted.values where pageIDs.contains(entry.pageID) {
+                entry.coordinator?.flushPendingDrawing()
+            }
+        }
+
+        func observeBackground() {
+            guard backgroundObserver == nil else { return }
+            backgroundObserver = NotificationCenter.default.addObserver(
+                forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.flushPendingDrawing() }
+            }
+        }
+        func stopObservingBackground() {
+            if let backgroundObserver { NotificationCenter.default.removeObserver(backgroundObserver) }
+            backgroundObserver = nil
+        }
         func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
             guard squeeze.phase == .ended else { return }
             performPencilAction(UIPencilInteraction.preferredSqueezeAction, interaction: interaction, location: squeeze.hoverPose?.location)
@@ -422,11 +470,20 @@ struct NotePencilView: UIViewRepresentable {
                 }
             }
         }
+        /// Reports the latest mid-gesture bytes at most once per change. Safe
+        /// to call from tool-end, view teardown, backgrounding or an assistant
+        /// flush: the gesture's frozen baseline, generation and page reporter
+        /// are retained so a later end-of-gesture report only adds newer ink.
+        func flushPendingDrawing() {
+            guard let data = pendingDrawing else { return }
+            pendingDrawing = nil
+            let reporter = gestureReporter ?? parent
+            reportDrawing(data, baseline: gestureBaseline ?? loadedBaseline, generation: gestureGeneration, reporter: reporter)
+        }
         func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
             isUsingTool = false
-            let reporter = gestureReporter ?? parent
+            flushPendingDrawing()
             gestureReporter = nil
-            if let data = pendingDrawing { pendingDrawing = nil; reportDrawing(data, baseline: gestureBaseline, generation: gestureGeneration, reporter: reporter) }
             gestureBaseline = nil
             scheduleInkDisplayRefresh(canvasView)
         }

@@ -94,7 +94,11 @@ import FloeWorkbench
         }
     }
     func apply() {
-        guard let session, isDirty, isValid, session.document.revision == revision, session.selectedLayerID == layer.id, session.selection == selection else { return }
+        guard let session, isDirty, isValid else { return }
+        guard session.document.revision == revision, session.selectedLayerID == layer.id, session.selection == selection else {
+            session.diagnostic = WorkbenchText.t("图层或选区已变化，请取消此变形后重新读取。", "The layer or selection changed. Cancel this transform and read it again.")
+            return
+        }
         var input = MediaV2ToolInput(); input.objectID = layer.id; input.expectedRevision = revision
         input.selectionFence = try? StudioMediaObservation.media(session).selectionFence
         input.text = sourceGeometry.pixelSHA256; input.property = "apply"
@@ -132,6 +136,7 @@ extension MediaV2Session {
         if let draft = imageWarpDraft, draft.revision == document.revision, draft.layer == layer, draft.selection == selection {
             draft.setMode(mode); if draft.preview == nil { draft.requestPreview() }; return
         }
+        if let reason = unappliedImageWarpReason { throw MediaPreparedCoreError.conflict(reason) }
         discardImageWarpDraft()
         let frozen = document, region = selection, base = frozen.revision, urls = try resolvedAssets(), token = CancellationToken()
         try await withTaskCancellationHandler {

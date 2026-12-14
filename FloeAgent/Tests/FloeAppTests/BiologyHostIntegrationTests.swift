@@ -104,7 +104,7 @@ import FloeExecution
         let registry = ToolRunnerRegistry(); try await bridge.register(in: registry)
         let hooks = BiologyLibraryHooks(attachCreated: { _, _ in throw BiologyHostError.readOnly },
             lifecycle: { _, _, _ in throw BiologyHostError.readOnly })
-        let boundary = BiologyToolCallBoundary(access: access, hooks: hooks, didMutate: { ids, name in
+        let boundary = BiologyToolCallBoundary(access: access, hooks: hooks, store: store, didMutate: { ids, name in
             if name != "biology.deleteProject" { try await access.synchronizeMetadata(ids, store: store) }
         })
         for name in BiologyHostServices.names {
@@ -216,6 +216,60 @@ import FloeExecution
         #expect(reopened.selectedID == image.id)
         let reopenedSelection = try #require(reopened.project?.selections?[image.id.uuidString])
         #expect(reopenedSelection["region"]?.array?.compactMap { $0.number } == region)
+    }
+
+    @Test func readOnlyAssistantSummaryIndexesTeachingAnnotationsAndSafeFileExport() async throws {
+        let f = try await fixture(); defer { try? FileManager.default.removeItem(at: f.root) }
+        let longTitle = "教学资料 / 惰性示例：对照组说明（用于长标题与安全文件名测试）"
+        _ = try await f.service.rename(f.projectID, title: longTitle, expectedRevision: 1)
+        try await f.access.synchronizeMetadata([f.projectID], store: f.store)
+        let update = try #require(f.registry.runner(named: "biology.update"))
+        let text = "惰性教学研究记录：仅用于只读检索与导出验证。"
+        func notes(_ value: String, revision: Int) throws -> Data {
+            try BiologyCoding.encode(BiologyJSON.object([
+                "projectID": .string(f.projectID.uuidString), "operation": .string("project.notes"),
+                "expectedRevision": .number(Double(revision)), "parameters": .object(["text": .string(value)])]))
+        }
+        let before = try await f.store.load(f.projectID)
+        let result = try await update.execute(argumentsJSON: notes(text, revision: Int(before.revision)), context: f.context("biology.update"))
+        #expect(result.exitStatus == 0)
+        let saved = try await f.store.load(f.projectID)
+        #expect(saved.notes == text)
+        #expect(BiologyProjectSession.matchingReference(in: saved, query: longTitle).contains(where: { $0.kind == .notes }))
+        #expect(BiologyProjectSession.matchingReference(in: saved, query: "教学研究记录").contains(where: { $0.kind == .notes }))
+        // A genuinely read-only assistant task gets the one-call locating index
+        // through the real registered bridge, and cannot mutate the original.
+        let readerTask = UUID(), readerRun = UUID(), now = Date()
+        try await f.conversations.saveConversation(.init(id: readerTask, title: "Read-only biology reader", createdAt: now, updatedAt: now))
+        try await f.runs.saveRun(.init(id: readerRun, conversationID: readerTask, state: "executing", goal: "Read only", startedAt: now))
+        try await f.authority.setUserSelectedWork(f.projectID, conversationID: readerTask, editable: false)
+        var reader = f.context("biology.read", call: "reader-summary"); reader.conversationID = readerTask; reader.runID = readerRun
+        let read = try #require(f.registry.runner(named: "biology.read"))
+        let summary = try await read.execute(argumentsJSON: BiologyCoding.encode(BiologyJSON.object([
+            "projectID": .string(f.projectID.uuidString)])), context: reader)
+        #expect(summary.exitStatus == 0)
+        let payload = try #require(summary.capturedOutput.flatMap { try? JSONDecoder().decode(BiologyJSON.self, from: Data($0.utf8)) })
+        let index = try #require(payload["referenceIndex"]?.object)
+        #expect(index["notesPreview"]?.string?.contains("惰性教学研究记录") == true)
+        var writer = reader
+        writer.toolCallID = "reader-edit"
+        writer.executionToolName = "biology.update"
+        do {
+            let denied = try await update.execute(argumentsJSON: notes("unexpected edit", revision: Int(saved.revision)), context: writer)
+            #expect(denied.exitStatus != 0)
+        } catch {}
+        let reopened = try await f.store.load(f.projectID)
+        #expect(reopened.notes == text && reopened.revision == saved.revision)
+        let files = BiologyHostFiles(root: f.root.appendingPathComponent("OriginalFiles"), access: f.access)
+        let context = BiologyFileContext(projectID: f.projectID, owner: nil)
+        let bytes = Data(reopened.notes.utf8)
+        let receipt = try await files.export(bytes, fileName: longTitle + ": " + String(repeating: "教学", count: 32) + ".txt", context: context)
+        #expect(!receipt.fileName.contains("/") && !receipt.fileName.contains("\\") && !receipt.fileName.contains(":"))
+        #expect(receipt.fileName.hasSuffix(".txt") && receipt.fileName.utf8.count <= 120)
+        #expect(receipt.fileName.hasPrefix("教学资料 - 惰性示例"))
+        let file = try await files.resolve(receipt.fileID, context: context)
+        let actual = try await files.read(file, offset: 0, length: Int(receipt.byteCount), context: context)
+        #expect(actual == bytes)
     }
 
     @Test func backgroundSelectionAndEditsKeepTheVisibleAssetAndRefuseStaleDraftSave() async throws {
@@ -544,6 +598,69 @@ import FloeExecution
             throw error
         }
         try await cleanup()
+    }
+
+    @Test func assistantSelectReceiptLocatesVisibleWorkbenchAssetAndNotesPayload() async throws {
+        let app = try await appQualificationEnvironment()
+        let host = try await app.biologyComposition.host()
+        let record = try await PersonalContentService.shared.create(kind: .biology,
+            title: "QA-Biology-Locate-" + UUID().uuidString.prefix(8))
+        let library = try await PersonalContentService.shared.library()
+        let directory = try await library.resolve(record.id).url
+        let taskID = try await app.studioCoordinator.assistant(for: record)
+        let runID = UUID()
+        try await app.runStore.saveRun(.init(id: runID, conversationID: taskID, state: "executing",
+            goal: "Locate teaching reference", startedAt: Date()))
+        let names = BiologyHostServices.names
+        var context = ToolContext(runID: runID, toolCallID: "import-first", allowedToolNames: names,
+            cancellation: CancellationToken(), conversationID: taskID, frozenEffectiveCatalogNames: names)
+        func invoke(_ name: String, _ value: BiologyJSON) async throws -> ToolExecutionOutput {
+            context.toolCallID = name + "-" + UUID().uuidString.lowercased()
+            context.executionToolName = name
+            let runner = try #require(ToolRunnerRegistry.shared.runner(named: name))
+            return try await runner.execute(argumentsJSON: BiologyCoding.encode(value), context: context)
+        }
+        var openedSession: BiologyProjectSession?
+        do {
+            let importer = "biology.import"
+            _ = try await invoke(importer, .object(["projectID": .string(record.id.uuidString),
+                "title": .string("教学资料第一组"), "format": .string("fasta"),
+                "base64": .string(Data(">第一组\nACGTACGT\n".utf8).base64EncodedString())]))
+            _ = try await invoke(importer, .object(["projectID": .string(record.id.uuidString),
+                "title": .string("教学资料第二组"), "format": .string("fasta"),
+                "base64": .string(Data(">第二组\nTTTTAAAACCCC\n".utf8).base64EncodedString())]))
+            let saved = try await host.store.load(record.id)
+            let first = try #require(saved.assets.first(where: { $0.title == "教学资料第一组" }))
+            let second = try #require(saved.assets.first(where: { $0.title == "教学资料第二组" }))
+            let session = try await BiologyProjectSession.open(id: record.id, directory: directory, host: host)
+            openedSession = session
+            if session.workbenchModel.selectedID != first.id { session.workbenchModel.selectedID = first.id }
+            // A real registered assistant biology.select call commits its atomic
+            // receipt; refreshing the mounted session must locate that asset.
+            let selected = try await invoke("biology.select", .object(["projectID": .string(record.id.uuidString),
+                "assetID": .string(second.id.uuidString), "expectedRevision": .number(Double(second.revision)),
+                "selection": .object(["record": .number(0), "start": .number(4), "end": .number(8)])]))
+            #expect(selected.exitStatus == 0)
+            try await session.refreshFromHost()
+            #expect(session.workbenchModel.selectedID == second.id)
+            #expect(session.workbenchModel.selectedRunID == nil)
+            #expect(session.project.selections?[second.id.uuidString]?["start"]?.number == 4)
+            #expect(session.project.selections?[second.id.uuidString]?["end"]?.number == 8)
+            let cold = BiologyProjectSession.matchingReference(in: try await host.store.load(record.id), query: "第二组")
+            #expect(cold.contains(where: { $0.assetID == second.id }))
+            let payload = try await session.notePayload(projectID: record.id, assetID: second.id, runID: nil)
+            #expect(payload.text.contains("教学资料第二组") && payload.text.contains("\"start\":4"))
+            await session.close()
+            try await app.runStore.updateRunState(id: runID, state: "completed", endedAt: Date())
+            try await PersonalLibraryFileActions.delete(try await library.resolve(record.id).record, environment: app)
+        } catch {
+            if let openedSession { await openedSession.close() }
+            try? await app.runStore.updateRunState(id: runID, state: "completed", endedAt: Date())
+            if let current = try? await library.resolve(record.id) {
+                try? await PersonalLibraryFileActions.delete(current.record, environment: app)
+            }
+            throw error
+        }
     }
 
     @Test func actualAppNativeApprovalTokenAndPersonalTrashRestoreUseTheSameOriginal() async throws {

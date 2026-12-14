@@ -446,3 +446,43 @@ private func offsetPart(width: Float, depth: Float, height: Float = 5) throws ->
         }
     }
 }
+
+@Test func manufacturingModelLoadsOnlyGeometry() throws {
+    let mesh = try PrintThreeMF.model(in: fixture("bambu-cube.3mf"))
+    #expect(mesh.triangleCount == 12)
+    #expect(mesh.positions.min() == 0)
+    #expect(mesh.positions.max() == 99)
+    #expect(throws: PrintError.unsupportedFormat) { try PrintThreeMF.model(in: fixture("bambu-cube.gcode.3mf")) }
+}
+
+@Test func modelArchiveScalesAndRejectsUnsafeGeometry() throws {
+    let model = """
+    <model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" unit="inch">
+      <resources><object id="1"><mesh><vertices>
+      <vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/>
+      </vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object></resources>
+      <build><item objectid="1" transform="1 0 0 0 1 0 0 0 1 1 0 0"/></build>
+    </model>
+    """
+    func read(_ xml: String) throws -> PrintMesh {
+        try PrintThreeMF.model(in: makeZip(entries: [("3D/3dmodel.model", Data(xml.utf8))]))
+    }
+    #expect(try read(model).positions == [25.4,0,0,50.8,0,0,25.4,25.4,0])
+    #expect(throws: PrintError.invalidMesh) { try read(model.replacingOccurrences(of: "v2=\"1\"", with: "v2=\"4\"")) }
+    #expect(throws: PrintError.invalidArtifact) { try read("<!DOCTYPE model>" + model) }
+    #expect(throws: PrintError.unsupportedFormat) { try read(model.replacingOccurrences(of: "inch", with: "inch2")) }
+}
+
+@Test func printTopologyCheckRepairsOnlyRedundantFaces() throws {
+    let original = try PrintMesh(binarySTL: fixture("cube20.stl"))
+    let damaged = try PrintMesh(positions: original.positions + original.positions.prefix(9) + [Float](repeating: 0, count: 9))
+    let report = try PrintMeshCheck.inspect(damaged)
+    #expect(report.isClosedAndConsistent)
+    #expect(report.duplicateFaces == 1 && report.degenerateFaces == 1)
+    #expect(try PrintMeshCheck.removingRedundantFaces(from: damaged) == original)
+    let open = try PrintMesh(positions: Array(original.positions.dropFirst(9)))
+    #expect(try PrintMeshCheck.inspect(open).boundaryEdges == 3)
+    var flipped = original.positions
+    for i in 0..<3 { flipped.swapAt(i, i + 3) }
+    #expect(try PrintMeshCheck.inspect(PrintMesh(positions: flipped)).inconsistentEdges == 3)
+}

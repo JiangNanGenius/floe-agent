@@ -49,6 +49,151 @@ import FloeElectronicsCore
         do { _ = try EDAExchange.decodeProject(JSONSerialization.data(withJSONObject: envelope)); Issue.record("Unfamiliar native content was silently dropped") }
         catch { #expect(String(describing: error).contains("$.project.futureNativeField")) }
     }
+    @Test func multiUnitSchematicCommandsValidateUnitsAndAvoidDuplicateComponents() throws {
+        var project = EDAProject(title: "Dual unit original")
+        let symbol = EDASymbolDefinition(name: "Dual op-amp", referencePrefix: "U", pins: [
+            .init(number: "1", position: .init(5.08, 2.54), unit: 1),
+            .init(number: "2", position: .init(-5.08, 3.81), unit: 1),
+            .init(number: "3", position: .init(-5.08, 1.27), unit: 1),
+            .init(number: "5", position: .init(-5.08, -1.27), unit: 2),
+            .init(number: "6", position: .init(-5.08, -3.81), unit: 2),
+            .init(number: "7", position: .init(5.08, -2.54), unit: 2)
+        ])
+        let footprint = EDAFootprintDefinition(name: "DIP-8", pads: (1...8).map { .init(number: String($0), position: .zero) })
+        project.symbols = [symbol]; project.footprints = [footprint]
+        let sheet = project.sheets[0].id.uuidString
+        func apply(_ commands: [[String: Any]]) throws -> EDAProject {
+            guard case .edits(let edits) = try StudioElectronicsContract.decode(text(commands), project: project) else { throw EDAError.invalid("expected edits") }
+            var session = try EDAEditingSession(project: project)
+            try session.apply(edits, expectedRevision: project.revision)
+            project = session.project
+            return project
+        }
+        func expectFailure(_ commands: [[String: Any]], _ path: String) {
+            do { _ = try StudioElectronicsContract.decode(text(commands), project: project); Issue.record("Invalid command accepted: \(path)") }
+            catch { #expect(error.localizedDescription.contains(path), "\(error)") }
+        }
+        _ = try apply([["op": "component.place", "sheetID": sheet, "symbolID": symbol.id.uuidString,
+                    "footprintID": footprint.id.uuidString, "reference": "U1", "value": "LM358", "x": 25.4, "y": 25.4, "unit": 1]])
+        let componentID = try #require(project.components.first?.id)
+        let firstPlacement = try #require(project.sheets[0].symbols.first?.id)
+        #expect(project.components.count == 1 && project.sheets[0].symbols.first?.unit == 1)
+        _ = try apply([["op": "component.place", "sheetID": sheet, "symbolID": symbol.id.uuidString,
+                    "existingComponentID": componentID.uuidString, "x": 50.8, "y": 25.4, "unit": 2]])
+        #expect(project.revision == 2 && project.components.count == 1 && project.sheets[0].symbols.count == 2)
+        #expect(project.sheets[0].symbols.map(\.unit).sorted() == [1, 2])
+        expectFailure([["op": "component.place", "sheetID": sheet, "symbolID": symbol.id.uuidString,
+                        "existingComponentID": componentID.uuidString, "x": 75, "y": 25.4, "unit": 2]], "$[0].unit")
+        expectFailure([["op": "component.place", "sheetID": sheet, "symbolID": symbol.id.uuidString, "x": 75, "y": 25.4, "unit": 3]], "$[0].unit")
+        expectFailure([["op": "component.place", "sheetID": sheet, "symbolID": symbol.id.uuidString, "x": 75, "y": 25.4, "unit": true]], "$[0].unit")
+        expectFailure([["op": "component.place", "sheetID": sheet, "symbolID": symbol.id.uuidString,
+                        "existingComponentID": componentID.uuidString, "reference": "U2", "x": 75, "y": 25.4, "unit": 2]], "$[0].existingComponentID")
+        expectFailure([["op": "symbol.move", "sheetID": sheet, "objectID": firstPlacement.uuidString, "x": 25.4, "y": 25.4, "unit": 2]], "$[0].unit")
+        expectFailure([["op": "component.place", "sheetID": sheet, "symbolID": symbol.id.uuidString, "footprintID": UUID().uuidString, "x": 10, "y": 10]], "$[0].footprintID")
+        expectFailure([["op": "component.set", "componentID": componentID.uuidString, "footprintID": UUID().uuidString]], "$[0].footprintID")
+        #expect(project.revision == 2 && project.components.count == 1)
+        _ = try apply([["op": "symbol.move", "sheetID": sheet, "objectID": firstPlacement.uuidString, "x": 30.48, "y": 25.4, "unit": 1]])
+        #expect(project.revision == 3 && project.components.count == 1)
+    }
+
+    @Test func realAssistantToolsCloseSchematicPcbCheckAndBomLoop() async throws {
+        let environment = FloeAgentApp.liveEnvironment
+        try await environment.ensureDurableAutomationReady()
+        let conversation = UUID(), runID = UUID(), now = Date()
+        try await environment.conversationStore.saveConversation(.init(id: conversation, title: "Electronics closure loop", createdAt: now, updatedAt: now))
+        _ = try await SQLiteWorkspaceStore(database: environment.database).ensureWorkspace(conversationID: conversation, title: "Electronics closure loop")
+        try await environment.conversationStore.setArchived(id: conversation, archived: true)
+        try await environment.runStore.saveRun(.init(id: runID, conversationID: conversation, state: "executing", goal: "Electronics closure loop", startedAt: now))
+        var context = ToolContext(runID: runID, toolCallID: "create-electronics-loop", allowedToolNames: StudioCoordinator.names, cancellation: CancellationToken(), conversationID: conversation)
+        context.frozenEffectiveCatalogNames = StudioCoordinator.names; context.approvalGrantID = UUID()
+        var createdID: UUID?
+        func cleanup() async {
+            if let createdID, let location = try? await PersonalContentService.shared.library().resolve(createdID) {
+                if let session = try? ElectronicsProjectSession.existing(id: createdID, directory: location.url) { _ = await session.flushForClose() }
+                try? await PersonalLibraryFileActions.delete(location.record, environment: environment)
+            }
+            try? await environment.conversationStore.deleteConversation(id: conversation)
+        }
+        do {
+            let created = try json(try await invoke("studio.create", ["kind": "electronics", "title": "QA Electronics loop \(UUID().uuidString.prefix(8))"], context))
+            let id = try #require((created["record"] as? [String: Any]).flatMap { $0["id"] as? String }.flatMap(UUID.init(uuidString:)))
+            createdID = id
+            let location = try await PersonalContentService.shared.library().resolve(id)
+            let initial = try ElectronicsSavedSnapshot(id: id, directory: location.url).project
+            let sheetID = try #require(initial.sheets.first?.id), boardID = try #require(initial.boards.first?.id)
+            let ic = try #require(initial.symbols.first { $0.name == "IC 8 pins" }), dip = try #require(initial.footprints.first { $0.name == "DIP-8" })
+            let resistor = try #require(initial.symbols.first { $0.referencePrefix == "R" }), r0603 = try #require(initial.footprints.first { $0.name == "0603" })
+            let place: [[String: Any]] = [
+                ["op": "component.place", "sheetID": sheetID.uuidString, "symbolID": ic.id.uuidString, "footprintID": dip.id.uuidString, "reference": "U1", "value": "LM358", "x": 25.4, "y": 25.4],
+                ["op": "wire.put", "sheetID": sheetID.uuidString, "points": [["x": 17.78, "y": 29.21], ["x": 12.7, "y": 29.21]]],
+                ["op": "label.put", "sheetID": sheetID.uuidString, "name": "SIG", "x": 12.7, "y": 29.21],
+                ["op": "component.place", "sheetID": sheetID.uuidString, "symbolID": resistor.id.uuidString, "footprintID": r0603.id.uuidString, "reference": "R1", "value": "10k", "x": 50.8, "y": 25.4],
+                ["op": "wire.put", "sheetID": sheetID.uuidString, "points": [["x": 45.72, "y": 25.4], ["x": 38.1, "y": 25.4]]],
+                ["op": "label.put", "sheetID": sheetID.uuidString, "name": "SIG", "x": 38.1, "y": 25.4]
+            ]
+            context.toolCallID = "edit-schematic-loop"
+            _ = try await invoke("studio.edit", ["projectID": id.uuidString, "expectedRevision": "0", "operationsJSON": text(place)], context)
+            var saved = try ElectronicsSavedSnapshot(id: id, directory: location.url)
+            #expect(saved.project.revision == 1 && saved.project.components.count == 2 && saved.project.sheets[0].wires.count == 2)
+
+            context.toolCallID = "sync-pcb-loop"
+            _ = try await invoke("studio.run", ["projectID": id.uuidString, "action": "eda.forwardAnnotation", "inputJSON": text(["expectedRevision": "1", "boardID": boardID.uuidString])], context)
+            saved = try ElectronicsSavedSnapshot(id: id, directory: location.url)
+            #expect(saved.project.revision == 2 && saved.project.boards[0].footprints.count == 2)
+            let u1Footprint = try #require(saved.project.boards[0].footprints.first { $0.reference == "U1" })
+            let r1Footprint = try #require(saved.project.boards[0].footprints.first { $0.reference == "R1" })
+            #expect(u1Footprint.padNets["1"] != nil && u1Footprint.padNets["1"] == r1Footprint.padNets["1"])
+
+            var renamed = u1Footprint; renamed.value = "LM358N"
+            let nativeFootprint = try JSONSerialization.jsonObject(with: JSONEncoder().encode(renamed))
+            context.toolCallID = "rename-pcb-footprint-loop"
+            _ = try await invoke("studio.edit", ["projectID": id.uuidString, "expectedRevision": "2",
+                "operationsJSON": text([["op": "native.put", "kind": "footprint", "boardID": boardID.uuidString, "value": nativeFootprint]])], context)
+            saved = try ElectronicsSavedSnapshot(id: id, directory: location.url)
+            let revision = String(saved.project.revision)
+            context.toolCallID = "preview-back-annotation-loop"
+            let preview = try json(try await invoke("studio.run", ["projectID": id.uuidString, "action": "eda.backAnnotation",
+                "inputJSON": text(["expectedRevision": revision, "boardID": boardID.uuidString, "preview": true])], context))
+            let pageJSON = try #require(preview["resultJSON"] as? String)
+            let page = try #require(JSONSerialization.jsonObject(with: Data(pageJSON.utf8)) as? [String: Any])
+            #expect(page["canApply"] as? Bool == true && page["totalChanges"] as? Int == 1)
+            context.toolCallID = "apply-back-annotation-loop"
+            _ = try await invoke("studio.run", ["projectID": id.uuidString, "action": "eda.backAnnotation",
+                "inputJSON": text(["expectedRevision": revision, "boardID": boardID.uuidString, "preview": false, "previewSourceSHA256": saved.digest])], context)
+            saved = try ElectronicsSavedSnapshot(id: id, directory: location.url)
+            #expect(saved.project.components.first { $0.reference == "U1" }?.value == "LM358N")
+            let checkedRevision = String(saved.project.revision)
+
+            context.toolCallID = "drc-plated-loop"
+            let drc = try json(try await invoke("studio.run", ["projectID": id.uuidString, "action": "eda.drc",
+                "inputJSON": text(["expectedRevision": checkedRevision, "boardID": boardID.uuidString])], context))
+            let reportText = try #require(drc["resultJSON"] as? String)
+            let report = try #require(JSONSerialization.jsonObject(with: Data(reportText.utf8)) as? [String: Any])
+            let issues = try #require(report["issues"] as? [[String: Any]])
+            #expect(!issues.contains { $0["code"] as? String == "pad_plating_unspecified" })
+
+            context.toolCallID = "export-bom-loop"
+            let bom = try await invoke("studio.run", ["projectID": id.uuidString, "action": "eda.export",
+                "inputJSON": text(["expectedRevision": checkedRevision, "boardID": boardID.uuidString, "format": "bom"])], context)
+            let bomReceipt = try json(bom), previewCSV = try #require(bomReceipt["textPreview"] as? String)
+            #expect(previewCSV.contains("\"R1\"") && previewCSV.contains("\"U1\"") && previewCSV.contains("LM358N"))
+            let r1Index = try #require(previewCSV.range(of: "\"R1\"")?.lowerBound)
+            let u1Index = try #require(previewCSV.range(of: "\"U1\"")?.lowerBound)
+            #expect(r1Index < u1Index)
+            let bomFile = try #require(bom.outputFiles.first { $0.displayName == "BOM.csv" })
+            let bomBytes = try Data(contentsOf: FloeArtifactStore.root().appendingPathComponent(bomFile.relativePath))
+            #expect(String(decoding: bomBytes, as: UTF8.self) == previewCSV && StudioToolOutput.hash(bomBytes) == bomFile.sha256)
+
+            let native = try await ElectronicsProjectSession.open(id: id, directory: location.url)
+            #expect(native.workbench.project == saved.project)
+            #expect(await native.flushForClose())
+            await cleanup()
+        } catch {
+            await cleanup()
+            throw error
+        }
+    }
+
     @Test func registeredToolsSaveReopenSynchronizePreviewAndPublishActualFiles() async throws {
         let environment = FloeAgentApp.liveEnvironment
         try await environment.ensureDurableAutomationReady()

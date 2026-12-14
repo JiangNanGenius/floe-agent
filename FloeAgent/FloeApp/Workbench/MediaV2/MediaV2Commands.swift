@@ -35,6 +35,7 @@ struct MediaV2ToolInput: Codable, Sendable {
     private enum CodingKeys: String, CodingKey, CaseIterable {
         case objectID, objectIDs, clipIDs, compoundID, expectedRevision, selectionFence, number, secondary, start, duration, text, color, property, flag, points, captionStyle, adjustment, noiseReduction, dialogueDucking, voiceSeparation, audioProcessing, chromaKey, videoGrade
     }
+    static let inputFields = Set(CodingKeys.allCases.map(\.rawValue))
     private struct Field: CodingKey {
         let stringValue: String
         var intValue: Int? { nil }
@@ -43,7 +44,7 @@ struct MediaV2ToolInput: Codable, Sendable {
     }
     init(from decoder: Decoder) throws {
         let all = try decoder.container(keyedBy: Field.self)
-        let allowed = Set(CodingKeys.allCases.map(\.rawValue))
+        let allowed = Self.inputFields
         if let unknown = all.allKeys.first(where: { !allowed.contains($0.stringValue) }) {
             throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath + [unknown], debugDescription: "Unknown media tool field"))
         }
@@ -143,6 +144,11 @@ extension MediaV2Session {
         defer { operationPermit?.release() }
         try operationPermit?.validate()
         if input.compoundID != nil { return try await performScopedCompoundTool(id,input:input,actor:actor,authority:providerAuthority) }
+        let isWarpApply = Self.imageWarpToolIDs.contains(id) && input.property == "apply"
+        let isReadOnlyInspect = input.property == "inspect" && (Self.imageWarpToolIDs.contains(id) || id == "video.nest")
+        if !isWarpApply, !isReadOnlyInspect, id != "video.scopes", let reason = unappliedImageWarpReason {
+            throw MediaPreparedCoreError.conflict(reason)
+        }
         guard input.clipIDs == nil || id == "video.nest" else { throw MediaV2CommandError.invalidInput }
         if id == "video.voice-separate",
            let candidate = input.objectID.flatMap({ document.trackGraph.clip(id: $0) }) ?? (actor == .user ? selectedClip : nil),

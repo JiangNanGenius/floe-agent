@@ -178,6 +178,57 @@ struct EDAManufacturingTests {
         #expect(throws: EDAError.invalid("pad plating without drill")) { try EDAValidation.validate(p) }
     }
 
+    @Test("A copper pad whose drill removes its annulus fails Gerber and Excellon; aperture-only bores still drill")
+    func padDrillExceedingCopperFailsGerberAndExcellon() throws {
+        var p = fixture()
+        p.footprints[0].pads[0].drill = 2.0
+        try failureCode("pad_drill_exceeds_copper") { try EDAExchange.export(p, format: .gerber) }
+        try failureCode("pad_drill_exceeds_copper") { try EDAExchange.export(p, format: .excellon) }
+        p.footprints[0].pads[0].drill = 2.2
+        try failureCode("pad_drill_exceeds_copper") { try EDAExchange.export(p, format: .excellon) }
+        var mirrored = fixture()
+        mirrored.boards[0].footprints[0].side = "B.Cu"
+        mirrored.footprints[0].pads[0].drill = 2.0
+        try failureCode("pad_drill_exceeds_copper") { try EDAExchange.export(mirrored, format: .excellon) }
+        var apertureOnly = fixture()
+        apertureOnly.footprints[0].pads[0].drill = 2.0
+        apertureOnly.footprints[0].pads[0].layers = ["F.Mask", "B.Mask"]
+        apertureOnly.footprints[0].pads[0].drillPlated = false
+        #expect(try !EDAExchange.export(apertureOnly, format: .excellon).files.isEmpty)
+    }
+
+    @Test("BOM and Positions share a locale-independent natural reference order with formula escaping")
+    func bomAndPositionsNaturalOrderAndReadback() throws {
+        var p = EDAProject(title: "BOM order")
+        p.revision = 3
+        let symbol = EDASymbolDefinition(name: "R", referencePrefix: "R", pins: [.init(number: "1", position: .zero)])
+        let footprint = EDAFootprintDefinition(name: "0603", pads: [.init(number: "1", position: .zero, layers: ["F.Cu", "F.Mask", "F.Paste"])])
+        p.symbols = [symbol]; p.footprints = [footprint]
+        for (index, ref) in ["R10", "R2", "r1", "R1"].enumerated() {
+            let c = EDAComponent(symbolID: symbol.id, footprintID: footprint.id, reference: ref, value: index == 0 ? "=SUM(1,2)" : "10k",
+                                 fields: ["Manufacturer": "Floe", "PartNumber": "R-10K"])
+            p.components.append(c)
+            p.sheets[0].symbols.append(.init(componentID: c.id, position: .init(Double(index) * 10, 0)))
+            p.boards[0].footprints.append(.init(definitionID: footprint.id, componentID: c.id, reference: ref, value: c.value,
+                                                position: .init(Double(index) * 10, -5)))
+        }
+        let bom = try EDAExchange.export(p, format: .bom)
+        let csv = String(decoding: try file(bom, "BOM.csv").data, as: UTF8.self)
+        let rows = csv.components(separatedBy: "\r\n").filter { !$0.isEmpty }
+        #expect(rows.count == 5)
+        let bomRefs = rows.dropFirst().map { $0.split(separator: ",").first.map(String.init)?.trimmingCharacters(in: CharacterSet(charactersIn: "\"")) ?? "" }
+        #expect(bomRefs == ["R1", "r1", "R2", "R10"])
+        #expect(csv.contains("'=SUM(1,2)"))
+        let positions = try EDAExchange.export(p, format: .positions)
+        let posCSV = String(decoding: try file(positions, "Positions.csv").data, as: UTF8.self)
+        let posRefs = posCSV.components(separatedBy: "\r\n").filter { !$0.isEmpty }.dropFirst()
+            .map { $0.split(separator: ",").first.map(String.init)?.trimmingCharacters(in: CharacterSet(charactersIn: "\"")) ?? "" }
+        #expect(posRefs == bomRefs)
+        p.components.reverse(); p.boards[0].footprints.reverse()
+        #expect(try EDAExchange.export(p, format: .bom).files == bom.files)
+        #expect(try EDAExchange.export(p, format: .positions).files == positions.files)
+    }
+
     @Test("No holes means an explicit no-drill result; missing boards, cancellation and sub-resolution sizes fail")
     func emptyAndBudgetBoundaries() throws {
         var p = EDAProject(title: "No drilling")

@@ -13,7 +13,7 @@ public struct VirtualMachineWorkbenchView:View {
     @State private var editing = false
     @State private var smooth = true
     @State private var revision = UUID()
-    @State private var exported:URL?
+    @State private var exported:ExportItem?
     @State private var hasSavedResult = false
     private let directory:URL
     private let initialFile:URL?
@@ -68,19 +68,18 @@ public struct VirtualMachineWorkbenchView:View {
                     } label: { Image(systemName:"ellipsis.circle").frame(width:44,height:44) }.disabled(model.busy)
                 }
             }
-            .sheet(isPresented:$editing) { ResearchSetupEditor(value:model.project,validate:{ try $0.validate() }) { value in model.invalidate();model.project = value } }
+            .sheet(isPresented:$editing) { ResearchSetupEditor(value:model.project,current:{ model.busy ? nil : model.generation },validate:{ try $0.validate() }) { value in model.project = value } }
             .fileImporter(isPresented:$importing,allowedContentTypes:[.json,.data]) { result in
                 switch result { case .success(let url):model.load(url);case .failure(let error):model.report(error) }
             }
+            .sheet(item:$exported) { item in MachiningExportReview(url:item.url) }
+            .onChange(of: model.generation) { _, _ in exported = nil }
             .task(id:initialFile) {
                 if !didLoadInitialFile || lastInitialFile != initialFile {
                     didLoadInitialFile = true;lastInitialFile = initialFile
                     if let initialFile { model.load(initialFile) } else if autoCalculate && model.artifact == nil { model.calculate() }
                 }
                 refreshSavedResultPresence()
-            }
-            .onChange(of:model.project) { _,_ in
-                if model.busy || (model.artifact != nil && model.artifact?.inputSHA256 != (try? ResearchArchive.digest(model.project))) { model.invalidate() }
             }
             .onChange(of:model.artifact?.inputSHA256) { _,value in revision = UUID();if value != nil && autoPlay { model.play() } }
             .onChange(of:model.speed) { _,_ in model.stop() }
@@ -231,7 +230,6 @@ public struct VirtualMachineWorkbenchView:View {
         }.disabled(model.busy).accessibilityIdentifier("virtual.settings")
     }
     @ViewBuilder private var diagnostics:some View {
-        if let exported { ShareLink(item:exported) { Label(L("分享导出文件","Share exported file"),systemImage:"square.and.arrow.up") } }
         if !model.diagnostic.isEmpty { DisclosureGroup(L("问题详情","Problem details")) { Text(model.diagnostic).font(.caption).textSelection(.enabled) } }
     }
     private func number(_ title:String,value:Binding<Double>)->some View {
@@ -243,7 +241,7 @@ public struct VirtualMachineWorkbenchView:View {
         .frame(minHeight:44)
     }
     private func quantity(_ title:String,_ value:Double,_ unit:String)->some View { LabeledContent(title,value:String(format:"%.5g %@",value,unit)) }
-    private func export(input:Bool) { do { exported = try model.export(input:input) } catch { model.report(error) } }
+    private func export(input:Bool) { do { exported = ExportItem(url:try model.export(input:input)) } catch { model.report(error) } }
     private func spindleName(_ id:String)->String {
         guard let spindle = model.project.cell.cell.spindles.first(where:{ $0.id == id }) else { return L("主轴","Spindle") }
         return ManufacturingDisplayNames.spindle(name:spindle.name,id:spindle.id)

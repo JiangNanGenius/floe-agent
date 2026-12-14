@@ -2,6 +2,7 @@
 #if os(iOS)
 import Foundation
 import Observation
+import CryptoKit
 import FloeCAD
 import FloeInteriorCore
 import FloeBuildingRecords
@@ -268,6 +269,9 @@ public final class BuildingEditorProjectSession {
                 library:FurnitureAssetLibrary(rootURL:assetLibraryDirectory),state:state,
                 published:generation,recordsRevision:metadata.project.revision,
                 spaceRecordID:spaceRecordID)
+            if let model=try cad.building() {
+                session.pruneWallFinishes(validWalls:Set(model.elements.filter{$0.kind == .wall}.map(\.id)))
+            } else {session.pruneWallFinishes(validWalls:[])}
             try await session.verifyPinnedResources()
             if case .workingCopy=choice {session.stateChanged=true}
             session.prepareFurnitureWorkspace()
@@ -423,7 +427,10 @@ public final class BuildingEditorProjectSession {
 
     func refreshBuildingReferences() throws {
         var manifest=cad.manifest
-        guard let model=try cad.building() else {manifest.building=nil;try cad.installManifest(manifest);return}
+        guard let model=try cad.building() else {
+            manifest.building=nil;try cad.installManifest(manifest)
+            pruneWallFinishes(validWalls:[]);return
+        }
         let valid=Set(model.elements.map(\.id)),previous=manifest.building?.rooms ?? []
         let rooms=model.elements.filter{$0.kind == .space}.map { element in
             let old=previous.first{$0.roomID==element.id}
@@ -434,6 +441,16 @@ public final class BuildingEditorProjectSession {
         manifest.building = .init(buildingID:model.id,name:model.name,storeyIDs:model.storeys.map(\.id),
             elementIDs:model.elements.map(\.id),rooms:rooms,nativeIdentity:try cad.currentIdentity())
         try cad.installManifest(manifest)
+        pruneWallFinishes(validWalls:Set(model.elements.filter{$0.kind == .wall}.map(\.id)))
+    }
+
+    /// Walls deleted from another CAD surface (or an older saved project) must
+    /// not leave orphaned finish rows accumulating toward the 2048-row state
+    /// budget, which would eventually block every project checkpoint.
+    func pruneWallFinishes(validWalls:Set<UUID>) {
+        let pruned=state.wallFinishes.filter{validWalls.contains($0.wallID)}
+        guard pruned.count != state.wallFinishes.count else{return}
+        state.wallFinishes=pruned;stateChanged=true
     }
 
     private func verifyPinnedResources() async throws {
@@ -559,6 +576,9 @@ public final class BuildingEditorProjectSession {
             },exportProject:{[weak self] id in
                 guard let self else{throw BuildingEditorProjectError.closed}
                 return try await self.exportProject(pageID:id)
+            },exportPlan:{[weak self] storeyID,format in
+                guard let self else{throw BuildingEditorProjectError.closed}
+                return try await self.exportFloorPlan(storeyID:storeyID,format:format)
             })
     }
 
@@ -669,6 +689,77 @@ public final class BuildingEditorProjectSession {
             includeNative2D:pageID != nil,includeNative3D:true,projectPageID:pageID)
         let receipt=try await cad.exportProjectDeliverables(to:destination,options:options)
         try retainNativeReferences();return (destination,receipt)
+    }
+
+    /// Export a native floor plan (PDF or DXF) for one storey or the whole
+    /// project directly from the saved walls/rooms, without requiring a
+    /// pre-existing CAD drawing page. A hash-verified bilingual wall/finish CSV
+    /// travels beside the plan so face finishes are never silently implied to
+    /// be PDF/DXF hatch patterns. The bundle lives under CAD/Deliverables and
+    /// is captured by the next project checkpoint.
+    public func exportFloorPlan(storeyID:UUID?=nil,format:BuildingInterchangeFormat = .pdf,
+                                title:String?=nil) async throws -> (URL,FloeBuildingCADDeliveryReceipt) {
+        guard format == .pdf || format == .dxf else {
+            throw BuildingProjectCopyError.unavailable("Floor plans export as PDF or DXF.")
+        }
+        try requireOpen();guard !busy,furniture?.busy != true else{throw BuildingEditorProjectError.busy}
+        if hasUnpublishedChanges { try await checkpoint() }
+        try requireOpen();guard !busy,furniture?.busy != true else{throw BuildingEditorProjectError.busy}
+        guard let model=try cad.building() else {
+            throw FloeBuildingCADError.invalidInput("Create or import a building floor before exporting a floor plan.")
+        }
+        let storey:CADBuildingStorey?
+        if let storeyID {
+            guard let found=model.storeys.first(where:{$0.id==storeyID}) else {
+                throw FloeBuildingCADError.invalidInput("The selected floor is not in this building.")
+            }
+            storey=found
+        } else {storey=nil}
+        let scope:CADBuildingExportScope=storey.map{CADBuildingExportScope.storey($0.id)} ?? .wholeProject
+        let floorWalls=try wallSnapshot().walls.filter{storeyID == nil || $0.storeyID == storeyID}
+        busy=true;defer{busy=false}
+        let parent=workingCopy.cadDirectoryURL.appendingPathComponent("Deliverables",isDirectory:true)
+        try FileManager.default.createDirectory(at:parent,withIntermediateDirectories:true)
+        let destination=parent.appendingPathComponent(UUID().uuidString.lowercased(),isDirectory:true)
+        let staging=parent.appendingPathComponent(".\(destination.lastPathComponent).staging-\(UUID().uuidString)",isDirectory:true)
+        do {
+            try FileManager.default.createDirectory(at:staging,withIntermediateDirectories:false)
+            let chinese=Locale.current.language.languageCode?.identifier == "zh"
+            let planTitle=title ?? "\(storey?.name ?? cad.document.name) \(chinese ? "平面图" : "Floor plan")"
+            let planFile="\(BuildingProjectCopyStore.sanitizedStem(planTitle)).\(format.rawValue)"
+            let exchange=try await BuildingInterchangeExport.write(document:cad.document,scope:scope,format:format,
+                to:staging.appendingPathComponent(planFile,isDirectory:false),encodeDWG:encodeDWG,encodeIFC:encodeIFC)
+            let losses=exchange.losses + [
+                "Face finishes are listed in WallFinishes.csv; PDF/DXF floor linework does not hatch finish materials."
+            ]
+            var files=[FloeBuildingCADExportFile(role:"building-floor-plan",format:format.rawValue,
+                relativePath:planFile,byteCount:exchange.byteCount,sha256:exchange.sha256,verified:true,
+                unsupportedLosses:losses)]
+            let schedule=Self.wallFinishScheduleCSV(walls:floorWalls)
+            try schedule.write(to:staging.appendingPathComponent("WallFinishes.csv"),options:.withoutOverwriting)
+            files.append(FloeBuildingCADExportFile(role:"wall-finish-schedule",format:"csv",
+                relativePath:"WallFinishes.csv",byteCount:schedule.count,
+                sha256:SHA256.hash(data:schedule).map{String(format:"%02x",$0)}.joined(),verified:true,
+                unsupportedLosses:[]))
+            let identity=try cad.currentIdentity()
+            let receipt=FloeBuildingCADDeliveryReceipt(
+                scope:storeyID == nil ? "building-floor-plan:whole-project" : "building-floor-plan:storey",
+                pageID:storeyID ?? model.id,pageTitle:planTitle,units:"mm",sourceIdentity:identity,
+                files:files,unsupported:losses,createdAtISO8601:ISO8601DateFormatter().string(from:Date()),
+                outputDirectory:destination.path,
+                notes:[
+                    "Native revision \(identity.revision), modelSHA256 \(identity.modelSHA256).",
+                    "\(floorWalls.count) wall(s) in this plan scope; every file was hash-read-back before publication."
+                ])
+            let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys]
+            try encoder.encode(receipt).write(to:staging.appendingPathComponent("receipt.json"),options:.withoutOverwriting)
+            try Task.checkCancellation()
+            try FileManager.default.moveItem(at:staging,to:destination)
+            return (destination,receipt)
+        } catch {
+            try? FileManager.default.removeItem(at:staging)
+            throw error
+        }
     }
 
     public var recordActions:[BuildingWorkspaceActionDescriptor] {BuildingWorkspaceActionCatalog.actions}

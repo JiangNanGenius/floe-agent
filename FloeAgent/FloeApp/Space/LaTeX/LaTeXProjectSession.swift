@@ -15,11 +15,14 @@ import FloeLaTeXHostAdapter
     let editor:LaTeXEditorSession
     private let access:LaTeXHostProject
     private let composition:LaTeXAppComposition
+    private let openedRevision:Int64?
+    private let openedTitle:String?
     private(set) var preparingToolchain=false
     @ObservationIgnored private var shownNativeFailureID:UUID?
     @ObservationIgnored private var preparationTask:Task<[LaTeXEngineCapability],Error>?
     private init(original:LaTeXOriginal,access:LaTeXHostProject,composition:LaTeXAppComposition,editor:LaTeXEditorSession) {
         self.original=original;self.access=access;self.composition=composition;self.editor=editor
+        self.openedRevision=editor.manifest?.revision;self.openedTitle=original.libraryRecord?.title
     }
     static func open(id:UUID,composition:LaTeXAppComposition) async throws -> LaTeXProjectSession {
         let host=try await composition.host(),original=try await composition.original(id)
@@ -31,11 +34,40 @@ import FloeLaTeXHostAdapter
         await editor.load()
         return .init(original:original,access:access,composition:composition,editor:editor)
     }
-    func flushForClose() async -> Bool {
+    /// The editor debounces keystrokes by 600 ms. Tapping Done or Prepare
+    /// while that debounced save is already writing used to call `save()`,
+    /// which throws "Saving is in progress" and either blocks closing or
+    /// aborts preparation. Join the active write first, then save any
+    /// remaining draft under the same CAS revision rules.
+    func savePendingInput() async throws {
         editor.commitInput()
+        let deadline=ContinuousClock.now.advanced(by:.seconds(15))
+        while editor.saving {
+            try Task.checkCancellation()
+            guard editor.conflict==nil else {
+                throw LaTeXError.revisionConflict(expected:editor.manifest?.revision ?? 0,
+                    actual:(try? await editor.store.manifest().revision) ?? (editor.manifest?.revision ?? 0))
+            }
+            guard ContinuousClock.now<deadline else {
+                throw LaTeXError.invalidOperation(IDELanguageRunText.t("保存耗时过长，请稍后重试。","Saving is taking too long. Try again shortly."))
+            }
+            try await Task.sleep(for:.milliseconds(20))
+        }
+        if editor.dirty {try await editor.save()}
+        if editor.conflict != nil {
+            throw LaTeXError.revisionConflict(expected:editor.manifest?.revision ?? 0,
+                actual:(try? await editor.store.manifest().revision) ?? (editor.manifest?.revision ?? 0))
+        }
+    }
+    func flushForClose() async -> Bool {
         do {
-            try await editor.save()
-            if original.libraryRecord != nil {try await PersonalContentService.shared.library().markChanged(original.id,title:editor.manifest?.title)}
+            try await savePendingInput()
+            if original.libraryRecord != nil,let manifest=editor.manifest,
+               manifest.revision != openedRevision || manifest.title != openedTitle {
+                try await PersonalContentService.shared.library().markChanged(original.id,title:manifest.title)
+                NotificationCenter.default.post(name:.floeStudioDocumentDidChange,object:original.id)
+            }
+            NotificationCenter.default.post(name:.floeLaTeXDocumentDidChange,object:original.id)
             return true
         } catch {editor.report(error);return false}
     }
@@ -63,7 +95,7 @@ import FloeLaTeXHostAdapter
         guard workbenchOperation==nil,!editor.isBuilding else {return}
         preparingToolchain=true;defer {preparingToolchain=false;preparationTask=nil}
         do {
-            editor.commitInput();try await editor.save()
+            try await savePendingInput()
             guard let revision=editor.manifest?.revision else {throw LaTeXError.invalidProject}
             let task=Task { @MainActor in try await self.composition.nativeRuntime.prepare(self.editor.store,revision:revision) }
             preparationTask=task
@@ -93,9 +125,52 @@ import FloeLaTeXHostAdapter
 struct LaTeXEditorSurface:View {
     let session:LaTeXProjectSession
     var onAssistant:(@MainActor ()->Void)?=nil
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var resolvingConflict=false
     var body:some View {
-        LaTeXWorkbench(session:session.editor,pdfRenderer:renderPreview,onAssistant:onAssistant,operation:session.workbenchOperation)
-            .onChange(of:session.nativeFailureID,initial:true) {_,_ in session.presentNativeFailure()}
+        VStack(spacing:0) {
+            // The workbench's conflict dialog can be dismissed with "Decide
+            // later", after which its status bar would keep saying "Saving…"
+            // forever. Keep a reachable bilingual conflict banner until the
+            // user explicitly chooses which revision survives.
+            if session.editor.conflict != nil {conflictBanner}
+            LaTeXWorkbench(session:session.editor,pdfRenderer:renderPreview,onAssistant:onAssistant,operation:session.workbenchOperation)
+                .onChange(of:session.nativeFailureID,initial:true) {_,_ in session.presentNativeFailure()}
+        }
+    }
+    private var conflictBanner:some View {
+        let message=HStack(spacing:8) {
+            Image(systemName:"exclamationmark.triangle.fill").foregroundStyle(.orange)
+            Text(IDELanguageRunText.t("正文已在其他位置更新，当前草稿尚未保存。","This document changed elsewhere. Your draft is not saved yet."))
+                .fixedSize(horizontal:false,vertical:true)
+        }
+        let actions=HStack(spacing:8) {
+            if sizeClass != .compact {Spacer(minLength:0)}
+            Button(IDELanguageRunText.t("保留我的草稿","Keep my draft")) {resolveConflict(keepDraft:true)}
+                .buttonStyle(.bordered).controlSize(.small).disabled(resolvingConflict)
+                .accessibilityIdentifier("latex.conflict.keepDraft")
+            Button(IDELanguageRunText.t("使用最新修订","Use latest")) {resolveConflict(keepDraft:false)}
+                .buttonStyle(.bordered).controlSize(.small).disabled(resolvingConflict)
+                .accessibilityIdentifier("latex.conflict.useLatest")
+        }
+        return Group {
+            if sizeClass == .compact {
+                VStack(alignment:.leading,spacing:6) {message;HStack {Spacer(minLength:0);actions}}
+            } else {
+                HStack(spacing:12) {message;actions}
+            }
+        }
+        .font(.caption)
+        .padding(.horizontal,12).padding(.vertical,8)
+        .frame(maxWidth:.infinity,alignment:.leading)
+        .background(.orange.opacity(0.12))
+        .accessibilityElement(children:.contain)
+        .accessibilityIdentifier("latex.conflict.banner")
+    }
+    private func resolveConflict(keepDraft:Bool) {
+        guard !resolvingConflict else {return}
+        resolvingConflict=true
+        Task {await session.editor.resolveConflict(keepDraft:keepDraft);resolvingConflict=false}
     }
     private func renderPreview(_ preview:LaTeXPreviewContext)->AnyView {
         let destination:PDFReadingDestination?

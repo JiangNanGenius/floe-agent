@@ -162,18 +162,40 @@ extension MeetingProjectSession {
         documentExportTask = Task { [self] in
             defer { documentExportTask = nil; documentExportCancellation = nil; isExportingDocument = false }
             do {
-                if format == .word || format == .pdf {
-                    while !isRecording, intelligence.automaticSummary,
-                          drainingCaptureSession != nil || liveTranscription?.isWorking == true || rollingSummaryTask != nil {
-                        try await Task.sleep(for: .milliseconds(100))
-                    }
-                }
-                let snapshot = try await documentSnapshot()
-                let result = try await writeDocument(snapshot, format: format, cancellation: cancellation)
+                let result = try await performDocumentExport(format, cancellation: cancellation)
                 try Task.checkCancellation(); try cancellation.throwIfCancelled()
                 export = result.file; exportSourceIndex = result.index
             } catch is CancellationError {} catch { diagnostic = error.localizedDescription }
         }
+    }
+    /// Awaitable entry onto the exact same staged Word/PDF/source writer for
+    /// non-view callers that cannot observe the view's `export` property.
+    @discardableResult
+    func exportDocumentAndWait(_ format: MeetingDocumentFormat) async throws -> URL {
+        guard documentExportTask == nil else { throw PersonalFileActionError.busy }
+        let cancellation = CancellationToken()
+        documentExportCancellation = cancellation
+        isExportingDocument = true; diagnostic = nil
+        defer { documentExportCancellation = nil; isExportingDocument = false }
+        do {
+            let result = try await performDocumentExport(format, cancellation: cancellation)
+            export = result.file; exportSourceIndex = result.index
+            return result.file
+        } catch {
+            if !(error is CancellationError) { diagnostic = error.localizedDescription }
+            throw error
+        }
+    }
+    private func performDocumentExport(_ format: MeetingDocumentFormat,
+                                       cancellation: CancellationToken) async throws -> (file: URL, index: URL) {
+        if format == .word || format == .pdf {
+            while !isRecording, intelligence.automaticSummary,
+                  drainingCaptureSession != nil || liveTranscription?.isWorking == true || rollingSummaryTask != nil {
+                try await Task.sleep(for: .milliseconds(100))
+            }
+        }
+        let snapshot = try await documentSnapshot()
+        return try await writeDocument(snapshot, format: format, cancellation: cancellation)
     }
     func cancelDocumentExport() { documentExportCancellation?.cancel(); documentExportTask?.cancel() }
     func cancelDocumentExportAndWait() async {

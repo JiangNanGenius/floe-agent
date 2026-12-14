@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-#if canImport(UIKit)
+#if canImport(UIKit) || os(macOS)
 import Foundation
 import Darwin
 import FloeManufacturingCore

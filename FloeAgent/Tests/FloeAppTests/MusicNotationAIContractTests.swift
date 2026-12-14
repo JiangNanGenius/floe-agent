@@ -145,6 +145,58 @@ import FloeMusicCore
         }
     }
 
+    @Test func interruptedFirstOpenRecoversThroughRealScoreToolsAndKeepsTitleAndNotes() async throws {
+        try await savedTask { environment, conversation, run in
+            let suffix = String(UUID().uuidString.prefix(8))
+            let title = "月光 & 练习 <A> " + suffix
+            let record = try await PersonalContentService.shared.create(kind: .music, title: title)
+            let authority = try environment.studioCoordinator.access.get()
+            try await authority.setUserSelectedWork(record.id, conversationID: conversation, editable: true)
+            let location = try await PersonalContentService.shared.library().resolve(record.id)
+            let musicRoot = location.url.appendingPathComponent("Music")
+            let notationDirectory = MusicNotationPackage.notationRoot(musicRoot)
+            // Crash after Notation/ (and its lock) existed but before the staged
+            // Document.json reached the project. Neither UI Retry nor score.create
+            // may stay bricked on this empty directory, nor overwrite a real one.
+            try FileManager.default.createDirectory(at: notationDirectory, withIntermediateDirectories: true)
+            try Data().write(to: notationDirectory.appendingPathComponent(".document.lock"))
+            #expect(try MusicNotationPackage.readOriginal(root: musicRoot, parentID: record.id) == nil)
+            // This test-owned synthetic original remains for Root's App/UI
+            // readback; no pre-existing user project is read or modified.
+
+            let registry = ToolRunnerRegistry(), host = MusicNotationAITools(environment: environment)
+            try host.register(in: registry)
+            let base = try context(environment: environment, conversation: conversation, run: run, name: nil, call: "recover")
+            let created = try json(try await invoke("score.create", args: .object([
+                "title": .string(title), "projectID": .string(record.id.uuidString)]), registry: registry, template: base))
+            let revision = try #require(created["baseRevision"].number)
+            let described = try json(try await invoke("score.describe", args: .object([
+                "projectID": .string(record.id.uuidString)]), registry: registry, template: base))
+            #expect(described["title"] == .string(title))
+            let saved = try #require(try MusicNotationPackage.readOriginal(root: musicRoot, parentID: record.id))
+            #expect(saved.document.title == title)
+            #expect(saved.document.content["xml"].string?.contains("<work-title>月光 &amp; 练习 &lt;A&gt; \(suffix)</work-title>") == true)
+
+            _ = try await invoke("score.invoke", args: .object([
+                "projectID": .string(record.id.uuidString), "baseRevision": .number(revision),
+                "command": .string("score.edit.insert"),
+                "arguments": .object(["pitch": .string("C4"), "type": .string("quarter"), "onset": .string("0"),
+                                      "voice": .number(1), "staff": .number(1)])]), registry: registry, template: base)
+            let edited = try #require(try MusicNotationPackage.readOriginal(root: musicRoot, parentID: record.id))
+            #expect(Double(edited.document.revision) == revision + 1)
+            let replay = try json(try await invoke("score.create", args: .object([
+                "title": .string(title), "projectID": .string(record.id.uuidString)]), registry: registry, template: base))
+            #expect(replay["baseRevision"].number == revision + 1)
+            let timing = try json(try await invoke("score.query", args: .object([
+                "projectID": .string(record.id.uuidString), "baseRevision": .number(Double(edited.document.revision)),
+                "command": .string("score.playback.compile")]), registry: registry, template: base))
+            #expect(timing["result"]["events"].array.contains { $0["pitch"].number == 60 })
+            let reopened = try await MusicProjectSession.open(id: record.id, directory: musicRoot, environment: environment)
+            let reopenedOriginal = try #require(try MusicNotationPackage.readOriginal(root: reopened.root, parentID: record.id))
+            #expect(reopenedOriginal.document == edited.document)
+        }
+    }
+
     @Test func sixToolsRetainTheMusicOriginalAndReturnARealFileAttachment() async throws {
         let environment = FloeAgentApp.liveEnvironment
         try await environment.ensureDurableAutomationReady()

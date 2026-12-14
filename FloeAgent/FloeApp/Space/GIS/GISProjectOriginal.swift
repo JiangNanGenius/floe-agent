@@ -35,12 +35,24 @@ nonisolated enum GISProjectOriginal {
         try saved.validate()
         var content = saved.document.content.object
         if let existing = content["data"], case .object(var data) = existing {
-            data["title"] = .string(title); content["data"] = .object(data)
-        } else { content["title"] = .string(title) }
+            retitle(&data, from: saved.document.title, to: title); content["data"] = .object(data)
+        } else { retitle(&content, from: saved.document.title, to: title) }
         let copy = HeavyEditorDocument(id: id, kind: .gis, title: title, content: .object(content))
         try await HeavyEditorProjectStore(directory: root(in: directory), documentID: id, kind: .gis).create(copy)
         guard try read(id: id, directory: directory).document == copy else { throw PersonalContentError.invalidProject }
         try saved.validate()
+    }
+    private static func retitle(_ data: inout [String: EditorJSON], from oldTitle: String, to newTitle: String) {
+        data["title"] = .string(newTitle)
+        guard case .object(var layout)? = data["layout"] else { return }
+        let previousLayoutTitle = layout["title"]?.string
+        // Older native documents froze layout.title to the creation title, so a
+        // duplicate kept printing the source map's name. Only follow the rename
+        // when the layout title was empty or that frozen default; an explicit
+        // custom layout title stays untouched.
+        if previousLayoutTitle?.isEmpty != false || previousLayoutTitle == oldTitle {
+            layout["title"] = .string(""); data["layout"] = .object(layout)
+        }
     }
     /// The same project interchange envelope as the actual GIS file.export command.
     static func projectData(_ saved: GISProjectSavedSnapshot) throws -> Data {

@@ -96,7 +96,12 @@ extension FileCanvasRepository: CanvasFrameworkRepository {
             case .redo:
                 result = try legacy.redoAndReturnSnapshotSynchronously(canvasID: record.id, expectedRevision: expectedRevision, requestID: requestID)
             }
+            let changed = result.1.revision != snapshot.revision
             snapshot = result.1; history = result.2
+            CanvasInteractiveActivityRegistry.shared.markPublished(canvasID: record.id, revision: snapshot.revision)
+            if changed {
+                NotificationCenter.default.post(name: .floeCanvasProjectDidChange, object: nil, userInfo: ["canvasID": record.id])
+            }
             return result.3
         }
         guard let files = repository as? FileCanvasRepository else {
@@ -117,7 +122,12 @@ extension FileCanvasRepository: CanvasFrameworkRepository {
         case .redo:
             result = try files.redoAndReturnSnapshotSynchronously(canvasID: record.id, expectedRevision: expectedRevision, requestID: requestID, prepare: prepare)
         }
+        let changed = result.1.revision != snapshot.revision
         snapshot = result.1; history = result.2
+        CanvasInteractiveActivityRegistry.shared.markPublished(canvasID: record.id, revision: snapshot.revision)
+        if changed {
+            NotificationCenter.default.post(name: .floeCanvasProjectDidChange, object: nil, userInfo: ["canvasID": record.id])
+        }
         return prepared
     }
 }

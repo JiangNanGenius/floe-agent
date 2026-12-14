@@ -179,6 +179,7 @@ private enum ChemistryLibraryPurgeScope {
             environment.chemistryEnvironmentJobs.installEditorHooks(session)
             await session.editor.refresh()
             guard session.editor.project?.id == id else { throw PersonalContentError.invalidProject }
+            await session.reconcileLibraryTitle(location.record)
             sessions[id] = session
             return session
         }
@@ -187,8 +188,140 @@ private enum ChemistryLibraryPurgeScope {
         return try await pending.value
     }
     func refreshFromHost() async {
-        if !editor.hasPendingEdits { await editor.refresh() }
+        if !editor.hasPendingEdits {
+            if let location = try? await Self.resolveLibraryOriginal(id: projectID, directory: root) {
+                await reconcileLibraryTitle(location.record)
+            } else {
+                await editor.refresh()
+            }
+        }
         await refreshCalculationNotice()
+    }
+    /// Space/Files renames the Library wrapper; keep the native project's
+    /// saved title identical so reopening, navigation and exports never show
+    /// a stale title. Uses the store's CAS and re-resolves the wrapper first.
+    private func reconcileLibraryTitle(_ record: PersonalContentRecord) async {
+        let title = record.title
+        guard record.id == projectID, record.kind == .chemistry,
+              !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              title.utf8.count <= 4096 else { return }
+        for _ in 0..<2 {
+            guard let current = try? await service.store.load(projectID) else { return }
+            guard current.title != title else {
+                // Assistant edits advance the original's revision without changing
+                // its title. Refresh the visible objects and baseline text together
+                // before locating a new object or accepting another local edit.
+                if !editor.hasPendingEdits,
+                   editor.project?.revision != current.revision || editor.project?.title != title {
+                    await editor.refresh()
+                }
+                return
+            }
+            guard let fresh = try? await Self.resolveLibraryOriginal(id: projectID, directory: root),
+                  fresh.record.title == title else { return }
+            var next = current; next.title = title
+            do {
+                _ = try await service.store.save(next, expectedRevision: current.revision)
+                await editor.refresh()
+                NotificationCenter.default.post(name: .floeStudioDocumentDidChange, object: projectID)
+                return
+            } catch let error as ChemistryError {
+                guard case .conflict = error else { return }
+            } catch { return }
+        }
+    }
+    /// Native rename keeps the CAS-protected original and its Library wrapper
+    /// on the same title. Space/Files uses the same 160-character limit.
+    func rename(title: String) async throws {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 160, trimmed.utf8.count <= 4096 else {
+            throw PersonalContentError.invalidName
+        }
+        let location = try await Self.resolveLibraryOriginal(id: projectID, directory: root)
+        guard location.record.kind == .chemistry else { throw PersonalContentError.changedDocument }
+        for _ in 0..<4 {
+            try Task.checkCancellation()
+            let current = try await service.store.load(projectID)
+            if current.title == trimmed { break }
+            var next = current; next.title = trimmed
+            do {
+                _ = try await service.store.save(next, expectedRevision: current.revision)
+                break
+            } catch let error as ChemistryError {
+                guard case .conflict = error else { throw error }
+            }
+        }
+        let saved = try await service.store.load(projectID)
+        guard saved.title == trimmed else { throw PersonalContentError.changedDocument }
+        try await PersonalContentService.shared.library().markChanged(projectID, title: trimmed)
+        await refreshFromHost()
+        NotificationCenter.default.post(name: .floeStudioDocumentDidChange, object: projectID)
+    }
+    /// Selects an actual saved object so returning from the assistant or
+    /// reference search shows the exact object that was read or edited.
+    func locateObject(_ objectID: UUID) {
+        guard editor.project?.objects.contains(where: { $0.id == objectID }) == true else { return }
+        editor.selectedID = objectID
+    }
+    func searchReference(_ query: String, limit: Int = 50) async throws -> [ChemistryReferenceMatch] {
+        let project = try await projectForRead()
+        return Self.matchingReference(in: project, query: query, limit: limit)
+    }
+    func textBlock(_ id: UUID) async throws -> String? {
+        try await projectForRead().blocks.first(where: { $0.id == id && $0.objectID == nil })?.text
+    }
+    nonisolated static func matchingReference(in project: ChemistryProject, query: String,
+                                              limit: Int = 50) -> [ChemistryReferenceMatch] {
+        let boundedLimit = min(max(1, limit), 200)
+        let tokens = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        func matches(_ fields: [String?]) -> Bool {
+            guard !tokens.isEmpty else { return true }
+            let haystack = fields.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+            return tokens.allSatisfy { haystack.range(of: $0, options: .caseInsensitive) != nil }
+        }
+        func snippet(_ text: String, limit: Int = 180) -> String {
+            let flat = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }.joined(separator: " ")
+            if let first = tokens.first, let range = flat.range(of: first, options: .caseInsensitive) {
+                let start = flat.index(range.lowerBound, offsetBy: -40, limitedBy: flat.startIndex) ?? flat.startIndex
+                let remaining = flat[start...]
+                return (start > flat.startIndex ? "…" : "") + String(remaining.prefix(limit)) + (remaining.count > limit ? "…" : "")
+            }
+            return String(flat.prefix(limit)) + (flat.count > limit ? "…" : "")
+        }
+        var results: [ChemistryReferenceMatch] = []
+        for object in project.objects {
+            guard results.count < boundedLimit else { return results }
+            let annotationTexts = object.sketchDocument.flatMap { try? ChemicalDrawing2D($0) }?
+                .annotations.map(\.text).filter { !$0.isEmpty } ?? []
+            let textLike = ["smi", "smiles", "xyz", "reaction.json", "text", "csv", "mol", "sdf", "pdb", "ket"]
+                .contains(object.format.lowercased())
+            var fields: [String?] = [object.title, object.kind.rawValue, object.format, object.originalFormat,
+                object.facts?["formula"]?.string, object.sketchSMILES,
+                textLike ? String(object.source.prefix(8192)) : nil]
+            for text in annotationTexts { fields.append(text) }
+            guard matches(fields) else { continue }
+            let detail = [object.facts?["formula"]?.string ?? object.kind.rawValue, "r\(object.revision)"].joined(separator: " · ")
+            let previewSource = annotationTexts.isEmpty ? object.source : annotationTexts.joined(separator: " ")
+            results.append(.init(id: object.id, kind: .object, objectID: object.id, runID: nil,
+                title: object.title, detail: detail, snippet: snippet(previewSource), revision: object.revision))
+        }
+        let objectsByID = Dictionary(uniqueKeysWithValues: project.objects.map { ($0.id, $0) })
+        for block in project.blocks where block.objectID == nil {
+            guard results.count < boundedLimit else { return results }
+            guard matches([block.text]) else { continue }
+            results.append(.init(id: block.id, kind: .text, objectID: nil, runID: block.runID,
+                title: IDELanguageRunText.t("文档文字", "Document text"), detail: "",
+                snippet: snippet(block.text), revision: nil))
+        }
+        for run in project.runs.reversed() {
+            guard results.count < boundedLimit else { return results }
+            guard matches([run.method, run.status.rawValue, run.input.title, run.input.facts?["formula"]?.string, run.environmentID]) else { continue }
+            results.append(.init(id: run.id, kind: .run, objectID: objectsByID[run.input.id]?.id, runID: run.id,
+                title: run.input.title, detail: run.method + " · " + run.status.rawValue,
+                snippet: snippet(run.error ?? run.method), revision: run.input.revision))
+        }
+        return results
     }
     /// Surfaces a calculation that transitioned from live to terminal since
     /// the last observed refresh. Runs first seen already terminal (for
@@ -224,6 +357,16 @@ private enum ChemistryLibraryPurgeScope {
     }
     func flushForClose() async -> Bool {
         await editor.flush()
+        // ChemistryEditorState.flush() skips a text block whose save is already
+        // in flight. Its draft stays non-nil until that write commits, so wait
+        // briefly for the real write instead of reporting unsaved work early.
+        if editor.error == nil, !editor.drafts.isEmpty {
+            for _ in 0..<80 {
+                if editor.drafts.isEmpty || editor.error != nil || Task.isCancelled { break }
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+            if editor.error == nil, !Task.isCancelled { await editor.flush() }
+        }
         guard !editor.hasPendingEdits else {
             diagnostic = IDELanguageRunText.t("请先完成保存或处理未保存的绘图。", "Finish saving or resolve the unsaved drawing first.")
             return false
@@ -264,6 +407,18 @@ private enum ChemistryLibraryPurgeScope {
         sessions.removeValue(forKey: id)
         stopped = true
     }
+}
+
+nonisolated struct ChemistryReferenceMatch: Identifiable, Sendable, Equatable {
+    enum Kind: String, Sendable { case object, text, run }
+    let id: UUID
+    let kind: Kind
+    let objectID: UUID?
+    let runID: UUID?
+    let title: String
+    let detail: String
+    let snippet: String
+    let revision: UInt64?
 }
 
 struct ChemistryHostRunOwner: Codable, Sendable {

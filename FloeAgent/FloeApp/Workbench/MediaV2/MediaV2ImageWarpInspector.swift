@@ -10,7 +10,15 @@ struct MediaV2ImageWarpInspector: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let draft = session.imageWarpDraft {
-                Label(draft.layer.name, systemImage: "photo.on.rectangle").font(.subheadline).lineLimit(2)
+                HStack {
+                    Label(draft.layer.name, systemImage: "photo.on.rectangle").font(.subheadline).lineLimit(2)
+                    if draft.isDirty {
+                        Text(WorkbenchText.t("未应用", "Unapplied")).font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Color.orange.opacity(0.16), in: Capsule())
+                            .foregroundStyle(.orange)
+                    }
+                }
                 Text(WorkbenchText.t("拖动四个控制点变形，或拖动中心移动。预览后应用。", "Drag the four handles to reshape, or drag the center to move. Then apply the preview."))
                     .font(.callout).foregroundStyle(.secondary)
                 HStack(spacing: 12) {
@@ -62,7 +70,14 @@ struct MediaV2ImageWarpCanvasOverlay: View {
         }.task(id: contextIdentity) { await prepare() }
             .onChange(of: session.selection) { _,_ in selectionGeneration = UUID() }
             .onChange(of: session.tool) { _, tool in
-                guard MediaV2Session.imageWarpToolIDs.contains(tool) else { session.discardImageWarpDraft(); return }
+                guard MediaV2Session.imageWarpToolIDs.contains(tool) else {
+                    if session.hasUnappliedImageWarp {
+                        session.tool = session.imageWarpDraft?.mode == .perspective ? "image.perspective" : "image.distort"
+                    } else {
+                        session.discardImageWarpDraft()
+                    }
+                    return
+                }
                 session.imageWarpDraft?.setMode(tool == "image.perspective" ? .perspective : .bilinear)
             }
             .onDisappear { session.imageWarpDraft?.cancelPreview() }
@@ -94,7 +109,7 @@ struct MediaV2ImageWarpActionBar: View {
                         Button { draft.reset() } label: { Label(WorkbenchText.t("还原", "Reset"),systemImage: "arrow.counterclockwise") }.disabled(!draft.isDirty)
                         if draft.rendering { ProgressView().controlSize(.small).frame(width: 32) }
                         Button { draft.apply() } label: { Label(WorkbenchText.t("应用", "Apply"),systemImage: "checkmark") }
-                            .disabled(!draft.isDirty || !draft.isValid || session.saving)
+                            .disabled(!draft.isDirty || !draft.isValid || session.saving || !isCurrent(draft))
                             .accessibilityIdentifier("media.warp.apply")
                     }
                 }.labelStyle(.iconOnly).buttonStyle(.bordered).controlSize(.large)
@@ -105,6 +120,9 @@ struct MediaV2ImageWarpActionBar: View {
                 }.buttonStyle(.bordered).background(.regularMaterial,in: Capsule()).padding(10)
             }
         }
+    }
+    private func isCurrent(_ draft: MediaV2ImageWarpDraft) -> Bool {
+        draft.revision == session.document.revision && draft.layer.id == session.selectedLayerID && draft.selection == session.selection
     }
 }
 private func warpUserMessage(_ error: any Error) -> String {

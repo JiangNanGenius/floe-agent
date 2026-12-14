@@ -30,7 +30,7 @@ extension MediaV2Session {
     /// Output files and canonical object mutations form one existing CAS edit.
     /// Source assets remain available to undo/redo; fresh failed files are owned
     /// by the existing import scope and removed only before a durable commit.
-    func commitRenderedImage(_ image:CGImage,replacing layer:MediaPreparedLayer,revision:Int64,actor:MediaPreparedActorKind) async throws -> MediaPreparedCommit {
+    func commitRenderedImage(_ image:CGImage,replacing layer:MediaPreparedLayer,revision:Int64,actor:MediaPreparedActorKind,allowingImageWarpDraft:Bool = false) async throws -> MediaPreparedCommit {
         try Task.checkCancellation();guard document.revision==revision,document.layer(layer.id)?.revision==layer.revision else{throw MediaPreparedCoreError.documentChanged}
         try FileManager.default.createDirectory(at:root.appendingPathComponent("Assets"),withIntermediateDirectories:true)
         let writer=MediaV2PNGStageWriter(),scope=MediaV2ImportScope(token:nil)
@@ -48,7 +48,7 @@ extension MediaV2Session {
         if layer.mask != nil{actions.append(.setLayerMask(id:layer.id,expectedRevision:next,mask:nil));next+=1}
         if layer.clip != nil{actions.append(.setLayerClip(id:layer.id,expectedRevision:next,clip:nil));next+=1}
         if layer.opacity != 1{actions.append(.updateLayerFlags(id:layer.id,expectedRevision:next,name:nil,isVisible:nil,isLocked:nil,opacity:1))}
-        return try await apply(actions.map{.init(action:$0)},expectedRevision:revision,actor:actor,didCommit:{scope.didCommit()})
+        return try await apply(actions.map{.init(action:$0)},expectedRevision:revision,actor:actor,didCommit:{scope.didCommit()},allowingImageWarpDraft:allowingImageWarpDraft)
     }
 }
 /// Encoding and filesystem writes execute on this actor, never MainActor.

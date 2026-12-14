@@ -144,13 +144,13 @@ enum CodeLanguage: Equatable {
         let nameGroup: Int
         switch self {
         case .python:
-            pattern = #"(?m)^\s*(?:async\s+)?(class|def)\s+([A-Za-z_][A-Za-z0-9_]*)"#
+            pattern = #"(?m)^[ \t]*(?:async\s+)?(class|def)\s+([A-Za-z_][A-Za-z0-9_]*)"#
             nameGroup = 2
         case .javascript:
-            pattern = #"(?m)^\s*(?:export\s+)?(?:async\s+)?(class|function|interface)\s+([A-Za-z_$][A-Za-z0-9_$]*)"#
+            pattern = #"(?m)^[ \t]*(?:export\s+)?(?:async\s+)?(class|function|interface)\s+([A-Za-z_$][A-Za-z0-9_$]*)"#
             nameGroup = 2
         case .swift:
-            pattern = #"(?m)^\s*(?:(?:public|private|internal|fileprivate|open|final|static|nonisolated)\s+)*(actor|class|struct|enum|protocol|func)\s+([A-Za-z_][A-Za-z0-9_]*)"#
+            pattern = #"(?m)^[ \t]*(?:(?:public|private|internal|fileprivate|open|final|static|nonisolated)\s+)*(actor|class|struct|enum|protocol|extension|func)\s+([A-Za-z_][A-Za-z0-9_]*)"#
             nameGroup = 2
         default:
             return []
@@ -163,7 +163,8 @@ enum CodeLanguage: Equatable {
                   match.range(at: nameGroup).location != NSNotFound else { return nil }
             let kind = nsSource.substring(with: match.range(at: 1))
             let name = nsSource.substring(with: match.range(at: nameGroup))
-            return (match.range.location, "\(kind) \(name)")
+            // Jump to the declaration keyword, not the line's leading indent.
+            return (match.range(at: 1).location, "\(kind) \(name)")
         }
     }
 }
@@ -356,7 +357,19 @@ struct StructuredCodeTextView: UIViewRepresentable {
             } else {
                 apply(#"(?m)//.*$|/\*[\s\S]*?\*/"#, color: .systemGreen)
             }
-            view.attributedText = attributed
+            // Mutate the existing NSTextStorage in place. Assigning
+            // `UITextView.attributedText` on every keystroke resets UIKit's
+            // undo manager, which made Cmd+Z / Undo a no-op after typing.
+            // Replace attributes only. Replacing characters (even equal ones)
+            // counts as a new edit after Undo and discards the Redo operation.
+            if full.length > 0 {
+                let storage = view.textStorage
+                storage.beginEditing()
+                attributed.enumerateAttributes(in: full) { attributes, range, _ in
+                    storage.setAttributes(attributes, range: range)
+                }
+                storage.endEditing()
+            }
             view.typingAttributes = baseAttributes
             view.selectedRange = IDENativeTextEditing.clamp(selection, to: source)
             view.setNeedsDisplay()
@@ -373,8 +386,7 @@ struct StructuredCodeTextView: UIViewRepresentable {
         ) {
             if !isPlainStorage(view, length: length) {
                 let selection = view.selectedRange
-                let attributed = NSMutableAttributedString(string: view.text ?? "", attributes: attributes)
-                view.attributedText = attributed
+                view.textStorage.setAttributes(attributes, range: NSRange(location: 0, length: length))
                 view.selectedRange = IDENativeTextEditing.clamp(selection, to: view.text ?? "")
             }
             view.typingAttributes = attributes
@@ -492,33 +504,52 @@ final class LineNumberTextView: UITextView {
         UIColor.secondarySystemBackground.setFill()
         context.fill(CGRect(x: contentOffset.x, y: rect.minY, width: gutterWidth, height: rect.height))
 
-        let glyphRange = layoutManager.glyphRange(forBoundingRect: bounds, in: textContainer)
-        guard glyphRange.length > 0 else {
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: currentGutterFont,
+            .foregroundColor: UIColor.secondaryLabel
+        ]
+        func drawLineNumber(_ line: Int, at y: CGFloat) {
+            let value = "\(line)" as NSString
+            let size = value.size(withAttributes: attributes)
+            value.draw(
+                at: CGPoint(x: contentOffset.x + gutterWidth - size.width - 7, y: y),
+                withAttributes: attributes
+            )
+        }
+
+        let source = (text ?? "") as NSString
+        guard source.length > 0 else {
+            // An empty document still has a first line even though TextKit
+            // has no glyphs to enumerate.
+            drawLineNumber(1, at: textContainerInset.top)
             context.restoreGState()
             return
         }
-        let firstCharacter = layoutManager.characterIndexForGlyph(at: glyphRange.location)
-        let firstPrefix = (text as NSString).substring(to: min(firstCharacter, (text as NSString).length))
-        var line = firstPrefix.reduce(1) { $1 == "\n" ? $0 + 1 : $0 }
+        let glyphRange = layoutManager.glyphRange(forBoundingRect: bounds, in: textContainer)
+        let firstCharacter = glyphRange.length > 0
+            ? layoutManager.characterIndexForGlyph(at: glyphRange.location) : 0
+        var line = 1
+        if firstCharacter > 0 {
+            for index in 0..<min(firstCharacter, source.length)
+            where source.character(at: index) == 0x0A { line += 1 }
+        }
         var glyphIndex = glyphRange.location
-        while glyphIndex < NSMaxRange(glyphRange) {
+        while glyphRange.length > 0, glyphIndex < NSMaxRange(glyphRange) {
             var lineGlyphRange = NSRange()
             let fragment = layoutManager.lineFragmentRect(forGlyphAt: glyphIndex, effectiveRange: &lineGlyphRange)
-            let value = "\(line)" as NSString
-            let attributes: [NSAttributedString.Key: Any] = [
-                .font: currentGutterFont,
-                .foregroundColor: UIColor.secondaryLabel
-            ]
-            let size = value.size(withAttributes: attributes)
-            value.draw(
-                at: CGPoint(
-                    x: contentOffset.x + gutterWidth - size.width - 7,
-                    y: fragment.minY + textContainerInset.top
-                ),
-                withAttributes: attributes
-            )
-            line += 1
+            let characterIndex = min(layoutManager.characterIndexForGlyph(at: glyphIndex), source.length)
+            let startsLogicalLine = characterIndex == 0 || source.character(at: characterIndex - 1) == 0x0A
+            if startsLogicalLine {
+                drawLineNumber(line, at: fragment.minY + textContainerInset.top)
+                line += 1
+            }
             glyphIndex = NSMaxRange(lineGlyphRange)
+        }
+        // TextKit's extra line fragment represents the empty line after a
+        // trailing newline (or an empty document); give it its line number too.
+        if source.hasSuffix("\n"), layoutManager.extraLineFragmentTextContainer != nil {
+            let y = layoutManager.extraLineFragmentRect.minY + textContainerInset.top
+            if y >= rect.minY, y <= rect.maxY { drawLineNumber(line, at: y) }
         }
         context.restoreGState()
     }

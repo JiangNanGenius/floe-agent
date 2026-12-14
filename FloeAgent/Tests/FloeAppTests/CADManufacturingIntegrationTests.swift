@@ -52,11 +52,25 @@ final class CADManufacturingIntegrationTests: XCTestCase {
         stage = "validate unchanged geometry after save"
         try await ManufacturingSessions.validateCADSource(document:document,model:model,ownerID:owner)
         XCTAssertEqual(model.study.source.contentSHA256,before)
+        let validateSource = try XCTUnwrap(model.validateLiveSource)
+        try await validateSource()
+        stage = "reject detached reference mesh even if source metadata is unchanged"
+        let original = model.study
+        model.study.cam?.partMesh = nil
+        do {
+            try await validateSource()
+            XCTFail("A detached CAD mesh was accepted.")
+        } catch ManufacturingError.stale {}
+        model.study = original
         stage = "change CAD geometry"
         try addBox(document,min:[20,20],max:[24,24],height:3)
         do {
             try await ManufacturingSessions.validateCADSource(document:document,model:model,ownerID:owner)
             XCTFail("Changed CAD geometry was accepted as the calculated source.")
+        } catch ManufacturingError.stale {}
+        do {
+            try await validateSource()
+            XCTFail("The workbench reused a stale CAD source.")
         } catch ManufacturingError.stale {}
         } catch { XCTFail("CAD source stage [\(stage)]: \(String(reflecting:type(of:error))) — \(error)") }
     }

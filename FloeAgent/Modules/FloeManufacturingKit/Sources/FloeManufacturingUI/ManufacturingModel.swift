@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-#if canImport(UIKit)
+#if canImport(UIKit) || os(macOS)
 import Foundation
 import Observation
 import FloeManufacturingCore
@@ -23,9 +23,17 @@ func L(_ zh: String, _ en: String) -> String {
 
 @MainActor @Observable public final class ManufacturingModel {
     public enum State: Equatable { case prepared, running, cancelling, completed, cancelled, failed }
-    public var study: ManufacturingStudy
+    public var study: ManufacturingStudy {
+        didSet {
+            // Inline controls and assistant edits share this boundary. A view
+            // update is too late to fence an in-flight operation.
+            if oldValue != study { invalidate() }
+        }
+    }
+    public var validateLiveSource: (@MainActor () async throws -> Void)?
     public private(set) var artifact: ManufacturingArtifact?
     public private(set) var state: State = .prepared
+    private var verifyingResult = false
     public private(set) var progress = 0.0
     public private(set) var phase = ""
     public private(set) var notice = ""
@@ -58,7 +66,7 @@ func L(_ zh: String, _ en: String) -> String {
     }
     public var hasActiveResearchWork:Bool { researchStorage?.isBusy == true }
     private let service: ManufacturingService
-    private var generation = UUID()
+    private(set) var generation = UUID()
     private var calculation: Task<Void,Never>?
 
     public init(directory: URL, service: ManufacturingService = .init(), initialStudy: ManufacturingStudy? = nil) {
@@ -69,8 +77,11 @@ func L(_ zh: String, _ en: String) -> String {
             let draft = directory.appendingPathComponent("draft.json")
             let hasDraft = FileManager.default.fileExists(atPath: draft.path)
             if hasDraft {
+                guard (try draft.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? Int.max) <= ManufacturingArchive.draftByteLimit else {
+                    throw ManufacturingError.invalid("draft file budget")
+                }
                 let data = try Data(contentsOf: draft)
-                guard data.count <= 32_000_000 else { throw ManufacturingError.invalid("draft file budget") }
+                guard data.count <= ManufacturingArchive.draftByteLimit else { throw ManufacturingError.invalid("draft file budget") }
                 let restored = try JSONDecoder().decode(ManufacturingStudy.self, from: data)
                 try restored.validate(requireOperations: false)
                 study = restored
@@ -91,34 +102,32 @@ func L(_ zh: String, _ en: String) -> String {
     public func saveDraft() throws {
         let lease = try storageLeaseProvider?(); defer { withExtendedLifetime(lease) {} }
         try study.validate(requireOperations: false)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try study.encoded().write(to: directory.appendingPathComponent("draft.json"), options: .atomic)
+        try ManufacturingArchive.writeVerified(study.encoded(), to: directory.appendingPathComponent("draft.json"),
+                                               limit: ManufacturingArchive.draftByteLimit)
     }
     public func replaceStudy(_ proposed: ManufacturingStudy, expectedFingerprint: String) throws {
         let lease = try storageLeaseProvider?(); defer { withExtendedLifetime(lease) {} }
         guard !isBusy else { throw ManufacturingError.invalid("calculation is running") }
         guard try study.fingerprint() == expectedFingerprint else { throw ManufacturingError.stale }
         try proposed.validate(requireOperations: false)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try proposed.encoded().write(to: directory.appendingPathComponent("draft.json"), options: .atomic)
-        invalidate(); study = proposed
+        try ManufacturingArchive.writeVerified(proposed.encoded(), to: directory.appendingPathComponent("draft.json"),
+                                               limit: ManufacturingArchive.draftByteLimit)
+        study = proposed
     }
     public func calculateAndWait() async throws -> ManufacturingArtifact {
         guard !isBusy else { throw ManufacturingError.invalid("calculation is running") }
-        try saveDraft()
+        try Task.checkCancellation()
         calculate()
-        await withTaskCancellationHandler { await calculation?.value } onCancel: {
-            Task { @MainActor in self.cancel() }
+        let token = generation
+        let pending = calculation
+        await withTaskCancellationHandler { await pending?.value } onCancel: {
+            Task { @MainActor in if self.generation == token { self.cancel() } }
         }
         try Task.checkCancellation()
+        guard token == generation else { throw ManufacturingError.stale }
         guard state == .completed, let artifact else {
             throw ManufacturingError.invalid(diagnostic.isEmpty ? status : diagnostic)
         }
-        // A completed calculation is delivered only after its native archive
-        // has been committed and read back, rather than a success string.
-        let lease = try storageLeaseProvider?(); defer { withExtendedLifetime(lease) {} }
-        try ManufacturingArchive.save(study: study, artifact: artifact, to: archiveURL)
-        _ = try ManufacturingArchive.open(archiveURL)
         return artifact
     }
     public var isBusy: Bool { state == .running || state == .cancelling }
@@ -126,7 +135,7 @@ func L(_ zh: String, _ en: String) -> String {
     public var status: String {
         switch state {
         case .prepared: return L("准备就绪","Ready")
-        case .running: return L("正在计算","Calculating")
+        case .running: return verifyingResult ? L("正在核对结果","Verifying result") : L("正在计算","Calculating")
         case .cancelling: return L("正在停止","Stopping")
         case .completed: return L("计算完成","Completed")
         case .cancelled: return L("已取消","Cancelled")
@@ -153,10 +162,17 @@ func L(_ zh: String, _ en: String) -> String {
     public func calculate() {
         guard !isBusy else { return }
         let storageLease: AnyObject?
-        do { storageLease = try storageLeaseProvider?() }
-        catch { state = .failed; diagnostic = error.localizedDescription; notice = L("无法开始计算，请重新打开工件","Reopen the workpiece before calculating"); return }
+        do {
+            try study.validate()
+            try saveDraft()
+            storageLease = try storageLeaseProvider?()
+        } catch {
+            state = .failed
+            report(error)
+            return
+        }
         generation = UUID(); let token = generation, frozen = study
-        artifact = nil; state = .running; progress = 0; notice = ""; diagnostic = ""; replay = 1
+        artifact = nil; state = .running; verifyingResult = false; progress = 0; notice = ""; diagnostic = ""; replay = 1
         let service = self.service
         calculation = Task { [weak self] in
             defer { withExtendedLifetime(storageLease) {} }
@@ -167,33 +183,67 @@ func L(_ zh: String, _ en: String) -> String {
                         self.progress = max(self.progress,fraction); self.phase = phase
                     }
                 }
-                guard let self, self.generation == token, !Task.isCancelled,
-                      result.inputSHA256 == (try self.study.fingerprint()) else { return }
-                self.artifact = result; self.progress = 1; self.state = .completed; self.calculation = nil
-                self.save()
+                guard let self, self.generation == token else { return }
+                try Task.checkCancellation()
+                self.verifyingResult = true
+                let prepared = try await Task.detached(priority:.userInitiated) {
+                    try ManufacturingArchive.prepare(study:frozen,artifact:result)
+                }.value
+                guard self.generation == token else { return }
+                try Task.checkCancellation()
+                // The CAD owner may have changed while the native worker ran.
+                try await self.validateLiveSource?()
+                guard self.generation == token else { return }
+                try Task.checkCancellation()
+                guard result.inputSHA256 == (try self.study.fingerprint()) else { throw ManufacturingError.stale }
+                try self.commitResult(prepared)
+                self.artifact = result
+                self.progress = 1
+                self.state = .completed
+                self.calculation = nil
             } catch {
                 guard let self, self.generation == token else { return }
                 if Task.isCancelled || (error as? ManufacturingError).map({ if case .cancelled = $0 { true } else { false } }) == true {
                     self.state = .cancelled
-                } else { self.state = .failed; self.diagnostic = error.localizedDescription }
+                } else { self.state = .failed; self.report(error) }
                 self.calculation = nil
             }
         }
     }
     public func cancel() { guard isBusy else { return }; state = .cancelling; calculation?.cancel() }
+    private func commitResult(_ prepared: Data) throws {
+        let lease = try storageLeaseProvider?()
+        defer { withExtendedLifetime(lease) {} }
+        try ManufacturingArchive.writeVerified(prepared,to:archiveURL,limit:ManufacturingArchive.archiveByteLimit)
+        diagnostic = ""
+        notice = L("已保存并核对结果", "Result saved and verified")
+    }
+
     public func save() {
         do {
-            let lease = try storageLeaseProvider?(); defer { withExtendedLifetime(lease) {} }
-            guard let artifact, !isBusy else { return }
-            try ManufacturingArchive.save(study:study,artifact:artifact,to:archiveURL)
-            notice = L("已保存","Saved")
-        } catch { diagnostic = error.localizedDescription; notice = L("保存未完成","Unable to save") }
+            guard let artifact, !isBusy else { throw ManufacturingError.stale }
+            try commitResult(ManufacturingArchive.prepare(study:study,artifact:artifact))
+        } catch { report(error) }
     }
+
     public func reopen() {
-        do { let (study,artifact) = try ManufacturingArchive.open(archiveURL); install(study,artifact); notice = L("已重新打开保存结果","Saved result reopened") }
-        catch { diagnostic = error.localizedDescription; notice = L("无法打开文件","Unable to open file") }
+        do {
+            guard !isBusy else { throw ManufacturingError.stale }
+            let lease = try storageLeaseProvider?()
+            defer { withExtendedLifetime(lease) {} }
+            let (saved, output) = try ManufacturingArchive.open(archiveURL)
+            if validateLiveSource != nil {
+                guard saved.source.documentID == study.source.documentID,
+                      saved.source.contentSHA256 == study.source.contentSHA256,
+                      saved.cam?.partMesh == study.cam?.partMesh else { throw ManufacturingError.stale }
+            }
+            try replaceStudy(saved, expectedFingerprint: study.fingerprint())
+            install(saved, output)
+            notice = L("已重新打开保存结果","Saved result reopened")
+        } catch { report(error) }
     }
     public func load(_ url: URL) {
+        guard !isBusy, validateLiveSource == nil else { report(ManufacturingError.stale); return }
         let access = url.startAccessingSecurityScopedResource(); defer { if access { url.stopAccessingSecurityScopedResource() } }
         do {
             if url.pathExtension.lowercased() == "json" {
@@ -229,7 +279,7 @@ func L(_ zh: String, _ en: String) -> String {
                 try ManufacturingNCPost.generate(study: original, artifact: artifact, options: selected, cancellation: token)
             }.value
         } onCancel: { token.cancel() }
-        try await validateSource?()
+        try await (validateSource ?? validateLiveSource)?()
         try Task.checkCancellation()
         guard generation == epoch, try study.fingerprint() == output.receipt.sourceInputSHA256 else {
             throw ManufacturingError.stale
@@ -239,19 +289,26 @@ func L(_ zh: String, _ en: String) -> String {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let stem = "post-" + output.receipt.canonicalSHA256
         let url = folder.appendingPathComponent(stem + ".nc")
-        try NCArchive.encoder.encode(output.receipt).write(to: folder.appendingPathComponent(stem + "-receipt.json"), options: .atomic)
-        if options != nil { try NCArchive.encoder.encode(selected).write(to: settings, options: .atomic) }
-        try Data(output.source.utf8).write(to: url, options: .atomic)
+        let receipt = try NCArchive.encoder.encode(output.receipt)
+        let settingsData = try NCArchive.encoder.encode(selected)
+        guard settingsData.count <= 32_768 else { throw ManufacturingError.invalid("post settings") }
+        try ManufacturingArchive.writeVerified(receipt, to: folder.appendingPathComponent(stem + "-receipt.json"), limit: ManufacturingArchive.archiveByteLimit)
+        if options != nil { try ManufacturingArchive.writeVerified(settingsData, to: settings, limit: 32_768) }
+        try ManufacturingArchive.writeVerified(Data(output.source.utf8), to: url, limit: ManufacturingArchive.archiveByteLimit)
         return url
     }
 
+    public func exportResult() throws -> URL {
+        guard let artifact, !isBusy else { throw ManufacturingError.stale }
+        try commitResult(ManufacturingArchive.prepare(study:study,artifact:artifact))
+        return archiveURL
+    }
     public func export(stl: Bool) throws -> URL {
         let lease = try storageLeaseProvider?(); defer { withExtendedLifetime(lease) {} }
         guard let artifact, artifact.inputSHA256 == (try study.fingerprint()) else { throw ManufacturingError.stale }
         let data = try (stl ? ManufacturingArchive.stl(artifact.result) : ManufacturingArchive.toolpath(artifact.result))
         let url = directory.appendingPathComponent(stl ? "remaining-stock.stl" : "toolpath.json")
-        try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
-        try data.write(to:url,options:.atomic)
+        try ManufacturingArchive.writeVerified(data, to: url, limit: ManufacturingArchive.archiveByteLimit)
         notice = stl ? L("STL 已导出","STL exported") : L("刀路已导出","Toolpath exported")
         return url
     }
@@ -259,11 +316,30 @@ func L(_ zh: String, _ en: String) -> String {
         let lease = try storageLeaseProvider?(); defer { withExtendedLifetime(lease) {} }
         try study.validate(requireOperations:false)
         let url = directory.appendingPathComponent("manufacturing-study.json")
-        try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
-        try study.encoded().write(to:url,options:.atomic)
+        try ManufacturingArchive.writeVerified(study.encoded(), to: url, limit: ManufacturingArchive.draftByteLimit)
         notice = L("工艺单已导出","Process sheet exported")
         return url
     }
-    public func report(_ error: Error) { diagnostic = error.localizedDescription; notice = L("操作未完成，请查看详情","Unable to finish; see details") }
+    public func report(_ error: Error) {
+        diagnostic = error.localizedDescription
+        switch error as? ManufacturingError {
+        case .stale:
+            notice = L("工件已更改，请核对当前模型和工序后重新计算。","The workpiece changed. Review the model and operations, then recalculate.")
+        case .invalid("stock exceeds cell budget"):
+            notice = L("毛坯网格过密。请在“毛坯与装夹”中调大采样单元边长。","The stock grid is too dense. Increase Sampling cell size in Stock and fixtures.")
+        case .invalid("box stock bounds"), .invalid("box stock Z bounds"), .invalid("stock dimensions or resolution"):
+            notice = L("请检查毛坯尺寸、上下边界和网格间距。","Check stock dimensions, bounds and grid spacing.")
+        case .invalid("fixture bounds"):
+            notice = L("请在“毛坯与装夹”中检查夹具范围。","Check the fixture bounds in Stock and fixtures.")
+        case .invalid("box stock requires feature CAM; cylindrical turning/slot is unavailable"):
+            notice = L("方料请使用铣削工序。车削或动力铣槽需要圆料。","Use milling operations for a block. Turning or live-tool slotting requires cylindrical stock.")
+        case .archive:
+            notice = L("文件未通过检查，请查看详情。","File verification failed. See details.")
+        case .invalid("no operations"):
+            notice = L("请先添加或启用一道工序。","Add or enable an operation first.")
+        default:
+            notice = L("操作未完成，请查看详情","Unable to finish. See details.")
+        }
+    }
 }
 #endif

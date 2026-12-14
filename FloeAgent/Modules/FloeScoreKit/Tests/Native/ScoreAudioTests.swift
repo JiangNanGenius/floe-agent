@@ -59,4 +59,24 @@ struct ScoreAudioTests {
         #expect(await counter.count == 2)
     }
 
+    @Test func workbenchDocumentKeepsEscapedTitleAndArrangeUsesTheScopedInvocation() async throws {
+        let id = UUID()
+        let document = ScoreWorkbench.makeDocument(title: "月光 & 练习 <A>", id: id)
+        #expect(document.id == id && document.kind == .score && document.title == "月光 & 练习 <A>")
+        let xml = try #require(document.content["xml"].string)
+        #expect(xml.contains("<work-title>月光 &amp; 练习 &lt;A&gt;</work-title>"))
+        #expect(!xml.contains("<work-title>New score</work-title>"))
+        #expect(ScoreWorkbench.makeDocument(title: "   ", id: id).content["xml"].string?.contains("<work-title>Score</work-title>") == true)
+
+        let owner = UUID()
+        let adapter = ScorePlaybackAdapter(transport: { _ in .null }, arrange: { invocation, request in
+            .object(["operationID": .string(invocation.uuidString), "musicRevision": request["musicRevision"]])
+        })
+        #expect(adapter.nativeExtension.operations == ["score.transport", "score.arrange"])
+        let run = try #require(adapter.nativeExtension.runInvocation)
+        let result = try await run(owner, "score.arrange", .object(["musicRevision": .number(4)]))
+        #expect(result["operationID"] == .string(owner.uuidString))
+        #expect(result["musicRevision"] == .number(4))
+    }
+
 }

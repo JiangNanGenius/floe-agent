@@ -394,17 +394,18 @@ struct NotesRootView: View {
                     .onSubmit { searchFocused = false }
                     .accessibilityIdentifier("notes.search")
             }.padding(12).background(.quaternary, in: RoundedRectangle(cornerRadius: 12)).padding()
-            HStack {
+            HStack(spacing: 8) {
                 Picker("notes.notes_root_view.content", selection: $section) {
                     ForEach(SectionFilter.allCases, id: \.self) { Text($0.titleKey).tag($0) }
-                }.pickerStyle(.menu)
-                Spacer()
+                }.pickerStyle(.menu).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 0)
                 Button(grid ? "notes.notes_root_view.list_view" : "notes.notes_root_view.cover_view", systemImage: grid ? "list.bullet" : "square.grid.2x2") { grid.toggle() }
                     .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
                 Picker("notes.notes_root_view.notebook", selection: $selectedBook) {
                     Text("notes.notes_root_view.all_notebooks").tag(Optional<UUID>.none)
                     ForEach(session.notebooks) { Text($0.title).tag(Optional($0.id)) }
-                }.pickerStyle(.menu)
+                }.pickerStyle(.menu).lineLimit(1).truncationMode(.tail)
+                    .frame(maxWidth: 180)
                 if let book = session.notebooks.first(where: { $0.id == selectedBook }) {
                     Button("notes.notes_root_view.rename_notebook", systemImage: "pencil") { renaming = .init(id: book.id, title: book.title, notebook: true) }
                         .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)

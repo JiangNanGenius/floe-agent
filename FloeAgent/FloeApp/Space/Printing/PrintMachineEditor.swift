@@ -6,12 +6,20 @@ import FloePrintCore
 struct PrintMachineEditor: View {
     let session: PrintProjectSession
     @Environment(\.dismiss) private var dismiss
+    @State private var initial: PrintSettingsFile
+    @State private var revision: UInt64
     @State private var draft: PrintMachineConfiguration
     @State private var tab = 0
     @State private var diagnostic: String?
     @State private var saving = false
     @State private var pauseLayers = ""
-    init(session: PrintProjectSession) { self.session = session; _draft = State(initialValue: session.machine); _pauseLayers = State(initialValue: session.machine.pauseLayers.map(String.init).joined(separator: ", ")) }
+    init(session: PrintProjectSession) {
+        self.session = session
+        _initial = State(initialValue: session.draftSettings)
+        _revision = State(initialValue: session.document.revision)
+        _draft = State(initialValue: session.machine)
+        _pauseLayers = State(initialValue: session.machine.pauseLayers.map(String.init).joined(separator: ", "))
+    }
     private func t(_ zh: String, _ en: String) -> String { IDELanguageRunText.t(zh, en) }
     var body: some View {
         NavigationStack {
@@ -40,15 +48,19 @@ struct PrintMachineEditor: View {
                                 let entries = pauseLayers.split(whereSeparator: { $0 == "," || $0 == "，" || $0.isWhitespace })
                                 guard entries.allSatisfy({ Int($0) != nil }) else { throw PrintError.invalidSetting("pause layer") }
                                 draft.pauseLayers = entries.compactMap { Int($0) }
-                                try draft.validate()
-                                try await session.apply([.init(action: .settings, preset: session.preset, layerHeight: session.layerHeight, processSettings: session.processSettings, machine: draft)], expectedRevision: session.document.revision)
+                                guard session.draftSettings == initial else { throw PersonalContentError.changedDocument }
+                                var settings = initial
+                                settings.machine = draft
+                                try await session.applyConfiguration(settings, expectedRevision: revision)
                                 dismiss()
                             } catch { diagnostic = error.localizedDescription }
                         }
                     }.disabled(saving)
                 }
             }
-        }.presentationDetents([.large])
+        }
+        .interactiveDismissDisabled(saving || draft != initial.machine || pauseLayers != initial.machine.pauseLayers.map(String.init).joined(separator: ", "))
+        .presentationDetents([.large])
     }
     private var machineSection: some View {
         Group {

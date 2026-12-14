@@ -267,3 +267,173 @@ public enum PrintThreeMF {
         return crc ^ 0xFFFFFFFF
     }
 }
+
+extension PrintThreeMF {
+    /// Geometry only, including nested production components. Never convert
+    /// embedded G-code, material prescriptions or machine scripts to a model.
+    public static func model(in archive: Data) throws -> PrintMesh {
+        guard try plateEntries(in: archive).isEmpty else { throw PrintError.unsupportedFormat }
+        let entries = try centralDirectory(in: archive).records.filter { $0.name.lowercased().hasSuffix(".model") }
+        guard entries.count <= 128 else { throw PrintError.sizeLimit }
+        var parts: [String: ThreeMFModelParser] = [:]
+        var budget = maximumPlateBytes
+        for entry in entries {
+            try Task.checkCancellation()
+            let path = entry.name.lowercased()
+            guard parts[path] == nil, entry.uncompressedSize <= budget else { throw PrintError.invalidArtifact }
+            budget -= entry.uncompressedSize
+            let reader = ThreeMFModelParser(path: path)
+            try reader.parse(extract(entry, from: archive))
+            parts[path] = reader
+        }
+        guard let model = parts["3d/3dmodel.model"] else { throw PrintError.unsupportedFormat }
+        var positions = [Float]()
+        var remaining = 4096
+        func emit(_ ref: ThreeMFModelParser.Reference, parent: simd_double4x4, depth: Int) throws {
+            try Task.checkCancellation()
+            remaining -= 1
+            guard remaining >= 0, depth <= 32 else { throw PrintError.sizeLimit }
+            guard let part = parts[ref.path], let object = part.objects[ref.id] else { throw PrintError.invalidMesh }
+            let transform = parent * ref.transform
+            let determinant = simd_determinant(transform)
+            guard determinant.isFinite, determinant != 0 else { throw PrintError.invalidMesh }
+            if !object.components.isEmpty {
+                for component in object.components { try emit(component, parent: transform, depth: depth + 1) }
+                return
+            }
+            guard positions.count + object.triangles.count * 9 <= 9_000_000 else { throw PrintError.sizeLimit }
+            for (index, triangle) in object.triangles.enumerated() {
+                if index.isMultiple(of: 4096) { try Task.checkCancellation() }
+                for axis in 0..<3 {
+                    let id = triangle[determinant < 0 ? 2 - axis : axis]
+                    guard object.vertices.indices.contains(id) else { throw PrintError.invalidMesh }
+                    let p = transform * object.vertices[id]
+                    positions.append(Float(p.x)); positions.append(Float(p.y)); positions.append(Float(p.z))
+                }
+            }
+        }
+        for ref in model.build { try emit(ref, parent: matrix_identity_double4x4, depth: 0) }
+        return try PrintMesh(positions: positions)
+    }
+}
+
+import simd
+
+/// Only mesh and component geometry from bounded, in-archive model parts.
+private final class ThreeMFModelParser: NSObject, XMLParserDelegate {
+    struct Reference {
+        var path: String
+        var id: Int
+        var transform: simd_double4x4
+    }
+    final class Object {
+        var vertices: [SIMD4<Double>] = []
+        var triangles: [SIMD3<Int>] = []
+        var components: [Reference] = []
+    }
+
+    let path: String
+    var objects: [Int: Object] = [:]
+    var build: [Reference] = []
+    private var object: Object?
+    private var ancestry: [String] = []
+    private var scale = 1.0
+    private var failure: Error?
+    private var productionPrefix: String?
+
+    init(path: String) { self.path = path }
+
+    func parse(_ data: Data) throws {
+        guard !data.contains(0), String(data: data, encoding: .utf8) != nil,
+              data.range(of: Data("<!DOCTYPE".utf8)) == nil else { throw PrintError.invalidArtifact }
+        let parser = XMLParser(data: data)
+        parser.delegate = self
+        parser.shouldResolveExternalEntities = false
+        parser.externalEntityResolvingPolicy = .never
+        let ok = parser.parse()
+        if let failure { throw failure }
+        guard ok, ancestry.isEmpty else { throw PrintError.invalidArtifact }
+    }
+
+    func parser(_ parser: XMLParser, didStartElement element: String, namespaceURI: String?,
+                qualifiedName: String?, attributes a: [String: String]) {
+        do {
+            try Task.checkCancellation()
+            guard ancestry.count < 48 else { throw PrintError.sizeLimit }
+            let parent = ancestry.last
+            ancestry.append(element)
+            func index(_ name: String) throws -> Int {
+                guard let raw = a[name], let id = Int(raw), id >= 0 else { throw PrintError.invalidMesh }
+                return id
+            }
+            func coordinate(_ name: String) throws -> Double {
+                guard let raw = a[name], let value = Double(raw), value.isFinite else { throw PrintError.invalidMesh }
+                return value * scale
+            }
+            func reference() throws -> Reference {
+                var target = path
+                for (key, value) in a where key.hasSuffix(":path") {
+                    guard let productionPrefix, key == productionPrefix + ":path", value.hasPrefix("/"),
+                          PrintThreeMF.safeEntryName(String(value.dropFirst())) else { throw PrintError.unsupportedFormat }
+                    target = value.dropFirst().lowercased()
+                }
+                var transform = matrix_identity_double4x4
+                if let raw = a["transform"] {
+                    let items = raw.split(whereSeparator: \.isWhitespace)
+                    guard items.count == 12 else { throw PrintError.invalidMesh }
+                    for (i, text) in items.enumerated() {
+                        guard let number = Double(text), number.isFinite else { throw PrintError.invalidMesh }
+                        transform[i/3][i%3] = i >= 9 ? number * scale : number
+                    }
+                }
+                return Reference(path: target, id: try index("objectid"), transform: transform)
+            }
+            switch element {
+            case "model":
+                guard parent == nil, a["xmlns"] == "http://schemas.microsoft.com/3dmanufacturing/core/2015/02" else {
+                    throw PrintError.unsupportedFormat
+                }
+                productionPrefix = a.first { $0.key.hasPrefix("xmlns:") && $0.value == "http://schemas.microsoft.com/3dmanufacturing/production/2015/06" }.map { String($0.key.dropFirst(6)) }
+                for ext in (a["requiredextensions"] ?? "").split(whereSeparator: \.isWhitespace) where String(ext) != productionPrefix {
+                    throw PrintError.unsupportedFormat
+                }
+                let units = ["millimeter": 1.0, "micron": 0.001, "centimeter": 10, "inch": 25.4, "foot": 304.8, "meter": 1000]
+                guard let value = units[a["unit"] ?? "millimeter"] else { throw PrintError.unsupportedFormat }
+                scale = value
+            case "object":
+                let id = try index("id")
+                guard parent == "resources", id > 0, objects[id] == nil, objects.count < 4096,
+                      object == nil, (a["type"] ?? "model") == "model" else { throw PrintError.unsupportedFormat }
+                object = Object(); objects[id] = object
+            case "vertex":
+                guard parent == "vertices", let object, object.vertices.count < 3_000_000 else { throw PrintError.invalidMesh }
+                object.vertices.append(try SIMD4(coordinate("x"), coordinate("y"), coordinate("z"), 1))
+            case "triangle":
+                guard parent == "triangles", let object, object.triangles.count < 1_000_000 else { throw PrintError.invalidMesh }
+                object.triangles.append(try SIMD3(index("v1"), index("v2"), index("v3")))
+            case "component":
+                guard parent == "components", let object, object.components.count < 4096 else { throw PrintError.invalidMesh }
+                object.components.append(try reference())
+            case "item":
+                guard parent == "build", build.count < 4096 else { throw PrintError.invalidMesh }
+                switch a["printable"] ?? "1" {
+                case "1", "true": build.append(try reference())
+                case "0", "false": break
+                default: throw PrintError.invalidMesh
+                }
+            default:
+                if parent == nil { throw PrintError.unsupportedFormat }
+            }
+        } catch { failure = error; parser.abortParsing() }
+    }
+
+    func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName: String?) {
+        if elementName == "object" {
+            guard let object, object.components.isEmpty != object.triangles.isEmpty else {
+                failure = PrintError.invalidMesh; parser.abortParsing(); return
+            }
+            self.object = nil
+        }
+        _ = ancestry.popLast()
+    }
+}

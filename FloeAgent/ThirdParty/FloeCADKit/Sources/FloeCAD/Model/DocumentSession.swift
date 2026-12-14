@@ -858,8 +858,9 @@ final class DocumentSession {
             axes:document.axes,datumPoints:document.datumPoints)
     }
 
+    @discardableResult
     func rebuildFrom(_ id: FeatureID, edit: EditFeatureCommand? = nil,
-                     title: String = "Edit Feature") {
+                     title: String = "Edit Feature", rejectNewErrors: Bool = false) -> Bool {
         // Graph with the pending parameter edit applied, so replay sees the new
         // parameters without mutating the live document yet.
         var editedGraph = document.features
@@ -867,7 +868,7 @@ final class DocumentSession {
             editedGraph.nodes[index].kind = edit.after
         }
         let leading: [DocumentCommand] = edit.map { [$0] } ?? []
-        performRebuild(editedGraph, leadingCommands: leading, title: title)
+        return performRebuild(editedGraph, leadingCommands: leading, title: title, rejectNewErrors: rejectNewErrors)
     }
 
     /// Append feature nodes and rebuild in ONE undo step (the appends ride as
@@ -1051,7 +1052,7 @@ final class DocumentSession {
     private func performRebuild(
         _ editedGraph: FeatureGraph, leadingCommands: [DocumentCommand], title: String,
         sketches: [Sketch]? = nil, previewDocument: DesignDocument? = nil,
-        strictValidation: Bool = false
+        strictValidation: Bool = false, rejectNewErrors: Bool = false
     ) -> Bool {
         // Re-entrancy guard: this method ends by `perform`ing one internal
         // `CompositeCommand`; if that mutation ever routes back into a rebuild
@@ -1117,7 +1118,10 @@ final class DocumentSession {
             lastRejectedFeatureErrors = plan.errors
             return false
         }
-        if associative {
+        // Editable parameter fields must not replace good solids with a partial
+        // rebuild. Compare only failed plans so an existing unrelated issue
+        // cannot prevent a repair and a successful replay stays single-pass.
+        if associative || (rejectNewErrors && (!plan.errors.isEmpty || !plan.referenceErrors.isEmpty)) {
             var baselineCache = evalCache
             var counter: UInt64 = 0
             let baseline = document.features.evaluate(
@@ -1464,9 +1468,12 @@ final class DocumentSession {
     /// `performRebuild` has both the new spec and the resized ids, so `evaluate`
     /// has exactly enough ids to emit `desiredCopies` instances. No-op unless the
     /// node exists and is a `.pattern`.
-    func editPatternFeature(_ id: FeatureID, spec: PatternSpec) {
+    @discardableResult
+    func editPatternFeature(_ id: FeatureID, spec: PatternSpec, rejectNewErrors: Bool = false) -> Bool {
+        // Validate before subtracting one or allocating an instance array.
         guard let node = document.features.node(id),
-              case let .pattern(bodyRef, oldSpec) = node.kind else { return }
+              case let .pattern(bodyRef, oldSpec) = node.kind,
+              (try? spec.validate()) != nil else { return false }
 
         let desiredCopies = spec.featureSeed == nil ? max(0, spec.count - 1) : 1
         var afterOutputs = node.outputBodyIDs
@@ -1495,7 +1502,8 @@ final class DocumentSession {
             editedGraph.nodes[index].kind = afterKind
             editedGraph.nodes[index].outputBodyIDs = afterOutputs
         }
-        performRebuild(editedGraph, leadingCommands: [cmd], title: cmd.title)
+        return performRebuild(editedGraph, leadingCommands: [cmd], title: cmd.title,
+                              rejectNewErrors: rejectNewErrors)
     }
 
     // MARK: - Variables (Phase D, Task B1 / spec §6.6)

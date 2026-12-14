@@ -30,6 +30,26 @@ struct BuildingDeliveryPanel:View {
                         .accessibilityIdentifier("building.delivery.export")
                 }
             }.disabled(delivery.busy || project.busy)
+            Section(copy("楼层平面图","Floor plans")) {
+                let storeys=(try? project.wallSnapshot().storeys) ?? []
+                if storeys.isEmpty {
+                    Text(copy("先在平面或模型中建立墙体，即可直接导出楼层平面图。","Add walls in Plan or Model first to export a floor plan."))
+                        .foregroundStyle(.secondary)
+                } else {
+                    Picker(copy("楼层范围","Floor scope"),selection:$delivery.selectedPlanStoreyID) {
+                        Text(copy("全部楼层","All storeys")).tag(Optional<UUID>.none)
+                        ForEach(storeys){Text($0.name).tag(Optional($0.id))}
+                    }
+                    HStack {
+                        Button(copy("导出 PDF","Export PDF")){delivery.exportFloorPlan(format:.pdf)}
+                            .accessibilityIdentifier("building.delivery.plan.pdf")
+                        Button(copy("导出 DXF","Export DXF")){delivery.exportFloorPlan(format:.dxf)}
+                            .accessibilityIdentifier("building.delivery.plan.dxf")
+                    }.buttonStyle(.bordered)
+                    Text(copy("直接按当前墙体与房间投影出图，并附两侧饰面表；无需先建 CAD 图纸页。","Projects current walls and rooms directly with a face-finish schedule; no CAD drawing page required."))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }.disabled(delivery.busy || project.busy)
             Section(copy("整工程与选定图纸","Whole project and selected drawing")) {
                 Button(copy("导出三维模型","Export 3D model")){delivery.exportWholeProject(includeSelectedPage:false)}
                     .accessibilityIdentifier("building.delivery.project3d")

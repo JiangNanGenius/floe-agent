@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-#if canImport(UIKit)
+#if canImport(UIKit) || os(macOS)
 import Foundation
 import Observation
 import FloeManufacturingCore
@@ -50,7 +50,9 @@ import FloeEngineeringCore
             defer { monitor?.cancel();self?.finishWorker(token);withExtendedLifetime(storageLease) {} }
             do {
                 let value = try await service.calculate(input)
-                guard let self,self.generation == token,!Task.isCancelled,value.inputSHA256 == (try ResearchArchive.digest(self.project)) else { return }
+                guard let self,self.generation == token else { return }
+                try Task.checkCancellation()
+                guard value.inputSHA256 == (try ResearchArchive.digest(self.project)) else { throw ManufacturingError.stale }
                 self.artifact = value;self.busy = false;self.work = nil;self.runState = .completed;self.notice = L("计算完成","Calculation completed")
             } catch {
                 guard let self,self.generation == token else { return }
@@ -88,6 +90,9 @@ import FloeEngineeringCore
         runState = artifact == nil ? .prepared:.completed
     }
     func export(input:Bool) throws -> URL {
+        guard !busy else { throw ManufacturingError.stale }
+        let lease = try operationLeaseProvider?()
+        defer { withExtendedLifetime(lease) {} }
         let url = directory.appendingPathComponent(input ? "engineering-input.json" : "engineering-result.json")
         if input { try project.validate();try ResearchArchive.saveInput(project,to:url) }
         else {

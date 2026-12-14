@@ -88,7 +88,7 @@ import FloeBiologyHostAdapter
                 guard let runner = self.registry.runner(named: name) else { throw BiologyHostError.unavailable }
                 return runner
             }
-            let boundary = BiologyToolCallBoundary(access: self.access, hooks: self.hooks,
+            let boundary = BiologyToolCallBoundary(access: self.access, hooks: self.hooks, store: self.store,
                 didMutate: { [weak self] ids, name in
                     guard let self else { throw BiologyHostError.unavailable }
                     if name == "biology.deleteProject" {

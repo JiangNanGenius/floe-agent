@@ -22,6 +22,9 @@ public struct ManufacturingWorkbenchView: View {
     @State private var camPreview:CAMPreviewRequest?
     @State private var ncRequest:NCWorkbenchRequest?
     @State private var pendingNC:URL?
+    @Environment(\.horizontalSizeClass) private var width
+    @State private var showingIssue = false
+    @State private var confirmingRestore = false
     @State private var checkingSource = false
     @State private var sourceCheck: Task<Void,Never>?
     private var onClose: (() -> Void)?
@@ -41,7 +44,11 @@ public struct ManufacturingWorkbenchView: View {
         NavigationSplitView(columnVisibility:$columnVisibility,preferredCompactColumn:$preferredCompactColumn) {
             Form {
                 Section(L("加工设置","Machining setup")) {
-                    Text(model.study.name).font(.headline)
+                    Text(model.study.name).font(.headline).lineLimit(2).truncationMode(.middle)
+                    let bounds = model.study.stock.bounds
+                    Text(zip(bounds.min,bounds.max).map { ($1 - $0).formatted(.number.precision(.fractionLength(0...2))) }.joined(separator:" × ") + " mm")
+                        .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("study.stock.dimensions")
                     Button {
                         editor = .machine
                     } label: {
@@ -58,6 +65,11 @@ public struct ManufacturingWorkbenchView: View {
                     if model.study.turning.enabled { Button(L("车削转速与进给","Turning speeds and feeds"),systemImage:"speedometer") { editor = .cutting }.accessibilityIdentifier("study.cutting.common") }
                 }
                 Section(L("工序","Operations")) {
+                    if let issue = setupIssue {
+                        Button { editor = issue.sheet } label: {
+                            Label(issue.message,systemImage:"exclamationmark.triangle").font(.subheadline)
+                        }.accessibilityIdentifier("study.setupIssue")
+                    }
                     if model.study.turning.enabled {
                         if model.study.configuredTurningSetup.faceEnabled { operationRow("turning-face",name:L("端面车削","Facing"),editor:.turningSetup) }
                         if model.study.configuredTurningSetup.roughEnabled { operationRow("turning-rough",name:L("外圆粗车","Rough turning"),editor:.turningSetup) }
@@ -103,14 +115,26 @@ public struct ManufacturingWorkbenchView: View {
             }
             .navigationTitle(L("切削加工","Machining"))
             .accessibilityIdentifier("manufacturing.sidebar")
-            .disabled(model.isBusy)
+            .disabled(model.isBusy || checkingSource)
+            .safeAreaInset(edge:.bottom,spacing:0) { workflow }
+            .toolbar {
+                if width == .compact {
+                    if let onClose { ToolbarItem(placement:.cancellationAction) {
+                        Button(L("完成","Done"),action:onClose).accessibilityIdentifier("space.editor.done")
+                    } }
+                    if let onAssistant { ToolbarItem(placement:.primaryAction) {
+                        Button(L("作品助手","Work assistant"),systemImage:"sparkles",action:onAssistant)
+                            .accessibilityIdentifier("space.editor.assistant")
+                    } }
+                }
+            }
         } detail: {
             NavigationStack {
             VStack(spacing:0) {
                 ZStack(alignment:.topLeading) {
                     StockViewport(study:model.study,inputRevision:viewportRevision,artifact:model.artifact,replay:model.replay,showPaths:model.showPaths,showFixtures:model.showFixtures,smoothStock:model.smoothStock,showAssembly:model.showAssembly,showReference:model.showReference)
                     VStack(alignment:.leading,spacing:5) {
-                        Text(model.study.name).font(.headline)
+                        Text(model.study.name).font(.headline).lineLimit(2).truncationMode(.middle)
                         Text(model.smoothStock ? L("平滑着色 · 保留原始边界","Smooth shading · original edges retained") : L("原始网格 · 近似去料","Raw mesh · approximate stock")).font(.caption).foregroundStyle(.secondary)
                     }.padding(12).background(.regularMaterial,in:RoundedRectangle(cornerRadius:12)).padding(16)
                 }.frame(minHeight:240)
@@ -191,13 +215,7 @@ public struct ManufacturingWorkbenchView: View {
                         Button(L("机床与坐标系","Machine and coordinates")) { editor = .machine }.disabled(model.isBusy)
                         Button(L("毛坯与装夹","Stock and fixtures")) { openStockEditor() }.disabled(model.isBusy)
                         Button(L("刀具总成","Tool assembly"),systemImage:"wrench.and.screwdriver") { editor = .assembly }.disabled(model.isBusy).accessibilityIdentifier("study.assembly")
-                        Button(L("保存结果","Save result"),systemImage:"square.and.arrow.down") { model.save() }.disabled(model.artifact == nil || model.isBusy).accessibilityIdentifier("study.save")
-                        Button(L("重新打开","Reopen"),systemImage:"arrow.clockwise") { model.reopen() }.disabled(model.isBusy).accessibilityIdentifier("study.reopen")
-                        Button(L("导出工艺单","Export process sheet")) {
-                            do { exportItem = .init(url:try model.exportStudy()) } catch { model.report(error) }
-                        }.disabled(model.isBusy).accessibilityIdentifier("study.exportInput")
-                        Button(L("导出 STL","Export STL")) { export(stl:true) }.disabled(model.artifact == nil || model.isBusy).accessibilityIdentifier("study.exportSTL")
-                        Button(L("导出刀路","Export toolpath")) { export(stl:false) }.disabled(model.artifact == nil || model.isBusy).accessibilityIdentifier("study.exportPath")
+                        resultActions
                     } label: { Image(systemName:"ellipsis.circle").frame(width:44,height:44) }.accessibilityIdentifier("study.menu")
                 }
                 }
@@ -224,6 +242,12 @@ public struct ManufacturingWorkbenchView: View {
                 .accessibilityIdentifier("stock.inspector")
             }
         }
+        .alert(L("问题详情","Issue details"),isPresented:$showingIssue) {
+            Button(L("关闭","Close"),role:.cancel) {}
+        } message: { Text(model.diagnostic) }
+        .confirmationDialog(L("用上次保存的结果替换当前设置？","Replace current settings with the last saved result?"),isPresented:$confirmingRestore,titleVisibility:.visible) {
+            Button(L("恢复已保存的结果","Restore saved result"),role:.destructive) { withCurrentSource { model.reopen() } }
+        }
         .onChange(of:editor) { previous,route in
             if editor != .stock { stockPresentationID = nil }
             if route?.isResearch == true {
@@ -239,40 +263,26 @@ public struct ManufacturingWorkbenchView: View {
         }
         .onChange(of:model.study) { _,_ in
             viewportRevision = UUID(); playing = false
-            if model.isBusy || (model.artifact != nil && model.artifact?.inputSHA256 != (try? model.study.fingerprint())) { model.invalidate() }
-            do { try model.saveDraft() } catch { model.report(error) }
+            if !model.isBusy { do { try model.saveDraft() } catch { model.report(error) } }
         }
+        .onChange(of:model.generation) { _,_ in exportItem = nil }
         .onOpenURL { loadDocument($0) }
         .onDisappear { sourceCheck?.cancel(); sourceCheck = nil; checkingSource = false }
         .fileImporter(isPresented:$importFile,allowedContentTypes:[.json,.data]) { outcome in
             switch outcome { case .success(let url): loadDocument(url); case .failure(let error): model.report(error) }
         }
         .sheet(item:parameterEditor,onDismiss:{ if let pendingNC { ncRequest = .init(file:pendingNC);self.pendingNC=nil } }) { item in
-            switch item {
-            case .machine: MachineSetupEditor(study:model.study) { edited in model.invalidate(); model.study = edited }
-            case .ncPost:
-                if let artifact=model.artifact {
-                    CAMNCPostView(study: model.study, artifact: artifact, directory: model.directory.appendingPathComponent("nc"), export: { options in
-                        try await model.exportGCode(options: options, validateSource: beforeCalculate)
-                    }) { url in pendingNC=url;editor=nil }
-                }
-            case .cam: CAMEditor(study:model.study,directory:model.directory) { edited in model.invalidate(); model.study = edited }
-            case .stock: EmptyView() // Owned by the stock inspector.
-            case .turningSetup: TurningSetupEditor(study:model.study) { edited in model.invalidate(); model.study = edited }
-            case .profile: ProfileEditor(study:model.study) { edited in model.invalidate(); model.study = edited }
-            case .motion: MotionEditor(study:model.study) { edited in model.invalidate(); model.study = edited }
-            case .parameters: ParameterEditor(study:model.study,directory:model.directory) { edited in model.invalidate(); model.study = edited }
-            case .assembly: ToolAssemblyEditor(study:model.study) { edited in model.invalidate(); model.study = edited }
-            case .cutting: TurningCuttingEditor(study:model.study) { edited in model.invalidate(); model.study = edited }
-            case .assessment: ProcessAssessmentEditor(study:model.study) { edited in model.invalidate(); model.study = edited }
-            case .cell,.virtual,.engineering: EmptyView() // Owned by the detail navigation destination.
+            MachiningEditSheet(kind:item,model:model,beforeCalculate:beforeCalculate) { url in
+                pendingNC = url; editor = nil
             }
         }
         .fullScreenCover(item:$camPreview) { request in
             CAMSimulationWorkbenchView(source:request.source,directory:model.directory.appendingPathComponent("preview"),initialOperationID:request.operationID,viewState:request.viewState)
         }
         .fullScreenCover(item:$ncRequest) { request in NCProgramWorkbenchView(directory:model.directory.appendingPathComponent("nc"),initialFile:request.file) }
-        .sheet(item:$exportItem) { item in ShareFile(url:item.url) }
+        .sheet(item:$exportItem) { item in
+            MachiningExportReview(url:item.url)
+        }
         .task(id:playing) {
             guard playing else { return }
             if model.replay >= 1 { model.replay = 0 }
@@ -291,23 +301,108 @@ public struct ManufacturingWorkbenchView: View {
             if !Task.isCancelled { playing = false }
         }
     }
-    private func calculate() {
+    private var setupIssue: (message: String, sheet: EditorSheet)? {
+        let study = model.study
+        if let cam = study.cam {
+            for op in cam.enabledOperations {
+                if let hint = op.setupHint(tools:cam.tools,hasMesh:cam.partMesh != nil) {
+                    return (op.name + " · " + hint, .cam)
+                }
+            }
+        }
+        let turning = study.configuredTurningSetup
+        if study.turning.enabled && (turning.faceEnabled || turning.roughEnabled || turning.profileEnabled) { return nil }
+        guard !study.milling.enabled, study.acMotion == nil, study.cam?.enabledOperations.isEmpty ?? true else { return nil }
+        if study.machineSetup?.kind == .lathe {
+            return (L("先启用一道车削工序","Enable a turning operation first"), .turningSetup)
+        }
+        return (L("添加刀具并启用工序","Add a tool and enable an operation"), .cam)
+    }
+    private var workflow: some View {
+        VStack(alignment:.leading,spacing:8) {
+            if checkingSource {
+                ProgressView(L("正在核对工件","Checking the workpiece"))
+            } else if model.isBusy {
+                ProgressView(value:model.progress) {
+                    Text(model.status)
+                } currentValueLabel: {
+                    Text(model.progress,format:.percent.precision(.fractionLength(0))).monospacedDigit()
+                }
+                Button(L("取消计算","Cancel calculation"),systemImage:"stop.circle",action:model.cancel)
+                    .disabled(model.state == .cancelling).accessibilityIdentifier("study.cancel.sidebar")
+            } else {
+                if !model.notice.isEmpty {
+                    Text(model.notice).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                }
+                if !model.diagnostic.isEmpty {
+                    Button(L("查看问题详情","Show issue details"),systemImage:"exclamationmark.circle") { showingIssue = true }
+                }
+                HStack {
+                    if model.artifact != nil {
+                        Button {
+                            if width == .compact { preferredCompactColumn = .detail } else { openSimulation() }
+                        } label: {
+                            Label(width == .compact ? L("查看结果","View result") : L("复核刀路","Review toolpaths"),
+                                  systemImage:width == .compact ? "checkmark.circle" : "play.rectangle")
+                                .frame(maxWidth:.infinity,minHeight:32)
+                        }.buttonStyle(.borderedProminent).accessibilityIdentifier("study.showResult")
+                    } else {
+                        Button(action:calculate) {
+                            Label(L("生成刀路","Generate toolpaths"),systemImage:"point.topleft.down.to.point.bottomright.curvepath")
+                                .frame(maxWidth:.infinity,minHeight:32)
+                        }.buttonStyle(.borderedProminent).accessibilityIdentifier("study.calculate.sidebar")
+                    }
+                    Menu { resultActions } label: {
+                        Image(systemName:"square.and.arrow.up").frame(width:44,height:44)
+                    }.accessibilityLabel(L("保存与导出","Save and export")).accessibilityIdentifier("study.export.sidebar")
+                }
+            }
+        }.padding(.horizontal,16).padding(.vertical,10).background(.bar)
+    }
+    @ViewBuilder private var resultActions: some View {
+        Button(L("保存结果","Save result"),systemImage:"square.and.arrow.down") { withCurrentSource { model.save() } }
+            .disabled(model.artifact == nil || model.isBusy).accessibilityIdentifier("study.save")
+        Button(L("重新打开","Reopen"),systemImage:"arrow.clockwise") {
+            if model.artifact == nil { confirmingRestore = true } else { withCurrentSource { model.reopen() } }
+        }.disabled(model.isBusy).accessibilityIdentifier("study.reopen")
+        Button(L("导出工艺单","Export process sheet")) {
+            withCurrentSource { exportItem = .init(url:try model.exportStudy()) }
+        }.disabled(model.isBusy).accessibilityIdentifier("study.exportInput")
+        Button(L("导出加工项目","Export machining project")) {
+            withCurrentSource { exportItem = .init(url:try model.exportResult()) }
+        }.disabled(model.artifact == nil || model.isBusy).accessibilityIdentifier("study.exportResult")
+        Button(L("导出余料 STL","Export remaining stock STL")) { export(stl:true) }.disabled(model.artifact == nil || model.isBusy).accessibilityIdentifier("study.exportSTL")
+        Button(L("导出刀路","Export toolpath")) { export(stl:false) }.disabled(model.artifact == nil || model.isBusy).accessibilityIdentifier("study.exportPath")
+    }
+
+    private func withCurrentSource(_ action: @escaping @MainActor () throws -> Void) {
         guard !model.isBusy, !checkingSource else { return }
-        guard let beforeCalculate else { model.calculate(); return }
+        playing = false
+        guard let check = beforeCalculate ?? model.validateLiveSource else {
+            do { try action() } catch { model.report(error) }
+            return
+        }
+        let generation = model.generation
         checkingSource = true
         sourceCheck = Task { @MainActor in
-            defer { checkingSource = false; sourceCheck = nil }
+            defer { if !Task.isCancelled { checkingSource = false; sourceCheck = nil } }
             do {
-                let fingerprint = try model.study.fingerprint()
-                try await beforeCalculate(); try Task.checkCancellation()
-                guard try model.study.fingerprint() == fingerprint else { throw ManufacturingError.stale }
-                model.calculate()
+                try await check()
+                try Task.checkCancellation()
+                guard model.generation == generation, !model.isBusy else { throw ManufacturingError.stale }
+                try action()
             } catch { if !Task.isCancelled { model.report(error) } }
         }
     }
+    private func calculate() {
+        if let issue = setupIssue { editor = issue.sheet; return }
+        withCurrentSource { model.calculate() }
+    }
     private func openSimulation(operationID:String? = nil) {
-        guard let artifact = model.artifact,!model.isBusy else { return }
-        playing = false;camPreview = .init(source:.study(model.study,artifact),operationID:operationID)
+        withCurrentSource {
+            guard let artifact = model.artifact else { throw ManufacturingError.stale }
+            camPreview = .init(source:.study(model.study,artifact),operationID:operationID)
+        }
     }
     // One editor route remains authoritative. Professional pages push in the
     // detail stack; small parameter forms retain their existing sheet. A late
@@ -369,7 +464,7 @@ public struct ManufacturingWorkbenchView: View {
                     }
                     Button(L("形状、边界与预算","Shape, bounds and budgets")) { openStockEditor() }.accessibilityIdentifier("study.stock")
                     Picker(L("分辨率","Resolution"),selection:$model.study.stock.resolutionMM) {
-                        ForEach([0.5,1.0,2.0],id:\.self) { Text($0,format:.number).tag($0) }
+                        ForEach(Array(Set([0.5,1.0,2.0,model.study.stock.resolutionMM])).sorted(),id:\.self) { Text($0,format:.number).tag($0) }
                     }
                     if !model.study.stock.isBox { Button(L("编辑型线","Edit profile"),systemImage:"point.topleft.down.to.point.bottomright.curvepath") { editor = .profile }.accessibilityIdentifier("study.profile") }
                 }
@@ -416,6 +511,7 @@ public struct ManufacturingWorkbenchView: View {
         HStack { Text(label); Spacer(); TextField(label,value:value,format:.number).keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(maxWidth:95).textFieldStyle(.roundedBorder) }.frame(minHeight:44)
     }
     private func loadDocument(_ url:URL) {
+        guard !model.isBusy, !checkingSource else { return }
         switch url.pathExtension.lowercased() {
         case "floenc","nc","ngc","gcode","tap":ncRequest = .init(file:url)
         case "floepreview":
@@ -549,7 +645,7 @@ public struct ManufacturingWorkbenchView: View {
                             Text(result.backend)
                             ForEach(result.capabilities,id:\.self) { Text($0) }
                             ForEach(result.warnings,id:\.self) { Text($0).foregroundStyle(.secondary) }
-                            Text(L("独立预研宿主；尚未接入主 App。工业精度、双主轴和多刀塔分别记录。","Independent research host; main App integration, industrial accuracy, dual spindles and multiple turrets are separate milestones."))
+                            Text(L("仿真只覆盖列出的检查。导出前请复核坐标系、刀具和装夹。","Simulation covers only the checks listed here. Review coordinates, tools and fixtures before exporting."))
                         }.font(.caption).frame(maxWidth:.infinity,alignment:.leading).textSelection(.enabled)
                     }
                 }
@@ -599,7 +695,7 @@ public struct ManufacturingWorkbenchView: View {
             return .init(id:key,collision:collision)
         }
     }
-    private func export(stl: Bool) { do { exportItem = .init(url:try model.export(stl:stl)) } catch { model.report(error) } }
+    private func export(stl: Bool) { withCurrentSource { exportItem = .init(url:try model.export(stl:stl)) } }
 }
 
 private struct NCWorkbenchRequest:Identifiable { let id=UUID();let file:URL? }
@@ -607,6 +703,91 @@ private enum EditorSheet: String, Identifiable, Hashable {
     case profile,motion,parameters,assembly,cutting,cam,stock,machine,turningSetup,assessment,cell,engineering,virtual,ncPost
     var id:String { rawValue }
     var isResearch:Bool { switch self { case .cell,.engineering,.virtual:true;default:false } }
+}
+/// A sheet edits one revision even if a Work assistant updates the live
+/// study behind it. The owner checks that revision again before committing.
+private struct MachiningEditSheet: View {
+    let kind: EditorSheet
+    let model: ManufacturingModel
+    let beforeCalculate: (@MainActor () async throws -> Void)?
+    let onProgram: (URL) -> Void
+    @State private var original: ManufacturingStudy
+    @State private var generation: UUID
+
+    init(kind: EditorSheet, model: ManufacturingModel, beforeCalculate: (@MainActor () async throws -> Void)?, onProgram: @escaping (URL) -> Void) {
+        self.kind = kind
+        self.model = model
+        self.beforeCalculate = beforeCalculate
+        self.onProgram = onProgram
+        _original = State(initialValue:model.study)
+        _generation = State(initialValue:model.generation)
+    }
+    var body: some View {
+        switch kind {
+        case .machine: MachineSetupEditor(study:original,apply:apply)
+        case .cam: CAMEditor(study:original,directory:model.directory,apply:apply)
+        case .turningSetup: TurningSetupEditor(study:original,apply:apply)
+        case .profile: ProfileEditor(study:original,apply:apply)
+        case .motion: MotionEditor(study:original,apply:apply)
+        case .parameters: ParameterEditor(study:original,directory:model.directory,apply:apply)
+        case .assembly: ToolAssemblyEditor(study:original,apply:apply)
+        case .cutting: TurningCuttingEditor(study:original,onApply:apply)
+        case .assessment: ProcessAssessmentEditor(study:original,apply:apply)
+        case .ncPost:
+            if model.generation == generation, let artifact = model.artifact {
+                CAMNCPostView(study:original,artifact:artifact,directory:model.directory.appendingPathComponent("nc"),export:{ options in
+                    guard model.generation == generation else { throw ManufacturingError.stale }
+                    return try await model.exportGCode(options:options,validateSource:beforeCalculate)
+                },onGenerated:onProgram)
+            } else {
+                ContentUnavailableView(L("工件已更改，请重新生成刀路。","The workpiece changed. Generate toolpaths again."),systemImage:"arrow.clockwise")
+            }
+        case .stock,.cell,.virtual,.engineering: EmptyView()
+        }
+    }
+    private func apply(_ edited: ManufacturingStudy) {
+        do {
+            guard generation == model.generation else { throw ManufacturingError.stale }
+            try model.replaceStudy(edited,expectedFingerprint:original.fingerprint())
+        } catch { model.report(error) }
+    }
+}
+
+struct MachiningExportReview: View {
+    let url: URL
+    @Environment(\.dismiss) private var dismiss
+    private var description: String {
+        switch url.pathExtension {
+        case "stl": return L("余料网格，用于核对模拟去料后的外形。","Remaining stock mesh for reviewing the simulated shape.")
+        case "floemanufacturing": return L("含工件、工序与已核对的计算结果，可在加工工作台重新打开。","Includes the workpiece, operations and verified result. Reopen in the machining workbench.")
+        default:
+            switch url.lastPathComponent {
+            case "toolpath.json": return L("刀路数据，用于分析与复核，不能直接上机。","Toolpath data for analysis and review only.")
+            case "manufacturing-study.json": return L("工艺单包含输入设置，重新打开后需生成刀路。","The process sheet contains input settings. Regenerate toolpaths after reopening.")
+            default:
+                return url.lastPathComponent.hasSuffix("-input.json")
+                    ? L("项目设置，可在相应工作台导入并重新计算。","Import these settings in the same workbench to calculate again.")
+                    : L("结果数据供分析和复核。要在工作台恢复项目，请使用“保存结果”。","Result data for analysis and review. Use Save result to reopen the project in the workbench.")
+            }
+        }
+    }
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Label(url.lastPathComponent,systemImage:"doc").lineLimit(2).truncationMode(.middle)
+                    if let size = try? url.resourceValues(forKeys:[.fileSizeKey]).fileSize {
+                        LabeledContent(L("文件大小","File size"),value:ByteCountFormatter.string(fromByteCount:Int64(size),countStyle:.file))
+                    }
+                } footer: { Text(description) }
+                ShareLink(item:url) { Label(L("保存或分享文件","Save or share file"),systemImage:"square.and.arrow.up") }
+                    .accessibilityIdentifier("study.share")
+            }
+            .navigationTitle(L("复核导出文件","Review export"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement:.confirmationAction) { Button(L("完成","Done")) { dismiss() } } }
+        }.presentationDetents([.medium,.large])
+    }
 }
 struct ExportItem: Identifiable { var id = UUID(); var url: URL }
 struct ShareFile: UIViewControllerRepresentable {

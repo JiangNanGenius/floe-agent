@@ -867,6 +867,7 @@ private nonisolated struct MusicImportDirectory: Sendable {
     /// commit, so undo/redo and reopen keep working and takes never stack.
     func selectTake(_ take: MusicRecordedTake, for clipID: MusicClipID) async {
         do {
+            let revision = document.revision
             guard let clip = document.tracks.flatMap(\.clips).first(where: { $0.id == clipID }) else { return }
             guard clip.offset.value == take.startSample else { return }
             guard let asset = document.assets.first(where: { $0.id == take.assetID }) else { return }
@@ -896,7 +897,7 @@ private nonisolated struct MusicImportDirectory: Sendable {
                 }
                 updated.body = .midi(try .init(durationTicks: length, notes: payload.notes, controllerPoints: payload.controllerPoints, programChanges: payload.programChanges))
             }
-            try await apply([.updateClip(updated)], expectedRevision: document.revision)
+            try await apply([.updateClip(updated)], expectedRevision: revision)
             selectedClip = updated.id
         } catch { diagnostic = error.localizedDescription }
     }
@@ -1281,16 +1282,41 @@ private nonisolated struct MusicImportDirectory: Sendable {
         selectTrack(clip.trackID)
         if selectedTrack == clip.trackID { selectedClip = clip.id }
     }
+    private var canReloadArrangement: Bool {
+        !saving && !notationRestoring && !notationImporting && !isRecording && !isMIDIRecording && !djCaptureBusy
+    }
+
     func reload() async throws {
-        guard !saving, !notationRestoring, !notationImporting else { return }
+        guard canReloadArrangement else { return }
+        let previous = store, previousHandle = handle, original = document
+        // currentSnapshot() only sees commits made through that store. Read
+        // the durable project through a new store, keeping the old undo stack
+        // and live instrument untouched for an echo of our own notification.
+        let next = try await MusicProjectStore.open(projectID:original.id,repository:repository)
+        let fresh = try await next.currentSnapshot()
+        try Task.checkCancellation()
+        guard canReloadArrangement, store === previous, document == original, fresh != original else { return }
+        guard fresh.revision > original.revision else {
+            throw MusicError.staleRevision(expected:original.revision,actual:fresh.revision)
+        }
+        let nextHandle = await next.beginSession(ownerToken:previousHandle.ownerToken)
+        guard canReloadArrangement, store === previous, document == original, !Task.isCancelled else {
+            try await next.close(nextHandle)
+            try Task.checkCancellation()
+            return
+        }
         let resumeTrack = isLive ? selectedTrack : nil
+        cancelRender()
+        stopPlayback()
         stopLive()
         let resumeIdentity = liveIdentity
-        defer { resumeLive(resumeTrack, ifIdentity: resumeIdentity) }
-        document = try await store.currentSnapshot()
-        handle = .init(sessionID: handle.sessionID, ownerToken: handle.ownerToken, baseRevision: document.revision)
+        defer { resumeLive(resumeTrack, ifIdentity:resumeIdentity) }
+        store = next
+        handle = nextHandle
+        document = fresh
         loadWaveforms()
         reconcileSelection()
+        try await previous.close(previousHandle)
     }
     private func reconcileSelection() {
         if let selectedTrack, !document.tracks.contains(where: { $0.id == selectedTrack }) {

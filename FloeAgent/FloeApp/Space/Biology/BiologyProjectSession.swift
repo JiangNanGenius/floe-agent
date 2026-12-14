@@ -82,6 +82,9 @@ typealias BiologyNotesInsertion = @MainActor @Sendable (BiologyNotesPayload) asy
     @ObservationIgnored private let fence = BiologyPresentationFence()
     @ObservationIgnored private var active = false
     @ObservationIgnored private var closeTask: Task<Void, Never>?
+    /// Last assistant `biology.select` receipt already reflected in the visible
+    /// workbench. Native taps and background worker commits never move it.
+    @ObservationIgnored private var lastSelectReceiptKey: String?
     private struct NativeTask {
         let cancel: @MainActor @Sendable () -> Void
         let join: @MainActor @Sendable () async -> Void
@@ -110,6 +113,7 @@ typealias BiologyNotesInsertion = @MainActor @Sendable (BiologyNotesPayload) asy
             // Another caller may have mounted or started closing during these reads.
             guard sessions[id] == nil else { continue }
             let session = BiologyProjectSession(record: location.record, directory: location.url, project: project, host: host)
+            session.lastSelectReceiptKey = Self.latestSelectReceipt(in: project).map(Self.receiptKey)
             session.lease = try PersonalLibraryFileActions.acquireUse(id: id, directory: location.url)
             session.active = true
             sessions[id] = session
@@ -164,6 +168,33 @@ typealias BiologyNotesInsertion = @MainActor @Sendable (BiologyNotesPayload) asy
         try await requireCurrent(token); project = saved
         await workbenchModel.refresh()
         try await requireCurrent(token)
+        followAssistantSelection(in: saved)
+    }
+    /// Only `biology.select` returns `{assetID, selection}` in its atomic
+    /// mutation receipt. When the assistant commits a new selection for this
+    /// original, move the visible workbench to that exact asset so its saved
+    /// range/region highlight is shown instead of staying on a stale asset.
+    private func followAssistantSelection(in saved: BiologyProject) {
+        guard let receipt = Self.latestSelectReceipt(in: saved) else { return }
+        let key = Self.receiptKey(receipt)
+        guard key != lastSelectReceiptKey else { return }
+        lastSelectReceiptKey = key
+        guard let result = try? JSONDecoder().decode(BiologyJSON.self, from: receipt.result),
+              let raw = result["assetID"]?.string, let assetID = UUID(uuidString: raw),
+              saved.activeAssetID == assetID, saved.assets.contains(where: { $0.id == assetID }) else { return }
+        if workbenchModel.selectedID != assetID { workbenchModel.selectedID = assetID }
+        if workbenchModel.selectedRunID != nil { workbenchModel.selectedRunID = nil }
+    }
+    nonisolated private static func receiptKey(_ receipt: BiologyMutationReceipt) -> String {
+        receipt.identity.requestID + ":" + receipt.identity.argumentDigest
+    }
+    nonisolated private static func latestSelectReceipt(in project: BiologyProject) -> BiologyMutationReceipt? {
+        project.mutationReceipts?.last { receipt in
+            guard let result = try? JSONDecoder().decode(BiologyJSON.self, from: receipt.result),
+                  let fields = result.object else { return false }
+            return fields["assetID"]?.string != nil && fields["selection"] != nil
+                && fields["id"] == nil && fields["revision"] == nil && fields["deletedAssetID"] == nil
+        }
     }
     func flushForClose() async -> Bool {
         do { try await refreshFromHost(); return true }
@@ -303,6 +334,10 @@ typealias BiologyNotesInsertion = @MainActor @Sendable (BiologyNotesPayload) asy
             lines.append("\(run.method) · \(run.status.rawValue) · source r\(run.assetRevision)")
             if let result = run.result {
                 lines += result.metrics.sorted(by: { $0.key < $1.key }).prefix(32).map { "\($0.key): \($0.value)" }
+                if !result.summary.isEmpty { lines.append(String(result.summary.prefix(2000))) }
+                if result.metrics.isEmpty, !result.text.isEmpty, result.details["textEncoding"] != "base64 PNG" {
+                    lines.append(String(result.text.prefix(4000)))
+                }
             }
         }
         if !saved.notes.isEmpty { lines.append(String(saved.notes.prefix(8000))) }
@@ -313,5 +348,92 @@ typealias BiologyNotesInsertion = @MainActor @Sendable (BiologyNotesPayload) asy
         return .init(projectID: projectID, assetID: assetID, runID: runID, projectRevision: saved.revision,
             assetRevision: asset?.revision, text: lines.joined(separator: "\n\n"), sourceReference: source)
     }
+
+    /// Pure read-only search over saved project metadata, notes, dataset
+    /// records/annotations and saved run summaries. No calculation or write.
+    func searchReference(_ query: String, limit: Int = 50) async throws -> [BiologyReferenceMatch] {
+        let token = fence; try await requireCurrent(token)
+        let saved = try await host.service.project(projectID)
+        try await requireCurrent(token)
+        return Self.matchingReference(in: saved, query: query, limit: limit)
+    }
+    nonisolated static func matchingReference(in project: BiologyProject, query: String,
+                                              limit: Int = 50) -> [BiologyReferenceMatch] {
+        let boundedLimit = min(max(1, limit), 200)
+        let tokens = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        func matches(_ fields: [String?]) -> Bool {
+            guard !tokens.isEmpty else { return true }
+            let haystack = fields.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+            return tokens.allSatisfy { haystack.range(of: $0, options: .caseInsensitive) != nil }
+        }
+        func snippet(_ text: String, limit: Int = 180) -> String {
+            let flat = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }.joined(separator: " ")
+            if let first = tokens.first, let range = flat.range(of: first, options: .caseInsensitive) {
+                let start = flat.index(range.lowerBound, offsetBy: -40, limitedBy: flat.startIndex) ?? flat.startIndex
+                let remaining = flat[start...]
+                return (start > flat.startIndex ? "…" : "") + String(remaining.prefix(limit)) + (remaining.count > limit ? "…" : "")
+            }
+            return String(flat.prefix(limit)) + (flat.count > limit ? "…" : "")
+        }
+        var results: [BiologyReferenceMatch] = []
+        if !project.notes.isEmpty, matches([project.title, project.notes]) {
+            results.append(.init(id: project.id, kind: .notes, assetID: nil, runID: nil,
+                title: IDELanguageRunText.t("研究记录", "Research notes"), detail: project.title,
+                snippet: snippet(project.notes), revision: project.revision))
+        }
+        for asset in project.assets {
+            guard results.count < boundedLimit else { return results }
+            var recordNames: [String] = [], annotationNames: [String] = []
+            if case .sequence(let records) = asset.payload {
+                recordNames = records.map(\.name)
+                annotationNames = records.flatMap(\.annotations).map(\.name)
+            }
+            let kindLabel = asset.kind.rawValue
+            var assetFields: [String?] = [asset.title, kindLabel, asset.originalFormat, asset.fileReference?.fileName]
+            for name in recordNames { assetFields.append(name) }
+            for name in annotationNames { assetFields.append(name) }
+            for value in asset.provenance.values { assetFields.append(value) }
+            if matches(assetFields) {
+                results.append(.init(id: asset.id, kind: .asset, assetID: asset.id, runID: nil,
+                    title: asset.title, detail: [kindLabel, "r\(asset.revision)"].joined(separator: " · "),
+                    snippet: snippet(annotationNames.isEmpty ? (recordNames.first ?? asset.originalFormat) : annotationNames.joined(separator: ", ")),
+                    revision: asset.revision))
+            }
+            if !tokens.isEmpty, case .sequence(let records) = asset.payload {
+                for record in records {
+                    for annotation in record.annotations {
+                        guard results.count < boundedLimit else { return results }
+                        guard matches([annotation.name, asset.title, record.name]) else { continue }
+                        results.append(.init(id: annotation.id, kind: .annotation, assetID: asset.id, runID: nil,
+                            title: annotation.name, detail: asset.title + " · " + record.name,
+                            snippet: "\(annotation.start + 1)…\(annotation.end)", revision: asset.revision))
+                    }
+                }
+            }
+        }
+        let titles = Dictionary(uniqueKeysWithValues: project.assets.map { ($0.id, $0.title) })
+        for run in project.runs.reversed() {
+            guard results.count < boundedLimit else { return results }
+            let sourceTitle = titles[run.assetID]
+            guard matches([run.method, run.status.rawValue, sourceTitle, run.result?.summary, run.environmentID]) else { continue }
+            results.append(.init(id: run.id, kind: .run, assetID: sourceTitle == nil ? nil : run.assetID, runID: run.id,
+                title: sourceTitle ?? run.method, detail: run.method + " · " + run.status.rawValue,
+                snippet: snippet(run.result?.summary ?? run.error ?? ""), revision: run.assetRevision))
+        }
+        return results
+    }
+}
+
+nonisolated struct BiologyReferenceMatch: Identifiable, Sendable, Equatable {
+    enum Kind: String, Sendable { case asset, annotation, run, notes }
+    let id: UUID
+    let kind: Kind
+    let assetID: UUID?
+    let runID: UUID?
+    let title: String
+    let detail: String
+    let snippet: String
+    let revision: UInt64?
 }
 #endif

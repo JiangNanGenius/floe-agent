@@ -414,10 +414,18 @@ struct EDCanvasEditor:View {
                 try draft.append(p);busDrawing=draft;pointer=p;session.selection = .none
             }catch{session.report(error)}
         case .junction:if case .schematic(let sheet)=context{apply([.putJunction(sheet:sheet,.init(position:p))])}
-        case .label:if case .schematic(let sheet)=context{apply([.putLabel(sheet:sheet,.init(name:labelName,position:p))])}
+        case .label:
+            if case .schematic(let sheet)=context{
+                guard !labelName.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{session.report(EDAError.invalid("net label"));return}
+                apply([.putLabel(sheet:sheet,.init(name:labelName,position:p))])
+            }
         case .outline,.zone:
             if draftRevision == nil{draftRevision=session.revision};if polygon.last != p{polygon.append(p)}
-        case .hole:if case .board(let board)=context{apply([.putHole(board:board,.init(position:p,diameter:holeDiameter,plated:false))])}
+        case .hole:
+            if case .board(let board)=context{
+                guard holeDiameter.isFinite,holeDiameter > 0,holeDiameter <= 100_000 else{session.report(EDAError.invalid("hole diameter"));return}
+                apply([.putHole(board:board,.init(position:p,diameter:holeDiameter,plated:false))])
+            }
         case .via:
             guard case .board(let board)=context,!netID.isEmpty else{session.report(EDAError.invalid(edText("请先选择过孔网络。","Choose a net for the via.")));return}
             apply([.putVia(board:board,.init(netID:netID,position:p,maskLayers:[]))])

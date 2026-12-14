@@ -23,6 +23,26 @@ struct PersonalLibraryTrashTests {
         return result
     }
 
+    @Test func repeatedLookupsDetectExternalRenameDuplicateAndDeletion() async throws {
+        let folder = root(), library = PersonalContentLibrary(root: folder)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let first = try await create(library), second = try await create(library)
+        let original = try await library.resolve(first.id)
+        let other = try await library.resolve(second.id)
+        let secondFile = other.url.appendingPathComponent("FloeProject.json")
+        let old = try Data(contentsOf: secondFile)
+        _ = try await library.resolve(first.id)
+        try Data(contentsOf: original.url.appendingPathComponent("FloeProject.json")).write(to: secondFile, options: .atomic)
+        await #expect(throws: PersonalContentError.invalidProject) { try await library.resolve(first.id) }
+        try old.write(to: secondFile, options: .atomic)
+        let moved = folder.appendingPathComponent("Moved.floeproject")
+        try FileManager.default.moveItem(at: other.url, to: moved)
+        let saved = try await library.resolve(second.id)
+        #expect(saved.record.relativePath == "Moved.floeproject")
+        try FileManager.default.removeItem(at: moved)
+        await #expect(throws: PersonalContentError.missingDocument) { try await library.resolve(second.id) }
+    }
+
     @Test func allWorkKindsHideWithoutChangingOriginalBytesAndRestoreTheSameIdentity() async throws {
         let root = root(); defer { try? FileManager.default.removeItem(at: root) }
         let library = PersonalContentLibrary(root: root)

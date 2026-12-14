@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-#if canImport(UIKit)
+#if canImport(UIKit) || os(macOS)
 import Foundation
 import Observation
 import FloeManufacturingCore
@@ -68,8 +68,9 @@ import FloeManufacturingCore
                         self.progress = max(self.progress,fraction)
                     }
                 }
-                guard let self,self.generation == token,!Task.isCancelled,
-                      value.inputSHA256 == (try ResearchArchive.digest(self.project)) else { return }
+                guard let self,self.generation == token else { return }
+                try Task.checkCancellation()
+                guard value.inputSHA256 == (try ResearchArchive.digest(self.project)) else { throw ManufacturingError.stale }
                 self.artifact = value;self.hasUnsavedResult = true;self.busy = false;self.progress = 1;self.work = nil;self.runState = .completed
                 self.notice = L("计算完成","Calculation completed")
             } catch {
@@ -148,12 +149,15 @@ import FloeManufacturingCore
         if artifact != nil { savedResultAvailability = .available }
     }
     func export(input:Bool) throws -> URL {
+        guard !busy else { throw ManufacturingError.stale }
+        let lease = try operationLeaseProvider?()
+        defer { withExtendedLifetime(lease) {} }
         let url = directory.appendingPathComponent(input ? "manufacturing-cell-input.json" : "manufacturing-cell-result.json")
         if input { try project.validate(); try ResearchArchive.saveInput(project,to:url) }
         else {
             guard let artifact,artifact.inputSHA256 == (try ResearchArchive.digest(project)) else { throw ManufacturingError.stale }
-            try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
-            try ManufacturingCellArchive.neutralExport(artifact).write(to:url,options:.atomic)
+            try artifact.validate(for: project)
+            try ManufacturingArchive.writeVerified(ManufacturingCellArchive.neutralExport(artifact), to: url, limit: ResearchArchive.byteLimit)
         }
         return url
     }

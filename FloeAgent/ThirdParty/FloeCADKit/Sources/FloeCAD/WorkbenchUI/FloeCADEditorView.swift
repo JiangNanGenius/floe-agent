@@ -3340,8 +3340,11 @@ struct FloeCADEditorView: View {
                 items: exportItems ?? []
             ) { result in
                 exportItems = nil
-                if case .failure = result {
-                    viewModel.errorMessage = "Export failed — please try again."
+                switch result {
+                case .success(let urls):
+                    if !urls.isEmpty { viewModel.showNotice(CAD2DDraftingText.text("已导出 \(urls.count) 个文件", "Exported files: \(urls.count)")) }
+                case .failure:
+                    viewModel.errorMessage = CAD2DDraftingText.text("导出失败，请检查保存位置和可用空间。", "Export failed. Check the destination and available space.")
                 }
             }
             .sheet(isPresented: Binding(
@@ -3392,8 +3395,11 @@ struct FloeCADEditorView: View {
                 defaultFilename: "\(document.name).\(exportDocument?.fileExtension ?? "stl")"
             ) { result in
                 exportDocument = nil
-                if case .failure = result {
-                    viewModel.errorMessage = "Export failed — please try again."
+                switch result {
+                case .success(let url):
+                    viewModel.showNotice(CAD2DDraftingText.text("已导出 ", "Exported ") + url.lastPathComponent)
+                case .failure:
+                    viewModel.errorMessage = CAD2DDraftingText.text("导出失败，请检查保存位置和可用空间。", "Export failed. Check the destination and available space.")
                 }
             }
         )

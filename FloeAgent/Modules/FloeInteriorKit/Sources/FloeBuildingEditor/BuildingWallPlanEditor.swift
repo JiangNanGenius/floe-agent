@@ -30,6 +30,7 @@ struct BuildingWallPlanEditor: View {
     @State private var angleText = "0"
     @State private var thicknessText = "200"
     @State private var heightText = "2700"
+    @State private var defaultedHeightStoreyID: UUID?
     @State private var drag: WallHandleDrag?
     @State private var operation: Task<Void, Never>?
     @State private var failure: String?
@@ -775,8 +776,9 @@ struct BuildingWallPlanEditor: View {
                 activeSide = nil
             }
             if let floor = value.storeys.first(where: { $0.id == storeyID }),
-               Double(heightText) == nil || heightText == "2700" {
+               defaultedHeightStoreyID != floor.id {
                 heightText = String(format: "%.0f", floor.heightMM)
+                defaultedHeightStoreyID = floor.id
             }
             if viewport == nil, planSize.width > 0, planSize.height > 0 {
                 viewport = .fit(size: planSize, walls: value.walls.filter { $0.storeyID == storeyID })

@@ -35,14 +35,17 @@ final class BuildingDeliveryWorkspace {
     typealias Generate=@MainActor (UUID) async throws->Void
     typealias Export=@MainActor (UUID) async throws->(URL,FloeBuildingCADDeliveryReceipt)
     typealias ExportProject=@MainActor (UUID?) async throws->(URL,FloeBuildingCADDeliveryReceipt)
+    typealias ExportPlan=@MainActor (UUID?,BuildingInterchangeFormat) async throws->(URL,FloeBuildingCADDeliveryReceipt)
     typealias Pages=@MainActor () throws->[BuildingEditorDrawingPageOption]
     let directory:URL
     private let generate:Generate
     private let export:Export
     private let pages:Pages
     private let exportProject:ExportProject
+    private let exportPlan:ExportPlan
     var selectedCabinetID:UUID?
     var selectedProjectPageID:UUID?
+    var selectedPlanStoreyID:UUID?
     var projectPages:[BuildingEditorDrawingPageOption]=[]
     var records:[BuildingDeliveryRecord]=[]
     var activity:Activity = .idle
@@ -55,8 +58,10 @@ final class BuildingDeliveryWorkspace {
     private var closed=false
     var busy:Bool {activity != .idle}
 
-    init(directory:URL,generate:@escaping Generate,export:@escaping Export,pages:@escaping Pages,exportProject:@escaping ExportProject) {
-        self.directory=directory;self.generate=generate;self.export=export;self.pages=pages;self.exportProject=exportProject
+    init(directory:URL,generate:@escaping Generate,export:@escaping Export,pages:@escaping Pages,
+         exportProject:@escaping ExportProject,exportPlan:@escaping ExportPlan) {
+        self.directory=directory;self.generate=generate;self.export=export;self.pages=pages
+        self.exportProject=exportProject;self.exportPlan=exportPlan
     }
     private func launch(_ next:Activity,work:@escaping @MainActor () async throws->Void) {
         guard !closed,!busy else{return}
@@ -99,6 +104,14 @@ final class BuildingDeliveryWorkspace {
         if includeSelectedPage && page==nil{return}
         launch(.exporting) {
             let (directory,receipt)=try await self.exportProject(page)
+            try Task.checkCancellation();guard !self.closed,let id=UUID(uuidString:directory.lastPathComponent) else{return}
+            self.records.insert(.init(id:id,directory:directory,receipt:receipt),at:0)
+        }
+    }
+    func exportFloorPlan(format:BuildingInterchangeFormat) {
+        let storey=selectedPlanStoreyID
+        launch(.exporting) {
+            let (directory,receipt)=try await self.exportPlan(storey,format)
             try Task.checkCancellation();guard !self.closed,let id=UUID(uuidString:directory.lastPathComponent) else{return}
             self.records.insert(.init(id:id,directory:directory,receipt:receipt),at:0)
         }

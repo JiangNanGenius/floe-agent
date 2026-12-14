@@ -164,6 +164,25 @@ enum OfficeBatchReconciliation: Equatable {
     }
 }
 
+/// Decides whether a saved-copy-capable proposal may ALSO bind to the open
+/// editor session so the user can review and apply it there. Exact-target
+/// commands always stay on the authorized edited-copy path; a command such as
+/// `excel.recalculate` can run in the live engine only when the session is
+/// editable, clean and still on the exact proposed revision.
+enum OfficeSavedCopyLiveBinding {
+    static func canBind(commands: [OfficeEngineCommand],
+                        editable: Bool,
+                        unsavedChanges: Bool,
+                        liveSHA256: String,
+                        baseSHA256: String) -> Bool {
+        guard !commands.isEmpty,
+              !commands.contains(where: { if case .explicit = $0 { return true }; return false }),
+              OfficeEngineCommandCatalog.supportsSavedCopyExecution(commands),
+              editable, !unsavedChanges else { return false }
+        return liveSHA256.lowercased() == baseSHA256.lowercased()
+    }
+}
+
 /// Process-wide serialization for service-owned automatic Office sessions.
 ///
 /// The pinned engine is ONE shared runtime (single web-server and document
@@ -426,9 +445,23 @@ actor OfficeCommandCenter: OfficeCommandHost {
                     try OfficeExplicitTargets.validate(exact, sourceURL: resolved.url, baseSHA256: baseSHA256)
                 }
             }
+            // A saved-copy batch (for example `excel.recalculate`) can ALSO be
+            // confirmed in the open editor when that exact session is editable,
+            // clean and still on the proposed revision. Without recording this
+            // binding, the open editor's review card never listed the proposal
+            // and `apply` refused its UI grant with `unauthorized`.
+            var liveBinding: OfficeProposalSessionBinding?
             if let visible = try await liveSession(resolved, access: access) {
+                let binding = await visible.proposalReviewBinding
                 let status = try await visible.liveEngineStatus()
                 guard !status.unsavedChanges else { throw FloeError.validationFailed("Save the document before proposing a saved-copy edit") }
+                if let binding,
+                   OfficeSavedCopyLiveBinding.canBind(commands: commands,
+                       editable: status.editable, unsavedChanges: status.unsavedChanges,
+                       liveSHA256: status.sha256, baseSHA256: baseSHA256),
+                   await visible.proposalReviewBinding == binding {
+                    liveBinding = binding
+                }
             }
             let proposal = OfficeCommandProposal(documentID: resolved.relativePath,
                 format: resolved.format.rawValue, baseSHA256: baseSHA256.lowercased(),
@@ -436,6 +469,7 @@ actor OfficeCommandCenter: OfficeCommandHost {
                 expectations: OfficeCommandCodec.expectations(commands), selectionFingerprint: nil,
                 targetSummary: commands.map(\.targetSummary).joined(separator: "; "))
             proposalAccess[proposal.id] = access
+            if let liveBinding { proposalBindings[proposal.id] = liveBinding }
             return proposal
         }
         let session = try await requireLiveSession(resolved, access: access)
@@ -599,24 +633,48 @@ actor OfficeCommandCenter: OfficeCommandHost {
     func export(documentID: String, relativeOutput: String,
                 access: OfficeCommandAccess) async throws -> OfficeExportReceipt {
         let resolved = try resolve(documentID: documentID, access: access)
-        var output = relativeOutput
+        var output = relativeOutput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !output.isEmpty, output.utf8.count <= 1_024 else {
+            throw FloeError.validationFailed("Export path must contain 1...1024 bytes")
+        }
         if output.hasPrefix("/") {
-            guard output.hasPrefix(resolved.root.path + "/") else {
+            let canonicalRoot = resolved.root.standardizedFileURL.resolvingSymlinksInPath().path
+            let canonicalOutput = URL(fileURLWithPath: output).standardizedFileURL.resolvingSymlinksInPath().path
+            guard canonicalOutput.hasPrefix(canonicalRoot + "/") else {
                 throw FloeError.validationFailed("Export path must be inside the workspace")
             }
-            output = String(output.dropFirst(resolved.root.path.count + 1))
+            output = String(canonicalOutput.dropFirst(canonicalRoot.count + 1))
         }
-        let outputURL = resolved.root.appendingPathComponent(output)
-        guard outputURL.standardizedFileURL != resolved.url.standardizedFileURL else {
+        // Confine the destination with the same guard as the source: `..`,
+        // symlinked parent escapes and secret paths must never write outside
+        // the workspace even though the source path itself was validated.
+        let outputGuard = WorkspacePathGuard(
+            rootURL: resolved.root,
+            maxReadBytes: maximumDocumentBytes,
+            maxWriteBytes: maximumDocumentBytes,
+            mounts: WorkspaceMountRegistry.shared.mounts(for: resolved.root)
+        )
+        let outputURL = try outputGuard.resolve(output)
+        try outputGuard.assertWritable(outputURL)
+        guard outputURL.standardizedFileURL.resolvingSymlinksInPath()
+                != resolved.url.standardizedFileURL.resolvingSymlinksInPath() else {
             throw FloeError.validationFailed("Export path must differ from the source document")
         }
-        // The exported copy is the saved document: unsaved editor changes must
-        // be saved first, never silently left out of a "current" export.
+        if (try? outputURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+            throw FloeError.validationFailed("Export path must name a file, not a directory")
+        }
+        // The exported copy is the saved document: unsaved editor changes or an
+        // active pen stroke must be settled first, never silently left out of a
+        // "current" export.
         if let session = try await liveSession(resolved, access: access) {
             let live = try await session.liveEngineStatus()
             if live.unsavedChanges {
                 throw FloeError.validationFailed(
                     "The editor has unsaved changes; save them before exporting")
+            }
+            if await session.hasActivePenContact() {
+                throw FloeError.validationFailed(
+                    "Lift the pen before exporting the document")
             }
         }
         // Bounded copy + digest verification; the source is never modified.
@@ -625,6 +683,7 @@ actor OfficeCommandCenter: OfficeCommandHost {
             throw FloeError.validationFailed("Document is too large to export")
         }
         let data = try Data(contentsOf: resolved.url, options: [.mappedIfSafe])
+        try outputGuard.assertWritableSize(bytes: data.count)
         try FileManager.default.createDirectory(at: outputURL.deletingLastPathComponent(),
                                                 withIntermediateDirectories: true)
         let temporary = outputURL.deletingLastPathComponent()

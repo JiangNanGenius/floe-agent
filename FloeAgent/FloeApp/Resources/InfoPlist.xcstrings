@@ -632,19 +632,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Floe uses the local network to check for nearby devices on request and to sync selected conversations with devices you pair."
+            "value": "Floe uses the local network to find nearby devices, sync selected conversations with paired devices, send files to a print service you choose and check print progress."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Floe 使用本地网络按需查找附近设备，并将你选定的会话与已配对的设备同步。"
+            "value": "Floe 使用本地网络查找附近设备、与配对设备同步所选会话、向你选择的打印服务发送文件并查看打印进度。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "Floe 使用區域網路按需尋找附近的裝置，並將你選取的對話與已配對的裝置同步。"
+            "value": "Floe 使用區域網路尋找附近裝置、與配對裝置同步所選對話、傳送檔案至你選取的列印服務並查看列印進度。"
           }
         },
         "ja": {

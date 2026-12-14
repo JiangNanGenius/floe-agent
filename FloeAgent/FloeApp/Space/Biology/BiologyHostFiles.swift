@@ -79,10 +79,34 @@ actor BiologyHostFiles: BiologyFileAccessing {
         try requireNotPurging(context.projectID)
         let environment = try await access.fileEnvironment(context, writing: true)
         try requireNotPurging(context.projectID)
-        return try await store(environment).export(data, fileName: fileName, context: context)
+        return try await store(environment).export(data, fileName: Self.safeExportFileName(fileName), context: context)
     }
     func export(_ reference: BiologyFileReference, fileName: String, context: BiologyFileContext) async throws -> BiologyExportReceipt {
-        try await owned(reference, context).export(reference, fileName: fileName, context: context)
+        try await owned(reference, context).export(reference, fileName: Self.safeExportFileName(fileName), context: context)
+    }
+    /// Project/dataset titles may be long or contain path separators. Keep
+    /// exported handles to one readable, bounded basename with its extension.
+    nonisolated static func safeExportFileName(_ raw: String) -> String {
+        let ext = (raw as NSString).pathExtension
+            .filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }
+        let stemSource = ext.isEmpty ? raw : (raw as NSString).deletingPathExtension
+        let mapped = String(String.UnicodeScalarView(stemSource.unicodeScalars.map { scalar -> UnicodeScalar in
+            if scalar == "/" || scalar == "\\" || scalar == ":" || scalar.value < 0x20 || scalar.value == 0x7F {
+                return "-"
+            }
+            return scalar
+        })).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        let suffix = ext.isEmpty ? "" : "." + ext.lowercased()
+        var stem = ""
+        for character in mapped {
+            let candidate = stem + String(character)
+            if candidate.utf8.count + suffix.utf8.count > 120 { break }
+            stem = candidate
+        }
+        stem = stem.trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        if stem.isEmpty { stem = "Biology-export" }
+        return stem + suffix
     }
     func prepareNativeExport(_ reference: BiologyFileReference, context: BiologyFileContext) async throws -> BiologyNativeFileExport {
         let store = try await owned(reference, context)

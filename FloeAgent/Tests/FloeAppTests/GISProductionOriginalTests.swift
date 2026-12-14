@@ -4,8 +4,12 @@
 #if canImport(UIKit)
 import Foundation
 import Testing
+import FloeCore
+import FloeModels
+import FloeTools
 import FloeGISKit
 import FloeHeavyEditorSupport
+import FloeHeavyEditorsHostAdapter
 @testable import FloeApp
 
 @Suite("GIS production original contracts", .serialized)
@@ -240,6 +244,241 @@ import FloeHeavyEditorSupport
             await first.presentationEnded(latestOwner)
             throw error
         }
+    }
+
+    // MARK: - Assistant tool round-trip, export, reopen and layout title
+
+    private func gisToolContext(conversation: UUID, run: UUID) throws -> ToolContext {
+        var value = ToolContext(runID: run, toolCallID: "gis-closure",
+            allowedToolNames: GISProductionHost.names,
+            serviceStorePaths: [TypedMutationContract.nativeStudioLibraryStoreKey: try PersonalContentLibrary.applicationRoot().path],
+            cancellation: CancellationToken(), conversationID: conversation)
+        value.frozenEffectiveCatalogNames = GISProductionHost.names
+        return value
+    }
+
+    private func invokeGIS(_ name: String, _ args: EditorJSON, registry: ToolRunnerRegistry, template: ToolContext) async throws -> ToolExecutionOutput {
+        var value = template
+        value.executionToolName = name; value.toolCallID = "gis-closure-" + UUID().uuidString
+        value.runtimeAuthority = nil; value.approvalGrantID = nil
+        let data = try args.data(), runner = try #require(registry.runner(named: name))
+        if runner.descriptor.isSideEffecting {
+            let approval = UUID(); value.approvalGrantID = approval
+            var call = try ToolCall(id: value.toolCallID!, toolName: name, argumentsJSON: data, scope: value.scope)
+            call.idempotencyKey = value.toolIdempotencyKey
+            let binding = value.runtimeAuthorityBinding(toolName: name, operation: "apply",
+                canonicalTarget: RuntimeAuthorityDigest.canonicalTarget(for: call, descriptor: runner.descriptor,
+                    workspaceRootURL: value.workspaceRootURL, stagedDocument: value.canvasStagedDocument, serviceStorePaths: value.serviceStorePaths),
+                baseRevision: RuntimeAuthorityDigest.baseRevision(in: data), payloadDigest: RuntimeAuthorityDigest.payloadDigest(data))
+            value.runtimeAuthority = await RuntimeAuthorityStore.shared.issue(.init(runID: binding.runID, taskID: binding.taskID,
+                environmentBinding: binding.environmentBinding, canonicalTarget: binding.canonicalTarget, toolName: binding.toolName,
+                operation: binding.operation, operationID: binding.operationID, idempotencyKey: binding.idempotencyKey,
+                baseRevision: binding.baseRevision, payloadDigest: binding.payloadDigest, approvalGrantID: approval))
+        }
+        return try await runner.execute(argumentsJSON: data, context: value)
+    }
+
+    @Test func registeredGISAssistantLayersAnnotationsSaveReopenAndExport() async throws {
+        let environment = FloeAgentApp.liveEnvironment
+        try await environment.ensureDurableAutomationReady()
+        let title = "Harbour survey " + UUID().uuidString.prefix(8)
+        let record = try await PersonalContentService.shared.create(kind: .geography, title: title)
+        let conversation = try await environment.studioCoordinator.assistant(for: record), run = UUID()
+        func cleanup() async {
+            try? await environment.conversationStore.deleteConversation(id: conversation)
+            if let current = try? await PersonalContentService.shared.library().resolve(record.id) {
+                try? await PersonalLibraryFileActions.deleteFromFiles(.work(current.record), usingTrash: false, environment: environment)
+            }
+        }
+        do {
+            try await environment.runStore.saveRun(.init(id: run, conversationID: conversation, state: "executing",
+                goal: "GIS closure", startedAt: Date()))
+            let registry = ToolRunnerRegistry()
+            try makeGISProductionToolBridge(environment: environment).register(in: registry, kinds: [.gis])
+            let template = try gisToolContext(conversation: conversation, run: run)
+            var revision: Double = 0
+            func json(_ output: ToolExecutionOutput) throws -> EditorJSON {
+                try EditorJSON.decode(Data((output.capturedOutput ?? output.summary).utf8))
+            }
+            func perform(_ tool: String, _ command: String, _ arguments: EditorJSON = .object([:])) async throws -> EditorJSON {
+                let output = try await invokeGIS(tool, .object([
+                    "projectID": .string(record.id.uuidString), "baseRevision": .number(revision),
+                    "command": .string(command), "arguments": arguments
+                ]), registry: registry, template: template)
+                let body = try json(output)
+                revision = try #require(body["baseRevision"].number)
+                return body
+            }
+
+            let described = try json(try await invokeGIS("gis.describe", .object(["projectID": .string(record.id.uuidString)]),
+                registry: registry, template: template))
+            #expect(described["baseRevision"].number == 0)
+            let commands = Set(described["commands"].array.compactMap { $0["id"].string })
+            #expect(commands.isSuperset(of: ["layer.create", "feature.add", "attribute.set", "layout.annotation", "layout.export", "file.export"]))
+
+            let created = try await perform("gis.invoke", "layer.create", .object(["name": .string("Observed sites"), "crs": .string("EPSG:4326")]))
+            let layerID = try #require(created["result"]["layerID"].string)
+            let added = try await perform("gis.invoke", "feature.add", .object([
+                "layer": .string(layerID), "geometry": .string("Point"),
+                "coordinates": .array([.number(151.21), .number(-33.87)]),
+                "properties": .object(["name": .string("Harbour site"), "value": .number(42)])
+            ]))
+            let featureID = try #require(added["result"]["featureID"].string)
+            _ = try await perform("gis.invoke", "attribute.set", .object([
+                "layer": .string(layerID), "feature": .string(featureID), "field": .string("value"),
+                "type": .string("number"), "value": .number(58)
+            ]))
+            _ = try await perform("gis.invoke", "layout.annotation", .object([
+                "text": .string("Harbour survey"), "x": .number(151.21), "y": .number(-33.87), "size": .number(20)
+            ]))
+            _ = try await perform("gis.invoke", "layout.settings", .object([
+                "title": .string(""), "paper": .string("A4"), "orientation": .string("landscape")
+            ]))
+            #expect(revision == 5)
+
+            let queried = try await perform("gis.query", "query.attributes", .object([
+                "layer": .string(layerID), "field": .string("value"), "operator": .string("greater"), "value": .number(50)
+            ]))
+            #expect(revision == 5 && queried["result"].array.first?["value"].number == 58)
+
+            let geoJSONOutput = try await invokeGIS("gis.export", .object([
+                "projectID": .string(record.id.uuidString), "baseRevision": .number(revision),
+                "command": .string("file.export"),
+                "arguments": .object(["layer": .string(layerID), "format": .string("geojson"), "name": .string("observed-sites")])
+            ]), registry: registry, template: template)
+            revision = try #require(try json(geoJSONOutput)["baseRevision"].number)
+            let geoReceipt = try #require(geoJSONOutput.outputFiles.first)
+            guard case .verified(let geoURL) = RunOutputSnapshotStore.verify(geoReceipt) else {
+                Issue.record("GIS GeoJSON export was not a verifiable run output"); throw HeavyEditorError.invalidDocument
+            }
+            let geoText = try String(contentsOf: geoURL, encoding: .utf8)
+            #expect(geoText.contains("Harbour site") && geoText.contains("58"))
+
+            let svgOutput = try await invokeGIS("gis.export", .object([
+                "projectID": .string(record.id.uuidString), "baseRevision": .number(revision),
+                "command": .string("layout.export"),
+                "arguments": .object(["format": .string("svg"), "width": .number(640), "height": .number(480)])
+            ]), registry: registry, template: template)
+            let svgReceipt = try #require(svgOutput.outputFiles.first)
+            guard case .verified(let svgURL) = RunOutputSnapshotStore.verify(svgReceipt) else {
+                Issue.record("GIS SVG layout export was not a verifiable run output"); throw HeavyEditorError.invalidDocument
+            }
+            let svg = try String(contentsOf: svgURL, encoding: .utf8)
+            #expect(svg.contains("Harbour survey") && svg.contains(title) && !svg.contains("NaN"))
+
+            let packageOutput = try await invokeGIS("gis.export", .object([
+                "projectID": .string(record.id.uuidString), "baseRevision": .number(revision),
+                "command": .string("file.export"),
+                "arguments": .object(["layer": .string(layerID), "format": .string("gpkg"), "name": .string("observed-sites")])
+            ]), registry: registry, template: template)
+            let packageReceipt = try #require(packageOutput.outputFiles.first)
+            guard case .verified(let packageURL) = RunOutputSnapshotStore.verify(packageReceipt) else {
+                Issue.record("GIS GeoPackage export was not a verifiable run output"); throw HeavyEditorError.invalidDocument
+            }
+            #expect(try Data(contentsOf: packageURL).prefix(16) == Data("SQLite format 3\0".utf8))
+
+            let location = try await PersonalContentService.shared.library().resolve(record.id)
+            let openSession = try await GISProjectSession.open(id: record.id, directory: location.url)
+            let owner = try openSession.beginPresentation()
+            #expect(openSession.controller.document.revision == 5)
+            #expect(await openSession.flushForClose(owner))
+            let saved = try GISProjectOriginal.read(id: record.id, directory: location.url)
+            #expect(saved.document.revision == 5)
+            #expect(saved.state["layers"].array.first?["data"]["features"].array.first?["properties"]["value"].number == 58)
+            let annotations = saved.state["layout"]["annotations"].array
+            #expect(annotations.count == 1 && annotations.first?["text"].string == "Harbour survey")
+            #expect(annotations.first?["x"].number == 151.21 && annotations.first?["y"].number == -33.87)
+
+            // Reopen the saved original again: no bare revision is appended.
+            let reopened = try await GISProjectSession.open(id: record.id, directory: location.url)
+            let reopenedOwner = try reopened.beginPresentation()
+            #expect(reopened.controller.document == saved.document)
+            #expect(await reopened.flushForClose(reopenedOwner))
+            #expect(try GISProjectOriginal.read(id: record.id, directory: location.url).document.revision == 5)
+        } catch { await cleanup(); throw error }
+        await cleanup()
+    }
+
+    @Test func unmodifiedMapCloseAdoptsExternalReplacementAndSelfRefreshKeepsLivePage() async throws {
+        let (record, directory) = try await sessionFixture()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = try await GISProjectSession.open(id: record.id, directory: directory)
+        let owner = try session.beginPresentation()
+        let liveController = session.controller
+        // An unchanged self-refresh (the echo of our own save notification)
+        // must not tear down or reload the live controller.
+        try await session.refresh(owner)
+        #expect(!session.isClosed && session.controller === liveController && session.controller.document.revision == 0)
+
+        // An external writer atomically replaces the original while the map is
+        // open and unmodified; closing adopts the durable newer original.
+        let external = try HeavyEditorProjectStore(directory: GISProjectOriginal.root(in: directory), documentID: record.id, kind: .gis)
+        var state = session.controller.document.content.object
+        state["title"] = .string("Externally replaced map")
+        _ = try await external.commit(content: .object(state), title: "Externally replaced map", expectedRevision: 0)
+        #expect(await session.flushForClose(owner))
+        #expect(session.isClosed)
+        #expect(try GISProjectOriginal.read(id: record.id, directory: directory).document.title == "Externally replaced map")
+        let reopened = try await GISProjectSession.open(id: record.id, directory: directory)
+        let reopenedOwner = try reopened.beginPresentation()
+        #expect(reopened.controller.document.title == "Externally replaced map")
+        #expect(await reopened.flushForClose(reopenedOwner))
+    }
+
+    @Test func externalReplacementCannotDiscardAnUnreportedCameraMoveOrOverwriteTheNewMap() async throws {
+        let (record, directory) = try await sessionFixture()
+        defer { try? FileManager.default.removeItem(at:directory) }
+        let session = try await GISProjectSession.open(id:record.id,directory:directory)
+        let owner = try session.beginPresentation()
+        do {
+            // The WK page has a local gesture but the native snapshot is still old.
+            _ = try await session.controller.webView.evaluateJavaScript("window.FloeEditor.liveView={center:[-7.3334,20],zoom:3}; 'ok'")
+            try await session.refresh(owner)
+            let external = try HeavyEditorProjectStore(directory:GISProjectOriginal.root(in:directory),documentID:record.id,kind:.gis)
+            var state = session.controller.document.content.object
+            state["title"] = .string("Changed elsewhere")
+            let committed = try await external.commit(content:.object(state),title:"Changed elsewhere",expectedRevision:0)
+            let closed = await session.flushForClose(owner)
+            #expect(!closed && !session.isClosed)
+            #expect(session.controller.document.revision == 0)
+            #expect(session.controller.presentation["view"]["zoom"].number == 3)
+            #expect(try GISProjectOriginal.read(id:record.id,directory:directory).document == committed)
+            do { try await session.requireOriginal(); Issue.record("A camera inspection rebound the stale writer") }
+            catch PersonalContentPreviewError.sourceChanged {}
+        } catch { await session.presentationEnded(owner); throw error }
+        await session.presentationEnded(owner)
+    }
+
+    @Test func mapCopyClearsFrozenDefaultLayoutTitleButKeepsCustomLayoutTitle() async throws {
+        #expect(GISWorkbench.makeDocument(title: "Fresh map").content["layout"]["title"].string == "")
+        let root = try makeRoot(); defer { try? FileManager.default.removeItem(at: root) }
+        let (_, _, record, directory) = try await fixture(root)
+        let initial = try GISProjectOriginal.read(id: record.id, directory: directory)
+        // Simulate a project saved before layout.title defaulted to empty.
+        var legacy = initial.document.content.object
+        if case .object(var layout) = legacy["layout"] {
+            layout["title"] = .string(initial.document.title); legacy["layout"] = .object(layout)
+        }
+        let legacyStore = try HeavyEditorProjectStore(directory: GISProjectOriginal.root(in: directory), documentID: record.id, kind: .gis)
+        _ = try await legacyStore.commit(content: .object(legacy), expectedRevision: initial.document.revision)
+        let legacySaved = try GISProjectOriginal.read(id: record.id, directory: directory)
+
+        let copyTarget = root.appendingPathComponent("copy-legacy", isDirectory: true)
+        let legacyCopyID = UUID()
+        try await GISProjectOriginal.copy(legacySaved, to: copyTarget, id: legacyCopyID, title: "Renamed copy")
+        #expect(try GISProjectOriginal.read(id: legacyCopyID, directory: copyTarget).state["layout"]["title"].string == "")
+
+        var custom = legacySaved.state.object
+        if case .object(var layout) = custom["layout"] {
+            layout["title"] = .string("Custom print title"); custom["layout"] = .object(layout)
+        }
+        _ = try await legacyStore.commit(content: .object(["data": .object(custom), "history": legacySaved.document.content["history"]]),
+            expectedRevision: legacySaved.document.revision)
+        let customSaved = try GISProjectOriginal.read(id: record.id, directory: directory)
+        let customTarget = root.appendingPathComponent("copy-custom", isDirectory: true)
+        let customID = UUID()
+        try await GISProjectOriginal.copy(customSaved, to: customTarget, id: customID, title: "Another copy")
+        #expect(try GISProjectOriginal.read(id: customID, directory: customTarget).state["layout"]["title"].string == "Custom print title")
     }
 }
 #endif

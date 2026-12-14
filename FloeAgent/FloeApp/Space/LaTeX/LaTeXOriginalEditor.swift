@@ -14,6 +14,7 @@ struct LaTeXOriginalEditor:View {
     @State private var session:LaTeXProjectSession?
     @State private var diagnostic:String?
     @State private var assistant=false
+    @State private var closing=false
     var body:some View {
         NavigationStack {
             Group {
@@ -24,13 +25,28 @@ struct LaTeXOriginalEditor:View {
             .navigationTitle(session?.editor.manifest?.title ?? IDELanguageRunText.t("LaTeX 论文","LaTeX document"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {ToolbarItem(placement:.confirmationAction) {
-                Button(IDELanguageRunText.t("完成","Done")) {Task {if await session?.flushForClose() != false {dismiss()}}}
+                Button(IDELanguageRunText.t("完成","Done")) {
+                    guard !closing else {return}
+                    closing=true
+                    Task {
+                        defer {closing=false}
+                        if await session?.flushForClose() != false {dismiss()}
+                    }
+                }.disabled(closing).accessibilityIdentifier("latex.original.done")
             }}
         }
         .interactiveDismissDisabled()
         .task(id:projectID) {
             do {session=try await LaTeXProjectSession.open(id:projectID,composition:environment.latexComposition)}
             catch {diagnostic=error.localizedDescription}
+        }
+        .onDisappear {
+            // A parent sheet/navigation teardown can remove this editor without
+            // its Done button; still drain pending debounced input rather than
+            // relying on the workbench's un awaited best-effort save.
+            if !closing,let session,session.editor.dirty {
+                Task {_ = await session.flushForClose()}
+            }
         }
         .sheet(isPresented:$assistant,onDismiss:{Task {await session?.refresh()}}) {
             if let session {LaTeXOriginalAssistant(original:session.original)}

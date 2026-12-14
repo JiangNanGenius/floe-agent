@@ -4,6 +4,17 @@ Upstream files are copied into `Sources/FloeCAD/**` (OpenShape3D commit
 `30b3c7c…`, MIT). This file lists every intentional deviation so the next
 upstream sync can rebase instead of re-deriving the patches.
 
+## Drawing, feature history and assembly workflow
+
+- The drawing library can stage an independent 3D package from a verified
+  saved source, preserving editable sketch definitions, constraints and units.
+- History parameter edits validate finite expressions and bounded pattern
+  counts, reject new rebuild failures before committing, restore displayed
+  values, and locate affected features separately from existing errors.
+- The assembly inspector fits visible leaf or group placements including
+  exploded transforms. It separates successful edits from failed writes and
+  retries only persistence. File export reports the system completion result.
+
 ## Build/module plumbing
 
 1. **Module identity.** Upstream compiles as one app target with a bridging

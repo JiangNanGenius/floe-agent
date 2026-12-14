@@ -320,6 +320,7 @@ struct EDWorkbenchStatusBar: View {
         if session.busy || session.isCommittingCopperFill { return edText("正在保存…", "Saving…") }
         if session.isFilling { return edText("正在重填铜区…", "Refilling copper zones…") }
         if session.isRouting { return edText("正在布线…", "Routing…") }
+        if let notice = session.notice { return notice }
         if session.isDirty { return edText("有未保存的修改", "Unsaved changes") }
         return edText("已保存", "Saved")
     }

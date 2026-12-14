@@ -9,7 +9,7 @@ public struct EngineeringWorkbenchView:View {
     @Environment(\.dismiss) private var dismiss
     @State private var model:EngineeringWorkbenchModel
     @State private var importing = false
-    @State private var exported:URL?
+    @State private var exported:ExportItem?
     @State private var tab = 0
     @State private var setupSheet:SetupSheet?
     @State private var hasSavedResult = false
@@ -89,8 +89,10 @@ public struct EngineeringWorkbenchView:View {
                 switch result { case .success(let url):model.load(url);case .failure(let error):model.report(error) }
             }
             .sheet(item:$setupSheet) { _ in
-                ResearchSetupEditor(value:model.project,validate:{ try $0.validate() }) { value in model.invalidate();model.project = value }
+                ResearchSetupEditor(value:model.project,current:{ model.busy ? nil : model.generation },validate:{ try $0.validate() }) { value in model.project = value }
             }
+            .sheet(item:$exported) { item in MachiningExportReview(url:item.url) }
+            .onChange(of: model.generation) { _, _ in exported = nil }
             .task(id:initialFile) {
                 if !didLoadInitialFile || lastInitialFile != initialFile {
                     didLoadInitialFile = true;lastInitialFile = initialFile
@@ -275,7 +277,6 @@ public struct EngineeringWorkbenchView:View {
                     ForEach(artifact.unsupportedDomains,id:\.self) { Text($0).font(.caption) }
                 }
             } else { ContentUnavailableView(L("尚无分析结果","No analysis results yet"),systemImage:"function",description:Text(L("设置材料、载荷与边界条件后求解。","Set the material, loads and boundary conditions, then solve."))) }
-            if let exported { ShareLink(item:exported) { Label(L("分享导出文件","Share exported file"),systemImage:"square.and.arrow.up") } }
             if !model.diagnostic.isEmpty { DisclosureGroup(L("问题详情","Problem details")) { Text(model.diagnostic).font(.caption).textSelection(.enabled) } }
         }.accessibilityIdentifier("engineering.results")
     }
@@ -284,7 +285,7 @@ public struct EngineeringWorkbenchView:View {
         HStack { Text(title);Spacer();EngineeringNumberInput(title:title,number:value,update:set).multilineTextAlignment(.trailing).frame(maxWidth:140) }.frame(minHeight:44)
     }
     private func quantity(_ title:String,_ value:Double,_ unit:String)->some View { LabeledContent(title,value:String(format:"%.6g %@",value,unit)) }
-    private func export(input:Bool) { do { exported = try model.export(input:input);tab = 1 } catch { model.report(error) } }
+    private func export(input:Bool) { do { exported = ExportItem(url:try model.export(input:input));tab = 1 } catch { model.report(error) } }
 }
 
 private struct EngineeringInputSourcesKey:PreferenceKey {

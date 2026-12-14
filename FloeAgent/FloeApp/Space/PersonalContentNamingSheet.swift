@@ -74,6 +74,13 @@ struct PersonalContentNamingSheet: View {
                     ProgressView(IDELanguageRunText.t("正在创建…", "Creating…"))
                         .accessibilityIdentifier("space.creation.progress")
                 }
+                if case .work(.manufacturing) = request.target {
+                    Section {
+                        Label(IDELanguageRunText.t("阶梯轴示例", "Stepped shaft example"), systemImage: "gearshape.2")
+                        Text(IDELanguageRunText.t("从示例开始预览和复核刀路。如需加工自己的零件，请在三维 CAD 的工具菜单中打开加工。", "Preview and review toolpaths with this example. For your own part, open machining from the 3D CAD tools menu."))
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
                 if case .work(.latex)=request.target {
                     Section(IDELanguageRunText.t("模板","Template")) {
                         Picker(IDELanguageRunText.t("文档类型","Document type"),selection:$latexTemplate) {

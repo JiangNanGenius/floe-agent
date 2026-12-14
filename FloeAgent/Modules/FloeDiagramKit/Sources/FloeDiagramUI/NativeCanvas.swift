@@ -61,8 +61,8 @@ struct DiagramCanvas: UIViewRepresentable {
     private var editedID: UUID?
     private var suppressInk = false
     private var lastInk: Data?
-    private var inkSaveTask: Task<Void, Never>?
     private var pendingWorldInk: Data?
+    private var submittedInkBaseRevision: Int?
     private var startPoint = DiagramPoint(x: 0, y: 0)
     private var startCenter = DiagramPoint(x: 0, y: 0)
     private var drag = Drag.none
@@ -106,6 +106,7 @@ struct DiagramCanvas: UIViewRepresentable {
         let next = model.scene
         if next?.generation != lastGeneration {
             if editedID != nil, next?.page.id != scene?.page.id { finishEditing() }
+            if next?.page.id != scene?.page.id { pendingWorldInk = nil; submittedInkBaseRevision = nil; lastInk = nil }
             scene = next; preview = nil; lastGeneration = next?.generation ?? -1
         }
         renderer.appearance = traitCollection.userInterfaceStyle == .dark ? .dark : .light
@@ -121,8 +122,29 @@ struct DiagramCanvas: UIViewRepresentable {
             toolPicker.setVisible(inkActive, forFirstResponder: inkView)
             if inkActive { inkView.becomeFirstResponder() } else { inkView.resignFirstResponder(); becomeFirstResponder() }
         }
-        if lastInk != scene?.page.ink, pendingWorldInk == nil { lastInk = scene?.page.ink; updateInkTransform() }
+        reconcileInk()
         updateAccessibility(); setNeedsDisplay()
+    }
+    /// Never rewind live PencilKit pixels to an older scene while our own ink
+    /// commit is still in flight: doing so erases stroke 1 from the canvas, so
+    /// starting stroke 2 during that window used to overwrite stroke 1 on disk.
+    private func reconcileInk() {
+        guard let scene, scene.page.id == model.pageID else { return }
+        let committed = scene.page.ink
+        if let pending = pendingWorldInk {
+            if committed == pending {
+                pendingWorldInk = nil; submittedInkBaseRevision = nil
+                lastInk = committed; updateInkTransform()
+            } else if model.failedBatch != nil || (submittedInkBaseRevision.map { model.document.revision > $0 + 1 } ?? false) {
+                // Failed save or a later undo/redo superseded this submission.
+                pendingWorldInk = nil; submittedInkBaseRevision = nil
+                lastInk = committed; updateInkTransform()
+            } else {
+                lastInk = pending
+            }
+        } else if lastInk != committed {
+            lastInk = committed; updateInkTransform()
+        }
     }
     private func fit() {
         guard let rect = scene?.layout.bounds.insetBy(-64), bounds.width > 0 else { return }
@@ -331,9 +353,10 @@ struct DiagramCanvas: UIViewRepresentable {
     }
     func textViewDidEndEditing(_ textView: UITextView) { finishEditing() }
     private func updateInkTransform() {
-        guard !inkView.isHidden, pendingWorldInk == nil else { return }
+        guard !inkView.isHidden else { return }
+        let worldInk = pendingWorldInk ?? scene?.page.ink
         suppressInk = true; defer { suppressInk = false }
-        inkView.drawing = ((try? PKDrawing(data: scene?.page.ink ?? Data())) ?? PKDrawing()).transformed(using: cameraTransform)
+        inkView.drawing = ((try? PKDrawing(data: worldInk ?? Data())) ?? PKDrawing()).transformed(using: cameraTransform)
     }
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
         guard !suppressInk, !inkView.isHidden else { return }
@@ -341,7 +364,13 @@ struct DiagramCanvas: UIViewRepresentable {
         if let data = pendingWorldInk { model.scheduleInk(data, pageID: model.pageID) }
     }
     func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) { flushInk() }
-    func flushInk() { inkSaveTask?.cancel(); if let data = pendingWorldInk { pendingWorldInk = nil; lastInk = data; model.flushPendingInk() } }
+    func flushInk() {
+        if let data = pendingWorldInk {
+            submittedInkBaseRevision = model.document.revision
+            lastInk = data
+            model.flushPendingInk()
+        }
+    }
     override var keyCommands: [UIKeyCommand]? {
         guard titleInput == nil else { return nil }
         return [UIKeyCommand(input: "\t", modifierFlags: [], action: #selector(addChild)), UIKeyCommand(input: "\r", modifierFlags: [], action: #selector(addSibling)),
@@ -353,8 +382,8 @@ struct DiagramCanvas: UIViewRepresentable {
     @objc private func addChild() { if model.mode == .board || model.mode == .gantt { model.addTask() } else { model.addElement() } }
     @objc private func addSibling() { if model.mode == .board || model.mode == .gantt { model.addTask() } else { model.addSibling() } }
     @objc private func deleteItems() { model.removeSelection() }
-    @objc private func undoEdit() { model.undo() }
-    @objc private func redoEdit() { model.undo(redo: true) }
+    @objc private func undoEdit() { pendingWorldInk = nil; submittedInkBaseRevision = nil; model.undo() }
+    @objc private func redoEdit() { pendingWorldInk = nil; submittedInkBaseRevision = nil; model.undo(redo: true) }
     @objc private func copyItems() { model.copySelection() }
     @objc private func cutItems() { model.copySelection(cut: true) }
     @objc private func pasteItems() { model.pasteSelection() }
