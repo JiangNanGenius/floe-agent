@@ -1,7 +1,11 @@
-<!-- docs-updated: 2026-12-13 -->
+<!-- docs-updated: 2026-12-14 -->
 # 当前版本与验证状态 / Current release and verification status
 
 这是带核实日期的渠道快照。各渠道独立更新；源码版本、公开下载、Apple 审核与测试组可用性分别核对。 / This is a dated channel snapshot. Source versions, public downloads, Apple review and beta-group availability are separate states.
+
+2026-12-14 01:31 UTC 核实，1.8.101（422）的 GitHub Release 和 Feather 已发布。Apple 已收到构建，仍在处理，内部可安装与外测送审待确认。 / GitHub and Feather carry 1.8.101 (422). Apple is processing the upload. Internal availability and external submission are pending. [422 交付记录 / Delivery](releases/builds/FLOE_1.8.101_BUILD422_DELIVERY.md)
+
+## 2026-12-13 TestFlight 快照（421） / TestFlight snapshot (421)
 
 2026-12-13（UTC）核实，Floe QA 可通过内部 TestFlight 安装 1.8.100（421）。 / Apple confirmed Floe QA availability for 1.8.100 (421). [421 交付记录 / Delivery](releases/builds/FLOE_1.8.100_BUILD421_DELIVERY.md)
 
