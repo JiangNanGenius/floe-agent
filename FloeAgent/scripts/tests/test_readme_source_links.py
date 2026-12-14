@@ -1,4 +1,4 @@
-"""Check bilingual quick-add links, upstream app badges and the shared feed."""
+"""Check the bilingual installation row, demo previews and shared feed."""
 
 import json
 from html import unescape
@@ -9,28 +9,12 @@ from pathlib import Path
 
 REPOSITORY = Path(__file__).resolve().parents[3]
 README_PATHS = [REPOSITORY / "README.md", REPOSITORY / "README.zh-CN.md"]
-QUICK_ADD_BADGES = {
-    "README.md": {
-        "alt": "Add to Feather",
-        "href": "https://altdirect.app/?url=https%3A%2F%2Fraw.githubusercontent.com%2FJiangNanGenius%2Ffloe-agent%2Fmain%2Ffeather.json&r=feather",
-        "src": "docs/images/badge-add-to-feather.png",
-        "releases_label": "Download releases",
-    },
-    "README.zh-CN.md": {
-        "alt": "添加到 Feather",
-        "href": "https://altdirect.app/?url=https%3A%2F%2Fraw.githubusercontent.com%2FJiangNanGenius%2Ffloe-agent%2Fmain%2Ffeather.json&r=feather",
-        "src": "docs/images/badge-add-to-feather.png",
-        "releases_label": "下载发布版本",
-    },
+INSTALL_BADGES = {
+    "README.md": ("self-signing.svg", "discord-en.png", "en", "/en"),
+    "README.zh-CN.md": ("self-signing-zh.svg", "discord-zh.png", "zh", "/"),
 }
-ALTSTORE_BADGE = {
-    "README.md": {"alt": "Add to AltStore", "src": "docs/images/badge-add-to-altstore.png"},
-    "README.zh-CN.md": {"alt": "添加到 AltStore", "src": "docs/images/badge-add-to-altstore.png"},
-}
-ALTSTORE_HREF = "https://altdirect.app/?url=https%3A%2F%2Fraw.githubusercontent.com%2FJiangNanGenius%2Ffloe-agent%2Fmain%2Ffeather.json&r=altstore"
-GITHUB_RELEASES_URL = "https://github.com/JiangNanGenius/floe-agent/releases"
+SELF_SIGNING_URL = "https://altdirect.app/?url=https%3A%2F%2Fraw.githubusercontent.com%2FJiangNanGenius%2Ffloe-agent%2Fmain%2Ffeather.json"
 DOWNLOAD_PAGE_URL = "https://www.floe-agent.com/#download"
-FEATHER_QUICK_ADD_URL = "https://altdirect.app/?url=https%3A%2F%2Fraw.githubusercontent.com%2FJiangNanGenius%2Ffloe-agent%2Fmain%2Ffeather.json&r=feather"
 SOURCE_URL = "https://raw.githubusercontent.com/JiangNanGenius/floe-agent/main/feather.json"
 # GitHub keeps these schemes in rendered Markdown; anything else is removed.
 GITHUB_SAFE_SCHEMES = ("http://", "https://", "mailto:")
@@ -43,72 +27,51 @@ def anchors(html):
             for href, body in ANCHOR_RE.findall(html)]
 
 
-def badge_anchor_href(html, alt):
-    """Return the href of the anchor that wraps the badge <img> with this alt."""
-    for href, body in ANCHOR_RE.findall(html):
-        if f'alt="{alt}"' in body:
-            return unescape(href.strip())
-    return None
-
-
-def badge_img_src(html, alt):
-    for tag in IMG_RE.findall(html):
-        if f'alt="{alt}"' in tag:
-            src = re.search(r'src="([^"]+)"', tag)
-            return src.group(1) if src else None
-    return None
-
-
 class ReadmeSourceLinkTests(unittest.TestCase):
-    def test_quick_add_icons_link_to_app_specific_redirects(self):
+    def test_install_badges_link_to_the_correct_channels(self):
         for path in README_PATHS:
             with self.subTest(readme=path.name):
                 html = path.read_text(encoding="utf-8")
-                feather = QUICK_ADD_BADGES[path.name]
-                altstore = ALTSTORE_BADGE[path.name]
-                # Each badge image is wrapped in an anchor whose href is the
-                # app-specific HTTPS redirect, not a custom scheme.
-                self.assertEqual(badge_anchor_href(html, feather["alt"]), feather["href"],
-                                 f"{path.name}: Feather badge must link to its HTTPS endpoint")
-                self.assertEqual(badge_anchor_href(html, altstore["alt"]), ALTSTORE_HREF,
-                                 f"{path.name}: AltStore badge must link to its HTTPS endpoint")
-                self.assertEqual(badge_img_src(html, feather["alt"]), feather["src"],
-                                 f"{path.name}: Feather badge must use the local badge image")
-                self.assertEqual(badge_img_src(html, altstore["alt"]), altstore["src"],
-                                 f"{path.name}: AltStore badge must use the local badge image")
-                # The badge assets must exist in the repository.
-                self.assertTrue((REPOSITORY / feather["src"]).is_file(),
-                                f"{path.name}: missing badge asset {feather['src']}")
-                self.assertTrue((REPOSITORY / altstore["src"]).is_file(),
-                                f"{path.name}: missing badge asset {altstore['src']}")
-                # The plain release download entry stays a separate text link.
-                found = anchors(html)
-                releases = [href for href, body in found if body == feather["releases_label"]]
-                self.assertEqual(releases, [GITHUB_RELEASES_URL],
-                                 f"{path.name}: release download link must stay separate")
-                # No anchor anywhere in the README may use a scheme GitHub strips.
-                for href, _ in found:
-                    self.assertTrue(
-                        href.startswith(("http://", "https://", "mailto:", "#"))
-                        or not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", href),
-                        f"{path.name}: link target uses a scheme GitHub strips: {href}",
-                    )
+                signing, discord, locale, home = INSTALL_BADGES[path.name]
+                expected = {
+                    "app-store.svg": "https://apps.apple.com/app/id6801209053",
+                    "testflight.svg": f"https://www.floe-agent.com{home}?utm_source=github&utm_medium=referral&utm_campaign=beta_readme_{locale}#beta",
+                    signing: SELF_SIGNING_URL,
+                    discord: "https://discord.gg/qRJJAV8hzT",
+                }
+                badges = []
+                for href, body in ANCHOR_RE.findall(html):
+                    for name in re.findall(r'src="docs/images/install/([^"]+)"', body):
+                        badges.append((name, unescape(href)))
+                self.assertCountEqual(badges, expected.items())
+                for href, _ in anchors(html):
+                    self.assertTrue(href.startswith(GITHUB_SAFE_SCHEMES)
+                                    or not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", href),
+                                    f"{path.name}: link target uses a scheme GitHub strips: {href}")
 
-    def test_quick_add_anchors_are_present_in_both_readmes(self):
-        # The endpoints are part of the public website; keep the exact paths
-        # pinned so a typo cannot 404 the badges.
+    def test_local_images_and_demo_destinations(self):
         for path in README_PATHS:
             with self.subTest(readme=path.name):
                 html = path.read_text(encoding="utf-8")
-                for endpoint in (FEATHER_QUICK_ADD_URL, ALTSTORE_HREF):
-                    self.assertIn(endpoint, [href for href, _ in anchors(html)])
+                _, _, locale, home = INSTALL_BADGES[path.name]
+                site = "https://www.floe-agent.com" + home.rstrip("/")
+                demo = f"{site}/features?utm_source=github&utm_medium=referral&utm_campaign=readme_demo_{locale}#film"
+                covers = [unescape(href) for href, body in ANCHOR_RE.findall(html)
+                          if f'docs/images/showcase/floe-{locale}.jpg' in body]
+                self.assertEqual(covers, [demo])
+                self.assertIn(f"{site}/releases?utm_source=github&utm_medium=referral&utm_campaign=readme_{locale}",
+                              [href for href, _ in anchors(html)])
+                for tag in IMG_RE.findall(html):
+                    self.assertRegex(tag, r'alt="[^"]+"')
+                    source = re.search(r'src="([^"]+)"', tag).group(1)
+                    self.assertTrue(source.startswith("docs/images/"))
+                    self.assertTrue((REPOSITORY / source).is_file(), source)
 
-    def test_redirects_select_the_correct_app_and_exact_source(self):
-        for app, endpoint in (("feather", FEATHER_QUICK_ADD_URL), ("altstore", ALTSTORE_HREF)):
-            parsed = urlparse(endpoint)
-            self.assertEqual(parsed.scheme, "https")
-            self.assertEqual(parsed.netloc, "altdirect.app")
-            self.assertEqual(parse_qs(parsed.query), {"url": [SOURCE_URL], "r": [app]})
+    def test_shared_redirect_selects_exact_source_without_forcing_a_store(self):
+        parsed = urlparse(SELF_SIGNING_URL)
+        self.assertEqual(parsed.scheme, "https")
+        self.assertEqual(parsed.netloc, "altdirect.app")
+        self.assertEqual(parse_qs(parsed.query), {"url": [SOURCE_URL]})
 
     def test_readmes_publish_the_stable_source_url(self):
         for path in README_PATHS:
