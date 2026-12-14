@@ -236,6 +236,21 @@ fun LocalRuntimeSettingsCard() {
                                 onClick = { clipboard.setText(AnnotatedString(detailText)) })
                         }
                     }
+                    // Tool-group management and independent hardware/software
+                    // diagnostics reuse the explicit task-owned project Linux
+                    // backend (never desktop or host fallback). Work is held by
+                    // the application-scoped LinuxToolGroupService across sheet
+                    // dismissal; SetupHost and Readiness stay untouched.
+                    var toolsVisible by rememberSaveable { mutableStateOf(false) }
+                    val zhTools = linuxToolsChinese()
+                    FloeSettingsSectionCard(title = null) {
+                        FloeValueRow(
+                            title = if (zhTools) "工具组与性能诊断" else "Tool groups & diagnostics",
+                            value = if (zhTools) "5 组工具 · 6 项实测" else "5 groups · 6 probes",
+                            onClick = { toolsVisible = true },
+                        )
+                    }
+                    LinuxToolGroupSheet(visible = toolsVisible, onDismiss = { toolsVisible = false })
                 }
             }
         }

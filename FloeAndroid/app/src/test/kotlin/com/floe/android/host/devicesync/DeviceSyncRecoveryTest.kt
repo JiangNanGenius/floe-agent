@@ -254,23 +254,22 @@ class DeviceSyncRecoveryTest {
 
         // 200 rapid item updates inside the 100 ms window coalesce.
         repeat(200) { index ->
-            now += 1
+            now = 1_000L + index / 2
             gate.onProgress(DeviceAttachmentRestoreOutcome(restored = index + 2))
         }
         assertEquals(1, emitted.size)
 
-        // Revocation is urgent and must not wait for the window.
-        now += 1
+        // Revocation is urgent even at 99 ms.
         gate.onProgress(DeviceAttachmentRestoreOutcome(restored = 201, deferred = 10, interrupted = true, revoked = true))
         assertEquals(2, emitted.size)
         assertTrue(emitted.last().revoked)
 
         // Window elapsed publishes the latest snapshot.
         now += 100
-        gate.onProgress(DeviceAttachmentRestoreOutcome(restored = 202, deferred = 10, interrupted = true, revoked = true))
+        gate.onProgress(DeviceAttachmentRestoreOutcome(restored = 202))
         assertEquals(3, emitted.size)
 
-        val terminal = DeviceAttachmentRestoreOutcome(restored = 202, deferred = 10, interrupted = true, revoked = true)
+        val terminal = DeviceAttachmentRestoreOutcome(restored = 202)
         gate.flush(terminal)
         assertEquals("Already-emitted terminal outcome is not duplicated", 3, emitted.size)
 

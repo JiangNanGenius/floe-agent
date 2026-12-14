@@ -64,7 +64,9 @@ object DeviceLinkAddressRecovery {
 
         val mergedDirect = (liveDirect + savedDirect)
             .distinct()
-            .sortedBy { address -> directPreference(address, localHosts) }
+            .sortedWith(compareBy<String> { directPreference(it, localHosts) }
+                .thenBy { it !in liveDirect }
+                .thenBy { address -> localHosts.indexOfFirst { sameLan(parseSocketAddress(address)!!.host, it) } })
             .take(MAXIMUM_DIRECT_ADDRESSES)
 
         val configuredRelay = sequenceOf(saved.relayUrl, matchingLive?.relayUrl)
