@@ -54,10 +54,12 @@ import com.floe.android.host.LocalNetworkAccessBroker
 import com.floe.android.host.devicesync.DeviceHistoryPeer
 import com.floe.android.host.devicesync.DeviceHistoryReceiveStage
 import com.floe.android.host.devicesync.DeviceHistoryStatus
+import com.floe.android.host.devicesync.DeviceHistorySyncCopy
 import com.floe.android.host.devicesync.DeviceHistorySyncHost
 import com.floe.android.host.devicesync.DeviceHistorySyncState
 import io.github.robinpcrd.cupertino.section.SectionScope
 import java.net.URI
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -241,10 +243,12 @@ private fun RelaySheet(address: String, onDismiss: () -> Unit, save: (String) ->
 @Composable
 private fun PeerSheet(host: DeviceHistorySyncHost, state: DeviceHistorySyncState,
                       peer: DeviceHistoryPeer, onDismiss: () -> Unit) {
+    val copy = deviceSyncCopy()
     val projected = state.viewedPeer == peer.id
     val canManage = state.storeReady && !state.busy && state.status != DeviceHistoryStatus.SETTINGS_FAILED
     val canReceive = canManage && state.fingerprint != null
     var confirmingRemove by remember(peer.id) { mutableStateOf(false) }
+    var refreshingAddress by remember(peer.id) { mutableStateOf(false) }
     LaunchedEffect(peer.id) { host.showLocalOffers(peer.id) }
     DeviceSyncSheet(peer.name, onDismiss) {
         SyncStatus(state)
@@ -258,6 +262,11 @@ private fun PeerSheet(host: DeviceHistorySyncHost, state: DeviceHistorySyncState
             caption = { SyncCaption(stringResource(R.string.device_history_receive_hint)) },
         ) {
             FloeActionRow(stringResource(R.string.device_history_list_remote), { host.fetch(peer.id) }, enabled = canReceive)
+            if (state.status == DeviceHistoryStatus.TRANSFER_FAILED ||
+                state.status == DeviceHistoryStatus.RELAY_REQUIRED
+            ) {
+                SyncCaption(copy.transferRecoveryHint)
+            }
             if (projected) {
                 val offers = state.remoteOffers
                 if (offers?.isEmpty() == true) {
@@ -312,12 +321,37 @@ private fun PeerSheet(host: DeviceHistorySyncHost, state: DeviceHistorySyncState
                     { host.showLocalOffers(peer.id) }, enabled = canManage)
             }
         }
+        FloeSettingsSectionCard(
+            copy.refreshPeerAddressTitle,
+            caption = { SyncCaption(copy.refreshPeerAddressHint) },
+        ) {
+            FloeSectionRow(
+                title = {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        SyncCaption(copy.peerFingerprint)
+                        Fingerprint(peer.id)
+                    }
+                },
+            )
+            FloeActionRow(copy.refreshPeerAddress, { refreshingAddress = true }, enabled = canManage)
+        }
         FloeSettingsSectionCard(null) {
             FloeSectionRow(
                 title = { FloeText(stringResource(R.string.device_history_remove), color = Floe.colors.destructive) },
                 onClick = { confirmingRemove = true }, enabled = canManage,
             )
         }
+    }
+    if (refreshingAddress) {
+        PeerAddressRefreshSheet(
+            peer = peer,
+            busy = state.busy,
+            onDismiss = { refreshingAddress = false },
+            onSubmit = { ticket, connectAfter ->
+                refreshingAddress = false
+                host.refreshPeerAddress(peer.id, ticket, connectAfter)
+            },
+        )
     }
     if (confirmingRemove) {
         FloeConfirmDialog(
@@ -333,6 +367,70 @@ private fun PeerSheet(host: DeviceHistorySyncHost, state: DeviceHistorySyncState
             onDismiss = { confirmingRemove = false },
         )
     }
+}
+
+@Composable
+private fun PeerAddressRefreshSheet(
+    peer: DeviceHistoryPeer,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onSubmit: (DeviceHistoryPairingTicket, Boolean) -> Unit,
+) {
+    val copy = deviceSyncCopy()
+    val badPairing = stringResource(R.string.device_history_bad_pairing)
+    val incompatible = stringResource(R.string.device_history_incompatible)
+    var code by remember(peer.id) { mutableStateOf("") }
+    var error by remember(peer.id) { mutableStateOf<String?>(null) }
+
+    fun submit(connectAfter: Boolean) {
+        val ticket = try {
+            DeviceHistoryPairingTicket.parse(code)
+        } catch (failure: DeviceHistorySyncException) {
+            error = if (failure.error == DeviceHistorySyncError.UNSUPPORTED_VERSION) incompatible else badPairing
+            return
+        }
+        if (ticket.address.endpointId != peer.id) {
+            error = copy.peerIdentityMismatch
+            return
+        }
+        if (ticket.address.directAddresses.isEmpty() && ticket.address.relayUrl == null) {
+            error = copy.peerAddressMissing
+            return
+        }
+        error = null
+        onSubmit(ticket, connectAfter)
+    }
+
+    DeviceSyncSheet(copy.refreshPeerAddressTitle, onDismiss) {
+        FloeSettingsSectionCard(null, caption = { SyncCaption(copy.refreshPeerAddressHint) }) {
+            FloeSectionRow(
+                title = {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        SyncCaption(copy.peerFingerprint)
+                        Fingerprint(peer.id)
+                    }
+                },
+            )
+            FloeFormTextField(
+                copy.pasteLatestPairing, code, {
+                    code = it.take(8193)
+                    error = null
+                },
+                singleLine = false, minLines = 3, maxLines = 5,
+                isError = error != null, monospaced = true,
+            )
+            FloeActionRow(copy.updateAndConnect, { submit(true) }, enabled = code.isNotBlank() && !busy)
+            FloeActionRow(copy.updateAddressOnly, { submit(false) }, enabled = code.isNotBlank() && !busy)
+        }
+        error?.let { SyncCaption(it) }
+    }
+}
+
+@Composable
+private fun deviceSyncCopy(): DeviceHistorySyncCopy {
+    val locales = LocalConfiguration.current.locales
+    val languageTag = if (locales.isEmpty) Locale.getDefault().toLanguageTag() else locales[0].toLanguageTag()
+    return remember(languageTag) { DeviceHistorySyncCopy.forLanguage(languageTag) }
 }
 
 @Composable
@@ -424,6 +522,7 @@ private fun SyncStatus(state: DeviceHistorySyncState) {
     if (state.status == DeviceHistoryStatus.READY) return
     if (state.status == DeviceHistoryStatus.IDLE && (!state.preferences.enabled || state.storeReady)) return
 
+    val copy = deviceSyncCopy()
     val workspaceText = state.workspaceReceipt?.let { workspaceReceiptText(it) }
     val attachmentText = if (state.attachmentPhaseRan) attachmentResultText(state) else null
     val text = when (state.status) {
@@ -437,6 +536,7 @@ private fun SyncStatus(state: DeviceHistorySyncState) {
         DeviceHistoryStatus.INCOMPATIBLE -> stringResource(R.string.device_history_incompatible)
         DeviceHistoryStatus.INVALID_RELAY -> stringResource(R.string.device_history_bad_relay)
         DeviceHistoryStatus.RELAY_PENDING -> stringResource(R.string.device_history_relay_pending)
+        DeviceHistoryStatus.RELAY_REQUIRED -> copy.relayRequired
         DeviceHistoryStatus.IMPORT_UNCONFIRMED -> stringResource(R.string.device_history_import_unconfirmed)
         DeviceHistoryStatus.CURSOR_EXPIRED -> stringResource(R.string.device_history_cursor_expired)
         DeviceHistoryStatus.NO_LONGER_SHARED -> stringResource(R.string.device_history_no_longer_shared)
@@ -448,6 +548,10 @@ private fun SyncStatus(state: DeviceHistorySyncState) {
         DeviceHistoryStatus.WORKSPACE_TOO_LARGE -> stringResource(R.string.device_history_workspace_too_large)
         DeviceHistoryStatus.WORKSPACE_PAUSED -> stringResource(R.string.device_history_workspace_paused)
         DeviceHistoryStatus.WORKSPACE_RECEIVED -> workspaceText ?: return
+        DeviceHistoryStatus.PEER_ADDRESS_UPDATED -> copy.peerAddressUpdated
+        DeviceHistoryStatus.PEER_ADDRESS_UNCHANGED -> copy.peerAddressUnchanged
+        DeviceHistoryStatus.PEER_IDENTITY_MISMATCH -> copy.peerIdentityMismatch
+        DeviceHistoryStatus.PEER_ADDRESS_MISSING -> copy.peerAddressMissing
     }
     // Committed stage details stay visible beside partial, failed, revoked or
     // cancelled outcomes so saved work is never hidden or double-claimed.

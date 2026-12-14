@@ -56,6 +56,30 @@ internal data class DeviceHistoryPreferences(
     }.toMap()
 }
 
+internal enum class DevicePeerAddressRefresh {
+    UPDATED, UNCHANGED, IDENTITY_MISMATCH, MISSING_ADDRESS, UNKNOWN_PEER
+}
+
+/**
+ * Refreshes only the reachability hints of an already-paired endpoint ID.
+ * Name, shared conversations, workspace scopes and convergence consents are
+ * preserved verbatim; a different endpoint ID is refused without mutation.
+ */
+internal fun DeviceHistoryPreferences.refreshPeerAddress(
+    peerId: String,
+    next: FloeDeviceLinkAddress,
+): Pair<DeviceHistoryPreferences, DevicePeerAddressRefresh> {
+    val peer = peers.firstOrNull { it.id == peerId }
+        ?: return this to DevicePeerAddressRefresh.UNKNOWN_PEER
+    if (next.endpointId != peer.id) return this to DevicePeerAddressRefresh.IDENTITY_MISMATCH
+    if (next.directAddresses.isEmpty() && next.relayUrl == null) {
+        return this to DevicePeerAddressRefresh.MISSING_ADDRESS
+    }
+    if (next == peer.address) return this to DevicePeerAddressRefresh.UNCHANGED
+    val updated = copy(peers = peers.map { if (it.id == peerId) it.copy(address = next) else it })
+    return updated to DevicePeerAddressRefresh.UPDATED
+}
+
 /** Pairings belong to the local installation, alongside the device's Keystore identity. */
 internal class DeviceHistoryPreferenceStore(context: Context) {
     private val file = AtomicFile(File(context.noBackupFilesDir, "device-history-settings.json"))

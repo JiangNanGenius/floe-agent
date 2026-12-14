@@ -305,6 +305,12 @@ class DeviceHistorySync(
      * explicitly consented per conversation AND the workspace share is live.
      */
     private val workspaceProtocolVersion: Int = 2,
+    /**
+     * Optional host hook invoked when an authenticated dial recovers fresher
+     * hints for an already-paired endpoint ID. Never called for a different
+     * identity, and never replays any request once a session has started.
+     */
+    private val onPeerAddressResolved: ((FloeDeviceLinkAddress) -> Unit)? = null,
 ) {
     val address: FloeDeviceLinkAddress get() = link.address()
 
@@ -628,13 +634,45 @@ class DeviceHistorySync(
         operation: suspend (FloeDeviceLinkConnection) -> T,
     ): T {
         if (stopped) throw DeviceHistorySyncException(DeviceHistorySyncError.DISCONNECTED)
-        val connection = withRequestTimeout(connectTimeoutMillis) { transport { link.connect(peer) } }
+        val connection = withRequestTimeout(connectTimeoutMillis) { transport { connectBeforeTransfer(peer) } }
         try {
             if (stopped) throw DeviceHistorySyncException(DeviceHistorySyncError.DISCONNECTED)
             return operation(connection)
         } finally {
             runCatching { connection.close() }
         }
+    }
+
+    /**
+     * Dials a paired peer, allowing at most one hint refresh while still in the
+     * QUIC connect phase (no bidirectional stream or wire request has been
+     * opened yet). [operation] in [withConnection] is never retried here, so
+     * committed pages, attachments and workspace confirmations are never
+     * blindly replayed.
+     */
+    private suspend fun connectBeforeTransfer(peer: FloeDeviceLinkAddress): FloeDeviceLinkConnection {
+        if (peer.directAddresses.size > DeviceLinkAddressRecovery.MAXIMUM_DIRECT_ADDRESSES) {
+            throw FloeDeviceLinkException(FloeDeviceLinkException.Reason.TOO_MANY_DIRECT_ADDRESSES)
+        }
+        // Iroh can silently use a cached route on a successful dial. Capture it
+        // before submitting stale hints and persist it only after authentication.
+        var target = link.resolveAddress(peer)
+        val connection = try {
+            transport { link.connect(target) }
+        } catch (failure: Exception) {
+            currentCoroutineContext().ensureActive()
+            if (stopped || !DeviceLinkAddressRecovery.isRetryableDialFailure(failure)) throw failure
+            val refreshed = link.resolveAddress(peer)
+            if (refreshed == target || refreshed.directAddresses.isEmpty() && refreshed.relayUrl == null) {
+                throw failure
+            }
+            target = refreshed
+            link.connect(target)
+        }
+        if (!stopped && target != peer && target.directAddresses.isNotEmpty()) {
+            runCatching { onPeerAddressResolved?.invoke(target) }
+        }
+        return connection
     }
 
     /** Bounds one network suspension when [timeoutMillis] is set; null keeps the caller's timing. */
@@ -692,17 +730,22 @@ class DeviceHistorySync(
 
     private suspend fun listenerLoop() {
         while (true) {
-            if (stopped) return
+            if (stopped || link.isClosed) return
             currentCoroutineContext().ensureActive()
             try {
-                val connection = link.acceptNext() ?: return
+                val connection = link.acceptNext()
+                if (connection == null) {
+                    if (stopped || link.isClosed) return
+                    delay(LISTENER_RETRY_MILLIS)
+                    continue
+                }
                 accept(connection)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
                 // Authentication, transport closure and failed handshakes never
                 // enter the request handler; keep listening unless stopping.
-                if (stopped) return
+                if (stopped || link.isClosed) return
                 try {
                     delay(LISTENER_RETRY_MILLIS)
                 } catch (cancelled: CancellationException) {

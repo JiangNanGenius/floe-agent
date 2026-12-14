@@ -82,6 +82,85 @@ class FloeDeviceLinkTest {
     }
 
     @Test
+    fun unconfiguredTicketRelayDoesNotBlockReachableLan() = runBlocking<Unit> {
+        withEndpoints { server, client ->
+            val lan = loopbackAddress(server)
+            assertReason(Reason.RELAY_NOT_ALLOWED) {
+                client.connect(lan.copy(relayUrl = "https://unconfigured-relay.example/", directAddresses = emptyList()))
+            }
+            coroutineScope {
+                val accepted = async { checkNotNull(server.acceptNext()) }
+                client.connect(lan.copy(relayUrl = "https://unconfigured-relay.example/")).use { outgoing ->
+                    accepted.await().use {
+                        assertEquals(server.address().endpointId, outgoing.peerEndpointId)
+                        assertTrue(outgoing.paths().any { path ->
+                            path.isSelected && path.kind == FloeDeviceLinkPath.Kind.DIRECT
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun restartRebindsSavedPortAndListenerSurvivesStrangerProbe() = runBlocking<Unit> {
+        withTimeout(15_000L) {
+            val serverIdentity = FloeDeviceLinkIdentity.generate()
+            val clientIdentity = FloeDeviceLinkIdentity.generate()
+            val strangerIdentity = FloeDeviceLinkIdentity.generate()
+            val first = FloeDeviceLink.bind(
+                context, serverIdentity, setOf(clientIdentity.endpointId),
+                FloeDeviceLinkRelay.DISABLED, "127.0.0.1:0",
+            )
+            val port = checkNotNull(first.listeningPort)
+            first.close()
+
+            val rebound = FloeDeviceLink.bind(
+                context, serverIdentity, setOf(clientIdentity.endpointId),
+                FloeDeviceLinkRelay.DISABLED, "127.0.0.1:$port",
+            )
+            val client = FloeDeviceLink.bind(
+                context, clientIdentity, setOf(serverIdentity.endpointId),
+                FloeDeviceLinkRelay.DISABLED, "127.0.0.1:0",
+            )
+            val stranger = FloeDeviceLink.bind(
+                context, strangerIdentity, setOf(serverIdentity.endpointId),
+                FloeDeviceLinkRelay.DISABLED, "127.0.0.1:0",
+            )
+            try {
+                assertEquals(port, rebound.listeningPort)
+                val address = loopbackAddress(rebound)
+                coroutineScope {
+                    val rejected = async {
+                        assertReason(Reason.PEER_NOT_AUTHORIZED) { rebound.acceptNext() }
+                    }
+                    val probe = runCatching { stranger.connect(address) }.getOrNull()
+                    try {
+                        rejected.await()
+                    } finally {
+                        probe?.close()
+                    }
+                }
+                // The listener stays alive after the refused handshake and still
+                // accepts the paired peer on the preserved port.
+                coroutineScope {
+                    val accepted = async { checkNotNull(rebound.acceptNext()) }
+                    client.connect(address).use { outgoing ->
+                        accepted.await().use { incoming ->
+                            assertEquals(rebound.address().endpointId, outgoing.peerEndpointId)
+                            assertEquals(client.address().endpointId, incoming.peerEndpointId)
+                        }
+                    }
+                }
+            } finally {
+                stranger.close()
+                client.close()
+                rebound.close()
+            }
+        }
+    }
+
+    @Test
     fun cancellingAnOutstandingRequestAllowsReconnect() = runBlocking<Unit> {
         withEndpoints { server, client ->
             val address = loopbackAddress(server)
@@ -120,7 +199,9 @@ class FloeDeviceLinkTest {
             // The local fixture shares public pairing hints. The payload travels over the Iroh connection.
             val address = macAddress(requireNotNull(port), identity.endpointId)
             assertTrue(address.directAddresses.isEmpty())
-            val link = FloeDeviceLink.bind(context, identity, setOf(address.endpointId))
+            val link = FloeDeviceLink.bind(
+                context, identity, setOf(address.endpointId), FloeDeviceLinkRelay.PUBLIC_IROH,
+            )
             try {
                 link.waitForRelayAddress()
                 link.connect(address).use { connection ->

@@ -14,6 +14,8 @@ import com.floe.android.core.devicelink.DeviceHistorySyncException
 import com.floe.android.core.devicelink.DeviceWorkspaceConvergence
 import com.floe.android.core.devicelink.DeviceWorkspaceReceipt
 import com.floe.android.core.devicelink.FloeDeviceLink
+import com.floe.android.core.devicelink.FloeDeviceLinkAddress
+import com.floe.android.core.devicelink.FloeDeviceLinkException
 import com.floe.android.core.devicelink.FloeDeviceLinkIdentity
 import com.floe.android.core.devicelink.FloeDeviceLinkRelay
 import com.floe.android.credentials.AndroidKeystoreCredentialStore
@@ -49,9 +51,10 @@ internal interface DeviceHistoryLocalStore {
 
 internal enum class DeviceHistoryStatus {
     IDLE, READY, START_FAILED, SETTINGS_FAILED, TRANSFER_FAILED, CONFLICT,
-    BUSY_TASK, INCOMPATIBLE, INVALID_RELAY, RELAY_PENDING, IMPORT_UNCONFIRMED,
+    BUSY_TASK, INCOMPATIBLE, INVALID_RELAY, RELAY_PENDING, RELAY_REQUIRED, IMPORT_UNCONFIRMED,
     CURSOR_EXPIRED, NO_LONGER_SHARED, RECEIVED, RECEIVE_PAUSED, ATTACHMENTS_PENDING,
-    WORKSPACE_RECEIVED, WORKSPACE_PAUSED, WORKSPACE_UNAVAILABLE, WORKSPACE_TOO_LARGE
+    WORKSPACE_RECEIVED, WORKSPACE_PAUSED, WORKSPACE_UNAVAILABLE, WORKSPACE_TOO_LARGE,
+    PEER_ADDRESS_UPDATED, PEER_ADDRESS_UNCHANGED, PEER_IDENTITY_MISMATCH, PEER_ADDRESS_MISSING
 }
 
 internal class DeviceHistoryLocalFailure(val status: DeviceHistoryStatus) : IllegalStateException()
@@ -248,8 +251,71 @@ internal class DeviceHistorySyncHost(
         restart()
     }
 
-    fun refreshAddress() = run {
-        readAddress(requireActive())
+    /**
+     * Re-reads this device's pairing address without queueing behind a long
+     * receive or silently dropping the tap on a busy mutex. A late result from
+     * a retired endpoint is discarded by identity check in [readAddress].
+     */
+    fun refreshAddress() {
+        val current = active
+        if (current == null) {
+            retry()
+            return
+        }
+        scope.launch(Dispatchers.IO) {
+            try {
+                readAddress(current)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (active === current && !mutable.value.busy) {
+                    show(DeviceHistoryStatus.TRANSFER_FAILED)
+                }
+            }
+        }
+    }
+
+    /**
+     * Updates only the reachability hints of an already-paired device from a
+     * freshly copied same-identity ticket. Name and every conversation,
+     * workspace and convergence grant stay intact; a mismatched fingerprint is
+     * refused. When [connectAfter] is set, immediately lists remote offers to
+     * confirm the refreshed route in the same serialized action.
+     */
+    fun refreshPeerAddress(
+        peerId: String,
+        ticket: DeviceHistoryPairingTicket,
+        connectAfter: Boolean = false,
+    ) = run {
+        val current = requireActive()
+        val previous = requirePreferences()
+        val (next, result) = previous.refreshPeerAddress(peerId, ticket.address)
+        when (result) {
+            DevicePeerAddressRefresh.IDENTITY_MISMATCH ->
+                throw DeviceHistoryLocalFailure(DeviceHistoryStatus.PEER_IDENTITY_MISMATCH)
+            DevicePeerAddressRefresh.MISSING_ADDRESS ->
+                throw DeviceHistoryLocalFailure(DeviceHistoryStatus.PEER_ADDRESS_MISSING)
+            DevicePeerAddressRefresh.UNKNOWN_PEER ->
+                throw DeviceHistoryLocalFailure(DeviceHistoryStatus.NO_LONGER_SHARED)
+            DevicePeerAddressRefresh.UNCHANGED -> show(DeviceHistoryStatus.PEER_ADDRESS_UNCHANGED)
+            DevicePeerAddressRefresh.UPDATED -> {
+                replacePeers(previous, next.peers)
+                show(DeviceHistoryStatus.PEER_ADDRESS_UPDATED)
+            }
+        }
+        if (connectAfter) {
+            val peer = requiredPeer(peerId)
+            val catalog = withTimeout(FETCH_TIMEOUT_MILLIS) { current.sync.catalog(peer.address) }
+            ensureEpoch(current.epoch)
+            mutable.update {
+                if (it.viewedPeer == peerId) it.copy(
+                    remoteOffers = catalog.offers,
+                    remoteHistoryPages = catalog.historyPages,
+                    remoteAttachmentTransfer = catalog.attachmentTransfer,
+                    status = DeviceHistoryStatus.READY,
+                ) else it
+            }
+        }
     }
 
     fun pair(ticket: DeviceHistoryPairingTicket, name: String) = run {
@@ -360,13 +426,15 @@ internal class DeviceHistorySyncHost(
                 it.copy(remoteOffers = null, remoteHistoryPages = false, remoteAttachmentTransfer = false)
             } else it
         }
-        val catalog = withTimeout(30_000) { current.sync.catalog(peer.address) }
+        val target = peer.address
+        val catalog = withTimeout(FETCH_TIMEOUT_MILLIS) { current.sync.catalog(target) }
         ensureEpoch(current.epoch)
         mutable.update {
             if (it.viewedPeer == peerId) it.copy(
                 remoteOffers = catalog.offers,
                 remoteHistoryPages = catalog.historyPages,
                 remoteAttachmentTransfer = catalog.attachmentTransfer,
+                status = DeviceHistoryStatus.READY,
             ) else it
         }
     }
@@ -398,8 +466,9 @@ internal class DeviceHistorySyncHost(
             receiveTracker = it
             publish(it)
         }
+        val target = peer.address
         workspaceSyncStep("session") {
-            current.sync.receiveFrom(peer.address) { session ->
+            current.sync.receiveFrom(target) { session ->
                 val catalog = remoteCatalog(selection, peerId)
                 val typedHistory = AndroidHostScopeContract.importsAttachments(
                     authority(current.epoch), includeWorkspace, catalog, taskId,
@@ -526,6 +595,12 @@ internal class DeviceHistorySyncHost(
         }
         val receiveContext = currentCoroutineContext()
         val runner = DeviceAttachmentRestoreRunner(attachmentStore)
+        // Coalesce per-item bursts (up to 512 items) into bounded UI updates;
+        // revocation, interruption and the terminal outcome still publish at once.
+        val progressGate = DeviceProgressRefreshGate { progress ->
+            tracker.recordAttachments(progress)
+            publish(tracker)
+        }
         val outcome = runner.restorePending(
             epoch = epoch,
             taskId = taskId,
@@ -541,11 +616,9 @@ internal class DeviceHistorySyncHost(
             onRestored = {
                 if (requestedEpoch.get() == epoch) onImport(epoch, taskId)
             },
-            onProgress = { progress ->
-                tracker.recordAttachments(progress)
-                publish(tracker)
-            },
+            onProgress = progressGate::onProgress,
         )
+        progressGate.flush(outcome)
         tracker.recordAttachments(outcome)
         publish(tracker)
     }
@@ -593,7 +666,9 @@ internal class DeviceHistorySyncHost(
 
     private fun run(operation: suspend () -> Unit) {
         scope.launch(Dispatchers.IO) {
-            if (!serial.tryLock()) return@launch
+            // Queue behind an in-flight action instead of silently dropping the
+            // user's tap; storeChanged still cancels [action] to preempt waiters.
+            serial.lock()
             val job = currentCoroutineContext()[Job]
             action.set(job)
             receiveTracker = null
@@ -607,7 +682,8 @@ internal class DeviceHistorySyncHost(
             ) }
             try {
                 operation()
-            } catch (_: TimeoutCancellationException) {
+            } catch (timeout: TimeoutCancellationException) {
+                if (!currentCoroutineContext().isActive) throw timeout
                 show(DeviceHistoryStatus.TRANSFER_FAILED)
             } catch (cancelled: CancellationException) {
                 val tracker = receiveTracker
@@ -617,6 +693,16 @@ internal class DeviceHistorySyncHost(
                 throw cancelled
             } catch (failure: DeviceHistoryLocalFailure) {
                 show(failure.status)
+            } catch (failure: FloeDeviceLinkException) {
+                show(
+                    if (failure.reason == FloeDeviceLinkException.Reason.RELAY_NOT_ALLOWED) {
+                        DeviceHistoryStatus.RELAY_REQUIRED
+                    } else if (active == null) {
+                        DeviceHistoryStatus.START_FAILED
+                    } else {
+                        DeviceHistoryStatus.TRANSFER_FAILED
+                    },
+                )
             } catch (failure: DeviceHistorySyncException) {
                 show(when (failure.error) {
                     DeviceHistorySyncError.UNSUPPORTED_VERSION -> DeviceHistoryStatus.INCOMPATIBLE
@@ -686,6 +772,22 @@ internal class DeviceHistorySyncHost(
     private fun requiredPeer(peerId: String): DeviceHistoryPeer =
         requireNotNull(requirePreferences().peers.firstOrNull { it.id == peerId })
 
+    /** Called only from serialized sync actions; never alters shares or workspace revisions. */
+    private fun persistRecoveredPeerAddress(epoch: Long, peerId: String, address: FloeDeviceLinkAddress) {
+        if (requestedEpoch.get() != epoch) return
+        val previous = preferences ?: return
+        val (next, result) = previous.refreshPeerAddress(peerId, address)
+        if (result != DevicePeerAddressRefresh.UPDATED) return
+        try {
+            settings.write(next)
+        } catch (_: Exception) {
+            // A live route still serves this pull even if persisting hints fails.
+            return
+        }
+        preferences = next
+        mutable.update { it.copy(preferences = next) }
+    }
+
     private fun requireActive(): Active = checkNotNull(active).also { ensureEpoch(it.epoch) }
 
     private fun ensureEpoch(epoch: Long) {
@@ -716,14 +818,7 @@ internal class DeviceHistorySyncHost(
         val relay = config.customRelay?.let { FloeDeviceLinkRelay.Custom(it) }
             ?: if (config.publicRelay) FloeDeviceLinkRelay.PUBLIC_IROH else FloeDeviceLinkRelay.DISABLED
         val peers = config.shares().keys
-        val link = try {
-            FloeDeviceLink.bind(context, identity, peers, relay, bindAddress = config.port?.let { "0.0.0.0:$it" })
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            if (config.port == null) throw failure
-            FloeDeviceLink.bind(context, identity, peers, relay)
-        }
+        val link = bindKeepingPort(identity, peers, relay, config.port, epoch)
         try {
             ensureEpoch(epoch)
             val port = link.listeningPort
@@ -783,6 +878,9 @@ internal class DeviceHistorySyncHost(
                 config.workspaceShares(),
                 config.workspaceVersions(),
                 workspaceProtocolVersion = 2,
+                onPeerAddressResolved = { recovered ->
+                    persistRecoveredPeerAddress(epoch, recovered.endpointId, recovered)
+                },
             )
             sync.start(scope)
             val bound = Active(epoch, link, sync, relay != FloeDeviceLinkRelay.DISABLED)
@@ -810,24 +908,79 @@ internal class DeviceHistorySyncHost(
         return identity
     }
 
+    /**
+     * Retries the previously bound port briefly before negotiating a new one,
+     * so a quick restart (e.g. app upgrade or root-generation rebind) does not
+     * abandon the address already paired on the peer.
+     */
+    private suspend fun bindKeepingPort(
+        identity: FloeDeviceLinkIdentity,
+        peers: Set<String>,
+        relay: FloeDeviceLinkRelay,
+        savedPort: Int?,
+        epoch: Long,
+    ): FloeDeviceLink {
+        if (savedPort == null) return FloeDeviceLink.bind(context, identity, peers, relay)
+        val bindAddress = "0.0.0.0:$savedPort"
+        repeat(PORT_BIND_ATTEMPTS - 1) { attempt ->
+            try {
+                return FloeDeviceLink.bind(context, identity, peers, relay, bindAddress = bindAddress)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                ensureEpoch(epoch)
+                delay(PORT_BIND_RETRY_MILLIS * (attempt + 1))
+                ensureEpoch(epoch)
+            }
+        }
+        try {
+            return FloeDeviceLink.bind(context, identity, peers, relay, bindAddress = bindAddress)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return FloeDeviceLink.bind(context, identity, peers, relay)
+        }
+    }
+
     private suspend fun readAddress(current: Active) {
         ensureEpoch(current.epoch)
-        var address = current.link.address()
-        for (attempt in 1..15) {
+        var address = current.link.awaitReachableAddress(RELAY_WAIT_MILLIS)
+        for (attempt in 1..DIRECT_ADDRESS_POLLS) {
+            if (active !== current) return
             val ready = if (current.usesRelay) address.relayUrl != null else address.directAddresses.isNotEmpty()
             if (ready) break
-            delay(150)
+            delay(DIRECT_ADDRESS_POLL_MILLIS)
             ensureEpoch(current.epoch)
             address = current.link.address()
         }
+        if (active !== current) return
         val available = address.directAddresses.isNotEmpty() || address.relayUrl != null
-        mutable.update { it.copy(fingerprint = address.endpointId,
-            pairingCode = if (available) DeviceHistoryPairingTicket(address).code() else null,
-            status = if (current.usesRelay && address.relayUrl == null) DeviceHistoryStatus.RELAY_PENDING
-            else DeviceHistoryStatus.READY) }
+        mutable.update { state ->
+            if (active !== current) state else state.copy(
+                fingerprint = address.endpointId,
+                // Keep the last valid same-identity ticket during a brief network
+                // transition rather than disabling copy while interfaces settle.
+                pairingCode = if (available) DeviceHistoryPairingTicket(address).code() else state.pairingCode,
+                status = when {
+                    state.busy -> state.status
+                    current.usesRelay && address.relayUrl == null -> DeviceHistoryStatus.RELAY_PENDING
+                    state.status == DeviceHistoryStatus.RELAY_PENDING -> DeviceHistoryStatus.READY
+                    else -> state.status
+                },
+            )
+        }
     }
 
     private fun show(status: DeviceHistoryStatus) {
         mutable.update { it.copy(status = status) }
+    }
+
+    private companion object {
+        const val FETCH_TIMEOUT_MILLIS = 30_000L
+        const val RELAY_WAIT_MILLIS = 5_000L
+        const val DIRECT_ADDRESS_POLLS = 10
+        const val DIRECT_ADDRESS_POLL_MILLIS = 150L
+        const val PORT_BIND_ATTEMPTS = 4
+        const val PORT_BIND_RETRY_MILLIS = 120L
     }
 }

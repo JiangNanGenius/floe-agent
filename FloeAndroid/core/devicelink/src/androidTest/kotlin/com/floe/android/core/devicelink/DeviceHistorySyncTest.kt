@@ -439,6 +439,55 @@ class DeviceHistorySyncTest {
         }
     }
 
+    @Test
+    fun staleTicketRecoversOnceFromLiveRemoteHintsBeforeTransfer() = runBlocking {
+        val taskID = UUID.fromString("70a79f52-6fa4-4b52-9d0c-1c4a9b1d2e3f")
+        val source = object : DeviceHistorySource {
+            override suspend fun offers(allowed: Set<UUID>): List<DeviceHistoryOffer> =
+                if (taskID in allowed) listOf(DeviceHistoryOffer(taskID, "恢复")) else emptyList()
+            override suspend fun export(taskId: UUID, version: Int): ByteArray = byteArrayOf(1, 2, 3)
+        }
+        withTimeout(30_000L) {
+            val serverIdentity = FloeDeviceLinkIdentity.generate()
+            val clientIdentity = FloeDeviceLinkIdentity.generate()
+            val serverLink = FloeDeviceLink.bind(
+                context, serverIdentity, setOf(clientIdentity.endpointId),
+                FloeDeviceLinkRelay.DISABLED, "127.0.0.1:0",
+            )
+            val clientLink = FloeDeviceLink.bind(
+                context, clientIdentity, setOf(serverIdentity.endpointId),
+                FloeDeviceLinkRelay.DISABLED, "127.0.0.1:0",
+            )
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val serverSync = DeviceHistorySync(
+                serverLink, mapOf(clientIdentity.endpointId to setOf(taskID)), source,
+            )
+            val recovered = ArrayList<FloeDeviceLinkAddress>()
+            val clientSync = DeviceHistorySync(
+                clientLink, emptyMap(), source,
+                onPeerAddressResolved = { recovered += it },
+            )
+            serverSync.start(scope)
+            try {
+                val live = loopbackAddress(serverLink)
+                assertEquals(listOf(DeviceHistoryOffer(taskID, "恢复")), clientSync.offers(live))
+
+                // Simulate a ticket whose saved port went stale after restart:
+                // resolve the live same-identity hint before any request. Iroh
+                // may already use the cached route without failing the dial.
+                val stale = live.copy(directAddresses = listOf("127.0.0.1:1"))
+                val offers = withTimeout(12_000L) { clientSync.offers(stale) }
+                assertEquals(listOf(DeviceHistoryOffer(taskID, "恢复")), offers)
+                assertEquals(1, recovered.size)
+                assertEquals(serverIdentity.endpointId, recovered.single().endpointId)
+                assertTrue(live.directAddresses.first() in recovered.single().directAddresses)
+            } finally {
+                clientSync.stop()
+                serverSync.stop()
+            }
+        }
+    }
+
     // MARK: - v1 paging over loopback
 
     @Test

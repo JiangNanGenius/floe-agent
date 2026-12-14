@@ -17,8 +17,10 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -102,17 +104,23 @@ class FloeDeviceLink private constructor(
     private val ownId: String,
     trustedEndpointIds: Set<String>,
     internal val relayUrls: Set<String>,
+    private val bindAddress: String? = null,
 ) {
     private val closed = AtomicBoolean()
     private val trustedPeers = AtomicReference(trustedEndpointIds)
 
     internal val boundSockets: List<String> get() = endpoint.boundSockets()
 
-    /** The negotiated UDP port, stable across trust-set changes on the same endpoint. */
+    /** Whether this endpoint has been closed locally or shut down by the transport. */
+    val isClosed: Boolean get() = closed.get() || endpoint.isClosed()
+
+    /**
+     * The negotiated UDP port, stable across trust-set changes on the same endpoint.
+     * Dual-stack binds keep the requested address family's port even when Iroh
+     * lists an ephemeral socket of the other family first.
+     */
     val listeningPort: Int?
-        get() = boundSockets.firstNotNullOfOrNull { socket ->
-            socket.substringAfterLast(':').toIntOrNull()?.takeIf { it in 1..65535 }
-        }
+        get() = DeviceLinkAddressRecovery.listeningPort(boundSockets, bindAddress)
 
     fun address(includeDirectAddresses: Boolean = true): FloeDeviceLinkAddress {
         ensureOpen()
@@ -146,6 +154,70 @@ class FloeDeviceLink private constructor(
         }
     }
 
+    /**
+     * Resolves the best current hints for an already-paired endpoint ID by
+     * merging its saved ticket with Iroh's live address book. Never widens
+     * trust and never enables a relay that is not configured locally.
+     */
+    suspend fun resolveAddress(saved: FloeDeviceLinkAddress): FloeDeviceLinkAddress {
+        ensureOpen()
+        val peerId = canonicalEndpointID(saved.endpointId)
+        if (peerId != saved.endpointId || peerId == ownId || peerId !in trustedPeers.get()) {
+            throw FloeDeviceLinkException(FloeDeviceLinkException.Reason.PEER_NOT_AUTHORIZED)
+        }
+        currentCoroutineContext().ensureActive()
+        val live = try {
+            EndpointId.fromString(peerId).use { peer ->
+                endpoint.remoteAddr(peer)?.use { remote ->
+                    remote.id().use { id ->
+                        FloeDeviceLinkAddress(
+                            endpointId = id.toString(),
+                            relayUrl = remote.relayUrl(),
+                            directAddresses = remote.directAddresses(),
+                        )
+                    }
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        currentCoroutineContext().ensureActive()
+        val localDirect = try {
+            address().directAddresses
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            emptyList()
+        }
+        return DeviceLinkAddressRecovery.mergePeerAddress(saved, live, relayUrls, localDirect)
+    }
+
+    /**
+     * Non-destructively waits for home-relay registration (when a relay is
+     * configured) before reading the local pairing address. Unlike
+     * [waitForRelayAddress], a bounded timeout or an unreachable relay here
+     * never closes the endpoint; callers surface `RELAY_PENDING` honestly.
+     */
+    suspend fun awaitReachableAddress(timeoutMillis: Long = 5_000): FloeDeviceLinkAddress {
+        ensureOpen()
+        if (relayUrls.isNotEmpty() && address().relayUrl == null && timeoutMillis > 0) {
+            try {
+                withTimeoutOrNull(timeoutMillis) {
+                    currentCoroutineContext().ensureActive()
+                    endpoint.online()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Relay registration can retry in the background; keep serving LAN.
+            }
+        }
+        ensureOpen()
+        return address()
+    }
+
     suspend fun connect(to: FloeDeviceLinkAddress): FloeDeviceLinkConnection {
         ensureOpen()
         return EndpointId.fromString(to.endpointId).use { peer ->
@@ -154,18 +226,24 @@ class FloeDeviceLink private constructor(
             if (peerId !in trustedPeers.get()) {
                 throw FloeDeviceLinkException(FloeDeviceLinkException.Reason.PEER_NOT_AUTHORIZED)
             }
-            val directAddresses = to.directAddresses.toList()
-            if (directAddresses.size > MAXIMUM_DIRECT_ADDRESSES) {
+            if (to.directAddresses.size > MAXIMUM_DIRECT_ADDRESSES) {
                 throw FloeDeviceLinkException(FloeDeviceLinkException.Reason.TOO_MANY_DIRECT_ADDRESSES)
             }
-            if (to.relayUrl != null && to.relayUrl !in relayUrls) {
-                throw FloeDeviceLinkException(FloeDeviceLinkException.Reason.RELAY_NOT_ALLOWED)
+            val directAddresses = to.directAddresses.filter(DeviceLinkAddressRecovery::isValidDirectAddress)
+            val relayUrl = when {
+                to.relayUrl == null -> null
+                to.relayUrl in relayUrls -> to.relayUrl
+                // An already-paired peer may advertise a home relay this device
+                // has not configured. Never block reachable LAN hints on it,
+                // and never contact an unconfigured relay.
+                directAddresses.isNotEmpty() -> null
+                else -> throw FloeDeviceLinkException(FloeDeviceLinkException.Reason.RELAY_NOT_ALLOWED)
             }
-            if (to.relayUrl == null && directAddresses.isEmpty()) {
+            if (relayUrl == null && directAddresses.isEmpty()) {
                 throw FloeDeviceLinkException(FloeDeviceLinkException.Reason.MISSING_ADDRESS)
             }
             currentCoroutineContext().ensureActive()
-            EndpointAddr(peer, to.relayUrl, directAddresses).use { destination ->
+            EndpointAddr(peer, relayUrl, directAddresses).use { destination ->
                 validate(endpoint.connect(destination, ALPN), expectedPeer = peerId)
             }
         }
@@ -180,10 +258,27 @@ class FloeDeviceLink private constructor(
 
     /** Accept one authenticated connection from the host's listener. */
     suspend fun acceptNext(): FloeDeviceLinkConnection? {
-        if (closed.get()) return null
-        currentCoroutineContext().ensureActive()
-        return endpoint.acceptNext()?.use { incoming ->
-            incoming.accept().use { accepting -> validate(accepting.connect()) }
+        while (true) {
+            if (closed.get()) return null
+            currentCoroutineContext().ensureActive()
+            if (endpoint.isClosed()) {
+                if (closed.get()) return null
+                throw FloeDeviceLinkException(FloeDeviceLinkException.Reason.ENDPOINT_CLOSED)
+            }
+            val incoming = endpoint.acceptNext()
+            if (incoming == null) {
+                if (closed.get()) return null
+                if (endpoint.isClosed()) {
+                    throw FloeDeviceLinkException(FloeDeviceLinkException.Reason.ENDPOINT_CLOSED)
+                }
+                // A transient null from the transport must not silently retire
+                // the listener while the endpoint is still serving peers.
+                delay(ACCEPT_RETRY_MILLIS)
+                continue
+            }
+            return incoming.use {
+                it.accept().use { accepting -> validate(accepting.connect()) }
+            }
         }
     }
 
@@ -221,16 +316,21 @@ class FloeDeviceLink private constructor(
 
     companion object {
         private val ALPN = "floe/device-link/1".encodeToByteArray()
+        private const val ACCEPT_RETRY_MILLIS = 100L
 
         /** Canonicalize an endpoint ID the same way the peer's address advertised it. */
         fun canonicalEndpointID(value: String): String =
             EndpointId.fromString(value).use { it.toString() }
 
+        /** Pure port parser shared with host restart recovery and JVM tests. */
+        fun listeningPortOf(boundSockets: List<String>, bindAddress: String? = null): Int? =
+            DeviceLinkAddressRecovery.listeningPort(boundSockets, bindAddress)
+
         suspend fun bind(
             context: Context,
             identity: FloeDeviceLinkIdentity,
             trustedEndpointIds: Set<String>,
-            relay: FloeDeviceLinkRelay = FloeDeviceLinkRelay.PUBLIC_IROH,
+            relay: FloeDeviceLinkRelay = FloeDeviceLinkRelay.DISABLED,
             bindAddress: String? = null,
         ): FloeDeviceLink {
             val trustedPeers = trustedEndpointIds.mapTo(mutableSetOf()) { peer ->
@@ -267,6 +367,7 @@ class FloeDeviceLink private constructor(
                         ownId = identity.endpointId,
                         trustedEndpointIds = trustedPeers,
                         relayUrls = relayUrls,
+                        bindAddress = bindAddress,
                     )
                 } catch (failure: Exception) {
                     runCatching { endpoint.close() }
