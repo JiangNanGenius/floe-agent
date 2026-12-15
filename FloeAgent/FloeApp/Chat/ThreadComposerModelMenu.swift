@@ -73,6 +73,9 @@ struct ThreadComposerModelMenu<Trigger: View, ExtraActions: View>: View {
         HStack(spacing: 6) {
             if let name = group.cloudProvider {
                 Text(verbatim: "\(String(localized: "composer.model.group.cloud_prefix")) · \(name)")
+                #if canImport(UIKit)
+                if let p = providers.first(where: { $0.id.uuidString == group.id }) { ProviderBalanceHint(provider: p) }
+                #endif
             } else {
                 Text(group.title)
             }

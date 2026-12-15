@@ -1,0 +1,334 @@
+// SPDX-License-Identifier: MPL-2.0
+#if canImport(UIKit)
+import SwiftUI
+import FloeCore
+import FloeProviders
+
+private func bt(_ zh: String, _ en: String) -> String { FloeL10n.bilingual(chinese: zh, english: en) }
+
+private extension BalanceMethod {
+    var name: String {
+        switch self {
+        case .deepSeek: "DeepSeek"
+        case .moonshot: "Moonshot"
+        case .stepFun: "StepFun"
+        case .mimo: "MiMo"
+        case .openRouter: "OpenRouter"
+        case .newAPI: "New API"
+        case .sub2API: "Sub2API"
+        case .kimiCode: "Kimi Code"
+        case .zhipu: "GLM Coding Plan"
+        case .miniMax: "MiniMax Token Plan"
+        }
+    }
+    var section: String {
+        switch self {
+        case .openRouter, .newAPI: bt("密钥额度", "Key limit")
+        case .kimiCode, .zhipu, .miniMax: bt("套餐", "Plan")
+        case .sub2API: bt("站点额度", "Service quota")
+        default: bt("账户余额", "Account balance")
+        }
+    }
+}
+
+private extension BalanceItem {
+    var fraction: Double? {
+        guard let remaining, let total, total > 0 else { return nil }
+        return NSDecimalNumber(decimal: remaining / total).doubleValue
+    }
+    func display(_ value: Decimal) -> String {
+        let text = value.formatted(.number.precision(.fractionLength(0...8)))
+        switch unit {
+        case "percent": return text + "%"
+        case "points": return bt(text + " 点", text + " points")
+        case "count": return text
+        default: return unit + " " + text
+        }
+    }
+    var headline: String {
+        if unlimited { return bt("未设上限", "No limit") }
+        if let remaining { return display(remaining) }
+        if let total { return bt("上限 ", "Limit ") + display(total) }
+        return bt("暂时查不到", "Unavailable")
+    }
+}
+
+private extension BalanceIssue {
+    var title: String {
+        switch self {
+        case .credentials: bt("请检查已保存的密钥", "Check the saved key")
+        case .forbidden: bt("查询被拒绝，请检查权限", "Query declined. Check permissions.")
+        case .offline: bt("暂时无法连接", "Unable to connect")
+        case .unsupported: bt("查询接口暂不可用", "Query unavailable")
+        case .limited: bt("请求较多，请稍后重试", "Rate limited. Try again later.")
+        }
+    }
+}
+
+extension ProviderBalanceStore {
+    func summary(_ p: ProviderProfile) -> String? {
+        guard let method = method(p), p.isEnabled else { return nil }
+        guard let state = entries[p.id] else { return method.section }
+        guard let item = state.items.min(by: { ($0.fraction ?? 2) < ($1.fraction ?? 2) }) else {
+            return state.issue?.title ?? bt("查询中…", "Checking…")
+        }
+        if !hidden, !state.stale, let left = item.remaining,
+           let threshold = balanceThreshold(provider: p, unit: item.unit), left < threshold {
+            return bt("余额较低", "Low balance") + " · " + item.headline
+        }
+        let label = state.stale ? bt("上次结果", "Last result") : method.section
+        return label + " · " + (hidden ? "••••" : item.headline)
+    }
+}
+
+struct ProviderBalanceHint: View {
+    let provider: ProviderProfile
+    @ObservedObject private var store = ProviderBalanceStore.shared
+    var body: some View {
+        if let text = store.summary(provider) {
+            Text(verbatim: text).font(.caption).foregroundStyle(.secondary).lineLimit(2).privacySensitive()
+        }
+    }
+}
+
+private struct BalanceWatch: ViewModifier {
+    let providers: [ProviderProfile]
+    @ObservedObject var store: ProviderBalanceStore
+    @Environment(\.scenePhase) var phase
+    func body(content: Content) -> some View {
+        content.task(id: phase == .active ? providers : []) {
+            guard phase == .active else { return }
+            while !Task.isCancelled {
+                await store.refreshAll(providers, manual: false)
+                do { try await Task.sleep(for: .seconds(600)) } catch { return }
+            }
+        }
+    }
+}
+
+struct BalanceOverview: View {
+    @ObservedObject var center: ConversationCenter
+    @ObservedObject private var store = ProviderBalanceStore.shared
+    @Environment(\.horizontalSizeClass) private var size
+    @State private var selected: UUID?
+    @State private var refreshing = false
+    @State private var result: String?
+    private var profiles: [ProviderProfile] {
+        center.configuredProviders.filter { $0.id != ProviderProfile.onDeviceProviderID && $0.secretRef != nil }
+    }
+    private func row(_ p: ProviderProfile) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(p.displayName ?? p.baseURL.host ?? "").font(.headline).lineLimit(2)
+            if store.method(p) == nil || !p.isEnabled {
+                Text(p.isEnabled ? bt("设置查询", "Configure") : bt("已停用", "Disabled"))
+                    .font(.footnote).foregroundStyle(.secondary)
+            } else { ProviderBalanceHint(provider: p) }
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4).contentShape(Rectangle())
+    }
+    private var accounts: some View {
+        List {
+            Section {
+                ForEach(profiles) { p in
+                    if size == .regular {
+                        Button { selected = p.id } label: { row(p) }
+                            .buttonStyle(.plain)
+                            .listRowBackground(selected == p.id ? Color.accentColor.opacity(0.13) : Color(uiColor: .secondarySystemGroupedBackground))
+                    } else {
+                        NavigationLink { BalanceDetail(provider: p) } label: { row(p) }
+                    }
+                }
+            } header: { Text(bt("账户", "Accounts")) } footer: {
+                Text(result ?? bt("启用后向对应供应商查询。不同账户和币种分别显示。", "Enable each account to query its provider. Currencies and accounts stay separate."))
+            }
+        }
+    }
+    var body: some View {
+        Group {
+            if profiles.isEmpty {
+                ContentUnavailableView(bt("暂无可查询的账户", "No accounts yet"), systemImage: "wallet.pass",
+                    description: Text(bt("请先在「模型与供应商」保存密钥。", "Save a key in Models & Providers first.")))
+            } else if size == .regular {
+                HStack(spacing: 0) {
+                    accounts.frame(minWidth: 210, idealWidth: 280, maxWidth: 320)
+                    Divider()
+                    if let p = profiles.first(where: { $0.id == selected }) ?? profiles.first {
+                        BalanceDetail(provider: p, embedded: true).id(p.id)
+                    }
+                }
+            } else { accounts }
+        }
+        .accessibilityIdentifier("usage.balanceOverview")
+        .navigationTitle(bt("余额与额度", "Balances & limits"))
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                BalanceMaskButton()
+                Button {
+                    refreshing = true
+                    Task {
+                        let before = store.entries
+                        await store.refreshAll(profiles, manual: true)
+                        let queried = profiles.compactMap { p -> ProviderBalanceStore.Entry? in
+                            guard let entry = store.entries[p.id], entry.last != before[p.id]?.last || entry.issue != before[p.id]?.issue else { return nil }
+                            return entry
+                        }
+                        let failed = queried.filter { $0.issue != nil }.count
+                        let ok = queried.count - failed
+                        let skipped = profiles.count - queried.count
+                        result = bt("更新 \(ok) 项，失败 \(failed) 项，跳过 \(skipped) 项", "Updated \(ok), failed \(failed), skipped \(skipped)")
+                        refreshing = false
+                    }
+                } label: { Label(bt("全部刷新", "Refresh all"), systemImage: "arrow.clockwise") }
+                .disabled(refreshing || !profiles.contains { store.method($0) != nil && $0.isEnabled })
+            }
+        }
+        .modifier(BalanceWatch(providers: profiles, store: store))
+    }
+}
+
+private struct BalanceMaskButton: View {
+    @ObservedObject var store = ProviderBalanceStore.shared
+    var body: some View {
+        Button { store.hidden.toggle() } label: {
+            Label(store.hidden ? bt("显示金额", "Reveal amounts") : bt("隐藏金额", "Hide amounts"),
+                  systemImage: store.hidden ? "eye.slash" : "eye")
+        }
+        .accessibilityIdentifier("usage.balanceMask")
+    }
+}
+
+struct BalanceDetail: View {
+    let provider: ProviderProfile
+    var embedded = false
+    @ObservedObject private var store = ProviderBalanceStore.shared
+    @State private var custom: BalanceMethod?
+    private var selected: BalanceMethod? { store.method(provider) }
+    private var candidate: BalanceMethod? { custom ?? selected ?? BalanceMethod.suggested(for: provider.baseURL) }
+    private var entry: ProviderBalanceStore.Entry { store.entries[provider.id] ?? .init() }
+    var body: some View {
+        Form {
+            if let selected {
+                Section {
+                    if let issue = entry.issue {
+                        Label(issue.title, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
+                    }
+                    ForEach(Array(entry.items.enumerated()), id: \.offset) { _, item in
+                        BalanceAmount(item: item, hidden: store.hidden, stale: entry.stale)
+                    }
+                    if !store.hidden, [.deepSeek, .moonshot, .stepFun, .mimo].contains(selected) {
+                        ForEach(Set(entry.items.map(\.unit)).sorted(), id: \.self) { unit in
+                            BalanceThreshold(provider: provider, unit: unit)
+                        }
+                    }
+                    if let date = entry.observed {
+                        LabeledContent(entry.stale ? bt("上次成功", "Last successful") : bt("更新于", "Updated"),
+                                       value: date.formatted(date: .abbreviated, time: .shortened))
+                    }
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        let until = max(entry.next, entry.last.addingTimeInterval(30))
+                        Button {
+                            Task { await store.refresh(provider, manual: true) }
+                        } label: {
+                            HStack {
+                                Label(bt("刷新", "Refresh"), systemImage: "arrow.clockwise")
+                                Spacer()
+                                if entry.busy { ProgressView() }
+                                else if until > context.date { Text(until, style: .timer) }
+                            }
+                        }.disabled(!provider.isEnabled || entry.busy || context.date < until)
+                    }
+                } header: { Text(selected.section) } footer: {
+                    if selected == .openRouter {
+                        Text(bt("这里只显示当前密钥的消费上限。账户积分请在官网查看。", "Only this key’s spending limit is shown. Check account credits on the website."))
+                        Link(bt("查看账户积分", "View credits"), destination: URL(string: "https://openrouter.ai/settings/credits")!)
+                    }
+                }
+            }
+            Section {
+                LabeledContent(bt("供应商", "Provider"), value: provider.displayName ?? provider.baseURL.host ?? "")
+                if let suggested = BalanceMethod.suggested(for: provider.baseURL) {
+                    LabeledContent(bt("自动匹配", "Detected"), value: suggested.name)
+                } else if provider.baseURL.host?.lowercased() == "api.siliconflow.cn" {
+                    Link(bt("请在硅基流动官网查看", "View on SiliconFlow"), destination: URL(string: "https://cloud.siliconflow.cn")!)
+                } else if (try? BalanceMethod.newAPI.endpoint(for: provider.baseURL)) != nil {
+                    Picker(bt("查询模板", "Query template"), selection: Binding(get: { candidate }, set: { choice in
+                        if selected != nil { store.set(nil, for: provider) }
+                        custom = choice
+                    })) {
+                        Text(bt("请选择", "Select")).tag(nil as BalanceMethod?)
+                        Text("New API").tag(BalanceMethod.newAPI as BalanceMethod?)
+                        Text("Sub2API").tag(BalanceMethod.sub2API as BalanceMethod?)
+                    }
+                } else { Text(bt("此地址不支持查询", "Unsupported endpoint")) }
+                if let candidate, let url = try? candidate.endpoint(for: provider.baseURL) {
+                    Text(verbatim: url.absoluteString).font(.footnote).foregroundStyle(.secondary)
+                    if selected == nil {
+                        Button(bt("启用并测试查询", "Enable and test")) {
+                            store.set(candidate, for: provider)
+                            Task { await store.refresh(provider, manual: true) }
+                        }.disabled(!provider.isEnabled || provider.secretRef == nil)
+                    }
+                }
+                if selected != nil {
+                    Button(bt("关闭查询", "Disable checks"), role: .destructive) { store.set(nil, for: provider) }
+                }
+            } header: { Text(bt("查询设置", "Query settings")) } footer: {
+                Text(bt("仅使用此账户已保存的密钥。开启后，在查看额度时每 10 分钟自动更新。", "Uses this account’s saved key only. Refreshes every 10 minutes while viewing balances."))
+            }
+        }
+        .toolbar { if !embedded { ToolbarItem(placement: .topBarTrailing) { BalanceMaskButton() } } }
+        .modifier(BalanceWatch(providers: embedded ? [] : [provider], store: store))
+    }
+}
+
+private func balanceThreshold(provider: ProviderProfile, unit: String) -> Decimal? {
+    guard let saved = UserDefaults.standard.string(forKey: "balance.threshold.\(provider.id).\(unit)"),
+          let number = Decimal(string: saved, locale: .current), number > 0 else { return nil }
+    return number
+}
+
+private struct BalanceThreshold: View {
+    @AppStorage private var threshold: String
+    let unit: String
+    init(provider: ProviderProfile, unit: String) {
+        self.unit = unit
+        _threshold = AppStorage(wrappedValue: "", "balance.threshold.\(provider.id).\(unit)")
+    }
+    var body: some View {
+        LabeledContent(bt("低余额提醒", "Low balance") + " · " + unit) {
+            TextField(bt("关闭", "Off"), text: $threshold)
+                .multilineTextAlignment(.trailing).keyboardType(.decimalPad)
+                .accessibilityLabel(bt("低余额提醒", "Low balance") + " " + unit)
+        }
+    }
+}
+
+private struct BalanceAmount: View {
+    let item: BalanceItem
+    let hidden: Bool
+    let stale: Bool
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(verbatim: item.label).font(.subheadline).foregroundStyle(.secondary)
+            if hidden { Text("••••").accessibilityLabel(bt("已隐藏", "Hidden")) }
+            else {
+                if !stale, let fraction = item.fraction, fraction < 0.2 {
+                    Label(bt("剩余额度不足 20%", "Less than 20% remaining"), systemImage: "exclamationmark.circle").font(.footnote).foregroundStyle(.orange)
+                }
+                Text(verbatim: item.headline).font(.title2.weight(.semibold)).monospacedDigit()
+                    .foregroundStyle(!stale && (item.fraction ?? 1) < 0.2 ? Color.orange : Color.primary)
+                if let fraction = item.fraction, !item.unlimited {
+                    ProgressView(value: min(1, max(0, fraction))).tint(!stale && fraction < 0.2 ? .orange : .accentColor)
+                    if let total = item.total, item.unit != "percent" {
+                        LabeledContent(bt("上限", "Limit"), value: item.display(total))
+                    }
+                }
+                if let amount = item.toppedUp { LabeledContent(bt("充值", "Purchased"), value: item.display(amount)) }
+                if let amount = item.granted { LabeledContent(bt("赠送", "Granted"), value: item.display(amount)) }
+            }
+            if let reset = item.resetAt {
+                LabeledContent(bt("重置时间", "Resets"), value: reset.formatted(date: .abbreviated, time: .shortened))
+            }
+        }.privacySensitive().padding(.vertical, 5)
+    }
+}
+#endif

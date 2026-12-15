@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'">
+<title>Floe · 余额与额度交互稿</title>
+<style>
+:root{color-scheme:light dark;--base:#f3f4f8;--card:#fff;--ink:#17191e;--sub:#626875;--line:#e6e7ec;--blue:#0765d3;--tint:#e5efff;--warn:#995200;--green:#087f63}
+@media(prefers-color-scheme:dark){:root{--base:#101115;--card:#202126;--ink:#f3f5fb;--sub:#b3b6c1;--line:#373940;--blue:#83baff;--tint:#183352;--warn:#ffba6d;--green:#5bd8b1}}
+*{box-sizing:border-box}body{margin:auto;max-width:1024px;padding:32px 26px 48px;background:var(--base);color:var(--ink);font:16px/1.5 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;font-variant-numeric:tabular-nums}
+h1,h2,h3,p{margin:0}h1{font-size:30px;letter-spacing:-.04em}h2{font-size:20px}h3{font-size:15px}small,p,footer{color:var(--sub);font-size:14px}small{display:block;font-weight:400}
+button,select{font:inherit;color:var(--blue);border:0;background:transparent;cursor:pointer;min-height:44px;padding:6px 10px;border-radius:13px}button:hover,button:focus-visible{background:var(--tint)}button:disabled{opacity:.6}header,.line,.tools,footer{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+header{margin:8px 0 22px}main{display:grid;grid-template-columns:minmax(320px,2fr) 3fr;gap:22px;align-items:start}section,aside{min-width:0}aside{padding:22px 24px;border-radius:22px;background:var(--card)}.tools{gap:4px}.tools button,.act{background:var(--card);border-radius:24px;padding:8px 16px;font-weight:500}.stack{background:var(--card);border-radius:18px;overflow:hidden;margin-bottom:18px}.row{color:var(--ink);width:100%;display:grid;grid-template-columns:minmax(0,1fr) auto 9px;text-align:left;gap:10px;align-items:center;padding:15px;border-radius:0;font-weight:550;overflow-wrap:anywhere}.row+.row{border-top:1px solid var(--line)}.row[aria-current=true]{background:var(--tint)}.row span:last-child{color:var(--sub);font-size:19px}.row small{font-size:13px;margin-top:2px}.row b{font-size:15px;font-weight:550}.cap{margin:0 10px 6px;font-size:13px;color:var(--sub)}.major{padding:28px 0 16px}.amt{font-size:36px;letter-spacing:-.035em;overflow-wrap:anywhere}.warn{color:var(--warn)}.info{padding:14px 0;border-top:1px solid var(--line)}.info strong{font-weight:550}.muted{color:var(--sub);font-weight:400}.hint{border-radius:14px;padding:13px 15px;background:var(--base);font-size:14px;margin-top:12px;color:var(--sub)}
+meter{display:block;width:100%;height:13px;margin:7px 0;accent-color:var(--green)}meter::-webkit-meter-bar{background:var(--line);border:none}meter::-webkit-meter-optimum-value{background:var(--green)}meter::-webkit-meter-suboptimum-value{background:var(--warn)}
+footer{margin-top:28px;padding-top:14px;border-top:1px solid var(--line)}#back{display:none}#live{min-height:24px;font-size:14px;color:var(--sub)}select{background:var(--card)}
+@media(max-width:730px){body{padding:16px}main{display:block}aside{display:none;padding:18px}h1{font-size:26px}.tools button{font-size:14px;padding:8px 12px}body.detail section,body.detail header{display:none}body.detail aside{display:block}body.detail #back{display:block;padding-left:0}.row[aria-current=true]{background:transparent}.amt{font-size:32px}}
+</style>
+<p>Floe　/　设置　/　用量统计</p>
+<header><h1>余额与额度</h1><div class="tools"><button id="mask">隐藏金额</button><button id="all">全部刷新</button></div></header>
+<button id="back">‹　余额与额度</button>
+<main>
+<section aria-label="账户列表"><div id="list"></div><p>各账户独立显示。Token 用量请在「用量统计」中查看。</p></section>
+<aside aria-label="账户详情"><div class="line"><h2 id="title" tabindex="-1"></h2><button id="refresh">刷新</button></div><div id="content"></div></aside>
+</main>
+<footer><span>交互样稿 · 全部为模拟数据，无网络请求</span><label>模拟刷新结果　<select id="scenario"><option value="ok">成功</option><option value="offline">网络中断</option><option value="limited">请求过于频繁</option><option value="auth">需要重新授权</option></select></label></footer>
+<div role="status" id="live"></div>
+<script>
+const $=id=>document.getElementById(id)
+const items=[
+ {name:'DeepSeek',kind:'账户余额',amount:'¥ 128.40',note:'个人 · CNY',sub:'可用余额',rows:[['充值余额','¥ 108.40'],['赠送余额','¥ 20.00'],['其他钱包 · USD','$ 0.00']],tip:'充值和赠送已包含在人民币可用余额中。不同币种分别显示。'},
+ {name:'OpenRouter',kind:'密钥额度',amount:'$ 3.70',note:'项目 A · 本月剩余',sub:'本月密钥剩余额度',rows:[['本月上限','$ 20.00'],['账户积分','未配置查询']],tip:'这里只能看到当前密钥的额度。查询账户积分需单独配置管理密钥。',warn:true},
+ {name:'Kimi Code',kind:'套餐',amount:'剩余 12%',note:'5 小时窗口',sub:'5 小时窗口',windows:[[12,'5 小时','1 小时 20 分钟后重置'],[68,'本周','周一 08:00 重置']],warn:true,tip:'两项限制同时生效。这里只突出剩余比例最低的窗口。'},
+ {name:'MiniMax',kind:'套餐',amount:'剩余 74%',note:'通用 · 当前周期',sub:'通用模型',windows:[[74,'当前周期','3 小时后重置'],[89,'本周','周一 00:00 重置']],tip:'不同产品的额度独立计算。'},
+ {name:'New API',kind:'密钥额度',amount:'12,500 点',note:'工作室 · 站点点数',sub:'密钥剩余点数',tip:'站点未提供换算比例，按原始点数显示。',state:'offline'},
+ {name:'硅基流动',kind:'其他',amount:'官网查看',note:'国内站 · 暂无查询接口',sub:'查询途径',tip:'旧接口已停止服务，可前往供应商控制台查看。模型调用不受此提示影响。',disabled:true}
+]
+let current=0,hidden=false,busy=false
+const statusText={offline:'网络中断',limited:'稍后再试',auth:'需要重新授权'}
+function val(v){return hidden&&/[0-9]/.test(v)?'••••':v}
+function render(){
+ $('mask').textContent=hidden?'显示金额':'隐藏金额'
+ $('list').innerHTML=['账户余额','密钥额度','套餐','其他'].map(k=>'<div class="cap">'+k+'</div><div class="stack">'+items.map((x,i)=>x.kind===k?'<button class="row" data-id="'+i+'" aria-current="'+(current===i)+'"><span>'+x.name+'<small>'+(x.state?statusText[x.state]+' · 上次结果':x.note)+'</small></span><b class="'+(x.warn||x.state?'warn':'')+'">'+val(x.amount)+'</b><span>›</span></button>':'').join('')+'</div>').join('')
+ const x=items[current];$('title').textContent=x.name;$('refresh').hidden=!!x.disabled;$('refresh').disabled=busy;$('all').disabled=busy
+ $('content').innerHTML='<div class="major"><small>'+x.sub+'</small><h1 class="amt '+(x.warn?'warn':'')+'">'+val(x.amount)+'</h1><small>'+(x.disabled?x.note:x.state?'<span class="warn">'+statusText[x.state]+' · 上次成功 '+(x.when||'昨日 18:30')+'</span>':(x.when||'2 分钟前')+'更新')+'</small></div>'+
+ (x.rows||[]).map(([k,v])=>'<div class="info line"><span>'+k+'</span><strong>'+val(v)+'</strong></div>').join('')+
+ (x.windows||[]).map(([n,label,time])=>'<div class="info"><div class="line"><span>'+label+'</span><strong>'+val(n+'%')+'</strong></div>'+(hidden?'':'<meter min="0" low="20" high="80" optimum="100" max="100" value="'+n+'" aria-label="'+label+'剩余比例"></meter>')+'<small>'+time+'</small></div>').join('')+
+ '<div class="hint">'+x.tip+'</div>'
+}
+$('list').onclick=e=>{let b=e.target.closest('button');if(!b)return;current=+b.dataset.id;document.body.classList.add('detail');render();$('title').focus()}
+$('back').onclick=()=>{document.body.classList.remove('detail');document.querySelector('[aria-current=true]').focus()}
+$('mask').onclick=()=>{hidden=!hidden;render()}
+function refresh(group){if(busy)return;busy=true;let mode=$('scenario').value;let chosen=group?items.filter(x=>!x.disabled):[items[current]];$('live').textContent='正在模拟查询…';render();setTimeout(()=>{for(const x of chosen){x.state=mode==='ok'?'':mode;if(!x.state)x.when='刚刚'}busy=false;render();$('live').textContent=mode==='ok'?'已模拟更新 '+chosen.length+' 项':'模拟查询失败，保留上次结果'},450)}
+$('refresh').onclick=()=>refresh(false);$('all').onclick=()=>refresh(true);render()
+</script>
+</html>

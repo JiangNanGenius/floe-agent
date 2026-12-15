@@ -61,7 +61,7 @@ enum WorkspaceTextEdit {
             expectedSHA256: digest, cancellation: context.cancellation, knownBaseline: .existing(original))
         return WorkspaceFileChangeEvidence.savedOutput(
             "edited=\(path) bytes=\(saved.outcome.bytesWritten) sha256=\(saved.outcome.sha256) mtime=\(saved.outcome.mtime)",
-            baseline: saved.baseline, modified: saved.content, path: saved.path, requestedPath: path, runID: context.runID)
+            baseline: saved.baseline, modified: saved.content, path: saved.path, requestedPath: path, runID: context.runID, reversal: saved.reversal)
     }
 
     static func decode(_ data: Data) throws -> String {

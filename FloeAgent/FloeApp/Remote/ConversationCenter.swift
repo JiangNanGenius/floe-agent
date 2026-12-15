@@ -1283,7 +1283,12 @@ final class ConversationCenter: ObservableObject {
         do {
             let allProviders = try await loadedProviders
             let allModels = try await loadedModels
-            if configuredProviders != allProviders { configuredProviders = allProviders }
+            if configuredProviders != allProviders {
+                #if canImport(UIKit)
+                ProviderBalanceStore.shared.reconcile(previous: configuredProviders, updated: allProviders)
+                #endif
+                configuredProviders = allProviders
+            }
             environment.webSearchSettingsCenter.refreshKimiDatasetAccounts()
             let configuredGroups = Dictionary(grouping: allModels, by: \.providerID)
             if configuredModelsByProvider != configuredGroups { configuredModelsByProvider = configuredGroups }

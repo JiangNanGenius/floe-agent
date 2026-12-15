@@ -268,5 +268,62 @@ import FloeTools
         XCTAssertTrue(missing.isEmpty)
         XCTAssertTrue(wrongOwner.isEmpty)
     }
+
+    func testFileReversalRequiresOwnedReceiptAndRestoresOnlySelectedBytes() async throws {
+        let fixture = try Fixture(); defer { fixture.close() }
+        let service = try fixture.environment.makeService()
+        let before = "\u{FEFF}说明\r\nold\r\nlast"
+        let after = "\u{FEFF}说明\r\nnew\r\nlast"
+        let path = "报告.txt"
+        try service.createFile(path, content: before)
+        let result = try await WorkspaceWriteFileTool(environment: fixture.environment)
+            .execute(.init(path: path, content: after, expectedSHA256: FloeDigest.sha256Hex(Data(before.utf8))),
+                     context: fixture.context)
+        let root = try FloeArtifactStore.root()
+        var list = RunFileChangeList(runID: fixture.run, conversationID: UUID())
+        list.consume(try event(fixture.run, "workspace.writeFile", result), artifactRoot: root)
+        XCTAssertNil(list.changes.first?.reversal)
+        let workspaceID = UUID()
+        list.consume(try event(fixture.run, "workspace.writeFile", result, workspaceID: workspaceID), artifactRoot: root)
+        let receipt = try XCTUnwrap(list.changes.last?.reversal)
+        let diff = String(decoding: try fixture.data(receipt.ref), as: UTF8.self)
+        try service.createFile("other.txt", content: after)
+        XCTAssertThrowsError(try service.prepareReversal(path: "other.txt", diff: diff, receipt: receipt.revision))
+        XCTAssertThrowsError(try service.prepareReversal(path: path, diff: diff.replacingOccurrences(of: "old", with: "fake"),
+                                                        receipt: receipt.revision))
+        let revision = try service.prepareReversal(path: path, diff: diff, receipt: receipt.revision)
+        try service.restore(revision)
+        XCTAssertEqual(Data(try service.readFileForEditing(path).text.utf8), Data(before.utf8))
+        XCTAssertEqual(try service.readFileForEditing("other.txt").text, after)
+        XCTAssertThrowsError(try service.restore(revision))
+    }
+
+    func testPatchReversalRejectsOpenDraftAndReplacementAfterPreview() async throws {
+        let fixture = try Fixture(); defer { fixture.close() }
+        let service = try fixture.environment.makeService()
+        let path = "notes.md"
+        try service.createFile(path, content: "one\n")
+        let result = try await WorkspaceApplyPatchTool(environment: fixture.environment)
+            .execute(.init(path: path, patch: "@@ -1 +1 @@\n-one\n+two\n"), context: fixture.context)
+        var list = RunFileChangeList(runID: fixture.run, conversationID: UUID())
+        list.consume(try event(fixture.run, "workspace.applyPatch", result, workspaceID: UUID()),
+                     artifactRoot: try FloeArtifactStore.root())
+        let receipt = try XCTUnwrap(list.changes.first?.reversal)
+        let diff = String(decoding: try fixture.data(receipt.ref), as: UTF8.self)
+        let revision = try service.prepareReversal(path: path, diff: diff, receipt: receipt.revision)
+        let editor = IDENativeTextWorkspace(files: service)
+        let opened = await editor.open(path)
+        let buffer = try XCTUnwrap(opened)
+        buffer.text = "my draft"
+        XCTAssertThrowsError(try service.restore(revision))
+        XCTAssertEqual(buffer.text, "my draft")
+        XCTAssertEqual(try service.readFileForEditing(path).text, "two\n")
+        XCTAssertTrue(editor.close(path, force: true))
+        try service.writeFile(path, content: "two\n")
+        XCTAssertThrowsError(try service.restore(revision), "A recreated file with identical bytes is a different revision")
+        try service.writeFile(path, content: "human edit\n")
+        XCTAssertThrowsError(try service.restore(revision))
+        XCTAssertEqual(try service.readFileForEditing(path).text, "human edit\n")
+    }
 }
 #endif

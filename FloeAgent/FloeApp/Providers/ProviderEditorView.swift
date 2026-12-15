@@ -98,6 +98,19 @@ struct ProviderEditorView: View {
                 regionSection
             }
             credentialsSection
+            if let saved = viewModel.existing, saved.secretRef != nil, saved.baseURL.absoluteString == viewModel.baseURLString, viewModel.apiKey.isEmpty {
+                Section {
+                    NavigationLink {
+                        BalanceDetail(provider: saved)
+                    } label: {
+                        VStack(alignment: .leading) {
+                            Label(FloeL10n.bilingual(chinese: "余额与额度", english: "Balances & limits"), systemImage: "wallet.pass")
+                            ProviderBalanceHint(provider: saved)
+                        }
+                    }
+                    .accessibilityIdentifier("providers.balance")
+                }
+            }
             if viewModel.formSpec.showsToolNameCompatibility {
                 compatibilitySection
             }

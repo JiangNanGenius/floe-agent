@@ -345,9 +345,33 @@ public final class IDENativeTextWorkspace {
     public let maximumOpenBuffers: Int
     private let service: WorkspaceFileService?
 
+    // A chat can be visible in a different scene from its project. Keep only
+    // weak references, and require even a clean tab to be closed before undo
+    // so it cannot later save a stale buffer over the restored version.
+    private struct OpenEditor {
+        weak var owner: IDENativeTextWorkspace?
+    }
+    private static var openEditors: [OpenEditor] = []
+
+    static func hasOpenFile(_ url: URL) -> Bool {
+        let identity = DesignFreezeRegistry.fileIdentity(of: url)
+        for editor in openEditors {
+            guard let owner = editor.owner, let service = owner.service else { continue }
+            for path in owner.openPaths {
+                guard let candidate = try? service.guardResolver.resolve(path) else { continue }
+                if candidate.path == url.path { return true }
+                if let current = DesignFreezeRegistry.fileIdentity(of: candidate), let identity,
+                   current.device == identity.device, current.inode == identity.inode { return true }
+            }
+        }
+        return false
+    }
+
     public init(files: WorkspaceFileService?, maximumOpenBuffers: Int = 12) {
         self.service = files
         self.maximumOpenBuffers = maximumOpenBuffers
+        Self.openEditors.removeAll { $0.owner == nil }
+        Self.openEditors.append(OpenEditor(owner: self))
     }
 
     public var activeBuffer: IDENativeTextBuffer? {

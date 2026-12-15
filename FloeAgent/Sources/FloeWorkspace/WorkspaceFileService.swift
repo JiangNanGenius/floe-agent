@@ -599,7 +599,7 @@ public struct WorkspaceFileService: Sendable {
 
     func applyPatchWithChange(
         _ path: String, patch: String, expectedSHA256: String? = nil, cancellation: CancellationToken?
-    ) throws -> (outcome: PatchOutcome, changed: Bool, path: String?) {
+    ) throws -> (outcome: PatchOutcome, changed: Bool, path: String?, reversal: String?) {
         let mutationLock = WorkspaceMutationLocks.lock(for: guardResolver.rootURL)
         mutationLock.lock(); defer { mutationLock.unlock() }
 
@@ -636,7 +636,8 @@ public struct WorkspaceFileService: Sendable {
             linesRemoved: application.linesRemoved,
             sha256: outcome.sha256
         )
-        return (patchOutcome, !originalData.elementsEqual(patched.utf8), receiptPath(path, resolved: url))
+        let saved = writtenFile(outcome, baseline: .existing(original), content: patched, path: receiptPath(path, resolved: url))
+        return (patchOutcome, !originalData.elementsEqual(patched.utf8), saved.path, saved.reversal)
     }
 
     // MARK: - Move / Delete

@@ -708,6 +708,18 @@ public actor ConversationRunService {
         eventChannel.stream()
     }
 
+    /// Attach a transcript to the current run in one actor turn. Notify
+    /// existing observers of pending deltas *before* registering the new
+    /// stream: those bytes already belong to the new observer's snapshot.
+    /// The UI renders only the live tails; earlier segments have event rows.
+    public func attachTranscript() -> (
+        snapshot: Snapshot, reasoningTail: String, events: AsyncStream<HarnessEvent>
+    ) {
+        flushAnswerPush()
+        flushReasoningPush()
+        return (snapshot(), unflushedReasoningText, eventChannel.stream())
+    }
+
     /// Compatibility entry point for callers that have not adopted atomic
     /// launch preparation yet. New app launches use `startPrepared(goal:)`.
     public func start(goal: String) async throws {

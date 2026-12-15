@@ -60,6 +60,9 @@ struct ModelPickerView: View {
     var body: some View {
         NavigationStack {
             List {
+                #if canImport(UIKit)
+                if let p = viewModel.existing { ProviderBalanceHint(provider: p) }
+                #endif
                 if !filteredOfficialPresets.isEmpty {
                     Section("providers.model_picker_view.official_models") {
                         ForEach(filteredOfficialPresets) { descriptor in

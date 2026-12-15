@@ -22,10 +22,22 @@ struct TaskScheduleSheet: View {
     @State private var recentRuns: [RecentRunSummary] = []
     /// Nil creates; a record edits that schedule in place (same id, so its
     /// occurrence history is preserved).
+    struct RepeatRequest: Identifiable {
+        let id: UUID
+        let conversationID: UUID
+        let workspaceID: UUID?
+        let prompt: String
+    }
+    let repeating: RepeatRequest?
     let editing: TaskScheduleRecord?
     let onSaved: () async -> Void
 
-    init(editing: TaskScheduleRecord? = nil, onSaved: @escaping () async -> Void) {
+    init(editing: TaskScheduleRecord? = nil, repeating: RepeatRequest? = nil, onSaved: @escaping () async -> Void) {
+        self.repeating = repeating
+        if let repeating {
+            _prompt = State(initialValue: repeating.prompt)
+            _workspaceID = State(initialValue: repeating.workspaceID)
+        }
         self.editing = editing
         self.onSaved = onSaved
     }
@@ -33,6 +45,11 @@ struct TaskScheduleSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                if repeating != nil {
+                    Text(sheetText(zh: "请复核步骤、项目和运行时间。只复用文字，不带入附件、工具结果或原任务的授权。",
+                                   en: "Review the steps, project and run time. Only text is reused. Attachments, results and permissions stay with the original task."))
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 FloeTaskScheduleTextFields(title: $title, prompt: $prompt)
                 Section("home.task_schedule_sheet.project_and_time") {
                     Picker("settings.all_workspaces_files_view.workspace", selection: $workspaceID) {
@@ -155,6 +172,15 @@ struct TaskScheduleSheet: View {
                 scheduledAt: scheduledAt,
                 weekday: cadence == .weekly ? Calendar.current.component(.weekday, from: scheduledAt) : nil
             )
+            if let repeating, editing == nil {
+                guard let origin = try await environment.conversationStore.conversation(id: repeating.conversationID),
+                      origin.purpose == .ordinary, origin.visibility == .normal,
+                      workspaceID == nil || environment.workspaceCenter.projectWorkspaces.contains(where: { $0.id == workspaceID }) else {
+                    errorMessage = sheetText(zh: "原会话或项目已不可用。", en: "The source conversation or project is unavailable.")
+                    return
+                }
+                record.originConversationID = repeating.conversationID
+            }
             record.title = cleanTitle.isEmpty ? String(cleanPrompt.prefix(40)) : cleanTitle
             record.prompt = cleanPrompt
             record.workspaceID = workspaceID

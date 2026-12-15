@@ -39,6 +39,7 @@ enum WorkspaceFileChangeEvidence {
         let baseline: Baseline
         let content: String
         let path: String?
+        let reversal: String?
     }
 
     /// Keep paths readable by the existing redactor. JSON also preserves names
@@ -115,20 +116,22 @@ enum WorkspaceFileChangeEvidence {
 
     /// Run only AFTER an acknowledged commit. Optional presentation failures
     /// must not turn a saved mutation into a retryable write failure.
-    static func savedOutput(_ summary: String, path: String?, change: Change,
+    static func savedOutput(_ summary: String, path: String?, change: Change, reversal: String? = nil,
                             artifactBuilder: () throws -> [ToolArtifactReference]) -> ToolExecutionOutput {
         let receipt = WorkspaceTextMutationContract.savedReceipt(summary, path: path, change: change)
         do {
             let artifacts = try artifactBuilder()
-            return WorkspaceToolSupport.output(receipt + " preview=\(artifacts.isEmpty ? "unavailable" : "available")", artifacts: artifacts)
+            let proof = artifacts.first?.mimeType == "text/x-diff" && change == .modified
+                ? reversal.map { " revisionV1=" + $0 } ?? "" : ""
+            return WorkspaceToolSupport.output(receipt + " preview=\(artifacts.isEmpty ? "unavailable" : "available")" + proof, artifacts: artifacts)
         } catch {
             return WorkspaceToolSupport.output(receipt + " preview=unavailable\nThe file is saved. Its optional preview is unavailable; do not repeat the write.")
         }
     }
 
     static func savedOutput(_ summary: String, baseline: Baseline, modified: String, path: String?,
-                            requestedPath: String, runID: UUID) -> ToolExecutionOutput {
-        savedOutput(summary, path: path, change: baseline.change(saving: modified)) {
+                            requestedPath: String, runID: UUID, reversal: String? = nil) -> ToolExecutionOutput {
+        savedOutput(summary, path: path, change: baseline.change(saving: modified), reversal: reversal) {
             let original: String?
             if case .missing = baseline, modified.isEmpty {
                 // No earlier file existed. Its preview must not say that
@@ -224,7 +227,7 @@ extension WorkspaceFileService {
         let baseline = overwrite ? try WorkspaceFileChangeEvidence.localBaseline(service: self, path: path, cancellation: cancellation) : .missing
         let canonical = receiptPath(path)
         let outcome = try createFile(path, content: content, overwrite: overwrite, cancellation: cancellation)
-        return .init(outcome: outcome, baseline: baseline, content: content, path: canonical)
+        return writtenFile(outcome, baseline: baseline, content: content, path: canonical)
     }
     func writeFileWithChangeBaseline(_ path: String, content: String, expectedMtime: Double?, expectedSHA256: String?,
                                     cancellation: CancellationToken, knownBaseline: WorkspaceFileChangeEvidence.Baseline? = nil) throws -> WorkspaceFileChangeEvidence.WrittenFile {
@@ -233,7 +236,7 @@ extension WorkspaceFileService {
         let baseline = try knownBaseline ?? WorkspaceFileChangeEvidence.localBaseline(service: self, path: path, cancellation: cancellation)
         let canonical = receiptPath(path)
         let outcome = try writeFile(path, content: content, expectedMtime: expectedMtime, expectedSHA256: expectedSHA256, cancellation: cancellation)
-        return .init(outcome: outcome, baseline: baseline.afterSuccessfulCAS(expectedSHA256: expectedSHA256), content: content, path: canonical)
+        return writtenFile(outcome, baseline: baseline.afterSuccessfulCAS(expectedSHA256: expectedSHA256), content: content, path: canonical)
     }
 
     /// Verify the real on-disk digest as well as the decoded text. An encoding
@@ -282,7 +285,110 @@ extension WorkspaceFileService {
             // A retry cannot replace a target whose version was never observed.
             outcome = try createFile(path, content: content, overwrite: false, cancellation: cancellation)
         }
-        return .init(outcome: outcome, baseline: prior.afterSuccessfulCAS(expectedSHA256: expectedSHA256), content: content, path: canonical)
+        return writtenFile(outcome, baseline: prior.afterSuccessfulCAS(expectedSHA256: expectedSHA256), content: content, path: canonical)
     }
 
+}
+
+/// A local receipt contains only a digest. Both versions, the original directory,
+/// the committed inode and the exact relative name must still be provable.
+/// No backup of unrelated lines is sent to the model or stored in the transcript.
+extension WorkspaceFileService {
+    private static let reversalLimit = 256 * 1024
+
+    func writtenFile(_ outcome: WriteOutcome, baseline: WorkspaceFileChangeEvidence.Baseline,
+                     content: String, path: String?) -> WorkspaceFileChangeEvidence.WrittenFile {
+        var proof: String?
+        if case .existing(let before) = baseline, let path,
+           before.utf8.count <= Self.reversalLimit, content.utf8.count <= Self.reversalLimit,
+           !before.utf8.elementsEqual(content.utf8) {
+            proof = try? reversalDigest(path: path, before: before, afterSHA: outcome.sha256)
+        }
+        return .init(outcome: outcome, baseline: baseline, content: content, path: path, reversal: proof)
+    }
+
+    private func reversalDigest(path: String, before: String, afterSHA: String) throws -> String {
+        let components = path.split(separator: "/", omittingEmptySubsequences: false)
+        let root = guardResolver.rootURL
+        guard !components.isEmpty, components.first?.lowercased() != "mounts",
+              !components.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." || $0 == ".git" }),
+              IDENativeTextPolicy.supportsNativeEditing(path),
+              let directory = DesignFreezeRegistry.fileIdentity(of: root) else { throw ReversalFailure.changed }
+        let url = try guardResolver.resolve(path)
+        guard root.appendingPathComponent(path).path == url.path,
+              let identity = DesignFreezeRegistry.fileIdentity(of: url) else { throw ReversalFailure.changed }
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        guard attributes[.type] as? FileAttributeType == .typeRegular,
+              (attributes[.referenceCount] as? NSNumber)?.intValue == 1,
+              let modified = attributes[.modificationDate] as? Date else { throw ReversalFailure.changed }
+        let componentsToHash = [
+            path, "\(directory.device):\(directory.inode)", "\(identity.device):\(identity.inode)",
+            String(modified.timeIntervalSince1970.bitPattern),
+            Self.sha256Hex(of: Data(before.utf8)), afterSHA
+        ]
+        return Self.sha256Hex(of: Data(componentsToHash.joined(separator: "\0").utf8))
+    }
+
+    public enum ReversalFailure: Error { case changed, openEditor }
+
+    /// Rebuild the previous bytes off the UI thread. A diff alone cannot
+    /// authorize a write. A changed target, approximate match or lossy line
+    /// ending conversion invalidates the digest.
+    public struct Reversal: Sendable {
+        fileprivate let path: String
+        fileprivate let before: String
+        fileprivate let afterSHA: String
+        fileprivate let receipt: String
+    }
+
+    public func prepareReversal(path: String, diff: String, receipt: String) throws -> Reversal {
+        guard diff.utf8.count <= 512 * 1024, receipt.utf8.count == 64 else { throw ReversalFailure.changed }
+        let lock = WorkspaceMutationLocks.lock(for: guardResolver.rootURL)
+        lock.lock(); defer { lock.unlock() }
+        // Reject missing, non-regular and mounted targets before reading.
+        _ = try reversalDigest(path: path, before: "", afterSHA: "")
+        let current = try readFileForEditing(path).text
+        guard current.utf8.count <= Self.reversalLimit else { throw ReversalFailure.changed }
+        let hunks = try WorkspaceTextMutationContract.parseUnifiedDiff(diff)
+        let reversed = hunks.map { hunk in
+            var copy = WorkspaceTextMutationContract.Hunk(
+                oldStart: hunk.newStart, oldCount: hunk.newCount, newStart: hunk.oldStart, newCount: hunk.oldCount,
+                oldLines: hunk.newLines, newLines: hunk.oldLines,
+                addedCount: hunk.removedCount, removedCount: hunk.addedCount,
+                body: hunk.body.map { line in
+                    switch line.first {
+                    case "+": "-" + line.dropFirst()
+                    case "-": "+" + line.dropFirst()
+                    default: line
+                    }
+                })
+            copy.oldNoNewline = hunk.newNoNewline
+            copy.newNoNewline = hunk.oldNoNewline
+            return copy
+        }
+        let before = try WorkspaceTextMutationContract.apply(hunks: reversed, to: current).text
+        let digest = Self.sha256Hex(of: Data(current.utf8))
+        guard before.utf8.count <= Self.reversalLimit,
+              try reversalDigest(path: path, before: before, afterSHA: digest) == receipt else {
+            throw ReversalFailure.changed
+        }
+        return Reversal(path: path, before: before, afterSHA: digest, receipt: receipt)
+    }
+
+    /// Synchronous final check on the main actor prevents a new draft from
+    /// opening between checking the live buffers and the guarded CAS.
+    @MainActor public func restore(_ revision: Reversal) throws {
+        let lock = WorkspaceMutationLocks.lock(for: guardResolver.rootURL)
+        lock.lock(); defer { lock.unlock() }
+        let path = revision.path
+        let url = try guardResolver.resolve(path)
+        if IDENativeTextWorkspace.hasOpenFile(url) { throw ReversalFailure.openEditor }
+        guard try reversalDigest(path: path, before: revision.before, afterSHA: revision.afterSHA) == revision.receipt else {
+            throw ReversalFailure.changed
+        }
+        try WorkspaceToolEnvironment.designFreezeGate()(url)
+        try guardResolver.assertReadableSize(url)
+        try Task.checkCancellation()
+        try writeFile(path, content: revision.before, expectedSHA256: revision.afterSHA)
+    }
 }

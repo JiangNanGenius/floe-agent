@@ -162,6 +162,9 @@ struct ConversationListView: View {
 
     private var conversationList: some View {
         List {
+            if !selection.isActive && viewModel.searchText.isEmpty {
+                PendingQuestionMenu(questions: viewModel.center.environment.userQuestions, center: viewModel.center)
+            }
             if viewModel.filteredConversations.isEmpty {
                 // A search with no matches is an honest state, not an
                 // empty history list.

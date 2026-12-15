@@ -35,6 +35,51 @@ private func makeAttachment(_ name: String) -> AttachmentRef {
 @Suite("FloeApp.ComposerDraftStore")
 @MainActor
 struct ComposerDraftStoreTests {
+    @Test("Moving an unsent draft appends after preview and restores the destination after relaunch")
+    func moveUnsentDraft() async throws {
+        let url = makeTempDraftURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = ComposerDraftStore(fileURL: url)
+        let source = UUID(), target = UUID()
+        var file = makeAttachment("example.txt")
+        file.storage = .applicationSupport
+        file.relativePath = "example.txt"
+        store.save(text: "second", attachments: [file], conversationID: source)
+        store.save(text: "first", conversationID: target)
+        let original = try #require(store.entry(for: source))
+        let result = await store.moveDraft(from: source, source: original, to: target,
+                                           target: store.entry(for: target), stillCurrent: { true })
+        #expect(result == .moved)
+        #expect(store.flushAndWait())
+        let restored = ComposerDraftStore(fileURL: url)
+        #expect(restored.entry(for: source) == nil)
+        #expect(restored.text(for: target) == "first\n\nsecond")
+        #expect(restored.attachments(for: target).map(\.id) == [file.id])
+    }
+
+    @Test("A changed destination, temporary slot or failed disk write keeps the source draft")
+    func blockedDraftTransfer() async throws {
+        let parent = makeTempDraftURL()
+        try Data("blocked".utf8).write(to: parent)
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let store = ComposerDraftStore(fileURL: parent.appendingPathComponent("drafts.json"))
+        let source = UUID(), target = UUID()
+        store.save(text: "source", conversationID: source)
+        let original = try #require(store.entry(for: source))
+        store.save(text: "edited", conversationID: target)
+        let stale = await store.moveDraft(from: source, source: original, to: target, target: nil, stillCurrent: { true })
+        #expect(stale == .unavailable)
+        let failed = await store.moveDraft(from: source, source: original, to: target,
+                                           target: store.entry(for: target), stillCurrent: { true })
+        #expect(failed == .unavailable)
+        #expect(store.text(for: target) == "edited")
+        let temporary = UUID()
+        store.setTemporaryDraftExcluded(temporary, true)
+        let result = await store.moveDraft(from: source, source: original, to: temporary, target: nil, stillCurrent: { true })
+        #expect(result == .unavailable)
+        #expect(store.entry(for: source) == original)
+    }
+
 
     @Test("Creative start drafts survive independently of Home and task drafts")
     func creativeStartDraftIsolation() {

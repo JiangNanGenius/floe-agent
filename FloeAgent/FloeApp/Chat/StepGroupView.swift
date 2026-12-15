@@ -13,6 +13,12 @@ import FloeTools
 
 import FloeCore
 enum StepGroupDisclosurePolicy {
+    static let recentStepCount = 3
+
+    static func compactAutomatically(count: Int, isLive: Bool, userSelected: Bool) -> Bool {
+        !userSelected && (!isLive || count > recentStepCount)
+    }
+
     static func initiallyExpanded(
         isLatest: Bool, isLive: Bool, hasError: Bool, hasPendingApproval: Bool
     ) -> Bool {
@@ -53,6 +59,7 @@ struct StepGroupView: View {
     @StateObject private var projection = StepGroupMetadata()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isExpanded: Bool
+    @State private var userSelected = false
 
     private func callID(for event: RunEventRecord, payloads: [UUID: [String: String]]) -> String? {
         let payload = (payloads[event.id] ?? [:])
@@ -108,11 +115,14 @@ struct StepGroupView: View {
         if !failedTools(displayed, snapshot: snapshot, pending: pending).isEmpty { return FloeTheme.destructive }
         return !activeTools(displayed, snapshot: snapshot).isEmpty ? FloeTheme.primary : .secondary
     }
-    private func visibleEvents(_ displayed: [RunEventRecord], snapshot: StepGroupMetadata.Snapshot, pending: [PendingApproval]) -> [RunEventRecord] {
-        if isExpanded { return displayed }
+    private func visibleEvents(_ displayed: [RunEventRecord], snapshot: StepGroupMetadata.Snapshot, pending: [PendingApproval], expanded: Bool) -> [RunEventRecord] {
+        if expanded { return displayed }
         // A collapsed batch never hides a decision, current activity or error.
         var urgent = Set((activeTools(displayed, snapshot: snapshot)
             + failedTools(displayed, snapshot: snapshot, pending: pending)).map(\.id))
+        if isLatest && isLive && !userSelected {
+            urgent.formUnion(displayed.suffix(StepGroupDisclosurePolicy.recentStepCount).map(\.id))
+        }
         for event in displayed where decisionSummary(for: event, payloads: snapshot.payloads) != nil {
             urgent.insert(event.id)
         }
@@ -151,7 +161,13 @@ struct StepGroupView: View {
         let snapshot = projection.read(events, conversationID: conversationID)
         let pending = allPendingApprovals.filter { snapshot.requests.contains($0.toolCall.id) }
         let displayed = displayedEvents(snapshot)
-        let rows = visibleEvents(displayed, snapshot: snapshot, pending: pending)
+        #if canImport(UIKit)
+        let expanded = isExpanded && !StepGroupDisclosurePolicy.compactAutomatically(
+            count: displayed.count, isLive: isLive, userSelected: userSelected)
+        #else
+        let expanded = isExpanded
+        #endif
+        let rows = visibleEvents(displayed, snapshot: snapshot, pending: pending, expanded: expanded)
         let title = summary(displayed)
         let state = stateTitle(displayed: displayed, snapshot: snapshot, pending: pending)
         let color = stateColor(displayed: displayed, snapshot: snapshot, pending: pending)
@@ -160,7 +176,10 @@ struct StepGroupView: View {
         } ?? []
         VStack(alignment: .leading, spacing: 10) {
             Button {
-                withAnimation(FloeTheme.motionAnimation(reduceMotion: reduceMotion)) { isExpanded.toggle() }
+                withAnimation(FloeTheme.motionAnimation(reduceMotion: reduceMotion)) {
+                    userSelected = true
+                    isExpanded = !expanded
+                }
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "square.stack.3d.up").foregroundStyle(color)
@@ -169,16 +188,16 @@ struct StepGroupView: View {
                         Text(state).font(.caption).foregroundStyle(color)
                     }
                     Spacer(minLength: 8)
-                    Text(isExpanded ? "terminal.hide" : "chat.step_group_view.expand").font(.caption).foregroundStyle(.secondary)
+                    Text(expanded ? "terminal.hide" : "chat.step_group_view.expand").font(.caption).foregroundStyle(.secondary)
                     Image(systemName: "chevron.down").font(.caption.weight(.semibold))
-                        .rotationEffect(.degrees(isExpanded ? 180 : 0)).foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(expanded ? 180 : 0)).foregroundStyle(.secondary)
                 }
                 .frame(minHeight: FloeTheme.minimumTarget)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("thread.steps.toggle")
-            .accessibilityValue(isExpanded ? FloeL10n.l("chat.step_group_view.expanded") : FloeL10n.l("chat.step_group_view.collapsed"))
+            .accessibilityValue(expanded ? FloeL10n.l("chat.step_group_view.expanded") : FloeL10n.l("chat.step_group_view.collapsed"))
             #if canImport(UIKit)
             if let onOpenGameFiles, let projectID = snapshot.createdGameID {
                 Button {

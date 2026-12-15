@@ -592,6 +592,14 @@ struct ThreadTimelineTests {
         ))
     }
 
+    @Test("Live groups show the last three steps, completed groups compact, and user choices take precedence")
+    func stepGroupAutoCompaction() {
+        #expect(!StepGroupDisclosurePolicy.compactAutomatically(count: 3, isLive: true, userSelected: false))
+        #expect(StepGroupDisclosurePolicy.compactAutomatically(count: 4, isLive: true, userSelected: false))
+        #expect(StepGroupDisclosurePolicy.compactAutomatically(count: 1, isLive: false, userSelected: false))
+        #expect(!StepGroupDisclosurePolicy.compactAutomatically(count: 25, isLive: false, userSelected: true))
+    }
+
     private func makeEvent(
         runID: UUID,
         sequence: Int,

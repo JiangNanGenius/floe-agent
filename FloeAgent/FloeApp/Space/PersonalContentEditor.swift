@@ -9,6 +9,7 @@ import FloeDiagramUI
 import FloeDiagramIntegration
 import FloeManufacturingUI
 import FloeNotes
+import FloeWorkbench
 import FloeCAD
 import FloeChemistryUI
 import FloeElectronicsUI
@@ -219,6 +220,7 @@ struct PersonalContentEditor: View {
         .inspector(isPresented: Binding(get: { showingAssistant && record.kind != .meeting },
                                         set: { if record.kind != .meeting { showingAssistant = $0 } })) {
             StudioAssistantView(record: record, onClose: { showingAssistant = false })
+                .environment(\.studioSelectionSource, selectionSource)
                 .id(record.id)
                 .inspectorColumnWidth(min: 320, ideal: 420, max: 520)
         }
@@ -594,6 +596,58 @@ struct PersonalContentEditor: View {
         } catch {
             guard isCurrent() else { return }
             previous.session.reportOpenFailure(error)
+        }
+    }
+
+    private var selectionSource: StudioSelectionSource? {
+        let id = record.id
+        switch content {
+        case .office(let document):
+            return .init(ownerID: id, title: IDELanguageRunText.t("引用当前页", "Quote visible page")) {
+                let page = try await document.session.liveEnginePageReadout()
+                try Task.checkCancellation()
+                guard document.record.id == id else {
+                    throw PersonalContentError.changedDocument
+                }
+                return .init(name: IDELanguageRunText.t("当前文档画面.jpg", "Visible document.jpg"),
+                             bytes: page.page.pngData, image: true)
+            }
+        case .cad(let document) where record.kind == .cad3D:
+            return .init(ownerID: id, title: IDELanguageRunText.t("引用所选对象", "Quote selection")) {
+                let selection = document.assistantSelectionContext()
+                guard !document.isClosed, !selection.isEmpty, !selection.truncated else { throw PersonalContentError.changedDocument }
+                let context: [String: Any] = ["kind": "cad_selection", "project": id.uuidString,
+                    "selection": selection.jsonObject(), "revision": document.revision, "model_sha256": document.modelSHA256,
+                    "authority": "context only; verify the live selection before editing"]
+                return .init(name: IDELanguageRunText.t("所选对象.json", "Selected objects.json"),
+                             bytes: try JSONSerialization.data(withJSONObject: context, options: .sortedKeys),
+                             locate: { !document.isClosed && document.assistantSelectionContext().observationKey == selection.observationKey })
+            }
+        case .media(let directory) where record.kind == .video:
+            return .init(ownerID: id, title: IDELanguageRunText.t("引用所选片段", "Quote clip")) {
+                let root = PersonalMediaFactory.mediaRoot(directory: directory)
+                guard let session = try MediaV2Session.existingForAudioObservation(id: id, root: root),
+                      !session.saving, !session.hasPendingSubmissions, !session.processingTool,
+                      !session.multipleClipSelection, session.compoundEditorRoute == nil,
+                      let selected = session.selectedClip else { throw PersonalContentError.changedDocument }
+                let revision = session.project.revision
+                let clip = selected.clip
+                let start = clip.timelineRange.startSeconds, end = clip.timelineRange.endSeconds
+                let context: [String: Any] = ["kind": "timeline_clip", "project": id.uuidString,
+                    "revision": revision, "track": selected.track.id.uuidString, "clip": clip.id.uuidString,
+                    "start_seconds": start, "end_seconds": end, "authority": "context only; verify revision before editing"]
+                return .init(name: String(format: IDELanguageRunText.t("片段 %.2f–%.2f 秒.json", "Clip %.2f–%.2f s.json"), start, end),
+                             bytes: try JSONSerialization.data(withJSONObject: context, options: .sortedKeys),
+                             locate: { [weak session] in
+                    guard let session, session.project.revision == revision, !session.saving,
+                          !session.hasPendingSubmissions, !session.processingTool, !session.multipleClipSelection,
+                          session.compoundEditorRoute == nil, let target = session.document.trackGraph.clip(id: clip.id) else { return false }
+                    session.select(target.track, clip: target.clip)
+                    session.scrub(start)
+                    return true
+                })
+            }
+        default: return nil
         }
     }
 

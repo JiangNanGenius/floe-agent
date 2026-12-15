@@ -36,6 +36,16 @@ struct UsageStatisticsView: View {
 
     var body: some View {
         List {
+            #if canImport(UIKit) && !FLOE_UNIFIED_MAC
+            Section {
+                NavigationLink {
+                    BalanceOverview(center: environment.conversationCenter)
+                } label: {
+                    Label(FloeL10n.bilingual(chinese: "余额与额度", english: "Balances & limits"), systemImage: "wallet.pass")
+                }
+                .accessibilityIdentifier("usage.balances")
+            }
+            #endif
             if let stats {
                 Section("settings.usage_statistics_view.filter") {
                     Picker("settings.usage_statistics_view.statistics_dimensions", selection: $dimension) {

@@ -6,6 +6,7 @@ import FloeCore
 import FloeModels
 import FloePersistence
 import FloeTools
+import FloeWorkspace
 
 /// Evidence stays with the run that produced it, even after the workspace changes.
 struct RunFileChange: Identifiable, Hashable, Sendable {
@@ -34,6 +35,13 @@ struct RunFileChange: Identifiable, Hashable, Sendable {
     let path: String
     var action: Action
     var evidence: [Evidence]
+
+    struct Reversal: Hashable, Sendable {
+        let ref: ToolArtifactReference
+        let tool: String
+        let revision: String
+    }
+    var reversal: Reversal?
 }
 
 struct RunFileChangeList {
@@ -147,6 +155,14 @@ struct RunFileChangeList {
             else if metadata.contains(" change=saved saved=true") { action = .saved }
             else { action = .edited }
             record(path, key: pathKey(path), action: action, evidence: ref.map { .write($0, tool: tool) })
+            let revisionPrefix = " change=modified saved=true preview=available revisionV1="
+            if let ref, ref.mimeType == "text/x-diff", workspaceID != nil, metadata.hasPrefix(revisionPrefix),
+               files[pathKey(path)]?.action == .edited {
+                let revision = String(metadata.dropFirst(revisionPrefix.count))
+                if revision.utf8.count == 64, revision.allSatisfy({ $0.isHexDigit }) {
+                    files[pathKey(path)]?.reversal = .init(ref: ref, tool: tool, revision: revision)
+                }
+            }
         }
         guard let outputs = Self.decode([RunOutputFile].self, fields["outputFilesJSON"]) else { return }
         let context = RunOutputReceiptContext(runID: runID, conversationID: conversationID, callID: callID, toolName: tool)
@@ -168,6 +184,7 @@ struct RunFileChangeList {
                 order.removeAll { $0 == key }
                 return
             }
+            if action != .delivered { file.reversal = nil }
             switch (file.action, action) {
             case (_, .delivered), (.added, .edited), (.added, .saved): break
             case (.deleted, .added): file.action = .edited
@@ -287,6 +304,10 @@ private struct RunFileChangeEvidenceView: View {
                     RunOutputFileView(receipt: output, context: context)
                 }
             }
+            if let reversal = change.reversal, case .path(_, let workspaceID?) = change.id {
+                RunFileReversalButton(change: change, workspaceID: workspaceID, reversal: reversal)
+                    .id(reversal)
+            }
             if change.evidence.isEmpty {
                 Text(change.action == .deleted
                      ? IDELanguageRunText.t("本轮已删除这个文件。", "This file was deleted during this run.")
@@ -296,6 +317,93 @@ private struct RunFileChangeEvidenceView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier("chat.turnFileChangeDetail")
+    }
+}
+
+private struct RunFileReversalButton: View {
+    let change: RunFileChange
+    let workspaceID: UUID
+    let reversal: RunFileChange.Reversal
+    @EnvironmentObject private var environment: AppEnvironment
+    @State private var confirming = false
+    @State private var restoring = false
+    @State private var message: String?
+    @State private var restored = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !restored {
+                Button {
+                    confirming = true
+                } label: {
+                    Label(IDELanguageRunText.t("撤销最后一次修改", "Undo last edit"), systemImage: "arrow.uturn.backward")
+                        .frame(minHeight: 44)
+                }
+                .buttonStyle(.borderless)
+                .disabled(restoring)
+                .accessibilityIdentifier("chat.turnFileUndo")
+                .confirmationDialog(IDELanguageRunText.t("撤销对“\(change.path)”的最后一次修改？",
+                                                          "Undo the last edit to “\(change.path)”?"),
+                                    isPresented: $confirming, titleVisibility: .visible) {
+                    Button(IDELanguageRunText.t("撤销修改", "Undo edit"), role: .destructive) {
+                        restoring = true
+                    }
+                    Button(IDELanguageRunText.t("取消", "Cancel"), role: .cancel) {}
+                }
+            }
+            if restoring { ProgressView().controlSize(.small) }
+            if let message { Text(message).font(.caption).foregroundStyle(.secondary) }
+        }
+        .task(id: restoring) {
+            guard restoring else { return }
+            defer { restoring = false }
+            message = nil
+            do {
+                try await restore()
+                restored = true
+                message = IDELanguageRunText.t("已恢复到这次修改之前。上方显示原修改记录。",
+                                               "Restored the previous version. The original changes are shown above.")
+            } catch WorkspaceFileService.ReversalFailure.openEditor {
+                message = IDELanguageRunText.t("请先保存并关闭此文件，再撤销修改。",
+                                               "Save and close this file before undoing the edit.")
+            } catch {
+                message = IDELanguageRunText.t("无法安全撤销。请检查文件是否已变更，或等相关任务结束后重试。",
+                                               "Couldn’t safely undo this edit. Check for changes or wait for active tasks to finish.")
+            }
+        }
+    }
+
+    @MainActor private func restore() async throws {
+        let store = SQLiteWorkspaceStore(database: environment.database)
+        let owner = change.conversationID
+        guard let run = try await environment.runStore.run(id: change.runID), run.conversationID == owner,
+              let conversation = try await environment.conversationStore.conversation(id: owner),
+              conversation.isVisibleInOrdinaryList,
+              let workspace = try await store.ownedWorkspace(conversationID: owner),
+              workspace.id == workspaceID, workspace.activeTarget == .local else { throw FloeError.unauthorized }
+        let lease = try await environment.workspaceCenter.acquireDocumentRootOnly(workspace, ownerConversationID: owner)
+        defer { lease.release() }
+        let service = WorkspaceFileService(guard: WorkspacePathGuard(rootURL: lease.url,
+            maxReadBytes: 256 * 1024, maxWriteBytes: 256 * 1024), mutationGuard: WorkspaceToolEnvironment.designFreezeGate())
+        let revision = try await Self.verify(change: change, reversal: reversal, service: service)
+        let owners = try await store.conversations(workspaceID: workspaceID)
+        guard let current = try await store.ownedWorkspace(conversationID: owner),
+              owners.contains(owner), !environment.conversationCenter.deviceWorkspaceIsBusy(conversations: Set(owners)),
+              current.id == workspaceID, current.activeTarget == .local, current.kind == workspace.kind,
+              current.rootBookmark == workspace.rootBookmark, current.internalRelativePath == workspace.internalRelativePath else {
+            throw FloeError.unauthorized
+        }
+        try Task.checkCancellation()
+        try service.restore(revision)
+        NotificationCenter.default.post(name: .floeWorkspaceFilesDidSync, object: workspaceID)
+    }
+
+    @concurrent private static func verify(change: RunFileChange, reversal: RunFileChange.Reversal,
+                                           service: WorkspaceFileService) async throws -> WorkspaceFileService.Reversal {
+        let verified = try VerifiedChatInlineArtifact.load(reversal.ref, runID: change.runID,
+                                                          tool: reversal.tool, root: FloeArtifactStore.root())
+        guard let diff = String(data: verified.data, encoding: .utf8) else { throw FloeError.unauthorized }
+        return try service.prepareReversal(path: change.path, diff: diff, receipt: reversal.revision)
     }
 }
 

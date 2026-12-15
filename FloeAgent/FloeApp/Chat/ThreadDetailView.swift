@@ -53,6 +53,153 @@ struct ThreadComposerInput: Identifiable {
     var sendImmediately = false
 }
 
+@MainActor
+private struct ThreadDraftTransferSheet: View {
+    @ObservedObject var model: ThreadDetailViewModel
+    @EnvironmentObject private var router: AppRouter
+    @Environment(\.dismiss) private var dismiss
+    @State private var preview: Preview?
+    @State private var busy = false
+    @State private var notice: String?
+
+    private struct Preview {
+        let source: ComposerDraftEntry
+        let generation: Int
+        let conversation: ConversationRecord
+        let previous: ComposerDraftEntry?
+    }
+
+    private var center: ConversationCenter { model.center }
+    private var targets: [ConversationRecord] {
+        let workspaces = center.environment.workspaceCenter
+        let project = workspaces.projectWorkspaceID(for: model.conversationID)
+        return center.conversations.filter {
+            $0.id != model.conversationID && $0.isVisibleInOrdinaryList
+                && workspaces.projectWorkspaceID(for: $0.id) == project
+        }
+    }
+
+    private var unavailable: String {
+        IDELanguageRunText.t("无法安全移动，请检查草稿、附件和目标会话。原草稿已保留。",
+                             "Check the draft, attachments and destination. Your original draft was kept.")
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let notice { Text(notice).foregroundStyle(.secondary) }
+                if let preview {
+                    Section(IDELanguageRunText.t("移至", "Move to")) {
+                        Text(verbatim: preview.conversation.title)
+                    }
+                    if let existing = preview.previous, !existing.text.isEmpty || !existing.attachments.isEmpty {
+                        Section(IDELanguageRunText.t("已有草稿将保留", "Existing draft will be kept")) {
+                            draftRows(existing)
+                        }
+                    }
+                    Section(IDELanguageRunText.t("追加内容", "Content to append")) {
+                        draftRows(preview.source)
+                    }
+                    Button(IDELanguageRunText.t("移动并打开", "Move and open")) {
+                        busy = true
+                        Task { await move(preview) }
+                    }
+                } else {
+                    Section {
+                        ForEach(targets) { row in
+                            Button {
+                                let store = ComposerDraftStore.shared
+                                guard let source = store.entry(for: model.conversationID),
+                                      source.text == model.draft, source.attachments == model.attachments else {
+                                    notice = unavailable
+                                    return
+                                }
+                                notice = nil
+                                preview = Preview(source: source, generation: model.draftGeneration,
+                                                  conversation: row, previous: store.entry(for: row.id))
+                            } label: {
+                                Text(verbatim: row.title.isEmpty ? String(localized: "chat.untitled") : row.title)
+                                    .lineLimit(2)
+                            }
+                        }
+                        if targets.isEmpty {
+                            Text(IDELanguageRunText.t("没有可选的会话", "No eligible conversations"))
+                        }
+                    } footer: {
+                        Text(IDELanguageRunText.t("仅限同一项目内的普通会话。未关联项目的会话可互相移动草稿。",
+                                                   "Move between ordinary chats in the same project, or between chats without a project."))
+                    }
+                }
+                if busy { ProgressView() }
+            }
+            .disabled(busy)
+            .navigationTitle(IDELanguageRunText.t("移动草稿", "Move draft"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("action.cancel") {
+                        if preview != nil { preview = nil } else { dismiss() }
+                    }.disabled(busy)
+                }
+            }
+        }
+        .interactiveDismissDisabled(busy)
+    }
+
+    @ViewBuilder private func draftRows(_ entry: ComposerDraftEntry) -> some View {
+        if !entry.text.isEmpty { Text(verbatim: entry.text).lineLimit(8) }
+        ForEach(entry.attachments) { ref in
+            Label(ref.displayName, systemImage: "paperclip").lineLimit(2)
+        }
+    }
+
+    private func move(_ selected: Preview) async {
+        defer { busy = false }
+        let source = model.conversationID, target = selected.conversation.id
+        let environment = center.environment
+        do {
+            guard try await environment.conversationStore.conversation(id: source)?.isVisibleInOrdinaryList == true,
+                  try await environment.conversationStore.conversation(id: target)?.isVisibleInOrdinaryList == true,
+                  !center.isFileAssistantConversation(source), !center.isFileAssistantConversation(target) else {
+                notice = unavailable
+                return
+            }
+            let project = try await environment.workspaceCenter.readProjectWorkspaceID(for: source)
+            guard try await environment.workspaceCenter.readProjectWorkspaceID(for: target) == project,
+                  model.selectedProjectID == project else { notice = unavailable; return }
+            for ref in selected.source.attachments {
+                let url = try environment.filesCenter.resolveURL(for: ref)
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                guard FileManager.default.isReadableFile(atPath: url.path) else { notice = unavailable; return }
+            }
+            let result = await ComposerDraftStore.shared.moveDraft(
+                from: source, source: selected.source, to: target, target: selected.previous
+            ) {
+                !model.isTemporary && model.shouldPersistDraftEdits && !model.isConsumingDraft
+                    && !model.isConversationMissing && model.draftGeneration == selected.generation
+                    && model.draft == selected.source.text && model.attachments == selected.source.attachments
+                    && model.selectedProjectID == project
+                    && center.conversations.contains(where: { $0.id == source && $0.isVisibleInOrdinaryList })
+                    && targets.contains(where: { $0.id == target })
+            }
+            switch result {
+            case .moved:
+                model.draft = ""
+                model.attachments = []
+                dismiss()
+                router.openConversation(target)
+            case .sourceRetained:
+                preview = nil
+                notice = IDELanguageRunText.t("草稿已有变动，请核对两边的内容。", "The draft changed. Check both conversations.")
+            case .unavailable:
+                preview = nil
+                notice = unavailable
+            }
+        } catch { notice = unavailable }
+    }
+}
+
 /// The canonical thread: messages + run events for one conversation.
 struct ThreadDetailView: View {
     /// Identity of a delegated child opened from a delegate card.
@@ -68,6 +215,7 @@ struct ThreadDetailView: View {
     /// jump). A fresh token makes repeated requests to the same row real.
     @State private var scrollRequest: ThreadScrollRequest?
     @State private var importedDeviceHistoryRevision: UInt64 = 0
+    @State private var repeatRequest: TaskScheduleSheet.RepeatRequest?
     @State private var scheduleDetail: ScheduleDetailRequest?
     @EnvironmentObject private var router: AppRouter
     @EnvironmentObject private var designEntryState: DesignEntryStateCenter
@@ -92,6 +240,7 @@ struct ThreadDetailView: View {
     /// This task's execution-location sheet. Only a saved ordinary chat may
     /// open it; Notes, canvas-embedded threads and temporary chats never do.
     @State private var showingTaskEnvironment = false
+    @State private var showingDraftTransfer = false
     @State private var taskEnvironmentEligible = false
     /// Full temporary-chat explanation (lifecycle, tools/cloud, voice) opened
     /// from the compact badge menu's About action.
@@ -220,6 +369,10 @@ struct ThreadDetailView: View {
                 }
                 #endif
                 threadScroll
+                if !documentAssistant, !embedded, !viewModel.isTemporary, !search.isActive {
+                    PendingQuestionMenu(questions: environment.userQuestions, center: viewModel.center,
+                                        excluding: viewModel.conversationID)
+                }
                 if let progress = parallelSubtaskProgress {
                     ParallelSubtaskProgressLine(active: progress.active, completed: progress.completed) {
                         openParallelSubtasks(progress.children)
@@ -423,6 +576,9 @@ struct ThreadDetailView: View {
                     SaveChatAnswerToNotesSheet(text: answerForNotes, conversationID: viewModel.conversationID)
                 }
             }
+            .sheet(item: $repeatRequest) { request in
+                TaskScheduleSheet(repeating: request) { await viewModel.loadLinkedSchedules() }
+            }
             .sheet(item: $scheduleDetail, onDismiss: {
                 Task { await viewModel.loadLinkedSchedules() }
             }) { request in
@@ -432,6 +588,9 @@ struct ThreadDetailView: View {
                 NavigationStack {
                     ChildAgentDetailView(childRunID: child.id)
                 }
+            }
+            .sheet(isPresented: $showingDraftTransfer) {
+                ThreadDraftTransferSheet(model: viewModel)
             }
             .sheet(isPresented: $showingTaskEnvironment) {
                 // Dismissal never cancels an in-flight migration: the job is
@@ -960,6 +1119,13 @@ struct ThreadDetailView: View {
                     text: viewModel.liveStreamedText,
                     isStreaming: true, helpRunID: viewModel.selectedRun?.id
                 )
+                .onGeometryChange(for: Bool.self) { [viewport = layout.viewportFrame] geometry in
+                    let frame = geometry.frame(in: .global)
+                    return viewport.height > 0 && frame.height >= viewport.height * 0.8
+                        && frame.minY <= viewport.minY + 8
+                } action: { reachedTop in
+                    if reachedTop { layout.pauseForReading?() }
+                }
             }
             #if canImport(AlarmKit)
             // The streaming tail is the run's in-progress answer body:
@@ -1179,6 +1345,22 @@ struct ThreadDetailView: View {
                 .accessibilityIdentifier("thread.find.menu")
                 Divider()
                 if !viewModel.isTemporary {
+                if !documentAssistant, !embedded, taskEnvironmentEligible,
+                   !viewModel.isConsumingDraft, viewModel.shouldPersistDraftEdits,
+                   !viewModel.draft.isEmpty || !viewModel.attachments.isEmpty {
+                    Button {
+                        showingDraftTransfer = true
+                    } label: {
+                        Label(IDELanguageRunText.t("移动草稿…", "Move draft…"), systemImage: "arrow.right.square")
+                    }
+                    .accessibilityIdentifier("thread.draft.move")
+                }
+                if taskEnvironmentEligible, !documentAssistant, !embedded, let request = reusableRequest {
+                    Button { repeatRequest = request } label: {
+                        Label(IDELanguageRunText.t("按计划重复此任务…", "Schedule this task…"), systemImage: "calendar.badge.plus")
+                    }
+                    .accessibilityIdentifier("thread.schedule.repeat")
+                }
                 if taskEnvironmentEligible {
                     Button {
                         showingTaskEnvironment = true
@@ -1638,6 +1820,20 @@ struct ThreadDetailView: View {
         .padding(.horizontal)
         .padding(.vertical, 8)
         .background(FloeTheme.pending.opacity(0.08))
+    }
+
+    private var reusableRequest: TaskScheduleSheet.RepeatRequest? {
+        guard !viewModel.isTemporary, !viewModel.isRunning,
+              let run = viewModel.selectedRun, run.state == "completed",
+              run.conversationID == viewModel.conversationID else { return nil }
+        let text = viewModel.messages.filter {
+            $0.role == "user" && $0.conversationID == run.conversationID && $0.runID == run.id
+        }.map { viewModel.searchVisibleText(for: $0) }
+            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .joined(separator: "\n\n")
+        guard !text.isEmpty else { return nil }
+        return .init(id: run.id, conversationID: run.conversationID,
+                     workspaceID: viewModel.selectedProjectID, prompt: text)
     }
 
     private func openContinuousVoice() {

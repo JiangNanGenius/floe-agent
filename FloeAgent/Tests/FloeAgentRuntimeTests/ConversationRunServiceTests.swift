@@ -15,6 +15,45 @@ import FloeTestSupport
 
 @Suite("FloeAgentRuntime.ConversationRunService")
 struct ConversationRunServiceTests {
+    @Test("Reattaching sees the current segment once and keeps genuinely repeated words", .timeLimit(.minutes(1)))
+    func transcriptAttachmentPreservesRepeatedDelta() async throws {
+        let database = try DatabaseManager.inMemory()
+        try await database.migrate()
+        let conversations = SQLiteConversationStore(database: database)
+        let id = UUID()
+        try await conversations.saveConversation(.init(id: id, title: "Reattach", createdAt: Date(), updatedAt: Date()))
+        let provider = TestFixtures.localhostProvider()
+        let adapter = SteerBoundaryRunAdapter()
+        let service = ConversationRunService(
+            configuration: .init(conversationID: id, provider: provider,
+                                 model: TestFixtures.testModel(providerID: provider.id)),
+            adapter: adapter, policy: HumanApprovalPolicy(), executor: MockExecutor(),
+            conversationStore: conversations, runStore: SQLiteRunStore(database: database)
+        )
+        let original = service.events()
+        let run = Task { try await service.start(goal: "Repeat") }
+        defer { adapter.finishFirst(); run.cancel() }
+        for _ in 0..<400 {
+            if await service.snapshot().assistantTextTail == "First answer" { break }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        let attached = await service.attachTranscript()
+        #expect(attached.snapshot.assistantTextTail == "First answer")
+        #expect(attached.reasoningTail.isEmpty)
+        adapter.repeatFirstDelta()
+        adapter.finishFirst()
+        try await run.value
+        var resumed = attached.snapshot.assistantTextTail
+        for await event in attached.events {
+            if case .answerDelta(let delta) = event { resumed += delta.text }
+        }
+        var uninterrupted = ""
+        for await event in original {
+            if case .answerDelta(let delta) = event { uninterrupted += delta.text }
+        }
+        #expect(resumed == "First answerFirst answer")
+        #expect(resumed == uninterrupted)
+    }
 
     @Test("A consumed user steer survives a missing legacy Goal binding")
     func consumedGoalSteerKeepsTheUserMessage() async throws {
@@ -1701,6 +1740,11 @@ private final class SteerBoundaryRunAdapter: ProviderAdapter, @unchecked Sendabl
                 continuation.finish()
             }
         }
+    }
+
+    func repeatFirstDelta() {
+        let continuation = storage.withLock { $0.first }
+        continuation?.yield(.textDelta(.init(text: "First answer")))
     }
 
     func finishFirst() {

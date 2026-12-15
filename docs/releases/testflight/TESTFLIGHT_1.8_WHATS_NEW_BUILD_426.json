@@ -1,0 +1,4 @@
+{
+  "en-US": "In Settings, open Usage → Balances & limits. Enable a query on a supported saved account, check the destination and compare the result with your provider’s dashboard. Try hiding amounts and refreshing after losing connectivity. Switch chats during a long reply, move a draft and review a scheduled task before saving. In a test project, review an assistant edit to a local text file and try undoing it. Try attaching an Office page, CAD selection or video clip reference to the project assistant. Please omit credentials and balances from feedback.",
+  "zh-Hans": "请在「设置 → 用量统计 → 余额与额度」选择已保存且支持查询的账户，核对查询地址后启用，与供应商控制台比较。试试隐藏金额、断网后刷新、长回复中切换会话、移动草稿和复核定时任务。用测试工程查看助手对本地文本文件的修改并尝试撤销。也请试试在作品助手中引用 Office 页面、CAD 选区或视频片段。反馈时请遮挡密钥和金额。"
+}

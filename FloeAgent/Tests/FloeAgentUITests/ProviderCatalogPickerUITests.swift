@@ -38,6 +38,31 @@ final class ProviderCatalogPickerUITests: XCTestCase {
         return app
     }
 
+    func testBalanceOverview() {
+        let app = launchApp(iPad: true)
+        let settings = app.buttons["sidebar.settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 20))
+        settings.tap()
+        let rows = app.descendants(matching: .any)
+        let usage = rows.matching(identifier: "settings.section.usage").firstMatch
+        XCTAssertTrue(usage.waitForExistence(timeout: 10))
+        for _ in 0..<5 where !usage.isHittable {
+            rows.matching(identifier: "settings.sections").firstMatch.swipeUp()
+        }
+        usage.tap()
+        let overview = rows.matching(identifier: "usage.balances").firstMatch
+        XCTAssertTrue(overview.waitForExistence(timeout: 10))
+        overview.tap()
+        XCTAssertTrue(rows.matching(identifier: "usage.balanceOverview").firstMatch.waitForExistence(timeout: 10))
+        let mask = rows.matching(identifier: "usage.balanceMask").firstMatch
+        XCTAssertTrue(mask.waitForExistence(timeout: 5))
+        let previous = mask.label
+        mask.tap()
+        XCTAssertNotEqual(mask.label, previous)
+        mask.tap()
+        XCTAssertEqual(mask.label, previous)
+    }
+
     private func openProviderEditor(_ app: XCUIApplication, roleTitle: String = "Chat model provider") {
         let settings = app.buttons["sidebar.settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 15), "settings entry missing")

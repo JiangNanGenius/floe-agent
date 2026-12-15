@@ -66,6 +66,49 @@ final class ComposerDraftStore: ObservableObject {
 
     typealias Entry = ComposerDraftEntry
 
+    enum TransferResult: Equatable { case moved, sourceRetained, unavailable }
+
+    /// The user saw both revisions in the transfer preview. Never merge into
+    /// a changed destination, overwrite a live editor, or clear the source
+    /// before the destination is durable. A racing edit always wins.
+    func moveDraft(
+        from sourceID: UUID, source: Entry, to targetID: UUID, target: Entry?,
+        stillCurrent: @MainActor () -> Bool
+    ) async -> TransferResult {
+        let ids: Set<UUID> = [sourceID, targetID]
+        func ready() -> Bool {
+            ids.count == 2 && !ids.contains(Self.homeDraftID)
+                && temporaryExcludedIDs.isDisjoint(with: ids)
+                && !pendingSends.values.contains { ids.contains($0.conversationID) }
+                && !handoffs.values.contains { receipt in
+                    ids.contains { $0.uuidString.lowercased() == receipt.destinationID.lowercased() }
+                }
+                && pendingImportedCommit == nil && !Task.isCancelled
+                && !hasLiveDraftOwner(for: targetID) && entries[sourceID] == source
+                && stillCurrent()
+        }
+        guard ready(), entries[targetID] == target,
+              !source.text.isEmpty || !source.attachments.isEmpty,
+              source.attachments.allSatisfy({ ref in
+                  ref.conversationID == nil && ref.messageID == nil && ref.storage != .none
+              }) else { return .unavailable }
+        let text = ShareDraftMerger.mergedText(existing: target?.text ?? "", incoming: source.text)
+        let refs = ShareDraftMerger.mergedAttachments(existing: target?.attachments ?? [], incoming: source.attachments)
+        guard refs.count == (target?.attachments.count ?? 0) + source.attachments.count,
+              !source.text.allSatisfy(\.isWhitespace) || source.text.isEmpty else { return .unavailable }
+        var landedRevision: Int?
+        guard await commitDurable(text: text, attachments: refs, conversationID: targetID,
+                                  expectedRevision: target?.revision,
+                                  onPlacement: { landedRevision = $0 }) else { return .unavailable }
+        guard ready(), let landedRevision, entries[targetID]?.revision == landedRevision,
+              entries[targetID]?.text == text, entries[targetID]?.attachments == refs else {
+            return .sourceRetained
+        }
+        clear(conversationID: sourceID)
+        flush()
+        return .moved
+    }
+
     /// Identity of the draft text at the moment a send consumed it.
     ///
     /// String equality is not identity: while a send is awaiting its run the

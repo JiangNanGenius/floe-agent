@@ -1794,6 +1794,8 @@ final class ProviderEditorViewModel: ObservableObject {
         )
         let canonical: [ModelProfile]
         do {
+            ProviderBalanceStore.shared.invalidate(providerID)
+            defer { ProviderBalanceStore.shared.invalidate(providerID) }
             let result = try await runner.run(request)
             switch result {
             case .committed(let savedModels, let syncPending, let syncError):

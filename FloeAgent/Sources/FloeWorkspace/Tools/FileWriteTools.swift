@@ -105,7 +105,7 @@ public struct WorkspaceCreateFileTool: AgentTool {
             overwrite: args.overwrite == true, cancellation: context.cancellation)
         return WorkspaceFileChangeEvidence.savedOutput(
             "created=\(args.path) bytes=\(saved.outcome.bytesWritten) sha256=\(saved.outcome.sha256) mtime=\(saved.outcome.mtime)",
-            baseline: saved.baseline, modified: saved.content, path: saved.path, requestedPath: args.path, runID: context.runID)
+            baseline: saved.baseline, modified: saved.content, path: saved.path, requestedPath: args.path, runID: context.runID, reversal: saved.reversal)
     }
 }
 
@@ -244,7 +244,7 @@ public struct WorkspaceWriteFileTool: AgentTool {
         } else { throw WorkspaceToolError.invalidArguments("Missing text source") }
         return WorkspaceFileChangeEvidence.savedOutput(
             "written=\(args.path) bytes=\(saved.outcome.bytesWritten) sha256=\(saved.outcome.sha256) mtime=\(saved.outcome.mtime)",
-            baseline: saved.baseline, modified: saved.content, path: saved.path, requestedPath: args.path, runID: context.runID)
+            baseline: saved.baseline, modified: saved.content, path: saved.path, requestedPath: args.path, runID: context.runID, reversal: saved.reversal)
     }
 }
 
@@ -327,7 +327,7 @@ public struct WorkspaceApplyPatchTool: AgentTool {
             let temporaryFile = temporaryRoot.appendingPathComponent("remote.txt")
             try original.write(to: temporaryFile, options: .atomic)
             let temporaryService = WorkspaceFileService(guard: WorkspacePathGuard(rootURL: temporaryRoot, maxReadBytes: environment.maxReadBytes, maxWriteBytes: environment.maxWriteBytes))
-            let (outcome, changed, _) = try temporaryService.applyPatchWithChange("remote.txt", patch: args.patch, expectedSHA256: args.expectedSHA256, cancellation: context.cancellation)
+            let (outcome, changed, _, _) = try temporaryService.applyPatchWithChange("remote.txt", patch: args.patch, expectedSHA256: args.expectedSHA256, cancellation: context.cancellation)
             let updated = try Data(contentsOf: temporaryFile)
             try context.cancellation.throwIfCancelled()
             try Task.checkCancellation()
@@ -342,10 +342,10 @@ public struct WorkspaceApplyPatchTool: AgentTool {
             }
         }
         let service = try environment.makeService(context: context)
-        let (outcome, changed, path) = try service.applyPatchWithChange(args.path, patch: args.patch, expectedSHA256: args.expectedSHA256, cancellation: context.cancellation)
+        let (outcome, changed, path, reversal) = try service.applyPatchWithChange(args.path, patch: args.patch, expectedSHA256: args.expectedSHA256, cancellation: context.cancellation)
         return WorkspaceFileChangeEvidence.savedOutput(
             "patched=\(args.path) hunks=\(outcome.hunksApplied) added=\(outcome.linesAdded) removed=\(outcome.linesRemoved) sha256=\(outcome.sha256)",
-            path: path, change: changed ? .modified : .unchanged) {
+            path: path, change: changed ? .modified : .unchanged, reversal: reversal) {
             try WorkspaceToolSupport.changeArtifact(diff: args.patch, runID: context.runID).map { [$0] } ?? []
         }
     }

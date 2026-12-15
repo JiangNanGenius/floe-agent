@@ -451,6 +451,7 @@ private struct ProviderRow: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            ProviderBalanceHint(provider: provider)
             Text(provider.baseURL.absoluteString)
                 .font(FloeTheme.Typography.evidence)
                 .foregroundStyle(.secondary)

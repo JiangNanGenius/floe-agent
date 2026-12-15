@@ -6,6 +6,7 @@ import SwiftUI
 struct ThreadTranscriptLayout {
     let viewportFrame: CGRect
     let earlierActivityDemand: UInt64
+    var pauseForReading: (@MainActor () -> Void)? = nil
     #if FLOE_UNIFIED_MAC
     /// Reports a realized row's global frame into the viewport's reference-only
     /// reading tracker. Storage-only: never rebuilds the timeline per frame.
@@ -321,7 +322,13 @@ struct ThreadTranscriptViewport<Rows: View>: View {
                                       readingRowFrame: readingRowFrameHandler)
         #else
         return ThreadTranscriptLayout(viewportFrame: viewportFrame,
-                                      earlierActivityDemand: activityDemand)
+                                      earlierActivityDemand: activityDemand,
+                                      pauseForReading: {
+            guard ready, updates.isRunning, latestFollow.followsLatest,
+                  !isUserScrolling, !searchIsActive else { return }
+            latestFollow.pauseFollowing()
+            showsReturnToLatest = true
+        })
         #endif
     }
 

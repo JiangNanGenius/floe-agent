@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #if canImport(UIKit)
 import SwiftUI
+import UIKit
 import QuickLook
 import FloeCore
 import FloePersistence
@@ -48,6 +49,24 @@ struct StudioAssistantView: View {
     }
 }
 
+/// The current editor supplies a read-only capture on explicit user request.
+/// The assistant session, not a shared workspace, owns the staged attachment.
+struct StudioSelectionSource: Sendable {
+    struct Capture: Sendable {
+        let name: String
+        let bytes: Data
+        var image = false
+        var locate: (@MainActor @Sendable () -> Bool)? = nil
+    }
+    let ownerID: UUID
+    let title: String
+    let capture: @MainActor @Sendable () async throws -> Capture
+}
+
+extension EnvironmentValues {
+    @Entry var studioSelectionSource: StudioSelectionSource? = nil
+}
+
 private struct StudioAssistantSession: View {
     let document: StudioAssistantDocument
     let onClose: (() -> Void)?
@@ -61,6 +80,12 @@ private struct StudioAssistantSession: View {
     @State private var diagnostic: String?
     @State private var restarting = false
     @State private var showingArchive = false
+    @Environment(\.studioSelectionSource) private var selectionSource
+    @State private var selectionInput: ThreadComposerInput?
+    @State private var capturing = false
+    @State private var locate: (@MainActor @Sendable () -> Bool)?
+    @State private var referencePage: UIImage?
+    @State private var previewing = false
 
     var body: some View {
         Group {
@@ -85,21 +110,83 @@ private struct StudioAssistantSession: View {
         .sheet(isPresented: $showingArchive) {
             EditorAssistantArchiveView(owner: .file(document.id), center: environment.conversationCenter)
         }
+        .sheet(isPresented: $previewing) {
+            NavigationStack {
+                if let referencePage {
+                    Image(uiImage: referencePage).resizable().scaledToFit()
+                        .navigationTitle(IDELanguageRunText.t("引用时的页面", "Page at capture"))
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar { Button(IDELanguageRunText.t("完成", "Done")) { previewing = false } }
+                }
+            }
+        }
         .task { await prepare() }
+        .task(id: capturing) {
+            guard capturing, let selectionSource, selectionSource.ownerID == document.id,
+                  let conversationID else { return }
+            await stageSelection(selectionSource, conversationID)
+        }
     }
     private var title: String {
         document.isMeeting ? IDELanguageRunText.t("会议助手", "Meeting assistant")
             : IDELanguageRunText.t("作品助手", "Work assistant")
     }
+    @MainActor private func stageSelection(_ source: StudioSelectionSource, _ id: UUID) async {
+        defer { capturing = false }
+        do {
+            let capture = try await source.capture()
+            try Task.checkCancellation()
+            guard conversationID == id, !restarting else { return }
+            var attachment: AttachmentRef
+            if capture.image {
+                attachment = try environment.filesCenter.registerPhotoData(capture.bytes,
+                    displayName: capture.name, recordRecent: false)
+                attachment.conversationID = id
+            } else {
+                attachment = try environment.filesCenter.registerContextJSON(capture.bytes,
+                    displayName: capture.name, conversationID: id)
+            }
+            selectionInput = ThreadComposerInput(text: "", attachments: [attachment])
+            referencePage = capture.image ? UIImage(data: capture.bytes) : nil
+            locate = capture.locate
+            diagnostic = nil
+        } catch is CancellationError { }
+        catch {
+            diagnostic = IDELanguageRunText.t("无法引用。请确认页面已打开，或重新选择对象或片段。",
+                "Unable to attach. Check the open page or select an object or clip again.")
+        }
+    }
+    @ViewBuilder private var quoteActions: some View {
+        if let selectionSource, selectionSource.ownerID == document.id {
+            Button(selectionSource.title, systemImage: "quote.bubble") {
+                capturing = true
+            }.disabled(capturing || restarting || selectionInput != nil || composerInput != nil)
+                .accessibilityIdentifier("studio.assistant.quote")
+            if capturing { ProgressView() }
+            if referencePage != nil {
+                Button(IDELanguageRunText.t("预览", "Preview")) { previewing = true }
+            } else if let locate {
+                Button(IDELanguageRunText.t("定位", "Locate")) {
+                    if locate() {
+                        if let onClose { onClose() } else { dismiss() }
+                    } else {
+                        diagnostic = IDELanguageRunText.t("作品或选区已变化，请重新引用。",
+                                                         "The work or selection changed. Quote it again.")
+                    }
+                }
+            }
+        }
+    }
     private var assistantContent: some View {
         VStack(spacing: 0) {
             if let conversationID {
                 HStack {
+                    quoteActions
                     Spacer()
                     Menu {
                         Button("notes.assistant.restart", systemImage: "arrow.counterclockwise") {
                             Task { await restart(conversationID) }
-                        }.disabled(restarting)
+                        }.disabled(restarting || capturing || selectionInput != nil)
                         Button(IDELanguageRunText.t("归档会话", "Archived conversations"), systemImage: "archivebox") {
                             showingArchive = true
                         }
@@ -121,7 +208,11 @@ private struct StudioAssistantSession: View {
             Group {
                 if let conversationID {
                     ThreadDetailView(conversationID: conversationID, center: environment.conversationCenter,
-                        composerInput: composerInput, embedded: true, documentAssistant: true, ownsNavigationTitle: false, onInputConsumed: onInputConsumed)
+                        composerInput: selectionInput ?? composerInput, embedded: true, documentAssistant: true,
+                        ownsNavigationTitle: false, onInputConsumed: { id in
+                            if selectionInput?.id == id { selectionInput = nil }
+                            else { onInputConsumed(id) }
+                        })
                         .id(conversationID)
                         .disabled(restarting)
                 } else if let diagnostic {
@@ -144,6 +235,9 @@ private struct StudioAssistantSession: View {
             environment.voiceInput.stop()
             let next = try await environment.studioCoordinator.restartAssistant(for: document, expectedConversationID: previous)
             guard conversationID == previous else { return }
+            selectionInput = nil
+            referencePage = nil
+            locate = nil
             conversationID = next
             diagnostic = nil
         } catch { diagnostic = error.localizedDescription }

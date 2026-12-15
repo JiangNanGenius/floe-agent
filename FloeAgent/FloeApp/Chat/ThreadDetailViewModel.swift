@@ -2715,11 +2715,7 @@ final class ThreadDetailViewModel: ObservableObject {
             }
             self.observedServiceRunID = run.id
 
-            // Subscribe before reading the snapshot so an event arriving at
-            // the boundary is buffered instead of falling between snapshot
-            // and stream consumption. The animator still owns display cadence.
-            let stream = service.events()
-            let snapshot = await service.snapshot()
+            let (snapshot, reasoningTail, stream) = await service.attachTranscript()
             guard self.selectedRunID == run.id,
                   feedbackGeneration == self.liveFeedbackGeneration else { return }
             // Reattach with the runtime's own typed projection instead of
@@ -2727,11 +2723,11 @@ final class ThreadDetailViewModel: ObservableObject {
             self.applyLiveCompression(snapshot.contextCompression)
             self.nativeToolDiagnostics = snapshot.nativeToolDiagnostics
             self.liveFinishedTools = snapshot.finishedToolExecutions.mapValues(\.rawValue)
-            var answerTarget = snapshot.streamedText
+            var answerTarget = snapshot.assistantTextTail
             if !self.locallyStoppedRunIDs.contains(run.id) {
                 self.animator.update(target: answerTarget)
             }
-            var reasoningTarget = snapshot.reasoningText
+            var reasoningTarget = reasoningTail
             if !self.locallyStoppedRunIDs.contains(run.id) {
                 self.reasoningAnimator.update(target: reasoningTarget)
             }
