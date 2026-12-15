@@ -1,0 +1,4 @@
+{
+  "en-US": "In Space, ask the assistant to revise text in a saved Word, Excel or PowerPoint file. Open the copy and check that the original is unchanged. Try exporting saved meeting notes to Word. Edit a diagram or LaTeX file, close it right away and reopen it. In the code editor, keep a draft open while the assistant changes another file. Please include your device, file type and last action in feedback.",
+  "zh-Hans": "请在「空间」中让助手修改已保存的 Word、Excel 或 PowerPoint 文件中的文字，打开副本并核对原件是否保持不变。试试让会议助手把已有笔记导出为 Word。编辑图表或 LaTeX 后立即关闭再重开。在代码编辑器里保留未保存的草稿，让助手修改另一个文件。反馈时请附设备、文件类型和最后一步操作。"
+}
