@@ -552,13 +552,25 @@ struct MacThreadTranscript: View {
         }
     }
 
-    private struct LiveAnswer: View {
+    struct LiveAnswer: View {
         let workspace: HostAgentWorkspace
         let owner: UUID?
+        var resuming = false
 
         var body: some View {
-            let text = workspace.streamedText
-            AssistantMessageView(text: text, isStreaming: true, allowsReadAloud: false)
+            let text = workspace.selectedID == owner ? workspace.streamedText : ""
+            Group {
+                if resuming {
+                    // Keep showing the latest output during the store read.
+                    // Avoid creating a second Markdown renderer and scroll view.
+                    Text(verbatim: String(text.suffix(640)))
+                        .lineLimit(8)
+                        .truncationMode(.head)
+                        .accessibilityIdentifier("thread.stream.resume")
+                } else {
+                    AssistantMessageView(text: text, isStreaming: true, allowsReadAloud: false)
+                }
+            }
                 #if FLOE_MAC_HOST_SMOKE
                 .onChange(of: text.utf8.count, initial: true) { _, bytes in
                     if CommandLine.arguments.contains("--workbench-performance-only"),

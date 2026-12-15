@@ -95,7 +95,15 @@ final class UnifiedMacWorkspace: NSObject, NSWindowDelegate, ObservableObject {
     private var stopLocalModels: (() async -> Void)?
     private var connectorRestore: Task<Void, Never>?
     private var agentWindow: NSWindow?
-    var isAgentWindowKey: Bool { agentWindow?.isKeyWindow == true }
+    /// Reuse a mounted window. Re-entering the mode switch on every
+    /// notification also rewrites preferences and resets activation policy.
+    func focusExistingAgentWindow() -> Bool {
+        guard let window = agentWindow, agent != nil else { return false }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        if !window.isKeyWindow { window.makeKeyAndOrderFront(nil) }
+        if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
+        return true
+    }
     struct MenuAvailability: Equatable {
         var openSpace = false
         var newTask = false

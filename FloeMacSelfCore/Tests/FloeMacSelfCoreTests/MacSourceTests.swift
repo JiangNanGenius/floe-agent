@@ -11,6 +11,21 @@ import FloeModels
 
 @Suite("MacSource controls and ownership")
 struct MacSourceTests {
+    @Test func aNewInteractionExtendsAnAlreadySleepingScan() async throws {
+        let pacer = MacSourceWorkPacer()
+        pacer.interactive()
+        let scan = Task { try await pacer.checkpoint(); return ContinuousClock.now }
+        try await Task.sleep(for: .milliseconds(120))
+        let interaction = ContinuousClock.now
+        pacer.interactive()
+        let resumed = try await scan.value
+        #expect(interaction.duration(to: resumed) >= .milliseconds(225))
+        pacer.interactive()
+        let cancelled = Task { try await pacer.checkpoint() }
+        cancelled.cancel()
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+    }
+
     @Test func cancellationAndRevocationDuringInteractiveIndexing() async throws {
         let db = try DatabaseManager.inMemory()
         try await db.migrate()

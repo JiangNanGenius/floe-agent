@@ -90,6 +90,7 @@ struct MacWorkspaceRootView: View {
     @AppStorage("floe.mac.workspace.spaceFilesRoot") private var spaceFilesRootRaw = ""
 
     @State private var selectedDestination: MacWorkspaceDestination? = .newTask(nil)
+    @State private var userNavigated = false
     @State private var pendingTemporaryExit: PendingTemporaryExit?
     @State private var confirmsTemporaryExit = false
     @State private var allowsTemporaryExit = false
@@ -155,7 +156,11 @@ struct MacWorkspaceRootView: View {
     @State private var projectName = ""
     @State private var showProjectRename = false
     @State private var showProjectFolderError = false
-    @State private var displayedFileRoot: WorkspaceRecord?
+    @State private var retainedFileRoot: WorkspaceRecord?
+    private var displayedFileRoot: WorkspaceRecord? {
+        if workspace.hasPendingWorkspaceFileChanges { return retainedFileRoot }
+        return filesVisible ? preferredFileRoot : nil
+    }
     @State private var openedFilesPane: AnyHashable?
     @State private var expandedWorkspaceIDs: Set<UUID> = []
 
@@ -236,7 +241,7 @@ struct MacWorkspaceRootView: View {
                     remembers: remembersFileRoot)
             }
             openNotifiedTask()
-            guard destination == .newTask(nil) else { return }
+            guard !userNavigated, destination == .newTask(nil) else { return }
             if remembersFileRoot, let savedID = UUID(uuidString: lastConversation),
                workspace.conversations.contains(where: { $0.id == savedID && $0.isVisibleInOrdinaryList }) {
                 destination = .conversation(savedID)
@@ -268,7 +273,9 @@ struct MacWorkspaceRootView: View {
         }
         .onChange(of: destination) { previous, newDestination in
             if taskPermissions != nil { taskPermissions = nil }
-            draftStore.flush()
+            // Edits already schedule a coalesced write. Explicit close and
+            // termination still flush. Switching should not encode a large
+            // draft concurrently with restoration of the next transcript.
             if newDestination == .creative {
                 creativeReturnDestination = previous
                 let cameFromTask = switch previous {
@@ -305,8 +312,8 @@ struct MacWorkspaceRootView: View {
         #if FLOE_MAC_HOST_SMOKE
         .onChange(of: browserVisible, initial: true) { _, shown in browserWorkbench.isPresented = shown }
         #endif
-        .onChange(of: preferredFileRoot, initial: true) { _, root in
-            if !workspace.hasPendingWorkspaceFileChanges { displayedFileRoot = root }
+        .onChange(of: filesVisible ? preferredFileRoot : nil, initial: true) { _, root in
+            if !workspace.hasPendingWorkspaceFileChanges { retainedFileRoot = root }
         }
         .onChange(of: filesVisible, initial: true) { _, visible in
             if visible { openedFilesPane = filesPaneIdentity }
@@ -599,8 +606,9 @@ struct MacWorkspaceRootView: View {
             canChangeFiles: { !workspace.isTerminating },
             onPendingChanges: { pending in
                 guard workspace.hasPendingWorkspaceFileChanges != pending else { return }
+                if pending { retainedFileRoot = displayedFileRoot }
                 workspace.hasPendingWorkspaceFileChanges = pending
-                if !pending { displayedFileRoot = preferredFileRoot }
+                if !pending { retainedFileRoot = filesVisible ? preferredFileRoot : nil }
             },
             layout: showsSpaceFiles ? .adaptive : .inspector,
             findRequest: fileFindRequest,
@@ -1358,9 +1366,17 @@ struct MacWorkspaceRootView: View {
             // Mount the task only when its messages, model, policy and pending
             // questions belong to the same completed selection. Avoid laying
             // out an empty composer followed by the full transcript.
-            // The live stream buffers updates independently. Mount it once
-            // with its draft, or show the timed read-only preview below.
-            if !workspace.isReady || (destinationConversationID == workspace.selectedID &&
+            // Show the real streaming row immediately, without reusing the
+            // previous owner's editor, file root, policy or approval controls.
+            // Search and restored reading positions always take priority.
+            if let id = destinationConversationID, searchResultTarget == nil,
+               conversationFindRequest == nil, workspace.canShowLiveTail(for: id) {
+                MacThreadTranscript.LiveAnswer(workspace: workspace, owner: id, resuming: true)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                    .padding(16)
+                    .id(id)
+                    .allowsHitTesting(false)
+            } else if !workspace.isReady || (destinationConversationID == workspace.selectedID &&
                 (!workspace.isLoadingHistory || workspace.previewSelection == workspace.draftSelectionID)) {
                 let draftOwner = destinationConversationID ?? workspace.attachmentOwnerID
                 VStack(spacing: 0) {
@@ -1523,6 +1539,7 @@ struct MacWorkspaceRootView: View {
 
     private func performStartNewTask(in projectID: UUID?, recovering draftID: UUID? = nil) {
         guard workspace.selectNewDraft(in: projectID, recovering: draftID) else { return }
+        userNavigated = true
         if let projectID { expandedWorkspaceIDs.insert(projectID) }
         inspector = nil
         destination = .newTask(projectID)
@@ -1790,6 +1807,7 @@ struct MacWorkspaceRootView: View {
 
     private func performOpenTask(_ id: UUID) {
         guard canSelectTask || workspace.selectedID == id else { return }
+        userNavigated = true
         workspace.navigate(to: id)
         destination = .conversation(id)
     }

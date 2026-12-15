@@ -107,6 +107,7 @@ struct MacComposerTextInput: View {
             /// so reattaching never has to flatten an 8 MiB TextKit 2 storage
             /// through `cached.string` just to verify draft identity.
             var detachedDraftText: String?
+            var detachedRevision: UUID?
 
             override func performKeyEquivalent(with event: NSEvent) -> Bool {
                 if let submit, event.keyCode == 36 || event.keyCode == 76,
@@ -147,6 +148,9 @@ struct MacComposerTextInput: View {
         }
 
         final class Coordinator: MacDraftUndoSync {
+            weak var mounted: NSTextView?
+            var applyingSnapshot = false
+            var displayedRevision: UUID?
             var editor: Editor
             var displayedText: String
             /// O(1) UTF-16 length from `NSTextStorage.length`, so `sizeThatFits`
@@ -158,6 +162,7 @@ struct MacComposerTextInput: View {
             init(_ editor: Editor) {
                 self.editor = editor
                 displayedText = editor.text
+                displayedRevision = editor.draftOwner?.revision
                 // Each UTF-16 code unit needs at most 3 UTF-8 bytes, so any
                 // payload above 3 * limit is guaranteed to exceed the limit;
                 // `makeNSView` records the exact `NSTextStorage.length` on mount.
@@ -173,11 +178,13 @@ struct MacComposerTextInput: View {
             }
 
             override func textDidChange(_ notification: Notification) {
-                guard let view = notification.object as? NSTextView, !view.hasMarkedText() else { return }
+                guard !applyingSnapshot, let view = notification.object as? NSTextView,
+                      mounted === view, view.delegate === self, !view.hasMarkedText() else { return }
                 shortMeasurement = nil
                 displayedText = view.string
                 syncLength(from: view)
                 editor.text = displayedText
+                displayedRevision = editor.draftOwner?.revision
             }
         }
 
@@ -194,14 +201,18 @@ struct MacComposerTextInput: View {
 
         static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
             guard let view = scroll.documentView as? TextView else { return }
+            coordinator.mounted = nil
             view.submit = nil
             view.pasteAttachments = nil
             view.delegate = nil
             coordinator.history.removeAllActions()
             coordinator.shortMeasurement = nil
-            let byteCount = coordinator.displayedText.utf8.count
             guard let owner = coordinator.editor.draftOwner, !view.hasMarkedText(),
-                  (8192...8388608).contains(byteCount) else { return }
+                  coordinator.displayedRevision == owner.revision,
+                  coordinator.displayedUTF16Length >= 2731 else { return }
+            let byteCount = coordinator.displayedText.utf8.count
+            guard (8192...8388608).contains(byteCount) else { return }
+            view.detachedRevision = owner.revision
             scroll.documentView = nil
             view.detachedDraftText = coordinator.displayedText
             documents.setObject(view, forKey: owner, cost: byteCount)
@@ -215,9 +226,10 @@ struct MacComposerTextInput: View {
             let coordinator = context.coordinator
             if let draftOwner, let cached = Self.documents.object(forKey: draftOwner) {
                 Self.documents.removeObject(forKey: draftOwner)
-                let candidate = cached.detachedDraftText ?? cached.string
-                if MacDraftText.identical(candidate, text) {
+                if cached.detachedRevision == draftOwner.revision, let candidate = cached.detachedDraftText {
+                    cached.detachedRevision = nil
                     cached.detachedDraftText = nil
+                    coordinator.mounted = cached
                     cached.delegate = coordinator
                     cached.setAccessibilityLabel(placeholder)
                     coordinator.displayedText = candidate
@@ -271,6 +283,7 @@ struct MacComposerTextInput: View {
             coordinator.displayedText = text
             coordinator.syncLength(from: view)
             coordinator.shortMeasurement = nil
+            coordinator.mounted = view
             view.delegate = coordinator
             coordinator.observeUndo(in: view)
             scroll.documentView = view
@@ -285,11 +298,20 @@ struct MacComposerTextInput: View {
             if view.isEditable != isEditable { view.isEditable = isEditable }
             view.pasteAttachments = pasteAttachments
             view.submit = submit
-            if !view.hasMarkedText(), !MacDraftText.identical(coordinator.displayedText, text) {
+            // A mounted editor can receive layout updates on every stream
+            // tick. Use the store's snapshot identity, not a full Unicode
+            // comparison. Unowned editors still compare their binding.
+            let revision = draftOwner?.revision
+            let changed = revision.map { $0 != coordinator.displayedRevision }
+                ?? !MacDraftText.identical(coordinator.displayedText, text)
+            if !view.hasMarkedText(), changed {
+                coordinator.displayedRevision = revision
                 coordinator.displayedText = text
                 coordinator.shortMeasurement = nil
                 let selected = view.selectedRange()
                 context.coordinator.history.removeAllActions()
+                coordinator.applyingSnapshot = true
+                defer { coordinator.applyingSnapshot = false }
                 view.string = text
                 let length = view.textStorage?.length ?? (text as NSString).length
                 coordinator.displayedUTF16Length = length
@@ -299,7 +321,7 @@ struct MacComposerTextInput: View {
             if let focusRequest, coordinator.focusRequest != focusRequest {
                 coordinator.focusRequest = focusRequest
                 DispatchQueue.main.async { [weak view, weak coordinator] in
-                    guard let view, view.isEditable, coordinator?.focusRequest == focusRequest else { return }
+                    guard let view, view.isEditable, coordinator?.mounted === view, coordinator?.focusRequest == focusRequest else { return }
                     view.window?.makeFirstResponder(view)
                 }
             }

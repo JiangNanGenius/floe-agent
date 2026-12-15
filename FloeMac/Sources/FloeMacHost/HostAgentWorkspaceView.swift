@@ -18,7 +18,8 @@ import UniformTypeIdentifiers
 @MainActor @Observable final class MacDraftText {
     // A non-Equatable snapshot avoids a second, canonical Unicode comparison
     // inside the Observation macro on every AppKit text-storage edit.
-    private struct Snapshot { let text: String }
+    private struct Snapshot { let text: String; let revision = UUID() }
+    var revision: UUID { snapshot.revision }
     private var snapshot: Snapshot
     private var text: String { snapshot.text }
 

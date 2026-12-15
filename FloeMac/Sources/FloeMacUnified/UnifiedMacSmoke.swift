@@ -2001,13 +2001,23 @@ final class UnifiedMacSmoke {
         let otherWasVisible = otherAdmitted ? await wait({
             agent.selectedID == otherID && agent.streamedText.hasPrefix("OTHER_BEGIN")
         }) : false
+        agent.smokeRenderedStream = nil
         let returnStart = ContinuousClock.now
         if otherWasVisible { model.openNotifiedTask(historyID) }
-        let returned = otherWasVisible ? await wait({ agent.selectedID == historyID && !agent.isLoadingHistory }) : false
+        let backToHistory = otherWasVisible ? await wait({
+            agent.selectedID == historyID && agent.smokeRenderedStream?.owner == historyID
+                && (agent.smokeRenderedStream?.bytes ?? 0) > 0
+        }) : false
+        let visibleReturnSeconds = seconds(returnStart.duration(to: .now))
+        let returned = backToHistory ? await wait({
+            agent.selectedID == historyID && !agent.isLoadingHistory
+        }) : false
         let returnSeconds = seconds(returnStart.duration(to: .now))
-        let backToHistory = returned ? await wait({ agent.smokeRenderedStream?.owner == historyID
-            && (agent.smokeRenderedStream?.bytes ?? 0) > 0 }) : false
-        let returnedToActiveStream = backToHistory && agent.isTaskRunning(otherID) && agent.isTaskRunning(historyID)
+        let editable = returned ? await wait({
+            composer(in: content)?.string == largeDraft && composer(in: content)?.isEditable == true
+        }) : false
+        let editableReturnSeconds = seconds(returnStart.duration(to: .now))
+        let returnedToActiveStream = backToHistory && returned && editable && agent.isTaskRunning(otherID) && agent.isTaskRunning(historyID)
             && agent.streamedText.hasPrefix("HISTORY_BEGIN") && drafts.text(for: historyID) == largeDraft
         let bothSettled = await wait({ !agent.isTaskRunning(historyID) && !agent.isTaskRunning(otherID) })
         let savedHistory = (try? await agent.transcript(conversationID: historyID).last)?.content ?? ""
@@ -2152,7 +2162,7 @@ final class UnifiedMacSmoke {
                 "navigationTrace": agent.smokeNavigationTrace, "pasteInput": pasteInput, "pasteLayout": pasteLayout, "pasteRetained": pasteRetained, "pasteBytes": largeDraft.utf8.count,
                 "pasteSeconds": pasteSeconds ?? -1, "newTaskOpened": newTaskOpened, "newTaskSeconds": newTaskSeconds,
                 "draftIsolated": draftIsolated, "returnedToActiveStream": returnedToActiveStream,
-                "returnSeconds": returnSeconds, "independentRepliesSaved": bothSettled
+                "returnSeconds": returnSeconds, "visibleReturnSeconds": visibleReturnSeconds, "editableReturnSeconds": editableReturnSeconds, "independentRepliesSaved": bothSettled
                     && savedHistory.hasPrefix("HISTORY_BEGIN") && savedHistory.contains("HISTORY_DONE")
                     && savedOther.hasPrefix("OTHER_BEGIN") && savedOther.contains("OTHER_DONE"),
                 "diagnostics": agent.smokeRunDiagnostics + settingsDiagnostics])
@@ -4309,6 +4319,12 @@ final class UnifiedMacSmoke {
         let done = ContinuousClock.now + .seconds(18)
         while agent.activeRunCount != 0 && ContinuousClock.now < done { try? await Task.sleep(for: .milliseconds(50)) }
         let staysOnDraft = agent.selectedID == nil && third == agent.uncommittedDraftID && drafts.text(for: third) == unsent
+        if !staysOnDraft {
+            settingsDiagnostics.append("draft ownerCurrent=\(agent.uncommittedDraftID == third) selectedNil=\(agent.selectedID == nil) textPreserved=\(drafts.text(for: third) == unsent) selectedFirst=\(agent.selectedID == first) selectedSecond=\(agent.selectedID == second)")
+        }
+        drafts.flushBeforeClosing()
+        let persisted = MacWorkspaceDraftStore(directory: agent.personalTaskLeaseBase.appendingPathComponent("Drafts", isDirectory: true))
+        let thirdSaved = persisted.text(for: third) == unsent && persisted.text(for: first).isEmpty && persisted.text(for: second).isEmpty
         let firstUnused = drafts.text(for: first).isEmpty
         let secondUnused = drafts.text(for: second).isEmpty
         let thirdRoot = agent.defaultConversationsDirectory?.appendingPathComponent(third.uuidString, isDirectory: true)
@@ -4339,7 +4355,7 @@ final class UnifiedMacSmoke {
             && !agent.messages.contains { $0.role == "user" && $0.content == promptA }
         var results: [String: Any] = ["firstSent": firstSent, "secondOpenedBeforeAdmission": secondOpened && first != second,
                 "secondSent": secondSent, "concurrentStreams": concurrentlyRunning,
-                "draftAfterStreams": staysOnDraft, "separateSavedMessages": firstSaved && secondSaved && firstUnused && secondUnused,
+                "draftAfterStreams": staysOnDraft, "reopenedDraftAfterStreams": thirdSaved, "separateSavedMessages": firstSaved && secondSaved && firstUnused && secondUnused,
                 "stableDraftScope": stableDraftScope, "hiddenFilesStayedIdle": hiddenFilesStayedIdle, "openedOwnFiles": openedOwnFiles,
                 "retypedDraftPreserved": retypedDraftPreserved && drafts.text(for: repeatedDraft).isEmpty]
         if usesSidebar { results["newTaskFromSidebar"] = thirdUsable }

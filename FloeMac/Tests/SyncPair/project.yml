@@ -1,0 +1,34 @@
+name: Pair
+options:
+  createIntermediateGroups: true
+packages:
+  FloeDeviceLink:
+    path: ../../../FloeDeviceLink
+settings:
+  SWIFT_VERSION: "6.0"
+  GENERATE_INFOPLIST_FILE: YES
+  CODE_SIGN_IDENTITY: "-"
+targets:
+  PadPeer:
+    type: application
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources: [SyncPair.swift]
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: org.floeagent.test.syntheticpair68
+      TARGETED_DEVICE_FAMILY: "2"
+      INFOPLIST_KEY_UILaunchScreen_Generation: YES
+      INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+    dependencies: &deps
+      - package: FloeDeviceLink
+        product: FloeDeviceLink
+      - package: FloeDeviceLink
+        product: FloeDeviceSync
+  MacPeer:
+    type: tool
+    platform: macOS
+    deploymentTarget: "15.0"
+    sources: [SyncPair.swift]
+    settings:
+      OTHER_SWIFT_FLAGS: "-parse-as-library"
+    dependencies: *deps

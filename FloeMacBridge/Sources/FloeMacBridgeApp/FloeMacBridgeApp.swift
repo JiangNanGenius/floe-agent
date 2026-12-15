@@ -403,7 +403,7 @@ final class BridgeAppModel: ObservableObject {
     #if FLOE_UNIFIED_MAC
     func openNotifiedTask(_ id: UUID) {
         guard !isSwitchingMode else { return }
-        if !isAgentMode || macWorkspace?.isAgentWindowKey != true { openAgentWorkspace() }
+        if !isAgentMode || macWorkspace?.focusExistingAgentWindow() != true { openAgentWorkspace() }
         macWorkspace?.agent?.notificationTaskID = id
     }
 

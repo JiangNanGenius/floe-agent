@@ -112,10 +112,14 @@ public final class ThreadHistoryPager: ObservableObject {
     public func loadLatestMessages(
         conversationID: UUID,
         store: any ConversationStore,
-        fence: Fence
+        fence: Fence,
+        initialLimit: Int? = nil
     ) async throws {
+        // Only narrow an empty, newly bound viewport. Refreshes must keep
+        // the normal overlap window. The store owns the exact earlier cursor.
+        let limit = messages.isEmpty ? max(1, min(initialLimit ?? Self.latestMessageWindow, Self.latestMessageWindow)) : Self.latestMessageWindow
         let page = try await store.messagePage(
-            conversationID: conversationID, before: nil, limit: Self.latestMessageWindow
+            conversationID: conversationID, before: nil, limit: limit
         )
         try fence.guardCurrent()
         state.mergeMessagePage(page)

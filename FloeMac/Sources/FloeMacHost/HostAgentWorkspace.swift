@@ -455,13 +455,21 @@ final class HostAgentWorkspace: ObservableObject {
     }
     let recentTranscripts = MacThreadTranscript.RecentProjections()
     private var navigation: Task<Void, Never>?
+    // The only optimistic UI during a switch is the live answer owned by
+    // this exact task. History, permissions and tools always rebind normally.
+    func canShowLiveTail(for id: UUID) -> Bool {
+        guard selectedID == id, isLoadingHistory, readingPosition(in: id) == nil,
+              let live = liveRuns[id], live.handle?.identity.conversationID == id,
+              live.stream.hasAnswer, !live.stopping, live.approval == nil,
+              live.question == nil, !live.waitingForQuestion else { return false }
+        return true
+    }
     func navigate(to id: UUID) {
         guard isReady, !isTerminating, !isAcceptingPlan, selectedID != id,
               let runtime, let release = admit() else { return }
         #if FLOE_MAC_HOST_SMOKE
         traceNavigation(true)
         #endif
-        sourceLibrary?.prioritizeInteraction()
         navigation?.cancel()
         if !stagedAttachments.isEmpty { clearStagedAttachments() }
         let selection = resetTaskSelection(to: id)
@@ -2079,6 +2087,7 @@ final class HostAgentWorkspace: ObservableObject {
         }
         do {
             #if FLOE_UNIFIED_MAC
+            let openedAt = ContinuousClock.now
             let fence = transcriptFence(for: id, selection: selection)
             try fence.guardCurrent()
             #if FLOE_MAC_HOST_SMOKE
@@ -2118,6 +2127,13 @@ final class HostAgentWorkspace: ObservableObject {
             try fence.guardCurrent()
             let restored = await planning
             try fence.guardCurrent()
+            // If teardown and reads already occupied a frame, let AppKit
+            // service pending input before mounting TextKit and the timeline.
+            // Recheck the owner so rapid clicks can skip obsolete layouts.
+            if openedAt.duration(to: .now) >= .milliseconds(12), previewSelection != selection {
+                try await Task.sleep(for: .milliseconds(2), tolerance: .milliseconds(1))
+                try fence.guardCurrent()
+            }
             // Publish the read-only bindings together, after the last suspension.
             selectedConversationWorkspace = owner
             selectedTaskPolicy = policy
@@ -2181,6 +2197,7 @@ final class HostAgentWorkspace: ObservableObject {
         let selection = UUID()
         historySelection = selection
         #if FLOE_UNIFIED_MAC
+        sourceLibrary?.prioritizeInteraction()
         selectedTaskPolicy = nil
         draftApprovalMode = nil
         chatReasoning = .fast
@@ -2223,12 +2240,18 @@ final class HostAgentWorkspace: ObservableObject {
         try fence.guardCurrent()
         let stores = try await runtime.transcriptReadStores()
         try fence.guardCurrent()
-        try await transcriptPager.loadLatestMessages(conversationID: id, store: stores.conversations, fence: fence)
+        // Independent GRDB reads can run concurrently. Both merges still
+        // check the selection fence, including after a cancellation.
+        async let headers: Void = transcriptPager.loadRunHeaders(conversationID: id, store: stores.runs, fence: fence)
+        let openingTail = isLoadingHistory && readingPosition(in: id) == nil && runID == nil
+        try await transcriptPager.loadLatestMessages(conversationID: id, store: stores.conversations, fence: fence,
+                                                    initialLimit: openingTail ? 6 : nil)
         if let updatedMessageID {
             try await transcriptPager.refreshPresentedMessage(id: updatedMessageID, conversationID: id,
                                                                store: stores.conversations, fence: fence)
         }
-        try await transcriptPager.loadRunHeaders(conversationID: id, store: stores.runs, fence: fence)
+        try await headers
+        try fence.guardCurrent()
         let focusedRunID = runID ?? transcriptPager.runs.first?.id
         if let focusedRunID, let cursor = transcriptPager.earlierMessageCursor,
            let store = stores.conversations as? SQLiteConversationStore {

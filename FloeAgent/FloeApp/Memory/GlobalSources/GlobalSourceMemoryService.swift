@@ -93,9 +93,9 @@ actor GlobalSourceMemoryService {
                         #endif
                         let page = try await provider.inventory(cursor: cursor, limit: 64)
                         unavailableOwners.formUnion(page.unavailableOwners)
-                        for (position, descriptor) in page.sources.enumerated() {
+                        for descriptor in page.sources {
                             #if FLOE_MAC_SOURCE_INDEX
-                            if position > 0 && position.isMultiple(of: 8) { try await pacer.checkpoint() }
+                            try await pacer.checkpoint()
                             #endif
                             try Task.checkCancellation()
                             guard descriptor.providerID == provider.id, !descriptor.id.isEmpty, !descriptor.ownerID.isEmpty else { continue }

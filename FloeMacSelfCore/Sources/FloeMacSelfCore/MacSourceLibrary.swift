@@ -235,12 +235,17 @@ final class MacSourceWorkPacer: @unchecked Sendable {
 
     func checkpoint() async throws {
         try Task.checkCancellation()
-        let deadline = lock.withLock { until }
-        if deadline > .now {
+        // A new interaction while sleeping extends the quiet period. Always
+        // re-read the deadline, but allow one unit through per second even
+        // during sustained streaming. Never wait with a database lock held.
+        let limit = ContinuousClock.now + .seconds(1)
+        while true {
+            let deadline = min(limit, lock.withLock { until })
+            if deadline <= .now { break }
             try await Task.sleep(until: deadline, clock: .continuous)
-        } else {
-            await Task.yield()
         }
+        await Task.yield()
+        try Task.checkCancellation()
     }
 }
 
