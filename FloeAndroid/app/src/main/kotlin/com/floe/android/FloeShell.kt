@@ -1124,7 +1124,7 @@ private fun FloeShellContent(
         // ONE owner for the existing Office system-picker entry: the sidebar
         // folder button and the Space Files row share the exact same
         // temporary-chat fence, generation invalidation and picker request.
-        val openDocument: (() -> Unit)? = officePreviews?.let { controller ->
+        fun documentPicker(editCopy: Boolean): (() -> Unit)? = officePreviews?.let { controller ->
             {
                 val navigation = ++officeNavigationGeneration
                 application?.componentDocumentReturns?.clear()
@@ -1145,12 +1145,13 @@ private fun FloeShellContent(
                     }
                     if (navigation != officeNavigationGeneration) return@launch
                     inspectorRoute = null
-                    controller.requestProviderPick()
+                    controller.requestProviderPick(editCopy)
                 }
                 Unit
             }
         }
 
+        val openDocument = documentPicker(false)
         val openMeetings: () -> Unit = {
             dismissIme()
             drawerOpen = false
@@ -1328,6 +1329,7 @@ private fun FloeShellContent(
                     // serial reducer (including the temporary-chat fence).
                     onNavigate = select,
                     onOpenDocument = openDocument,
+                    onEditOfficeCopy = documentPicker(true),
                     onOpenFolderManager = {
                         dismissIme()
                         drawerOpen = false

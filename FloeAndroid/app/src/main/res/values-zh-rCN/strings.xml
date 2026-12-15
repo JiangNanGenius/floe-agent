@@ -712,4 +712,5 @@
     <string name="providers_probe_subscription_unavailable">暂时无法读取订阅模型目录，请稍后再试。</string>
     <string name="providers_probe_credential">请输入这组连接设置对应的 API 密钥，再试一次。</string>
     <string name="providers_discovery_failed">无法拉取模型。请检查端点、API 密钥和网络，也可以手动添加。</string>
+    <string name="workspace_terminal_multi_sync_hint">改动待写回。关闭本任务最后一个终端标签后，文件才会写回工作区。</string>
 </resources>

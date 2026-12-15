@@ -76,6 +76,8 @@
     <string name="ide_sync_error_cd">关闭提示</string>
     <string name="ide_sync_restore_cd">恢复我上次的修改</string>
     <string name="ide_sync_restore_action">恢复修改</string>
+    <string name="ide_external_edits_preserved">工作区文件已在编辑器外更新，未确认的本地修改已保留。可在此恢复，或在“恢复编辑”中查看。</string>
+    <string name="ide_external_file_missing">有已打开的文件在编辑器外被删除或移动。打开的副本已保留，可修改后重新保存或关闭标签。</string>
 
     <!-- diff -->
     <string name="ide_diff_title">更改</string>

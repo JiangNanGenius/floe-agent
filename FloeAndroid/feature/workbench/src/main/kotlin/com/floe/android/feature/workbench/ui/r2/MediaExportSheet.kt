@@ -660,18 +660,26 @@ private fun VerifiedReceipt(
             style = Floe.typography.metadata,
             color = Floe.colors.tertiaryLabel,
         )
+        if (!controller.isCurrentExport(receipt) || gallerySave?.failure?.code == "staleExport" ||
+            notice == R.string.media_r2_stale_export
+        ) {
+            FloeText(stringResource(R.string.media_r2_stale_export), style = Floe.typography.metadata,
+                color = Floe.colors.secondaryLabel)
+            return@Column
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             FloeCapsuleAction(
                 label = stringResource(R.string.media_r2_save_share),
                 onClick = {
                     scope.launch {
-                        when (controller.deliverExport(jobID, receipt)) {
+                        when (val delivery = controller.deliverExport(jobID, receipt)) {
                             WorkbenchExportDeliveryResult.Delivered -> {
                                 notice = R.string.media_r2_delivered
                             }
                             WorkbenchExportDeliveryResult.Cancelled -> notice = null
                             is WorkbenchExportDeliveryResult.Failed -> {
-                                notice = R.string.media_r2_delivery_failed
+                                notice = if (delivery.code == "staleExport") R.string.media_r2_stale_export
+                                    else R.string.media_r2_delivery_failed
                             }
                             else -> notice = R.string.media_r2_delivery_failed
                         }

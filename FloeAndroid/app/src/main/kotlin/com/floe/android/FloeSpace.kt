@@ -86,6 +86,7 @@ internal fun FloeSpaceDestination(
     onOpenSettingsSection: (String) -> Unit,
     modifier: Modifier = Modifier,
     onOpenDocument: (() -> Unit)? = null,
+    onEditOfficeCopy: (() -> Unit)? = null,
     onOpenFolderManager: (() -> Unit)? = null,
     /** Supplied only once the parallel meeting service exposes its real
      * entry. Until then the overview omits the row completely. */
@@ -153,6 +154,7 @@ internal fun FloeSpaceDestination(
                     onSelectSection = { sectionKey = it.key },
                     onNavigate = onNavigate,
                     onOpenDocument = onOpenDocument,
+                    onEditOfficeCopy = onEditOfficeCopy,
                     onOpenMeetings = onOpenMeetings,
                     canCreateProject = canCreateProject,
                     onCreateProject = {
@@ -181,6 +183,7 @@ internal fun FloeSpaceDestination(
                     canCreateProject = canCreateProject,
                     onNavigate = onNavigate,
                     onOpenDocument = onOpenDocument,
+                    onEditOfficeCopy = onEditOfficeCopy,
                     onOpenFolderManager = onOpenFolderManager,
                     onCreateProject = {
                         runtimeHost?.projects?.create(
@@ -275,6 +278,7 @@ private fun FloeSpaceOverview(
     onSelectSection: (FloeSpaceSection) -> Unit,
     onNavigate: (SidebarSelection) -> Unit,
     onOpenDocument: (() -> Unit)?,
+    onEditOfficeCopy: (() -> Unit)?,
     onOpenMeetings: (() -> Unit)?,
     canCreateProject: Boolean,
     onCreateProject: () -> Unit,
@@ -313,6 +317,14 @@ private fun FloeSpaceOverview(
             title = stringResource(R.string.space_pick_document),
             caption = stringResource(R.string.space_pick_document_caption),
             onClick = { onOpenDocument?.invoke() },
+        )
+    }
+    if (onEditOfficeCopy != null) {
+        entries += SpaceEntry(
+            icon = FloeIcons.Document,
+            title = stringResource(R.string.space_edit_office_copy),
+            caption = stringResource(R.string.space_edit_office_copy_caption),
+            onClick = onEditOfficeCopy,
         )
     }
     if (spaceOptionalEntryVisible(onOpenMeetings)) {
@@ -374,6 +386,7 @@ private fun FloeSpaceFiles(
     canCreateProject: Boolean,
     onNavigate: (SidebarSelection) -> Unit,
     onOpenDocument: (() -> Unit)?,
+    onEditOfficeCopy: (() -> Unit)?,
     onOpenFolderManager: (() -> Unit)?,
     onCreateProject: () -> Unit,
     onRetryProjects: () -> Unit,
@@ -416,6 +429,14 @@ private fun FloeSpaceFiles(
                 style = Floe.typography.metadata,
                 color = Floe.colors.secondaryLabel,
             )
+        }
+        if (onEditOfficeCopy != null) {
+            FloeCapsuleButton(
+                label = stringResource(R.string.space_edit_office_copy),
+                onClick = onEditOfficeCopy,
+            )
+            FloeText(stringResource(R.string.space_edit_office_copy_caption),
+                style = Floe.typography.metadata, color = Floe.colors.secondaryLabel)
         }
         SpaceProjects(
             projectsState = projectsState,

@@ -44,6 +44,13 @@ internal class G04IdeHostAdapter(
     private val reviewedSourceSHA = HashMap<String, String>()
     private var activeID: String? = null
     private var sequence = 0L
+    // External-change refreshes coalesce on the serial pump: repeated pane
+    // re-entry, foreground and run-receipt signals collapse into at most one
+    // queued pass (null paths = every open document).
+    private val refreshLock = Any()
+    private var refreshQueued = false
+    private var refreshAllQueued = false
+    private val refreshPathsQueued = LinkedHashSet<String>()
 
     private val languages = G04IdeLanguageBinding(runtimeHost, client, ::live,
         publishDiagnostics = { event -> enqueue(null, null) {
@@ -173,12 +180,35 @@ internal class G04IdeHostAdapter(
         }
     }
 
-    /** Refresh after a user file operation through the same native workspace. */
-    fun refreshWorkspace() = enqueue(null, null) {
-        refreshTabs()
-        activeID?.let { id ->
-            val fresh = reload(id)
-            if (live()) receivers.forEach { it.onDocumentSnapshot(snapshot(fresh)) }
+    /** Refresh after a user file operation through the same native workspace.
+     * Every open clean document is re-checked against disk, not only the
+     * active tab; dirty drafts and tab order/focus stay intact. */
+    fun refreshWorkspace() {
+        if (!live()) return
+        enqueue(null, null) { refreshDocumentsFromDisk(null) }
+    }
+
+    override fun refreshOpenDocuments(relativePaths: Set<String>?) {
+        if (!live()) return
+        val dispatch = synchronized(refreshLock) {
+            if (relativePaths == null) refreshAllQueued = true
+            else if (!refreshAllQueued) refreshPathsQueued.addAll(relativePaths)
+            if (refreshQueued) false else { refreshQueued = true; true }
+        }
+        if (!dispatch) return
+        pendingOperations.incrementAndGet()
+        if (queue.trySend(Pending(null, null) {
+            val (all, paths) = synchronized(refreshLock) {
+                refreshQueued = false
+                val request = refreshAllQueued to refreshPathsQueued.toSet()
+                refreshAllQueued = false
+                refreshPathsQueued.clear()
+                request
+            }
+            refreshDocumentsFromDisk(if (all) null else paths)
+        }).isFailure) {
+            pendingOperations.decrementAndGet()
+            synchronized(refreshLock) { refreshQueued = false }
         }
     }
 
@@ -195,10 +225,16 @@ internal class G04IdeHostAdapter(
                 refreshTabs()
             }
             is IdeCommandRequest.ReopenDocument -> {
-                val path = closedPaths[command.documentId] ?: throw G04WorkspaceBridgeClient.Failure("missingDocument")
+                // Tab activation targets an ALREADY-OPEN document (or one
+                // closed earlier). Keeping host activeID in sync prevents a
+                // later background refresh from pulling focus back to a stale
+                // tab; native `open` also picks up external edits when clean.
+                val openHeader = tabHeaders[command.documentId] ?: documents[command.documentId]?.header
+                val path = openHeader?.path ?: closedPaths[command.documentId]
+                    ?: throw G04WorkspaceBridgeClient.Failure("missingDocument")
                 val value = open(path); activeID = value.header.id
                 executed(command, IdeCommandPayload(IdeCommandPayload.Kind.SNAPSHOT, snapshot = snapshot(value)))
-                refreshTabs()
+                if (openHeader?.revision != value.header.revision) refreshTabs() else publishTabs()
             }
             is IdeCommandRequest.Save -> {
                 executed(command, IdeCommandPayload(IdeCommandPayload.Kind.SAVE,
@@ -411,8 +447,10 @@ internal class G04IdeHostAdapter(
         refreshTabs()
     }
 
-    private suspend fun open(path: String): Loaded = load(decodeHeader(
-        client.request("open", buildJsonObject { put("path", path) })))
+    private suspend fun open(path: String): Loaded {
+        val header = decodeHeader(client.request("open", buildJsonObject { put("path", path) }))
+        return cachedOrLoad(header)
+    }
     private suspend fun load(header: Header): Loaded {
         val text = client.readContent(header.id, header.revision.opaque)
         if (text.toByteArray(Charsets.UTF_8).size != header.bytes) throw G04WorkspaceBridgeClient.Failure("contentDigestMismatch")
@@ -421,6 +459,17 @@ internal class G04IdeHostAdapter(
         val value = Loaded(header, text, generation)
         cache(value)
         return value
+    }
+    /** Native revisions mint on every content/baseline change; an unchanged
+     * revision already has its verified body cached, so only header facts
+     * (selection/dirty/undo) need updating — no redundant full-file read. */
+    private suspend fun cachedOrLoad(header: Header): Loaded {
+        val existing = documents[header.id]
+        return if (existing != null && existing.header.revision == header.revision) {
+            existing.copy(header = header).also { cache(it) }
+        } else {
+            load(header)
+        }
     }
     private fun cache(value: Loaded) {
         documents[value.header.id] = value
@@ -436,7 +485,7 @@ internal class G04IdeHostAdapter(
         val result = client.request("tabs")
         val header = result.array("documents").map { decodeHeader(it as? JsonObject ?: malformed()) }.firstOrNull { it.id == id }
             ?: throw G04WorkspaceBridgeClient.Failure("missingDocument")
-        return load(header)
+        return cachedOrLoad(header)
     }
     private suspend fun closeDocument(id: String, discard: Boolean) {
         val value = loaded(id)
@@ -447,6 +496,71 @@ internal class G04IdeHostAdapter(
         while (closedPaths.size > 32) closedPaths.remove(closedPaths.keys.first())
         if (activeID == id) activeID = tabHeaders.keys.firstOrNull()
     }
+
+    /**
+     * Re-read matching open documents through native `open(path)`: native
+     * reloads a CLEAN buffer whose on-disk SHA/mtime changed and preserves a
+     * DIRTY buffer's draft (whose later Save routes to the CAS conflict
+     * review). Document IDs, native tab order and [activeID] stay unchanged.
+     * Runs only on the serial pump.
+     */
+    private suspend fun refreshDocumentsFromDisk(paths: Set<String>?) {
+        if (!live()) return
+        val result = client.request("tabs")
+        if (!live()) return
+        val headers = result.array("documents").map { decodeHeader(it as? JsonObject ?: malformed()) }
+        val alive = headers.map { it.id }.toSet()
+        documents.keys.filter { it !in alive }.forEach { languages.removed(it) }
+        documents.keys.retainAll(alive)
+        tabHeaders.clear()
+        for (h in headers) {
+            tabHeaders[h.id] = h
+            val existing = documents[h.id]
+            if (existing != null && existing.header.revision == h.revision) {
+                documents[h.id] = existing.copy(header = h)
+            }
+        }
+        if (activeID !in alive) activeID = headers.firstOrNull()?.id
+
+        val changed = ArrayList<Loaded>()
+        var missingOpenFile = false
+        for (h in headers) {
+            if (paths != null && h.path !in paths) continue
+            try {
+                val previous = documents[h.id]
+                val fresh = open(h.path)
+                if (!live()) return
+                if (previous == null || previous.header.revision != fresh.header.revision ||
+                    previous.text != fresh.text) {
+                    changed += fresh
+                }
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                if (!live()) return
+                val code = (error as? G04WorkspaceBridgeClient.Failure)?.code ?: "internalError"
+                when (code) {
+                    "ownerChanged", "retired", "epochMismatch", "cancelled", "superseded" -> throw error
+                    "notFound", "missingDocument" -> missingOpenFile = true
+                    else -> if (h.id == activeID) {
+                        reply(null, key(h.id), IdeReplyOutcome.Failed(errorCode(code), errorText(code)))
+                    }
+                }
+            }
+        }
+        if (!live()) return
+        receivers.forEach {
+            it.onTabs(IdeTabsSnapshot(owner, activeID, tabHeaders.values.map { header -> descriptor(header) }, ++sequence))
+        }
+        for (value in changed) {
+            if (!live()) return
+            receivers.forEach { it.onDocumentSnapshot(snapshot(value)) }
+        }
+        if (missingOpenFile && live()) {
+            reply(null, activeID?.let { key(it) },
+                IdeReplyOutcome.Failed(IdeErrorCode.NOT_FOUND, errorText("externalFileMissing")))
+        }
+    }
+
     private suspend fun refreshTabs() {
         val result = client.request("tabs")
         val headers = result.array("documents").map { decodeHeader(it as? JsonObject ?: malformed()) }

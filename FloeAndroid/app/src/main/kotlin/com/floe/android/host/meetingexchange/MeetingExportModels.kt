@@ -62,6 +62,7 @@ internal data class MeetingExportLabels(
 class MeetingExportDocument internal constructor(
     val meetingId: String,
     val meetingRevision: Long,
+    val notesRevision: Long = 0L,
     val title: String,
     val format: MeetingExportFormat,
     val suggestedFileName: String,
@@ -96,6 +97,8 @@ data class MeetingExportFailure(
 enum class MeetingExportFailureCode {
     INVALID_IDENTIFIER,
     NOT_FOUND,
+    NO_NOTES,
+    REVISION_CHANGED,
     READ_FAILED,
     IDENTITY_MISMATCH,
     TOO_LARGE,
@@ -206,24 +209,28 @@ internal data class MeetingExportSnapshot(
     val createdAtMillis: Long,
     val updatedAtMillis: Long,
     val notes: String,
+    val notesRevision: Long,
     val revision: Long,
     val materialCount: Int,
     val recordingCount: Int,
     val importCount: Int,
     val segments: List<MeetingExportSegment>,
+    val notesOnly: Boolean = false,
 ) {
     companion object {
-        fun from(detail: MeetingDetail): MeetingExportSnapshot = MeetingExportSnapshot(
+        fun from(detail: MeetingDetail, notesOnly: Boolean = false): MeetingExportSnapshot = MeetingExportSnapshot(
             meetingId = detail.id,
             title = detail.title,
             createdAtMillis = detail.createdAtMillis,
             updatedAtMillis = detail.updatedAtMillis,
             notes = detail.notes,
+            notesRevision = detail.notesRevision,
             revision = detail.revision,
             materialCount = detail.materials.size,
             recordingCount = detail.recordings.size,
             importCount = detail.imports.size,
-            segments = detail.transcription.segments.map { segment ->
+            notesOnly = notesOnly,
+            segments = if (notesOnly) emptyList() else detail.transcription.segments.map { segment ->
                 MeetingExportSegment(
                     startMillis = segment.startMillis,
                     endMillis = segment.endMillis,

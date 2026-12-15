@@ -86,6 +86,7 @@ fun FloeDetailColumn(
     /** Existing Office system-picker entry, owned by the shell. Null keeps
      * the Space row hidden (fixtures or a build without the preview host). */
     onOpenDocument: (() -> Unit)? = null,
+    onEditOfficeCopy: (() -> Unit)? = null,
     onOpenFolderManager: (() -> Unit)? = null,
     /** Optional meeting entry supplied only once the meeting service has a
      * real surface. Null keeps the entry invisible. */
@@ -199,6 +200,7 @@ fun FloeDetailColumn(
                 onNavigate = onNavigate,
                 onOpenSettingsSection = onOpenSettingsSection,
                 onOpenDocument = onOpenDocument,
+                onEditOfficeCopy = onEditOfficeCopy,
                 onOpenFolderManager = onOpenFolderManager,
                 onOpenMeetings = onOpenMeetings,
                 phoneAccessSection = phoneAccessSection,

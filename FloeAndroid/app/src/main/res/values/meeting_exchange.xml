@@ -9,8 +9,11 @@
     <string name="meeting_exchange_share_chooser">Share meeting</string>
     <string name="meeting_exchange_share_opened">Share sheet opened. Nothing is shared until you choose an app.</string>
     <string name="meeting_exchange_saved">Meeting exported.</string>
+    <string name="meeting_exchange_saved_file">Word document saved: %1$s</string>
 
     <string name="meeting_exchange_error_not_found">This meeting is no longer available.</string>
+    <string name="meeting_exchange_error_no_notes">This meeting has no saved notes to export. Save notes first.</string>
+    <string name="meeting_exchange_error_revision_changed">The meeting or its notes changed before saving. Review the latest notes and export again.</string>
     <string name="meeting_exchange_error_read_failed">This meeting could not be read. Nothing was exported.</string>
     <string name="meeting_exchange_error_identity_mismatch">The meeting data did not match the selected meeting. Nothing was exported.</string>
     <string name="meeting_exchange_error_too_large">This meeting is too large to export.</string>

@@ -433,11 +433,15 @@ internal class MediaWorkbenchExportDelivery(
                             WorkbenchExportDeliveryResult.Failed("exportPickCancelled")
                         }
                     }
-                    is PickOutcome.Uri -> writeVerified(
-                        active = activeOperation,
-                        uriString = outcome.uriString,
-                        flags = outcome.flags,
-                    )
+                    is PickOutcome.Uri -> {
+                        // The picker may have remained open across a new edit or a project switch.
+                        when (val current = authorizeRoot(identity)) {
+                            is MediaWorkbenchOwnerDecision.Refused -> WorkbenchExportDeliveryResult.Failed(current.code)
+                            is MediaWorkbenchOwnerDecision.Granted -> if (current == granted) {
+                                writeVerified(active = activeOperation, uriString = outcome.uriString, flags = outcome.flags)
+                            } else WorkbenchExportDeliveryResult.Failed("staleSession")
+                        }
+                    }
                 }
             } finally {
                 if (synchronized(lock) { mutablePending.value?.incarnation == incarnation }) {
@@ -610,6 +614,9 @@ internal class MediaWorkbenchExportDelivery(
             )
         } catch (_: Throwable) {
             return MediaWorkbenchOwnerDecision.Refused("rendererUnavailable")
+        }
+        if (resolved.revision != identity.projectRevision || resolved.timelineDigest != identity.timelineDigest) {
+            return MediaWorkbenchOwnerDecision.Refused("staleExport")
         }
         val live = runCatching { authority.isEpochLive(resolved.epoch) }.getOrDefault(false)
         return MediaWorkbenchExportAuthorization.authorize(

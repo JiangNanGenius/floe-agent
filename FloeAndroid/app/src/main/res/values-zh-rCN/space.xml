@@ -12,7 +12,7 @@
     <string name="space_toolbox_caption">安卓设备功能与连接。</string>
     <string name="space_new_task_caption">使用当前模型开始一个任务。</string>
     <string name="space_pick_document">打开文档</string>
-    <string name="space_pick_document_caption">使用系统文件选择器打开 Word、Excel、PowerPoint 或 PDF。</string>
+    <string name="space_pick_document_caption">选择 Word、Excel 或 PowerPoint 文件进行预览。</string>
     <string name="space_meetings">会议</string>
     <string name="space_meetings_caption">录音、转写与会议摘要。</string>
     <string name="space_project_sources">项目来源</string>
@@ -33,4 +33,6 @@
     <string name="space_tool_network_caption">实时连接、抓包与诊断。</string>
     <string name="space_tool_remote">远程主机</string>
     <string name="space_tool_remote_caption">已保存的主机与远程桌面会话。</string>
+    <string name="space_edit_office_copy">编辑 Office 副本</string>
+    <string name="space_edit_office_copy_caption">在独立副本中编辑，另存时选择位置。原件保持不变。</string>
 </resources>

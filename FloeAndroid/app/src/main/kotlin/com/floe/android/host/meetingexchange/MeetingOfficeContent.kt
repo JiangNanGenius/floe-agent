@@ -28,6 +28,10 @@ internal object MeetingOfficeContent {
         val segments = snapshot.segments.filter { it.text.isNotBlank() }
         val result = ArrayList<MeetingOfficeParagraph>()
         result += MeetingOfficeParagraph(title, MeetingOfficeParagraphStyle.TITLE)
+        if (snapshot.notesOnly) {
+            notes.lineSequence().forEach { result += MeetingOfficeParagraph(it, MeetingOfficeParagraphStyle.BODY) }
+            return result
+        }
         result += MeetingOfficeParagraph(
             "${labels.created}: ${MeetingExportFormatter.formatTimestamp(snapshot.createdAtMillis, zoneId)}",
             MeetingOfficeParagraphStyle.BODY,
