@@ -1923,12 +1923,15 @@ final class UnifiedMacSmoke {
         defer { pasteboard.releaseGlobally() }
         let largeDraft = String(repeating: "多行粘贴包含中文、emoji ✅ 和字母。\n", count: 18_000)
         content.layoutSubtreeIfNeeded()
+        var pasteInput = 0.0, pasteLayout = 0.0
         var pasteSeconds: Double?
         var pasteRetained = false
         if let editor = composer(in: content), pasteboard.setString(largeDraft, forType: .string) {
             let start = ContinuousClock.now
             let accepted = editor.readSelection(from: pasteboard, type: .string)
+            pasteInput = seconds(start.duration(to: .now))
             content.layoutSubtreeIfNeeded()
+            pasteLayout = seconds(start.duration(to: .now)) - pasteInput
             await Task.yield()
             pasteSeconds = seconds(start.duration(to: .now))
             pasteRetained = accepted && editor.string == largeDraft && drafts.text(for: historyID) == largeDraft
@@ -2093,7 +2096,7 @@ final class UnifiedMacSmoke {
                 "reopenedAndSwitched": switched, "editing": editing, "historyRows": loaded, "streamUpdates": textUpdates, "renderedUpdates": renderedUpdates,
                 "workspaceChangesDuringStream": workspaceChanges,
                 "mainProbeP95Seconds": sorted.isEmpty ? 0 : sorted[Int(Double(sorted.count - 1) * 0.95)],
-                "pasteRetained": pasteRetained, "pasteBytes": largeDraft.utf8.count,
+                "navigationTrace": agent.smokeNavigationTrace, "pasteInput": pasteInput, "pasteLayout": pasteLayout, "pasteRetained": pasteRetained, "pasteBytes": largeDraft.utf8.count,
                 "pasteSeconds": pasteSeconds ?? -1, "newTaskOpened": newTaskOpened, "newTaskSeconds": newTaskSeconds,
                 "draftIsolated": draftIsolated, "returnedToActiveStream": returnedToActiveStream,
                 "returnSeconds": returnSeconds, "independentRepliesSaved": bothSettled

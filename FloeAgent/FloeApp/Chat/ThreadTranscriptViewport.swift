@@ -78,13 +78,12 @@ struct ThreadTranscriptViewport<Rows: View>: View {
     let loadingEarlierMessages: Bool
     var maximumLineWidth: CGFloat? = nil
     #if FLOE_UNIFIED_MAC
-    var readingChanged: (([String]?) -> Void)? = nil
+    var hasEarlierActivityRows = true
     var readingAnchorChanged: ((ThreadTranscriptReadingAnchor?) -> Void)? = nil
     var readingRequest: ThreadTranscriptReadingRequest? = nil
     var readingCapture: ThreadTranscriptReadingCapture? = nil
     // Scroll geometry changes do not need to rebuild the entire timeline.
     private final class Visibility {
-        var rows: [String] = []
         var interacted = false
     }
     @State private var visibility = Visibility()
@@ -136,55 +135,24 @@ struct ThreadTranscriptViewport<Rows: View>: View {
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
                 .defaultScrollAnchor(latestFollow.followsLatest && !isUserScrolling && !searchIsActive ? .bottom : nil,
                                      for: .sizeChanges)
-                #if FLOE_UNIFIED_MAC
-                .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { ids in
-                    visibility.rows = ids
-                    if isUserScrolling && !latestFollow.followsLatest { readingChanged?(ids) }
-                }
-                #endif
                 .onScrollPhaseChange { old, phase in
-                    if phase == .interacting, old != .interacting { activityDemand &+= 1 }
-                    isUserScrolling = phase == .tracking || phase == .interacting || phase == .decelerating
-                    #if FLOE_UNIFIED_MAC
-                    if phase == .tracking || phase == .interacting {
-                        visibility.interacted = true
-                        tracker.userScrolled = true
-                        // Direct user input always wins over an in-flight restore.
-                        restoreGeneration &+= 1
-                    }
-                    if phase == .idle, visibility.interacted {
-                        visibility.interacted = false
-                        publishReadingAnchor()
-                    }
-                    #endif
-                    if phase == .idle { followLatest(with: proxy) }
+                    phaseChanged(from: old, to: phase, proxy: proxy)
                 }
                 .onScrollGeometryChange(for: ScrollMetrics.self) { geometry in
                     ScrollMetrics(offset: geometry.contentOffset.y,
                                   latestOffset: geometry.contentSize.height + geometry.contentInsets.bottom
                                     - geometry.containerSize.height)
                 } action: { old, new in
-                    var follow = latestFollow
-                    follow.observe(previousOffset: old.offset, offset: new.offset, bottomDistance: new.bottomDistance,
-                                   userScrolling: isUserScrolling)
-                    if follow != latestFollow { latestFollow = follow }
-                    showsReturnToLatest = latestFollow.isAwayFromLatest && !latestFollow.followsLatest
-                    // A queue panel or a larger composer can shrink the viewport
-                    // without changing the content height.
-                    if old.latestOffset != new.latestOffset { followLatest(with: proxy) }
-                    #if FLOE_UNIFIED_MAC
-                    tracker.offset = new.offset
-                    tracker.bottomDistance = new.bottomDistance
-                    if scrollPosition.isPositionedByUser {
-                        tracker.userScrolled = true
-                        scheduleSettledPublish()
-                    }
-                    #endif
+                    scrolled(from: old, to: new, proxy: proxy)
                 }
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
-                    viewportFrame = $0
                     #if FLOE_UNIFIED_MAC
+                    // Reading offsets need the current frame, but only earlier
+                    // event rows need to invalidate the layout on resize.
                     tracker.viewportFrame = $0
+                    if hasEarlierActivityRows { viewportFrame = $0 }
+                    #else
+                    viewportFrame = $0
                     #endif
                 }
 
@@ -195,7 +163,6 @@ struct ThreadTranscriptViewport<Rows: View>: View {
                         restoreGeneration &+= 1
                         tracker.userScrolled = false
                         readingAnchorChanged?(nil)
-                        readingChanged?(nil)
                         #endif
                         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.24)) {
                             proxy.scrollTo(latestAnchor, anchor: .bottom)
@@ -237,6 +204,9 @@ struct ThreadTranscriptViewport<Rows: View>: View {
                 showsReturnToLatest = true
             }
             #if FLOE_UNIFIED_MAC
+            .onChange(of: hasEarlierActivityRows) { _, needsFrame in
+                if needsFrame { viewportFrame = tracker.viewportFrame }
+            }
             .task(id: readingRequest) {
                 guard let readingRequest else { return }
                 restoreGeneration &+= 1
@@ -293,6 +263,52 @@ struct ThreadTranscriptViewport<Rows: View>: View {
         .accessibilityHint("chat.thread_detail_view.load_thirty_more_older_messages_each")
     }
 
+    private func phaseChanged(from old: ScrollPhase, to phase: ScrollPhase, proxy: ScrollViewProxy) {
+        if phase == .interacting, old != .interacting { activityDemand &+= 1 }
+        isUserScrolling = phase == .tracking || phase == .interacting || phase == .decelerating
+        #if FLOE_UNIFIED_MAC
+        if phase == .tracking || phase == .interacting {
+            visibility.interacted = true
+            tracker.userScrolled = true
+            // Direct user input always wins over an in-flight restore.
+            restoreGeneration &+= 1
+        }
+        if phase == .idle, visibility.interacted {
+            visibility.interacted = false
+            publishReadingAnchor()
+        }
+        if phase == .idle, old == .decelerating || old == .interacting {
+            followLatest(with: proxy)
+        }
+        #else
+        if phase == .idle { followLatest(with: proxy) }
+        #endif
+    }
+
+    private func scrolled(from old: ScrollMetrics, to new: ScrollMetrics, proxy: ScrollViewProxy) {
+        var follow = latestFollow
+        follow.observe(previousOffset: old.offset, offset: new.offset, bottomDistance: new.bottomDistance,
+                       userScrolling: isUserScrolling)
+        if follow != latestFollow { latestFollow = follow }
+        let show = follow.isAwayFromLatest && !follow.followsLatest
+        if show != showsReturnToLatest { showsReturnToLatest = show }
+        #if !FLOE_UNIFIED_MAC
+        // A queue panel or a larger composer can shrink the viewport
+        // without changing the content height.
+        if old.latestOffset != new.latestOffset { followLatest(with: proxy) }
+        #else
+        // On Mac the sizeChanges anchor already tracks both text
+        // growth and composer resizing. A second scrollTo here
+        // would request layout again for every emitted paragraph.
+        tracker.offset = new.offset
+        tracker.bottomDistance = new.bottomDistance
+        if scrollPosition.isPositionedByUser {
+            tracker.userScrolled = true
+            scheduleSettledPublish()
+        }
+        #endif
+    }
+
     private func followLatest(with proxy: ScrollViewProxy) {
         guard ready, latestFollow.followsLatest, !isUserScrolling, !searchIsActive else { return }
         proxy.scrollTo(latestAnchor, anchor: .bottom)
@@ -300,7 +316,7 @@ struct ThreadTranscriptViewport<Rows: View>: View {
 
     private func makeLayout() -> ThreadTranscriptLayout {
         #if FLOE_UNIFIED_MAC
-        return ThreadTranscriptLayout(viewportFrame: viewportFrame,
+        return ThreadTranscriptLayout(viewportFrame: hasEarlierActivityRows ? viewportFrame : .zero,
                                       earlierActivityDemand: activityDemand,
                                       readingRowFrame: readingRowFrameHandler)
         #else
@@ -318,7 +334,6 @@ struct ThreadTranscriptViewport<Rows: View>: View {
     private func publishReadingAnchor() {
         let anchor = tracker.currentAnchor(followingLatest: latestFollow.followsLatest)
         readingAnchorChanged?(anchor)
-        readingChanged?(anchor == nil ? nil : visibility.rows)
     }
 
     private func scheduleSettledPublish() {

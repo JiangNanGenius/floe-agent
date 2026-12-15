@@ -127,7 +127,9 @@ struct MacComposerTextInput: View {
                 guard shouldChangeText(in: range, replacementString: text) else { return false }
                 // Keep the normal undo transaction but avoid rich paste conversion
                 // and forced scroll/layout of every intervening paragraph.
+                storage.beginEditing()
                 storage.replaceCharacters(in: range, with: text)
+                storage.endEditing()
                 setSelectedRange(NSRange(location: range.location + (text as NSString).length, length: 0))
                 didChangeText()
                 return true

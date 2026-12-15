@@ -63,6 +63,7 @@ actor GlobalSourceMemoryService {
     }
     #if FLOE_MAC_SOURCE_INDEX
     // The Mac host owns a single cancellable task; no second scheduler in Bridge.
+    nonisolated let pacer = MacSourceWorkPacer()
     private(set) var passFailed = false
     func refreshMacIndex() async throws {
         try await prepareIfNeeded()
@@ -87,9 +88,15 @@ actor GlobalSourceMemoryService {
                 do {
                     repeat {
                         try Task.checkCancellation()
+                        #if FLOE_MAC_SOURCE_INDEX
+                        try await pacer.checkpoint()
+                        #endif
                         let page = try await provider.inventory(cursor: cursor, limit: 64)
                         unavailableOwners.formUnion(page.unavailableOwners)
-                        for descriptor in page.sources {
+                        for (position, descriptor) in page.sources.enumerated() {
+                            #if FLOE_MAC_SOURCE_INDEX
+                            if position > 0 && position.isMultiple(of: 8) { try await pacer.checkpoint() }
+                            #endif
                             try Task.checkCancellation()
                             guard descriptor.providerID == provider.id, !descriptor.id.isEmpty, !descriptor.ownerID.isEmpty else { continue }
                             if try await index.isExcluded(descriptor.id) { _ = try await index.touch(descriptor, token: token); continue }
@@ -105,6 +112,9 @@ actor GlobalSourceMemoryService {
                                 if let embedding {
                                     for i in chunks.indices {
                                         try Task.checkCancellation()
+                                        #if FLOE_MAC_SOURCE_INDEX
+                                        if i > 0 && i.isMultiple(of: 8) { try await pacer.checkpoint() }
+                                        #endif
                                         if let vector = try? await embedding.embedding(for: chunks[i].text), !vector.isEmpty {
                                             chunks[i].vector = vector; chunks[i].vectorModel = embedding.modelIdentifier; chunks[i].vectorRevision = embedding.modelRevision
                                         }
