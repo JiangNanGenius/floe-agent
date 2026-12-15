@@ -32,6 +32,17 @@ class BalanceProtocolTest {
     }
 
     @Test
+    fun resetUsesMillisecondsForSecondsAndRejectsOverflow() {
+        fun at(time: String) = parse(BalanceMethod.kimiCode,
+            """{"limits":[{"limit":10,"remaining":5,"resetTime":$time}]}""").single().resetAt
+        assertEquals(1800000000123L, at("1800000000.123"))
+        assertEquals(at("1800000000.123"), at("1800000000123"))
+        assertEquals(253402300799999L, at("253402300799999"))
+        assertNull(at("253402300800000"))
+        assertNull(at("99999999999999999999"))
+    }
+
+    @Test
     fun enumMembersAndAuthorizationMatchSwiftContract() {
         assertEquals(
             listOf(

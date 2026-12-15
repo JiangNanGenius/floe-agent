@@ -383,7 +383,7 @@ private val SECONDS_PER_DAY = BigDecimal(86_400)
 private val MAX_WINDOW_HOURS = BigDecimal(168)
 private val MILLIS_THRESHOLD = BigDecimal("1000000000000")
 private val MAX_RESET_SECONDS = BigDecimal("253402300800")
-private val MAX_RESET_MILLIS = MAX_RESET_SECONDS.multiply(MILLIS_THRESHOLD)
+private val MAX_RESET_MILLIS = MAX_RESET_SECONDS.movePointRight(3)
 
 private val DEEPSEEK_PATHS = setOf("", "v1", "anthropic", "beta")
 private val MOONSHOT_PATHS = setOf("", "v1", "anthropic")
@@ -409,7 +409,6 @@ private val MINIMAX_GROUPS = mapOf(
 
 private val json = Json {
     isLenient = false
-    allowTrailingComma = false
 }
 
 private val numberPattern = Regex("^-?[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]{1,3})?$")
@@ -565,7 +564,7 @@ private fun reset(value: JsonElement?): Long? {
             return numeric.setScale(0, RoundingMode.DOWN).toLong()
         }
         if (numeric <= ZERO || numeric >= MAX_RESET_SECONDS) return null
-        return numeric.multiply(MILLIS_THRESHOLD).setScale(0, RoundingMode.DOWN).toLong()
+        return numeric.movePointRight(3).setScale(0, RoundingMode.DOWN).toLong()
     }
     val text = string(value)?.takeIf { it.length <= 64 } ?: return null
     return try {
