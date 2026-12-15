@@ -2,6 +2,17 @@
 <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
   <channel>
     <item>
+      <title>Floe Agent 1.11.37</title>
+      <pubDate>Tue, 15 Dec 2026 15:38:05 +0000</pubDate>
+      <link>https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.37</link>
+      <sparkle:version>67</sparkle:version>
+      <sparkle:shortVersionString>1.11.37</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+      <description>新增 Office 副本编辑、消息朗读、所选任务批量管理，改进模型设置和文件索引。 Review Office copies, listen to replies and manage selected tasks. Includes model and indexing improvements.</description>
+      <enclosure url="https://github.com/JiangNanGenius/floe-agent/releases/download/floe-mac-v1.11.37/Floe-Agent-1.11.37.dmg" length="71565294" type="application/octet-stream" sparkle:edSignature="DCDazX0vTIvvhS1Amgxd4LNn0s873sgGSpkcZi3wmN58t6FQGRaSp02Z8Rl7QYwVDo7wR3cCFGqk8lceAK5GCw==" />
+    </item>
+    <item>
       <title>Floe Agent 1.11.36</title>
       <pubDate>Tue, 15 Dec 2026 11:59:28 +0000</pubDate>
       <link>https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.36</link>
