@@ -117,6 +117,17 @@ internal class DevicePeerPathRecovery(
         }
     }
 
+    /** Refresh only already-authenticated paths, never poll failed/offline peers. */
+    fun maintain(gen: Long, sharing: Set<String>) {
+        synchronized(lock) {
+            if (generation != gen || passJob != null || sharing.isEmpty()) return
+            val warm = sharing.filterTo(mutableSetOf()) { recoveredAt[it] == triggerSequence }
+            if (warm.isEmpty()) return
+            warm.forEach { recoveredAt.remove(it) }
+            scheduleLocked(0, fullPass = false, only = warm)
+        }
+    }
+
     /** Cancels any queued or in-flight probe for one removed or preempted peer. */
     fun cancelPeer(peerId: String) {
         val job = synchronized(lock) {
@@ -147,7 +158,7 @@ internal class DevicePeerPathRecovery(
         idle.first { it }
     }
 
-    private fun scheduleLocked(delayMillis: Long, fullPass: Boolean) {
+    private fun scheduleLocked(delayMillis: Long, fullPass: Boolean, only: Set<String>? = null) {
         val activeGeneration = generation ?: return
         if (fullPass) {
             pendingFullPass = true
@@ -156,12 +167,12 @@ internal class DevicePeerPathRecovery(
         if (passJob?.isActive == true) return
         val jobId = ++passJobId
         idle.value = false
-        passJob = scope.launch(dispatcher) { runLoop(activeGeneration, jobId, delayMillis) }
+        passJob = scope.launch(dispatcher) { runLoop(activeGeneration, jobId, delayMillis, only) }
     }
 
-    private suspend fun runLoop(gen: Long, jobId: Long, firstDelayMillis: Long) {
+    private suspend fun runLoop(gen: Long, jobId: Long, firstDelayMillis: Long, only: Set<String>?) {
         val loopContext = currentCoroutineContext()
-        var retryPeers: Set<String>? = null
+        var retryPeers: Set<String>? = only
         var nextDelay = firstDelayMillis
         var retryIndex = 0
         try {

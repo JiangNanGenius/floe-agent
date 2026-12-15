@@ -458,6 +458,29 @@ class DevicePeerPathRecoveryTest {
     }
 
     @Test
+    fun idleMaintenanceOnlyRefreshesLiveSharedPathsAndStopsAfterFailure() = runBlocking {
+        val mac = AtomicInteger()
+        val ipad = AtomicInteger()
+        val recovery = DevicePeerPathRecovery(
+            scope = this, debounceMillis = 1L, retryDelaysMillis = emptyList(),
+            targets = { listOf(peer(macId), peer(ipadId)) },
+            probe = { _, target ->
+                if (target.endpointId == ipadId) ipad.incrementAndGet()
+                else if (mac.incrementAndGet() > 1) throw DeviceHistorySyncException(DeviceHistorySyncError.DISCONNECTED)
+            },
+        )
+        recovery.start(1L)
+        recovery.awaitIdle()
+        recovery.maintain(1L, setOf(macId))
+        recovery.awaitIdle()
+        recovery.maintain(1L, setOf(macId))
+        recovery.awaitIdle()
+        assertEquals(2, mac.get())
+        assertEquals(1, ipad.get())
+        recovery.stop()
+    }
+
+    @Test
     fun transientFailuresRetryWithBoundWhilePermanentFailuresWaitForExplicitTrigger() = runBlocking {
         withTimeout(5_000L) {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

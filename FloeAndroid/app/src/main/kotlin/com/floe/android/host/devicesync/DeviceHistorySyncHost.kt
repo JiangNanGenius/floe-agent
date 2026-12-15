@@ -201,6 +201,7 @@ internal class DeviceHistorySyncHost(
     /** Peer currently serving an interactive fetch/receive; background probes skip it. */
     private val interactivePeerLock = Any()
     private var interactivePeer: String? = null
+    private var directPathJob: Job? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     @Volatile private var networkLostSinceProbe = false
     @Volatile private var lastNetworkHosts: Set<String>? = null
@@ -909,6 +910,8 @@ internal class DeviceHistorySyncHost(
     }
 
     private suspend fun stop() {
+        directPathJob?.cancel()
+        directPathJob = null
         peerRecovery.stop()
         unregisterNetworkCallback()
         val previous = active
@@ -1098,6 +1101,21 @@ internal class DeviceHistorySyncHost(
     private fun startPeerPathRecovery(current: Active) {
         peerRecovery.start(current.generation)
         registerNetworkCallback(current)
+        if (!current.usesRelay) {
+            // The emulator and some routers expire idle UDP mappings. Keep only
+            // proven, explicitly shared direct routes warm while Floe is visible.
+            directPathJob = scope.launch(Dispatchers.IO) {
+                while (isActive && active === current) {
+                    delay(25_000L)
+                    if (active !== current || requestedEpoch.get() != current.epoch) break
+                    if (!(context as com.floe.android.FloeApplication).isActivityInForeground()) continue
+                    val paired = preferences?.takeIf { it.enabled }?.peers ?: break
+                    peerRecovery.maintain(current.generation, paired.filter {
+                        it.sharedConversations.isNotEmpty()
+                    }.mapTo(mutableSetOf()) { it.id })
+                }
+            }
+        }
     }
 
     /**
