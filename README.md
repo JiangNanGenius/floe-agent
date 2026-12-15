@@ -30,7 +30,7 @@ Choose a build for your device in the [release centre](https://www.floe-agent.co
 | --- | --- | --- |
 | **Floe Agent · iOS / iPadOS** | [App Store](https://apps.apple.com/app/id6801209053) · [Apply for TestFlight](https://www.floe-agent.com/en?utm_source=github&utm_medium=referral&utm_campaign=beta_readme_en#beta) · [GitHub IPA releases](https://www.floe-agent.com/en/releases?platform=ios&utm_source=github&utm_medium=referral&utm_campaign=readme_en) | iOS/iPadOS 26+. App Store availability follows your storefront; TestFlight availability follows your test group. GitHub IPAs require your own signing. |
 | **Floe Agent · Android** | [Download the Full APK](https://www.floe-agent.com/en/releases?platform=android&utm_source=github&utm_medium=referral&utm_campaign=readme_en) · [Setup guide](docs/ANDROID_GUIDE.md) | Android 9+ ARM64, independently distributed. Check the selected release's prerelease status and installation requirements. |
-| **Floe Agent · Mac** | [Download for Mac](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.37) | Apple silicon, macOS 15+. Existing Floe Bridge users can choose **Check for Updates**. |
+| **Floe Agent · Mac** | [Download for Mac](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.38) | Apple silicon, macOS 15+. Existing Floe Bridge users can choose **Check for Updates**. |
 
 App Store, TestFlight and GitHub releases update independently. Use the selected release notes and [dated channel status](docs/CURRENT_STATUS.md) to choose a build; publication on GitHub does not establish availability in an Apple channel.
 
