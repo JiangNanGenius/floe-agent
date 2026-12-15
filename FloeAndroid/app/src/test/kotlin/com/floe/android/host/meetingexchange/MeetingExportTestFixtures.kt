@@ -102,6 +102,21 @@ internal object MeetingExportTestFixtures {
                 readMeeting = { detail },
                 labels = LABELS,
                 zoneId = UTC,
+                renderDocument = { snapshot, kind ->
+                    if (kind == MeetingExportFormat.PDF) {
+                        // Picker metadata tests run on the JVM without android.graphics.pdf.
+                        val bytes = "%PDF-1.4\n%%EOF".toByteArray()
+                        MeetingExportDocument(
+                            meetingId = snapshot.meetingId, meetingRevision = snapshot.revision,
+                            notesRevision = snapshot.notesRevision, title = snapshot.title, format = kind,
+                            suggestedFileName = MeetingExportFormatter.fileName(
+                                snapshot.title, snapshot.createdAtMillis, kind, LABELS, UTC,
+                            ),
+                            text = "", binary = bytes, byteCount = bytes.size.toLong(),
+                            hasNotes = snapshot.notes.isNotBlank(), hasTranscript = snapshot.segments.isNotEmpty(),
+                        )
+                    } else MeetingDocumentExport.render(snapshot, kind, LABELS, UTC)
+                },
             ).prepare(detail.id, format)
         }
         check(result is MeetingExportPreparationResult.Ready) { "preparation failed" }

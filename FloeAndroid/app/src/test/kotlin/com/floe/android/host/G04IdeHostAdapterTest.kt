@@ -243,7 +243,7 @@ class G04IdeHostAdapterTest {
                     ?: return """{"version":3,"requestID":${str(correlation)},"ok":false,""" +
                         """"error":"effectReceiptNotFound","correlationID":${str(correlation)}}"""
                 val frame = if (entry.first != null) {
-                    """{"sequence":1,"kind":"accepted","value":${entry.second}}"""
+                    """{"sequence":1,"kind":"accepted","value":${entry.first}}"""
                 } else {
                     """{"sequence":1,"kind":"rejected","code":${str(entry.second)},"detail":[]}"""
                 }
@@ -331,6 +331,9 @@ class G04IdeHostAdapterTest {
             script.seed(path, text)
             presenter.openFile(path)
             settle()
+            check(presenter.state.value.tabs.any { it.descriptor.relativePath == path }) {
+                "Missing tab for $path, ops=${script.ops}, response=${recorder.replies.lastOrNull()?.outcome}"
+            }
             return presenter.state.value.tabs.single { it.descriptor.relativePath == path }.descriptor
                 .let { IdeDocumentKey(taskId, workspaceId, it.documentId) }
         }
@@ -531,6 +534,7 @@ class G04IdeHostAdapterTest {
         builder.isTemporary = true
         assertNull(workspaceWritebackSignal(builder.build()))
         builder.isTemporary = false
+        builder.selectedRunId = run
 
         builder.applyRunEvent(frame(1, "status", """{"state":"executingTool"}"""))
         builder.applyRunEvent(frame(2, "toolResult",
