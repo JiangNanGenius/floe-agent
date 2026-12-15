@@ -488,6 +488,35 @@ class DeviceHistorySyncTest {
         }
     }
 
+    @Test
+    fun probeWarmsAuthenticatedRouteWithOffersOnlyAndNoHistoryExport() = runBlocking {
+        val taskID = UUID.fromString("70a79f52-6fa4-4b52-9d0c-1c4a9b1d2e3f")
+        var offersCalls = 0
+        var exportCalls = 0
+        val source = object : DeviceHistorySource {
+            override suspend fun offers(allowed: Set<UUID>): List<DeviceHistoryOffer> {
+                offersCalls += 1
+                return if (taskID in allowed) listOf(DeviceHistoryOffer(taskID, "唤醒")) else emptyList()
+            }
+            override suspend fun export(taskId: UUID, version: Int): ByteArray {
+                exportCalls += 1
+                return byteArrayOf(1, 2, 3)
+            }
+        }
+        withSyncPair(source, sharedWithClient = setOf(taskID)) { serverSync, clientSync, serverLink, clientLink ->
+            // Server observes an authenticated incoming offers request from the
+            // paired client without any prepare/chunk/workspace read.
+            clientSync.probe(loopbackAddress(serverLink))
+            assertEquals(1, offersCalls)
+            assertEquals(0, exportCalls)
+            // Reverse probe: client serves offers to the already-trusted server ID.
+            clientSync.replaceShares(mapOf(serverLink.address().endpointId to setOf(taskID)))
+            serverSync.probe(loopbackAddress(clientLink))
+            assertEquals(2, offersCalls)
+            assertEquals(0, exportCalls)
+        }
+    }
+
     // MARK: - v1 paging over loopback
 
     @Test

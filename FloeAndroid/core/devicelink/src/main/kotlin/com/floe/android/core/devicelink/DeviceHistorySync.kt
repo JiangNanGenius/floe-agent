@@ -375,6 +375,21 @@ class DeviceHistorySync(
     suspend fun catalog(peer: FloeDeviceLinkAddress): DeviceHistoryCatalog =
         withConnection(peer) { connection -> catalog(connection) }
 
+    /**
+     * Proactively establishes an authenticated path to an already-paired peer
+     * by running the existing v1 `offers` exchange on a short-lived connection.
+     *
+     * Hosts call this after a restart or network change so LAN/NAT route state
+     * is warm (and any same-identity hint refresh is reported through
+     * [onPeerAddressResolved]) before the peer dials back. It never prepares,
+     * reads or imports history, attachments or workspace files, never alters
+     * shares or workspace consents, and leaves the wire contract unchanged.
+     * Callers own the timeout budget (see `withTimeout`).
+     */
+    suspend fun probe(peer: FloeDeviceLinkAddress) {
+        catalog(peer)
+    }
+
     private suspend fun catalog(connection: FloeDeviceLinkConnection): DeviceHistoryCatalog {
         val reply = request(SyncRequest(Operation.OFFERS), connection)
         return DeviceHistoryCatalog(
@@ -669,7 +684,9 @@ class DeviceHistorySync(
             target = refreshed
             link.connect(target)
         }
-        if (!stopped && target != peer && target.directAddresses.isNotEmpty()) {
+        if (!stopped && target != peer &&
+            (target.directAddresses.isNotEmpty() || target.relayUrl != null)
+        ) {
             runCatching { onPeerAddressResolved?.invoke(target) }
         }
         return connection

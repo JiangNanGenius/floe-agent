@@ -2,6 +2,9 @@
 package com.floe.android.host.devicesync
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import com.floe.android.core.devicelink.DeviceHistoryAttachmentSource
 import com.floe.android.core.devicelink.DeviceHistoryCatalog
 import com.floe.android.core.devicelink.DeviceHistoryOffer
@@ -11,6 +14,7 @@ import com.floe.android.core.devicelink.DeviceHistoryPairingTicket
 import com.floe.android.core.devicelink.DeviceHistorySync
 import com.floe.android.core.devicelink.DeviceHistorySyncError
 import com.floe.android.core.devicelink.DeviceHistorySyncException
+import com.floe.android.core.devicelink.DeviceLinkAddressRecovery
 import com.floe.android.core.devicelink.DeviceWorkspaceConvergence
 import com.floe.android.core.devicelink.DeviceWorkspaceReceipt
 import com.floe.android.core.devicelink.FloeDeviceLink
@@ -184,16 +188,75 @@ internal class DeviceHistorySyncHost(
 
     private data class Active(
         val epoch: Long,
+        val generation: Long,
         val link: FloeDeviceLink,
         val sync: DeviceHistorySync,
         val usesRelay: Boolean,
     )
-    private var preferences: DeviceHistoryPreferences? = null
-    private var active: Active? = null
+    @Volatile private var preferences: DeviceHistoryPreferences? = null
+    @Volatile private var active: Active? = null
+    @Volatile private var generation = 0L
+    /** Serializes AtomicFile writes with background same-identity hint persistence. */
+    private val preferenceWriteLock = Any()
+    /** Peer currently serving an interactive fetch/receive; background probes skip it. */
+    private val interactivePeerLock = Any()
+    private var interactivePeer: String? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var networkLostSinceProbe = false
+    @Volatile private var lastNetworkHosts: Set<String>? = null
     /** Ledger of the in-flight receive; only touched under [serial]. */
     private var receiveTracker: DeviceHistoryReceiveTracker? = null
     /** Closed on every stop; one attachment ticket cache per serving build. */
     private var attachmentSession: AttachmentTicketSession? = null
+
+    /**
+     * Proactively dials paired peers (v1 `offers` only) after restart or a
+     * network change so remote peers can pull back immediately without a
+     * relay. Never imports, mutates grants or blocks the interactive mutex.
+     */
+    private val peerRecovery = DevicePeerPathRecovery(
+        scope = scope,
+        dispatcher = Dispatchers.IO,
+        targets = { targetGeneration ->
+            val current = active
+            val config = preferences
+            if (current == null || current.generation != targetGeneration ||
+                config == null || !config.enabled || requestedEpoch.get() != current.epoch
+            ) {
+                emptyList()
+            } else {
+                config.peers.map { it.address }
+            }
+        },
+        isPeerBusy = { peerId ->
+            synchronized(interactivePeerLock) { interactivePeer == peerId }
+        },
+        probe = { targetGeneration, savedAddress ->
+            val current = active
+            val config = preferences
+            if (current == null || current.generation != targetGeneration ||
+                requestedEpoch.get() != current.epoch
+            ) {
+                throw CancellationException("Device sync generation retired")
+            }
+            if (!config.enabled) {
+                throw CancellationException("Device sync disabled")
+            }
+            // Never fall back to the pass snapshot when the peer was removed
+            // after the snapshot was taken: a revoked pairing is not dialed and
+            // is never reported as a reached path.
+            val latest = config.peers.firstOrNull { it.id == savedAddress.endpointId }?.address
+                ?: throw DeviceHistorySyncException(DeviceHistorySyncError.NOT_SHARED)
+            current.sync.probe(latest)
+        },
+        onPass = { pass ->
+            android.util.Log.i(
+                "FloeDeviceSync",
+                "pathRecovery attempted=${pass.attempted} reached=${pass.reached} " +
+                    "transient=${pass.transientFailures} skipped=${pass.skipped} retry=${pass.willRetry}",
+            )
+        },
+    )
 
     fun storeChanged(epoch: Long?) {
         val target = epoch?.takeIf { it > 0 } ?: 0L
@@ -266,6 +329,7 @@ internal class DeviceHistorySyncHost(
         scope.launch(Dispatchers.IO) {
             try {
                 readAddress(current)
+                if (active === current) peerRecovery.trigger(current.generation)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -306,7 +370,9 @@ internal class DeviceHistorySyncHost(
         }
         if (connectAfter) {
             val peer = requiredPeer(peerId)
-            val catalog = withTimeout(FETCH_TIMEOUT_MILLIS) { current.sync.catalog(peer.address) }
+            val catalog = withInteractivePeer(peerId) {
+                withTimeout(FETCH_TIMEOUT_MILLIS) { current.sync.catalog(peer.address) }
+            }
             ensureEpoch(current.epoch)
             mutable.update {
                 if (it.viewedPeer == peerId) it.copy(
@@ -331,9 +397,11 @@ internal class DeviceHistorySyncHost(
                 label, ticket.address, saved?.sharedConversations.orEmpty(),
                 saved?.workspaceShares.orEmpty(), saved?.workspaceSyncVersions.orEmpty(),
             ))
+        active?.let { peerRecovery.trigger(it.generation) }
     }
 
     fun remove(peerId: String) = run {
+        peerRecovery.cancelPeer(peerId)
         val previous = requirePreferences()
         replacePeers(previous, previous.peers.filterNot { it.id == peerId })
         workspaces.forget(peerId)
@@ -428,7 +496,9 @@ internal class DeviceHistorySyncHost(
             } else it
         }
         val target = peer.address
-        val catalog = withTimeout(FETCH_TIMEOUT_MILLIS) { current.sync.catalog(target) }
+        val catalog = withInteractivePeer(peerId) {
+            withTimeout(FETCH_TIMEOUT_MILLIS) { current.sync.catalog(target) }
+        }
         ensureEpoch(current.epoch)
         mutable.update {
             if (it.viewedPeer == peerId) it.copy(
@@ -437,6 +507,20 @@ internal class DeviceHistorySyncHost(
                 remoteAttachmentTransfer = catalog.attachmentTransfer,
                 status = DeviceHistoryStatus.READY,
             ) else it
+        }
+    }
+
+    private suspend fun <T> withInteractivePeer(peerId: String, block: suspend () -> T): T {
+        synchronized(interactivePeerLock) { interactivePeer = peerId }
+        // Preempt any background probe to the same peer so the user's tap
+        // never waits on or duplicates an automatic dial.
+        peerRecovery.cancelPeer(peerId)
+        return try {
+            block()
+        } finally {
+            synchronized(interactivePeerLock) {
+                if (interactivePeer == peerId) interactivePeer = null
+            }
         }
     }
 
@@ -468,48 +552,50 @@ internal class DeviceHistorySyncHost(
             publish(it)
         }
         val target = peer.address
-        workspaceSyncStep("session") {
-            current.sync.receiveFrom(target) { session ->
-                val catalog = remoteCatalog(selection, peerId)
-                val typedHistory = AndroidHostScopeContract.importsAttachments(
-                    authority(current.epoch), includeWorkspace, catalog, taskId,
-                )
-                val version = if (typedHistory) 2 else 1
-                // A prior text-only cursor must not skip old attachment-bearing
-                // messages when the user first opts into files.
-                val cursorPeer = AndroidHostScopeContract.cursorPeer(peer.id, typedHistory)
-                workspaceSyncStep("history") {
-                    receiveHistory(current, tracker, peer, taskId, selection.remoteHistoryPages, session, version, cursorPeer)
-                }
-                if (typedHistory) {
-                    tracker.beginAttachments()
-                    publish(tracker)
-                    workspaceSyncStep("attachments") {
-                        receiveAttachments(current, tracker, taskId, session)
+        withInteractivePeer(peerId) {
+            workspaceSyncStep("session") {
+                current.sync.receiveFrom(target) { session ->
+                    val catalog = remoteCatalog(selection, peerId)
+                    val typedHistory = AndroidHostScopeContract.importsAttachments(
+                        authority(current.epoch), includeWorkspace, catalog, taskId,
+                    )
+                    val version = if (typedHistory) 2 else 1
+                    // A prior text-only cursor must not skip old attachment-bearing
+                    // messages when the user first opts into files.
+                    val cursorPeer = AndroidHostScopeContract.cursorPeer(peer.id, typedHistory)
+                    workspaceSyncStep("history") {
+                        receiveHistory(current, tracker, peer, taskId, selection.remoteHistoryPages, session, version, cursorPeer)
                     }
-                }
-                if (includeWorkspace) {
-                    tracker.beginWorkspace()
-                    publish(tracker)
+                    if (typedHistory) {
+                        tracker.beginAttachments()
+                        publish(tracker)
+                        workspaceSyncStep("attachments") {
+                            receiveAttachments(current, tracker, taskId, session)
+                        }
+                    }
+                    if (includeWorkspace) {
+                        tracker.beginWorkspace()
+                        publish(tracker)
+                        ensureEpoch(current.epoch)
+                        val convergence = if (AndroidHostScopeContract.convergesWorkspace(
+                                authority(current.epoch), peer, taskId, offer,
+                            )
+                        ) {
+                            DeviceWorkspaceConvergence.V2
+                        } else {
+                            DeviceWorkspaceConvergence.V1
+                        }
+                        val receiver = workspaceSyncStep("bind") { workspaces.receiver(current.epoch, peer.id, taskId) }
+                        val receipt = receiver.use {
+                            workspaceSyncStep("transfer") { session.workspace(taskId, it, convergence) }
+                        }
+                        ensureEpoch(current.epoch)
+                        tracker.recordWorkspace(receipt)
+                        publish(tracker)
+                    }
                     ensureEpoch(current.epoch)
-                    val convergence = if (AndroidHostScopeContract.convergesWorkspace(
-                            authority(current.epoch), peer, taskId, offer,
-                        )
-                    ) {
-                        DeviceWorkspaceConvergence.V2
-                    } else {
-                        DeviceWorkspaceConvergence.V1
-                    }
-                    val receiver = workspaceSyncStep("bind") { workspaces.receiver(current.epoch, peer.id, taskId) }
-                    val receipt = receiver.use {
-                        workspaceSyncStep("transfer") { session.workspace(taskId, it, convergence) }
-                    }
-                    ensureEpoch(current.epoch)
-                    tracker.recordWorkspace(receipt)
-                    publish(tracker)
+                    mutable.update { it.copy(status = tracker.completedStatus()) }
                 }
-                ensureEpoch(current.epoch)
-                mutable.update { it.copy(status = tracker.completedStatus()) }
             }
             val refreshed = try {
                 local.localOffers(current.epoch)
@@ -738,23 +824,28 @@ internal class DeviceHistorySyncHost(
     private fun requirePreferences() = preferences ?: throw DeviceHistoryLocalFailure(DeviceHistoryStatus.SETTINGS_FAILED)
 
     private fun reload() {
-        preferences = null
         try {
-            preferences = settings.read()
-            mutable.update { it.copy(preferences = requirePreferences()) }
+            val loaded = settings.read()
+            synchronized(preferenceWriteLock) {
+                preferences = loaded
+                mutable.update { it.copy(preferences = loaded) }
+            }
         } catch (_: Exception) {
+            synchronized(preferenceWriteLock) { preferences = null }
             throw DeviceHistoryLocalFailure(DeviceHistoryStatus.SETTINGS_FAILED)
         }
     }
 
     private fun save(value: DeviceHistoryPreferences) {
-        try {
-            settings.write(value)
-        } catch (_: Exception) {
-            throw DeviceHistoryLocalFailure(DeviceHistoryStatus.SETTINGS_FAILED)
+        synchronized(preferenceWriteLock) {
+            try {
+                settings.write(value)
+            } catch (_: Exception) {
+                throw DeviceHistoryLocalFailure(DeviceHistoryStatus.SETTINGS_FAILED)
+            }
+            preferences = value
+            mutable.update { it.copy(preferences = value) }
         }
-        preferences = value
-        mutable.update { it.copy(preferences = value) }
     }
 
     private suspend fun replacePeers(previous: DeviceHistoryPreferences, peers: List<DeviceHistoryPeer>) {
@@ -773,20 +864,42 @@ internal class DeviceHistorySyncHost(
     private fun requiredPeer(peerId: String): DeviceHistoryPeer =
         requireNotNull(requirePreferences().peers.firstOrNull { it.id == peerId })
 
-    /** Called only from serialized sync actions; never alters shares or workspace revisions. */
-    private fun persistRecoveredPeerAddress(epoch: Long, peerId: String, address: FloeDeviceLinkAddress) {
-        if (requestedEpoch.get() != epoch) return
-        val previous = preferences ?: return
-        val (next, result) = previous.refreshPeerAddress(peerId, address)
-        if (result != DevicePeerAddressRefresh.UPDATED) return
-        try {
-            settings.write(next)
-        } catch (_: Exception) {
-            // A live route still serves this pull even if persisting hints fails.
-            return
+    /**
+     * Persists only same-identity reachability hints from a live authenticated
+     * dial. Serialized with [save] so a concurrent disable, removal or rebind
+     * can never be overwritten by a late callback from a retired generation.
+     * Shares, workspace scopes and convergence consents are never altered.
+     */
+    private fun persistRecoveredPeerAddress(
+        epoch: Long,
+        sourceGeneration: Long,
+        source: DeviceHistorySync,
+        peerId: String,
+        address: FloeDeviceLinkAddress,
+    ) {
+        synchronized(preferenceWriteLock) {
+            val current = active ?: return
+            if (current.sync !== source || current.link.isClosed) return
+            val next = preferences.recoveredPeerAddressUpdate(
+                peerId = peerId,
+                next = address,
+                callbackEpoch = epoch,
+                callbackGeneration = sourceGeneration,
+                activeEpoch = current.epoch,
+                activeGeneration = current.generation,
+                requestedEpoch = requestedEpoch.get(),
+            ) ?: return
+            try {
+                settings.write(next)
+            } catch (_: Exception) {
+                // A live route still serves this pull even if persisting hints fails.
+                return
+            }
+            preferences = next
+            mutable.update { state ->
+                if (active === current && requestedEpoch.get() == epoch) state.copy(preferences = next) else state
+            }
         }
-        preferences = next
-        mutable.update { it.copy(preferences = next) }
     }
 
     private fun requireActive(): Active = checkNotNull(active).also { ensureEpoch(it.epoch) }
@@ -796,8 +909,12 @@ internal class DeviceHistorySyncHost(
     }
 
     private suspend fun stop() {
+        peerRecovery.stop()
+        unregisterNetworkCallback()
         val previous = active
         active = null
+        generation += 1
+        synchronized(interactivePeerLock) { interactivePeer = null }
         attachmentSession?.close()
         attachmentSession = null
         mutable.update { it.copy(
@@ -815,6 +932,7 @@ internal class DeviceHistorySyncHost(
             show(DeviceHistoryStatus.IDLE)
             return
         }
+        val boundGeneration = generation
         val identity = loadIdentity()
         val relay = config.customRelay?.let { FloeDeviceLinkRelay.Custom(it) }
             ?: if (config.publicRelay) FloeDeviceLinkRelay.PUBLIC_IROH else FloeDeviceLinkRelay.DISABLED
@@ -870,6 +988,7 @@ internal class DeviceHistorySyncHost(
                         session.read(taskId, attachmentId, offset, count)
                 }
             }
+            var syncOwner: DeviceHistorySync? = null
             val sync = DeviceHistorySync(
                 link,
                 config.shares(),
@@ -880,14 +999,18 @@ internal class DeviceHistorySyncHost(
                 config.workspaceVersions(),
                 workspaceProtocolVersion = 2,
                 onPeerAddressResolved = { recovered ->
-                    persistRecoveredPeerAddress(epoch, recovered.endpointId, recovered)
+                    syncOwner?.let { owner ->
+                        persistRecoveredPeerAddress(epoch, boundGeneration, owner, recovered.endpointId, recovered)
+                    }
                 },
             )
+            syncOwner = sync
             sync.start(scope)
-            val bound = Active(epoch, link, sync, relay != FloeDeviceLinkRelay.DISABLED)
+            val bound = Active(epoch, boundGeneration, link, sync, relay != FloeDeviceLinkRelay.DISABLED)
             active = bound
             show(DeviceHistoryStatus.READY)
             readAddress(bound)
+            if (active === bound) startPeerPathRecovery(bound)
         } catch (failure: Throwable) {
             if (active?.link === link) stop() else link.close()
             throw failure
@@ -971,6 +1094,72 @@ internal class DeviceHistorySyncHost(
             )
         }
     }
+
+    private fun startPeerPathRecovery(current: Active) {
+        peerRecovery.start(current.generation)
+        registerNetworkCallback(current)
+    }
+
+    /**
+     * Observes the OS default network while sync is active. Callbacks arrive
+     * on a binder thread and only update volatile flags / signal the
+     * non-blocking recovery coordinator; all dials run on [Dispatchers.IO].
+     * Routine signal/bandwidth capability updates with unchanged local IPs are
+     * ignored so they never turn into a dial loop.
+     */
+    private fun registerNetworkCallback(current: Active) {
+        if (networkCallback != null) return
+        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return
+        lastNetworkHosts = currentLocalHosts(current)
+        networkLostSinceProbe = false
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                networkLostSinceProbe = false
+                val live = active ?: return
+                lastNetworkHosts = currentLocalHosts(live)
+                peerRecovery.trigger(live.generation)
+            }
+
+            override fun onLost(network: Network) {
+                // Default-network loss means no replacement route is active;
+                // the next onAvailable/onCapabilitiesChanged re-establishes paths.
+                networkLostSinceProbe = true
+                lastNetworkHosts = emptySet()
+            }
+
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                if (!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) return
+                val live = active ?: return
+                val hosts = currentLocalHosts(live) ?: return
+                if (networkLostSinceProbe || hosts != lastNetworkHosts) {
+                    lastNetworkHosts = hosts
+                    networkLostSinceProbe = false
+                    peerRecovery.trigger(live.generation)
+                }
+            }
+        }
+        try {
+            manager.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+        } catch (_: Exception) {
+            // Network observation is best-effort; startup/manual recovery still runs.
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        val callback = networkCallback ?: return
+        networkCallback = null
+        lastNetworkHosts = null
+        networkLostSinceProbe = false
+        runCatching {
+            context.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(callback)
+        }
+    }
+
+    private fun currentLocalHosts(current: Active): Set<String>? = runCatching {
+        if (active !== current || current.link.isClosed) null
+        else DeviceLinkAddressRecovery.localHostKey(current.link.address().directAddresses)
+    }.getOrNull()
 
     private fun show(status: DeviceHistoryStatus) {
         mutable.update { it.copy(status = status) }
