@@ -38,6 +38,10 @@ struct MacCloudConfiguration {
     var entries: [MacCloudModelEntry] = []
     var preferences: ModelSelectionPreferences?
     var settings: [ApplicationSettingRecord] = []
+    /// Routing fields explicitly changed on this Mac (including clearing a
+    /// selection to nil). Untouched fields on a fresh Mac keep the merged
+    /// iCloud value instead of overwriting it with local defaults.
+    var modifiedPreferenceFields: Set<String> = []
 }
 
 struct MacCloudConfigurationExchange {
@@ -145,7 +149,8 @@ final class MacICloudModelSync {
                     }
                 }
                 if let preferences = requested.preferences {
-                    try await publishPreferences(preferences, configuration: configuration, engine: engine)
+                    try await publishPreferences(preferences, modifiedFields: requested.modifiedPreferenceFields,
+                                                 configuration: configuration, engine: engine)
                 }
                 for setting in requested.settings { try await engine.saveApplicationSetting(setting) }
                 try await engine.synchronize()
@@ -249,21 +254,92 @@ final class MacICloudModelSync {
         try await engine.saveProvider(provider, changedFields: ["secretRef"])
     }
 
-    private func publishPreferences(_ input: ModelSelectionPreferences, configuration: ModelConfigurationStore,
-                                    engine: ConfigSyncEngine) async throws {
-        let ids = Set(try await configuration.models().map(\.id))
+    private static let imageSlotFields: Set<String> = [
+        "sharedImageModelID", "imageGenerationModelID", "imageEditingModelID"
+    ]
+
+    private static let ownedUUIDFields: [(path: WritableKeyPath<ModelSelectionPreferences, UUID?>, field: String)] = [
+        (\.defaultAgentModelID, "defaultAgentModelID"),
+        (\.generalAuxiliaryLLMModelID, "generalAuxiliaryLLMModelID"),
+        (\.visionModelID, "visionModelID"),
+        (\.approvalModelID, "approvalModelID"),
+        (\.sharedImageModelID, "sharedImageModelID"),
+        (\.imageGenerationModelID, "imageGenerationModelID"),
+        (\.imageEditingModelID, "imageEditingModelID"),
+        (\.defaultVideoModelID, "defaultVideoModelID")
+    ]
+
+    private func isCompatible(_ model: ModelProfile, for field: String) -> Bool {
+        switch field {
+        case "defaultAgentModelID": model.supportsChatAgentSurface
+        case "generalAuxiliaryLLMModelID": model.supportsGeneralAuxiliaryLLM
+        case "visionModelID": model.supportsAuxiliaryVisionSurface
+        case "approvalModelID": model.supportsApprovalSurface
+        case "sharedImageModelID":
+            model.supportsImageGenerationSurface
+                && model.capabilities.contains(.imageGeneration)
+                && model.capabilities.contains(.imageEditing)
+        case "imageGenerationModelID":
+            model.supportsImageGenerationSurface && model.capabilities.contains(.imageGeneration)
+        case "imageEditingModelID":
+            model.supportsImageGenerationSurface && model.capabilities.contains(.imageEditing)
+        case "defaultVideoModelID": model.supportsVideoGenerationSurface
+        default: false
+        }
+    }
+
+    /// Internal (not private) so the offline smoke suite can verify the exact
+    /// SQLite validation and explicit-clear field timestamps without CloudKit.
+    func publishPreferences(_ input: ModelSelectionPreferences, modifiedFields: Set<String>,
+                            configuration: ModelConfigurationStore,
+                            engine: ConfigSyncEngine) async throws {
+        let modelsByID = Dictionary(uniqueKeysWithValues: try await configuration.models().map { ($0.id, $0) })
         var preferences = try await configuration.preferences()
         var changes = Set<String>()
+
+        func validIncoming(_ path: WritableKeyPath<ModelSelectionPreferences, UUID?>, _ field: String) -> UUID?? {
+            guard let id = input[keyPath: path] else { return .some(nil) }
+            guard let model = modelsByID[id], model.isEnabled, isCompatible(model, for: field) else { return nil }
+            return .some(id)
+        }
+
         func replace(_ path: WritableKeyPath<ModelSelectionPreferences, UUID?>, _ field: String) {
-            guard let id = input[keyPath: path], ids.contains(id), preferences[keyPath: path] != id else { return }
-            preferences[keyPath: path] = id
+            guard let resolved = validIncoming(path, field) else { return }
+            guard resolved != preferences[keyPath: path] else { return }
+            // A nil value is an explicit clear only when this Mac actually
+            // edited the field; untouched fresh-install defaults never clear
+            // an existing iCloud route.
+            guard resolved != nil || modifiedFields.contains(field) else { return }
+            preferences[keyPath: path] = resolved
             changes.insert(field)
         }
-        replace(\.defaultAgentModelID, "defaultAgentModelID")
-        replace(\.generalAuxiliaryLLMModelID, "generalAuxiliaryLLMModelID")
-        replace(\.visionModelID, "visionModelID")
-        replace(\.approvalModelID, "approvalModelID")
-        replace(\.defaultVideoModelID, "defaultVideoModelID")
+
+        for (path, field) in Self.ownedUUIDFields {
+            replace(path, field)
+        }
+
+        // Mode transitions own all three image slots together so the remote
+        // store never observes a half-switched shared/separate state.
+        if input.auxiliaryImageMode != preferences.auxiliaryImageMode,
+           modifiedFields.contains("auxiliaryImageMode") {
+            preferences.auxiliaryImageMode = input.auxiliaryImageMode
+            changes.insert("auxiliaryImageMode")
+            for (path, field) in Self.ownedUUIDFields where Self.imageSlotFields.contains(field) {
+                let resolved = validIncoming(path, field) ?? nil
+                if preferences[keyPath: path] != resolved {
+                    preferences[keyPath: path] = resolved
+                    changes.insert(field)
+                }
+            }
+        }
+
+        if input.autonomousImageRouting != preferences.autonomousImageRouting {
+            if input.autonomousImageRouting == true || modifiedFields.contains("autonomousImageRouting") {
+                preferences.autonomousImageRouting = input.autonomousImageRouting
+                changes.insert("autonomousImageRouting")
+            }
+        }
+
         guard !changes.isEmpty else { return }
         preferences.updatedAt = Date()
         preferences.syncRevision += 1

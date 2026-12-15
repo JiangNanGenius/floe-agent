@@ -27,9 +27,12 @@
 //      pages are served from a bounded, TTL-limited in-memory cache (with
 //      in-flight scan coalescing), never by re-walking `dropFirst(offset)`.
 //   6. Plain text/code is decoded strictly; PDF text layers run inside
-//      `PDFKitGate`; `.docx`/`.xlsx`/`.pptx` use `FloeDocuments`. Scanned PDFs,
-//      images, media, legacy Office and unknown formats are indexed by
-//      filename/title ONLY (`.needsTextExtraction`) — no OCR or guessed text.
+//      `PDFKitGate`; `.docx`/`.xlsx`/`.pptx` use `FloeDocuments`. Matching
+//      `PersonalOfficeDocument`, workbook cells are indexed ONLY with complete
+//      visible-sheet/row/column evidence and presentations index public slides
+//      ONLY (never speaker notes). Scanned PDFs, images, media, legacy Office
+//      and unknown formats are indexed by filename/title ONLY
+//      (`.needsTextExtraction`) — no OCR or guessed text.
 //   7. Moves, deletions, replacements, permission revocation and mid-read edits
 //      fail closed (`read` throws, `isAccessible` is false, failed workspace
 //      leases report `unavailableOwners` without implying owner deletion).
@@ -109,7 +112,10 @@ nonisolated struct MacIndexedWorkspaceObserver: Sendable {
 // MARK: - Path, exclusion and revision policy
 
 nonisolated enum MacWorkspaceSourcePolicy {
-    static let extractorRevision = "mac-native-text-1"
+    /// `mac-native-text-2` excludes hidden XLSX rows/columns/sheets and PPTX
+    /// speaker notes. Older `mac-native-text-1` revisions fail closed on read,
+    /// search re-verification and validation, and are re-extracted on refresh.
+    static let extractorRevision = "mac-native-text-2"
 
     /// Non-hidden build/dependency directories excluded in addition to every
     /// dot-directory (`.git`, `.build`, `.swiftpm`, `.ssh`, `.aws`, `.gnupg`,
@@ -688,6 +694,7 @@ nonisolated enum MacWorkspaceTextExtractor {
     /// Bounded OOXML extraction via FloeDocuments (`docx`/`xlsx`/`pptx`).
     /// `expectedSHA256` proves the package inspected by `OfficeDocumentService`
     /// is byte-for-byte the snapshot already read through the anchored fd.
+    /// Only fields with complete visibility evidence pass the same projection as the Office editor.
     static func officeText(
         url: URL,
         expectedSHA256: String,
@@ -700,9 +707,10 @@ nonisolated enum MacWorkspaceTextExtractor {
         guard document.sha256 == expectedSHA256, document.fields.count < 20_000 else {
             throw GlobalSourceJobError.sourceChanged
         }
+        let admitted = try FloeMacOfficeProjection.project(document, fileName: url.lastPathComponent).fields
         var parts: [String] = []
         var characters = 0
-        for field in document.fields {
+        for field in admitted {
             try budget.check()
             let value = field.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !value.isEmpty else { continue }
@@ -920,6 +928,8 @@ private actor MacWorkspaceScanCache {
 // MARK: - Provider
 
 nonisolated struct MacIndexedWorkspaceProvider: GlobalSourceProvider {
+    static let defaultID = "mac.indexed-workspaces.v1"
+
     nonisolated let id: String
     let workspaceIDs: @Sendable () async throws -> [UUID]
     let acquire: @Sendable (UUID) async throws -> GlobalWorkspaceReadLease
@@ -931,7 +941,7 @@ nonisolated struct MacIndexedWorkspaceProvider: GlobalSourceProvider {
         workspaceIDs: @escaping @Sendable () async throws -> [UUID],
         acquire: @escaping @Sendable (UUID) async throws -> GlobalWorkspaceReadLease,
         limits: MacIndexedWorkspaceProviderLimits = .init(),
-        id: String = "mac.indexed-workspaces.v1",
+        id: String = MacIndexedWorkspaceProvider.defaultID,
         observer: MacIndexedWorkspaceObserver? = nil
     ) {
         self.workspaceIDs = workspaceIDs

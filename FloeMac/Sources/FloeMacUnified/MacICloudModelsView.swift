@@ -16,6 +16,7 @@ struct MacICloudModelsView: View {
     @State private var confirmPublish = false
     @State private var message: LocalizedStringKey?
     @State private var accountGeneration = UUID()
+    @State private var syncTask: Task<Void, Never>?
 
     private var savedProvider: HostAgentProvider? {
         let models = workspace.providers.filter { $0.profile.id == providerID }
@@ -33,13 +34,20 @@ struct MacICloudModelsView: View {
                     .foregroundStyle(.secondary)
             } else {
                 List(entries) { entry in
+                    let installed = workspace.providers.contains { $0.model.id == entry.model.id }
                     HStack {
                         VStack(alignment: .leading) {
                             Text(verbatim: entry.model.displayName)
                             Text(verbatim: entry.providerName).font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Button("mac.icloud.addToMac") {
+                        if installed {
+                            Text(MacImageWorkbenchText.t("已添加", "Added"))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Button(installed
+                               ? MacImageWorkbenchText.t("更新到 Mac", "Update on Mac")
+                               : String(localized: "mac.icloud.addToMac")) {
                             guard workspace.importCloudModel(entry) else {
                                 message = "mac.icloud.importFailed"
                                 return
@@ -68,7 +76,14 @@ struct MacICloudModelsView: View {
         .frame(width: 520, height: 390)
         .interactiveDismissDisabled(busy)
         .onAppear { if !busy && !finished { synchronize() } }
+        .onDisappear {
+            syncTask?.cancel()
+            syncTask = nil
+        }
         .onReceive(NotificationCenter.default.publisher(for: .CKAccountChanged)) { _ in
+            syncTask?.cancel()
+            syncTask = nil
+            busy = false
             accountGeneration = UUID()
             entries = []
             finished = false
@@ -88,22 +103,29 @@ struct MacICloudModelsView: View {
         let generation = accountGeneration
         busy = true
         message = nil
-        Task {
-            defer { busy = false }
+        syncTask?.cancel()
+        syncTask = Task { @MainActor in
+            defer {
+                if generation == accountGeneration { busy = false }
+            }
             do {
                 let loaded = try await workspace.synchronizeCloudModels(publishingModelID: id)
+                try Task.checkCancellation()
                 guard generation == accountGeneration else { return }
                 entries = loaded
                 finished = true
                 if id != nil { message = "mac.icloud.published" }
+            } catch is CancellationError {
+                return
             } catch {
-                guard generation == accountGeneration else { return }
+                guard generation == accountGeneration, !Task.isCancelled else { return }
                 switch error as? MacICloudModelError {
                 case .setupRequired: message = "mac.icloud.setupRequired"
                 case .signInRequired: message = "mac.icloud.signIn"
                 case .accountChanged: message = "mac.icloud.accountChanged"
                 case .invalidProvider: message = "mac.icloud.providerConflict"
                 case .uploadPending: message = "mac.icloud.uploadPending"
+                case .credentialAccessUnavailable: message = "mac.icloud.credentialsUnavailable"
                 default: message = "mac.icloud.unavailable"
                 }
             }

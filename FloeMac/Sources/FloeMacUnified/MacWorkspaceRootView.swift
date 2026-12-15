@@ -38,6 +38,14 @@ private struct MacTaskSchedulePresentation: Identifiable {
     let projectID: UUID?
 }
 
+/// A navigation request held while the user decides what to do with an
+/// unsent RAM-only temporary chat draft.
+private enum PendingTemporaryExit {
+    case destination(MacWorkspaceDestination?)
+    case newTask(UUID?)
+    case openTask(UUID)
+}
+
 struct MacTaskConnectionPresentation: Identifiable {
     let owner: MacTaskRemoteConnectionsOwner
     let catalog: MacRemoteConnectionsCatalog
@@ -82,14 +90,29 @@ struct MacWorkspaceRootView: View {
     @AppStorage("floe.mac.workspace.spaceFilesRoot") private var spaceFilesRootRaw = ""
 
     @State private var selectedDestination: MacWorkspaceDestination? = .newTask(nil)
+    @State private var pendingTemporaryExit: PendingTemporaryExit?
+    @State private var confirmsTemporaryExit = false
+    @State private var allowsTemporaryExit = false
     private var destination: MacWorkspaceDestination? {
         get { selectedDestination }
         nonmutating set {
             guard newValue != selectedDestination else { return }
+            if interceptsTemporaryExit, newValue != .temporary {
+                pendingTemporaryExit = .destination(newValue)
+                confirmsTemporaryExit = true
+                return
+            }
             if selectedDestination == .temporary { temporaryChat.discard() }
             if newValue == .temporary { temporaryChat.begin() }
             selectedDestination = newValue
         }
+    }
+
+    /// Unsent temporary drafts stay in RAM only. Any real navigation away
+    /// from the temporary surface must ask before discarding that draft and
+    /// never flushes it into the ordinary on-disk draft store.
+    private var interceptsTemporaryExit: Bool {
+        selectedDestination == .temporary && !allowsTemporaryExit && temporaryChat.hasUnsentDraft
     }
     @State private var sidebarVisibility: NavigationSplitViewVisibility = .all
     @State private var imageReturnDestination: MacWorkspaceDestination = .space(.toolbox)
@@ -354,9 +377,33 @@ struct MacWorkspaceRootView: View {
             Button(workspaceText("删除任务", "Delete Task"), role: .destructive) {
                 updateTask(id: task.id, change: .delete)
             }
+            .disabled(workspace.isTerminating || workspace.isTaskRunning(task.id))
         } message: { task in
             Text(workspaceText("「\(task.title)」及其会话记录将被永久删除。",
                                "“\(task.title)” and its conversation history will be deleted permanently."))
+        }
+        .alert(workspaceText("放弃未发送的草稿？", "Discard Unsent Draft?"), isPresented: Binding(
+            get: { confirmsTemporaryExit },
+            set: { presented in
+                confirmsTemporaryExit = presented
+                if !presented {
+                    pendingTemporaryExit = nil
+                    searchResultTarget = nil
+                }
+            }
+        )) {
+            Button(workspaceText("保留编辑", "Keep Editing"), role: .cancel) {
+                pendingTemporaryExit = nil
+                searchResultTarget = nil
+            }
+            .accessibilityIdentifier("mac.temporary.exit.keepEditing")
+            Button(workspaceText("放弃并退出", "Discard & Leave"), role: .destructive) {
+                confirmTemporaryExit()
+            }
+            .accessibilityIdentifier("mac.temporary.exit.discard")
+        } message: {
+            Text(workspaceText("临时聊天中的草稿不会自动保存到普通任务。保留编辑可留在当前对话继续输入；退出将丢弃这段未发送的草稿。",
+                               "A temporary chat draft is never saved to a regular task automatically. Keep editing to stay here, or leave to discard the unsent draft."))
         }
     }
 
@@ -524,6 +571,16 @@ struct MacWorkspaceRootView: View {
                 insertFileText(text)
             },
             canInsertInDraft: canUseFileInTask,
+            officeOwner: showsTask && currentTaskFileRootUsable && rootID == currentTaskFileRecord?.id
+                ? workspace.selectedID : nil,
+            officeReply: { owner in
+                guard selectionID == workspace.draftSelectionID, workspace.selectedID == owner,
+                      rootID == displayedFileRoot?.id, currentTaskFileRootUsable,
+                      !workspace.isLoadingHistory, !workspace.isSending,
+                      let reply = workspace.messages.last, reply.conversationID == owner, reply.role == "assistant"
+                else { return nil }
+                return reply.content
+            },
             remembersRoot: remembersFileRoot && showsSpaceFiles,
             fixedRootBookmark: displayedFileRootBookmark,
             fixedRootURL: spaceFilesFixedURL,
@@ -1334,6 +1391,14 @@ struct MacWorkspaceRootView: View {
                                             })
                         .id(destinationConversationID ?? workspace.attachmentOwnerID)
                         .environment(\.macToolImageWorkspace, currentToolImageWorkspace)
+                        .environment(\.macStartSourceDraft, { owner, link in
+                            guard canSelectTask, workspace.selectedID == owner, destinationConversationID == owner,
+                                  !workspace.hasPendingWorkspaceFileChanges else { return }
+                            let id = UUID()
+                            performStartNewTask(in: nil, recovering: id)
+                            guard workspace.selectedID == nil, workspace.uncommittedDraftID == id else { return }
+                            draftStore.setText(link.url.absoluteString + "\n", for: id)
+                        })
                         .environment(\.openURL, OpenURLAction { url in
                             // Chat content is untrusted model output. http(s)
                             // links open inside the guarded workbench browser;
@@ -1351,7 +1416,13 @@ struct MacWorkspaceRootView: View {
                         })
                 }
             } else {
-                ProgressView("host.chat.opening")
+                // Fast switches must clear the old owner immediately, but a
+                // native spinner mounted for one frame needlessly relays layout.
+                Color.clear.overlay {
+                    if workspace.previewSelection == workspace.draftSelectionID {
+                        ProgressView("host.chat.opening")
+                    }
+                }
                     .task(id: workspace.draftSelectionID) {
                         let token = workspace.draftSelectionID
                         do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
@@ -1364,8 +1435,11 @@ struct MacWorkspaceRootView: View {
                                  didKeep: { id in
                                      guard destination == .temporary else { return }
                                      if !temporaryChat.draft.isEmpty { draftStore.setText(temporaryChat.draft, for: id) }
-                                     destination = .conversation(id)
-                                 })
+                                     // Explicit Keep intentionally hands the draft
+                                     // to the newly saved conversation.
+                                     withTemporaryExitAllowed { destination = .conversation(id) }
+                                 },
+                                 onExit: { startNewTask(in: workspace.selectedWorkspaceID) })
         case .browser:
             browserDetail(owner: nil, close: returnFromWorkbenchBrowser)
         case .space(.toolbox):
@@ -1385,6 +1459,7 @@ struct MacWorkspaceRootView: View {
                                    onArchive: { updateTask(id: $0, change: .archive($1)) },
                                    onMove: chooseTaskWorkspace, onDelete: confirmDelete,
                                    didDeleteArchived: { draftStore.clear(for: $0) },
+                                   onDeletedTask: { id in await cleanupDeletedTask(id) },
                                    onOpenMatch: { conversation, message in
                                        guard canSelectTask || workspace.selectedID == conversation else { return }
                                        searchResultTarget = (conversation, message)
@@ -1438,6 +1513,15 @@ struct MacWorkspaceRootView: View {
     }
 
     private func startNewTask(in projectID: UUID?, recovering draftID: UUID? = nil) {
+        if interceptsTemporaryExit {
+            pendingTemporaryExit = .newTask(projectID)
+            confirmsTemporaryExit = true
+            return
+        }
+        performStartNewTask(in: projectID, recovering: draftID)
+    }
+
+    private func performStartNewTask(in projectID: UUID?, recovering draftID: UUID? = nil) {
         guard workspace.selectNewDraft(in: projectID, recovering: draftID) else { return }
         if let projectID { expandedWorkspaceIDs.insert(projectID) }
         inspector = nil
@@ -1696,8 +1780,43 @@ struct MacWorkspaceRootView: View {
 
     private func openTask(_ id: UUID) {
         guard canSelectTask || workspace.selectedID == id else { return }
+        if interceptsTemporaryExit {
+            pendingTemporaryExit = .openTask(id)
+            confirmsTemporaryExit = true
+            return
+        }
+        performOpenTask(id)
+    }
+
+    private func performOpenTask(_ id: UUID) {
+        guard canSelectTask || workspace.selectedID == id else { return }
         workspace.navigate(to: id)
         destination = .conversation(id)
+    }
+
+    private func confirmTemporaryExit() {
+        let pending = pendingTemporaryExit
+        pendingTemporaryExit = nil
+        // The destination setter discards the RAM-only temporary session
+        // (including its draft) only once the exit actually runs.
+        withTemporaryExitAllowed {
+            switch pending {
+            case .destination(let target):
+                destination = target
+            case .newTask(let projectID):
+                performStartNewTask(in: projectID)
+            case .openTask(let id):
+                performOpenTask(id)
+            case nil:
+                break
+            }
+        }
+    }
+
+    private func withTemporaryExitAllowed(_ body: () -> Void) {
+        allowsTemporaryExit = true
+        defer { allowsTemporaryExit = false }
+        body()
     }
 
     private func openNotifiedTask() {
@@ -1744,13 +1863,7 @@ struct MacWorkspaceRootView: View {
             } else {
                 switch change {
                 case .delete:
-                    draftStore.clear(for: id)
-                    browserWorkbench.discard(owner: id)
-                    if inspector == .browser(id) { closeInspector() }
-                    if browserReturnDestination == .conversation(id) {
-                        browserReturnDestination = nil
-                    }
-                    fallthrough
+                    await cleanupDeletedTask(id)
                 case .archive(true):
                     await taskDidLeaveHistory(id)
                 default:
@@ -1758,6 +1871,20 @@ struct MacWorkspaceRootView: View {
                 }
             }
         }
+    }
+
+    /// Shared post-delete cleanup for single-row and bulk deletion: clears
+    /// the durable draft and browser owner, closes a matching browser
+    /// inspector, then reconciles selection/navigation if the deleted task
+    /// was the one open in the detail column.
+    private func cleanupDeletedTask(_ id: UUID) async {
+        draftStore.clear(for: id)
+        browserWorkbench.discard(owner: id)
+        if inspector == .browser(id) { closeInspector() }
+        if browserReturnDestination == .conversation(id) {
+            browserReturnDestination = nil
+        }
+        await taskDidLeaveHistory(id)
     }
 
     private func taskDidLeaveHistory(_ id: UUID) async {

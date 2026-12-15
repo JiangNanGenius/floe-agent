@@ -509,3 +509,316 @@ struct FloeMacDocumentTextTests {
         }
     }
 }
+
+// MARK: - Office body projection & verified editable-copy fixtures (iPad 425 parity)
+
+private let fixtureSpreadsheetNamespace =
+    "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+private let fixtureOfficeRelNamespace =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+private func makeOfficeDOCX(paragraphs: [String], header: String? = nil, footer: String? = nil) -> Data {
+    var entries = [
+        ZipEntrySpec(name: "[Content_Types].xml", data: Array("<Types/>".utf8), method: 8),
+        ZipEntrySpec(
+            name: "word/document.xml",
+            data: Array(fixtureDocumentXML(paragraphs: paragraphs).replacingOccurrences(
+                of: "<w:body><w:p>", with: "<w:body><w:p><w:pPr><w:pStyle w:val=\"Title\"/></w:pPr>").utf8),
+            method: 8
+        ),
+    ]
+    if let header {
+        let xml = "<w:hdr xmlns:w=\"\(fixtureWordNamespace)\"><w:p><w:r><w:t>\(header)</w:t></w:r></w:p></w:hdr>"
+        entries.append(ZipEntrySpec(name: "word/header1.xml", data: Array(xml.utf8), method: 8))
+    }
+    if let footer {
+        let xml = "<w:ftr xmlns:w=\"\(fixtureWordNamespace)\"><w:p><w:r><w:t>\(footer)</w:t></w:r></w:p></w:ftr>"
+        entries.append(ZipEntrySpec(name: "word/footer1.xml", data: Array(xml.utf8), method: 0))
+    }
+    return fixtureZip(entries)
+}
+
+private func makeOfficeXLSX(includeRelationships: Bool = true) -> Data {
+    let workbook = #"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#
+        + "<workbook xmlns=\"\(fixtureSpreadsheetNamespace)\" xmlns:r=\"\(fixtureOfficeRelNamespace)\"><sheets>"
+        + "<sheet name=\"Public\" sheetId=\"1\" r:id=\"rId1\"/>"
+        + "<sheet name=\"Secret\" sheetId=\"2\" state=\"hidden\" r:id=\"rId2\"/>"
+        + "<sheet name=\"VerySecret\" sheetId=\"3\" state=\"veryHidden\" r:id=\"rId3\"/>"
+        + "</sheets></workbook>"
+    let rels = #"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#
+        + "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+        + "<Relationship Id=\"rId1\" Type=\"\(fixtureOfficeRelNamespace)/worksheet\" Target=\"worksheets/sheet1.xml\"/>"
+        + "<Relationship Id=\"rId2\" Type=\"\(fixtureOfficeRelNamespace)/worksheet\" Target=\"worksheets/sheet2.xml\"/>"
+        + "<Relationship Id=\"rId3\" Type=\"\(fixtureOfficeRelNamespace)/worksheet\" Target=\"worksheets/sheet3.xml\"/>"
+        + "</Relationships>"
+    let sheet1 = "<worksheet xmlns=\"\(fixtureSpreadsheetNamespace)\">"
+        + "<cols><col min=\"3\" max=\"3\" hidden=\"1\"/></cols><sheetData>"
+        + "<row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>Visible A1</t></is></c>"
+        + "<c r=\"C1\" t=\"inlineStr\"><is><t>Hidden Col C</t></is></c>"
+        + "<c r=\"D1\" t=\"s\"><v>0</v></c></row>"
+        + "<row r=\"2\" hidden=\"1\"><c r=\"A2\" t=\"inlineStr\"><is><t>Hidden Row A2</t></is></c></row>"
+        + "<row r=\"3\"><c r=\"B3\"><v>42</v></c></row>"
+        + "</sheetData></worksheet>"
+    func hiddenSheet(_ text: String) -> String {
+        "<worksheet xmlns=\"\(fixtureSpreadsheetNamespace)\"><sheetData>"
+            + "<row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>\(text)</t></is></c></row>"
+            + "</sheetData></worksheet>"
+    }
+    let shared = "<sst xmlns=\"\(fixtureSpreadsheetNamespace)\"><si><t>Shared Visible</t></si></sst>"
+    var entries = [
+        ZipEntrySpec(name: "[Content_Types].xml", data: Array("<Types/>".utf8), method: 0),
+        ZipEntrySpec(name: "xl/workbook.xml", data: Array(workbook.utf8), method: 8),
+        ZipEntrySpec(name: "xl/sharedStrings.xml", data: Array(shared.utf8), method: 8),
+        ZipEntrySpec(name: "xl/worksheets/sheet1.xml", data: Array(sheet1.utf8), method: 8),
+        ZipEntrySpec(name: "xl/worksheets/sheet2.xml", data: Array(hiddenSheet("Hidden Sheet Cell").utf8), method: 8),
+        ZipEntrySpec(name: "xl/worksheets/sheet3.xml", data: Array(hiddenSheet("Very Hidden Cell").utf8), method: 8),
+    ]
+    if includeRelationships {
+        entries.append(ZipEntrySpec(name: "xl/_rels/workbook.xml.rels", data: Array(rels.utf8), method: 8))
+    }
+    return fixtureZip(entries)
+}
+
+private func makeOfficePPTX() -> Data {
+    let drawing = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    func slide(_ text: String) -> String {
+        "<p:sld xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\" xmlns:a=\"\(drawing)\">"
+            + "<p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>\(text)</a:t></a:r></a:p>"
+            + "</p:txBody></p:sp></p:spTree></p:cSld></p:sld>"
+    }
+    return fixtureZip([
+        ZipEntrySpec(name: "ppt/slides/slide1.xml", data: Array(slide("Slide One Title").utf8), method: 8),
+        ZipEntrySpec(name: "ppt/slides/slide2.xml", data: Array(slide("Slide Two Body").utf8), method: 8),
+        ZipEntrySpec(name: "ppt/notesSlides/notesSlide1.xml", data: Array(slide("Private Speaker Notes").utf8), method: 8),
+    ])
+}
+
+// MARK: - Office projection & copy suite
+
+@Suite("Mac Office visible-body projection and verified editable copies")
+struct FloeMacOfficeProjectionTests {
+
+    @Test("Workbook projection omits hidden and unresolved cells and refuses writes to them")
+    func workbookProjectionMatchesIPadVisibleCellContract() throws {
+        let part = "xl/worksheets/sheet1.xml", hidden = "xl/worksheets/sheet2.xml"
+        let sheets = [
+            OfficeWorkbookSheetPreview(
+                name: "Public", visibility: .visible, target: part, section: "Sheet 1",
+                hiddenRows: [2], hiddenColumnSpans: [.init(first: 3, last: Int.max)]
+            ),
+            OfficeWorkbookSheetPreview(name: "Hidden", visibility: .veryHidden, target: hidden, section: "Sheet 2"),
+        ]
+        let ids = [part + "|c|A1", part + "|c|B2", part + "|c|C1", part + "|c|A2", hidden + "|c|A1"]
+        var snapshot = OfficeDocumentSnapshot(
+            kind: .workbook,
+            fields: ids.map { OfficeEditableField(id: $0, section: "", label: "", text: $0) },
+            packageEntries: 4,
+            packageBytes: 256,
+            sha256: String(repeating: "a", count: 64),
+            workbookPreview: .init(sheets: sheets)
+        )
+        let page = try FloeMacOfficeProjection.project(snapshot, fileName: "QA.xlsx", updates: [part + "|c|B1": "new"])
+        #expect(page.partial && page.sheets.count == 1 && page.savedOnly)
+        #expect(page.fields.map(\.id) == [ids[0]])
+        #expect(!page.allowsCell("XFD1048576", inSheet: part)) // Hidden span C through XFD.
+        #expect(page.allowsCell("B1048576", inSheet: part))
+        for invalid in ["XFE1", "A1048577", "A0", "A01", "a1", "B2", "C1"] {
+            #expect(!page.allowsCell(invalid, inSheet: part), "\(invalid) must not be creatable/visible")
+        }
+        for id in ids.dropFirst() {
+            #expect(throws: FloeMacOfficeError.invalidUpdate, "\(id) must be refused") {
+                _ = try FloeMacOfficeProjection.project(snapshot, fileName: "QA.xlsx", updates: [id: "hidden"])
+            }
+        }
+        snapshot.workbookPreview = nil
+        let unresolved = try FloeMacOfficeProjection.project(snapshot, fileName: "QA.xlsx", updates: [:])
+        #expect(unresolved.partial && unresolved.fields.isEmpty && unresolved.sheets.isEmpty)
+        #expect(throws: FloeMacOfficeError.invalidUpdate) {
+            _ = try FloeMacOfficeProjection.project(snapshot, fileName: "QA.xlsx", updates: [ids[0]: "x"])
+        }
+        // Duplicate field IDs and a missing revision fail closed.
+        var duplicate = snapshot
+        duplicate.workbookPreview = .init(sheets: [sheets[0]])
+        duplicate.fields = [ids[0], ids[0]].map { OfficeEditableField(id: $0, section: "", label: "", text: "x") }
+        #expect(throws: FloeMacOfficeError.invalidUpdate) {
+            _ = try FloeMacOfficeProjection.project(duplicate, fileName: "QA.xlsx")
+        }
+        duplicate.sha256 = nil
+        #expect(throws: FloeMacOfficeError.changedDocument) {
+            _ = try FloeMacOfficeProjection.project(duplicate, fileName: "QA.xlsx")
+        }
+    }
+
+    @Test("DOCX body reads paragraphs, headers and footers; verified copy preserves original")
+    func docxBodyReadAndVerifiedCopyPreservesOriginal() throws {
+        let root = try makeDocumentTextRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("Plan.docx")
+        let output = root.appendingPathComponent("Plan copy.docx")
+        try makeOfficeDOCX(
+            paragraphs: ["Quarterly Plan", "Visible body paragraph", ""],
+            header: "Header Text",
+            footer: "Footer Text"
+        ).write(to: source, options: .withoutOverwriting)
+        let originalBytes = try Data(contentsOf: source)
+        let page = try FloeMacOfficeProjection.inspect(url: source)
+        #expect(page.format == "docx" && !page.partial && page.fields.count == 4)
+        #expect(page.fields.map(\.label).contains("Title"))
+        let body = try page.bodyText(limit: 10_000)
+        #expect(body.contains("Quarterly Plan"))
+        #expect(body.contains("Visible body paragraph"))
+        #expect(body.contains("Header Text") && body.contains("Footer Text"))
+
+        let reopened = try FloeMacOfficeProjection.writeVerifiedCopy(
+            sourceURL: source, outputURL: output, fileName: source.lastPathComponent,
+            updates: ["word/document.xml|p|1": "已更新正文 Updated"], expectedSHA256: page.revision
+        )
+        #expect(try Data(contentsOf: source) == originalBytes, "Original DOCX bytes must be untouched")
+        #expect(reopened.revision != page.revision)
+        #expect(try reopened.bodyText(limit: 10_000).contains("已更新正文 Updated"))
+        #expect(try reopened.bodyText(limit: 10_000).contains("Quarterly Plan"))
+
+        // In-place writes, no-op edits and stale revisions fail closed.
+        #expect(throws: FloeMacOfficeError.invalidUpdate) {
+            try FloeMacOfficeProjection.writeVerifiedCopy(
+                sourceURL: source, outputURL: source, fileName: source.lastPathComponent,
+                updates: ["word/document.xml|p|1": "nope"], expectedSHA256: page.revision
+            )
+        }
+        #expect(throws: FloeMacOfficeError.invalidUpdate) {
+            try FloeMacOfficeProjection.writeVerifiedCopy(
+                sourceURL: source, outputURL: root.appendingPathComponent("Noop.docx"),
+                fileName: source.lastPathComponent,
+                updates: ["word/document.xml|p|1": "Visible body paragraph"], expectedSHA256: page.revision
+            )
+        }
+        try makeOfficeDOCX(paragraphs: ["External replacement"]).write(to: source, options: .atomic)
+        let externalBytes = try Data(contentsOf: source)
+        let blocked = root.appendingPathComponent("Blocked.docx")
+        #expect(throws: FloeMacOfficeError.changedDocument) {
+            try FloeMacOfficeProjection.writeVerifiedCopy(
+                sourceURL: source, outputURL: blocked, fileName: source.lastPathComponent,
+                updates: ["word/document.xml|p|0": "Stale"], expectedSHA256: page.revision
+            )
+        }
+        #expect(!FileManager.default.fileExists(atPath: blocked.path))
+        #expect(try Data(contentsOf: source) == externalBytes)
+    }
+
+    @Test("XLSX copy edits visible cells and creates visible cells while refusing hidden ones")
+    func xlsxVisibleCellsEditAndHiddenCellsRefuse() throws {
+        let root = try makeDocumentTextRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("Book.xlsx")
+        let output = root.appendingPathComponent("Book copy.xlsx")
+        try makeOfficeXLSX().write(to: source, options: .withoutOverwriting)
+        let originalBytes = try Data(contentsOf: source)
+        let page = try FloeMacOfficeProjection.inspect(url: source)
+        let part = "xl/worksheets/sheet1.xml"
+        #expect(page.partial)
+        #expect(page.sheets.map(\.name) == ["Public"])
+        #expect(page.fields.map(\.id) == [part + "|c|A1", part + "|c|D1", part + "|c|B3"])
+        let text = try page.bodyText(limit: 10_000)
+        #expect(text.contains("Visible A1") && text.contains("Shared Visible") && text.contains("42"))
+        for hidden in ["Hidden Col C", "Hidden Row A2", "Hidden Sheet Cell", "Very Hidden Cell"] {
+            #expect(!text.contains(hidden), "Hidden workbook content must not be surfaced")
+        }
+
+        let reopened = try FloeMacOfficeProjection.writeVerifiedCopy(
+            sourceURL: source, outputURL: output, fileName: source.lastPathComponent,
+            updates: [part + "|c|A1": "Edited A1", part + "|c|B4": "99"],
+            expectedSHA256: page.revision
+        )
+        #expect(try Data(contentsOf: source) == originalBytes, "Original XLSX bytes must be untouched")
+        let values = Dictionary(uniqueKeysWithValues: reopened.fields.map { ($0.id, $0.text) })
+        #expect(values[part + "|c|A1"] == "Edited A1")
+        #expect(values[part + "|c|B4"] == "99")
+        #expect(values[part + "|c|B3"] == "42")
+        #expect(reopened.allowsCell("B4", inSheet: part), "Visible B4 remains a valid visible cell")
+
+        for hiddenUpdate in [
+            [part + "|c|C1": "x"],
+            [part + "|c|A2": "x"],
+            ["xl/worksheets/sheet2.xml|c|A1": "x"],
+            [part + "|c|C9": "new hidden col"],
+        ] {
+            let blocked = root.appendingPathComponent("Blocked-\(UUID().uuidString).xlsx")
+            #expect(throws: FloeMacOfficeError.invalidUpdate) {
+                try FloeMacOfficeProjection.writeVerifiedCopy(
+                    sourceURL: source, outputURL: blocked, fileName: source.lastPathComponent,
+                    updates: hiddenUpdate, expectedSHA256: page.revision
+                )
+            }
+            #expect(!FileManager.default.fileExists(atPath: blocked.path))
+        }
+        #expect(try Data(contentsOf: source) == originalBytes)
+    }
+
+    @Test("XLSX without resolvable relationships surfaces no cells and refuses edits")
+    func xlsxUnresolvedRelationshipsFailClosed() throws {
+        let root = try makeDocumentTextRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("Broken.xlsx")
+        try makeOfficeXLSX(includeRelationships: false).write(to: source, options: .withoutOverwriting)
+        let page = try FloeMacOfficeProjection.inspect(url: source)
+        #expect(page.partial && page.fields.isEmpty && page.sheets.isEmpty)
+        #expect(throws: FloeMacOfficeError.noReadableText) { _ = try page.bodyText(limit: 100) }
+        #expect(throws: FloeMacOfficeError.invalidUpdate) {
+            try FloeMacOfficeProjection.writeVerifiedCopy(
+                sourceURL: source, outputURL: root.appendingPathComponent("Out.xlsx"),
+                fileName: source.lastPathComponent,
+                updates: ["xl/worksheets/sheet1.xml|c|A1": "x"], expectedSHA256: page.revision
+            )
+        }
+    }
+
+    @Test("PPTX surfaces slide text without speaker notes and preserves the original")
+    func pptxSurfacesSlideTextWithoutNotes() throws {
+        let root = try makeDocumentTextRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("Deck.pptx")
+        let output = root.appendingPathComponent("Deck copy.pptx")
+        try makeOfficePPTX().write(to: source, options: .withoutOverwriting)
+        let originalBytes = try Data(contentsOf: source)
+        let page = try FloeMacOfficeProjection.inspect(url: source)
+        #expect(page.partial && page.fields.count == 2)
+        let text = try page.bodyText(limit: 10_000)
+        #expect(text.contains("Slide One Title") && text.contains("Slide Two Body"))
+        #expect(!text.contains("Private Speaker Notes"))
+
+        let reopened = try FloeMacOfficeProjection.writeVerifiedCopy(
+            sourceURL: source, outputURL: output, fileName: source.lastPathComponent,
+            updates: ["ppt/slides/slide2.xml|p|0": "Updated Slide"], expectedSHA256: page.revision
+        )
+        #expect(try Data(contentsOf: source) == originalBytes)
+        #expect(try reopened.bodyText(limit: 10_000).contains("Updated Slide"))
+        #expect(throws: FloeMacOfficeError.invalidUpdate) {
+            try FloeMacOfficeProjection.writeVerifiedCopy(
+                sourceURL: source, outputURL: root.appendingPathComponent("Notes.pptx"),
+                fileName: source.lastPathComponent,
+                updates: ["ppt/notesSlides/notesSlide1.xml|p|0": "leak"], expectedSHA256: page.revision
+            )
+        }
+    }
+
+    @Test("Office body text enforces exact character budgets")
+    func officeBodyTextHonorsBudget() throws {
+        let snapshot = OfficeDocumentSnapshot(
+            kind: .word,
+            fields: [
+                OfficeEditableField(id: "word/document.xml|p|0", section: "Document", label: "Text 1", text: "First"),
+                OfficeEditableField(id: "word/document.xml|p|1", section: "Document", label: "Text 2", text: "Second"),
+            ],
+            packageEntries: 2,
+            packageBytes: 128,
+            sha256: String(repeating: "b", count: 64)
+        )
+        let page = try FloeMacOfficeProjection.project(snapshot, fileName: "note.docx")
+        #expect(try page.bodyText(limit: 12) == "First\nSecond")
+        #expect(throws: FloeMacOfficeError.limitExceeded) { _ = try page.bodyText(limit: 11) }
+        #expect(throws: FloeMacOfficeError.limitExceeded) { _ = try page.bodyText(limit: 0) }
+        #expect(page.changedUpdates(["word/document.xml|p|0": "First"]).isEmpty)
+        #expect(page.changedUpdates(["word/document.xml|p|0": "First!", "word/document.xml|p|1": "Second"])
+            == ["word/document.xml|p|0": "First!"])
+    }
+}

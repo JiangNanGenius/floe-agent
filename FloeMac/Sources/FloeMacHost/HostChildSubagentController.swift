@@ -86,6 +86,7 @@ final class HostChildSubagentController: ObservableObject {
     /// Children of the currently presented task, durable store order.
     @Published private(set) var presentedChildren: [HostChildSubagentSnapshot] = []
     /// The conversation currently presented (selection is presentation only).
+    private(set) var presentedRecords: [ChildRunRecord] = []
     private(set) var presentedConversationID: UUID?
 
     private var childRuntime: FloeMacChildSubagentRuntime?
@@ -193,6 +194,7 @@ final class HostChildSubagentController: ObservableObject {
         if let presentedConversationID {
             await refresh(conversationID: presentedConversationID)
         } else {
+            presentedRecords = []
             presentedChildren = []
         }
     }
@@ -201,6 +203,10 @@ final class HostChildSubagentController: ObservableObject {
     /// publishes. Never affects binding, execution or cancellation.
     func present(conversationID: UUID?) async {
         presentationGeneration += 1
+        if conversationID != presentedConversationID {
+            presentedRecords = []
+            if !presentedChildren.isEmpty { presentedChildren = [] }
+        }
         presentedConversationID = conversationID
         guard let conversationID else {
             presentedChildren = []
@@ -220,7 +226,8 @@ final class HostChildSubagentController: ObservableObject {
         let mapped = records.map { HostChildSubagentSnapshot(record: $0) }
         guard conversationID == presentedConversationID,
               generation == presentationGeneration,
-              mapped != presentedChildren else { return }
+              records != presentedRecords else { return }
+        presentedRecords = records
         presentedChildren = mapped
     }
 

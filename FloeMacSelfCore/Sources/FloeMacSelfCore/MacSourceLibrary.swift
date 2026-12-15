@@ -55,7 +55,37 @@ extension GlobalSourceIndexStore {
                 CREATE TABLE IF NOT EXISTS mac_source_control(id INTEGER PRIMARY KEY CHECK(id=1),model TEXT,last REAL);
                 INSERT OR IGNORE INTO mac_source_control(id) VALUES(1);
                 """)
+            try Self.invalidateStaleWorkspaceIndex(db)
         }
+    }
+    /// Invalidates derived chunks/FTS/jobs written by an older workspace
+    /// extractor revision (such as `mac-native-text-1`, which admitted hidden
+    /// XLSX rows/columns/sheets and PPTX speaker notes) so hidden text cannot
+    /// linger on disk while indexing is paused or a project volume is offline.
+    /// Owner bindings, durable memories and Forget/exclusion suppressions are
+    /// preserved; the next refresh re-reads and re-verifies every file under
+    /// `MacWorkspaceSourcePolicy.extractorRevision`.
+    static func invalidateStaleWorkspaceIndex(_ db: Database) throws {
+        let rows = try Row.fetchAll(db, sql: """
+            SELECT id,revision FROM global_memory_sources
+            WHERE provider_id=? AND (available=1 OR revision<>'')
+            """, arguments: [MacIndexedWorkspaceProvider.defaultID])
+        let stale: [String] = rows.compactMap { (row: Row) -> String? in
+            let revision: String = row["revision"]
+            guard MacWorkspaceSourcePolicy.expectedRootToken(fromRevision: revision) == nil else { return nil }
+            return row["id"]
+        }
+        guard !stale.isEmpty else { return }
+        // chunk_id is unindexed in FTS5. Scan the virtual table only once
+        // even when every file in a large workspace needs re-extraction.
+        let ids = String(decoding: try JSONEncoder().encode(stale), as: UTF8.self)
+        let set = "(SELECT value FROM json_each(?))"
+        try db.execute(sql: "DELETE FROM global_memory_fts WHERE chunk_id IN (SELECT id FROM global_memory_chunks WHERE source_id IN \(set))", arguments: [ids])
+        try db.execute(sql: "DELETE FROM global_memory_chunks WHERE source_id IN \(set)", arguments: [ids])
+        try db.execute(sql: "DELETE FROM global_memory_jobs WHERE source_id IN \(set)", arguments: [ids])
+        try db.execute(sql: "DELETE FROM global_memory_sources WHERE id IN \(set) AND excluded=0", arguments: [ids])
+        try db.execute(sql: "UPDATE global_memory_sources SET available=0,revision='' WHERE id IN \(set) AND excluded=1", arguments: [ids])
+        try db.execute(sql:"UPDATE mac_source_control SET last=NULL WHERE id=1")
     }
     func owners(_ kind: MacSourceOwner) async throws -> Set<UUID> {
         try await database.reader { db in

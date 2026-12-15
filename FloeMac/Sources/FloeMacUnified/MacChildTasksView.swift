@@ -117,7 +117,7 @@ struct MacChildTasksView: View {
     }
 }
 
-private struct MacChildTaskDetails: View {
+struct MacChildTaskDetails: View {
     let child: HostChildSubagentSnapshot
     @Environment(\.dismiss) private var dismiss
 
@@ -160,5 +160,29 @@ private struct MacChildTaskDetails: View {
             }
         }
         .frame(minWidth: 400, idealWidth: 500, minHeight: 240, idealHeight: 340)
+    }
+}
+
+/// Re-resolve against the presented owner on every update, including cancellation.
+struct MacChildTranscriptSheet: View {
+    @ObservedObject var controller: HostChildSubagentController
+    let owner: UUID
+    let recordID: UUID?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        if controller.presentedConversationID == owner, let recordID,
+           let child = controller.presentedChildren.first(where: { $0.id == recordID && $0.conversationID == owner }) {
+            MacChildTaskDetails(child: child)
+        } else {
+            VStack {
+                HStack {
+                    Text("mac.child.title").font(.headline)
+                    Spacer()
+                    Button("mac.composer.done") { dismiss() }.keyboardShortcut(.cancelAction)
+                }
+                MacChildTasksView(controller: controller, conversationID: owner, isInspector: true)
+            }.padding().frame(width: 510, height: 400)
+        }
     }
 }

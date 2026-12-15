@@ -82,12 +82,33 @@ final class MacImageGeneration: ObservableObject {
     @Published private(set) var isGenerating = false
     @Published private(set) var notice: String?
 
+    private weak var workspace: HostAgentWorkspace?
     private let providerLink: MacMediaProviderLink
+    private var aligningRouting = false
     var providerSelection: MacMediaProviderSelection? { providerLink.selection }
     var modelChoices: [MacMediaProviderSelection.Choice] { providerLink.choices }
 
     func configuration(for providerOverride: MacMediaProviderSelection?) -> Configuration? {
+        configuration(for: providerOverride, operation: .generate)
+    }
+
+    /// Resolves an explicit per-run override first. Without an override, the
+    /// configured generation/editing route for `operation` wins; an explicitly
+    /// unconfigured role never silently borrows the other role's model.
+    func configuration(for providerOverride: MacMediaProviderSelection?, operation: RemoteImageOperation) -> Configuration? {
         if let providerOverride { return providerLink.configuration(for: providerOverride) }
+        if let workspace, !workspace.isTerminating {
+            if !workspace.imageRoutingInitialized { workspace.migrateLegacyImageRoutingIfNeeded() }
+            if let record = workspace.selectedImageModel(for: operation) {
+                let selection = MacMediaProviderSelection(accountID: record.profile.id, modelID: record.model.id)
+                if let resolved = selection.resolve(in: workspace.accounts, role: .image) {
+                    return Configuration(resolved)
+                }
+            }
+            if workspace.imageRoutingInitialized, providerLink.selection != nil || standaloneConfiguration == nil {
+                return nil
+            }
+        }
         return configuration
     }
 
@@ -114,6 +135,7 @@ final class MacImageGeneration: ObservableObject {
     init(directory: URL, namespace: String, useKeychain: Bool,
          workspace: HostAgentWorkspace? = nil, preferences: UserDefaults = .standard,
          admitWork: @escaping HostAgentWorkspace.AdmitWork) {
+        self.workspace = workspace
         self.providerLink = MacMediaProviderLink(workspace: workspace, preferences: preferences, role: .image)
         self.directory = directory
         self.vault = useKeychain
@@ -124,19 +146,42 @@ final class MacImageGeneration: ObservableObject {
         loadPersistedState()
         standaloneConfiguration = configuration
         hasCredential = currentKey() != nil
-        providerLink.didChange = { [weak self] resolved in
-            guard let self else { return }
-            configuration = providerLink.selection == nil ? standaloneConfiguration : resolved.map(Configuration.init)
-            hasCredential = resolved != nil || (providerLink.selection == nil && currentKey() != nil)
+        workspace?.onImageRoutingChanged = { [weak self] in
+            self?.alignWithAuxiliaryRouting()
+        }
+        providerLink.didChange = { [weak self] _ in
+            self?.alignWithAuxiliaryRouting()
         }
         providerLink.observe { [weak self] in self?.hasStandaloneConfiguration ?? true }
+    }
+
+    /// Keeps the workbench's stored generation default aligned with the
+    /// auxiliary image routing preferences in both directions without loops.
+    private func alignWithAuxiliaryRouting() {
+        guard !aligningRouting else { return }
+        aligningRouting = true
+        defer { aligningRouting = false }
+        if let workspace, !workspace.isTerminating {
+            if !workspace.imageRoutingInitialized { workspace.migrateLegacyImageRoutingIfNeeded() }
+            if workspace.imageRoutingInitialized {
+                let desired = workspace.selectedImageModel(for: .generate).map {
+                    MacMediaProviderSelection(accountID: $0.profile.id, modelID: $0.model.id)
+                }
+                if desired != providerLink.selection {
+                    try? providerLink.choose(desired)
+                }
+            }
+        }
+        let resolved = providerLink.selection?.resolve(in: workspace?.accounts ?? [], role: .image)
+        configuration = providerLink.selection == nil ? standaloneConfiguration : resolved.map(Configuration.init)
+        hasCredential = resolved != nil || (providerLink.selection == nil && currentKey() != nil)
     }
 
     // MARK: - Shared workbench controls
 
     func parameterContract(for providerOverride: MacMediaProviderSelection?, operation: RemoteImageOperation = .generate)
         -> ImageGenerationPresetResolver.ParameterContract? {
-        guard let config = configuration(for: providerOverride), let route = route(for: config),
+        guard let config = configuration(for: providerOverride, operation: operation), let route = route(for: config),
               let adapter = ImageProviderAdapterFactory().adapter(for: route.profile),
               adapter.supports(operation, for: route.profile),
               route.model.capabilities.contains(operation == .edit ? .imageEditing : .imageGeneration),
@@ -174,6 +219,9 @@ final class MacImageGeneration: ObservableObject {
         guard !isGenerating else { throw MacImageGenerationError.busy }
         guard let release = admit() else { throw MacImageGenerationError.admissionRefused }
         defer { release() }
+        if let selection, let workspace, !workspace.isTerminating {
+            workspace.adoptImageProviderSelection(selection)
+        }
         try providerLink.choose(selection)
         notice = nil
     }
@@ -244,7 +292,9 @@ final class MacImageGeneration: ObservableObject {
     func generate(prompt: String, options: GenerationOptions = .init(), providerOverride: MacMediaProviderSelection? = nil) {
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !isGenerating else { return }
-        guard let config = configuration(for: providerOverride), keyForRequest(config) != nil else {
+        let operation: RemoteImageOperation = options.referenceImages.isEmpty ? .generate : .edit
+        guard let config = configuration(for: providerOverride, operation: operation),
+              keyForRequest(config) != nil else {
             if providerOverride == nil { hasCredential = false }
             notice = String(localized: "mac.images.keyUnavailable")
             return
@@ -253,7 +303,6 @@ final class MacImageGeneration: ObservableObject {
             notice = String(localized: "mac.images.invalidConfiguration")
             return
         }
-        let operation: RemoteImageOperation = options.referenceImages.isEmpty ? .generate : .edit
         let adapter = ImageProviderAdapterFactory().adapter(for: route.profile)
         guard let adapter, adapter.supports(operation, for: route.profile),
               route.model.capabilities.contains(operation == .edit ? .imageEditing : .imageGeneration),
@@ -506,14 +555,15 @@ final class MacImageGeneration: ObservableObject {
     /// Captures the selected account and endpoint without retaining a key or borrowing workbench history.
     func taskTools(conversationID: UUID, autonomous: Bool = false) -> MacTaskImageTools? {
         var configurations = [configuration].compactMap { $0 }
+        if let standaloneConfiguration, !configurations.contains(standaloneConfiguration) {
+            configurations.append(standaloneConfiguration)
+        }
         for choice in modelChoices {
             guard let c = configuration(for: choice.id), !configurations.contains(c) else { continue }
             configurations.append(c)
         }
-        let routes = configurations.compactMap { config -> MacTaskImageTools.Route? in
-            guard let pair = route(for: config), keyForRequest(config) != nil,
-                  ImageGenerationPresetResolver.isEligible(provider: pair.profile, model: pair.model, operation: .generate),
-                  pair.model.capabilities.contains(.imageGeneration) else { return nil }
+        var routes = configurations.compactMap { config -> MacTaskImageTools.Route? in
+            guard let pair = route(for: config), keyForRequest(config) != nil else { return nil }
             var model = pair.model
             var profile = pair.profile
             if config.providerSelection == nil {
@@ -523,11 +573,19 @@ final class MacImageGeneration: ObservableObject {
                 model.id = Self.toolIdentity("model|" + profile.id.uuidString + "|" + config.modelID)
                 model.providerID = profile.id
             }
-            return .init(configuration: config, profile: profile, model: model)
+            let candidate = MacTaskImageTools.Route(configuration: config, profile: profile, model: model)
+            guard candidate.supports(.generate) || candidate.supports(.edit) else { return nil }
+            return candidate
         }
-        let preferred = routes.first { $0.configuration == configuration }?.model.id
-        guard !routes.isEmpty, autonomous || preferred != nil else { return nil }
-        return MacTaskImageTools(conversationID: conversationID, autonomous: autonomous, preferredID: preferred, routes: routes, available: { [weak self] route in
+        let preferredGenerate = preferredRouteID(for: .generate, in: routes)
+        let preferredEdit = preferredRouteID(for: .edit, in: routes)
+        if let preferredGenerate, let index = routes.firstIndex(where: { $0.model.id == preferredGenerate }) {
+            routes.insert(routes.remove(at: index), at: 0)
+        }
+        guard !routes.isEmpty, autonomous || preferredGenerate != nil else { return nil }
+        return MacTaskImageTools(conversationID: conversationID, autonomous: autonomous,
+                                 preferredID: preferredGenerate, preferredEditID: preferredEdit,
+                                 routes: routes, available: { [weak self] route in
             self?.keyForRequest(route.configuration) != nil
         }, request: { [weak self] route, input in
             guard let self else { throw CancellationError() }
@@ -535,10 +593,30 @@ final class MacImageGeneration: ObservableObject {
         })
     }
 
+    private func preferredRouteID(for operation: RemoteImageOperation, in routes: [MacTaskImageTools.Route]) -> UUID? {
+        if let workspace, !workspace.isTerminating {
+            if !workspace.imageRoutingInitialized { workspace.migrateLegacyImageRoutingIfNeeded() }
+            if let record = workspace.selectedImageModel(for: operation) {
+                return routes.first {
+                    $0.configuration.providerSelection?.modelID == record.model.id && $0.supports(operation)
+                }?.model.id
+            }
+            if providerLink.selection == nil, standaloneConfiguration != nil {
+                return routes.first { $0.configuration.providerSelection == nil && $0.supports(operation) }?.model.id
+            }
+            if workspace.imageRoutingInitialized { return nil }
+        }
+        if let selection = providerLink.selection {
+            return routes.first { $0.configuration.providerSelection == selection && $0.supports(operation) }?.model.id
+        }
+        return routes.first { $0.configuration == configuration && $0.supports(operation) }?.model.id
+    }
+
     private func performTaskImage(route: MacTaskImageTools.Route, input: RemoteImageRequest) async throws -> RemoteImageResult {
         try Task.checkCancellation()
-        guard let key = keyForRequest(route.configuration),
-              let adapter = ImageProviderAdapterFactory().adapter(for: route.profile), adapter.supports(.generate, for: route.profile)
+        guard route.supports(input.operation), let key = keyForRequest(route.configuration),
+              let adapter = ImageProviderAdapterFactory().adapter(for: route.profile),
+              adapter.supports(input.operation, for: route.profile)
         else { throw MacImageGenerationError.keyRequired }
         let release = try admitWork()
         defer { release() }

@@ -73,10 +73,13 @@ struct AssistantMessageView: View {
                 .disabled(continuousVoiceActive)
             }
             #else
-            // No speech service is linked into the native Mac host; the
-            // copy action stays available on the same reading column.
             if !isStreaming, !text.isEmpty {
                 HStack(spacing: 12) {
+                    #if FLOE_UNIFIED_MAC
+                    if allowsReadAloud, let speechOwnerID {
+                        MacAnswerReadControls(id: speechOwnerID, text: text)
+                    }
+                    #endif
                     ChatMessageCopyButton(text: text)
                 }
             }

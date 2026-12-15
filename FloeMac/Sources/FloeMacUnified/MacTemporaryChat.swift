@@ -22,6 +22,13 @@ final class MacTemporaryChatModel: ObservableObject {
     private var sendTask: Task<Void, Never>?
     private var keepTask: Task<Void, Never>?
 
+    /// Non-whitespace composer text not yet sent. It lives only in RAM until
+    /// the user explicitly sends or keeps the chat; leaving the temporary
+    /// surface must never flush it into the ordinary on-disk draft store.
+    var hasUnsentDraft: Bool {
+        MacComposerTextInput.hasText(draft)
+    }
+
     func begin() {
         discard()
         session = FloeMacTemporaryConversation()
@@ -139,6 +146,9 @@ struct MacTemporaryChatView: View {
     var search: MacSearchAccess? = nil
     let save: MacTemporaryChatModel.Writer
     let didKeep: @MainActor (UUID) -> Void
+    /// Explicit End (iPad `chat.temporary.end` parity). The host routes this
+    /// through the same unsent-draft gate as sidebar / New Task navigation.
+    var onExit: () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -150,6 +160,9 @@ struct MacTemporaryChatView: View {
                     model.keep(using: save, didKeep: didKeep)
                 }
                 .disabled(model.messages.isEmpty || model.keeping)
+                .accessibilityIdentifier("mac.temporary.keep")
+                Button(MacPermissionsText.t("结束", "End"), role: .destructive, action: onExit)
+                    .accessibilityIdentifier("mac.temporary.end")
             }
             Divider()
             ThreadTranscriptViewport(ready: model.session != nil, searchIsActive: false, jump: nil,

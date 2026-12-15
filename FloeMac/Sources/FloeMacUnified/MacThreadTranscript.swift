@@ -22,6 +22,25 @@ struct MacThreadTranscript: View {
     let retryPlan: (PlanConfirmationSnapshot) -> (() -> Void)?
     let handleSearchResult: ((UUID, UUID) -> Void)?
 
+    @State private var childRoute: ChildRoute?
+    private struct ChildRoute: Identifiable {
+        let id = UUID()
+        let owner: UUID
+        let recordID: UUID?
+    }
+    @State private var childRecords: [ChildRunRecord] = []
+    private func relatedChild(_ event: RunEventRecord) -> ChildRunRecord? {
+        guard !childRecords.isEmpty else { return nil }
+        let payload = ThreadEventPayload.decode(event.payloadJSON)
+        return ThreadRunScopedResolution.child(callID: payload["callID"] ?? payload["id"],
+                                               parentRunID: event.runID, in: childRecords)
+    }
+    private func openChild(_ child: ChildRunRecord?) {
+        guard let conversationID, conversationID == workspace.selectedID,
+              child == nil || child?.conversationID == conversationID else { return }
+        childRoute = ChildRoute(owner: conversationID, recordID: child?.id)
+    }
+
     @State private var jump: ThreadTranscriptJump?
     @State private var unavailableResult = false
     // Reuse settled projections only after comparing the complete, current
@@ -63,6 +82,17 @@ struct MacThreadTranscript: View {
             }
         }
         .environment(\.macReadingCache, workspace.readingCache)
+        .modifier(MacAnswerPlaybackLifecycle(workspace: workspace, owner: conversationID))
+        .onReceive(workspace.childSubagents.$presentedChildren) { _ in
+            let records = workspace.childSubagents.presentedRecords.filter { $0.conversationID == conversationID }
+            if records != childRecords { childRecords = records }
+        }
+        .onChange(of: conversationID) { childRoute = nil; childRecords = [] }
+        .sheet(item: $childRoute) { route in
+            if route.owner == workspace.selectedID, route.owner == conversationID {
+                MacChildTranscriptSheet(controller: workspace.childSubagents, owner: route.owner, recordID: route.recordID)
+            }
+        }
         .task(id: workspace.isLoadingHistory) {
             #if FLOE_UNIFIED_MAC
             guard !workspace.isLoadingHistory, !searchIsActive, requestedMessageID == nil, focusedMessageID == nil,
@@ -376,7 +406,7 @@ struct MacThreadTranscript: View {
             if !ranges.isEmpty {
                 ThreadSearchHighlightedAssistantMessage(text: visible, ranges: ranges)
             } else {
-                AssistantMessageView(text: text, allowsReadAloud: false,
+                AssistantMessageView(text: text, allowsReadAloud: saved != nil, speechOwnerID: saved?.id,
                     attachments: saved.map { AttachmentChipItem.items(in: $0.parts) } ?? [],
                     onOpenAttachment: { item in if let saved { openAttachment(saved, item) } })
             }
@@ -385,6 +415,7 @@ struct MacThreadTranscript: View {
             ThreadEventView(event: event, isLive: event.runID == liveRun?.id && workspace.isSending,
                 hasError: workspace.transcriptEventsByRun[event.runID, default: []].contains { $0.kind == .error },
                 onRetry: retryRun(event.runID),
+                childRun: relatedChild(event), onOpenChild: openChild,
                 conversationID: conversationID)
             if event.kind == .toolResult { outputLinks(for: [event]) }
         case .stepGroup(let events, let isLatest):
@@ -393,7 +424,8 @@ struct MacThreadTranscript: View {
                 hasError: events.contains { $0.kind == .error },
                 liveFinishedTools: settledQuestionStatuses(runID: events.first?.runID),
                 pendingApprovals: workspace.pendingApproval.map { [$0.cardRequest] } ?? [],
-                decisions: decisions, conversationID: conversationID,
+                decisions: decisions, childRunRecords: childRecords, onOpenChild: openChild,
+                conversationID: conversationID,
                 approvalPresentation: { _ in nil })
             outputLinks(for: events)
         case .terminal(let event):
@@ -484,6 +516,13 @@ struct MacThreadTranscript: View {
                 let payload = ThreadEventPayload.decode(event.payloadJSON)
                 return payload["callID"] ?? payload["id"]
             })
+            if let run = workspace.transcriptRuns.first(where: { $0.id == runID && $0.conversationID == conversationID }),
+               events.contains(where: { $0.kind == .toolResult && $0.payloadJSON.contains("summary") }) {
+                MacThreadChangeRows(workspace: workspace, run: run, events: events)
+            }
+            if events.contains(where: { $0.kind == .toolResult && $0.payloadJSON.contains("github.com/") }) {
+                MacGitHubThreadLinks(owner: conversationID, events: events)
+            }
             if !callIDs.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(workspace.runToolActivity[runID, default: []]) { step in
@@ -637,5 +676,185 @@ struct MacThreadTranscript: View {
             }
         }
         #endif
+    }
+}
+
+/// One speaker per window. Only controls observe playback state, never the
+/// timeline or Markdown rows. A disappearing task invalidates pending audio.
+@MainActor final class MacAnswerPlayback: ObservableObject {
+    static let preference = "floe.mac.readCompletedReplies"
+    @Published private(set) var message: UUID?
+    @Published private(set) var paused = false
+    @Published private(set) var failed: UUID?
+    @Published var blocked = false
+    var locale = Locale.current
+    private let speaker = MacVoiceSpeaker()
+    private var work: Task<Void, Never>?
+
+    func stop() {
+        work?.cancel()
+        work = nil
+        speaker.stop()
+        message = nil
+        paused = false
+        failed = nil
+    }
+
+    func togglePause() {
+        if paused ? speaker.resumeReading() : speaker.pauseReading() { paused.toggle() }
+    }
+
+    func play(id: UUID, text: String) {
+        guard !blocked else { return }
+        stop()
+        message = id
+        work = Task { [weak self] in
+            let plain = await Task.detached(priority: .userInitiated) {
+                ConversationSearchText.visibleText(markdown: text)
+            }.value
+            guard !Task.isCancelled, let self, self.message == id else { return }
+            let ok = await speaker.speak(plain, locale: locale)
+            guard !Task.isCancelled, message == id else { return }
+            if !ok { failed = id }
+            message = nil
+            paused = false
+            work = nil
+        }
+    }
+}
+
+struct MacAnswerReadControls: View {
+    @EnvironmentObject private var playback: MacAnswerPlayback
+    @AppStorage(MacAnswerPlayback.preference) private var automatic = false
+    let id: UUID
+    let text: String
+
+    var body: some View {
+        let active = playback.message == id
+        let title = active ? MacPermissionsText.t("停止朗读", "Stop reading") :
+            (playback.failed == id ? MacPermissionsText.t("重试朗读", "Retry reading") : MacPermissionsText.t("朗读", "Read aloud"))
+        HStack(spacing: 8) {
+            Button(title, systemImage: active ? "stop.circle.fill" : "speaker.wave.2") {
+                if active { playback.stop() } else { playback.play(id: id, text: text) }
+            }.help(title).accessibilityIdentifier("mac.message.readAloud")
+            if active {
+                Button(playback.paused ? MacPermissionsText.t("继续", "Resume") : MacPermissionsText.t("暂停", "Pause"),
+                       systemImage: playback.paused ? "play.fill" : "pause.fill") { playback.togglePause() }
+            }
+            Button(MacPermissionsText.t("自动朗读新回复", "Read new replies aloud"),
+                   systemImage: automatic ? "waveform.circle.fill" : "waveform.circle") {
+                automatic.toggle()
+            }
+            .help(automatic ? MacPermissionsText.t("关闭自动朗读", "Turn off automatic reading") :
+                              MacPermissionsText.t("自动朗读新回复", "Read new replies aloud"))
+            .foregroundStyle(automatic ? Color.accentColor : Color.secondary)
+            .accessibilityValue(automatic ? MacPermissionsText.t("开", "On") : MacPermissionsText.t("关", "Off"))
+        }
+        .buttonStyle(.plain).labelStyle(.iconOnly).foregroundStyle(.secondary)
+        .disabled(playback.blocked)
+    }
+}
+
+private struct MacAnswerPlaybackLifecycle: ViewModifier {
+    let workspace: HostAgentWorkspace
+    let owner: UUID?
+    @StateObject private var playback = MacAnswerPlayback()
+    @State private var watching: UUID?
+    @State private var activeOwner: UUID?
+
+    func body(content: Content) -> some View {
+        content.environmentObject(playback)
+            .onReceive(workspace.voiceSession.$phase) { phase in
+                let blocked = phase != .idle
+                if blocked != playback.blocked {
+                    playback.blocked = blocked
+                    if blocked { playback.stop(); watching = nil }
+                }
+            }
+            .onChange(of: owner, initial: true) {
+                playback.stop()
+                playback.locale = workspace.voiceLocale
+                activeOwner = owner
+                watching = nil
+            }
+            .onChange(of: workspace.transcriptLiveRunID) { previous, next in
+                guard let owner, workspace.selectedID == owner, activeOwner == owner,
+                      !playback.blocked, !workspace.isLoadingHistory else { watching = nil; return }
+                defer { watching = next }
+                guard let previous, watching == previous, next == nil,
+                      UserDefaults.standard.bool(forKey: MacAnswerPlayback.preference),
+                      let last = workspace.messages.last, last.runID == previous,
+                      last.role == "assistant", !last.content.isEmpty else { return }
+                playback.play(id: last.id, text: last.content)
+            }
+            .onDisappear { watching = nil; playback.stop() }
+    }
+}
+
+/// The browser result is untrusted. Accept only successful, structured
+/// navigation receipts and construct a clean URL from the validated parts.
+struct MacGitHubThreadLink: Hashable, Identifiable, Sendable {
+    let url: URL
+    let label: String
+    var id: URL { url }
+    private struct Receipt: Decodable {
+        struct Page: Decodable { let url: String }
+        let status: String
+        let page: Page
+    }
+    static func resolve(tool: String, status: String, summary: String) -> Self? {
+        guard ["browser.navigate", "browser.observe"].contains(tool), status == "ok",
+              summary.utf8.count <= 512 * 1024,
+              let page = try? JSONDecoder().decode(Receipt.self, from: Data(summary.utf8)), page.status == "ok",
+              let parts = URLComponents(string: page.page.url), parts.scheme == "https",
+              parts.host == "github.com", parts.port == nil, parts.user == nil, parts.password == nil else { return nil }
+        let segments = parts.percentEncodedPath.split(separator: "/", omittingEmptySubsequences: false)
+        guard segments.count == 5, segments[0].isEmpty, ["issues","pull"].contains(segments[3]),
+              let number = UInt64(segments[4]), number > 0 else { return nil }
+        for name in segments[1...2] {
+            guard (1...100).contains(name.utf8.count), name != "..", name != ".",
+                  name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "-_.".contains($0)) }) else { return nil }
+        }
+        let repo = "\(segments[1])/\(segments[2])"
+        guard let url = URL(string: "https://github.com/\(repo)/\(segments[3])/\(number)") else { return nil }
+        return Self(url: url, label: "\(repo)  \(segments[3] == "pull" ? "PR" : "Issue") #\(number)")
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var macStartSourceDraft: (@MainActor (UUID, MacGitHubThreadLink) -> Void)? = nil
+}
+
+private struct MacGitHubThreadLinks: View {
+    @Environment(\.macStartSourceDraft) private var startDraft
+    let owner: UUID
+    let events: [RunEventRecord]
+    @State private var links: [MacGitHubThreadLink] = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(links) { link in
+                HStack {
+                    Link(destination: link.url) { Label(link.label, systemImage: "link") }
+                    if let startDraft {
+                        Button(MacPermissionsText.t("在新任务中继续", "Continue in a new task")) { startDraft(owner, link) }
+                    }
+                }.accessibilityIdentifier("mac.thread.githubSource")
+            }
+        }
+        .task(id: events.map(\.id)) {
+            let values = await Task.detached(priority: .utility) { [events] in
+                var seen = Set<URL>()
+                return events.compactMap { event -> MacGitHubThreadLink? in
+                    guard event.kind == .toolResult, event.payloadJSON.contains("github.com/") else { return nil }
+                    let fields = ThreadEventPayload.decode(event.payloadJSON)
+                    guard let link = MacGitHubThreadLink.resolve(tool: fields["tool"] ?? "",
+                        status: fields["status"] ?? "", summary: fields["summary"] ?? ""),
+                        seen.insert(link.url).inserted else { return nil }
+                    return link
+                }
+            }.value
+            if !Task.isCancelled { links = values }
+        }
     }
 }

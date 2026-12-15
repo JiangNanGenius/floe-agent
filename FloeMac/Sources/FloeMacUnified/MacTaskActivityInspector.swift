@@ -294,3 +294,87 @@ private extension MacTaskActivityText {
         key: "inspector.close",
         en: "Close inspector", zh: "关闭检查器")
 }
+
+/// Same projection as the inspector. Do not open files, or resolve a receipt
+/// from another run, just because the model included a path in its reply.
+struct MacThreadChangeRows: View {
+    let workspace: HostAgentWorkspace
+    let run: RunRecord
+    let events: [RunEventRecord]
+    @State private var sheet: MacTaskActivityDiffSheet?
+    @State private var unavailable: UUID?
+    @State private var reading: UUID?
+
+    var body: some View {
+        let changes = FloeTaskActivityProjection.changes(runs: [run], events: [run.id: events])
+        ForEach(changes) { change in
+            FloeTaskActivityChangeRow(change: change, isEnabled: change.hasDiffReceipt && reading == nil) {
+                reading = change.id
+            }
+            .accessibilityIdentifier("mac.thread.change." + change.id.uuidString)
+            if unavailable == change.id {
+                Text(MacTaskActivityText.diffUnavailable).font(.caption).foregroundStyle(FloeTheme.pending)
+            }
+        }
+        .task(id: reading) {
+            guard let id = reading, let change = changes.first(where: { $0.id == id }) else { return }
+            defer { if reading == id { reading = nil } }
+            guard let artifact = change.artifact, FloeVerifiedChangeArtifact.isDiffCandidate(artifact),
+                  UUID(uuidString: String(artifact.relativePath.split(separator: "/")[1])) == run.id,
+                  run.conversationID == workspace.selectedID else { unavailable = id; return }
+            let root = workspace.runOutputArtifactRoot
+            let text = await Task.detached(priority: .userInitiated) {
+                try? FloeVerifiedChangeArtifact.verifiedDiff(artifact, floeAgentRoot: root)
+            }.value
+            guard !Task.isCancelled, reading == id, workspace.selectedID == run.conversationID,
+                  workspace.transcriptEventsByRun[run.id]?.contains(where: { $0.id == id }) == true else { return }
+            guard let text else { unavailable = id; return }
+            unavailable = nil
+            sheet = MacTaskActivityDiffSheet(change: change, text: text)
+        }
+        .sheet(item: $sheet) { item in
+            MacTaskActivityDiffView(change: item.change, diffText: item.text)
+        }
+    }
+}
+
+/// Preview only. A pending patch never constitutes a write receipt.
+struct MacPendingPatchCard: View {
+    let input: String
+    let status: String
+    @State private var preview: NativeFileDiff?
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            if let preview {
+                DisclosureGroup(isExpanded: $expanded) {
+                    ScrollView([.vertical, .horizontal]) {
+                        LazyVStack(alignment: .leading, spacing: 2) {
+                            ForEach(preview.lines) { line in
+                                Text(verbatim: line.content).font(.system(.caption, design: .monospaced))
+                                    .foregroundStyle(line.kind == .removal ? Color.red : line.kind == .addition ? Color.green : Color.primary)
+                                    .textSelection(.enabled)
+                            }
+                        }
+                    }.frame(maxHeight: 260)
+                } label: {
+                    Text(MacPermissionsText.t("拟议修改（未应用）", "Proposed changes (not applied)") +
+                        "   +\(preview.added)  −\(preview.removed)")
+                }.accessibilityIdentifier("mac.thread.patch.proposal")
+            }
+        }
+        .task(id: input) {
+            preview = nil
+            guard input.utf8.count <= 600 * 1024 else { return }
+            let value = await Task.detached(priority: .utility) { [input, status] () -> NativeFileDiff? in
+                guard let patch = NativeFileDiffDisposition.proposedPatch(tool: "workspace.applyPatch",
+                                                                          status: status, input: input) else { return nil }
+                return try? NativeFileDiff(unifiedDiff: patch)
+            }.value
+            guard !Task.isCancelled else { return }
+            expanded = value?.showsChangesByDefault == true
+            preview = value
+        }
+    }
+}

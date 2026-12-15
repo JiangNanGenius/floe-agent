@@ -12,16 +12,50 @@ public struct MacTaskImageTools: Sendable {
         var configuration: MacMediaProviderConfiguration
         var profile: ProviderProfile
         var model: ModelProfile
-        var contract: ImageGenerationPresetResolver.ParameterContract {
-            ImageGenerationPresetResolver.parameterContract(provider: profile, model: model, operation: .generate)
+        var contract: ImageGenerationPresetResolver.ParameterContract { contract(for: .generate) }
+
+        func contract(for operation: RemoteImageOperation) -> ImageGenerationPresetResolver.ParameterContract {
+            ImageGenerationPresetResolver.parameterContract(provider: profile, model: model, operation: operation)
+        }
+
+        /// Adapter-backed capability and billing-contract eligibility for one
+        /// operation. An edit-only model is never offered to `image.generate`,
+        /// and a generation-only model is never offered as an edit route.
+        func supports(_ operation: RemoteImageOperation) -> Bool {
+            guard profile.isEnabled, model.isEnabled, model.providerID == profile.id,
+                  model.supportsImageGenerationSurface,
+                  model.capabilities.contains(operation == .generate ? .imageGeneration : .imageEditing),
+                  ProviderConfigurationValidation.issues(for: profile).isEmpty,
+                  ProviderConfigurationValidation.issues(for: model).isEmpty,
+                  ImageGenerationPresetResolver.isEligible(provider: profile, model: model, operation: operation),
+                  let adapter = ImageProviderAdapterFactory().adapter(for: profile),
+                  adapter.supports(operation, for: profile) else { return false }
+            return true
         }
     }
     let conversationID: UUID
     let autonomous: Bool
     let preferredID: UUID?
+    let preferredEditID: UUID?
     let routes: [Route]
     let available: @MainActor @Sendable (Route) -> Bool
     let request: @Sendable (Route, RemoteImageRequest) async throws -> RemoteImageResult
+
+    init(conversationID: UUID, autonomous: Bool, preferredID: UUID?, preferredEditID: UUID? = nil,
+         routes: [Route], available: @escaping @MainActor @Sendable (Route) -> Bool,
+         request: @escaping @Sendable (Route, RemoteImageRequest) async throws -> RemoteImageResult) {
+        self.conversationID = conversationID
+        self.autonomous = autonomous
+        self.preferredID = preferredID
+        self.preferredEditID = preferredEditID
+        self.routes = routes
+        self.available = available
+        self.request = request
+    }
+
+    func preferredID(for operation: RemoteImageOperation) -> UUID? {
+        operation == .generate ? preferredID : preferredEditID
+    }
 
     struct Attempt: Sendable {
         let route: Route
@@ -30,27 +64,30 @@ public struct MacTaskImageTools: Sendable {
     }
 
     func attempts(for args: MacTaskImageGenerateTool.Arguments) async throws -> [Attempt] {
+        let operation: RemoteImageOperation = .generate
+        let eligibleRoutes = routes.filter { $0.supports(operation) }
+        let preferred = preferredID(for: operation)
         let chosen: UUID?
         if let text = args.model {
-            chosen = try ImageModelRouteResolver.resolve(selection: text, models: routes.map(\.model)).id
+            chosen = try ImageModelRouteResolver.resolve(selection: text, models: eligibleRoutes.map(\.model)).id
         } else { chosen = args.modelID }
-        guard autonomous || chosen == nil || chosen == preferredID else {
+        guard autonomous || chosen == nil || chosen == preferred else {
             throw FloeError.validationFailed("Autonomous image routing is disabled. Use the preferred image model.")
         }
-        let selected = chosen ?? (autonomous ? nil : preferredID)
+        let selected = chosen ?? (autonomous ? nil : preferred)
         let count = args.count ?? 1
         var attempts: [Attempt] = []
-        for route in routes {
+        for route in eligibleRoutes {
             guard selected == nil || selected == route.model.id, await available(route) else { continue }
             if let first = attempts.first, !ImageRouteFallbackPolicy.allowsFallback(explicitSelection: chosen != nil, autonomous: autonomous,
                 initialProvider: first.route.profile, candidateProvider: route.profile) { continue }
             let selection = ImageGenerationPresetResolver.applyingDefaults(
                 .init(aspectRatio: args.aspectRatio, resolution: args.resolution, quality: args.quality, nativeSizeOverride: args.size),
-                provider: route.profile, model: route.model, operation: .generate)
+                provider: route.profile, model: route.model, operation: operation)
             do {
                 try ImageGenerationPresetResolver.validateSelection(selection, provider: route.profile, model: route.model,
-                                                                    operation: .generate, count: count, referenceCount: 0)
-                let plan = try ImageGenerationBatchPlan(contract: route.contract, requestedCount: count)
+                                                                    operation: operation, count: count, referenceCount: 0)
+                let plan = try ImageGenerationBatchPlan(contract: route.contract(for: operation), requestedCount: count)
                 attempts.append(.init(route: route, selection: selection, plan: plan))
             } catch { if selected != nil { throw error } }
             if selected != nil || attempts.count == 2 { break }
@@ -63,30 +100,40 @@ public struct MacTaskImageTools: Sendable {
 struct MacTaskImageModelsTool: AgentTool, MacAgentWorkspaceExecutable {
     struct Arguments: Decodable, Sendable { let operation: String?; let offset: Int?; let limit: Int? }
     static let name = "image.models"
-    static let toolDescription = "List the configured image generation models, public model names, preferred route and supported generation parameters. Select a candidate before calling image.generate."
-    static let parametersJSON = #"{"type":"object","properties":{"operation":{"type":"string","enum":["generate"]},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":50}},"additionalProperties":false}"#
+    static let toolDescription = "List the configured image models, public model names, preferred route and supported parameters for operation=generate (default) or operation=edit. Select a candidate before calling image.generate."
+    static let parametersJSON = #"{"type":"object","properties":{"operation":{"type":"string","enum":["generate","edit"]},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":50}},"additionalProperties":false}"#
     static let riskLabels: Set<RiskLabel> = []
     static let isSideEffecting = false
     let access: MacTaskImageTools
 
     func validate(_ args: Arguments) throws {
-        guard args.operation == nil || args.operation == "generate", (args.offset ?? 0) >= 0,
+        guard args.operation == nil || args.operation == "generate" || args.operation == "edit", (args.offset ?? 0) >= 0,
               (1...50).contains(args.limit ?? 25) else { throw FloeError.validationFailed("Invalid image catalog parameters.") }
     }
     func execute(_ args: Arguments, context: ToolContext) async throws -> ToolExecutionOutput {
         try validate(args)
         try context.cancellation.throwIfCancelled()
         guard context.conversationID == access.conversationID else { throw FloeError.validationFailed("Wrong conversation.") }
+        let operation: RemoteImageOperation = args.operation == "edit" ? .edit : .generate
+        let preferred = access.preferredID(for: operation)
         var entries: [[String: Any]] = []
-        for (index, route) in access.routes.enumerated() where await access.available(route) {
+        // Each operation has its own preference. Sort before slicing so the
+        // editing default cannot end up behind a shared generation candidate.
+        let ordered = access.routes.sorted {
+            $0.model.id == preferred && $1.model.id != preferred
+        }
+        for route in ordered where route.supports(operation) {
+            guard await access.available(route) else { continue }
+            let priority = entries.count + 1
             entries.append(["model": route.model.remoteModelID, "modelName": route.model.displayName, "modelID": route.model.id.uuidString,
                             "providerID": route.profile.id.uuidString, "providerName": route.profile.displayName ?? route.profile.kind.rawValue,
-                            "providerKind": route.profile.kind.rawValue, "preferred": route.model.id == access.preferredID, "priority": index + 1, "selectable": access.autonomous || route.model.id == access.preferredID,
-                            "parameters": try JSONSerialization.jsonObject(with: JSONEncoder().encode(route.contract))])
+                            "providerKind": route.profile.kind.rawValue, "preferred": route.model.id == preferred, "priority": priority,
+                            "selectable": access.autonomous || route.model.id == preferred,
+                            "parameters": try JSONSerialization.jsonObject(with: JSONEncoder().encode(route.contract(for: operation)))])
         }
         let start = min(args.offset ?? 0, entries.count)
         let end = min(start + (args.limit ?? 25), entries.count)
-        let data = try JSONSerialization.data(withJSONObject: ["operation":"generate", "autonomyEnabled":access.autonomous, "total":entries.count,
+        let data = try JSONSerialization.data(withJSONObject: ["operation":operation.rawValue, "autonomyEnabled":access.autonomous, "total":entries.count,
             "models":Array(entries[start..<end]), "nextOffset": end < entries.count ? end as Any : NSNull()], options: [.sortedKeys])
         return ToolExecutionOutput(digesting: String(decoding: data, as: UTF8.self), maximumSummaryCharacters: 262_144)
     }
