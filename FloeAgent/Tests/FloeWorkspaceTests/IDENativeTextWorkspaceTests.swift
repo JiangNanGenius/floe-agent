@@ -220,6 +220,36 @@ struct IDENativeEditorCompositionGuardTests {
 @Suite("IDE native text buffers")
 @MainActor
 struct IDENativeTextBufferTests {
+    @Test("Assistant writes replace only clean mounts without moving tabs or stealing focus")
+    func refreshPreservesTabOrderAndActiveDraft() async throws {
+        let fixture = try NativeTextFixture()
+        defer { fixture.remove() }
+        let workspace = IDENativeTextWorkspace(files: fixture.service)
+        for name in ["background.py", "missing.py", "active.py"] {
+            try fixture.write(name, "before")
+            _ = try #require(await workspace.open(name))
+        }
+        let originalPaths = workspace.openPaths
+        let background = try #require(workspace.buffer("background.py"))
+        let active = try #require(workspace.activeBuffer)
+        let missing = try #require(workspace.buffer("missing.py"))
+        active.text = "local draft"
+        try fixture.service.writeFile("background.py", content: "assistant")
+        try fixture.service.writeFile("active.py", content: "external")
+        try FileManager.default.removeItem(at: fixture.root.appendingPathComponent("missing.py"))
+        let changed = await workspace.refreshCleanBuffers()
+        #expect(changed == ["background.py"])
+        #expect(workspace.activeBuffer === active)
+        #expect(workspace.openPaths == originalPaths)
+        #expect(workspace.buffer("missing.py") === missing)
+        #expect(workspace.buffer("background.py")?.mountID != background.mountID)
+        #expect(workspace.buffer("background.py")?.text == "assistant")
+        #expect(active.isDirty && active.text == "local draft")
+        #expect(await workspace.refreshCleanBuffers().isEmpty)
+        #expect(!(await workspace.save("active.py")))
+        #expect(active.conflict?.current == "external")
+    }
+
     @Test("Load, edit, save and cold reopen stay baseline-aware")
     func saveAndColdReopen() async throws {
         let fixture = try NativeTextFixture()

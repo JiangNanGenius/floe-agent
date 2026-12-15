@@ -104,6 +104,9 @@ public enum BiologyLabels {
         if let selectedRunID,let r=project?.runs.first(where:{$0.id==selectedRunID}) {return r}
         return project?.runs.last{$0.assetID==selectedID}
     }
+    public var assistantSelection: BiologyAIContext {
+        BiologyAIContext(projectID: projectID, assetID: selectedID, assetRevision: selected?.revision, selectedRunID: run?.id)
+    }
     public var activeRuns:[BiologyRun] {project?.runs.filter(\.isActive) ?? []}
     public var runSource:BiologyAsset? {run.flatMap{r in project?.assets.first{$0.id==r.assetID}}}
     public var hasPinnedResultForSelection:Bool {

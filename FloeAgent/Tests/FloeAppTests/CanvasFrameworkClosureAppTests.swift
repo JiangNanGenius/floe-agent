@@ -18,6 +18,43 @@ private actor CanvasReferenceProbe: CanvasEditorGateway, CanvasSourceOpening {
     func counts() -> (Int, Int) { (opened.count, sources.count) }
 }
 
+/// Hold the UI's first post-commit read after capturing the actual original.
+/// A second writer can then publish a new revision before that read returns.
+private actor CanvasDelayedRead: CanvasDocumentStore {
+    let repository: FileCanvasRepository
+    private var held: CheckedContinuation<Void, Never>?
+    private var paused = false
+    init(_ repository: FileCanvasRepository) { self.repository = repository }
+    var waiting: Bool { held != nil }
+    func resume() { held?.resume(); held = nil; paused = true }
+    func load(canvasID: UUID) async throws -> CanvasSnapshot {
+        let snapshot = try await repository.load(canvasID: canvasID)
+        if snapshot.revision == 1, !paused {
+            paused = true
+            await withCheckedContinuation { held = $0 }
+        }
+        return snapshot
+    }
+    func commit(_ batch: CanvasEditBatch, canvasID: UUID, expectedRevision: Int64, requestID: UUID) async throws -> CanvasCommitReceipt {
+        try await repository.commit(batch, canvasID: canvasID, expectedRevision: expectedRevision, requestID: requestID)
+    }
+    func commitDocument(_ batch: CanvasDocumentBatch, canvasID: UUID, expectedRevision: Int64, requestID: UUID) async throws -> CanvasCommitReceipt {
+        try await repository.commitDocument(batch, canvasID: canvasID, expectedRevision: expectedRevision, requestID: requestID)
+    }
+    func undo(canvasID: UUID, expectedRevision: Int64, requestID: UUID) async throws -> CanvasCommitReceipt {
+        try await repository.undo(canvasID: canvasID, expectedRevision: expectedRevision, requestID: requestID)
+    }
+    func redo(canvasID: UUID, expectedRevision: Int64, requestID: UUID) async throws -> CanvasCommitReceipt {
+        try await repository.redo(canvasID: canvasID, expectedRevision: expectedRevision, requestID: requestID)
+    }
+    func undoHistory(canvasID: UUID) async throws -> [CanvasUndoEntry] {
+        try await repository.undoHistory(canvasID: canvasID)
+    }
+    func historyAvailability(canvasID: UUID) async throws -> CanvasHistoryAvailability {
+        try await repository.historyAvailability(canvasID: canvasID)
+    }
+}
+
 @MainActor final class CanvasFrameworkClosureAppTests: XCTestCase {
     func testLegacyMetadataAndGroupRoundTripPreservesConnectionsAndUndo() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("canvas-fields-" + UUID().uuidString)
@@ -357,6 +394,51 @@ private actor CanvasReferenceProbe: CanvasEditorGateway, CanvasSourceOpening {
             .init(pageID: page.id, operations: [.updateContent(nodeID: media.id, content: .media(.init(id: UUID(), mimeType: "image/png")))]), in: saved))
         let finalRevision = try await reopened.load(canvasID: project.id).revision
         XCTAssertEqual(finalRevision, 1)
+    }
+
+    func testAssistantCommitDuringEditorReloadCannotBeLostOrRewound() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("canvas-race-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let node = CanvasNodeSnapshot(content: .text("Brief"), frame: .init(center: .zero, size: .init(width: 200, height: 100)))
+        let page = CanvasPageSnapshot(nodes: [node])
+        let snapshot = CanvasSnapshot(name: "Plan", pages: [page])
+        let repository = try FileCanvasRepository(root: root)
+        try await repository.create(canvasID: snapshot.id, snapshot: snapshot, requestID: UUID())
+        let delayed = CanvasDelayedRead(repository)
+        let store = CanvasEditorStore(canvasID: snapshot.id, services: .init(documentStore: delayed))
+        await store.load()
+        store.select(node.id)
+        let edit = Task { @MainActor in
+            await store.commit(CanvasEditBatch(pageID: page.id, operations: [.updateTitle(nodeID: node.id, title: "Mine")]), undoLabel: "Title")
+        }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !(await delayed.waiting), ContinuousClock.now < deadline { await Task.yield() }
+        guard await delayed.waiting else {
+            await delayed.resume()
+            await edit.value
+            return XCTFail("The real commit failed to reach the read barrier")
+        }
+        XCTAssertTrue(store.isMutating)
+        do {
+            let assistant = try FileCanvasRepository(root: root)
+            _ = try await assistant.commit(.init(pageID: page.id, operations: [.updateTitle(nodeID: node.id, title: "Reviewed")]),
+                canvasID: snapshot.id, expectedRevision: 1, requestID: UUID())
+            await store.refreshFromHost()
+            XCTAssertEqual(store.revision, 2)
+        } catch {
+            await delayed.resume()
+            await edit.value
+            throw error
+        }
+        await delayed.resume()
+        await edit.value
+        XCTAssertFalse(store.isMutating)
+        XCTAssertEqual(store.revision, 2)
+        XCTAssertEqual(store.singleSelectedNode?.title, "Reviewed")
+        XCTAssertTrue(store.canUndo)
+        let saved = try await repository.load(canvasID: snapshot.id)
+        XCTAssertEqual(saved.revision, store.revision)
+        XCTAssertEqual(saved.pages[0].nodes[0].title, "Reviewed")
     }
 
     func testApplyEditorResultRebindsToFreshHostRevisionAfterAssistantCommit() async throws {

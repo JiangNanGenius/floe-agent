@@ -557,14 +557,12 @@ struct WorkspaceCodeEditorIntegrationTests {
         // An assistant write advances the disk revision while the clean buffer
         // still holds v1; the IDE's reload decision remounts it cleanly.
         try service.writeFile("main.py", content: "print('v2')\n")
-        let baseline = WorkspaceIDEView.IDECleanBufferBaseline(
-            path: "main.py", text: buffer.baselineText, sha256: buffer.baseSHA256)
-        let current = try? service.editConflict(path: "main.py", base: baseline.text, draft: baseline.text)
-        #expect(WorkspaceIDEView.shouldReloadCleanBuffer(
-            baseline: baseline, current: current, stillClean: !buffer.isDirty))
-        state.nativeText.close("main.py", force: true)
-        await state.nativeText.open("main.py")
+        let pane = IDENativeTextPaneModel(workspace: state.nativeText)
+        let previousUI = pane.editorState(for: buffer.mountID)
+        let changed = await state.nativeText.refreshCleanBuffers()
+        #expect(changed == ["main.py"])
         let reloaded = try #require(state.nativeText.buffer("main.py"))
+        #expect(pane.editorState(for: reloaded.mountID) !== previousUI)
         #expect(reloaded.text == "print('v2')\n")
         #expect(!reloaded.isDirty)
         #expect(await state.saveAll())
@@ -573,11 +571,9 @@ struct WorkspaceCodeEditorIntegrationTests {
         // auto-reloaded over it; saving routes to conflict review instead.
         reloaded.text = "print('draft')\n"
         try service.writeFile("main.py", content: "print('v3')\n")
-        let dirtyBaseline = WorkspaceIDEView.IDECleanBufferBaseline(
-            path: "main.py", text: reloaded.baselineText, sha256: reloaded.baseSHA256)
-        let dirtyCurrent = try? service.editConflict(path: "main.py", base: dirtyBaseline.text, draft: dirtyBaseline.text)
-        #expect(!WorkspaceIDEView.shouldReloadCleanBuffer(
-            baseline: dirtyBaseline, current: dirtyCurrent, stillClean: !reloaded.isDirty))
+        let skipped = await state.nativeText.refreshCleanBuffers()
+        #expect(skipped.isEmpty)
+        #expect(state.nativeText.buffer("main.py") === reloaded)
         #expect(!(await state.saveAll()))
         #expect(reloaded.text == "print('draft')\n")
         #expect(reloaded.conflict != nil)

@@ -280,19 +280,48 @@ public struct DiagramPreparedMerge: Identifiable {
             self.asyncOperations.removeValue(forKey: id); self.isWorking = !self.asyncOperations.isEmpty
         }
     }
-    public func close() async {
-        guard !isClosed, !isClosing else { return }
-        flushPendingInk()
-        await queue?.value
-        // In-flight attachments/imports call `perform`, which refuses new work
-        // once `isClosing` is set. Drain them before closing the commit queue
-        // instead of cancelling them mid-save.
-        for task in Array(asyncOperations.values) { await task.value }
-        await queue?.value
+    /// A confirmed discard applies only to the exact draft the user saw.
+    /// A failed read leaves both the recovery controls and the draft intact.
+    func discardDraft(requestID: UUID) {
+        enqueue { model in
+            guard model.failedBatch?.requestID == requestID else { return }
+            let latest = try await model.repository.load(model.document.id)
+            model.preparedMerge = nil
+            model.failedBatch = nil
+            model.failedBase = nil
+            model.accept(latest)
+        }
+    }
+
+    public func close() async { _ = await closeIfSaved() }
+
+    /// A conflict can be discovered *during* the final ink flush, including
+    /// after another editor or the assistant has published a newer revision.
+    public func closeIfSaved() async -> Bool {
+        if isClosed { return true }
+        guard !isClosing else { return false }
+        while true {
+            flushPendingInk()
+            let tail = queue
+            await tail?.value
+            // Imports can append work to the queue while we are suspended.
+            for task in Array(asyncOperations.values) { await task.value }
+            if isClosed { return true }
+            guard !Task.isCancelled else { return false }
+            guard pendingInk == nil, queue == tail, asyncOperations.isEmpty else { continue }
+            break
+        }
+        guard failedBatch == nil else {
+            notice = .init(title: DL("修改尚未保存", "Changes not saved"),
+                message: DL("请先重试或合并修改。也可以导出草稿副本，再放弃未保存的修改。",
+                            "Retry or merge your changes. You can also export a copy before discarding the draft."))
+            return false
+        }
         isClosing = true
         isClosed = true; generation += 1
-        queue?.cancel(); layoutTask?.cancel(); imageTask?.cancel(); asyncOperations.removeAll()
+        layoutTask?.cancel(); imageTask?.cancel()
         await session.close()
+        return true
     }
     public func rebuildScene() {
         isLayingOut = true

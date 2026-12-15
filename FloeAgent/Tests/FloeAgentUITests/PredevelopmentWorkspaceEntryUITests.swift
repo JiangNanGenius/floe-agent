@@ -207,6 +207,16 @@ final class PredevelopmentWorkspaceEntryUITests: XCTestCase {
         screenshot.name = "Biology-empty-project"
         screenshot.lifetime = .keepAlways
         add(screenshot)
+        let assistant = app.buttons["space.editor.assistant"].firstMatch
+        XCTAssertTrue(assistant.waitForExistence(timeout: 5))
+        assistant.tap()
+        let sessions = app.buttons["studio.assistant.sessions"].firstMatch
+        XCTAssertTrue(sessions.waitForExistence(timeout: 15), "The assistant should resolve the bound conversation")
+        let closeAssistant = app.buttons["studio.assistant.close"].firstMatch
+        XCTAssertTrue(closeAssistant.waitForExistence(timeout: 5))
+        closeAssistant.tap()
+        XCTAssertTrue(closeAssistant.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(importButton.isHittable)
         app.buttons["space.editor.done"].tap()
         XCTAssertTrue(app.segmentedControls["space.sections"].waitForExistence(timeout: 15))
     }

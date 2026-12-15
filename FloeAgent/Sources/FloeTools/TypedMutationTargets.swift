@@ -528,6 +528,16 @@ public enum TypedMutationContract {
         "media.import", "video.importFrames"
     ]
 
+    /// Only a revision of the bound original is accepted. No note identifier,
+    /// destination, recording or external service can be supplied by the model.
+    public static func meetingWordRevision(_ inputJSON: String?) -> String? {
+        guard let inputJSON, inputJSON.utf8.count <= 1024,
+              let options = try? JSONSerialization.jsonObject(with: Data(inputJSON.utf8)) as? [String: Any],
+              options.count == 1, let revision = options["expectedRevision"] as? String,
+              revision.utf8.count == 64, revision.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
+        return revision
+    }
+
     private static func nativeStudioSpecs(toolName:String,arguments:[String:Any]) -> [TypedOutputSpec] {
         func keys(_ allowed:Set<String>) -> Bool { Set(arguments.keys).isSubset(of:allowed) }
         func text(_ key:String,_ maximum:Int) -> String? {
@@ -564,7 +574,8 @@ public enum TypedMutationContract {
                    ["note","todo","decision","summary"].contains(action) { return [] }
             case "studio.run":
                 guard keys(["projectID","action","inputJSON"]), let action = arguments["action"] as? String,
-                      ["undo","redo","calculate","exportSTL","exportToolpath","slice","renderWAV","renderMP3","exportWaveform","exportMedia","exportOriginal","exportORA","exportPSD","exportOTIO","eda.erc","eda.drc","eda.netlist","eda.forwardAnnotation","eda.backAnnotation","eda.refillCopper","eda.export"].contains(action), inputIsNative() else { return [] }
+                      ["undo","redo","calculate","exportSTL","exportToolpath","slice","renderWAV","renderMP3","exportWaveform","exportMeetingWord","exportMedia","exportOriginal","exportORA","exportPSD","exportOTIO","eda.erc","eda.drc","eda.netlist","eda.forwardAnnotation","eda.backAnnotation","eda.refillCopper","eda.export"].contains(action), inputIsNative() else { return [] }
+                if action == "exportMeetingWord", meetingWordRevision(arguments["inputJSON"] as? String) == nil { return [] }
                 if action == "eda.backAnnotation" {
                     guard let json = arguments["inputJSON"] as? String,
                           let input = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],

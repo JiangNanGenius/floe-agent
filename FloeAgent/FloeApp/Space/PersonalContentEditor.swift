@@ -34,6 +34,7 @@ struct PersonalContentEditor: View {
     @State private var recoveredCADRecord: PersonalContentRecord?
     @State private var showingAssistant = false
     @State private var openedInitialAssistant = false
+    @State private var preparingAssistant = false
     @State private var childWork: PersonalContentRecord?
     @State private var sourceNote: NoteDocument?
     @State private var sourceNotes = NotesSession()
@@ -152,7 +153,7 @@ struct PersonalContentEditor: View {
             guard !Task.isCancelled, isPresented, presentationGeneration == generation,
                   content != nil, record.kind != .building, opensAssistantOnLoad, !openedInitialAssistant else { return }
             openedInitialAssistant = true
-            showingAssistant = true
+            await presentAssistant()
         }
         .interactiveDismissDisabled()
         .documentAssistantLeavePresentation(assistantLeave)
@@ -189,6 +190,10 @@ struct PersonalContentEditor: View {
             CADPrintEditor(route:route,onAssistant:{ assistantAfterPrint = true })
         }
         .sheet(isPresented:$programPreview) { CADProgramPreview() }
+        .alert(IDELanguageRunText.t("操作未完成", "Couldn’t complete the action"), isPresented: Binding(
+            get: { content != nil && error != nil }, set: { if !$0, content != nil { error = nil } })) {
+            Button(IDELanguageRunText.t("好", "OK")) { error = nil }
+        } message: { Text(error ?? "") }
         .alert(IDELanguageRunText.t("打印项目", "Print project"), isPresented: Binding(
             get: { printPreparationError != nil }, set: { if !$0 { printPreparationError = nil } })) {
             Button(IDELanguageRunText.t("好", "OK")) { printPreparationError = nil }
@@ -415,8 +420,9 @@ struct PersonalContentEditor: View {
                         Button(record.kind == .meeting
                                ? IDELanguageRunText.t("会议助手", "Meeting assistant")
                                : IDELanguageRunText.t("作品助手", "Work assistant"), systemImage: "sparkles") {
-                            showingAssistant = true
-                        }.accessibilityIdentifier("space.editor.assistant")
+                            Task { await presentAssistant() }
+                        }.disabled(preparingAssistant || closing)
+                        .accessibilityIdentifier("space.editor.assistant")
                     }
                 }
             }
@@ -591,6 +597,36 @@ struct PersonalContentEditor: View {
         }
     }
 
+    /// Match the in-editor assistant button even when the request arrives
+    /// through the shared toolbar or a direct open link.
+    @MainActor private func presentAssistant() async {
+        guard !preparingAssistant, !closing, isPresented else { return }
+        let generation = presentationGeneration, id = record.id
+        preparingAssistant = true
+        defer { preparingAssistant = false }
+        do {
+            switch content {
+            case .biology(let session):
+                try await session.prepareVisibleSelectionForAssistant()
+            case .chemistry(let session):
+                guard await session.flushForClose() else { return }
+            case .diagram(let model):
+                await model.waitForIdle()
+                guard !model.isSaving, model.failedBatch == nil else {
+                    error = IDELanguageRunText.t("请先恢复图表中未保存的修改。", "Recover the unsaved diagram changes first.")
+                    return
+                }
+            default: break
+            }
+            try Task.checkCancellation()
+            guard isPresented, !closing, id == record.id, generation == presentationGeneration else { return }
+            showingAssistant = true
+        } catch is CancellationError { }
+        catch {
+            guard isPresented, id == record.id, generation == presentationGeneration else { return }
+            self.error = error.localizedDescription
+        }
+    }
     @MainActor private func refreshEditor() {
         switch content {
         case .diagram(let model):
@@ -599,7 +635,12 @@ struct PersonalContentEditor: View {
             Task { await store.refreshFromHost() }
         case .meeting(let session): Task { await session.refresh() }
         case .chemistry(let session): Task { await session.refreshFromHost() }
-        case .biology(let session): Task { try? await session.refreshFromHost() }
+        case .biology(let session):
+            Task {
+                do { try await session.refreshFromHost() }
+                catch is CancellationError { }
+                catch { session.workbenchModel.notice = error.localizedDescription }
+            }
         case .latex(let session): Task { await session.refresh() }
         case .geography(let session, let owner): Task { try? await session.refresh(owner) }
         default: break // These process-owned sessions are already observed.
@@ -660,13 +701,16 @@ struct PersonalContentEditor: View {
         closing = true; defer { closing = false }
         guard await authorizeEditorDeparture() else { return }
         switch content {
-        case .diagram(let model): await model.close()
+        case .diagram(let model): guard await model.closeIfSaved() else { return }
         case .manufacturing(let model):
             do { try model.saveDraft() } catch { model.report(error); return }
         case .text(let document): guard await document.close() else { return }
         case .chemistry(let session): guard await session.flushForClose() else { return }
         case .biology(let session):
-            guard await session.flushForClose() else { return }
+            guard await session.flushForClose() else {
+                error = session.diagnostic ?? IDELanguageRunText.t("未能确认工程已保存。", "Couldn’t verify the saved project.")
+                return
+            }
             await session.close()
         case .latex(let session): guard await session.flushForClose() else {return}
         case .electronics(let session): guard await session.flushForClose() else { return }

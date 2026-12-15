@@ -40,23 +40,23 @@ final class IDENativeTextPaneModel {
     let workspace: IDENativeTextWorkspace
     /// Not observed: the per-file `IDENativeEditorUIState` objects are
     /// observed directly by their editor views.
-    @ObservationIgnored private var editorStates: [String: IDENativeEditorUIState] = [:]
+    @ObservationIgnored private var editorStates: [UUID: IDENativeEditorUIState] = [:]
 
     init(workspace: IDENativeTextWorkspace) {
         self.workspace = workspace
     }
 
-    func editorState(for relativePath: String) -> IDENativeEditorUIState {
-        if let existing = editorStates[relativePath] { return existing }
+    func editorState(for mountID: UUID) -> IDENativeEditorUIState {
+        if let existing = editorStates[mountID] { return existing }
         let created = IDENativeEditorUIState()
-        editorStates[relativePath] = created
+        editorStates[mountID] = created
         return created
     }
 
     /// Drops editor UI state for buffers that no longer exist (closed or
     /// evicted) so a closed tab cannot pin its undo stack forever.
-    func pruneEditorStates(keeping paths: [String]) {
-        let live = Set(paths)
+    func pruneEditorStates(keeping mounts: [UUID]) {
+        let live = Set(mounts)
         for key in editorStates.keys where !live.contains(key) {
             editorStates.removeValue(forKey: key)
         }
@@ -81,10 +81,10 @@ struct IDENativeTextPane: View {
                 tabStrip
                 Divider()
                 ZStack {
-                    ForEach(workspace.buffers, id: \.relativePath) { buffer in
+                    ForEach(workspace.buffers, id: \.mountID) { buffer in
                         IDENativeEditorTabView(
                             buffer: buffer,
-                            state: model.editorState(for: buffer.relativePath),
+                            state: model.editorState(for: buffer.mountID),
                             isActiveTab: workspace.activePath == buffer.relativePath,
                             isPaneActive: isActive,
                             onRun: onRun,
@@ -98,8 +98,8 @@ struct IDENativeTextPane: View {
             }
         }
         .background(FloeTheme.readingSurface)
-        .onChange(of: workspace.openPaths) { _, paths in
-            model.pruneEditorStates(keeping: paths)
+        .onChange(of: workspace.buffers.map(\.mountID)) { _, mounts in
+            model.pruneEditorStates(keeping: mounts)
         }
         .sheet(item: conflictBinding) { review in
             TextConflictReviewView(conflict: review, onResolve: { content in
@@ -125,7 +125,7 @@ struct IDENativeTextPane: View {
     private var tabStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
-                ForEach(workspace.buffers, id: \.relativePath) { buffer in
+                ForEach(workspace.buffers, id: \.mountID) { buffer in
                     nativeTab(buffer)
                 }
             }
@@ -141,6 +141,7 @@ struct IDENativeTextPane: View {
         return HStack(spacing: 6) {
             Button {
                 workspace.activate(buffer.relativePath)
+                Task { await workspace.refreshCleanBuffers(paths: [buffer.relativePath]) }
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: CodeLanguage(relativePath: buffer.relativePath)?.icon ?? "doc.text")

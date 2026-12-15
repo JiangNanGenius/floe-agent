@@ -11,6 +11,7 @@ public struct DiagramEditorView: View {
     @Bindable private var model: DiagramEditorModel
     @AppStorage(DiagramDrawingInputPolicy.preferenceKey) private var fingerDrawing = false
     @State private var sheet: EditorSheet?
+    @State private var discardRequest: UUID?
     @State private var importing = false
     @State private var importFormat: DiagramFormat = .floemap
     @State private var exporting = false
@@ -171,6 +172,14 @@ public struct DiagramEditorView: View {
             }
         }
         .padding(12).background(.yellow.opacity(0.12))
+        .confirmationDialog(DL("放弃未保存的修改？", "Discard unsaved changes?"),
+            isPresented: Binding(get: { discardRequest != nil }, set: { if !$0 { discardRequest = nil } }),
+            titleVisibility: .visible, presenting: discardRequest) { requestID in
+                Button(DL("放弃草稿", "Discard draft"), role: .destructive) { model.discardDraft(requestID: requestID) }
+                Button(DL("取消", "Cancel"), role: .cancel) {}
+            } message: { _ in
+                Text(DL("将重新打开已保存的版本，未保存的修改会丢失。", "The saved version will reopen and the unsaved changes will be lost."))
+            }
     }
     private var failureBannerLabel: some View {
         HStack(spacing: 6) {
@@ -182,6 +191,9 @@ public struct DiagramEditorView: View {
         Button(DL("重试", "Retry")) { model.retrySave() }
         Button(DL("合并", "Merge")) { model.prepareConflictRecovery() }
         Button(DL("导出副本", "Export copy")) { prepareExport(.floemap, allPages: true, draft: true) }
+        Button(role: .destructive) { discardRequest = model.failedBatch?.requestID } label: {
+            Image(systemName: "trash").frame(minWidth: 44, minHeight: 44)
+        }.accessibilityLabel(DL("放弃草稿", "Discard draft"))
     }
     private var saveStatus: String {
         model.failedBatch != nil ? DL("修改等待保存", "Changes waiting to save") : model.isSaving ? DL("正在保存…", "Saving…") : DL("已保存在此设备", "Saved on this device")

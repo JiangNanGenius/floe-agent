@@ -4,6 +4,7 @@ import AVFoundation
 import Foundation
 import Testing
 import FloeCore
+import FloeDocuments
 import FloePersistence
 import FloeTools
 import FloeWorkbench
@@ -69,6 +70,158 @@ import FloeMusicCore
         let selection = try #require(read["liveSelection"] as? [String: Any])
         #expect(selection["status"] as? String == "existingNativeSession")
         return try #require((selection["media"] as? [String: Any])?["selectionFence"] as? String)
+    }
+
+    @Test func officeProjectionOmitsHiddenAndUnresolvedCellsAndRefusesWritesToThem() throws {
+        let part = "xl/worksheets/sheet1.xml", hidden = "xl/worksheets/sheet2.xml"
+        let sheets = [
+            OfficeWorkbookSheetPreview(name: "Public", visibility: .visible, target: part, section: "Sheet 1",
+                hiddenRows: [2], hiddenColumnSpans: [.init(first: 3, last: Int.max)]),
+            OfficeWorkbookSheetPreview(name: "Hidden", visibility: .veryHidden, target: hidden, section: "Sheet 2")
+        ]
+        let ids = [part + "|c|A1", part + "|c|B2", part + "|c|C1", hidden + "|c|A1"]
+        var snapshot = OfficeDocumentSnapshot(kind: .workbook, fields: ids.map {
+            OfficeEditableField(id: $0, section: "", label: "", text: $0)
+        }, packageEntries: 4, packageBytes: 256, sha256: String(repeating: "a", count: 64),
+            workbookPreview: .init(sheets: sheets))
+        let page = try StudioOfficePage.project(snapshot, fileName: "QA.xlsx", updates: [part + "|c|B1": "new"])
+        #expect(page.partial && page.sheets.count == 1)
+        #expect(page.fields.map(\.id) == [ids[0]])
+        for id in ids.dropFirst() {
+            #expect(throws: PersonalContentError.self) {
+                _ = try StudioOfficePage.project(snapshot, fileName: "QA.xlsx", updates: [id: "hidden"])
+            }
+        }
+        snapshot.workbookPreview = nil
+        let unresolved = try StudioOfficePage.project(snapshot, fileName: "QA.xlsx", updates: [:])
+        #expect(unresolved.partial && unresolved.fields.isEmpty && unresolved.sheets.isEmpty)
+    }
+
+    @Test func officeAssistantCopiesReopenWithEditsAndLeaveAllThreeOriginalsIntact() async throws {
+        try await contexts { original, stranger in
+            let library = try await PersonalContentService.shared.library()
+            var ids: [UUID] = []
+            func cleanup() async throws {
+                for id in ids.reversed() {
+                    try await PersonalLibraryFileActions.delete(try await library.resolve(id).record, environment: FloeAgentApp.liveEnvironment)
+                }
+            }
+            do {
+                for format in ["docx", "xlsx", "pptx"] {
+                    var call = original
+                    call.toolCallID = "office-original-" + format
+                    let created = try await invoke("studio.create", ["kind": "document", "format": format, "title": "Office \(format)"], call)
+                    let record = try #require(created["record"] as? [String: Any])
+                    let id = try #require(record["id"] as? String)
+                    let uuid = try #require(UUID(uuidString: id))
+                    ids.append(uuid)
+                    let url = try await PersonalContentService.shared.originalFile(uuid)
+                    let before = try Data(contentsOf: url)
+                    let page = try await invoke("studio.read", ["projectID": id], call)
+                    let revision = try #require(page["revision"] as? String)
+                    #expect(revision == StudioToolOutput.hash(before))
+                    let content = try #require(page["contentJSON"] as? String)
+                    let saved = try #require(JSONSerialization.jsonObject(with: Data(content.utf8)) as? [String: Any])
+                    #expect(saved["format"] as? String == format)
+                    let key: String
+                    if format == "xlsx" {
+                        let sheets = try #require(saved["sheets"] as? [[String: String]])
+                        key = try #require(sheets.first?["part"]) + "|c|B2"
+                    } else {
+                        let fields = try #require(saved["fields"] as? [[String: String]])
+                        key = try #require(fields.first?["id"])
+                    }
+                    let value = "已复核-" + format
+                    let operations = try json(["action": "saveOfficeCopy", "title": "Review \(format)", "updates": [key: value]])
+                    var args = ["projectID": id, "expectedRevision": "wrong", "operationsJSON": operations]
+                    call.toolCallID = "office-copy-" + format
+                    await #expect(throws: (any Error).self) { _ = try await invoke("studio.edit", args, call) }
+                    args["expectedRevision"] = revision
+                    var restricted = call
+                    restricted.frozenEffectiveCatalogNames = ["studio.edit", "studio.read"]
+                    await #expect(throws: (any Error).self) { _ = try await invoke("studio.edit", args, restricted) }
+                    let copy = try await invoke("studio.edit", args, call)
+                    let output = try #require(copy["record"] as? [String: Any])
+                    let newID = try #require(output["id"] as? String)
+                    try #require(newID != id)
+                    ids.append(try #require(UUID(uuidString: newID)))
+                    let replay = try await invoke("studio.edit", args, call)
+                    #expect((replay["record"] as? [String: Any])?["id"] as? String == newID)
+                    let reopened = try await invoke("studio.read", ["projectID": newID], call)
+                    let text = try #require(reopened["contentJSON"] as? String)
+                    #expect(text.contains(value))
+                    #expect(try Data(contentsOf: url) == before)
+                    await #expect(throws: (any Error).self) { _ = try await invoke("studio.read", ["projectID": newID], stranger) }
+                }
+            } catch {
+                try? await cleanup()
+                throw error
+            }
+            try await cleanup()
+        }
+    }
+
+    @Test func registeredTextReadAndAppendLeaveNoPhantomEditorAndRespectLiveInput() async throws {
+        try await contexts { context, _ in
+            try await withOriginal("document", context: context) { id, _, original in
+                var call = original
+                let url = try await PersonalContentService.shared.originalFile(id)
+                let before = try String(contentsOf: url, encoding: .utf8)
+                let page = try await invoke("studio.read", ["projectID": id.uuidString], call)
+                let revision = try #require(page["revision"] as? String)
+                try PersonalTextDocument.requireClosedForFileAction(projectID: id)
+                call.approvalGrantID = UUID()
+                call.toolCallID = "append-" + UUID().uuidString
+                let edit: [String: Any] = ["projectID": id.uuidString, "expectedRevision": revision,
+                    "operationsJSON": try json(["action": "append", "text": "Reviewed"])]
+                _ = try await invoke("studio.edit", edit, call)
+                try PersonalTextDocument.requireClosedForFileAction(projectID: id)
+                #expect(try String(contentsOf: url, encoding: .utf8) == before + "Reviewed")
+
+                let editor = try PersonalTextDocument.open(url: url, projectID: id)
+                let read = try await invoke("studio.read", ["projectID": id.uuidString], call)
+                let outdated = try #require(read["revision"] as? String)
+                editor.setText("Manual draft")
+                do {
+                    try await PersonalTextDocument.applyAssistantEdit(url: url, projectID: id, expectedRevision: outdated,
+                        text: "Lost edit", append: false, checkCancellation: {})
+                    Issue.record("A stale assistant edit replaced live input")
+                } catch PersonalContentError.changedDocument {}
+                #expect(editor.text == "Manual draft")
+                let current = try await invoke("studio.read", ["projectID": id.uuidString], call)
+                let fresh = try #require(current["revision"] as? String)
+                call.toolCallID = "append-live-" + UUID().uuidString
+                _ = try await invoke("studio.edit", ["projectID": id.uuidString, "expectedRevision": fresh,
+                    "operationsJSON": try json(["action": "append", "text": " + assistant"])], call)
+                #expect(editor.text == "Manual draft + assistant")
+                #expect(await editor.close())
+                #expect(try String(contentsOf: url, encoding: .utf8) == "Manual draft + assistant")
+                try PersonalTextDocument.requireClosedForFileAction(projectID: id)
+            }
+        }
+    }
+
+    @Test func failedTextAssistantCommitDoesNotReplaceDraftOrExternalBytes() async throws {
+        try await contexts { context, _ in
+            try await withOriginal("document", context: context) { id, _, _ in
+                let url = try await PersonalContentService.shared.originalFile(id)
+                let editor = try PersonalTextDocument.open(url: url, projectID: id)
+                let original = editor.text
+                editor.setText("Unsaved")
+                let revision = StudioToolOutput.hash(Data(editor.text.utf8))
+                try Data("Concurrent".utf8).write(to: url, options: .atomic)
+                do {
+                    try await PersonalTextDocument.applyAssistantEdit(url: url, projectID: id, expectedRevision: revision,
+                        text: "Must not be saved", append: false, checkCancellation: {})
+                    Issue.record("An external change must reject the commit")
+                } catch PersonalContentError.changedDocument {}
+                #expect(editor.text == "Unsaved")
+                #expect(try String(contentsOf: url, encoding: .utf8) == "Concurrent")
+                try Data(original.utf8).write(to: url, options: .atomic)
+                #expect(await editor.close())
+                #expect(try String(contentsOf: url, encoding: .utf8) == "Unsaved")
+            }
+        }
     }
 
     @Test func registeredMediaTargetsExplicitObjectAndRefusesUnknownOrChangedSelection() async throws {

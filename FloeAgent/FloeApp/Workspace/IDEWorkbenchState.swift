@@ -1014,6 +1014,14 @@ final class IDELanguageRunController: ObservableObject, Identifiable {
             return
         }
 
+        // An assistant may have changed the visible file without navigation.
+        // Reconcile only a clean mount before staging the disk revision.
+        await state.nativeText.refreshCleanBuffers(paths: [structural.relativePath])
+        guard isCurrent(attempt), !isStopRequested(attempt) else { return }
+        guard IDELanguageRunPolicy.contextDrift(initial: structural, current: pinnedContext()) == nil else {
+            status = .workspaceChanged
+            return
+        }
         let hadConflict = state.nativeText.pendingConflict() != nil
         let saved = await state.saveAll()
         guard isCurrent(attempt), !isStopRequested(attempt) else { return }

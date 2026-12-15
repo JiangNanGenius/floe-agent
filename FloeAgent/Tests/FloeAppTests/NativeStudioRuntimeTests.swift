@@ -11,6 +11,30 @@ import FloeMusicNative
 @Suite("Native studio runtime", .serialized)
 @MainActor
 struct NativeStudioRuntimeTests {
+    @Test func assistantGuidanceRespectsEachReaderAndToolCeiling() throws {
+        for kind in PersonalContentKind.allCases {
+            #expect(StudioWorkGuidance.instructions(for: kind, offered: [], editable: true) == nil)
+            if kind == .game { continue }
+            let read = try #require(StudioWorkGuidance.instructions(for: kind, offered: ["studio.read"], editable: true))
+            #expect(read.contains("studio.read"))
+            for name in ["studio.edit", "studio.list", "studio.run", "studio.media", "tools.search", "gis.invoke", "latex.edit"] {
+                #expect(!read.contains(name))
+            }
+        }
+        for (kind, reader, writer) in [(PersonalContentKind.latex, "latex.inspect", "latex.edit"),
+                                       (.geography, "gis.describe", "gis.invoke")] {
+            let offered: Set<String> = [reader, writer]
+            let guide = try #require(StudioWorkGuidance.instructions(for: kind, offered: offered, editable: true))
+            #expect(guide.contains(reader) && guide.contains(writer) && !guide.contains("studio.read"))
+            #expect(StudioWorkGuidance.instructions(for: kind, offered: offered, editable: false)?.contains(writer) == false)
+        }
+        let biology = try #require(StudioWorkGuidance.instructions(for: .biology, offered: ["studio.read", "studio.edit", "biology.read"], editable: true))
+        #expect(biology.contains("biology.read") && !biology.contains("studio.edit"))
+        let music = try #require(StudioWorkGuidance.instructions(for: .music, offered: StudioCoordinator.names, editable: true))
+        #expect(music.contains("studio.run") && !music.contains("meeting"))
+        #expect(StudioWorkGuidance.instructions(for: .game, offered: ["game.inspect"], editable: true) != nil)
+    }
+
     @Test func rebuiltManufacturingEngineCalculatesAndReopensItsOwnResult() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("native-manufacturing-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }

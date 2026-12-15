@@ -52,6 +52,13 @@ typealias BiologyNotesInsertion = @MainActor @Sendable (BiologyNotesPayload) asy
     /// the existing studio/biology.read route. This session never starts a
     /// provider run itself.
     private(set) var assistantContext: BiologyAIContext?
+    func prepareVisibleSelectionForAssistant() async throws {
+        let requested = workbenchModel.assistantSelection
+        try await syncAssistantSelection(requested)
+        let visible = workbenchModel.assistantSelection
+        guard visible.assetID == requested.assetID, visible.assetRevision == requested.assetRevision,
+              visible.selectedRunID == requested.selectedRunID else { throw BiologyHostError.changed }
+    }
     func syncAssistantSelection(_ context: BiologyAIContext) async throws {
         guard context.projectID == projectID else { throw BiologyHostError.changed }
         let token = fence; try await requireCurrent(token)
@@ -165,9 +172,12 @@ typealias BiologyNotesInsertion = @MainActor @Sendable (BiologyNotesPayload) asy
     func refreshFromHost() async throws {
         let token = fence; try await requireCurrent(token)
         let saved = try await host.service.project(projectID)
-        try await requireCurrent(token); project = saved
+        try await requireCurrent(token)
+        guard saved.revision >= project.revision else { return }
+        project = saved
         await workbenchModel.refresh()
         try await requireCurrent(token)
+        guard project.revision == saved.revision, workbenchModel.project?.revision == saved.revision else { return }
         followAssistantSelection(in: saved)
     }
     /// Only `biology.select` returns `{assetID, selection}` in its atomic

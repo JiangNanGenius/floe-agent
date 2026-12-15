@@ -107,18 +107,27 @@ extension MeetingProjectSession {
             try await notebook.reload()
             _ = await notebook.select(document)
         } catch { diagnostic = error.localizedDescription; return }
-        if !didLoadIntelligence {
-            let state = root.appendingPathComponent("intelligence.json")
-            if FileManager.default.fileExists(atPath: state.path) {
-                do {
-                    let data = try Data(contentsOf: state)
-                    guard data.count <= 4 * 1_024 * 1_024 else { throw PersonalContentError.invalidProject }
-                    intelligence = try JSONDecoder().decode(MeetingIntelligenceState.self, from: data)
-                } catch { diagnostic = error.localizedDescription }
-            }
-            didLoadIntelligence = true
-        }
+        do { try loadSavedIntelligence() }
+        catch { diagnostic = error.localizedDescription }
         configureLiveTranscription()
+    }
+
+    // Cold assistant reads need the saved questions and template without
+    // creating a notebook or configuring any live processing.
+    func loadSavedIntelligence() throws {
+        guard !didLoadIntelligence else { return }
+        let state = root.appendingPathComponent("intelligence.json")
+        if FileManager.default.fileExists(atPath: state.path) {
+            let values = try state.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+            guard values.isRegularFile == true, values.isSymbolicLink != true,
+                  let size = values.fileSize, (1...4 * 1_024 * 1_024).contains(size) else {
+                throw PersonalContentError.invalidProject
+            }
+            let data = try Data(contentsOf: state)
+            guard data.count == size else { throw PersonalContentError.changedDocument }
+            intelligence = try JSONDecoder().decode(MeetingIntelligenceState.self, from: data)
+        }
+        didLoadIntelligence = true
     }
 
     func appendToNotebook(_ text: String, aiGenerated: Bool = false) async throws {

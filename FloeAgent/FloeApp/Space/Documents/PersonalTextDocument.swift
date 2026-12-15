@@ -18,23 +18,79 @@ import CryptoKit
     private var pending: Task<Void, Never>?
     private var activeSave: Task<Bool, Never>?
     private var editRevision = 0
+    private var attachedToEditor = false
+    private static let maximumBytes = 4 * 1_024 * 1_024
     private init(url: URL, projectID: UUID, data: Data) throws {
-        guard data.count <= 4 * 1_024 * 1_024, let text = String(data: data, encoding: .utf8) else { throw PersonalContentError.invalidProject }
+        guard data.count <= Self.maximumBytes, let text = String(data: data, encoding: .utf8) else { throw PersonalContentError.invalidProject }
         self.url = url; self.projectID = projectID; self.text = text
         revision = Self.digest(data)
     }
-    static func open(url: URL, projectID: UUID) throws -> PersonalTextDocument {
+    private static func resolve(url: URL, projectID: UUID) throws -> PersonalTextDocument {
         try PersonalLibraryFileActions.requireAvailable(projectID)
         if let session = sessions[url] {
-            guard session.projectID == projectID, !session.isClosed else { throw PersonalContentError.changedDocument }
+            guard session.projectID == projectID, !session.isClosed, !session.isClosing else {
+                throw PersonalContentError.changedDocument
+            }
             return session
         }
-        let value = try Self(url: url, projectID: projectID, data: Data(contentsOf: url))
-        sessions[url] = value; return value
+        let info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard info.isRegularFile == true, info.isSymbolicLink != true, let size = info.fileSize,
+              size <= maximumBytes else { throw PersonalContentError.invalidProject }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        let data = try handle.read(upToCount: maximumBytes + 1) ?? Data()
+        guard data.count == size else { throw PersonalContentError.changedDocument }
+        return try Self(url: url, projectID: projectID, data: data)
+    }
+
+    static func open(url: URL, projectID: UUID) throws -> PersonalTextDocument {
+        let value = try resolve(url: url, projectID: projectID)
+        value.attachedToEditor = true
+        sessions[url] = value
+        return value
+    }
+
+    /// A tool read observes live input, but must never acquire an editor
+    /// lifetime or pin a stale disk snapshot after returning.
+    static func inspect(url: URL, projectID: UUID) throws -> String {
+        try resolve(url: url, projectID: projectID).text
+    }
+
+    static func applyAssistantEdit(url: URL, projectID: UUID, expectedRevision: String,
+                                   text: String, append: Bool, checkCancellation: @MainActor () throws -> Void) async throws {
+        let document = try resolve(url: url, projectID: projectID)
+        // Share a writer with any view that mounts during the disk transaction.
+        sessions[url] = document
+        defer {
+            if !document.attachedToEditor, sessions[url] === document { sessions.removeValue(forKey: url) }
+        }
+        if let active = document.activeSave, !(await active.value) { throw PersonalContentError.changedDocument }
+        try checkCancellation()
+        guard !document.isClosing, !document.isClosed, sessions[url] === document,
+              document.activeSave == nil, digest(Data(document.text.utf8)) == expectedRevision else {
+            throw PersonalContentError.changedDocument
+        }
+        let prior = document.text
+        let next = append ? prior + text : text
+        guard next.utf8.count <= maximumBytes else { throw PersonalContentError.invalidProject }
+        document.pending?.cancel()
+        document.pending = nil
+        document.text = next
+        document.editRevision += 1
+        let stamp = document.editRevision
+        guard await document.save() else {
+            // Restore the original live draft if the CAS failed. Never roll
+            // back newer typing or an already committed original.
+            if stamp == document.editRevision, document.revision != digest(Data(next.utf8)) {
+                document.text = prior
+                document.editRevision += 1
+            }
+            throw PersonalContentError.changedDocument
+        }
     }
     private nonisolated static func digest(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
     func setText(_ value: String) {
-        guard !isClosed, !isClosing, value != text else { return }
+        guard !isClosed, !isClosing, !value.utf8.elementsEqual(text.utf8) else { return }
         text = value; editRevision += 1
         pending?.cancel()
         pending = Task { [self] in
@@ -65,20 +121,25 @@ import CryptoKit
         if let activeSave { return await activeSave.value }
         let task = Task { @MainActor [weak self] () -> Bool in
             guard let self else { return false }
-            return await self.performSave()
+            defer { self.activeSave = nil }
+            // Edits can arrive while the coordinated write or library update
+            // is suspended. A caller joining this task waits for those too.
+            while true {
+                let stamp = self.editRevision
+                guard await self.performSave() else { return false }
+                if stamp == self.editRevision { return true }
+            }
         }
         activeSave = task
-        let result = await task.value
-        activeSave = nil
-        return result
+        return await task.value
     }
     private func performSave() async -> Bool {
         guard !isClosed else {
             diagnostic = IDELanguageRunText.t("文档已关闭，请重新打开。", "This document is closed. Reopen it to edit."); return false
         }
         guard !saving else { return false }
-        let data = Data(text.utf8), expected = revision, stamp = editRevision
-        guard data.count <= 4 * 1_024 * 1_024 else { diagnostic = IDELanguageRunText.t("文档过大，请缩小内容后保存。", "Reduce this document before saving."); return false }
+        let data = Data(text.utf8), expected = revision
+        guard data.count <= Self.maximumBytes else { diagnostic = IDELanguageRunText.t("文档过大，请缩小内容后保存。", "Reduce this document before saving."); return false }
         guard Self.digest(data) != expected else { return true }
         saving = true; defer { saving = false }
         do {
@@ -107,7 +168,6 @@ import CryptoKit
             revision = Self.digest(data); diagnostic = nil
             try await PersonalContentService.shared.library().markChanged(projectID)
             NotificationCenter.default.post(name: .floeStudioDocumentDidChange, object: projectID)
-            if stamp != editRevision { pending = Task { [self] in _ = await save() } }
             return true
         } catch { diagnostic = error.localizedDescription; return false }
     }
@@ -118,7 +178,8 @@ struct PersonalTextDocumentView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Markdown").font(.caption).foregroundStyle(.secondary)
+                Text(["md", "markdown"].contains(document.url.pathExtension.lowercased()) ? "Markdown" : document.url.pathExtension.uppercased())
+                    .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if document.saving { ProgressView() }
                 Button(IDELanguageRunText.t("保存", "Save"), systemImage: "checkmark") { Task { await document.save() } }

@@ -4,6 +4,7 @@ import CryptoKit
 import Foundation
 import ImageIO
 import FloeCore
+import FloeDocuments
 import FloeMedia
 import FloeModels
 import FloePersistence
@@ -494,8 +495,15 @@ enum StudioToolOutput {
         case .document:
             let file = try await PersonalContentService.shared.originalFile(value.record.id)
             if ["md", "markdown", "txt", "json", "csv", "yaml", "yml"].contains(file.pathExtension.lowercased()) {
-                let document = try PersonalTextDocument.open(url: file, projectID: value.record.id)
-                return (try StudioToolOutput.data(StudioTextState(title: value.record.title, text: document.text)), StudioToolOutput.hash(Data(document.text.utf8)))
+                let text = try PersonalTextDocument.inspect(url: file, projectID: value.record.id)
+                return (try StudioToolOutput.data(StudioTextState(title: value.record.title, text: text)), StudioToolOutput.hash(Data(text.utf8)))
+            }
+            if OfficeDocumentKind(url: file) != nil {
+                let page = try await Task.detached(priority: .userInitiated) {
+                    try StudioOfficePage.inspect(file)
+                }.value
+                try await PersonalOfficeDocument.requireSaved(projectID: value.record.id, file: file, revision: page.revision)
+                return (try StudioToolOutput.data(page), page.revision)
             }
             return (try StudioToolOutput.data(["title": value.record.title, "fileName": file.lastPathComponent, "format": file.pathExtension]), "original")
         case .cad2D, .cad3D:
@@ -563,7 +571,7 @@ enum StudioToolOutput {
             return (try await session.inspectionData(cancellation: context.cancellation), String(session.document.revision))
         case .meeting:
             let session = try await MeetingProjectSession.open(id: value.record.id, directory: value.url.appendingPathComponent("Meeting"), environment: environment, createNotebookIfMissing: false)
-            await session.refresh()
+            try await session.refreshSavedState(forStudio: true)
             let personalNote = try await StudioMeetingNotesContract.read(session: session, cancellation: context.cancellation)
             let bytes = try StudioToolOutput.data(StudioMeetingState(meeting: session.meeting, recordings: session.recordings,
                 transcript: session.transcript, notes: session.notes, todos: session.todos,
@@ -632,13 +640,36 @@ enum StudioToolOutput {
             guard (1...100).contains(edits.count) else { throw FloeError.validationFailed("Use 1...100 edits") }
             _ = try await PersonalMediaFactory.apply(id: id, directory: value.url, operations: edits, expectedRevision: expectedRevision)
         case .document:
+            let file = try await PersonalContentService.shared.originalFile(id)
+            if OfficeDocumentKind(url: file) != nil {
+                let command = try decoder.decode(StudioOfficeCopyCommand.self, from: data)
+                guard command.action == "saveOfficeCopy", (1...160).contains(command.title.count),
+                      (1...500).contains(command.updates.count), data.count <= 2 * 1_024 * 1_024,
+                      context.allowedToolNames?.contains("studio.create") != false,
+                      context.frozenEffectiveCatalogNames?.contains("studio.create") != false,
+                      let call = context.toolCallID, !call.isEmpty else { throw PersonalContentError.invalidProject }
+                let conversationID = try await conversation(context)
+                let digest = StudioToolOutput.hash(try StudioToolOutput.data([id.uuidString, revision, operations]))
+                let authority = try access.get()
+                let copyID = try await authority.reserveCreation(operationKey: "\(context.runID)/\(call)", digest: digest)
+                let cancellation = context.cancellation
+                let copy = try await PersonalContentService.shared.createOfficeCopy(id: copyID, title: command.title,
+                    file: file, sourceID: id, revision: revision, updates: command.updates) {
+                    try Task.checkCancellation()
+                    try cancellation.throwIfCancelled()
+                }
+                try await authority.finishCreation(conversationID: conversationID, projectID: copy.id)
+                changed(copy.id)
+                return try StudioToolOutput.make(StudioCreatedWork(record: copy, openURL: "floe://work/" + copy.id.uuidString.lowercased()))
+            }
             let command = try decoder.decode(StudioTextCommand.self, from: data)
             guard command.text.utf8.count <= 2 * 1_024 * 1_024 else { throw FloeError.validationFailed("Text exceeds edit budget") }
-            let file = try await PersonalContentService.shared.originalFile(id)
             guard ["md", "markdown", "txt", "json", "csv", "yaml", "yml"].contains(file.pathExtension.lowercased()) else { throw PersonalContentError.invalidProject }
-            let document = try PersonalTextDocument.open(url: file, projectID: id)
-            document.setText(command.action == .append ? document.text + command.text : command.text)
-            guard await document.save() else { throw PersonalContentError.changedDocument }
+            try await PersonalTextDocument.applyAssistantEdit(url: file, projectID: id, expectedRevision: revision,
+                text: command.text, append: command.action == .append) {
+                try context.cancellation.throwIfCancelled()
+                try Task.checkCancellation()
+            }
         case .cad2D, .cad3D:
             let document = try await PersonalCADSessions.open(id: id, directory: value.url)
             nativeOperationResult = try await StudioCADToolContract.applyAndSave(data, to: document, expected: .init(snapshot: current.data), kind: value.record.kind, context: context) { @MainActor in
@@ -782,7 +813,31 @@ enum StudioToolOutput {
         if [.cad2D, .cad3D].contains(value.record.kind), action == "export" {
             return try await exportCAD(value: value, inputJSON: inputJSON, context: context)
         }
-        if value.record.kind != .chemistry && value.record.kind != .music && value.record.kind != .electronics, let inputJSON, !inputJSON.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        let checkedMeetingNote: MeetingProjectSession.CheckedMeetingNote?
+        if action == "exportMeetingWord" {
+            guard value.record.kind == .meeting, context.executionToolName == "studio.run",
+                  let call = context.toolCallID, !call.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let revision = TypedMutationContract.meetingWordRevision(inputJSON) else {
+                throw FloeError.validationFailed("Export the current meeting with inputJSON {expectedRevision} from studio.read.")
+            }
+            checkedMeetingNote = { @MainActor in
+                try Task.checkCancellation(); try context.cancellation.throwIfCancelled()
+                let current = try await self.location(id, context: context, editing: true)
+                guard current.record.kind == .meeting, current.url == value.url,
+                      let environment = self.environment else { throw PersonalContentError.changedDocument }
+                let state = try await self.state(current, context: context)
+                guard state.revision == revision else { throw PersonalContentError.changedDocument }
+                let note = try StudioMeetingNotesContract.expectedNotebook(inState: state.data)
+                let session = try await MeetingProjectSession.open(id: id, directory: current.url.appendingPathComponent("Meeting"),
+                    environment: environment, createNotebookIfMissing: false)
+                guard !session.hasRecordingToLeave, session.drainingCaptureSession == nil,
+                      session.liveTranscription?.isWorking != true, session.rollingSummaryTask == nil,
+                      session.notebookOpenTask == nil, session.notebook.pendingWrites == 0,
+                      !session.notebook.unsavedDocumentIDs.contains(note.id) else { throw PersonalFileActionError.busy }
+                return note
+            }
+        } else { checkedMeetingNote = nil }
+        if checkedMeetingNote == nil, value.record.kind != .chemistry && value.record.kind != .music && value.record.kind != .electronics, let inputJSON, !inputJSON.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             guard let options = try JSONSerialization.jsonObject(with: Data(inputJSON.utf8)) as? [String: Any], options.isEmpty else {
                 throw FloeError.validationFailed("inputJSON is only used for chemistry calculate. For printing, use studio.edit settings with processSettings {sliceFillSparse:0.15,sliceTopLayers:4,sliceBottomLayers:4}, then inspect and run slice. No supplied settings were applied.")
             }
@@ -850,6 +905,11 @@ enum StudioToolOutput {
             var sourceRevision: Int64?
             var sourceDJRevision: Int64?
             switch (value.record.kind, action) {
+            case (.meeting, "exportMeetingWord"):
+                guard let checkedMeetingNote else { throw PersonalContentError.invalidProject }
+                let session = try await MeetingProjectSession.open(id: id, directory: value.url.appendingPathComponent("Meeting"),
+                    environment: environment, createNotebookIfMissing: false)
+                file = try await session.exportDocumentAndWait(.word, checkedNote: checkedMeetingNote)
             case (.image, "exportMedia"), (.drawing, "exportMedia"), (.video, "exportMedia"):
                 file = try await PersonalMediaFactory.session(id: id, directory: value.url).exportAndWait()
             case (.image, "exportOriginal"), (.drawing, "exportOriginal"), (.video, "exportOriginal"):
@@ -919,7 +979,12 @@ enum StudioToolOutput {
                 try context.cancellation.throwIfCancelled()
                 let current = try await self.location(id, context: context, editing: true)
                 guard current.url == value.url, current.record.kind == value.record.kind else { throw PersonalContentError.changedDocument }
-                if action == "exportWaveform", let sourceRevision {
+                if let checkedMeetingNote { _ = try await checkedMeetingNote() }
+                if [.image, .drawing, .video].contains(current.record.kind) {
+                    let session = try await PersonalMediaFactory.session(id: id, directory: current.url)
+                    guard session.exportedFile == file else { throw PersonalContentError.changedDocument }
+                }
+                if ["renderWAV", "renderMP3", "exportWaveform"].contains(action), let sourceRevision {
                     let session = try await MusicProjectSession.open(id: id, directory: current.url.appendingPathComponent("Music"), environment: environment)
                     guard session.document.revision == sourceRevision else { throw PersonalContentError.changedDocument }
                 }
@@ -1590,7 +1655,7 @@ enum StudioToolOutput {
         switch kind {
         case .building: return "A closed building package reads through the building query actions; an authorized edit publishes one new verified generation of the same original."
         case .image, .drawing, .video: return StudioTypedEditExamples.mediaFormat(kind: kind, revision: mediaRevision)
-        case .document: return "UTF-8 text originals accept {action: replace|append, text:string}; expectedRevision fingerprints the live text. Imported binary/Office files retain their original and open in the native preview."
+        case .document: return "UTF-8 text originals accept {action: replace|append, text:string}; expectedRevision fingerprints the live text. DOCX/XLSX/PPTX expose saved text fields only. When creation is allowed, use {action: saveOfficeCopy, title: string, updates: {fieldID: newText}} for up to 500 visible fields. XLSX new cells use sheet.part + |c| + A1 reference. Re-read returned record.id. This creates a separate editable copy and preserves the original. Other binary formats are metadata only."
         case .cad2D, .cad3D:
             let base = StudioTypedEditExamples.cadFormat(kind: kind, snapshot: cadState)
             if kind == .cad2D {
@@ -1614,7 +1679,7 @@ enum StudioToolOutput {
         case .biology: return "Use biology.read/methods to inspect this exact projectID and its native revisions, then biology.edit/analyze/job/derive/export. Biology tools share this work's existing task grant; project paths and metadata never grant access. Read actual result and job status before reporting completion."
         case .geography: return "Use gis.describe(projectID) for the compact live command index, and gis.describe(projectID,command,arguments) for one current form. Pure reads use gis.query; authorized edits/analysis use gis.invoke with the actual baseRevision. gis.import resolves only an indexed task fileID; gis.export returns verified run-owned outputFiles. Preserve this Space original and its owner."
         case .latex: return "Use latex.inspect(projectID,action:project/file/structure/references) for the actual revision and UTF-8 ranges, then latex.edit, latex.typeset, latex.restore and latex.export. Keep the original owner and unknown macros; inspect saved diagnostics and output files before reporting completion."
-        case .meeting: return "Append one {action: note|todo|decision|summary, text: string}. To append to this current meeting's own saved notebook, use {\"action\":\"note\",\"text\":\"Meeting note text\"} with this exact studio.read revision. It saves through the existing Notes repository and returns a fresh readback of personalNote. Ordinary notes.read is not a substitute for the notebook bound to this meeting. User corrections and original recordings are retained. Summary and todo text must derive from the inspected transcript/notes."
+        case .meeting: return "Append one {action: note|todo|decision|summary, text: string}. To append to this current meeting's own saved notebook, use {\"action\":\"note\",\"text\":\"Meeting note text\"} with this exact studio.read revision. It saves through the existing Notes repository and returns a fresh readback of personalNote. Ordinary notes.read is not a substitute for the notebook bound to this meeting. User corrections and original recordings are retained. Summary and todo text must derive from the inspected transcript/notes. To export the saved meeting and personal note text as Word, use studio.run action exportMeetingWord with inputJSON {expectedRevision} from this read."
         default: return "Open this work in its native editor."
         }
     }
@@ -1782,6 +1847,11 @@ private struct StudioMusicSourceProvenance: Encodable {
     let taskID: UUID; let runID: UUID; let environmentID: String?; let workspacePath: String
 }
 private struct StudioPrintSettings: Decodable { let preset: PrintPreset; let layerHeight: Double }
+private struct StudioOfficeCopyCommand: Decodable {
+    let action: String
+    let title: String
+    let updates: [String: String]
+}
 private struct StudioTextState: Encodable { let title: String; let text: String }
 private struct StudioTextCommand: Decodable { enum Action: String, Decodable { case replace, append }; let action: Action; let text: String }
 private struct StudioMeetingCommand: Decodable {
@@ -1935,15 +2005,15 @@ private struct StudioMachiningTool: AgentTool {
 private struct StudioRunTool: AgentTool {
     struct Arguments: Decodable, Sendable { let projectID: UUID; let action: String; let inputJSON: String? }
     static let name = "studio.run"
-    static let toolDescription = "Run the actual native service and await its saved output. For music, exportWaveform returns a shareable PNG and native vision evidence of the stereo mix, or a reference note for inputJSON {trackID} even before the arrangement has notes. A CAD original uses export {expectedRevision,format,pageID?,acceptPartial?} for a verified run-owned drawing/model file: 2D supports DXF/DWG/SVG/PDF/PNG/CSV and refuses 3D formats; 3D additionally supports STEP/IGES/STL/OBJ/3MF/GLB/USDZ/OBJ bundle. render or inspectFrame {expectedRevision,pageID?} returns an actual read-only PNG artifact. An explicit pageID uses the existing saved drawing page. A standalone 2D original without pageID uses its visible coplanar sketch scene through native orthographic observation; empty or ambiguous planes refuse. A 3D original retains the saved-page route. No UI viewport, selection, live camera or save is changed. Electronics components use eda.library.search/read/bind/place/previewReplace/replace with exact returned library references; read electronicsCapabilities.library for complete requests. Search specific parts before authoring generic shapes. Electronics also uses eda.erc, eda.drc, eda.netlist, eda.forwardAnnotation, eda.backAnnotation, eda.refillCopper or eda.export; inputJSON requires the exact expectedRevision, optional boardID for DRC/synchronization/refill, and format plus optional variant for export. Read electronicsCapabilities for actual format support; eda.backAnnotation defaults to a read-only preview. Its backAnnotationFields document exact source-bound application and paged results. Electronics inspectFrame uses expectedRevision plus optional sheetID/boardID/maximumPixelSize and renders its actual saved 2D drawing. Exports/renders return a verified run-owned outputFile reference, also carried in outputFiles, never only a private filename. inspectFrame is read-only for native image/drawing/video originals: inputJSON {expectedRevision,seconds?:number,maximumPixelSize?:64...1024} renders a real composed PNG artifact near that timeline time, without playback or UI capture. For a video source object use sourceClipID (an actual clip UUID from this original); seconds then means absolute source time and defaults to that clip sourceRange.start. It returns the upright source PNG before clip placement/rotation/grade/stabilization, matching native tracking ROI coordinates: normalized top-left. Out-of-range source times are rejected. Receipt carries actual source frame time/dimensions/SHA; no host paths. Only vision-capable models can inspect pixels; others use structured state. inspectAudio is read-only for Music, stopped Meeting recordings and native Media audio/video assets. inputJSON {} lists this authorized work's opaque audio source IDs (offset/limit page metadata only, kind=sources); inspect {sourceID,startSeconds?,endSeconds?,bins?} returns kind=waveform measured by the actual decoder. Legacy {assetID:{rawValue:String},...} stays Music-only. Sources/revisions come from this work, never a host path, permission grant or automatic playback. A video without an audio track returns its actual source error. Music renders return actual file metadata plus measured audioObservation for their first 30 seconds. Dual decks: analyzeDJBeats inputJSON {expectedMusicRevision,expectedDJRevision,deck:'a'|'b'} returns an actual source-bound BPM estimate and confidence, without inventing or applying a grid. djRecordStart uses both revisions and returns an owned recordingID; djRecordStop takes that recordingID and saves the real deck mix into this Music original's asset library. renderDJWAV/renderDJMP3 take both revisions and durationSeconds, using the actual dual-deck graph including rate, key lock, cue, loop and fader. Read musicDJ.exportMaximumSeconds; no microphone or automatic playback is involved in offline export. A recovered recording explicitly reports recovered=true. resetDJ takes expectedMusicRevision and the exact expectedSidecarSHA256 and retains the original settings before reset; stop the decks first. Saved headphone cue settings do not claim an independent audio output. Music renderWAV/renderMP3 optionally accepts inputJSON {\"tailFrames\":0} for exact content length, or an integer tailFrames up to 10 seconds at the project sample rate; omission preserves the existing 48000-frame tail. Rendering respects the saved master/track mute and mix, and never unmutes it. Chemistry calculate uses inputJSON with objectID/expectedObjectRevision/method/options on native.local: manufacturing calculate/exportSTL/exportToolpath (JSON)/exportGCode (verified .nc using project post settings), printing slice, music renderWAV/renderMP3, image/drawing/video exportMedia/exportOriginal, image exportORA/exportPSD, video exportOTIO. Format subsets reject unsupported content explicitly. Progress appears in the same editor; cancellation belongs to this run. Returns actual file size/hash and the work link. Native image/drawing/video originals: studio.run history returns bounded saved groups and canUndo/canRedo. undo/redo restore only the current saved journal boundary and await commit. inputJSON {expectedRevision,groupID?:UUID,limit?:1...50}; groupID if supplied must be nextUndo/nextRedo. history is read-only, undo/redo retain the existing grant and exact original owner. No paths or edit payloads. CAD undo/redo stay in studio.edit native operations."
-    static let parametersJSON = #"{"type":"object","properties":{"projectID":{"type":"string","format":"uuid"},"action":{"type":"string","enum":["calculate","exportSTL","exportToolpath","exportGCode","slice","renderWAV","renderMP3","exportWaveform","djRecordStart","djRecordStop","renderDJWAV","renderDJMP3","analyzeDJBeats","resetDJ","exportMedia","exportOriginal","exportORA","exportPSD","exportOTIO","inspectAudio","inspectFrame","render","export","history","undo","redo","eda.erc","eda.drc","eda.netlist","eda.forwardAnnotation","eda.backAnnotation","eda.refillCopper","eda.export","eda.library.search","eda.library.read","eda.library.bind","eda.library.place","eda.library.previewReplace","eda.library.replace"]},"inputJSON":{"type":"string","maxLength":262144}},"required":["projectID","action"],"additionalProperties":false}"#
+    static let toolDescription = "Run the actual native service and await its saved output. For a saved meeting use exportMeetingWord with inputJSON {expectedRevision: the exact studio.read revision string}. Returns a DOCX including personal note text, minutes and available transcript. Does not start recording or transcription. For music, exportWaveform returns a shareable PNG and native vision evidence of the stereo mix, or a reference note for inputJSON {trackID} even before the arrangement has notes. A CAD original uses export {expectedRevision,format,pageID?,acceptPartial?} for a verified run-owned drawing/model file: 2D supports DXF/DWG/SVG/PDF/PNG/CSV and refuses 3D formats; 3D additionally supports STEP/IGES/STL/OBJ/3MF/GLB/USDZ/OBJ bundle. render or inspectFrame {expectedRevision,pageID?} returns an actual read-only PNG artifact. An explicit pageID uses the existing saved drawing page. A standalone 2D original without pageID uses its visible coplanar sketch scene through native orthographic observation; empty or ambiguous planes refuse. A 3D original retains the saved-page route. No UI viewport, selection, live camera or save is changed. Electronics components use eda.library.search/read/bind/place/previewReplace/replace with exact returned library references; read electronicsCapabilities.library for complete requests. Search specific parts before authoring generic shapes. Electronics also uses eda.erc, eda.drc, eda.netlist, eda.forwardAnnotation, eda.backAnnotation, eda.refillCopper or eda.export; inputJSON requires the exact expectedRevision, optional boardID for DRC/synchronization/refill, and format plus optional variant for export. Read electronicsCapabilities for actual format support; eda.backAnnotation defaults to a read-only preview. Its backAnnotationFields document exact source-bound application and paged results. Electronics inspectFrame uses expectedRevision plus optional sheetID/boardID/maximumPixelSize and renders its actual saved 2D drawing. Exports/renders return a verified run-owned outputFile reference, also carried in outputFiles, never only a private filename. inspectFrame is read-only for native image/drawing/video originals: inputJSON {expectedRevision,seconds?:number,maximumPixelSize?:64...1024} renders a real composed PNG artifact near that timeline time, without playback or UI capture. For a video source object use sourceClipID (an actual clip UUID from this original); seconds then means absolute source time and defaults to that clip sourceRange.start. It returns the upright source PNG before clip placement/rotation/grade/stabilization, matching native tracking ROI coordinates: normalized top-left. Out-of-range source times are rejected. Receipt carries actual source frame time/dimensions/SHA; no host paths. Only vision-capable models can inspect pixels; others use structured state. inspectAudio is read-only for Music, stopped Meeting recordings and native Media audio/video assets. inputJSON {} lists this authorized work's opaque audio source IDs (offset/limit page metadata only, kind=sources); inspect {sourceID,startSeconds?,endSeconds?,bins?} returns kind=waveform measured by the actual decoder. Legacy {assetID:{rawValue:String},...} stays Music-only. Sources/revisions come from this work, never a host path, permission grant or automatic playback. A video without an audio track returns its actual source error. Music renders return actual file metadata plus measured audioObservation for their first 30 seconds. Dual decks: analyzeDJBeats inputJSON {expectedMusicRevision,expectedDJRevision,deck:'a'|'b'} returns an actual source-bound BPM estimate and confidence, without inventing or applying a grid. djRecordStart uses both revisions and returns an owned recordingID; djRecordStop takes that recordingID and saves the real deck mix into this Music original's asset library. renderDJWAV/renderDJMP3 take both revisions and durationSeconds, using the actual dual-deck graph including rate, key lock, cue, loop and fader. Read musicDJ.exportMaximumSeconds; no microphone or automatic playback is involved in offline export. A recovered recording explicitly reports recovered=true. resetDJ takes expectedMusicRevision and the exact expectedSidecarSHA256 and retains the original settings before reset; stop the decks first. Saved headphone cue settings do not claim an independent audio output. Music renderWAV/renderMP3 optionally accepts inputJSON {\"tailFrames\":0} for exact content length, or an integer tailFrames up to 10 seconds at the project sample rate; omission preserves the existing 48000-frame tail. Rendering respects the saved master/track mute and mix, and never unmutes it. Chemistry calculate uses inputJSON with objectID/expectedObjectRevision/method/options on native.local: manufacturing calculate/exportSTL/exportToolpath (JSON)/exportGCode (verified .nc using project post settings), printing slice, music renderWAV/renderMP3, image/drawing/video exportMedia/exportOriginal, image exportORA/exportPSD, video exportOTIO. Format subsets reject unsupported content explicitly. Progress appears in the same editor; cancellation belongs to this run. Returns actual file size/hash and the work link. Native image/drawing/video originals: studio.run history returns bounded saved groups and canUndo/canRedo. undo/redo restore only the current saved journal boundary and await commit. inputJSON {expectedRevision,groupID?:UUID,limit?:1...50}; groupID if supplied must be nextUndo/nextRedo. history is read-only, undo/redo retain the existing grant and exact original owner. No paths or edit payloads. CAD undo/redo stay in studio.edit native operations."
+    static let parametersJSON = #"{"type":"object","properties":{"projectID":{"type":"string","format":"uuid"},"action":{"type":"string","enum":["calculate","exportSTL","exportToolpath","exportGCode","slice","renderWAV","renderMP3","exportWaveform","exportMeetingWord","djRecordStart","djRecordStop","renderDJWAV","renderDJMP3","analyzeDJBeats","resetDJ","exportMedia","exportOriginal","exportORA","exportPSD","exportOTIO","inspectAudio","inspectFrame","render","export","history","undo","redo","eda.erc","eda.drc","eda.netlist","eda.forwardAnnotation","eda.backAnnotation","eda.refillCopper","eda.export","eda.library.search","eda.library.read","eda.library.bind","eda.library.place","eda.library.previewReplace","eda.library.replace"]},"inputJSON":{"type":"string","maxLength":262144}},"required":["projectID","action"],"additionalProperties":false}"#
     static let riskLabels: Set<RiskLabel> = [.persistsPersonalData]
     static let isSideEffecting = true
     static let toolEffect: ToolEffect = .internalState
     let coordinator: StudioCoordinator
     func validate(_ args: Arguments) throws {
         guard (args.inputJSON?.utf8.count ?? 0) <= 256 * 1_024,
-              (["calculate", "exportSTL", "exportToolpath", "exportGCode", "slice", "renderWAV", "renderMP3", "exportWaveform", "djRecordStart", "djRecordStop", "renderDJWAV", "renderDJMP3", "analyzeDJBeats", "resetDJ", "exportMedia", "exportOriginal", "exportORA", "exportPSD", "exportOTIO", "inspectAudio", "inspectFrame", "render", "export", "history", "undo", "redo", "eda.erc", "eda.drc", "eda.netlist", "eda.forwardAnnotation", "eda.backAnnotation", "eda.refillCopper", "eda.export"].contains(args.action)
+              (["calculate", "exportSTL", "exportToolpath", "exportGCode", "slice", "renderWAV", "renderMP3", "exportWaveform", "exportMeetingWord", "djRecordStart", "djRecordStop", "renderDJWAV", "renderDJMP3", "analyzeDJBeats", "resetDJ", "exportMedia", "exportOriginal", "exportORA", "exportPSD", "exportOTIO", "inspectAudio", "inspectFrame", "render", "export", "history", "undo", "redo", "eda.erc", "eda.drc", "eda.netlist", "eda.forwardAnnotation", "eda.backAnnotation", "eda.refillCopper", "eda.export"].contains(args.action)
                 || StudioElectronicsLibraryContract.actions.contains(args.action)) else { throw FloeError.validationFailed("Unsupported native operation") }
     }
     func execute(_ args: Arguments, context: ToolContext) async throws -> ToolExecutionOutput { try await coordinator.run(id: args.projectID, action: args.action, context: context, inputJSON: args.inputJSON) }

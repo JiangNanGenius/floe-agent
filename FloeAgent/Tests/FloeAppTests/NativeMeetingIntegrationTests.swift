@@ -13,6 +13,38 @@ import FloeTools
 
 @Suite("Personal meeting storage")
 struct NativeMeetingIntegrationTests {
+    @Test @MainActor func concurrentInspectionSharesOneMeetingAndDoesNotCreateANotebook() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("meeting-open-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let content = PersonalContentService(root: root)
+        let record = try await content.create(kind: .meeting, title: "Shared meeting session")
+        let library = try await content.library()
+        let location = try await library.resolve(record.id)
+        let directory = location.url.appendingPathComponent("Meeting")
+        let readers = (0..<4).map { _ in
+            Task { @MainActor in
+                try await MeetingProjectSession.open(id: record.id, directory: directory,
+                    environment: FloeAgentApp.liveEnvironment, createNotebookIfMissing: false)
+            }
+        }
+        let owner = try await readers[0].value
+        for reader in readers.dropFirst() {
+            let opened = try await reader.value
+            #expect(opened === owner)
+            #expect(opened.service === owner.service)
+        }
+        let alias = root.appendingPathComponent("AliasedMeeting")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: directory)
+        do {
+            _ = try await MeetingProjectSession.open(id: record.id, directory: alias,
+                environment: FloeAgentApp.liveEnvironment, createNotebookIfMissing: false)
+            Issue.record("Meeting inspection accepted an aliased project directory")
+        } catch PersonalContentError.invalidProject {}
+        #expect(owner.notebook.document == nil)
+        #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("personal-note.json").path))
+        try await MeetingProjectSession.prepareForDeletion(id: record.id)
+    }
+
     @Test func createdMeetingSurvivesTheStagingMoveAndReopensInTheNativeService() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("meeting-library-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -384,14 +416,49 @@ struct MeetingLiveTranscriptionRecoveryTests {
             session.diagnostic = nil
             #expect(session.notes.first { $0.id == quick.id }?.body == "Check Q3 budget sheet")
 
-            // 6. Real staged Word + source-index export, then fresh disk reopen.
-            let wordURL = try await session.exportDocumentAndWait(.word)
+            // 6. A stale assistant revision cannot trigger even a staged export.
+            let runner = try #require(ToolRunnerRegistry.shared.runner(named: "studio.run"))
+            func wordArguments(_ revision: String) throws -> Data {
+                let input = try JSONSerialization.data(withJSONObject: ["expectedRevision": revision])
+                return try JSONSerialization.data(withJSONObject: ["projectID": created.id.uuidString,
+                    "action": "exportMeetingWord", "inputJSON": String(decoding: input, as: UTF8.self)])
+            }
+            context.toolCallID = "stale-meeting-word"
+            do {
+                _ = try await runner.execute(argumentsJSON: wordArguments(after.revision), context: context)
+                Issue.record("A stale meeting revision produced an export")
+            } catch PersonalContentError.changedDocument {}
+            #expect(session.export == nil && session.exportSourceIndex == nil)
+            #expect(!session.isExportingDocument)
+
+            // 7. Drop the UI session, then export through the real assistant on
+            // a cold open. It must neither select a notebook nor start capture.
+            try await MeetingProjectSession.prepareForDeletion(id: created.id)
+            let saved = try await readState(created.id, context: context)
+            context.toolCallID = "saved-meeting-word"
+            let output = try await runner.execute(argumentsJSON: wordArguments(saved.revision), context: context)
+            let receipt = try #require(output.outputFiles.first)
+            #expect(output.outputFiles.count == 1 && receipt.taskID == boundConversation)
+            #expect(receipt.runID == runID && receipt.producerTool == "studio.run")
+            guard case .verified(let snapshot) = RunOutputSnapshotStore.verify(receipt) else {
+                Issue.record("Missing task-owned meeting Word file")
+                throw PersonalContentError.missingDocument
+            }
+            let cold = try await MeetingProjectSession.open(id: created.id, directory: session.root,
+                environment: environment, createNotebookIfMissing: false)
+            #expect(cold !== session && cold.notebook.document == nil)
+            #expect(!cold.isRecording && !cold.isExportingDocument)
+            #expect(try await store.documents(includeTrash: true).count == 1)
+            #expect(try await readState(created.id, context: context).revision == saved.revision)
+            let wordURL = try #require(cold.export)
+            #expect(receipt.displayName == wordURL.lastPathComponent)
+            #expect(try Data(contentsOf: snapshot) == Data(contentsOf: wordURL))
             #expect(wordURL.pathExtension == "docx" && FileManager.default.fileExists(atPath: wordURL.path))
-            let indexURL = try #require(session.exportSourceIndex)
+            let indexURL = try #require(cold.exportSourceIndex)
             let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
             let index = try decoder.decode(MeetingSourceIndex.self, from: Data(contentsOf: indexURL))
             #expect(index.meetingID == created.id && index.personalNoteRevision == persistedNote.revision)
-            #expect(index.exportedFileName == wordURL.lastPathComponent)
+            #expect(index.exportedFileName == wordURL.lastPathComponent && index.exportedSHA256 == receipt.sha256)
             #expect(index.exportedSHA256 == (try FloeDigest.sha256Hex(ofFileAt: wordURL)))
             #expect(index.segments.contains { $0.text == "Confirmed launch date is Friday" })
             #expect(index.notes.contains { $0.text == "Check Q3 budget sheet" })

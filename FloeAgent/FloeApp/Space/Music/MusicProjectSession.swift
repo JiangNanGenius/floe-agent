@@ -35,7 +35,9 @@ private nonisolated struct MusicImportDirectory: Sendable {
 /// transport. Editor windows do not own renders or recorded original files.
 @MainActor @Observable final class MusicProjectSession {
     private static var sessions: [UUID: MusicProjectSession] = [:]
+    private static var opening: [UUID: (directory: URL, task: Task<MusicProjectSession, Error>)] = [:]
     static func requireIdleForDeletion(id: UUID) throws {
+        guard opening[id] == nil else { throw PersonalFileActionError.busy }
         guard let value = sessions[id] else { return }
         guard value.notation?.isBusy != true, !value.notationImporting, !value.notationRestoring, !value.saving, !value.isRendering, !value.isLive, value.previewPresetIndex == nil, value.player?.isPlaying != true, !value.isRecording, !value.isMIDIRecording, !value.micStarting, !value.djIsActive, !value.djLoading, !value.djCaptureBusy, value.djAnalysisTasks.isEmpty else { throw PersonalFileActionError.busy }
         value.stopDJ() // Release this idle graph's file handles before deletion.
@@ -178,7 +180,29 @@ private nonisolated struct MusicImportDirectory: Sendable {
         }
     }
     static func open(id: UUID, directory: URL, environment: AppEnvironment) async throws -> MusicProjectSession {
-        if let value = sessions[id] { return value }
+        try Task.checkCancellation()
+        let canonical = directory.standardizedFileURL.resolvingSymlinksInPath()
+        if let value = try existingForAudioObservation(id: id, directory: directory) { return value }
+        // Score, arrangement, DJ and work assistant share the same session.
+        // A second cold open must not replace an already active transport.
+        let value: MusicProjectSession
+        if let pending = opening[id] {
+            guard pending.directory == canonical else { throw PersonalContentError.changedDocument }
+            value = try await pending.task.value
+        } else {
+            let task = Task { @MainActor in
+                try await loadOriginal(id: id, directory: directory, environment: environment)
+            }
+            opening[id] = (canonical, task)
+            defer { opening[id] = nil }
+            value = try await task.value
+        }
+        try Task.checkCancellation()
+        guard sessions[id] === value else { throw PersonalContentError.changedDocument }
+        return value
+    }
+
+    private static func loadOriginal(id: UUID, directory: URL, environment: AppEnvironment) async throws -> MusicProjectSession {
         try MusicNotationPackage.recoverPending(root: directory, parentID: id)
         let repository = try NativeMusicRepository(root: directory)
         let store = try await MusicProjectStore.open(projectID: .init(rawValue: id.uuidString.lowercased()), repository: repository)

@@ -32,6 +32,7 @@ struct WorkspaceIDEView: View {
     private let workspaceID: UUID?
     private let workspaceName: String
     private let root: URL?
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -199,7 +200,6 @@ struct WorkspaceIDEView: View {
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
                 seedInitialSidebar()
-                Task { await reloadCleanBuffersIfChangedOnDisk() }
                 probeGameRootIfNeeded()
             }
             .toolbar {
@@ -246,6 +246,10 @@ struct WorkspaceIDEView: View {
                 gameLookupGeneration &+= 1
                 gameLookupTask?.cancel()
             }
+        }
+        .task(id: scenePhase) {
+            guard scenePhase == .active, pinnedWorkspaceIsCurrent else { return }
+            await state.nativeText.refreshCleanBuffers()
         }
         .onChange(of: center.currentWorkspace?.id) { _, _ in
             if !pinnedWorkspaceIsCurrent {
@@ -934,7 +938,8 @@ struct WorkspaceIDEView: View {
 
     private func openNativeText(_ path: String) {
         Task {
-            await reloadCleanBuffersIfChangedOnDisk(paths: [path])
+            await state.nativeText.refreshCleanBuffers(paths: [path])
+            guard !Task.isCancelled, pinnedWorkspaceIsCurrent else { return }
             await state.nativeText.open(path)
             state.updateNativeActivePath(state.nativeText.activePath)
             // A refused open (full dirty budget or invalid path) is reported
@@ -943,74 +948,6 @@ struct WorkspaceIDEView: View {
                 nativeOpenRefusal = refusal
             }
         }
-    }
-
-    /// Identity of an unmodified buffer at the moment a disk check starts.
-    struct IDECleanBufferBaseline: Sendable, Equatable {
-        let path: String
-        let text: String
-        let sha256: String?
-    }
-
-    /// Pure decision for the IDE's reopen/return refresh. Only a buffer that
-    /// is still clean and whose on-disk UTF-8 snapshot actually differs from
-    /// its loaded baseline is remounted; dirty drafts, conflicts and missing
-    /// or unreadable files are always preserved untouched.
-    nonisolated static func shouldReloadCleanBuffer(
-        baseline: IDECleanBufferBaseline,
-        current: WorkspaceEditConflict?,
-        stillClean: Bool
-    ) -> Bool {
-        guard stillClean, let current, current.path == baseline.path else { return false }
-        return current.currentSHA256 != baseline.sha256 || current.current != baseline.text
-    }
-
-    private func captureCleanBaselines(paths: [String]?) -> [IDECleanBufferBaseline] {
-        state.nativeText.buffers.compactMap { buffer in
-            guard paths == nil || paths?.contains(buffer.relativePath) == true,
-                  buffer.isLoaded, !buffer.isDirty, !buffer.isSaving,
-                  buffer.conflict == nil else { return nil }
-            return IDECleanBufferBaseline(
-                path: buffer.relativePath, text: buffer.baselineText, sha256: buffer.baseSHA256)
-        }
-    }
-
-    private func cleanBuffer(_ path: String, stillMatches baseline: IDECleanBufferBaseline) -> Bool {
-        guard let buffer = state.nativeText.buffer(path) else { return false }
-        return buffer.isLoaded && !buffer.isDirty && !buffer.isSaving && buffer.conflict == nil
-            && buffer.baselineText == baseline.text && buffer.baseSHA256 == baseline.sha256
-    }
-
-    /// Assistant, workspace-tool and Git writes land on disk outside the
-    /// native buffer model. Remount only clean buffers whose disk bytes moved
-    /// so returning to the IDE or re-tapping a file never displays stale code
-    /// (or runs different bytes than the editor shows). Every baseline is
-    /// re-validated on the MainActor after the detached read, so a keystroke
-    /// typed during the check keeps its draft.
-    private func reloadCleanBuffersIfChangedOnDisk(paths: [String]? = nil) async {
-        guard let service = center.fileService else { return }
-        let baselines = captureCleanBaselines(paths: paths)
-        guard !baselines.isEmpty else { return }
-        let changed: [IDECleanBufferBaseline] = await Task.detached(priority: .userInitiated) {
-            baselines.filter { baseline in
-                let current = try? service.editConflict(
-                    path: baseline.path, base: baseline.text, draft: baseline.text)
-                return Self.shouldReloadCleanBuffer(
-                    baseline: baseline, current: current, stillClean: true)
-            }
-        }.value
-        guard !changed.isEmpty, !Task.isCancelled else { return }
-        let active = state.nativeText.activePath
-        var reopened: [String] = []
-        for baseline in changed where cleanBuffer(baseline.path, stillMatches: baseline) {
-            state.nativeText.close(baseline.path, force: true)
-            reopened.append(baseline.path)
-        }
-        for path in reopened {
-            await state.nativeText.open(path)
-        }
-        if let active, reopened.contains(active) { state.nativeText.activate(active) }
-        if !reopened.isEmpty { state.updateNativeActivePath(state.nativeText.activePath) }
     }
 
     private func requestNativeClose(_ path: String) {

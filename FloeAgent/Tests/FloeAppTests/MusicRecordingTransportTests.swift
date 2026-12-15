@@ -39,6 +39,38 @@ import FloeMusicNative
         session.selectTrack(track.id)
     }
 
+    @Test func concurrentAssistantAndEditorOpenShareTransportAndRejectAnotherRoot() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("music-open-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let id = UUID()
+        let repository = try NativeMusicRepository(root: root)
+        let document = try MusicDocument(id: .init(rawValue: id.uuidString.lowercased()), name: "Shared session")
+        _ = try await repository.save(document: document, expectedRevision: nil, fence: nil)
+        let readers = (0..<4).map { _ in
+            Task { @MainActor in
+                try await MusicProjectSession.open(id: id, directory: root, environment: FloeAgentApp.liveEnvironment)
+            }
+        }
+        let owner = try await readers[0].value
+        for reader in readers.dropFirst() {
+            let opened = try await reader.value
+            #expect(opened === owner)
+        }
+        let notation = try await owner.openNotation()
+        let reopened = try await readers[1].value
+        let sameScore = try await reopened.openNotation()
+        #expect(sameScore === notation)
+        try await insertInstrumentClip(owner)
+        #expect(reopened.document == owner.document)
+        #expect(try await repository.load(projectID: document.id) == owner.document)
+        do {
+            _ = try await MusicProjectSession.open(id: id, directory: root.appendingPathComponent("wrong"),
+                                                   environment: FloeAgentApp.liveEnvironment)
+            Issue.record("An unrelated directory obtained the live music session")
+        } catch PersonalContentError.changedDocument {}
+    }
+
     @Test func recordingFromNonzeroPlayheadAdvancesPlayheadAndPreservesOriginalClips() async throws {
         let (session, root) = try await openSession()
         defer { session.stopLive(); session.stopPlayback(); try? FileManager.default.removeItem(at: root) }

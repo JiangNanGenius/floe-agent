@@ -13,9 +13,10 @@ extension MediaV2Session {
     /// Full originals preserve every typed object. External formats use their
     /// reviewed subset bridge and refuse unsupported content before export.
     func exportInterchange(_ format: MediaV2ExchangeFormat) async throws -> URL {
-        if let tail = submissionTail { await tail.value }
-        guard !saving, !hasPendingSubmissions, !processingTool, !rendering else { throw MediaV2CommandError.exportInProgress }
-        if let reason = unappliedImageWarpReason { throw MediaPreparedCoreError.conflict(reason) }
+        try await awaitExport { [self] _ in try await writeInterchange(format) }
+    }
+
+    private func writeInterchange(_ format: MediaV2ExchangeFormat) async throws -> URL {
         let permit = try await store.beginOperationPermit(projectID: id)
         defer { permit?.release() }
         let frozen = project, assets = try resolvedAssets()
@@ -115,12 +116,7 @@ extension MediaV2Session {
                 try bytes.write(to: output, options: .atomic)
             }
         }
-        guard project.id == frozen.id, project.revision == frozen.revision else { throw MediaPreparedCoreError.documentChanged }
-        guard let durable = try await store.loadProject(id: id), durable.id == frozen.id, durable.revision == frozen.revision else {
-            throw MediaPreparedCoreError.documentChanged
-        }
-        let published = try await publishExport(output, permit: permit)
-        recordExport(published)
+        let published = try await publishCurrentExport(output, frozen: frozen, permit: permit)
         delivered = true
         return published
     }

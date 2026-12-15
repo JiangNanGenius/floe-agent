@@ -30,13 +30,6 @@ struct StudioAssistantView: View {
     var onInputConsumed: (UUID) -> Void = { _ in }
     var embedded = false
     var showsMeetingHelp = true
-    @EnvironmentObject private var environment: AppEnvironment
-    @Environment(\.dismiss) private var dismiss
-    @State private var conversationID: UUID?
-    @State private var diagnostic: String?
-    @State private var restarting = false
-    @State private var showingArchive = false
-
     init(record: PersonalContentRecord, composerInput: ThreadComposerInput? = nil, onInputConsumed: @escaping (UUID) -> Void = { _ in }, onClose: (() -> Void)? = nil, embedded: Bool = false, showsMeetingHelp: Bool = true) {
         self.init(document: .personal(record), onClose: onClose, embedded: embedded, showsMeetingHelp: showsMeetingHelp)
         self.composerInput = composerInput
@@ -45,6 +38,29 @@ struct StudioAssistantView: View {
     init(document: StudioAssistantDocument, onClose: (() -> Void)? = nil, embedded: Bool = false, showsMeetingHelp: Bool = true) {
         self.document = document; self.onClose = onClose; self.embedded = embedded; self.showsMeetingHelp = showsMeetingHelp
     }
+
+    var body: some View {
+        // A reused host must drop its conversation, archive and any pending
+        // restart together before the next document can display its thread.
+        StudioAssistantSession(document: document, onClose: onClose, composerInput: composerInput,
+                               onInputConsumed: onInputConsumed, embedded: embedded, showsMeetingHelp: showsMeetingHelp)
+            .id(document.id)
+    }
+}
+
+private struct StudioAssistantSession: View {
+    let document: StudioAssistantDocument
+    let onClose: (() -> Void)?
+    let composerInput: ThreadComposerInput?
+    let onInputConsumed: (UUID) -> Void
+    let embedded: Bool
+    let showsMeetingHelp: Bool
+    @EnvironmentObject private var environment: AppEnvironment
+    @Environment(\.dismiss) private var dismiss
+    @State private var conversationID: UUID?
+    @State private var diagnostic: String?
+    @State private var restarting = false
+    @State private var showingArchive = false
 
     var body: some View {
         Group {
@@ -97,7 +113,7 @@ struct StudioAssistantView: View {
                 if let diagnostic { Text(diagnostic).font(.callout).foregroundStyle(.red).padding(8) }
             }
             if document.isMeeting && showsMeetingHelp {
-                Text(IDELanguageRunText.t("可回答会议问题、整理笔记和待办", "Ask about the meeting or organize notes and to-dos"))
+                Text(IDELanguageRunText.t("可回答会议问题、整理笔记和待办，或导出 Word", "Ask about the meeting, organize notes and to-dos, or export to Word"))
                     .font(.subheadline).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 12).padding(.vertical, 8)

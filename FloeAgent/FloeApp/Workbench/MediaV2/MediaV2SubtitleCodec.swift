@@ -103,8 +103,13 @@ extension MediaV2Session {
         _ = try await apply(actions.map { .init(action: $0) }, expectedRevision: base)
     }
     func exportCaptions(_ format: MediaV2SubtitleCodec.Format) async throws -> URL {
+        try await awaitExport { [self] _ in try await writeCaptions(format) }
+    }
+
+    private func writeCaptions(_ format: MediaV2SubtitleCodec.Format) async throws -> URL {
         let permit = try await store.beginOperationPermit(projectID: id)
         defer { permit?.release() }
+        let frozen = project
         let cues = document.trackGraph.tracks.filter { $0.kind == .caption }.flatMap(\.clips).compactMap { clip -> MediaV2SubtitleCodec.Cue? in
             guard let text = clip.captionText else { return nil }
             return .init(start: clip.timelineRange.startSeconds, duration: clip.timelineRange.durationSeconds, text: text)
@@ -116,7 +121,7 @@ extension MediaV2Session {
         defer { if store.hasWritePermitProvider || !delivered { try? FileManager.default.removeItem(at: folder) } }
         let file = folder.appendingPathComponent("captions-\(document.revision)-\(UUID().uuidString)." + (format == .srt ? "srt" : "vtt"))
         try Data(content.utf8).write(to: file, options: .atomic)
-        let published = try await publishExport(file, permit: permit)
+        let published = try await publishCurrentExport(file, frozen: frozen, permit: permit)
         delivered = true
         return published
     }

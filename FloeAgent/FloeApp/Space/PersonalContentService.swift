@@ -300,6 +300,8 @@ actor PersonalContentService {
         let value = try await library.resolve(id)
         guard value.record.kind == .document else { throw PersonalContentError.invalidProject }
         let directory = value.url.appendingPathComponent("Original")
+        let parent = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard parent.isDirectory == true, parent.isSymbolicLink != true else { throw PersonalContentError.invalidProject }
         let files = try FileManager.default.contentsOfDirectory(at: directory,
             includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey])
         guard files.count == 1, let file = files.first else { throw PersonalContentError.invalidProject }

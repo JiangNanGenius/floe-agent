@@ -247,11 +247,15 @@ public final class CanvasEditorStore: ObservableObject {
     /// Host-side commits refresh the visible original without replacing the
     /// editor, its selection, viewport or recoverable local drafts.
     public func refreshFromHost() async {
-        guard activeMutationCount == 0 else { return }
+        // A host commit may arrive after our writer captured its reload but
+        // before that read returns. Never drop the only host notification.
         await reloadAfterMutation()
     }
 
     private func applySnapshot(_ next: CanvasSnapshot) {
+        // Commits and undo/redo advance revisions monotonically. A slower
+        // read must not replace a newer assistant or editor revision.
+        guard next.id == canvasID, next.revision >= revision else { return }
         snapshot = next
         revision = next.revision
         let target = next.pages.first(where: { $0.id == selectedPageID })?.id
@@ -426,6 +430,7 @@ public final class CanvasEditorStore: ObservableObject {
             if let reloaded = try? await services.documentStore.load(canvasID: canvasID) {
                 applySnapshot(reloaded)
                 scheduleRebuild()
+                await refreshUndoAvailability()
             }
             let draft = keepOrUpdateDraft(
                 attempt: attempt, draftID: draftID, didConflict: true)
@@ -617,7 +622,10 @@ public final class CanvasEditorStore: ObservableObject {
     }
 
     private func refreshUndoAvailability() async {
-        guard let history = try? await services.documentStore.historyAvailability(canvasID: canvasID) else {
+        let requestedRevision = revision
+        let history = try? await services.documentStore.historyAvailability(canvasID: canvasID)
+        guard requestedRevision == revision else { return }
+        guard let history else {
             canUndo = false
             canRedo = false
             return

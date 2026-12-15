@@ -5,6 +5,113 @@ import SwiftUI
 import FloeCore
 import FloeDocuments
 
+/// A projection of the saved package, never a claim about a live cursor or an
+/// unsaved Office draft. Only surfaced fields can be changed in a new copy.
+struct StudioOfficePage: Encodable, Sendable {
+    struct Sheet: Codable, Sendable {
+        let name: String
+        let part: String
+    }
+    let format: String
+    let fileName: String
+    let revision: String
+    let fields: [OfficeEditableField]
+    let sheets: [Sheet]
+    let savedOnly = true
+    let partial: Bool
+
+    private struct VisibleSheet {
+        let rows: Set<Int>
+        let columns: IndexSet
+        init(_ sheet: OfficeWorkbookSheetPreview) {
+            rows = Set(sheet.hiddenRows)
+            var hidden = IndexSet()
+            for span in sheet.hiddenColumnSpans where (1...16384).contains(span.first) && span.last >= span.first {
+                hidden.insert(integersIn: span.first...min(span.last, 16384))
+            }
+            columns = hidden
+        }
+        func contains(_ reference: String) -> Bool {
+            guard reference.utf8.count <= 10,
+                  reference.range(of: "^[A-Z]{1,3}[1-9][0-9]{0,6}$", options: .regularExpression) != nil,
+                  let position = WorkbookCoverPlanner.cellPosition(reference),
+                  position.column < 16384, position.row < 1048576 else { return false }
+            return !columns.contains(position.column + 1) && !rows.contains(position.row + 1)
+        }
+    }
+
+    static func inspect(_ file: URL, updates: [String: String] = [:]) throws -> Self {
+        try project(OfficeDocumentService.inspect(url: file), fileName: file.lastPathComponent, updates: updates)
+    }
+
+    static func project(_ snapshot: OfficeDocumentSnapshot, fileName: String, updates: [String: String]) throws -> Self {
+        guard let revision = snapshot.sha256 else { throw PersonalContentError.changedDocument }
+        var sheets = [Sheet](), visible = [String: VisibleSheet]()
+        for sheet in snapshot.workbookPreview?.sheets ?? [] where sheet.visibility == .visible
+            && !sheet.hiddenRowsTruncated && !sheet.hiddenColumnsTruncated {
+            sheets.append(Sheet(name: sheet.name, part: sheet.target))
+            visible[sheet.target] = VisibleSheet(sheet)
+        }
+        func visibleCell(_ id: String) -> Bool {
+            let parts = id.components(separatedBy: "|c|")
+            return parts.count == 2 && visible[parts[0]]?.contains(parts[1]) == true
+        }
+        let fields = snapshot.fields.filter {
+            switch snapshot.kind {
+            case .workbook: return visibleCell($0.id)
+            case .presentation: return $0.section.hasPrefix("Slide ")
+            case .word: return true
+            }
+        }
+        let ids = Set(fields.map(\.id))
+        guard Set(snapshot.fields.map(\.id)).count == snapshot.fields.count,
+              updates.keys.allSatisfy({ ids.contains($0) || (snapshot.kind == .workbook && visibleCell($0)) })
+        else { throw PersonalContentError.invalidProject }
+        return Self(format: snapshot.kind.rawValue, fileName: fileName, revision: revision,
+                    fields: fields, sheets: sheets, partial: fields.count != snapshot.fields.count
+                    || snapshot.fields.count >= 20_000 || snapshot.workbookPreview?.fieldsTruncated == true
+                    || (snapshot.kind == .workbook && snapshot.workbookPreview?.sheets.count != sheets.count))
+    }
+}
+
+extension PersonalOfficeDocument {
+    static func requireSaved(projectID: UUID, file: URL, revision: String) async throws {
+        guard let owner = sessions[projectID] else { return }
+        guard owner.url.standardizedFileURL == file.standardizedFileURL, owner.mounted, !owner.closed,
+              owner.closeTask == nil else { throw PersonalContentError.changedDocument }
+        let live = try await owner.session.liveEngineStatus()
+        guard sessions[projectID] === owner, owner.mounted, !owner.closed, owner.closeTask == nil,
+              !live.unsavedChanges, live.sha256 == revision else {
+            throw FloeError.validationFailed(IDELanguageRunText.t("请先保存文档，再让助手重新读取。", "Save the document, then let the assistant read it again."))
+        }
+    }
+}
+
+extension PersonalContentService {
+    func createOfficeCopy(id: UUID, title: String, file: URL, sourceID: UUID, revision: String,
+                          updates: [String: String], check: @escaping @Sendable () throws -> Void) async throws -> PersonalContentRecord {
+        let record = try await library().create(kind: .document, title: title, id: id) { directory, _ in
+            let output = directory.appendingPathComponent("Original/Document").appendingPathExtension(file.pathExtension)
+            try check()
+            let page = try StudioOfficePage.inspect(file, updates: updates)
+            guard page.revision == revision else { throw PersonalContentError.changedDocument }
+            let result = try OfficeDocumentService.update(sourceURL: file, outputURL: output, updates: updates,
+                expectedSHA256: revision, allowsWorkbookCellCreation: true)
+            guard result.sha256 != nil, result.sha256 != revision else { throw PersonalContentError.changedDocument }
+            try check()
+            try await PersonalOfficeDocument.requireSaved(projectID: sourceID, file: file, revision: revision)
+            try check()
+        }
+        // A replay can find an existing copy. Never overwrite subsequent edits.
+        let page = try StudioOfficePage.inspect(try await originalFile(record.id))
+        let values = Dictionary(uniqueKeysWithValues: page.fields.map { ($0.id, $0.text) })
+        guard updates.allSatisfy({ (values[$0.key] ?? "") == $0.value }) else {
+            throw PersonalContentError.changedDocument
+        }
+        return record
+    }
+}
+
 extension PersonalContentService {
     /// Real OOXML creation, published through the existing library transaction.
     /// A replay validates the requested format instead of replacing old bytes.

@@ -36,6 +36,64 @@ import FloeWorkbench
         #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("Exports").path))
     }
 
+    @Test func assistantEditInvalidatesShareWithoutRemovingPreviouslySavedFile() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("media-revision-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Assets"), withIntermediateDirectories: true)
+        let store = MediaProjectStore(directory: root.appendingPathComponent("Projects"))
+        let original = MediaProject(kind: .image, name: "Shared plate", canvas: .init(width: 32, height: 32))
+        try await store.save(original)
+        let session = try await MediaV2Session.open(projectID: original.id, root: root, store: store, upgrade: true)
+        defer { session.stopPlayback() }
+        let red = MediaPreparedLayer(name: "Background", content: .raster(.init(source: .solidColor("#FF0000"))))
+        try await session.apply([.init(action: .insertLayer(layer: red, parentID: nil, index: nil))])
+        let first = try await session.exportAndWait()
+        let originalBytes = try Data(contentsOf: first)
+        try await session.reload()
+        #expect(session.exportedFile == first)
+        let green = MediaPreparedLayer(name: "Assistant edit", content: .raster(.init(source: .solidColor("#00FF00"))))
+        try await session.apply([.init(action: .insertLayer(layer: green, parentID: nil, index: nil))],
+                                expectedRevision: session.document.revision, actor: .model)
+        #expect(session.exportedFile == nil)
+        #expect(try Data(contentsOf: first) == originalBytes)
+        let latest = try await session.exportAndWait()
+        #expect(session.exportedFile == latest && latest != first)
+        #expect(try Data(contentsOf: latest) != originalBytes)
+    }
+
+    @Test func publicationRejectsConcurrentExportAndLateDurableEdit() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("media-publish-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Assets"), withIntermediateDirectories: true)
+        let directory = root.appendingPathComponent("Projects")
+        let store = MediaProjectStore(directory: directory, acquireWritePermit: { _ in
+            MediaProjectWritePermit(validate: {}, release: {})
+        }, writePermitIdentity: UUID().uuidString)
+        let original = MediaProject(kind: .image, name: "Late edit", canvas: .init(width: 32, height: 32))
+        try await store.save(original)
+        let session = try await MediaV2Session.open(projectID: original.id, root: root, store: store, upgrade: true)
+        defer { session.stopPlayback(); session.publishWorkspaceExport = nil }
+        let competing = MediaPreparedCoordinator(store: MediaProjectStore(directory: directory))
+        session.publishWorkspaceExport = { [weak session] file, _ in
+            let session = try #require(session)
+            #expect(session.rendering)
+            do {
+                _ = try await session.exportAndWait()
+                Issue.record("Accepted a competing render during interchange publication")
+            } catch MediaV2CommandError.exportInProgress {}
+            let layer = MediaPreparedLayer(name: "Changed during copy", content: .raster(.init(source: .solidColor("#00FF00"))))
+            _ = try await competing.applyUserOperations([.init(action: .insertLayer(layer: layer, parentID: nil, index: nil))], to: original.id)
+            return file
+        }
+        do {
+            _ = try await session.exportInterchange(.original)
+            Issue.record("Published stale interchange after the document changed")
+        } catch MediaPreparedCoreError.documentChanged {}
+        #expect(session.exportedFile == nil && !session.rendering)
+        try await session.reload()
+        #expect(session.document.layers.contains { $0.name == "Changed during copy" })
+    }
+
     @Test func exportRefusesCompetingDurableWriteAndNormalizesStaleCanvasOptions() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("media-stale-export-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }

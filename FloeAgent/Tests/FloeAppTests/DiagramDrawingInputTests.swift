@@ -83,6 +83,36 @@ import FloeDiagramIntegration
         await model.close()
     }
 
+    @Test func assistantConflictAtCloseKeepsInkUntilMergeAndReopen() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("diagram-close-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let directory = root.appendingPathComponent("Diagram")
+        let repository = try FileDiagramRepository(directory: directory)
+        let assets = try FileDiagramAssets(directory: root.appendingPathComponent("Assets"))
+        let original = DiagramDocument(title: "Plan")
+        try await repository.create(original)
+        let model = DiagramEditorModel(document: original, repository: repository, assets: assets)
+        let ink = strokeDrawing([(10, 10), (40, 60)]).dataRepresentation()
+        model.scheduleInk(ink, pageID: original.pages[0].id)
+        let assistant = try FileDiagramRepository(directory: directory)
+        _ = try await assistant.commit(.init(documentID: original.id, expectedRevision: original.revision,
+            title: "Assistant", edits: [.rename("Reviewed")]))
+        #expect(await model.closeIfSaved() == false)
+        #expect(!model.isClosed)
+        let draft = try #require(model.failedBatch)
+        model.discardDraft(requestID: UUID())
+        await model.waitForIdle()
+        #expect(model.failedBatch?.requestID == draft.requestID)
+        model.prepareConflictRecovery()
+        await model.waitForHostOperations()
+        try #require(model.preparedMerge != nil)
+        model.applyPreparedMerge()
+        #expect(await model.closeIfSaved())
+        let reopened = try await FileDiagramRepository(directory: directory).load(original.id)
+        #expect(reopened.title == "Reviewed")
+        #expect(reopened.pages[0].ink == ink)
+    }
+
     @Test func undoRedoAndCloseFlushDebouncedInkBeforeReopen() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("diagram-ink-flush-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }

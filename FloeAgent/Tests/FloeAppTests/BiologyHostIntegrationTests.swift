@@ -635,6 +635,13 @@ import FloeExecution
             let session = try await BiologyProjectSession.open(id: record.id, directory: directory, host: host)
             openedSession = session
             if session.workbenchModel.selectedID != first.id { session.workbenchModel.selectedID = first.id }
+            try await session.prepareVisibleSelectionForAssistant()
+            #expect(session.assistantContext?.assetID == first.id)
+            #expect(try await host.store.load(record.id).activeAssetID == first.id)
+            let hint = try await app.studioCoordinator.workRuntimeContext(conversationID: taskID, runID: runID,
+                temporary: false, availableToolNames: ["biology.read"])
+            #expect(hint?.contains(record.id.uuidString) == true && hint?.contains("biology.read") == true)
+            #expect(hint?.contains("studio.edit") == false)
             // A real registered assistant biology.select call commits its atomic
             // receipt; refreshing the mounted session must locate that asset.
             let selected = try await invoke("biology.select", .object(["projectID": .string(record.id.uuidString),

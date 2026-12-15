@@ -307,10 +307,10 @@ import FloeBiologySamples
                 Button(biologyText("Rename project","重命名项目"),systemImage:"pencil"){sheet = .rename}
                 Button(biologyText("Ask AI","询问 AI"),systemImage:"bubble.left.and.bubble.right"){
                     if let onPresentAssistant {
-                        let context=BiologyAIContext(projectID:model.projectID,assetID:model.selectedID,assetRevision:model.selected?.revision,selectedRunID:model.run?.id)
+                        let context=model.assistantSelection
                         Task {do {try await onPresentAssistant(context)} catch {model.notice=error.localizedDescription}}
                     }
-                    else if assistantContent != nil {assistantContext=BiologyAIContext(projectID:model.projectID,assetID:model.selectedID,assetRevision:model.selected?.revision,selectedRunID:model.run?.id)}
+                    else if assistantContent != nil {assistantContext=model.assistantSelection}
                     else {sheet = .assistant}
                 }
                 Button(biologyText("Automation tools","自动化工具"),systemImage:"terminal"){sheet = .tools}.accessibilityIdentifier("biology.tools")
@@ -659,7 +659,7 @@ struct BiologyAssistantSheet:View {
                 TextField(biologyText("Ask about the selected dataset","询问选中的数据"),text:$prompt,axis:.vertical).biologyNamedInput(biologyText("Question","问题"))
                 Button(biologyText("Send","发送")){Task{
                     guard let handler else{return};busy=true;defer{busy=false}
-                    let context=BiologyAIContext(projectID:model.projectID,assetID:model.selectedID,assetRevision:model.selected?.revision,selectedRunID:model.run?.id)
+                    let context=model.assistantSelection
                     do{reply=try await handler(prompt,context)}catch{reply=error.localizedDescription}
                 }}.buttonStyle(BiologyPrimaryButtonStyle()).disabled(handler==nil || busy || prompt.isEmpty)
                 if busy{ProgressView()}

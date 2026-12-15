@@ -85,6 +85,25 @@ import FloeBuildingProject
             at: BuildingProjectSpaceOriginal.projectURL(directory: directory)).loadManifest()?.generationID
     }
 
+    @Test func retryMissingBuildingRechecksOriginalWithoutCreatingABlankPackage() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let id = UUID()
+        let package = BuildingProjectSpaceOriginal.projectURL(directory: directory)
+        try await BuildingProjectSpaceOriginal.create(spaceRecordID: id, title: "Studio", directory: directory)
+        let generation = try #require(try manifestGeneration(directory))
+        let parked = directory.appendingPathComponent("Temporarily unavailable", isDirectory: true)
+        try FileManager.default.moveItem(at: package, to: parked)
+        let first = await BuildingProjectSpaceEditor.Preparation.loading.opening(recordID: id, title: "Studio", directory: directory)
+        guard case .failed = first else { Issue.record("Missing project was silently recreated"); return }
+        #expect(!FileManager.default.fileExists(atPath: package.path))
+        try FileManager.default.moveItem(at: parked, to: package)
+        let retry = await first.opening(recordID: id, title: "Studio", directory: directory)
+        #expect(retry == .ready(package, BuildingProjectSpaceOriginal.assetLibraryURL(directory: directory)))
+        #expect(try manifestGeneration(directory) == generation)
+    }
+
     @Test func ordinaryTaskCreatesReadsEditsAndPersistsTheSameOriginal() async throws {
         try await withFixture { _, owner, _ in
             let (id, directory) = try await createBuilding(owner)

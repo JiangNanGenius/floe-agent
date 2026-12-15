@@ -527,6 +527,33 @@ import FloeLaTeXHostAdapter
         XCTAssertEqual(afterCleanClose.revision,session.editor.manifest?.revision,"A clean close must not create a spurious revision")
     }
 
+    func testLaTeXCloseDrainsInputTypedDuringItsOwnSave() async throws {
+        let app = try await appQualificationEnvironment()
+        _ = try await app.latexComposition.host()
+        let task = try await app.conversationCenter.createConversation(title:"QA-LaTeX-last-"+UUID().uuidString.prefix(8),purpose:.ordinary)
+        let original = try await app.latexComposition.createNative(owner:.init(kind:.task,id:task.id),title:"Final input",templateID:"article")
+        let session = try await LaTeXProjectSession.open(id:original.id,composition:app.latexComposition)
+        let first = session.editor.source + "\n% first\n"
+        let last = first + "% last input\n"
+        session.editor.update(first)
+        let closing = Task { @MainActor in await session.flushForClose() }
+        let deadline = ContinuousClock.now.advanced(by:.seconds(5))
+        while !session.editor.saving, session.editor.dirty, ContinuousClock.now < deadline { await Task.yield() }
+        guard session.editor.saving else {
+            _ = await closing.value
+            return XCTFail("Expected to observe the final write in progress")
+        }
+        session.editor.update(last)
+        let closed = await closing.value
+        XCTAssertTrue(closed)
+        XCTAssertFalse(session.editor.dirty)
+        let store = try LaTeXProjectStore(root:original.root)
+        let saved = try await store.text("main.tex")
+        XCTAssertEqual(saved,last)
+        let reopened = try await LaTeXProjectSession.open(id:original.id,composition:app.latexComposition)
+        XCTAssertEqual(reopened.editor.source,last)
+    }
+
     /// Real registered LaTeX assistant tools (`latex.inspect` -> `latex.edit`
     /// -> stale CAS conflict + idempotent replay -> `latex.export` ZIP) with
     /// real SQLite run/approval/runtime-authority receipts and NO Linux boot,

@@ -42,7 +42,9 @@ import FloeLaTeXHostAdapter
     func savePendingInput() async throws {
         editor.commitInput()
         let deadline=ContinuousClock.now.advanced(by:.seconds(15))
-        while editor.saving {
+        // The store write itself suspends. An IME or keyboard edit during
+        // that write must be flushed too, not left to a dismissed editor.
+        while editor.saving || editor.dirty {
             try Task.checkCancellation()
             guard editor.conflict==nil else {
                 throw LaTeXError.revisionConflict(expected:editor.manifest?.revision ?? 0,
@@ -51,9 +53,9 @@ import FloeLaTeXHostAdapter
             guard ContinuousClock.now<deadline else {
                 throw LaTeXError.invalidOperation(IDELanguageRunText.t("保存耗时过长，请稍后重试。","Saving is taking too long. Try again shortly."))
             }
-            try await Task.sleep(for:.milliseconds(20))
+            if editor.saving { try await Task.sleep(for:.milliseconds(20)) }
+            else { try await editor.save() }
         }
-        if editor.dirty {try await editor.save()}
         if editor.conflict != nil {
             throw LaTeXError.revisionConflict(expected:editor.manifest?.revision ?? 0,
                 actual:(try? await editor.store.manifest().revision) ?? (editor.manifest?.revision ?? 0))
@@ -66,6 +68,10 @@ import FloeLaTeXHostAdapter
                manifest.revision != openedRevision || manifest.title != openedTitle {
                 try await PersonalContentService.shared.library().markChanged(original.id,title:manifest.title)
                 NotificationCenter.default.post(name:.floeStudioDocumentDidChange,object:original.id)
+            }
+            // Updating the library also crosses an actor boundary.
+            guard !editor.dirty, !editor.saving, editor.conflict == nil else {
+                throw LaTeXError.invalidOperation(IDELanguageRunText.t("还有新输入，请保存后再关闭。","New input arrived. Save it before closing."))
             }
             NotificationCenter.default.post(name:.floeLaTeXDocumentDidChange,object:original.id)
             return true

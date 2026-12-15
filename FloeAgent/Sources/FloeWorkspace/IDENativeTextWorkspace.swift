@@ -16,7 +16,6 @@
 
 import Foundation
 import FloeCore
-import FloeCore
 import Observation
 
 /// Why a path may not use the native editor by default.
@@ -133,9 +132,13 @@ public struct IDENativeTextOpenRefusal: Equatable, Sendable {
     public var zhMessage: String {
         switch reason {
         case .bufferBudgetReached(let maximum):
-            return FloeL10n.l("workspace.i_d_e_native_text_workspace.buffers_are_open_and_all_have", maximum, relativePath)
+            let key = "workspace.i_d_e_native_text_workspace.buffers_are_open_and_all_have"
+            let message = FloeL10n.localized(key: key, languageCode: "zh-Hans", arguments: [maximum, relativePath])
+            return message == key ? "已打开 \(maximum) 个文件，均有未保存的修改。请先保存全部或关闭一个文件，再打开「\(relativePath)」。当前草稿均已保留。" : message
         case .invalidPath:
-            return FloeL10n.l("workspace.i_d_e_native_text_workspace.could_not_open_invalid_path", relativePath)
+            let key = "workspace.i_d_e_native_text_workspace.could_not_open_invalid_path"
+            let message = FloeL10n.localized(key: key, languageCode: "zh-Hans", arguments: [relativePath])
+            return message == key ? "路径无效，无法打开「\(relativePath)」。" : message
         }
     }
 
@@ -170,6 +173,8 @@ public struct IDENativeTextSaveReport: Equatable, Sendable {
 @MainActor
 @Observable
 public final class IDENativeTextBuffer {
+    /// Native editor and undo ownership belong to one mount, not to a path.
+    public let mountID = UUID()
     public let relativePath: String
     public var text: String = ""
     public private(set) var baselineText: String = ""
@@ -202,16 +207,24 @@ public final class IDENativeTextBuffer {
         }
         do {
             let snapshot = try service.editConflict(path: relativePath, base: nil, draft: "")
-            text = snapshot.current
-            baselineText = snapshot.current
-            baseMtime = snapshot.currentMtime
-            baseSHA256 = snapshot.currentSHA256
-            loadError = nil
-            fallbackReason = nil
-            isLoaded = true
+            load(snapshot)
         } catch {
             applyLoadFailure(error)
         }
+    }
+
+    fileprivate func load(_ snapshot: WorkspaceEditConflict) {
+        text = snapshot.current
+        baselineText = snapshot.current
+        baseMtime = snapshot.currentMtime
+        baseSHA256 = snapshot.currentSHA256
+        loadError = nil
+        fallbackReason = nil
+        isLoaded = true
+    }
+
+    fileprivate var mayRefresh: Bool {
+        isLoaded && !isDirty && !isSaving && conflict == nil
     }
 
     private func applyLoadFailure(_ error: Error) {
@@ -387,6 +400,38 @@ public final class IDENativeTextWorkspace {
         created.load(service: service)
         openRefusal = nil
         return created
+    }
+
+    /// Check only this workspace's original file service. A background tab
+    /// must not become active, move to the end, or inherit another mount's
+    /// undo stack merely because an assistant updated its file.
+    @discardableResult
+    public func refreshCleanBuffers(paths: [String]? = nil) async -> [String] {
+        guard let service, !Task.isCancelled else { return [] }
+        let candidates = buffers.filter { $0.mayRefresh && (paths?.contains($0.relativePath) ?? true) }
+        var refreshed: [String] = []
+        for buffer in candidates {
+            guard !Task.isCancelled else { break }
+            guard buffer.mayRefresh, self.buffer(buffer.relativePath) === buffer else { continue }
+            let path = buffer.relativePath
+            let original = buffer.baseSHA256
+            let originalTime = buffer.baseMtime
+            let snapshot = await Task.detached(priority: .userInitiated) {
+                try? service.editConflict(path: path, base: nil, draft: "")
+            }.value
+            // A save, keystroke, close/reopen or competing refresh can
+            // finish during the disk read. Never replace its result.
+            guard !Task.isCancelled, let snapshot, snapshot.path == path,
+                  let index = buffers.firstIndex(where: { $0 === buffer }),
+                  buffer.mayRefresh, buffer.baseSHA256 == original,
+                  buffer.baseMtime == originalTime,
+                  snapshot.currentSHA256 != original || snapshot.current != buffer.baselineText else { continue }
+            let replacement = IDENativeTextBuffer(relativePath: path)
+            replacement.load(snapshot)
+            buffers[index] = replacement
+            refreshed.append(path)
+        }
+        return refreshed
     }
 
     public func activate(_ relativePath: String) {

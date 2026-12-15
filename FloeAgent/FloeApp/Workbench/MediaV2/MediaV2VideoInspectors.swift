@@ -198,7 +198,6 @@ struct MediaV2CaptionInspector: View {
     @State private var start = 0.0
     @State private var duration = 3.0
     @State private var shift = 0.0
-    @State private var exported: URL?
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(WorkbenchText.t("字幕", "Captions")).font(.headline)
@@ -215,7 +214,7 @@ struct MediaV2CaptionInspector: View {
                 Button(WorkbenchText.t("导出 SRT", "Export SRT")) { export(.srt) }
                 Spacer(); Button(WorkbenchText.t("导出 VTT", "Export VTT")) { export(.vtt) }
             }.frame(minHeight: 44)
-            if let exported { ShareLink(item: exported) { Label(WorkbenchText.t("分享字幕文件", "Share captions"), systemImage: "square.and.arrow.up").frame(minHeight: 44) } }
+            if let exported = session.exportedFile, ["srt", "vtt"].contains(exported.pathExtension.lowercased()) { ShareLink(item: exported) { Label(WorkbenchText.t("分享字幕文件", "Share captions"), systemImage: "square.and.arrow.up").frame(minHeight: 44) } }
         }.disabled(session.saving)
             .onAppear { sync() }
             .onChange(of: session.selectedClipID) { _, _ in sync() }
@@ -232,7 +231,7 @@ struct MediaV2CaptionInspector: View {
     }
     private func export(_ format: MediaV2SubtitleCodec.Format) {
         Task {
-            do { exported = try await session.exportCaptions(format) }
+            do { _ = try await session.exportCaptions(format) }
             catch is CancellationError { }
             catch { session.diagnostic = error.localizedDescription }
         }

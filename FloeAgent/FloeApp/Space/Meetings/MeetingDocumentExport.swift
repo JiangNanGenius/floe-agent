@@ -91,15 +91,22 @@ extension MeetingProjectSession {
               visited.insert(current).inserted { current = next }
         return speakers.first(where: { $0.id == current })?.label ?? IDELanguageRunText.t("未标注发言人", "Unlabelled speaker")
     }
-    private func documentSnapshot() async throws -> MeetingDocumentSnapshot {
-        await loadNotebook()
-        guard let document = notebook.document, notebook.pendingWrites == 0,
-              !notebook.unsavedDocumentIDs.contains(document.id) else { throw NoteError.conflict }
-        let store = try await NotesRepository.shared.store()
-        let saved = try await store.document(document.id)
-        guard notebook.pendingWrites == 0, !notebook.unsavedDocumentIDs.contains(document.id),
-              notebook.document?.id == saved.id, notebook.document?.revision == saved.revision,
-              saved.deletedAt == nil else { throw NoteError.conflict }
+    typealias CheckedMeetingNote = @MainActor @Sendable () async throws -> NoteDocument
+
+    private func documentSnapshot(checkedNote: CheckedMeetingNote?) async throws -> MeetingDocumentSnapshot {
+        let saved: NoteDocument
+        if let checkedNote {
+            saved = try await checkedNote()
+        } else {
+            await loadNotebook()
+            guard let document = notebook.document, notebook.pendingWrites == 0,
+                  !notebook.unsavedDocumentIDs.contains(document.id) else { throw NoteError.conflict }
+            let store = try await NotesRepository.shared.store()
+            saved = try await store.document(document.id)
+            guard notebook.pendingWrites == 0, !notebook.unsavedDocumentIDs.contains(document.id),
+                  notebook.document?.id == saved.id, notebook.document?.revision == saved.revision,
+                  saved.deletedAt == nil else { throw NoteError.conflict }
+        }
         _ = try MeetingExport.cues(segments: transcript)
         let capturedAt = Date()
         func t(_ zh: String, _ en: String) -> String { IDELanguageRunText.t(zh, en) }
@@ -155,62 +162,63 @@ extension MeetingProjectSession {
         return MeetingDocumentSnapshot(title: meeting.title, paragraphs: paragraphs, index: index, notebook: saved)
     }
     func startDocumentExport(_ format: MeetingDocumentFormat) {
-        guard documentExportTask == nil else { return }
+        guard documentExportTask == nil, !isStoppingForFileAction else { return }
+        _ = beginDocumentExport(format, checkedNote: nil)
+    }
+
+    /// The UI and assistant share a single cancellable writer, including the
+    /// deletion fence. Only the UI may open or create the notebook.
+    @discardableResult
+    func exportDocumentAndWait(_ format: MeetingDocumentFormat, checkedNote: CheckedMeetingNote? = nil) async throws -> URL {
+        try Task.checkCancellation()
+        guard documentExportTask == nil, !isStoppingForFileAction else { throw PersonalFileActionError.busy }
+        let task = beginDocumentExport(format, checkedNote: checkedNote)
+        return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+    }
+
+    private func beginDocumentExport(_ format: MeetingDocumentFormat, checkedNote: CheckedMeetingNote?) -> Task<URL, Error> {
         let cancellation = CancellationToken()
         documentExportCancellation = cancellation
         isExportingDocument = true; diagnostic = nil
-        documentExportTask = Task { [self] in
+        let task = Task { @MainActor [self] in
             defer { documentExportTask = nil; documentExportCancellation = nil; isExportingDocument = false }
             do {
-                let result = try await performDocumentExport(format, cancellation: cancellation)
+                if checkedNote == nil, format == .word || format == .pdf {
+                    while !isRecording, intelligence.automaticSummary,
+                          drainingCaptureSession != nil || liveTranscription?.isWorking == true || rollingSummaryTask != nil {
+                        try await Task.sleep(for: .milliseconds(100))
+                    }
+                }
+                try Task.checkCancellation()
+                let snapshot = try await documentSnapshot(checkedNote: checkedNote)
+                let result = try await writeDocument(snapshot, format: format, cancellation: cancellation, checkedNote: checkedNote)
                 try Task.checkCancellation(); try cancellation.throwIfCancelled()
                 export = result.file; exportSourceIndex = result.index
-            } catch is CancellationError {} catch { diagnostic = error.localizedDescription }
-        }
-    }
-    /// Awaitable entry onto the exact same staged Word/PDF/source writer for
-    /// non-view callers that cannot observe the view's `export` property.
-    @discardableResult
-    func exportDocumentAndWait(_ format: MeetingDocumentFormat) async throws -> URL {
-        guard documentExportTask == nil else { throw PersonalFileActionError.busy }
-        let cancellation = CancellationToken()
-        documentExportCancellation = cancellation
-        isExportingDocument = true; diagnostic = nil
-        defer { documentExportCancellation = nil; isExportingDocument = false }
-        do {
-            let result = try await performDocumentExport(format, cancellation: cancellation)
-            export = result.file; exportSourceIndex = result.index
-            return result.file
-        } catch {
-            if !(error is CancellationError) { diagnostic = error.localizedDescription }
-            throw error
-        }
-    }
-    private func performDocumentExport(_ format: MeetingDocumentFormat,
-                                       cancellation: CancellationToken) async throws -> (file: URL, index: URL) {
-        if format == .word || format == .pdf {
-            while !isRecording, intelligence.automaticSummary,
-                  drainingCaptureSession != nil || liveTranscription?.isWorking == true || rollingSummaryTask != nil {
-                try await Task.sleep(for: .milliseconds(100))
+                return result.file
+            } catch {
+                if !(error is CancellationError), checkedNote == nil { diagnostic = error.localizedDescription }
+                throw error
             }
         }
-        let snapshot = try await documentSnapshot()
-        return try await writeDocument(snapshot, format: format, cancellation: cancellation)
+        documentExportTask = task
+        return task
     }
+
     func cancelDocumentExport() { documentExportCancellation?.cancel(); documentExportTask?.cancel() }
     func cancelDocumentExportAndWait() async {
         let task = documentExportTask
         cancelDocumentExport()
-        await task?.value
+        _ = try? await task?.value
     }
     private func writeDocument(_ snapshot: MeetingDocumentSnapshot, format: MeetingDocumentFormat,
-                               cancellation: CancellationToken) async throws -> (file: URL, index: URL) {
+                               cancellation: CancellationToken, checkedNote: CheckedMeetingNote?) async throws -> (file: URL, index: URL) {
         let parent = root.appendingPathComponent("Exports", isDirectory: true)
         let name = "meeting-" + UUID().uuidString.lowercased()
         let staging = parent.appendingPathComponent("." + name + ".partial", isDirectory: true)
         let final = parent.appendingPathComponent(name, isDirectory: true)
-        let ownedRoot = root.standardizedFileURL.resolvingSymlinksInPath().path + "/"
-        guard parent.standardizedFileURL.resolvingSymlinksInPath().path.hasPrefix(ownedRoot) else { throw PersonalContentError.invalidProject }
+        guard parent.standardizedFileURL.resolvingSymlinksInPath().path == parent.standardizedFileURL.path else {
+            throw PersonalContentError.invalidProject
+        }
         guard FileManager.default.fileExists(atPath: root.appendingPathComponent("meeting.sqlite").path) else { throw PersonalContentError.missingDocument }
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
         do {
@@ -260,6 +268,9 @@ extension MeetingProjectSession {
             let data = try encoder.encode(index)
             guard data.count <= 16 * 1_024 * 1_024 else { throw PersonalContentError.invalidProject }
             try data.write(to: indexURL, options: .atomic)
+            if let checkedNote {
+                guard try await checkedNote() == snapshot.notebook else { throw PersonalContentError.changedDocument }
+            }
             try Task.checkCancellation(); try cancellation.throwIfCancelled()
             guard FileManager.default.fileExists(atPath: root.appendingPathComponent("meeting.sqlite").path) else { throw PersonalContentError.missingDocument }
             try FileManager.default.moveItem(at: staging, to: final)

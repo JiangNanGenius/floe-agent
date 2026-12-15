@@ -5,8 +5,8 @@ import FloeBuildingEditor
 
 /// Space's building-project surface. The central Space editor resolves the
 /// record and presents this view; it never mounts a CAD-document workspace for
-/// a personal building record. A missing package is created once, then the
-/// existing project host owns Save/Close/Reopen and the real assistant mount.
+/// a personal building record. The creator has already published the original.
+/// A missing package must never be replaced with an empty building on retry.
 @MainActor
 struct BuildingProjectSpaceEditor: View {
     let recordID: UUID
@@ -15,10 +15,28 @@ struct BuildingProjectSpaceEditor: View {
     var opensAssistantOnLoad: Bool = false
     let onClose: () -> Void
 
-    private enum Preparation: Equatable {
+    enum Preparation: Equatable, Sendable {
         case loading
         case ready(URL, URL)
         case failed(String)
+
+        /// Retry revalidates the same published package. A full-screen child
+        /// returning to an already mounted editor does not reopen its session.
+        func opening(recordID: UUID, title: String, directory: URL) async -> Self {
+            if case .ready = self { return self }
+            do {
+                return try await personalPreviewOffMain {
+                    try Task.checkCancellation()
+                    _ = try BuildingProjectSpaceOriginal.verify(
+                        spaceRecordID: recordID, title: title, directory: directory)
+                    return .ready(
+                        BuildingProjectSpaceOriginal.projectURL(directory: directory),
+                        BuildingProjectSpaceOriginal.assetLibraryURL(directory: directory))
+                }
+            } catch {
+                return .failed(error.localizedDescription)
+            }
+        }
     }
 
     @State private var preparation: Preparation = .loading
@@ -60,33 +78,18 @@ struct BuildingProjectSpaceEditor: View {
             }
         }
         .task(id: attempt) {
-            guard case .loading = preparation else { return }
-            do {
-                try await prepare()
-            } catch {
-                guard !Task.isCancelled else { return }
-                preparation = .failed(error.localizedDescription)
-            }
+            if case .ready = preparation { return }
+            let pending = preparation
+            let generation = attempt
+            preparation = .loading
+            let result = await pending.opening(recordID: recordID, title: title, directory: directory)
+            guard !Task.isCancelled, generation == attempt else { return }
+            preparation = result
         }
         .onChange(of: directory) { _, _ in
             preparation = .loading
             attempt += 1
         }
-    }
-
-    private func prepare() async throws {
-        let project = BuildingProjectSpaceOriginal.projectURL(directory: directory)
-        if !FileManager.default.fileExists(atPath: project.path) {
-            try await BuildingProjectSpaceOriginal.create(
-                spaceRecordID: recordID, title: title, directory: directory)
-        }
-        try Task.checkCancellation()
-        _ = try BuildingProjectSpaceOriginal.verify(
-            spaceRecordID: recordID, title: title, directory: directory)
-        preparation = .ready(
-            project,
-            BuildingProjectSpaceOriginal.assetLibraryURL(directory: directory)
-        )
     }
 }
 #endif

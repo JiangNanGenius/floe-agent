@@ -113,6 +113,18 @@ struct NativeStudioApprovalIntegrationTests {
                 #expect(DeterministicLocalApprovalPolicy.isExempt(try proposal(name,args,paths:paths,workspace:root)),"\(name) \(operation)")
             }
         }
+        let hash = String(repeating: "a", count: 64)
+        let meeting = ["projectID":UUID().uuidString, "action":"exportMeetingWord"]
+        for (input,allowed) in [
+            (#"{"expectedRevision":"\#(hash)"}"#,true),
+            (#"{"expectedRevision":"\#(hash)","path":"outside.docx"}"#,false),
+            (#"{"expectedRevision":"1"}"#,false),
+            ("{}",false)
+        ] {
+            var args = meeting
+            args["inputJSON"] = input
+            #expect(DeterministicLocalApprovalPolicy.isExempt(try proposal("studio.run",args,paths:paths,workspace:root)) == allowed)
+        }
         let create = try proposal("studio.create",["kind":"diagram","title":"Native work","format":NSNull()],paths:paths,workspace:root)
         #expect(DeterministicLocalApprovalPolicy.isExempt(create))
         #expect(!DeterministicLocalApprovalPolicy.isExempt(try proposal("studio.create",["kind":"futureRemoteApp","title":"No"],paths:paths,workspace:root)))

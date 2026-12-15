@@ -11,6 +11,7 @@ import FloeTools
 
 @MainActor @Observable final class MeetingProjectSession {
     private static var sessions: [UUID: MeetingProjectSession] = [:]
+    private static var opening: [UUID: (directory: URL, task: Task<MeetingProjectSession, Error>)] = [:]
     let id: UUID
     let root: URL
     let service: MeetingService
@@ -72,7 +73,7 @@ import FloeTools
     var export: URL?
     var exportSourceIndex: URL?
     var isExportingDocument = false
-    var documentExportTask: Task<Void, Never>?
+    var documentExportTask: Task<URL, Error>?
     var documentExportCancellation: CancellationToken?
     var followups: MeetingFollowupCenter?
     var player: AVPlayer?
@@ -112,11 +113,46 @@ import FloeTools
     }
     static func open(id: UUID, directory: URL, environment: AppEnvironment,
                      createNotebookIfMissing: Bool = true) async throws -> MeetingProjectSession {
-        let directory = directory.standardizedFileURL.resolvingSymlinksInPath()
-        if let value = sessions[id] {
-            guard value.root == directory, value.meeting.id.rawValue == id else { throw PersonalContentError.changedDocument }
-            return value
+        try Task.checkCancellation()
+        let resolved = directory.standardizedFileURL.resolvingSymlinksInPath()
+        if let owned = sessions[id]?.root ?? opening[id]?.directory, owned != resolved {
+            throw PersonalContentError.changedDocument
         }
+        let folder = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        let database = try directory.appendingPathComponent("meeting.sqlite").resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard folder.isDirectory == true, folder.isSymbolicLink != true,
+              database.isRegularFile == true, database.isSymbolicLink != true else {
+            throw PersonalContentError.invalidProject
+        }
+        let directory = resolved
+        // Only one service may recover interrupted recordings. A concurrent
+        // assistant read must never recover an active UI capture as abandoned.
+        let value: MeetingProjectSession
+        if let existing = sessions[id] {
+            value = existing
+        } else if let pending = opening[id] {
+            guard pending.directory == directory else { throw PersonalContentError.changedDocument }
+            value = try await pending.task.value
+        } else {
+            let task = Task { @MainActor in
+                try await loadOriginal(id: id, directory: directory, environment: environment)
+            }
+            opening[id] = (directory, task)
+            defer { opening[id] = nil }
+            value = try await task.value
+        }
+        try Task.checkCancellation()
+        guard sessions[id] === value, !value.isStoppingForFileAction, value.root == directory,
+              value.meeting.id.rawValue == id else { throw PersonalContentError.changedDocument }
+        // A read-only inspection never creates a notebook. A following UI open
+        // still resolves its notebook even if the inspection opened first.
+        if createNotebookIfMissing { await value.loadNotebook() }
+        try Task.checkCancellation()
+        guard sessions[id] === value, !value.isStoppingForFileAction else { throw PersonalContentError.changedDocument }
+        return value
+    }
+
+    private static func loadOriginal(id: UUID, directory: URL, environment: AppEnvironment) async throws -> MeetingProjectSession {
         let file = directory.appendingPathComponent("meeting.sqlite")
         guard FileManager.default.fileExists(atPath: file.path) else { throw PersonalContentError.invalidProject }
         let service = MeetingService(database: try MeetingDatabase(path: file.path))
@@ -169,20 +205,19 @@ import FloeTools
             value.speakerRecognition = try MeetingSpeakerRecognition(meeting: MeetingID(id), root: directory, service: service,
                 onChange: { [weak value] in await value?.liveTranscriptDidChange() })
         } catch { value.diagnostic = error.localizedDescription }
-        sessions[id] = value
         await service.setCaptureEventHandler { [weak value] event in
             Task { @MainActor in await value?.receiveCaptureEvent(event) }
         }
         await value.refresh()
         for original in recoveredOriginals { await value.refreshCapturedDuration(original) }
         await value.speakerRecognition?.resumeSavedWork()
-        // A tool inspection must not create a replacement notebook or link.
-        // The native meeting UI retains its existing first-open creation path.
-        if createNotebookIfMissing { await value.loadNotebook() }
+        sessions[id] = value
         return value
     }
     static func prepareForDeletion(id: UUID) async throws {
+        guard opening[id] == nil else { throw PersonalFileActionError.busy }
         guard let value = sessions[id] else { return }
+        guard value.notebookOpenTask == nil, !value.isStoppingForFileAction else { throw PersonalFileActionError.busy }
         value.isStoppingForFileAction = true
         guard await value.stopOwnedProcessing() else {
             value.isStoppingForFileAction = false
@@ -191,27 +226,32 @@ import FloeTools
         sessions.removeValue(forKey: id)
     }
     func refresh() async {
-        do {
-            meeting = try await service.meeting(MeetingID(id))
-            recordings = try await service.sessions(meeting: MeetingID(id))
-            recordingTakes = try await service.recordingTakes(meeting: MeetingID(id))
+        do { try await refreshSavedState(forStudio: false) }
+        catch { diagnostic = error.localizedDescription }
+    }
+
+    // A failed read cannot be used as an assistant revision or export source.
+    func refreshSavedState(forStudio: Bool) async throws {
+        if forStudio { try loadSavedIntelligence() }
+        meeting = try await service.meeting(MeetingID(id))
+        recordings = try await service.sessions(meeting: MeetingID(id))
+        recordingTakes = try await service.recordingTakes(meeting: MeetingID(id))
+        transcript = try await service.transcript(meeting: MeetingID(id))
+        if !forStudio, !isStoppingForFileAction, try await speakerRecognition?.applyStored(rows: transcript.map { (originalCaptureSession(for: $0.sessionID), $0) }) == true {
             transcript = try await service.transcript(meeting: MeetingID(id))
-            if !isStoppingForFileAction, try await speakerRecognition?.applyStored(rows: transcript.map { (originalCaptureSession(for: $0.sessionID), $0) }) == true {
-                transcript = try await service.transcript(meeting: MeetingID(id))
-            }
-            transcriptPartials = await service.currentPartials(meeting: MeetingID(id))
-            notes = try await service.notes(meeting: MeetingID(id))
-            todos = try await service.todos(meeting: MeetingID(id))
-            decisions = try await service.decisions(meeting: MeetingID(id))
-            speakers = try await service.speakers(meeting: MeetingID(id))
-            summaries = try await service.summaries(meeting: MeetingID(id))
-            markers = try await service.markers(meeting: MeetingID(id))
-            try await refreshSourceReferences()
-            isRecording = await service.activeCaptureSession != nil
-            isPaused = !isRecording && pausedRecordingID != nil
-            if !isRecording { releaseAudio() }
-            if let failure = await service.capturePersistenceFailure { diagnostic = failure.localizedDescription }
-        } catch { diagnostic = error.localizedDescription }
+        }
+        transcriptPartials = await service.currentPartials(meeting: MeetingID(id))
+        notes = try await service.notes(meeting: MeetingID(id))
+        todos = try await service.todos(meeting: MeetingID(id))
+        decisions = try await service.decisions(meeting: MeetingID(id))
+        speakers = try await service.speakers(meeting: MeetingID(id))
+        summaries = try await service.summaries(meeting: MeetingID(id))
+        markers = try await service.markers(meeting: MeetingID(id))
+        try await refreshSourceReferences()
+        isRecording = await service.activeCaptureSession != nil
+        isPaused = !isRecording && pausedRecordingID != nil
+        if !isRecording { releaseAudio() }
+        if let failure = await service.capturePersistenceFailure { diagnostic = failure.localizedDescription }
     }
     private func refreshSourceReferences() async throws {
         var sources = notes.map(\.source)
