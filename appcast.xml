@@ -2,6 +2,17 @@
 <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
   <channel>
     <item>
+      <title>Floe Agent 1.11.39</title>
+      <pubDate>Tue, 15 Dec 2026 23:58:13 +0000</pubDate>
+      <link>https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.39</link>
+      <sparkle:version>69</sparkle:version>
+      <sparkle:shortVersionString>1.11.39</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+      <description>新增供应商余额与额度查询、低余额提醒和金额隐藏，可在用量统计或供应商设置中按账户开启。 Opt in per account to see balances, plan allowances and low-balance alerts in Usage or provider settings.</description>
+      <enclosure url="https://github.com/JiangNanGenius/floe-agent/releases/download/floe-mac-v1.11.39/Floe-Agent-1.11.39.dmg" length="71707155" type="application/octet-stream" sparkle:edSignature="X3KOHHbVwlOd9Skp3UuOb4j6AkX8OeY/f7uZcj78wO1zmhN3/0XiEFb+/h+k6TpvctprDr//ax2CLhoHqdkMDA==" />
+    </item>
+    <item>
       <title>Floe Agent 1.11.38</title>
       <pubDate>Tue, 15 Dec 2026 17:59:59 +0000</pubDate>
       <link>https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.38</link>
