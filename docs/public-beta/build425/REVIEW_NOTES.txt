@@ -1,0 +1,1 @@
+In Space > Files, create or open a document and tap the sparkle button for its assistant. With an AI provider configured, ask for a change to a saved Word document and request an editable copy. Open the copy and compare it with the original. You can also open a meeting with saved notes and request a Word export. Editing and saving files manually does not require an AI provider.
