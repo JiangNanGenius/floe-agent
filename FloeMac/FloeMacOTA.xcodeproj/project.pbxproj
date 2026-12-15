@@ -13,6 +13,8 @@
 		02CA8F4252D16EE6E127B0C7 /* AutomaticReasoningEffortClassifier.swift in Sources */ = {isa = PBXBuildFile; fileRef = A51AAA01A8F63389F2FBF37B /* AutomaticReasoningEffortClassifier.swift */; };
 		032A38B598CFCDF3C98EA6A0 /* MarkdownRendererView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27AF0F3369F6A2451D3DCF66 /* MarkdownRendererView.swift */; };
 		0360916835C7C0C57D331740 /* ModelPickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A739CE3013D1AEF1DC8051A8 /* ModelPickerView.swift */; };
+		F7B1FE4E82ED67D2FBCDC8F5 /* ProviderBalanceStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC1CADC6253B3F99ED3D64E9 /* ProviderBalanceStore.swift */; };
+		A72FA2FDB52187D91C98B064 /* ProviderBalanceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E09C6873C216DF7023034862 /* ProviderBalanceView.swift */; };
 		04D9A78F385D0AFC8331E067 /* FloeBridgeIcon.png in Resources */ = {isa = PBXBuildFile; fileRef = B44C8B75D9B915EE240399D2 /* FloeBridgeIcon.png */; };
 		05517621F1301E36CF4E1CB6 /* CodeBlockView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1451CB1F58CC8621976EA1DA /* CodeBlockView.swift */; };
 		0666DAD86A8BB4D20630B459 /* MacKimiComputerUse.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD485150DC81FD32B40CBA8E /* MacKimiComputerUse.swift */; };
@@ -475,6 +477,8 @@
 		A583838B33A00947EEDB8092 /* BridgeConfiguration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeConfiguration.swift; sourceTree = "<group>"; };
 		A648F3F1CF8B3B738DE0A119 /* BridgeUpdateActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeUpdateActivity.swift; sourceTree = "<group>"; };
 		A739CE3013D1AEF1DC8051A8 /* ModelPickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelPickerView.swift; sourceTree = "<group>"; };
+		E09C6873C216DF7023034862 /* ProviderBalanceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderBalanceView.swift; sourceTree = "<group>"; };
+		CC1CADC6253B3F99ED3D64E9 /* ProviderBalanceStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderBalanceStore.swift; sourceTree = "<group>"; };
 		A7F096B7444D21E5BEFEED21 /* MacNativeDesktopTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacNativeDesktopTools.swift; sourceTree = "<group>"; };
 		A83511878C73A7A3FC870339 /* MacSearchAccess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacSearchAccess.swift; sourceTree = "<group>"; };
 		A871A038CBD22C156DF4EFAB /* MacMediaEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacMediaEditorView.swift; sourceTree = "<group>"; };
@@ -880,6 +884,8 @@
 			isa = PBXGroup;
 			children = (
 				A739CE3013D1AEF1DC8051A8 /* ModelPickerView.swift */,
+				E09C6873C216DF7023034862 /* ProviderBalanceView.swift */,
+				CC1CADC6253B3F99ED3D64E9 /* ProviderBalanceStore.swift */,
 				3B0AF6F908518171985B0AFE /* ProviderCapabilityMigrationView.swift */,
 				292E60246E0393AB312396AC /* ProviderCatalogAddView.swift */,
 			);
@@ -1608,6 +1614,8 @@
 				032A38B598CFCDF3C98EA6A0 /* MarkdownRendererView.swift in Sources */,
 				84A9D548ACA678785CDF2ED4 /* MediaV2SubtitleCodec.swift in Sources */,
 				0360916835C7C0C57D331740 /* ModelPickerView.swift in Sources */,
+				A72FA2FDB52187D91C98B064 /* ProviderBalanceView.swift in Sources */,
+				F7B1FE4E82ED67D2FBCDC8F5 /* ProviderBalanceStore.swift in Sources */,
 				1E247BB8FA5C842A3C40D1F5 /* MoonshotSearchOptions.swift in Sources */,
 				8B1A1CDCDC8F31E99DB15DE3 /* NativeToolDiagnosticProgressView.swift in Sources */,
 				066E050A5504B2AC64A42E2B /* NetworkStatusMonitor.swift in Sources */,

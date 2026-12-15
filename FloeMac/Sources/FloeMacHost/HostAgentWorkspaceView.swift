@@ -1326,6 +1326,7 @@ struct HostAgentWorkspaceView: View {
         } else {
             ThreadComposerModelMenu(
                 models: chatModels.map(\.model), providers: workspace.taskModelProviderProfiles,
+                balances: workspace.balances,
                 selectedModelID: workspace.composerProvider?.model.id,
                 onSelect: { _ = workspace.selectComposerModel($0.id) }
             ) {

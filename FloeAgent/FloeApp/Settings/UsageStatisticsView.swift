@@ -24,6 +24,8 @@ struct UsageStatisticsView: View {
     }
 
     #if FLOE_UNIFIED_MAC
+    let workspace: HostAgentWorkspace
+    @State private var showingBalances = false
     let loadStatistics: @MainActor () async throws -> UsageStatistics
     #else
     @EnvironmentObject private var environment: AppEnvironment
@@ -36,7 +38,15 @@ struct UsageStatisticsView: View {
 
     var body: some View {
         List {
-            #if canImport(UIKit) && !FLOE_UNIFIED_MAC
+            #if FLOE_UNIFIED_MAC
+            Section {
+                Button { showingBalances = true } label: {
+                    Label(FloeL10n.bilingual(chinese: "余额与额度", english: "Balances & limits"), systemImage: "wallet.pass")
+                }
+                .balanceControl("usage.balances")
+                .sheet(isPresented: $showingBalances) { BalanceOverview(workspace: workspace) }
+            }
+            #elseif canImport(UIKit)
             Section {
                 NavigationLink {
                     BalanceOverview(center: environment.conversationCenter)

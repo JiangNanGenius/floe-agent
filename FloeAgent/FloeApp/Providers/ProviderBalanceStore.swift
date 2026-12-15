@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
-#if canImport(UIKit)
+#if canImport(UIKit) || FLOE_UNIFIED_MAC
 import Foundation
 import SwiftUI
 import CryptoKit
 import FloeCore
+#if !FLOE_UNIFIED_MAC
 import FloeSync
+#endif
 import FloeProviders
 
 enum BalanceIssue: Error, Equatable, Sendable {
@@ -85,7 +87,9 @@ final class ProviderBalanceStore: ObservableObject {
         var busy = false
         var stale: Bool { issue != nil || (observed?.timeIntervalSinceNow ?? 0) < -600 }
     }
+    #if !FLOE_UNIFIED_MAC
     static let shared = ProviderBalanceStore()
+    #endif
     private let defaults: UserDefaults
     private let read: @Sendable (ProviderProfile) async throws -> Data
     private let request: @Sendable (BalanceMethod, URL, String) async throws -> [BalanceItem]
@@ -98,11 +102,17 @@ final class ProviderBalanceStore: ObservableObject {
     private var fingerprints: [UUID: SHA256.Digest] = [:]
     private static let preference = "balance.methods.v1"
 
+    #if !FLOE_UNIFIED_MAC
+    convenience init(defaults: UserDefaults = .standard) {
+        self.init(defaults: defaults, read: { p in
+            guard p.secretRef != nil else { throw BalanceIssue.credentials }
+            return try await KeychainSecretStore().readSecret(scope: .provider(p.id))
+        })
+    }
+    #endif
+
     init(defaults: UserDefaults = .standard,
-         read: @escaping @Sendable (ProviderProfile) async throws -> Data = { p in
-             guard p.secretRef != nil else { throw BalanceIssue.credentials }
-             return try await KeychainSecretStore().readSecret(scope: .provider(p.id))
-         },
+         read: @escaping @Sendable (ProviderProfile) async throws -> Data,
          request: @escaping @Sendable (BalanceMethod, URL, String) async throws -> [BalanceItem] = {
              try await BalanceHTTP.fetch($0, $1, $2)
          }) {

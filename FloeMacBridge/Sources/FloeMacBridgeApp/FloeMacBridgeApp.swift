@@ -826,7 +826,7 @@ private struct UnifiedMacSettingsView: View {
         case .memories:
             MacMemorySettingsView(workspace: workspace)
         case .usage:
-            UsageStatisticsView(loadStatistics: workspace.usageStatistics)
+            UsageStatisticsView(workspace: workspace, loadStatistics: workspace.usageStatistics)
         case .webSearch:
             MacSearchSettingsView(settings: workspace.webSearch)
         case .siteData:
