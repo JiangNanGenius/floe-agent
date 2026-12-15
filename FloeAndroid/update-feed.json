@@ -1,51 +1,51 @@
 [
   {
-    "tag_name": "android/v1.0.33",
+    "tag_name": "android/v1.0.34",
     "draft": false,
     "prerelease": false,
-    "body": "## Android 1.0.33\n\n- 在「设置 → 执行环境 → 本地环境 → 工具组与性能诊断」切换软件源。可沿用环境配置，或选用 Debian 官方、中科大、清华、阿里云。选择仅用于 Floe 工具组，保留终端原有配置和 Debian 签名校验。\n- 软件源响应慢时显示等待时间和处理建议。切换后请重新查看安装方案，再确认下载和安装。\n- 开启设备同步后，启动应用或网络恢复时会尝试重新连接已配对设备。恢复连接不会自动导入会话或扩大共享范围。\n\n## English\n\n- Choose the existing environment, Debian, USTC, Tsinghua University or Alibaba Cloud in Settings → Execution environment → Local environment → Tool groups & diagnostics. The choice applies to Floe tool groups only. Terminal settings and Debian signature checks are preserved.\n- See elapsed time and recovery guidance when a repository is slow. Review the installation plan again after changing sources.\n- When Device Sync is enabled, Floe tries to reconnect to paired devices on launch and after network recovery. Reconnecting does not import conversations or change sharing permissions.\n\n### 安装与更新 / Install and update\n\n适用于 Android 9 及以上的 ARM64 设备。\n\nFor ARM64 devices running Android 9 or later.\n\n从匹配的 1.0.32 公开版可增量更新。其他版本可下载完整 APK 覆盖安装。\n\nDelta updates apply to the matching public 1.0.32 APK. Use the Full APK for other versions.\n\n- Full APK SHA-256 `c33aae1305a93fdbbbdfe29f943e28ad9362d114880c3057a951adddfdf0d3a2`\n- [Exact source](https://github.com/JiangNanGenius/floe-agent/tree/3f5f238eb2afd4c446224eda0914c7c99672884d) · [License](https://github.com/JiangNanGenius/floe-agent/blob/3f5f238eb2afd4c446224eda0914c7c99672884d/LICENSE)\n",
+    "body": "## Android 1.0.34\n\n- 升级 Linux 组件后，设置页会自动刷新检查结果。已有 Linux 文件和软件源设置继续保留。\n- 安装本版后，跳过版本更新时直接下载最新完整包。相邻版本可用时使用增量，仍可切换镜像或完整包。\n- 会议助手可直接将已保存的笔记导出为 Word，无需配置模型。整场会议导出仍保留在原入口。\n- 空间新增“编辑 Office 副本”，可从系统文件选择器打开 DOCX、XLSX 或 PPTX，再另存副本。\n- 轻量 IDE 返回前台或收到文件变更时刷新已打开文件，保留未保存的编辑。多终端提示会说明文件何时写回。\n- 项目修改后会提示重新导出，防止把旧的媒体成果当作当前版本保存或分享。\n\n## Android 1.0.34 for ARM64\n\n- Linux status refreshes after a component update. Existing files and package source preferences are retained.\n- Once installed, this version goes straight to the latest Full APK when skipping versions. Matching consecutive releases can still use a delta, with mirror and Full download options.\n- Export saved meeting notes to Word without a configured model. The separate whole-meeting export remains available.\n- In Space, edit a copy of a DOCX, XLSX or PPTX file and save it separately.\n- The IDE checks open files on return and on workspace changes, preserving unsaved edits. Terminal tabs indicate when changes reach the workspace.\n- Export again after editing a media project to avoid saving or sharing an outdated version.\n\n### 安装与更新 / Install and update\n\n适用于 Android 9 及以上的 ARM64 设备。\n\nFor ARM64 devices running Android 9 or later.\n\n从匹配的 1.0.33 公开版可增量更新。其他版本可下载完整 APK 覆盖安装。\n\nDelta updates apply to the matching public 1.0.33 APK. Use the Full APK for other versions.\n\n- Full APK SHA-256 `dd385c0c5c2386c9e702047f9c7732809c2c19cfc45a35ae3c5e62da7fbac91a`\n- [Exact source](https://github.com/JiangNanGenius/floe-agent/tree/e105037d55e8e972ad1677de47583189e3815783) · [License](https://github.com/JiangNanGenius/floe-agent/blob/e105037d55e8e972ad1677de47583189e3815783/LICENSE)\n",
     "assets": [
       {
-        "name": "Floe-Android-1.0.33-from-1.0.32.delta",
-        "size": 35283204,
-        "url": "https://api.github.com/repos/JiangNanGenius/floe-agent/releases/assets/884785494",
-        "browser_download_url": "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v1.0.33/Floe-Android-1.0.33-from-1.0.32.delta"
+        "name": "Floe-Android-1.0.34-from-1.0.33.delta",
+        "size": 36838948,
+        "url": "https://api.github.com/repos/JiangNanGenius/floe-agent/releases/assets/885770690",
+        "browser_download_url": "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v1.0.34/Floe-Android-1.0.34-from-1.0.33.delta"
       },
       {
-        "name": "Floe-Android-1.0.33-full-arm64-v8a.apk",
-        "size": 189538814,
-        "url": "https://api.github.com/repos/JiangNanGenius/floe-agent/releases/assets/884853529",
-        "browser_download_url": "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v1.0.33/Floe-Android-1.0.33-full-arm64-v8a.apk"
+        "name": "Floe-Android-1.0.34-full-arm64-v8a.apk",
+        "size": 189601638,
+        "url": "https://api.github.com/repos/JiangNanGenius/floe-agent/releases/assets/885688642",
+        "browser_download_url": "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v1.0.34/Floe-Android-1.0.34-full-arm64-v8a.apk"
       },
       {
-        "name": "Floe-CAD-Preview-1.0.33-full-arm64-v8a.component",
+        "name": "Floe-CAD-Preview-1.0.34-full-arm64-v8a.component",
         "size": 10649569,
-        "url": "https://api.github.com/repos/JiangNanGenius/floe-agent/releases/assets/884785506",
-        "browser_download_url": "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v1.0.33/Floe-CAD-Preview-1.0.33-full-arm64-v8a.component"
+        "url": "https://api.github.com/repos/JiangNanGenius/floe-agent/releases/assets/885769892",
+        "browser_download_url": "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v1.0.34/Floe-CAD-Preview-1.0.34-full-arm64-v8a.component"
       },
       {
-        "name": "Floe-Office-Preview-1.0.33-full-arm64-v8a.component",
-        "size": 115007352,
-        "url": "https://api.github.com/repos/JiangNanGenius/floe-agent/releases/assets/884866444",
-        "browser_download_url": "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v1.0.33/Floe-Office-Preview-1.0.33-full-arm64-v8a.component"
+        "name": "Floe-Office-Preview-1.0.34-full-arm64-v8a.component",
+        "size": 115007356,
+        "url": "https://api.github.com/repos/JiangNanGenius/floe-agent/releases/assets/885771908",
+        "browser_download_url": "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v1.0.34/Floe-Office-Preview-1.0.34-full-arm64-v8a.component"
       },
       {
         "name": "SHA256SUMS",
         "size": 643,
-        "url": "https://api.github.com/repos/JiangNanGenius/floe-agent/releases/assets/884785508",
-        "browser_download_url": "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v1.0.33/SHA256SUMS"
+        "url": "https://api.github.com/repos/JiangNanGenius/floe-agent/releases/assets/885768898",
+        "browser_download_url": "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v1.0.34/SHA256SUMS"
       },
       {
-        "name": "floe-android-corresponding-source-1.0.33.tar.gz",
-        "size": 3614356,
-        "url": "https://api.github.com/repos/JiangNanGenius/floe-agent/releases/assets/884785726",
-        "browser_download_url": "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v1.0.33/floe-android-corresponding-source-1.0.33.tar.gz"
+        "name": "floe-android-corresponding-source-1.0.34.tar.gz",
+        "size": 3614322,
+        "url": "https://api.github.com/repos/JiangNanGenius/floe-agent/releases/assets/885769299",
+        "browser_download_url": "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v1.0.34/floe-android-corresponding-source-1.0.34.tar.gz"
       },
       {
         "name": "update-delta-v1.json",
         "size": 1010,
-        "url": "https://api.github.com/repos/JiangNanGenius/floe-agent/releases/assets/884791191",
-        "browser_download_url": "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v1.0.33/update-delta-v1.json"
+        "url": "https://api.github.com/repos/JiangNanGenius/floe-agent/releases/assets/885769052",
+        "browser_download_url": "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v1.0.34/update-delta-v1.json"
       }
     ]
   }
