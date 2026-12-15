@@ -577,6 +577,9 @@ final class HostAgentWorkspace: ObservableObject {
               }) else { return }
         approvalModelID = id
         preferences.set(id?.uuidString, forKey: Self.reviewerKey)
+        #if FLOE_UNIFIED_MAC
+        markPreferenceModified("approvalModelID")
+        #endif
         refreshAutomaticReviewers()
     }
 
@@ -785,8 +788,26 @@ final class HostAgentWorkspace: ObservableObject {
     @Published var auxiliaryVisionReasoning: Bool {
         didSet { preferences.set(auxiliaryVisionReasoning, forKey: Self.visionReasoningKey) }
     }
+    /// Set once legacy media defaults are migrated, cloud preferences arrive,
+    /// or the user edits image routing. Prevents automatic first-model fill
+    /// from overwriting an explicit "Not configured" choice.
+    private(set) var imageRoutingInitialized = false
+    /// Called on the main actor after `auxiliaryPreferences` changes so the
+    /// image workbench can align its default generation route.
+    var onImageRoutingChanged: (@MainActor () -> Void)?
+    private var modifiedPreferenceFields = Set<String>()
     private static let auxiliaryPreferencesKey = "floe.mac.agent.auxiliaryModels.v1"
     private static let visionReasoningKey = "floe.mac.agent.auxiliaryVisionReasoning"
+    private static let imageRoutingInitializedKey = "floe.mac.agent.auxiliaryModels.imageRoutingInitialized.v1"
+    private static let modifiedPreferenceFieldsKey = "floe.mac.sync.modifiedPreferenceFields.v1"
+    private static let imageModeFields: Set<String> = [
+        "auxiliaryImageMode", "sharedImageModelID", "imageGenerationModelID", "imageEditingModelID"
+    ]
+    private static let cloudOwnedPreferenceFields: Set<String> = [
+        "defaultAgentModelID", "generalAuxiliaryLLMModelID", "visionModelID", "approvalModelID",
+        "autonomousImageRouting", "auxiliaryImageMode", "sharedImageModelID",
+        "imageGenerationModelID", "imageEditingModelID", "defaultVideoModelID"
+    ]
     private var namingTasks: [UUID: Task<Void, Never>] = [:]
 
     func updateProviderOptions(providerID: UUID, modelID: UUID, enabled: Bool, compatibility: Bool,
@@ -804,39 +825,233 @@ final class HostAgentWorkspace: ObservableObject {
     }
 
     func auxiliaryCandidates(_ role: MacAuxiliaryRole) -> [HostAgentProvider] {
-        providers.filter { $0.profile.isEnabled && $0.model.isEnabled && role.accepts($0.model) }
+        switch role {
+        case .text, .vision:
+            providers.filter { $0.profile.isEnabled && $0.model.isEnabled && role.accepts($0.model) }
+        case .sharedImage:
+            providers.filter {
+                supportsImageOperation(.generate, provider: $0.profile, model: $0.model)
+                    && supportsImageOperation(.edit, provider: $0.profile, model: $0.model)
+            }
+        case .imageGeneration:
+            imageCandidates(for: .generate)
+        case .imageEditing:
+            imageCandidates(for: .edit)
+        }
+    }
+
+    /// Same capability + adapter + billing-contract eligibility rule the
+    /// runtime route builder uses, so a picker never offers a dead route.
+    func supportsImageOperation(_ operation: RemoteImageOperation, provider: ProviderProfile, model: ModelProfile) -> Bool {
+        guard provider.isEnabled, model.isEnabled, model.providerID == provider.id,
+              model.supportsImageGenerationSurface,
+              model.capabilities.contains(operation == .generate ? .imageGeneration : .imageEditing),
+              ProviderConfigurationValidation.issues(for: provider).isEmpty,
+              ProviderConfigurationValidation.issues(for: model).isEmpty,
+              let adapter = ImageProviderAdapterFactory().adapter(for: provider),
+              adapter.supports(operation, for: provider),
+              ImageGenerationPresetResolver.isEligible(provider: provider, model: model, operation: operation)
+        else { return false }
+        return true
+    }
+
+    func imageCandidates(for operation: RemoteImageOperation) -> [HostAgentProvider] {
+        providers.filter { supportsImageOperation(operation, provider: $0.profile, model: $0.model) }
+    }
+
+    func preferredImageModelID(for operation: RemoteImageOperation) -> UUID? {
+        switch auxiliaryPreferences.auxiliaryImageMode {
+        case .shared: auxiliaryPreferences.sharedImageModelID
+        case .separate:
+            operation == .generate ? auxiliaryPreferences.imageGenerationModelID : auxiliaryPreferences.imageEditingModelID
+        }
+    }
+
+    /// Returns the configured route only when it is currently usable for
+    /// `operation`; a missing or incompatible selection is never substituted.
+    func selectedImageModel(for operation: RemoteImageOperation) -> HostAgentProvider? {
+        guard let id = preferredImageModelID(for: operation),
+              let record = providers.first(where: { $0.model.id == id }),
+              supportsImageOperation(operation, provider: record.profile, model: record.model) else { return nil }
+        return record
     }
 
     func setAuxiliaryModel(_ id: UUID?, for role: MacAuxiliaryRole) {
         guard id == nil || auxiliaryCandidates(role).contains(where: { $0.model.id == id }) else { return }
         var next = auxiliaryPreferences
-        switch role {
-        case .text: next.generalAuxiliaryLLMModelID = id
-        case .vision: next.visionModelID = id
-        }
+        setAuxiliarySelection(id, for: role, in: &next)
+        if role.isImage { markImageRoutingInitialized() }
+        markPreferenceModified(role.preferenceField)
+        saveAuxiliaryPreferences(next)
+    }
+
+    func setAuxiliaryImageMode(_ mode: AuxiliaryImageMode) {
+        var next = auxiliaryPreferences
+        let modelsByID = Dictionary(providers.map { ($0.model.id, $0.model) }, uniquingKeysWith: { first, _ in first })
+        next.switchAuxiliaryMode(to: mode) { id in modelsByID[id]?.capabilities }
+        guard next != auxiliaryPreferences else { return }
+        markImageRoutingInitialized()
+        for field in Self.imageModeFields { markPreferenceModified(field) }
         saveAuxiliaryPreferences(next)
     }
 
     func setAutonomousImageRouting(_ enabled: Bool) {
         var next = auxiliaryPreferences
         next.autonomousImageRouting = enabled
+        markImageRoutingInitialized()
+        markPreferenceModified("autonomousImageRouting")
         saveAuxiliaryPreferences(next)
+    }
+
+    /// Called when the user explicitly picks a default image model in the
+    /// provider/media settings so both settings surfaces stay aligned.
+    func adoptImageProviderSelection(_ selection: MacMediaProviderSelection) {
+        guard let record = providers.first(where: {
+            $0.profile.id == selection.accountID && $0.model.id == selection.modelID
+        }) else { return }
+        let canGenerate = supportsImageOperation(.generate, provider: record.profile, model: record.model)
+        let canEdit = supportsImageOperation(.edit, provider: record.profile, model: record.model)
+        guard canGenerate || canEdit else { return }
+        var next = auxiliaryPreferences
+        var touched: Set<String> = []
+        switch next.auxiliaryImageMode {
+        case .shared:
+            if canGenerate && canEdit, next.sharedImageModelID != record.model.id {
+                next.sharedImageModelID = record.model.id
+                touched.insert("sharedImageModelID")
+            } else if !(canGenerate && canEdit) {
+                next.switchAuxiliaryMode(to: .separate) { _ in nil }
+                next.imageGenerationModelID = canGenerate ? record.model.id : nil
+                next.imageEditingModelID = canEdit ? record.model.id : nil
+                touched.formUnion(Self.imageModeFields)
+            }
+        case .separate:
+            if canGenerate, next.imageGenerationModelID != record.model.id {
+                next.imageGenerationModelID = record.model.id
+                touched.insert("imageGenerationModelID")
+            }
+            if canEdit, next.imageEditingModelID != record.model.id {
+                next.imageEditingModelID = record.model.id
+                touched.insert("imageEditingModelID")
+            }
+        }
+        markImageRoutingInitialized()
+        for field in touched { markPreferenceModified(field) }
+        saveAuxiliaryPreferences(next)
+    }
+
+    /// One-time migration of the pre-build67 workbench defaults
+    /// (`floe.mac.media.default.image` / `.video`) into the shared iPad
+    /// `ModelSelectionPreferences`. Also fills the first usable image default
+    /// on a fresh install without ever overwriting an existing choice.
+    func migrateLegacyImageRoutingIfNeeded() {
+        guard !imageRoutingInitialized, !isTerminating else { return }
+        let legacyImage = MacMediaProviderSelection.load(from: preferences, role: .image)
+        let legacyVideo = MacMediaProviderSelection.load(from: preferences, role: .video)
+        guard legacyImage != nil || legacyVideo != nil else { return }
+        var next = auxiliaryPreferences
+        if next.defaultVideoModelID == nil, let id = legacyVideo?.modelID,
+           providers.contains(where: { $0.model.id == id && $0.profile.isEnabled && $0.model.isEnabled && $0.model.supportsVideoGenerationSurface }) {
+            next.defaultVideoModelID = id
+            markPreferenceModified("defaultVideoModelID")
+        }
+        if let legacyImage,
+           let record = providers.first(where: { $0.model.id == legacyImage.modelID && $0.profile.id == legacyImage.accountID }) {
+            let canGenerate = supportsImageOperation(.generate, provider: record.profile, model: record.model)
+            let canEdit = supportsImageOperation(.edit, provider: record.profile, model: record.model)
+            switch next.auxiliaryImageMode {
+            case .shared where next.sharedImageModelID == nil:
+                if canGenerate && canEdit {
+                    next.sharedImageModelID = record.model.id
+                    markPreferenceModified("sharedImageModelID")
+                } else if canGenerate || canEdit {
+                    next.auxiliaryImageMode = .separate
+                    next.imageGenerationModelID = canGenerate ? record.model.id : nil
+                    next.imageEditingModelID = canEdit ? record.model.id : nil
+                    for field in Self.imageModeFields { markPreferenceModified(field) }
+                }
+            case .separate:
+                if next.imageGenerationModelID == nil, canGenerate {
+                    next.imageGenerationModelID = record.model.id
+                    markPreferenceModified("imageGenerationModelID")
+                }
+                if next.imageEditingModelID == nil, canEdit {
+                    next.imageEditingModelID = record.model.id
+                    markPreferenceModified("imageEditingModelID")
+                }
+            default: break
+            }
+        }
+        markImageRoutingInitialized()
+        saveAuxiliaryPreferences(next)
+    }
+
+    private func setAuxiliarySelection(_ id: UUID?, for role: MacAuxiliaryRole, in preferences: inout ModelSelectionPreferences) {
+        switch role {
+        case .text: preferences.generalAuxiliaryLLMModelID = id
+        case .vision: preferences.visionModelID = id
+        case .sharedImage: preferences.sharedImageModelID = id
+        case .imageGeneration: preferences.imageGenerationModelID = id
+        case .imageEditing: preferences.imageEditingModelID = id
+        }
+    }
+
+    private func markImageRoutingInitialized() {
+        guard !imageRoutingInitialized else { return }
+        imageRoutingInitialized = true
+        preferences.set(true, forKey: Self.imageRoutingInitializedKey)
+    }
+
+    private func markPreferenceModified(_ field: String) {
+        guard modifiedPreferenceFields.insert(field).inserted else { return }
+        preferences.set(modifiedPreferenceFields.sorted(), forKey: Self.modifiedPreferenceFieldsKey)
     }
 
     private func saveAuxiliaryPreferences(_ value: ModelSelectionPreferences) {
         var next = value
         guard next != auxiliaryPreferences else { return }
         next.updatedAt = Date()
+        next.syncRevision += 1
         guard let data = try? JSONEncoder().encode(next) else { return }
         preferences.set(data, forKey: Self.auxiliaryPreferencesKey)
         auxiliaryPreferences = next
+        onImageRoutingChanged?()
     }
 
+    /// Clears only selections that are present in the current catalog and
+    /// positively known to be incompatible (plus known-incompatible approval
+    /// routes). Temporarily missing synced models are preserved so a later
+    /// provider import or catalog refresh can resolve them.
     func reconcileAuxiliaryModels() {
+        let modelsByID = Dictionary(providers.map { ($0.model.id, $0.model) }, uniquingKeysWith: { first, _ in first })
+        var next = auxiliaryPreferences
+        next.clearKnownIncompatibleApprovalModels(modelsByID: modelsByID)
         for role in MacAuxiliaryRole.allCases {
-            if let id = role.selection(in: auxiliaryPreferences), !providers.contains(where: { $0.model.id == id }) {
-                setAuxiliaryModel(nil, for: role)
+            guard let id = role.selection(in: next), let model = modelsByID[id], !role.accepts(model) else { continue }
+            setAuxiliarySelection(nil, for: role, in: &next)
+        }
+        saveAuxiliaryPreferences(next)
+        if let approvalModelID, let model = modelsByID[approvalModelID], !model.supportsApprovalSurface {
+            self.approvalModelID = nil
+            preferences.removeObject(forKey: Self.reviewerKey)
+        }
+    }
+
+    /// Explicit local deletion removes routes bound to the deleted models;
+    /// disabling or temporarily missing cloud models never passes through here.
+    private func clearDeletedModelReferences(_ deletedIDs: Set<UUID>) {
+        guard !deletedIDs.isEmpty else { return }
+        var next = auxiliaryPreferences
+        for role in MacAuxiliaryRole.allCases {
+            if let id = role.selection(in: next), deletedIDs.contains(id) {
+                setAuxiliarySelection(nil, for: role, in: &next)
             }
+        }
+        saveAuxiliaryPreferences(next)
+        if let approvalModelID, deletedIDs.contains(approvalModelID) {
+            self.approvalModelID = nil
+            preferences.removeObject(forKey: Self.reviewerKey)
+            refreshAutomaticReviewers()
         }
     }
 
@@ -1276,6 +1491,8 @@ final class HostAgentWorkspace: ObservableObject {
         self.appleSystemModelEnabled = preferences.bool(forKey: Self.appleSystemModelKey)
         self.auxiliaryPreferences = preferences.data(forKey: Self.auxiliaryPreferencesKey)
             .flatMap { try? JSONDecoder().decode(ModelSelectionPreferences.self, from: $0) } ?? .init()
+        self.imageRoutingInitialized = preferences.bool(forKey: Self.imageRoutingInitializedKey)
+        self.modifiedPreferenceFields = Set(preferences.stringArray(forKey: Self.modifiedPreferenceFieldsKey) ?? [])
         self.auxiliaryVisionReasoning = preferences.bool(forKey: Self.visionReasoningKey)
         self.defaultApprovalMode = preferences.string(forKey: Self.defaultApprovalKey).flatMap(TaskApprovalMode.init(rawValue:)) ?? .ask
         self.approvalModelID = preferences.string(forKey: Self.reviewerKey).flatMap(UUID.init(uuidString:))
@@ -1595,10 +1812,14 @@ final class HostAgentWorkspace: ObservableObject {
 
     @discardableResult
     func removeProviderModel(modelID: UUID) -> Bool {
-        updateProviderStore { store in
+        let removed = updateProviderStore { store in
             let (i, j) = try store.indices(for: modelID)
             store.accounts[i].models.remove(at: j)
         }
+        #if FLOE_UNIFIED_MAC
+        if removed { clearDeletedModelReferences([modelID]) }
+        #endif
+        return removed
     }
 
     @discardableResult
@@ -1706,8 +1927,9 @@ final class HostAgentWorkspace: ObservableObject {
         var selected = auxiliaryPreferences
         selected.defaultAgentModelID = selectedModelID
         selected.approvalModelID = approvalModelID
-        selected.defaultVideoModelID = videoModelID
-        return .init(entries: entries, preferences: selected, settings: settings)
+        if let videoModelID { selected.defaultVideoModelID = videoModelID }
+        return .init(entries: entries, preferences: selected, settings: settings,
+                     modifiedPreferenceFields: modifiedPreferenceFields)
     }
 
     func applyCloudConfiguration(_ exchange: MacCloudConfigurationExchange) -> Bool {
@@ -1723,14 +1945,55 @@ final class HostAgentWorkspace: ObservableObject {
         }
         guard applied else { return false }
         if let selection = exchange.configuration.preferences {
-            for (role, id) in [(MacAuxiliaryRole.text, selection.generalAuxiliaryLLMModelID), (.vision, selection.visionModelID)] {
-                if let id, auxiliaryCandidates(role).contains(where: { $0.model.id == id }) { setAuxiliaryModel(id, for: role) }
-            }
-            if let id = selection.approvalModelID, providers.contains(where: { $0.model.id == id && $0.model.supportsApprovalSurface }) {
-                setApprovalModelID(id)
-            }
+            applyCloudPreferences(selection)
         }
         return true
+    }
+
+    /// Applies Mac-owned routing fields from iCloud, including explicit nil
+    /// clears. Known-incompatible catalog models are never adopted, while
+    /// temporarily missing synced IDs are preserved for a later import.
+    private func applyCloudPreferences(_ selection: ModelSelectionPreferences) {
+        let modelsByID = Dictionary(providers.map { ($0.model.id, $0.model) }, uniquingKeysWith: { first, _ in first })
+        var next = auxiliaryPreferences
+        next.auxiliaryImageMode = selection.auxiliaryImageMode
+        if let autonomy = selection.autonomousImageRouting {
+            next.autonomousImageRouting = autonomy
+        }
+        for role in MacAuxiliaryRole.allCases {
+            let incoming = role.selection(in: selection)
+            if let incoming, let model = modelsByID[incoming], !role.accepts(model) {
+                setAuxiliarySelection(nil, for: role, in: &next)
+            } else {
+                setAuxiliarySelection(incoming, for: role, in: &next)
+            }
+        }
+        if let videoID = selection.defaultVideoModelID {
+            if let model = modelsByID[videoID], !model.supportsVideoGenerationSurface {
+                next.defaultVideoModelID = nil
+            } else {
+                next.defaultVideoModelID = videoID
+            }
+        } else {
+            next.defaultVideoModelID = nil
+        }
+        markImageRoutingInitialized()
+        saveAuxiliaryPreferences(next)
+
+        let incomingApproval = selection.approvalModelID
+        let resolvedApproval: UUID?
+        if let incomingApproval, let model = modelsByID[incomingApproval], !model.supportsApprovalSurface {
+            resolvedApproval = nil
+        } else {
+            resolvedApproval = incomingApproval
+        }
+        if resolvedApproval != approvalModelID {
+            approvalModelID = resolvedApproval
+            preferences.set(resolvedApproval?.uuidString, forKey: Self.reviewerKey)
+            refreshAutomaticReviewers()
+        }
+        modifiedPreferenceFields.subtract(Self.cloudOwnedPreferenceFields)
+        preferences.set(modifiedPreferenceFields.sorted(), forKey: Self.modifiedPreferenceFieldsKey)
     }
     #endif
 
@@ -1738,10 +2001,16 @@ final class HostAgentWorkspace: ObservableObject {
     /// removed provider was selected, the first remaining one takes over.
     @discardableResult
     func removeProvider(id: UUID) -> Bool {
-        updateProviderStore { store in
+        var removedModelIDs = Set<UUID>()
+        let removed = updateProviderStore { store in
             let i = try store.accountIndex(id)
+            removedModelIDs = Set(store.accounts[i].models.map(\.id))
             store.accounts.remove(at: i)
         }
+        #if FLOE_UNIFIED_MAC
+        if removed { clearDeletedModelReferences(removedModelIDs) }
+        #endif
+        return removed
     }
 
     @discardableResult
@@ -1752,6 +2021,7 @@ final class HostAgentWorkspace: ObservableObject {
             defer { release() }
             preferences.set(id.uuidString, forKey: Self.selectedLocalModelKey)
             selectedLocalModelID = id
+            markPreferenceModified("defaultAgentModelID")
             return true
         }
         #endif
@@ -1760,9 +2030,12 @@ final class HostAgentWorkspace: ObservableObject {
             store.selectedModelID = id
         }
         #if FLOE_UNIFIED_MAC
-        if updated, selectedLocalModelID != nil {
-            preferences.removeObject(forKey: Self.selectedLocalModelKey)
-            selectedLocalModelID = nil
+        if updated {
+            markPreferenceModified("defaultAgentModelID")
+            if selectedLocalModelID != nil {
+                preferences.removeObject(forKey: Self.selectedLocalModelKey)
+                selectedLocalModelID = nil
+            }
         }
         #endif
         return updated
@@ -4960,10 +5233,6 @@ final class HostAgentWorkspace: ObservableObject {
         selectedModelID = store.selectedModelID
         #if FLOE_UNIFIED_MAC
         reconcileAuxiliaryModels()
-        if let approvalModelID, !providers.contains(where: { $0.model.id == approvalModelID }) {
-            self.approvalModelID = nil
-            preferences.removeObject(forKey: Self.reviewerKey)
-        }
         refreshAutomaticReviewers()
         #endif
         selectedProviderID = store.selected?.profile.id

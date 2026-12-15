@@ -2,13 +2,15 @@
 //
 // Standalone synthetic Swift Testing suite for MacIndexedWorkspaceProvider.
 // Drop into FloeMacSelfCoreTests (no Package.swift edits required beyond the
-// existing test target). Every fixture lives in a fresh 0700 temporary
-// directory and is removed on teardown. No user files, Keychain, credentials,
-// database, provider account, network or App process is accessed.
+// existing test target). Every file fixture lives in a fresh 0700 temporary
+// directory and is removed on teardown; index-store fixtures use a synthetic
+// in-memory database. No user files, Keychain, credentials, user database,
+// provider account, network or App process is accessed.
 
 import Foundation
 import CoreGraphics
 import CoreText
+import GRDB
 import Testing
 #if canImport(PDFKit)
 import PDFKit
@@ -291,6 +293,83 @@ private func syntheticStoredZip(_ entries: [(name: String, xml: String)]) -> Dat
     return Data(output)
 }
 
+private struct SyntheticSheet {
+    let name: String
+    let part: String
+    /// `nil` omits `state` (OOXML default = visible); `"hidden"`, `"veryHidden"`
+    /// or an unrecognized string exercise explicit/unknown tab visibility.
+    let state: String?
+    let xml: String
+
+    init(_ name: String, _ part: String, state: String? = nil, xml: String) {
+        self.name = name
+        self.part = part
+        self.state = state
+        self.xml = xml
+    }
+}
+
+private func syntheticXMLAttribute(_ value: String) -> String {
+    value.replacingOccurrences(of: "&", with: "&amp;")
+        .replacingOccurrences(of: "<", with: "&lt;")
+        .replacingOccurrences(of: ">", with: "&gt;")
+        .replacingOccurrences(of: "\"", with: "&quot;")
+}
+
+private func syntheticWorksheet(rows: String, cols: String = "") -> String {
+    """
+    <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">\(cols)<sheetData>\(rows)</sheetData></worksheet>
+    """
+}
+
+private func syntheticInlineCell(_ reference: String, _ text: String) -> String {
+    "<c r=\"\(reference)\" t=\"inlineStr\"><is><t>\(text)</t></is></c>"
+}
+
+/// Builds a synthetic OOXML workbook whose `xl/workbook.xml` + relationships
+/// resolve exactly like a real Excel file (or omit them / add orphan parts to
+/// exercise unknown-metadata fail-closed behavior).
+private func syntheticXLSX(
+    sheets: [SyntheticSheet],
+    includeWorkbookParts: Bool = true,
+    extraParts: [(name: String, xml: String)] = []
+) -> Data {
+    var entries: [(name: String, xml: String)] = []
+    if includeWorkbookParts {
+        var sheetTags = ""
+        var relationshipTags = ""
+        for (index, sheet) in sheets.enumerated() {
+            let relationshipID = "rId\(index + 1)"
+            let stateAttribute = sheet.state.map { " state=\"\(syntheticXMLAttribute($0))\"" } ?? ""
+            sheetTags += "<sheet name=\"\(syntheticXMLAttribute(sheet.name))\" sheetId=\"\(index + 1)\"\(stateAttribute) r:id=\"\(relationshipID)\"/>"
+            let target = sheet.part.hasPrefix("/") ? sheet.part : String(sheet.part.dropFirst("xl/".count))
+            relationshipTags += "<Relationship Id=\"\(relationshipID)\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"\(syntheticXMLAttribute(target))\"/>"
+        }
+        entries.append(("xl/workbook.xml", """
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>\(sheetTags)</sheets></workbook>
+            """))
+        entries.append(("xl/_rels/workbook.xml.rels", """
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\(relationshipTags)</Relationships>
+            """))
+    }
+    for sheet in sheets {
+        let entryName = sheet.part.hasPrefix("/") ? String(sheet.part.dropFirst()) : sheet.part
+        entries.append((entryName, sheet.xml))
+    }
+    entries.append(contentsOf: extraParts)
+    return syntheticStoredZip(entries)
+}
+
+private func syntheticSlide(_ text: String) -> String {
+    """
+    <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    <p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>\(text)</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>
+    """
+}
+
 // MARK: - Suite
 
 @Suite("MacIndexedWorkspaceProvider")
@@ -314,9 +393,11 @@ struct MacIndexedWorkspaceProviderTests {
         #expect(counter.scanCount(alpha.id) == 1)
         #expect(counter.scanCount(beta.id) == 1)
         let counts = counter.counts()
-        // 5 pages; the middle page crosses from alpha to beta and acquires both.
-        #expect(counts.acquires == 6)
-        #expect(counts.releases == 6)
+        // Owners are sorted by UUID. Only the odd-length owner first
+        // causes page three to cross the boundary and lease both roots.
+        let expected = alpha.id.uuidString < beta.id.uuidString ? 6 : 5
+        #expect(counts.acquires == expected)
+        #expect(counts.releases == expected)
     }
 
     @Test("An expired page cache rescans once on continuation without losing or duplicating files")
@@ -484,7 +565,7 @@ struct MacIndexedWorkspaceProviderTests {
         for locator in [".env", "node_modules/pkg/index.js", "certs/server.pem", "password=hunter2.txt"] {
             let forged = GlobalSourceDescriptor(
                 id: "workspace:forged:\(locator)", providerID: provider.id, kind: .workspaceFile,
-                ownerID: ws.ownerID, revision: "mac-ws-file-v1|x|mac-native-text-1|1|2|3|4|5",
+                ownerID: ws.ownerID, revision: "mac-ws-file-v1|x|\(MacWorkspaceSourcePolicy.extractorRevision)|1|2|3|4|5",
                 title: (locator as NSString).lastPathComponent, locator: locator,
                 workspaceID: ws.id, modifiedAt: Date()
             )
@@ -738,5 +819,265 @@ struct MacIndexedWorkspaceProviderTests {
         _ = try? await task.value
         let counts = counter.counts()
         #expect(counts.acquires == counts.releases)
+    }
+
+    @Test("XLSX hidden rows, columns and tabs are never indexed / 隐藏行列页签不入索引")
+    func xlsxHiddenRowsColumnsAndTabsAreExcluded() async throws {
+        let sandbox = try SyntheticSandbox()
+        defer { sandbox.cleanup() }
+        let ws = try sandbox.makeWorkspace("project")
+        let visibleRows = """
+            <row r="1">\
+            \(syntheticInlineCell("A1", "Visible-A1"))\
+            \(syntheticInlineCell("B1", "Secret-ColB"))\
+            \(syntheticInlineCell("C1", "Visible-C1"))\
+            \(syntheticInlineCell("D1", "Visible-D1"))\
+            \(syntheticInlineCell("Z1", "Visible-Z1"))\
+            \(syntheticInlineCell("AA1", "Secret-ColAA"))\
+            \(syntheticInlineCell("AB1", "Secret-ColAB"))\
+            \(syntheticInlineCell("AC1", "Visible-AC1"))\
+            \(syntheticInlineCell("AD1", "可见单元格"))\
+            </row>\
+            <row r="2" hidden="1">\(syntheticInlineCell("A2", "Secret-HiddenRow2"))</row>\
+            <row r="3" hidden="true">\(syntheticInlineCell("A3", "Secret-HiddenRow3"))</row>\
+            <row r="4" hidden="0">\(syntheticInlineCell("A4", "Visible-Row4"))</row>\
+            <row r="5" hidden="false">\(syntheticInlineCell("A5", "Visible-Row5"))</row>\
+            <row r="6">\
+            \(syntheticInlineCell("a6", "Secret-Lowercase"))\
+            \(syntheticInlineCell("A06", "Secret-LeadingZero"))\
+            \(syntheticInlineCell("A0", "Secret-ZeroRow"))\
+            \(syntheticInlineCell("XFE6", "Secret-ColOverflow"))\
+            \(syntheticInlineCell("A1048577", "Secret-RowOverflow"))\
+            \(syntheticInlineCell("E6", "Visible-E6"))\
+            </row>\
+            <row r="1048576">\(syntheticInlineCell("XFD1048576", "Visible-LastCell"))</row>
+            """
+        let cols = """
+            <cols>\
+            <col min="2" max="2" hidden="1"/>\
+            <col min="27" max="28" hidden="true"/>\
+            <col min="4" max="4" hidden="0"/>\
+            </cols>
+            """
+        let package = syntheticXLSX(sheets: [
+            SyntheticSheet("Visible", "xl/worksheets/sheet1.xml", xml: syntheticWorksheet(rows: visibleRows, cols: cols)),
+            SyntheticSheet("HiddenTab", "xl/worksheets/sheet2.xml", state: "hidden", xml: syntheticWorksheet(
+                rows: "<row r=\"1\">\(syntheticInlineCell("A1", "Secret-HiddenTab"))</row>"
+            )),
+            SyntheticSheet("VeryHiddenTab", "xl/worksheets/sheet3.xml", state: "veryHidden", xml: syntheticWorksheet(
+                rows: "<row r=\"1\">\(syntheticInlineCell("A1", "Secret-VeryHiddenTab"))</row>"
+            ))
+        ])
+        try ws.writeData("layout.xlsx", package)
+
+        let provider = makeProvider(workspaces: [ws])
+        let indexed = try await collectAll(provider)
+        let descriptor = try #require(indexed.sources.first { $0.locator == "layout.xlsx" })
+        let snapshot = try await provider.read(descriptor)
+        #expect(snapshot.source.availability == .available)
+        for expected in [
+            "Visible-A1", "Visible-C1", "Visible-D1", "Visible-Z1", "Visible-AC1",
+            "Visible-Row4", "Visible-Row5", "Visible-E6", "Visible-LastCell", "可见单元格"
+        ] {
+            #expect(snapshot.text.contains(expected), "Missing visible cell \(expected)")
+        }
+        #expect(!snapshot.text.contains("Secret-"), "Hidden row/column/tab content leaked: \(snapshot.text)")
+    }
+
+    @Test("XLSX unknown or truncated visibility metadata fails closed / 未知或截断可见性元数据失败关闭")
+    func xlsxUnknownOrTruncatedVisibilityFailsClosed() async throws {
+        let sandbox = try SyntheticSandbox()
+        defer { sandbox.cleanup() }
+        let ws = try sandbox.makeWorkspace("project")
+        let simpleRow = "<row r=\"1\">\(syntheticInlineCell("A1", "Secret-Cell"))</row>"
+
+        // 1. No workbook.xml / rels: worksheet fields exist but tab visibility is unproven.
+        try ws.writeData("missing-meta.xlsx", syntheticXLSX(
+            sheets: [SyntheticSheet("Sheet1", "xl/worksheets/sheet1.xml", xml: syntheticWorksheet(rows: simpleRow))],
+            includeWorkbookParts: false
+        ))
+        // 2. Unrecognized sheet state: workbook preview resolver refuses the whole tab list.
+        try ws.writeData("unknown-state.xlsx", syntheticXLSX(sheets: [
+            SyntheticSheet("Mystery", "xl/worksheets/sheet1.xml", state: "suspended", xml: syntheticWorksheet(rows: simpleRow))
+        ]))
+        // 3. Unreferenced worksheet part: relationships do not account for every worksheet.
+        try ws.writeData("orphan-part.xlsx", syntheticXLSX(
+            sheets: [SyntheticSheet("One", "xl/worksheets/sheet1.xml", xml: syntheticWorksheet(rows: simpleRow))],
+            extraParts: [("xl/worksheets/sheet2.xml", syntheticWorksheet(rows: simpleRow))]
+        ))
+        // 4. Malformed hidden column span marks that sheet's layout truncated.
+        try ws.writeData("bad-col-span.xlsx", syntheticXLSX(sheets: [
+            SyntheticSheet("Cols", "xl/worksheets/sheet1.xml", xml: syntheticWorksheet(
+                rows: simpleRow, cols: "<cols><col min=\"5\" max=\"2\" hidden=\"1\"/></cols>"
+            ))
+        ]))
+        // 5. Exceeding the 1024 hidden-row / 128 hidden-column-span bounds is truncated.
+        let manyRows = (1...1_025).map { "<row r=\"\($0)\" hidden=\"1\">\(syntheticInlineCell("A\($0)", "Secret-ManyRows"))</row>" }.joined()
+        try ws.writeData("many-hidden-rows.xlsx", syntheticXLSX(sheets: [
+            SyntheticSheet("Rows", "xl/worksheets/sheet1.xml", xml: syntheticWorksheet(rows: manyRows))
+        ]))
+        let manyCols = (1...129).map { "<col min=\"\($0)\" max=\"\($0)\" hidden=\"1\"/>" }.joined()
+        try ws.writeData("many-hidden-cols.xlsx", syntheticXLSX(sheets: [
+            SyntheticSheet("Cols", "xl/worksheets/sheet1.xml", xml: syntheticWorksheet(rows: simpleRow, cols: "<cols>\(manyCols)</cols>"))
+        ]))
+        // 6. One fully-known visible sheet survives while an unknown-layout sheet is excluded.
+        try ws.writeData("partial-truncated.xlsx", syntheticXLSX(sheets: [
+            SyntheticSheet("Good", "xl/worksheets/sheet1.xml", xml: syntheticWorksheet(
+                rows: "<row r=\"1\">\(syntheticInlineCell("A1", "Good-VisibleCell"))</row>"
+                    + "<row r=\"9\" hidden=\"1\">\(syntheticInlineCell("A9", "Secret-GoodHidden"))</row>"
+            )),
+            SyntheticSheet("BadRowFlag", "xl/worksheets/sheet2.xml", xml: syntheticWorksheet(
+                rows: "<row r=\"1\">\(syntheticInlineCell("A1", "Secret-BadSheetA1"))</row>"
+                    + "<row r=\"2\" hidden=\"maybe\">\(syntheticInlineCell("A2", "Secret-BadSheetA2"))</row>"
+            ))
+        ]))
+
+        let provider = makeProvider(workspaces: [ws])
+        let indexed = try await collectAll(provider)
+        #expect(indexed.sources.count == 7)
+        for descriptor in indexed.sources {
+            let snapshot = try await provider.read(descriptor)
+            #expect(!snapshot.text.contains("Secret-"), "Unproven cell leaked from \(descriptor.locator)")
+            if descriptor.locator == "partial-truncated.xlsx" {
+                #expect(snapshot.source.availability == .available)
+                #expect(snapshot.text.contains("Good-VisibleCell"))
+            } else {
+                #expect(snapshot.source.availability == .needsTextExtraction)
+                #expect(snapshot.text == descriptor.title)
+            }
+        }
+    }
+
+    @Test("PPTX indexes public slides only and never speaker notes / 仅索引公开幻灯片不索引备注")
+    func pptxIndexesPublicSlidesOnly() async throws {
+        let sandbox = try SyntheticSandbox()
+        defer { sandbox.cleanup() }
+        let ws = try sandbox.makeWorkspace("project")
+        try ws.writeData("deck.pptx", syntheticStoredZip([
+            ("ppt/slides/slide1.xml", syntheticSlide("Public slide one")),
+            ("ppt/slides/slide2.xml", syntheticSlide("Public slide two")),
+            ("ppt/notesSlides/notesSlide1.xml", syntheticSlide("Confidential speaker notes one")),
+            ("ppt/notesSlides/notesSlide2.xml", syntheticSlide("Confidential speaker notes two"))
+        ]))
+
+        let provider = makeProvider(workspaces: [ws])
+        let indexed = try await collectAll(provider)
+        let descriptor = try #require(indexed.sources.first { $0.locator == "deck.pptx" })
+        let snapshot = try await provider.read(descriptor)
+        #expect(snapshot.source.availability == .available)
+        #expect(snapshot.text.contains("Public slide one"))
+        #expect(snapshot.text.contains("Public slide two"))
+        #expect(!snapshot.text.contains("Confidential"))
+        #expect(!snapshot.text.contains("speaker notes"))
+    }
+
+    @Test("Legacy extractor revisions fail closed and stale index bodies are purged / 旧索引失效并重新验证")
+    func legacyRevisionFailsClosedAndStaleIndexIsPurged() async throws {
+        let sandbox = try SyntheticSandbox()
+        defer { sandbox.cleanup() }
+        let ws = try sandbox.makeWorkspace("project")
+        try ws.writeData("book.xlsx", syntheticXLSX(sheets: [
+            SyntheticSheet("Visible", "xl/worksheets/sheet1.xml", xml: syntheticWorksheet(
+                rows: "<row r=\"1\">\(syntheticInlineCell("A1", "Current visible cell"))</row>"
+            ))
+        ]))
+        let provider = makeProvider(workspaces: [ws])
+        let indexed = try await collectAll(provider)
+        let current = try #require(indexed.sources.first)
+        #expect(MacWorkspaceSourcePolicy.extractorRevision == "mac-native-text-2")
+        #expect(MacWorkspaceSourcePolicy.expectedRootToken(fromRevision: current.revision) != nil)
+
+        // Even with identical file bytes/inode/mtime, a build 66 descriptor is refused.
+        var legacy = current
+        legacy.revision = current.revision.replacingOccurrences(
+            of: MacWorkspaceSourcePolicy.extractorRevision, with: "mac-native-text-1"
+        )
+        #expect(legacy.revision != current.revision)
+        #expect(MacWorkspaceSourcePolicy.expectedRootToken(fromRevision: legacy.revision) == nil)
+        #expect(await provider.isAccessible(legacy) == false)
+        await #expect(throws: GlobalSourceJobError.self) { _ = try await provider.read(legacy) }
+
+        // Existing on-disk index rows from an older extractor are purged on prepare,
+        // while current rows, other providers and Forget suppressions survive.
+        let db = try DatabaseManager.inMemory()
+        try await db.migrate()
+        let index = GlobalSourceIndexStore(database: db)
+        try await index.macPrepare()
+        let rootToken = String(repeating: "a", count: 64)
+        let legacyRevision = "mac-ws-file-v1|\(rootToken)|mac-native-text-1|1|2|3|4|5"
+        let currentRevision = "mac-ws-file-v1|\(rootToken)|\(MacWorkspaceSourcePolicy.extractorRevision)|1|2|3|4|5"
+        let messageRevision = MemoryContentDigest.make("ordinary body")
+        try await db.writer { db in
+            func insert(
+                _ id: String, providerID: String, kind: GlobalSourceKind,
+                revision: String, text: String, excluded: Bool = false
+            ) throws {
+                let descriptor = GlobalSourceDescriptor(
+                    id: id, providerID: providerID, kind: kind, ownerID: UUID().uuidString,
+                    revision: revision, title: "fixture", locator: id, modifiedAt: Date()
+                )
+                try db.execute(sql: """
+                    INSERT INTO global_memory_sources(id,provider_id,owner_id,revision,descriptor,available,excluded,seen_token,indexed_at)
+                    VALUES (?,?,?,?,?,?,?,NULL,?)
+                    """, arguments: [
+                        id, providerID, descriptor.ownerID, revision,
+                        try JSONEncoder().encode(descriptor), true, excluded, Date().timeIntervalSince1970
+                    ])
+                let chunkID = id + ":0"
+                try db.execute(sql: """
+                    INSERT INTO global_memory_chunks(id,source_id,revision,ordinal,offset,text,digest)
+                    VALUES (?,?,?,0,0,?,?)
+                    """, arguments: [chunkID, id, revision, text, MemoryContentDigest.make(text)])
+                try db.execute(sql: "INSERT INTO global_memory_fts(chunk_id,title,text) VALUES (?,?,?)",
+                               arguments: [chunkID, "fixture", text])
+                try db.execute(sql: "INSERT INTO global_memory_jobs(source_id,revision,phase) VALUES (?,?,'queued')",
+                               arguments: [id, revision])
+            }
+            try insert("workspace:legacy", providerID: MacIndexedWorkspaceProvider.defaultID,
+                       kind: .workspaceFile, revision: legacyRevision, text: "legacy hidden body")
+            try insert("workspace:excluded", providerID: MacIndexedWorkspaceProvider.defaultID,
+                       kind: .workspaceFile, revision: legacyRevision, text: "excluded hidden body", excluded: true)
+            try insert("workspace:current", providerID: MacIndexedWorkspaceProvider.defaultID,
+                       kind: .workspaceFile, revision: currentRevision, text: "current visible body")
+            try insert("message:ordinary", providerID: "mac.ordinary.v1",
+                       kind: .conversationMessage, revision: messageRevision, text: "ordinary conversation body")
+            try db.execute(sql: "UPDATE mac_source_control SET last=12345 WHERE id=1")
+        }
+
+        try await index.macPrepare()
+        try await db.reader { db in
+            let sourcesValue1047 = try String.fetchOne(db, sql: "SELECT id FROM global_memory_sources WHERE id='workspace:legacy'")
+            #expect(sourcesValue1047 == nil)
+            let chunksValue1048 = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM global_memory_chunks WHERE source_id='workspace:legacy'")
+            #expect(chunksValue1048 == 0)
+            let jobsValue1049 = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM global_memory_jobs WHERE source_id='workspace:legacy'")
+            #expect(jobsValue1049 == 0)
+            let ftsValue1050 = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM global_memory_fts WHERE global_memory_fts MATCH 'legacy'")
+            #expect(ftsValue1050 == 0)
+            let ftsValue1051 = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM global_memory_fts WHERE global_memory_fts MATCH 'excluded'")
+            #expect(ftsValue1051 == 0)
+
+            let sourcesValue1053 = try Bool.fetchOne(db, sql: "SELECT excluded FROM global_memory_sources WHERE id='workspace:excluded'")
+            #expect(sourcesValue1053 == true)
+            let sourcesValue1054 = try Bool.fetchOne(db, sql: "SELECT available FROM global_memory_sources WHERE id='workspace:excluded'")
+            #expect(sourcesValue1054 == false)
+            let sourcesValue1055 = try String.fetchOne(db, sql: "SELECT revision FROM global_memory_sources WHERE id='workspace:excluded'")
+            #expect(sourcesValue1055 == "")
+
+            let sourcesValue1057 = try String.fetchOne(db, sql: "SELECT revision FROM global_memory_sources WHERE id='workspace:current'")
+            #expect(sourcesValue1057 == currentRevision)
+            let sourcesValue1058 = try String.fetchOne(db, sql: "SELECT revision FROM global_memory_sources WHERE id='message:ordinary'")
+            #expect(sourcesValue1058 == messageRevision)
+            let ftsValue1059 = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM global_memory_fts WHERE global_memory_fts MATCH 'current'")
+            #expect(ftsValue1059 == 1)
+            let ftsValue1060 = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM global_memory_fts WHERE global_memory_fts MATCH 'ordinary'")
+            #expect(ftsValue1060 == 1)
+            let mac_source_controlValue1061 = try Double.fetchOne(db, sql: "SELECT last FROM mac_source_control WHERE id=1")
+            #expect(mac_source_controlValue1061 == nil)
+        }
+        // Idempotent on subsequent launches.
+        try await index.macPrepare()
+        #expect(try await index.status().indexedSources == 2)
+        try await db.close()
     }
 }

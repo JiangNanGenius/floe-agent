@@ -167,6 +167,59 @@ final class UnifiedMacSmoke {
             await exerciseComposerPaste(model)
             return
         }
+        if CommandLine.arguments.contains("--mac-image-routes-only"), let endpoint = projectTaskFixtureEndpoint {
+            do { finish(try await MacTaskImageToolSmoke.verify(endpoint: endpoint, directory: root)) }
+            catch { finish(["error": String(describing: error)]) }
+            return
+        }
+        if CommandLine.arguments.contains("--workbench-review-only") {
+            var result: [String: Any] = [:]
+            do {
+                let owner = UUID()
+                let operations = try MacWorkspaceFileOperations(root: root, directory: root, managedConversationsRoot: nil)
+                let file = root.appendingPathComponent("Review.docx")
+                let original = try Data(contentsOf: report.deletingLastPathComponent().appendingPathComponent("fixture.docx"))
+                try original.write(to: file, options: .withoutOverwriting)
+                let item = try operations.capture(file.lastPathComponent)
+                let page = try operations.readOffice(item)
+                guard let first = page.fields.first else { throw CocoaError(.fileReadCorruptFile) }
+                result["read"] = first.text == "Before"
+                let review = MacOfficeReview(owner: owner, url: file, revision: page.revision, fields: [first.id: first.text])
+                let instruction = try review.request(chinese: true)
+                result["boundedRequest"] = instruction.contains("Before") && !instruction.contains(root.path)
+                func answer(_ key: String, _ token: String) throws -> String {
+                    String(decoding: try JSONSerialization.data(withJSONObject: ["document": token, "edits": [key: "After"]]), as: UTF8.self)
+                }
+                let text = try answer(first.id, review.token)
+                let foreign = MacOfficeReview(owner: UUID(), url: file, revision: page.revision, fields: review.fields)
+                result["otherTaskRejected"] = (try? foreign.suggestions(text)) == nil
+                result["unknownFieldRejected"] = (try? review.suggestions(answer("other", review.token))) == nil
+                let edits = try review.suggestions(text)
+                result["staleRejected"] = (try? operations.saveOfficeCopy(item, updates: edits, expectedRevision: "stale", suffix: "Copy")) == nil
+                let copy = try operations.saveOfficeCopy(item, updates: edits, expectedRevision: page.revision, suffix: "Copy")
+                let reopened = try operations.readOffice(operations.capture(copy.name))
+                result["copy"] = copy.url != file && reopened.fields.first?.text == "After"
+                result["original"] = try Data(contentsOf: file) == original
+                result["officeFiles"] = try MacWorkspaceFileOperationsSmoke.verifyOfficeCopies(in: root)
+                let second = try operations.saveOfficeCopy(item, updates: edits, expectedRevision: page.revision, suffix: "Copy")
+                result["noOverwrite"] = second.url != copy.url
+                let link = MacGitHubThreadLink.resolve(tool: "browser.navigate", status: "ok",
+                    summary: #"{"status":"ok","page":{"url":"https://github.com/Floe/demo/issues/27?private=value#test"}}"#)
+                result["safeLink"] = link?.url.absoluteString == "https://github.com/Floe/demo/issues/27"
+                result["rejectHost"] = MacGitHubThreadLink.resolve(tool: "browser.observe", status: "ok",
+                    summary: #"{"status":"ok","page":{"url":"https://github.com.bad.invalid/Floe/demo/issues/27"}}"#) == nil
+                let patch = "--- a/demo\n+++ b/demo\n@@ -1 +1 @@\n-before\n+after\n"
+                let input = String(decoding: try JSONSerialization.data(withJSONObject: ["patch": patch]), as: UTF8.self)
+                result["proposal"] = NativeFileDiffDisposition.proposedPatch(tool: "workspace.applyPatch", status: "pending", input: input) == patch
+                    && NativeFileDiffDisposition.proposedPatch(tool: "workspace.applyPatch", status: "failed", input: input) == nil
+                if case .failed = MacWorkspaceTaskCenter.bulkPreflight(operation: .delete, isRunning: true,
+                        isArchived: false, isOrdinary: true, isChinese: false) {
+                    result["runningProtected"] = true
+                } else { result["runningProtected"] = false }
+            } catch { result["error"] = String(describing: error) }
+            finish(result)
+            return
+        }
         if CommandLine.arguments.contains("--workbench-performance-only"), let endpoint = projectTaskFixtureEndpoint {
             await exerciseWorkbenchPerformance(model, endpoint: endpoint)
             return
@@ -2178,13 +2231,28 @@ final class UnifiedMacSmoke {
             board.setString(text, forType: .string)
             editor.setSelectedRange(NSRange(location: 0, length: (editor.string as NSString).length))
             if configured, editor.readSelection(from: board, type: .string) {
+                // An inactive window can still own an NSTextView first responder.
+                // NSApp routes posted command shortcuts only to its key window.
+                NSApp.activate(ignoringOtherApps: true)
+                window.makeKeyAndOrderFront(nil)
+                let focusLimit = ContinuousClock.now + .seconds(3)
+                while !window.isKeyWindow && ContinuousClock.now < focusLimit {
+                    try? await Task.sleep(for: .milliseconds(25))
+                }
                 window.makeFirstResponder(editor)
+                results["keyWindowAtSend"] = window.isKeyWindow
                 for type: NSEvent.EventType in [.keyDown, .keyUp] {
                     if let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [.command],
                                                     timestamp: 0, windowNumber: window.windowNumber, context: nil,
                                                     characters: "\r", charactersIgnoringModifiers: "\r",
                                                     isARepeat: false, keyCode: 36) {
-                        NSApp.postEvent(event, atStart: false)
+                        if window.isKeyWindow {
+                            NSApp.postEvent(event, atStart: false)
+                        } else if type == .keyDown, window.firstResponder === editor {
+                            // A background UI runner cannot acquire the desktop.
+                            // Deliver the same shortcut to the real responder chain.
+                            results["handledInWindow"] = window.performKeyEquivalent(with: event)
+                        }
                     }
                 }
             }
@@ -2192,6 +2260,11 @@ final class UnifiedMacSmoke {
             while (agent.selectedID != owner || agent.isTaskRunning(owner)), ContinuousClock.now < sendDeadline {
                 try? await Task.sleep(for: .milliseconds(40))
             }
+            results["commandDetails"] = ["configured": configured, "matches": agent.selectedID == owner,
+                "draftBytes": drafts.text(for: owner).utf8.count, "running": agent.isTaskRunning(owner),
+                "modelAvailable": agent.composerProvider != nil, "hasNotice": agent.notice != nil,
+                "messages": agent.messages.count, "focused": window.firstResponder === editor,
+                "windowKey": window.isKeyWindow, "stillMounted": editor.window != nil]
             results["commandReturnSent"] = agent.selectedID == owner && drafts.text(for: owner).isEmpty
                 && agent.messages.contains { $0.role == "user" && $0.content == text }
         }
@@ -4224,7 +4297,8 @@ final class UnifiedMacSmoke {
         while agent.selectedID != second && ContinuousClock.now < visible { try? await Task.sleep(for: .milliseconds(50)) }
         let concurrentlyRunning = agent.isTaskRunning(first) && agent.isTaskRunning(second)
         let usesSidebar = CommandLine.arguments.contains("--verify-sidebar-new-task")
-        let newTask = if usesSidebar { await openNewTaskFromSidebar(workspace: agent) }
+        let backgroundWindow = CommandLine.arguments.contains("--verify-workbench-window-actions")
+        let newTask = if usesSidebar || backgroundWindow { await openNewTaskFromSidebar(workspace: agent) }
             else { await performMenuShortcut("n", title: String(localized: "workbench.new_task")) }
         let draft = ContinuousClock.now + .seconds(2)
         while agent.selectedID != nil && ContinuousClock.now < draft { try? await Task.sleep(for: .milliseconds(30)) }
@@ -4239,8 +4313,14 @@ final class UnifiedMacSmoke {
         let secondUnused = drafts.text(for: second).isEmpty
         let thirdRoot = agent.defaultConversationsDirectory?.appendingPathComponent(third.uuidString, isDirectory: true)
         let hiddenFilesStayedIdle = thirdRoot.map { !FileManager.default.fileExists(atPath: $0.path) } ?? false
-        let filesShortcut = await performMenuShortcut("0", title: String(localized: "mac.workspace.toggleFiles"),
+        let filesShortcut: Bool
+        if backgroundWindow {
+            agent.windowCommand = .init(action: .toggleFiles)
+            filesShortcut = true
+        } else {
+            filesShortcut = await performMenuShortcut("0", title: String(localized: "mac.workspace.toggleFiles"),
                                                       modifiers: [.command, .option])
+        }
         let filesDeadline = ContinuousClock.now + .seconds(3)
         var openedOwnFiles = false
         while filesShortcut, ContinuousClock.now < filesDeadline {
@@ -4264,7 +4344,7 @@ final class UnifiedMacSmoke {
                 "retypedDraftPreserved": retypedDraftPreserved && drafts.text(for: repeatedDraft).isEmpty]
         if usesSidebar { results["newTaskFromSidebar"] = thirdUsable }
         else {
-            results["newTaskFromMenu"] = thirdUsable
+            results[backgroundWindow ? "newTaskFromSidebar" : "newTaskFromMenu"] = thirdUsable
             results["batchArchive"] = await exerciseBatchArchive(agent, ids: [first, second])
         }
         results["diagnostics"] = settingsDiagnostics
@@ -4298,11 +4378,25 @@ final class UnifiedMacSmoke {
                 try? await Task.sleep(for: .milliseconds(40))
             }
             guard MacWorkspaceTaskCenter.smokeApplySelectionFrame != nil else { return false }
-            for id in ids {
-                guard clickWorkbenchButton(ids: ["workspace.task.open." + id.uuidString],
-                                           frame: MacWorkspaceTaskCenter.smokeResultFrames[id], screenshot: nil) else { return false }
-                try? await Task.sleep(for: .milliseconds(100))
+            // AppKit may recycle row anchors during list relayout. Press a real
+            // row, verify its identity and use Select All for the remaining rows.
+            try? await Task.sleep(for: .milliseconds(350))
+            guard let first = ids.first,
+                  clickWorkbenchButton(ids: ["workspace.task.open." + first.uuidString],
+                                       frame: MacWorkspaceTaskCenter.smokeResultFrames[first], screenshot: nil) else { return false }
+            let firstLimit = ContinuousClock.now + .seconds(2)
+            while MacWorkspaceTaskCenter.smokeSelectedIDs.isEmpty && ContinuousClock.now < firstLimit {
+                try? await Task.sleep(for: .milliseconds(40))
             }
+            guard MacWorkspaceTaskCenter.smokeSelectedIDs.count == 1,
+                  MacWorkspaceTaskCenter.smokeSelectedIDs.isSubset(of: ids),
+                  clickWorkbenchButton(ids: ["workspace.task.batch.selectAll"],
+                                       frame: MacWorkspaceTaskCenter.smokeSelectAllFrame, screenshot: nil) else { return false }
+            let allLimit = ContinuousClock.now + .seconds(2)
+            while MacWorkspaceTaskCenter.smokeSelectedIDs != ids && ContinuousClock.now < allLimit {
+                try? await Task.sleep(for: .milliseconds(40))
+            }
+            guard MacWorkspaceTaskCenter.smokeSelectedIDs == ids else { return false }
             guard clickWorkbenchButton(ids: ["workspace.task.batch.apply"], frame: MacWorkspaceTaskCenter.smokeApplySelectionFrame,
                                        screenshot: archive ? "archive-selection.png" : "restore-selection.png") else { return false }
             let deadline = ContinuousClock.now + .seconds(4)

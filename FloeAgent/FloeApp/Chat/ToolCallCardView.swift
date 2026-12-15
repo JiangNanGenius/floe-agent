@@ -185,9 +185,12 @@ struct ToolCallCardView: View {
                     #endif
             }
             // File changes remain visible even when technical tool details are folded.
-            // The disposition helper (NativeFileDiff.swift) is portable, but the
-            // card it feeds is UIKit-gated and the file is not linked into the
-            // macOS host, so the whole proposal block is UIKit-scoped.
+            #if FLOE_UNIFIED_MAC
+            if name == "workspace.applyPatch", let inputSummary,
+               ["pending", "needsUser", "running", "executingTool"].contains(status) {
+                MacPendingPatchCard(input: inputSummary, status: status)
+            }
+            #endif
             #if canImport(UIKit)
             if let proposal = NativeFileDiffDisposition.proposedPatch(tool: name, status: status, input: inputSummary),
                !richArtifacts.contains(where: { $0.mimeType == "text/x-diff" }) {

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 import AppKit
 import Darwin
+import FloeMacBridgeProtocol
+import FloeMacSelfCore
 import Foundation
 import UniformTypeIdentifiers
 
@@ -405,6 +407,243 @@ struct MacWorkspaceFileOperations: Sendable {
             MacWorkspaceTrashRecord.forget(receipt.id, in: history)
         }
     }
+
+    // MARK: - Office body reading & verified editable copies
+
+    /// Same 128 MiB package ceiling `OfficeDocumentService` enforces.
+    static let maximumOfficeBytes: Int64 = 128 * 1_024 * 1_024
+
+    /// A verified editable Office copy published under a fresh name.
+    struct OfficeCopyResult: Sendable {
+        let name: String
+        let url: URL
+        let identity: Identity
+        let page: FloeMacOfficePage
+    }
+
+    /// Reads the visible Office body (`.docx`/`.xlsx`/`.pptx`) of a pinned
+    /// regular file through `FloeDocuments.OfficeDocumentService` (iPad 425
+    /// `StudioOfficePage` visible-cell rules). The bytes are streamed from the
+    /// verified `O_NOFOLLOW` descriptor into a private 0700 staging directory
+    /// inside the workspace, so `OfficeDocumentService` never follows a swapped
+    /// path outside the root or reads credential material.
+    func readOffice(_ item: Item) throws -> FloeMacOfficePage {
+        try withOfficeStaging(for: item) { parent, source, before, stageURL, _ in
+            let sourceURL = stageURL.appendingPathComponent("source.\(officeExtension(item.name))")
+            let page = try FloeMacOfficeProjection.inspect(url: sourceURL)
+            try verifyOfficeSourceUnchanged(item, open: source, expected: before, in: parent)
+            return page
+        }
+    }
+
+    /// Writes the user's field edits as a NEW editable Office copy beside the
+    /// original, leaving the original untouched. All package rewriting and
+    /// reopen verification happen inside the private 0700 staging directory;
+    /// the finished copy is then published into the pinned workspace directory
+    /// with `renameatx_np(RENAME_EXCL)` (hard-link fallback), so an existing
+    /// file is never overwritten. External edits to the original — both path
+    /// replacement and in-place writes — are rejected as `.changedDocument`.
+    func saveOfficeCopy(_ item: Item, updates: [String: String],
+                        expectedRevision: String, suffix: String) throws -> OfficeCopyResult {
+        guard Self.validName(suffix), !updates.isEmpty else {
+            throw FloeMacOfficeError.invalidUpdate
+        }
+        return try withOfficeStaging(for: item) { parent, source, before, stageURL, stage in
+            let ext = officeExtension(item.name)
+            let sourceURL = stageURL.appendingPathComponent("source.\(ext)")
+            let outputLeaf = "copy.\(ext)"
+            let outputURL = stageURL.appendingPathComponent(outputLeaf)
+            let page = try FloeMacOfficeProjection.writeVerifiedCopy(
+                sourceURL: sourceURL,
+                outputURL: outputURL,
+                fileName: item.name,
+                updates: updates,
+                expectedSHA256: expectedRevision
+            )
+            try Task.checkCancellation()
+            try verifyOfficeSourceUnchanged(item, open: source, expected: before, in: parent)
+
+            let output = openat(stage, outputLeaf, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+            guard output >= 0 else { throw CocoaError(.fileWriteUnknown) }
+            defer { Darwin.close(output) }
+            var staged = stat()
+            guard fstat(output, &staged) == 0, staged.st_mode & S_IFMT == S_IFREG,
+                  staged.st_nlink == 1, staged.st_uid == geteuid(),
+                  fchmod(output, before.st_mode & 0o777) == 0, fsync(output) == 0 else {
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            // Re-validate the source immediately before publishing the copy.
+            try verifyOfficeSourceUnchanged(item, open: source, expected: before, in: parent)
+
+            let publishedName = try publishOfficeCopy(stage: stage, leaf: outputLeaf, parent: parent,
+                                                     originalName: item.name, suffix: suffix)
+            var published = stat()
+            guard fstatat(parent, publishedName, &published, AT_SYMLINK_NOFOLLOW) == 0,
+                  published.st_dev == staged.st_dev, published.st_ino == staged.st_ino,
+                  published.st_mode & S_IFMT == S_IFREG, published.st_nlink == 1,
+                  fsync(parent) == 0 else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            return OfficeCopyResult(
+                name: publishedName,
+                url: directory.appendingPathComponent(publishedName),
+                identity: Identity(published),
+                page: page
+            )
+        }
+    }
+
+    private func officeExtension(_ name: String) -> String {
+        (name as NSString).pathExtension.lowercased()
+    }
+
+    /// Streams the pinned original into a private 0700 staging directory inside
+    /// the pinned workspace directory, verifies containment and no-follow
+    /// identity on every descriptor, and removes the staging directory on exit.
+    private func withOfficeStaging<T>(
+        for item: Item,
+        _ body: (_ parent: Int32, _ source: Int32, _ before: stat, _ stageURL: URL, _ stage: Int32) throws -> T
+    ) throws -> T {
+        guard item.identity.type == S_IFREG,
+              OfficeDocumentKind(url: URL(fileURLWithPath: item.name)) != nil else {
+            throw FloeMacOfficeError.unsupportedFormat
+        }
+        return try withParent { parent in
+            let source = openat(parent, item.name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+            guard source >= 0 else { throw Self.failure() }
+            defer { Darwin.close(source) }
+            var before = stat()
+            var pathBuffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+            guard fstat(source, &before) == 0 else { throw Self.failure() }
+            guard Identity(before) == item.identity else { throw FloeMacOfficeError.changedDocument }
+            guard before.st_nlink == 1, before.st_size >= 0, before.st_size <= Self.maximumOfficeBytes,
+                  fcntl(source, F_GETPATH, &pathBuffer) == 0,
+                  let openedPath = pathBuffer.withUnsafeBufferPointer({ buffer in
+                      buffer.baseAddress.flatMap { String(validatingCString: $0) }
+                  }),
+                  let base = root.physicalPath,
+                  let physicalSource = MacAgentWorkspacePinSupport.physicalPath(openedPath),
+                  MacAgentWorkspacePinSupport.isContained(physicalSource, in: base),
+                  !BridgeAbsoluteFileRead.isSecretPath(physicalSource) else {
+                throw CocoaError(.fileReadNoPermission)
+            }
+
+            let stageName = ".floe-office-" + UUID().uuidString
+            guard mkdirat(parent, stageName, 0o700) == 0 else { throw Self.failure() }
+            let stage = openat(parent, stageName, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard stage >= 0 else {
+                _ = unlinkat(parent, stageName, AT_REMOVEDIR)
+                throw Self.failure()
+            }
+            let ext = officeExtension(item.name)
+            let sourceLeaf = "source.\(ext)"
+            let outputLeaf = "copy.\(ext)"
+            // `stage` is a private 0700 directory we just created: remove our
+            // two leaves, close the descriptor once, then remove the empty dir.
+            defer {
+                _ = unlinkat(stage, sourceLeaf, 0)
+                _ = unlinkat(stage, outputLeaf, 0)
+                Darwin.close(stage)
+                _ = unlinkat(parent, stageName, AT_REMOVEDIR)
+            }
+
+            var stageInfo = stat(), namedStage = stat()
+            let stagePath = directory.appendingPathComponent(stageName, isDirectory: true).path
+            guard fstat(stage, &stageInfo) == 0, stageInfo.st_mode & S_IFMT == S_IFDIR,
+                  stageInfo.st_uid == geteuid(),
+                  fstatat(parent, stageName, &namedStage, AT_SYMLINK_NOFOLLOW) == 0,
+                  stageInfo.st_dev == namedStage.st_dev, stageInfo.st_ino == namedStage.st_ino,
+                  let base = root.physicalPath,
+                  let physicalStage = MacAgentWorkspacePinSupport.physicalPath(stagePath),
+                  physicalStage == stagePath,
+                  MacAgentWorkspacePinSupport.isContained(physicalStage, in: base),
+                  !BridgeAbsoluteFileRead.isSecretPath(physicalStage) else {
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            let stageURL = URL(fileURLWithPath: physicalStage, isDirectory: true)
+            let sourceFD = openat(stage, sourceLeaf, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            guard sourceFD >= 0 else { throw Self.failure() }
+            var copyError: Error?
+            do {
+                var buffer = [UInt8](repeating: 0, count: 256 * 1_024)
+                var offset: off_t = 0
+                while offset < before.st_size {
+                    try Task.checkCancellation()
+                    let count = min(Int64(buffer.count), before.st_size - offset)
+                    let readCount = buffer.withUnsafeMutableBytes { raw in
+                        Darwin.pread(source, raw.baseAddress!, Int(count), offset)
+                    }
+                    if readCount < 0 && errno == EINTR { continue }
+                    guard readCount > 0 else { throw CocoaError(.fileReadCorruptFile) }
+                    var written = 0
+                    while written < readCount {
+                        let writeCount = buffer[written..<readCount].withUnsafeBytes { raw in
+                            Darwin.write(sourceFD, raw.baseAddress!, raw.count)
+                        }
+                        if writeCount < 0 && errno == EINTR { continue }
+                        guard writeCount > 0 else { throw CocoaError(.fileWriteUnknown) }
+                        written += writeCount
+                    }
+                    offset += off_t(readCount)
+                }
+                guard offset == before.st_size, fsync(sourceFD) == 0 else {
+                    throw CocoaError(.fileWriteUnknown)
+                }
+            } catch {
+                copyError = error
+            }
+            Darwin.close(sourceFD)
+            if let copyError { throw copyError }
+            try verifyOfficeSourceUnchanged(item, open: source, expected: before, in: parent)
+
+            return try body(parent, source, before, stageURL, stage)
+        }
+    }
+
+    private func verifyOfficeSourceUnchanged(_ item: Item, open source: Int32,
+                                             expected before: stat, in parent: Int32) throws {
+        var after = stat(), named = stat()
+        guard fstat(source, &after) == 0, after.st_nlink == 1,
+              after.st_size == before.st_size,
+              after.st_mtimespec.tv_sec == before.st_mtimespec.tv_sec,
+              after.st_mtimespec.tv_nsec == before.st_mtimespec.tv_nsec,
+              after.st_ctimespec.tv_sec == before.st_ctimespec.tv_sec,
+              after.st_ctimespec.tv_nsec == before.st_ctimespec.tv_nsec,
+              fstatat(parent, item.name, &named, AT_SYMLINK_NOFOLLOW) == 0,
+              Identity(named) == item.identity, named.st_nlink == 1 else {
+            throw FloeMacOfficeError.changedDocument
+        }
+    }
+
+    /// Publishes the verified copy from `stage` into `parent` under the first
+    /// vacant `<stem> <suffix>.<ext>`, `<stem> <suffix> 2.<ext>`, ... name.
+    /// `RENAME_EXCL` (or `linkat` where exchange flags are unsupported) makes
+    /// overwriting an existing workspace entry impossible, even under a race.
+    private func publishOfficeCopy(stage: Int32, leaf: String, parent: Int32,
+                                   originalName: String, suffix: String) throws -> String {
+        let ext = (originalName as NSString).pathExtension
+        let ending = ext.isEmpty ? "" : "." + ext
+        let stem = (originalName as NSString).deletingPathExtension
+        for number in 1...Int.max {
+            try Task.checkCancellation()
+            let tail = " " + suffix + (number == 1 ? "" : " " + String(number)) + ending
+            var prefix = stem
+            while !prefix.isEmpty && prefix.utf8.count + tail.utf8.count > 255 { prefix.removeLast() }
+            let name = prefix + tail
+            guard Self.validName(name) else { throw CocoaError(.fileWriteInvalidFileName) }
+            if renameatx_np(stage, leaf, parent, name, UInt32(RENAME_EXCL)) == 0 { return name }
+            if errno == EEXIST { continue }
+            if errno == ENOTSUP || errno == EOPNOTSUPP {
+                if linkat(stage, leaf, parent, name, 0) == 0 {
+                    _ = unlinkat(stage, leaf, 0)
+                    return name
+                }
+                if errno == EEXIST { continue }
+            }
+            throw Self.failure()
+        }
+        throw CocoaError(.fileWriteFileExists)
+    }
 }
 
 #if FLOE_MAC_HOST_SMOKE
@@ -572,6 +811,211 @@ enum MacWorkspaceFileOperationsSmoke {
         return true
     }
 
+    // MARK: Synthetic Office body & verified-copy checks
+
+    private static let officeCRCTable: [UInt32] = (0..<256).map { value -> UInt32 in
+        var crc = UInt32(value)
+        for _ in 0..<8 { crc = (crc & 1) == 1 ? (crc >> 1) ^ 0xedb8_8320 : crc >> 1 }
+        return crc
+    }
+
+    /// Minimal stored (method 0) ZIP package so the Office checks need no
+    /// external fixture files or third-party writers.
+    private static func storedOfficeZip(_ entries: [(String, String)]) -> Data {
+        func crc32(_ bytes: [UInt8]) -> UInt32 {
+            var crc: UInt32 = 0xffff_ffff
+            for byte in bytes { crc = (crc >> 8) ^ officeCRCTable[Int((crc ^ UInt32(byte)) & 0xff)] }
+            return crc ^ 0xffff_ffff
+        }
+        func u16(_ value: UInt16, into out: inout [UInt8]) {
+            out.append(UInt8(value & 0xff)); out.append(UInt8(value >> 8))
+        }
+        func u32(_ value: UInt32, into out: inout [UInt8]) {
+            for shift in [0, 8, 16, 24] { out.append(UInt8((value >> shift) & 0xff)) }
+        }
+        var out: [UInt8] = [], central: [UInt8] = []
+        for (name, content) in entries {
+            let data = [UInt8](content.utf8), nameBytes = [UInt8](name.utf8)
+            let crc = crc32(data), offset = UInt32(out.count)
+            u32(0x0403_4b50, into: &out); u16(20, into: &out); u16(0, into: &out); u16(0, into: &out)
+            u16(0, into: &out); u16(0, into: &out); u32(crc, into: &out)
+            u32(UInt32(data.count), into: &out); u32(UInt32(data.count), into: &out)
+            u16(UInt16(nameBytes.count), into: &out); u16(0, into: &out)
+            out.append(contentsOf: nameBytes); out.append(contentsOf: data)
+
+            u32(0x0201_4b50, into: &central); u16(20, into: &central); u16(20, into: &central)
+            u16(0, into: &central); u16(0, into: &central); u16(0, into: &central); u16(0, into: &central)
+            u32(crc, into: &central); u32(UInt32(data.count), into: &central); u32(UInt32(data.count), into: &central)
+            u16(UInt16(nameBytes.count), into: &central); u16(0, into: &central); u16(0, into: &central)
+            u16(0, into: &central); u16(0, into: &central); u32(0, into: &central); u32(offset, into: &central)
+            central.append(contentsOf: nameBytes)
+        }
+        let directoryOffset = UInt32(out.count)
+        out.append(contentsOf: central)
+        u32(0x0605_4b50, into: &out); u16(0, into: &out); u16(0, into: &out)
+        u16(UInt16(entries.count), into: &out); u16(UInt16(entries.count), into: &out)
+        u32(UInt32(central.count), into: &out); u32(directoryOffset, into: &out); u16(0, into: &out)
+        return Data(out)
+    }
+
+    private static func officeDOCXFixture(_ paragraphs: [String]) -> Data {
+        let w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+        let body = paragraphs.map { "<w:p><w:r><w:t>\($0)</w:t></w:r></w:p>" }.joined()
+        return storedOfficeZip([
+            ("[Content_Types].xml", "<Types/>"),
+            ("word/document.xml", "<w:document xmlns:w=\"\(w)\"><w:body>\(body)</w:body></w:document>"),
+        ])
+    }
+
+    private static func officeXLSXFixture() -> Data {
+        let s = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+        let r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        let workbook = "<workbook xmlns=\"\(s)\" xmlns:r=\"\(r)\"><sheets>"
+            + "<sheet name=\"Public\" sheetId=\"1\" r:id=\"rId1\"/>"
+            + "<sheet name=\"Secret\" sheetId=\"2\" state=\"hidden\" r:id=\"rId2\"/></sheets></workbook>"
+        let rels = "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+            + "<Relationship Id=\"rId1\" Type=\"\(r)/worksheet\" Target=\"worksheets/sheet1.xml\"/>"
+            + "<Relationship Id=\"rId2\" Type=\"\(r)/worksheet\" Target=\"worksheets/sheet2.xml\"/></Relationships>"
+        let sheet1 = "<worksheet xmlns=\"\(s)\"><cols><col min=\"3\" max=\"3\" hidden=\"1\"/></cols><sheetData>"
+            + "<row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>Visible A1</t></is></c>"
+            + "<c r=\"C1\" t=\"inlineStr\"><is><t>Hidden C1</t></is></c></row>"
+            + "<row r=\"2\" hidden=\"1\"><c r=\"A2\" t=\"inlineStr\"><is><t>Hidden A2</t></is></c></row>"
+            + "</sheetData></worksheet>"
+        let sheet2 = "<worksheet xmlns=\"\(s)\"><sheetData><row r=\"1\">"
+            + "<c r=\"A1\" t=\"inlineStr\"><is><t>Secret A1</t></is></c></row></sheetData></worksheet>"
+        return storedOfficeZip([
+            ("[Content_Types].xml", "<Types/>"),
+            ("xl/workbook.xml", workbook),
+            ("xl/_rels/workbook.xml.rels", rels),
+            ("xl/worksheets/sheet1.xml", sheet1),
+            ("xl/worksheets/sheet2.xml", sheet2),
+        ])
+    }
+
+    /// Exercises the real `MacWorkspaceFileOperations` Office path against a
+    /// unique temporary workspace: visible-cell parity with iPad 425, original
+    /// preservation, no-overwrite collision naming, external in-place and
+    /// atomic-replacement conflicts, hidden-cell refusal, symlink/hard-link
+    /// refusal, and staging cleanup. Nothing outside `root` is touched.
+    static func verifyOfficeCopies(in root: URL) throws -> Bool {
+        func fail(_ label: String, _ detail: String = "") -> Bool {
+            FileHandle.standardError.write(Data("Office copy fixture \(label): \(detail)\n".utf8))
+            return false
+        }
+        let fm = FileManager.default
+        let base = root.appendingPathComponent("OfficeCopies-" + UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: base, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? fm.removeItem(at: base) }
+        let ops = try MacWorkspaceFileOperations(root: base, directory: base, managedConversationsRoot: nil)
+
+        let docxName = "Plan \(UUID().uuidString.prefix(8)).docx"
+        let docxURL = base.appendingPathComponent(docxName)
+        let docxBytes = officeDOCXFixture(["Original title", "Body paragraph"])
+        try docxBytes.write(to: docxURL, options: .withoutOverwriting)
+        try fm.setAttributes([.posixPermissions: 0o640], ofItemAtPath: docxURL.path)
+        let docxItem = try ops.capture(docxName)
+        let docxPage = try ops.readOffice(docxItem)
+        guard try docxPage.bodyText(limit: 10_000) == "Original title\nBody paragraph" else {
+            return fail("docx.read", docxPage.fields.map(\.text).joined(separator: "|"))
+        }
+        let first = try ops.saveOfficeCopy(
+            docxItem, updates: ["word/document.xml|p|0": "Edited title 已编辑"],
+            expectedRevision: docxPage.revision, suffix: "copy"
+        )
+        let expectedCopyName = (docxName as NSString).deletingPathExtension + " copy.docx"
+        guard first.name == expectedCopyName,
+              try Data(contentsOf: docxURL) == docxBytes,
+              try first.page.bodyText(limit: 10_000) == "Edited title 已编辑\nBody paragraph" else {
+            return fail("docx.copy", first.name)
+        }
+        let second = try ops.saveOfficeCopy(
+            docxItem, updates: ["word/document.xml|p|1": "Second pass"],
+            expectedRevision: docxPage.revision, suffix: "copy"
+        )
+        let firstCopyBytes = try Data(contentsOf: first.url)
+        let secondCopyBytes = try Data(contentsOf: second.url)
+        guard second.name == (docxName as NSString).deletingPathExtension + " copy 2.docx",
+              secondCopyBytes != firstCopyBytes,
+              try Data(contentsOf: docxURL) == docxBytes else {
+            return fail("docx.noOverwrite", second.name)
+        }
+        let copiedMode = (try fm.attributesOfItem(atPath: first.url.path)[.posixPermissions] as? NSNumber)?.intValue
+        guard copiedMode == 0o640 else { return fail("docx.mode", "\(copiedMode ?? -1)") }
+
+        // XLSX: visible cells only; hidden row/column/sheet writes fail closed.
+        let xlsxName = "Book \(UUID().uuidString.prefix(8)).xlsx"
+        let xlsxURL = base.appendingPathComponent(xlsxName)
+        try officeXLSXFixture().write(to: xlsxURL, options: .withoutOverwriting)
+        let xlsxBytes = try Data(contentsOf: xlsxURL)
+        let part = "xl/worksheets/sheet1.xml"
+        let xlsxItem = try ops.capture(xlsxName)
+        let xlsxPage = try ops.readOffice(xlsxItem)
+        guard xlsxPage.partial, xlsxPage.sheets.map(\.name) == ["Public"],
+              xlsxPage.fields.map(\.id) == [part + "|c|A1"] else {
+            return fail("xlsx.visible", xlsxPage.fields.map(\.id).joined(separator: ","))
+        }
+        let bookCopy = try ops.saveOfficeCopy(
+            xlsxItem, updates: [part + "|c|A1": "Updated", part + "|c|B4": "7"],
+            expectedRevision: xlsxPage.revision, suffix: "copy"
+        )
+        let bookValues = Dictionary(uniqueKeysWithValues: bookCopy.page.fields.map { ($0.id, $0.text) })
+        guard bookValues[part + "|c|A1"] == "Updated", bookValues[part + "|c|B4"] == "7",
+              try Data(contentsOf: xlsxURL) == xlsxBytes else { return fail("xlsx.copy") }
+        for hidden in [[part + "|c|C1": "x"], [part + "|c|A2": "x"], ["xl/worksheets/sheet2.xml|c|A1": "x"]] {
+            do {
+                _ = try ops.saveOfficeCopy(xlsxItem, updates: hidden, expectedRevision: xlsxPage.revision, suffix: "blocked")
+                return fail("xlsx.hiddenAccepted", hidden.keys.first ?? "")
+            } catch FloeMacOfficeError.invalidUpdate {}
+        }
+
+        // Pre-existing collision target is never overwritten.
+        let sentinelURL = base.appendingPathComponent("Sentinel.docx")
+        let sentinel = Data("keep existing".utf8)
+        try sentinel.write(to: sentinelURL)
+        let stem = (docxName as NSString).deletingPathExtension
+        let collisionURL = base.appendingPathComponent(stem + " blocked.docx")
+        try sentinel.write(to: collisionURL)
+        let afterCollision = try ops.saveOfficeCopy(
+            docxItem, updates: ["word/document.xml|p|1": "Third pass"],
+            expectedRevision: docxPage.revision, suffix: "blocked"
+        )
+        guard afterCollision.name == stem + " blocked 2.docx",
+              try Data(contentsOf: collisionURL) == sentinel else { return fail("collision.overwrote") }
+
+        // External in-place write and atomic replacement both reject stale copies.
+        let handle = try FileHandle(forWritingTo: xlsxURL)
+        handle.seekToEndOfFile()
+        handle.write(Data([0x0a]))
+        try handle.close()
+        do {
+            _ = try ops.saveOfficeCopy(xlsxItem, updates: [part + "|c|A1": "stale"],
+                                       expectedRevision: xlsxPage.revision, suffix: "stale")
+            return fail("conflict.inPlaceAccepted")
+        } catch FloeMacOfficeError.changedDocument {}
+        let externalXLSX = try Data(contentsOf: xlsxURL)
+        try officeDOCXFixture(["External replacement"]).write(to: docxURL, options: .atomic)
+        let externalDOCX = try Data(contentsOf: docxURL)
+        do {
+            _ = try ops.saveOfficeCopy(docxItem, updates: ["word/document.xml|p|0": "stale"],
+                                       expectedRevision: docxPage.revision, suffix: "stale")
+            return fail("conflict.replaceAccepted")
+        } catch FloeMacOfficeError.changedDocument {}
+        guard try Data(contentsOf: xlsxURL) == externalXLSX,
+              try Data(contentsOf: docxURL) == externalDOCX else { return fail("conflict.overwroteExternal") }
+
+        // Symlinks and multiply-linked files are refused before staging.
+        let linkURL = base.appendingPathComponent("Linked.docx")
+        try fm.createSymbolicLink(at: linkURL, withDestinationURL: docxURL)
+        let hardURL = base.appendingPathComponent("Hard.docx")
+        try fm.linkItem(at: first.url, to: hardURL)
+        guard (try? ops.capture("Linked.docx")) == nil, (try? ops.capture("Hard.docx")) == nil else {
+            return fail("boundary.linksAccepted")
+        }
+        let residue = try fm.contentsOfDirectory(atPath: base.path).filter { $0.hasPrefix(".floe-office-") }
+        guard residue.isEmpty else { return fail("staging.residue", residue.joined(separator: ",")) }
+        return true
+    }
+
     static func verify(in root: URL) async -> Bool {
         await Task.detached(priority: .userInitiated) {
             func fail(_ error: Error? = nil, line: Int = #line) -> Bool {
@@ -587,6 +1031,7 @@ enum MacWorkspaceFileOperationsSmoke {
                 let ops = try MacWorkspaceFileOperations(root: base, directory: base, managedConversationsRoot: nil)
                 guard try verifyTransfers(in: base) else { return fail() }
                 guard try verifyBatchTrash(in: base) else { return fail() }
+                guard try verifyOfficeCopies(in: base) else { return fail() }
                 try ops.createFolder("Input")
                 try ops.createFolder("Other")
                 do { try ops.createFolder("Input"); return fail() } catch {}

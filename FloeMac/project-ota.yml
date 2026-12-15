@@ -62,6 +62,7 @@ targets:
       - path: ../FloeAgent/FloeApp/Chat/ThreadTranscriptRows.swift
       - path: ../FloeAgent/FloeApp/Chat/ThreadTimeline.swift
       - path: ../FloeAgent/FloeApp/Chat/ThreadSharedNotices.swift
+      - path: ../FloeAgent/FloeApp/Workspace/NativeFileDiff.swift
       - path: ../FloeAgent/FloeApp/Chat/ThreadHistoryPaging.swift
       - path: ../FloeAgent/FloeApp/Chat/TaskHistoryPresentation.swift
       - path: ../FloeAgent/FloeApp/Chat/RunStateLocalizer.swift

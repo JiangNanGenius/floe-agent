@@ -26,6 +26,11 @@ import Foundation
 import FoundationXML
 #endif
 import FloeCore
+// The host target links the `FloeMacSelfCore` product, which already vendors
+// the exact upstream `FloeDocuments` module (see `Package.swift`). Re-export
+// that single module here so Mac surfaces share one `OfficeDocumentService`
+// without adding a second package product or dependency.
+@_exported import FloeDocuments
 #if canImport(PDFKit)
 import PDFKit
 #endif
@@ -631,5 +636,278 @@ public enum FloeMacDocumentText {
             if namespaceURI == documentWordNamespace { return true }
             return namespaceURI == nil
         }
+    }
+}
+
+// MARK: - Visible Office body projection & verified editable copies (iPad 425 parity)
+
+/// Fail-closed reasons for the visible Office projection and editable-copy
+/// write. `code` is a stable, content-free label for host diagnostics.
+public enum FloeMacOfficeError: String, Error, Sendable, Hashable {
+    /// Only `.docx`, `.xlsx` and `.pptx` are handled by `OfficeDocumentService`.
+    case unsupportedFormat
+    /// The on-disk package no longer matches the inspected SHA-256 revision.
+    case changedDocument
+    /// An update named an unknown/hidden field, a duplicate field existed, or
+    /// no effective change was requested.
+    case invalidUpdate
+    /// The visible projection contains no readable text.
+    case noReadableText
+    /// The requested body-text budget was non-positive or too small.
+    case limitExceeded
+    /// The saved copy did not reopen with the exact requested visible edits.
+    case verificationFailed
+
+    public var code: String { rawValue }
+}
+
+/// One visible worksheet tab surfaced by the projection.
+public struct FloeMacOfficeSheet: Sendable, Equatable, Identifiable {
+    public let name: String
+    public let part: String
+
+    public init(name: String, part: String) {
+        self.name = name
+        self.part = part
+    }
+
+    public var id: String { part }
+}
+
+/// Bounded hidden row/column layout of one visible worksheet, aligned with
+/// iPad 425 `StudioOfficePage.VisibleSheet`.
+public struct FloeMacOfficeVisibleSheet: Sendable, Equatable {
+    public let rows: Set<Int>
+    public let columns: IndexSet
+
+    public init(_ sheet: OfficeWorkbookSheetPreview) {
+        rows = Set(sheet.hiddenRows)
+        var hidden = IndexSet()
+        for span in sheet.hiddenColumnSpans where (1...16_384).contains(span.first) && span.last >= span.first {
+            hidden.insert(integersIn: span.first...min(span.last, 16_384))
+        }
+        columns = hidden
+    }
+
+    public func contains(_ reference: String) -> Bool {
+        guard let position = FloeMacOfficeProjection.canonicalCellPosition(reference),
+              position.column <= 16_384, position.row <= 1_048_576 else { return false }
+        return !columns.contains(position.column) && !rows.contains(position.row)
+    }
+}
+
+/// A projection of the saved OOXML package, aligned with iPad 425
+/// `StudioOfficePage` (`PersonalOfficeDocument.swift`): only saved, visible
+/// cells/paragraphs/slides are surfaced, and only those fields (plus new
+/// visible worksheet cells for workbooks) may be written into a new copy.
+public struct FloeMacOfficePage: Sendable, Equatable {
+    public let format: String
+    public let fileName: String
+    public let revision: String
+    public let fields: [OfficeEditableField]
+    public let sheets: [FloeMacOfficeSheet]
+    public let visibleSheets: [String: FloeMacOfficeVisibleSheet]
+    public let savedOnly: Bool
+    public let partial: Bool
+
+    public init(
+        format: String,
+        fileName: String,
+        revision: String,
+        fields: [OfficeEditableField],
+        sheets: [FloeMacOfficeSheet],
+        visibleSheets: [String: FloeMacOfficeVisibleSheet] = [:],
+        savedOnly: Bool = true,
+        partial: Bool
+    ) {
+        self.format = format
+        self.fileName = fileName
+        self.revision = revision
+        self.fields = fields
+        self.sheets = sheets
+        self.visibleSheets = visibleSheets
+        self.savedOnly = savedOnly
+        self.partial = partial
+    }
+
+    /// True when `reference` addresses a cell inside `A1...XFD1048576` that is
+    /// not hidden on the visible worksheet `part` (used before creating a cell).
+    public func allowsCell(_ reference: String, inSheet part: String) -> Bool {
+        visibleSheets[part]?.contains(reference) == true
+    }
+
+    /// Keeps only entries whose text differs from the saved visible fields
+    /// (a key absent from `fields` is a proposed new visible workbook cell).
+    public func changedUpdates(_ values: [String: String]) -> [String: String] {
+        let saved = Dictionary(uniqueKeysWithValues: fields.map { ($0.id, $0.text) })
+        return values.filter { key, value in
+            guard let existing = saved[key] else { return !value.isEmpty }
+            return existing != value
+        }
+    }
+
+    /// Bounded plain-text body of the visible projection, joined in document
+    /// order. Like `FloeMacDocumentText.extract`, an over-budget body throws
+    /// `limitExceeded` rather than silently truncating.
+    public func bodyText(limit: Int) throws -> String {
+        guard limit > 0 else { throw FloeMacOfficeError.limitExceeded }
+        var parts: [String] = []
+        var characters = 0
+        for field in fields {
+            let value = field.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !value.isEmpty else { continue }
+            let added = value.count + (parts.isEmpty ? 0 : 1)
+            guard added <= limit - characters else { throw FloeMacOfficeError.limitExceeded }
+            characters += added
+            parts.append(value)
+        }
+        guard !parts.isEmpty else { throw FloeMacOfficeError.noReadableText }
+        return parts.joined(separator: "\n")
+    }
+}
+
+/// Pure projection and verified-copy writer over `FloeDocuments.OfficeDocumentService`.
+/// It never mutates the source package in place: callers stage the source and
+/// destination inside their own pinned workspace boundary and publish the
+/// verified output under a fresh, non-existing name.
+public enum FloeMacOfficeProjection {
+    public static func inspect(url: URL, updates: [String: String] = [:]) throws -> FloeMacOfficePage {
+        guard let kind = OfficeDocumentKind(url: url) else {
+            throw FloeMacOfficeError.unsupportedFormat
+        }
+        let snapshot = try OfficeDocumentService.inspect(url: url)
+        guard snapshot.kind == kind else { throw FloeMacOfficeError.unsupportedFormat }
+        return try project(snapshot, fileName: url.lastPathComponent, updates: updates)
+    }
+
+    /// Mirrors iPad 425 `StudioOfficePage.project` field-for-field:
+    /// * workbooks surface only cells of visible sheets whose hidden row and
+    ///   column layout is complete, excluding hidden rows/columns and anything
+    ///   outside `A1...XFD1048576`;
+    /// * presentations surface slide shapes (`Slide N`), never speaker notes;
+    /// * Word documents surface body, header and footer paragraphs;
+    /// * updates may only address surfaced fields, or (for workbooks) create a
+    ///   new cell inside a visible worksheet; unresolved or truncated workbook
+    ///   metadata fails closed to an empty/partial projection.
+    public static func project(
+        _ snapshot: OfficeDocumentSnapshot,
+        fileName: String,
+        updates: [String: String] = [:]
+    ) throws -> FloeMacOfficePage {
+        guard let revision = snapshot.sha256 else { throw FloeMacOfficeError.changedDocument }
+        var sheets: [FloeMacOfficeSheet] = []
+        var visible: [String: FloeMacOfficeVisibleSheet] = [:]
+        for sheet in snapshot.workbookPreview?.sheets ?? [] where sheet.visibility == .visible
+            && !sheet.hiddenRowsTruncated && !sheet.hiddenColumnsTruncated {
+            sheets.append(FloeMacOfficeSheet(name: sheet.name, part: sheet.target))
+            visible[sheet.target] = FloeMacOfficeVisibleSheet(sheet)
+        }
+        func visibleCell(_ id: String) -> Bool {
+            let parts = id.components(separatedBy: "|c|")
+            return parts.count == 2 && visible[parts[0]]?.contains(parts[1]) == true
+        }
+        let fields = snapshot.fields.filter {
+            switch snapshot.kind {
+            case .workbook: return visibleCell($0.id)
+            case .presentation:
+                let parts = $0.id.components(separatedBy: "|p|")
+                return $0.section.hasPrefix("Slide ") && parts.count == 2
+                    && parts[0].hasPrefix("ppt/slides/slide") && parts[0].hasSuffix(".xml")
+                    && !parts[0].contains("/_rels/")
+            case .word: return true
+            }
+        }
+        let ids = Set(fields.map(\.id))
+        guard Set(snapshot.fields.map(\.id)).count == snapshot.fields.count,
+              updates.keys.allSatisfy({ ids.contains($0) || (snapshot.kind == .workbook && visibleCell($0)) })
+        else { throw FloeMacOfficeError.invalidUpdate }
+        return FloeMacOfficePage(
+            format: snapshot.kind.rawValue,
+            fileName: fileName,
+            revision: revision,
+            fields: fields,
+            sheets: sheets,
+            visibleSheets: visible,
+            partial: fields.count != snapshot.fields.count
+                || snapshot.fields.count >= 20_000
+                || snapshot.workbookPreview?.fieldsTruncated == true
+                || (snapshot.kind == .workbook && snapshot.workbookPreview?.sheets.count != sheets.count)
+        )
+    }
+
+    /// Parses a canonical A1 reference (`A1...XFD1048576`, uppercase letters,
+    /// no leading zero in the row) into a 1-based `(column, row)` position.
+    public static func canonicalCellPosition(_ reference: String) -> (column: Int, row: Int)? {
+        let bytes = reference.utf8
+        guard bytes.count >= 2, bytes.count <= 10 else { return nil }
+        var column = 0
+        var row = 0
+        var readingColumn = true
+        var letterCount = 0
+        var digitCount = 0
+        for byte in bytes {
+            if readingColumn, byte >= 65, byte <= 90 {
+                column = column * 26 + Int(byte - 64)
+                letterCount += 1
+                guard letterCount <= 3, column <= 16_384 else { return nil }
+            } else if byte >= 48, byte <= 57 {
+                if readingColumn {
+                    // The first row digit must be 1...9 (no leading zero).
+                    guard letterCount >= 1, byte >= 49 else { return nil }
+                    readingColumn = false
+                }
+                row = row * 10 + Int(byte - 48)
+                digitCount += 1
+                guard digitCount <= 7, row <= 1_048_576 else { return nil }
+            } else {
+                return nil
+            }
+        }
+        guard letterCount >= 1, digitCount >= 1 else { return nil }
+        return (column, row)
+    }
+
+    /// Applies `updates` to `sourceURL` and writes a separate OOXML package at
+    /// `outputURL` through `OfficeDocumentService.update`, then reopens the
+    /// copy and proves every requested edit (and every untouched visible field)
+    /// survived. `outputURL` must differ from `sourceURL`; a stale
+    /// `expectedSHA256` or a no-op edit fails closed before anything is saved.
+    @discardableResult
+    public static func writeVerifiedCopy(
+        sourceURL: URL,
+        outputURL: URL,
+        fileName: String,
+        updates: [String: String],
+        expectedSHA256: String
+    ) throws -> FloeMacOfficePage {
+        guard sourceURL.standardizedFileURL != outputURL.standardizedFileURL else {
+            throw FloeMacOfficeError.invalidUpdate
+        }
+        let before = try inspect(url: sourceURL, updates: updates)
+        guard before.revision == expectedSHA256.lowercased() else {
+            throw FloeMacOfficeError.changedDocument
+        }
+        let effective = before.changedUpdates(updates)
+        guard !effective.isEmpty else { throw FloeMacOfficeError.invalidUpdate }
+        let updated = try OfficeDocumentService.update(
+            sourceURL: sourceURL,
+            outputURL: outputURL,
+            updates: effective,
+            expectedSHA256: before.revision,
+            allowsWorkbookCellCreation: true
+        )
+        guard let revision = updated.sha256, revision != before.revision else {
+            throw FloeMacOfficeError.verificationFailed
+        }
+        let reopened = try inspect(url: outputURL)
+        guard reopened.revision == revision else { throw FloeMacOfficeError.verificationFailed }
+        let values = Dictionary(uniqueKeysWithValues: reopened.fields.map { ($0.id, $0.text) })
+        guard effective.allSatisfy({ values[$0.key] == $0.value }) else {
+            throw FloeMacOfficeError.verificationFailed
+        }
+        for field in before.fields where effective[field.id] == nil {
+            guard values[field.id] == field.text else { throw FloeMacOfficeError.verificationFailed }
+        }
+        return reopened
     }
 }

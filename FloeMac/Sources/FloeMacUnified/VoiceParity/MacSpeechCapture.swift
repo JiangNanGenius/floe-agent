@@ -187,6 +187,9 @@ final class MacVoiceSpeaker: NSObject, MacVoiceSpeaking, AVSpeechSynthesizerDele
         }
     }
 
+    func pauseReading() -> Bool { synthesizer.pauseSpeaking(at: .immediate) }
+    func resumeReading() -> Bool { synthesizer.continueSpeaking() }
+
     func stop() {
         if let current {
             complete(current, played: false)

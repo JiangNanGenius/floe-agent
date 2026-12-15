@@ -268,6 +268,7 @@
 		F21CC6C7E16968DC03213B36 /* MacTaskBrowserTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = 669B786D6D35566FCD22E7B4 /* MacTaskBrowserTools.swift */; };
 		F224AD6F19923D09F0BF940C /* HostAgentWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6E34BC84B83E7DD68E5682A /* HostAgentWorkspaceView.swift */; };
 		F235B548655B447E14BF1B8B /* ThreadHistoryPaging.swift in Sources */ = {isa = PBXBuildFile; fileRef = 445ABD56681B8149B76EB858 /* ThreadHistoryPaging.swift */; };
+		93BCBD0C6654AAAF6CBE9A08 /* NativeFileDiff.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3BCE164E2400FB781C0BA771 /* NativeFileDiff.swift */; };
 		F3742B052E806F08DB8D7AE0 /* UserBridgeGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B5842C4847706B398C095FA /* UserBridgeGuard.swift */; };
 		F5CB1BBC77A555F246B12BDC /* MacPeerWorkbenchSmoke.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7644F1A13069BDF389F962AF /* MacPeerWorkbenchSmoke.swift */; };
 		F67247961D607026366C8EDC /* BridgeUpdateActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = A648F3F1CF8B3B738DE0A119 /* BridgeUpdateActivity.swift */; };
@@ -375,6 +376,7 @@
 		413742E7CECCE8B7E964FD66 /* MacTimelineEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacTimelineEditorView.swift; sourceTree = "<group>"; };
 		420ACB7044421B3F884B3EFE /* MacMediaEditing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacMediaEditing.swift; sourceTree = "<group>"; };
 		445ABD56681B8149B76EB858 /* ThreadHistoryPaging.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThreadHistoryPaging.swift; sourceTree = "<group>"; };
+		3BCE164E2400FB781C0BA771 /* NativeFileDiff.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../Workspace/NativeFileDiff.swift; sourceTree = "<group>"; };
 		45203AA9C8C43FB6E4EC317B /* ThreadTimeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThreadTimeline.swift; sourceTree = "<group>"; };
 		4544A92F672EE32C0BDCE69F /* MacCanvasEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacCanvasEditor.swift; sourceTree = "<group>"; };
 		462FAB73649DB879B1191C80 /* MacPublicWebFetch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacPublicWebFetch.swift; sourceTree = "<group>"; };
@@ -635,6 +637,7 @@
 				7D93D3A7CAE153165579E9EA /* ThreadEarlierActivityRow.swift */,
 				5DC1BA5D058F52C074D363C3 /* ThreadEventView.swift */,
 				445ABD56681B8149B76EB858 /* ThreadHistoryPaging.swift */,
+				3BCE164E2400FB781C0BA771 /* NativeFileDiff.swift */,
 				771B6D46A34CEEA8FAFECD69 /* ThreadPlanReview.swift */,
 				F5269EB675AE09ADB301AE81 /* ThreadSearchBar.swift */,
 				FED17442F84B7C2E2BCC09D3 /* ThreadSearchModel.swift */,
@@ -1622,6 +1625,7 @@
 				99ED4F404C1A94E9926B50BA /* ThreadEarlierActivityRow.swift in Sources */,
 				BE114A9EC4F5BA02CFA4DF02 /* ThreadEventView.swift in Sources */,
 				F235B548655B447E14BF1B8B /* ThreadHistoryPaging.swift in Sources */,
+				93BCBD0C6654AAAF6CBE9A08 /* NativeFileDiff.swift in Sources */,
 				A48E532C25C2FD895436CD74 /* ThreadPlanReview.swift in Sources */,
 				EE0AAE65E5526B4D81B71042 /* ThreadSearchBar.swift in Sources */,
 				089AEE38F7E548180F2F5A33 /* ThreadSearchModel.swift in Sources */,
