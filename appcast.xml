@@ -2,6 +2,17 @@
 <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
   <channel>
     <item>
+      <title>Floe Agent 1.11.36</title>
+      <pubDate>Tue, 15 Dec 2026 11:59:28 +0000</pubDate>
+      <link>https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.36</link>
+      <sparkle:version>66</sparkle:version>
+      <sparkle:shortVersionString>1.11.36</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+      <description>优化大段粘贴、流式回复、会话切换和后台索引。 Improved large pastes, streaming replies, conversation switching and background indexing.</description>
+      <enclosure url="https://github.com/JiangNanGenius/floe-agent/releases/download/floe-mac-v1.11.36/Floe-Agent-1.11.36.dmg" length="71075325" type="application/octet-stream" sparkle:edSignature="YoE/bcTYUx+geKg6m6aeMpF3dpRsCFjIzTJrT6ACljdJtr3xulfxmO6a7MKQYDaiXwXq28ltgijD+BOfmaQgAQ==" />
+    </item>
+    <item>
       <title>Floe Agent 1.11.35</title>
       <pubDate>Mon, 14 Dec 2026 03:07:35 +0000</pubDate>
       <link>https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.35</link>
