@@ -1,51 +1,51 @@
 [
   {
-    "tag_name": "android/v1.0.32",
+    "tag_name": "android/v1.0.33",
     "draft": false,
     "prerelease": false,
-    "body": "### 本次更新\n\n- 在「设置 → 执行环境 → 本地环境」选择任务，检查基础、开发、科学计算、多媒体和图形工具。可先查看缺少的软件与空间估算，再决定是否安装。\n- 增加处理器、内存、存储、图形、视频和计算能力诊断。无需打开 Linux 桌面。\n- 改善已配对设备重连。网络变化后可更新同一设备的配对地址，保留已有共享选择。\n- 手动升级后提示更新旧版 Linux 组件。GitHub 检查更新受限时可使用官方备用清单。\n- 修复切换任务后可能显示旧暂停记录的问题，减少长对话和设置页的重复渲染。\n\n### What's new\n\n- Choose a task in Settings → Execution environment → Local environment. Review packages and space estimates before installing essential, development, scientific, media and graphics tools.\n- Check CPU, memory, storage, graphics, video and compute capabilities without starting a Linux desktop.\n- Reconnect paired devices and refresh the address for the same device without losing sharing choices.\n- Detect an outdated Linux component after a manual upgrade and use a backup release listing when the GitHub API is unavailable.\n- Isolate paused tasks when switching conversations and reduce rendering work in settings and long threads.\n\n### 连接提示 / Connection tip\n\n重启后，如果另一台设备无法直连，请先在 Android 的「设置 → 设备同步」中选择对端，点「查找共享会话」。对端网络地址已变更时，先用同一设备的新配对信息刷新地址。\n\nIf a peer cannot reach Android after a restart, select it in Settings → Device Sync on Android and choose Find shared conversations. If the peer changed networks, refresh its address using the same device’s latest pairing information first.\n\n### 安装与更新 / Install and update\n\n适用于 Android 9 及以上的 ARM64 设备。\n\nFor ARM64 devices running Android 9 or later.\n\n从匹配的 1.0.31 公开版可增量更新。其他版本可下载完整 APK 覆盖安装。\n\nDelta updates apply to the matching public 1.0.31 APK. Use the Full APK for other versions.\n\n- Full APK SHA-256 `afb7a9b4836b81b06d9dcb775e91447e510592e264525ac4c7fac221f88bf65a`\n- [Exact source](https://github.com/JiangNanGenius/floe-agent/tree/590120e9a7b0eea7292ee9004c711a40c4b3452b) · [License](https://github.com/JiangNanGenius/floe-agent/blob/590120e9a7b0eea7292ee9004c711a40c4b3452b/LICENSE)\n",
+    "body": "## Android 1.0.33\n\n- 在「设置 → 执行环境 → 本地环境 → 工具组与性能诊断」切换软件源。可沿用环境配置，或选用 Debian 官方、中科大、清华、阿里云。选择仅用于 Floe 工具组，保留终端原有配置和 Debian 签名校验。\n- 软件源响应慢时显示等待时间和处理建议。切换后请重新查看安装方案，再确认下载和安装。\n- 开启设备同步后，启动应用或网络恢复时会尝试重新连接已配对设备。恢复连接不会自动导入会话或扩大共享范围。\n\n## English\n\n- Choose the existing environment, Debian, USTC, Tsinghua University or Alibaba Cloud in Settings → Execution environment → Local environment → Tool groups & diagnostics. The choice applies to Floe tool groups only. Terminal settings and Debian signature checks are preserved.\n- See elapsed time and recovery guidance when a repository is slow. Review the installation plan again after changing sources.\n- When Device Sync is enabled, Floe tries to reconnect to paired devices on launch and after network recovery. Reconnecting does not import conversations or change sharing permissions.\n\n### 安装与更新 / Install and update\n\n适用于 Android 9 及以上的 ARM64 设备。\n\nFor ARM64 devices running Android 9 or later.\n\n从匹配的 1.0.32 公开版可增量更新。其他版本可下载完整 APK 覆盖安装。\n\nDelta updates apply to the matching public 1.0.32 APK. Use the Full APK for other versions.\n\n- Full APK SHA-256 `c33aae1305a93fdbbbdfe29f943e28ad9362d114880c3057a951adddfdf0d3a2`\n- [Exact source](https://github.com/JiangNanGenius/floe-agent/tree/3f5f238eb2afd4c446224eda0914c7c99672884d) · [License](https://github.com/JiangNanGenius/floe-agent/blob/3f5f238eb2afd4c446224eda0914c7c99672884d/LICENSE)\n",
     "assets": [
       {
-        "name": "Floe-Android-1.0.32-from-1.0.31.delta",
-        "size": 62107059,
-        "url": "https://api.github.com/repos/JiangNanGenius/floe-agent/releases/assets/877287600",
-        "browser_download_url": "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v1.0.32/Floe-Android-1.0.32-from-1.0.31.delta"
+        "name": "Floe-Android-1.0.33-from-1.0.32.delta",
+        "size": 35283204,
+        "url": "https://api.github.com/repos/JiangNanGenius/floe-agent/releases/assets/884785494",
+        "browser_download_url": "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v1.0.33/Floe-Android-1.0.33-from-1.0.32.delta"
       },
       {
-        "name": "Floe-Android-1.0.32-full-arm64-v8a.apk",
-        "size": 189468682,
-        "url": "https://api.github.com/repos/JiangNanGenius/floe-agent/releases/assets/877287605",
-        "browser_download_url": "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v1.0.32/Floe-Android-1.0.32-full-arm64-v8a.apk"
+        "name": "Floe-Android-1.0.33-full-arm64-v8a.apk",
+        "size": 189538814,
+        "url": "https://api.github.com/repos/JiangNanGenius/floe-agent/releases/assets/884853529",
+        "browser_download_url": "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v1.0.33/Floe-Android-1.0.33-full-arm64-v8a.apk"
       },
       {
-        "name": "Floe-CAD-Preview-1.0.32-full-arm64-v8a.component",
+        "name": "Floe-CAD-Preview-1.0.33-full-arm64-v8a.component",
         "size": 10649569,
-        "url": "https://api.github.com/repos/JiangNanGenius/floe-agent/releases/assets/877287606",
-        "browser_download_url": "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v1.0.32/Floe-CAD-Preview-1.0.32-full-arm64-v8a.component"
+        "url": "https://api.github.com/repos/JiangNanGenius/floe-agent/releases/assets/884785506",
+        "browser_download_url": "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v1.0.33/Floe-CAD-Preview-1.0.33-full-arm64-v8a.component"
       },
       {
-        "name": "Floe-Office-Preview-1.0.32-full-arm64-v8a.component",
-        "size": 115007356,
-        "url": "https://api.github.com/repos/JiangNanGenius/floe-agent/releases/assets/877287579",
-        "browser_download_url": "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v1.0.32/Floe-Office-Preview-1.0.32-full-arm64-v8a.component"
+        "name": "Floe-Office-Preview-1.0.33-full-arm64-v8a.component",
+        "size": 115007352,
+        "url": "https://api.github.com/repos/JiangNanGenius/floe-agent/releases/assets/884866444",
+        "browser_download_url": "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v1.0.33/Floe-Office-Preview-1.0.33-full-arm64-v8a.component"
       },
       {
         "name": "SHA256SUMS",
         "size": 643,
-        "url": "https://api.github.com/repos/JiangNanGenius/floe-agent/releases/assets/877287604",
-        "browser_download_url": "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v1.0.32/SHA256SUMS"
+        "url": "https://api.github.com/repos/JiangNanGenius/floe-agent/releases/assets/884785508",
+        "browser_download_url": "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v1.0.33/SHA256SUMS"
       },
       {
-        "name": "floe-android-corresponding-source-1.0.32.tar.gz",
-        "size": 3614383,
-        "url": "https://api.github.com/repos/JiangNanGenius/floe-agent/releases/assets/877287797",
-        "browser_download_url": "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v1.0.32/floe-android-corresponding-source-1.0.32.tar.gz"
+        "name": "floe-android-corresponding-source-1.0.33.tar.gz",
+        "size": 3614356,
+        "url": "https://api.github.com/repos/JiangNanGenius/floe-agent/releases/assets/884785726",
+        "browser_download_url": "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v1.0.33/floe-android-corresponding-source-1.0.33.tar.gz"
       },
       {
         "name": "update-delta-v1.json",
         "size": 1010,
-        "url": "https://api.github.com/repos/JiangNanGenius/floe-agent/releases/assets/877288162",
-        "browser_download_url": "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v1.0.32/update-delta-v1.json"
+        "url": "https://api.github.com/repos/JiangNanGenius/floe-agent/releases/assets/884791191",
+        "browser_download_url": "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v1.0.33/update-delta-v1.json"
       }
     ]
   }
