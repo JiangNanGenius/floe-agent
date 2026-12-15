@@ -169,6 +169,10 @@ class IdeExternalRefreshTest {
 
         override fun sendCommand(command: IdeCommandRequest) {
             when (command) {
+                is IdeCommandRequest.ExpandTree -> reply(command.requestId, null,
+                    IdeReplyOutcome.Executed(IdeCommandPayload(IdeCommandPayload.Kind.TREE_CHILDREN,
+                        treeChildren = com.floe.android.feature.ide.api.IdeTreeChildrenEvent(
+                            owner, command.parentRelativePath, command.requestGeneration, emptyList()))))
                 is IdeCommandRequest.OpenFile -> {
                     val doc = openDocument(command.relativePath)
                     reply(command.requestId, null, IdeReplyOutcome.Executed(
@@ -352,7 +356,9 @@ class IdeExternalRefreshTest {
 
         f.presenter.resolveConflict(IdeConflictChoice.USE_REMOTE, "base-theirs")
         assertNull(f.presenter.state.value.conflict)
-        assertEquals("base-theirs", f.presenter.state.value.mirrorText)
+        // USE_REMOTE closes the old tab and opens the latest file on disk.
+        assertEquals("base-theirs-2", f.presenter.state.value.mirrorText)
+        assertEquals("base-theirs", conflict.remoteText)
         assertFalse(f.presenter.state.value.dirtyLocal)
     }
 
@@ -381,7 +387,9 @@ class IdeExternalRefreshTest {
         assertTrue(f.presenter.state.value.hasRejectedEdits)
 
         f.presenter.restoreRejectedEdits()
-        assertEquals("external!", f.presenter.state.value.mirrorText)
+        // Restore the exact saved draft. Replaying an offset onto a changed base would corrupt it.
+        assertEquals("base!", f.presenter.state.value.mirrorText)
+        assertEquals("external", f.presenter.state.value.snapshot?.text)
         assertFalse(f.presenter.state.value.externalEditsPreserved)
         assertFalse(f.presenter.state.value.hasRejectedEdits)
     }

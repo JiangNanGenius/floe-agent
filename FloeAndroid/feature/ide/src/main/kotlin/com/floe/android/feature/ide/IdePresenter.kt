@@ -1520,6 +1520,9 @@ public class IdePresenter(
         if (!doc.mirrorReady || doc.pending.isNotEmpty() || doc.pendingAdoption != null || doc.composing) return false
         if (current.revision != snapshot.revision || current.generation != snapshot.generation) return false
         if (snapshot.text != null && snapshot.text != current.text) return false
+        // A failed edit can leave the mirror ahead of this exact revision.
+        // Re-establish the confirmed buffer before accepting a second branch.
+        if (doc.rejectedText != null && current.text?.contentEquals(doc.mirror) != true) return false
         doc.snapshot = snapshot.copy(text = current.text, contentRef = current.contentRef)
         return true
     }
