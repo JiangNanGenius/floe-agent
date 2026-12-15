@@ -158,6 +158,7 @@ internal class DevicePeerPathRecovery(
     }
 
     private suspend fun runLoop(gen: Long, jobId: Long, firstDelayMillis: Long) {
+        val loopContext = currentCoroutineContext()
         var nextDelay = firstDelayMillis
         var retryIndex = 0
         try {
@@ -165,7 +166,7 @@ internal class DevicePeerPathRecovery(
                 if (nextDelay > 0) delay(nextDelay)
                 val batchTargets: List<FloeDeviceLinkAddress>
                 synchronized(lock) {
-                    if (generation != gen || !currentCoroutineContext().isActive) return
+                    if (generation != gen || !loopContext.isActive) return
                     pendingFullPass = false
                 }
                 val snapshot = try {
@@ -176,7 +177,7 @@ internal class DevicePeerPathRecovery(
                     emptyList()
                 }
                 synchronized(lock) {
-                    if (generation != gen || !currentCoroutineContext().isActive) return
+                    if (generation != gen || !loopContext.isActive) return
                     batchTargets = snapshot.filter { address ->
                         val id = address.endpointId
                         id !in inFlight && (recoveredAt[id] ?: Long.MIN_VALUE) < triggerSequence
@@ -185,7 +186,7 @@ internal class DevicePeerPathRecovery(
                 val batch = probeAll(gen, batchTargets)
                 var willRetry: Boolean
                 synchronized(lock) {
-                    if (generation != gen || !currentCoroutineContext().isActive) return
+                    if (generation != gen || !loopContext.isActive) return
                     willRetry = when {
                         pendingFullPass -> {
                             nextDelay = debounceMillis

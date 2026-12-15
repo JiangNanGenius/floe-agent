@@ -239,7 +239,7 @@ internal class DeviceHistorySyncHost(
             ) {
                 throw CancellationException("Device sync generation retired")
             }
-            if (!config.enabled) {
+            if (config?.enabled != true) {
                 throw CancellationException("Device sync disabled")
             }
             // Never fall back to the pass snapshot when the peer was removed
