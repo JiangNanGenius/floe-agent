@@ -466,4 +466,5 @@
     <string name="media_r2_export_source_fps_hint">导出帧率不能高于素材帧率。</string>
     <string name="media_r2_source_format_title">素材与设置不兼容</string>
     <string name="media_r2_source_format_body">请尝试降低导出帧率、调整格式，或更换素材。</string>
+    <string name="media_r2_stale_export">这是历史导出。请重新导出后再保存或分享当前版本。</string>
 </resources>

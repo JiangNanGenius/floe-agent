@@ -8,8 +8,11 @@
     <string name="meeting_exchange_share_chooser">分享会议</string>
     <string name="meeting_exchange_share_opened">分享面板已打开。选择应用后才会发送内容。</string>
     <string name="meeting_exchange_saved">会议已导出。</string>
+    <string name="meeting_exchange_saved_file">Word 文档已保存：%1$s</string>
 
     <string name="meeting_exchange_error_not_found">此会议已不可用。</string>
+    <string name="meeting_exchange_error_no_notes">此会议还没有已保存的笔记可导出，请先保存笔记。</string>
+    <string name="meeting_exchange_error_revision_changed">保存前会议或笔记已更改，请核对最新笔记后重新导出。</string>
     <string name="meeting_exchange_error_read_failed">无法读取此会议，未导出任何内容。</string>
     <string name="meeting_exchange_error_identity_mismatch">会议数据与所选会议不一致，未导出任何内容。</string>
     <string name="meeting_exchange_error_too_large">此会议过大，无法导出。</string>

@@ -68,6 +68,23 @@ class MediaEditorGallerySaveTest {
   assertNull(editor.gallerySave.jobID)
   scope.cancel()
  }
+ @Test fun earlierRevisionCannotBeDeliveredOrSavedToGallery() {
+  val queue = Queue()
+  val scope = CoroutineScope(SupervisorJob() + queue)
+  var calls = 0
+  val editor = controller(scope, MediaGallerySavePort { _, _, _ -> calls++; error("Stale export") })
+  val old = receipt().copy(binding = receipt().binding.copy(projectRevision = 1))
+  assertTrue(editor.isCurrentExport(receipt()))
+  assertFalse(editor.isCurrentExport(old))
+  editor.saveReceiptToGallery("job-old", old)
+  queue.drain()
+  assertEquals(0, calls)
+  assertEquals("staleExport", editor.gallerySave.failure?.code)
+  val result = kotlinx.coroutines.runBlocking { editor.deliverExport("job-old", old) }
+  assertEquals(com.floe.android.feature.workbench.ui.r2.WorkbenchExportDeliveryResult.Failed("staleExport"), result)
+  scope.cancel()
+ }
+
  @Test fun foreignReceiptNeverReachesGalleryAndFailureKeepsRequestedJob() {
   val queue = Queue()
   val scope = CoroutineScope(SupervisorJob() + queue)

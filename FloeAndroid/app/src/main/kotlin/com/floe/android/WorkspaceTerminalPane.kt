@@ -608,7 +608,8 @@ internal fun WorkspaceTerminalPane(
             val qualified = terminalReady
             if (snapshot?.phase?.isLive() == true && showLiveHint) {
                 FloeText(
-                    stringResource(R.string.workspace_terminal_sync_hint),
+                    if (tabs.count { it.isLive } > 1) stringResource(R.string.workspace_terminal_multi_sync_hint)
+                    else stringResource(R.string.workspace_terminal_sync_hint),
                     style = Floe.typography.metadata,
                     color = colors.secondaryLabel,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),

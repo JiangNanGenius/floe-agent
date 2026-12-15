@@ -78,13 +78,22 @@ class MeetingExchange(
     /**
      * Resolves exactly [meetingId] through the existing meeting store and
      * renders its persisted title, metadata, notes and current transcript.
-     * Empty notes/transcript are successful, explicit states; a missing or
-     * unreadable meeting is a typed failure. Nothing is written by this call.
+     * Empty notes/transcript are successful, explicit states unless
+     * [requireNotes] is set; a missing or unreadable meeting is a typed
+     * failure. When [expectedNotesRevision] is given, the persisted notes must
+     * still be at that revision. Nothing is written by this call.
      */
     suspend fun prepare(
         meetingId: String,
         format: MeetingExportFormat,
-    ): MeetingExportPreparationResult = exporter.prepare(meetingId, format)
+        expectedNotesRevision: Long? = null,
+        requireNotes: Boolean = false,
+    ): MeetingExportPreparationResult = exporter.prepare(
+        meetingId = meetingId,
+        format = format,
+        expectedNotesRevision = expectedNotesRevision,
+        requireNotes = requireNotes,
+    )
 
     /** Binds one prepared document to a new opaque picker request id. */
     fun documentRequest(document: MeetingExportDocument): MeetingDocumentRequest =
@@ -149,16 +158,28 @@ class MeetingExchange(
     )
 
     /**
-     * Writes the accepted snapshot to its user-selected URI. The destination
-     * must be empty, the write is streamed in chunks, and success requires an
-     * exact read-back. A partial/failed write returns a typed failure.
-     * Coroutine cancellation propagates after staging cleanup and is never a
-     * saved result.
+     * Writes the accepted snapshot to its user-selected URI. Immediately
+     * before opening the destination, the persisted meeting is re-read and its
+     * meeting and notes revisions must still match the prepared snapshot; a
+     * deletion or concurrent edit fails closed without touching the target.
+     * The destination must be empty, the write is streamed in chunks, and
+     * success requires an exact read-back. A partial/failed write returns a
+     * typed failure. Coroutine cancellation propagates after staging cleanup
+     * and is never a saved result.
      */
     suspend fun writeDocument(
         target: MeetingDocumentTarget,
         selectedMeetingId: String?,
     ): MeetingDocumentWriteResult = withContext(Dispatchers.IO) {
+        if (selectedMeetingId == null || selectedMeetingId != target.meetingId) {
+            return@withContext MeetingDocumentWriteResult.Failed(
+                MeetingExportFailure(MeetingExportFailureCode.MEETING_CHANGED),
+            )
+        }
+        val stale = exporter.revalidate(target.document)
+        if (stale != null) {
+            return@withContext MeetingDocumentWriteResult.Failed(stale)
+        }
         val uri = try {
             Uri.parse(target.uri)
         } catch (_: Exception) {
@@ -216,10 +237,28 @@ class MeetingExchange(
 
     fun savedMessage(): String = appContext.getString(R.string.meeting_exchange_saved)
 
+    /** Receipt for a verified save; [fileName] is the safe suggested name, never a URI. */
+    // One ephemeral read handle. UI state receives neither the picker URI nor document bytes.
+    private var reopen: (() -> Unit)? = null
+    private var readGeneration = 0L
+
+    internal fun bindReadback(uri: String, flags: Int, receipt: MeetingDocumentWriteResult.Written): (() -> Unit)? {
+        reopen = null
+        if (flags and Intent.FLAG_GRANT_READ_URI_PERMISSION == 0) return null
+        val app = appContext as? com.floe.android.FloeApplication ?: return null
+        val generation = ++readGeneration
+        reopen = { app.officePreviews.previewExport(uri, flags, receipt.sha256) }
+        return { if (generation == readGeneration) reopen?.invoke() }
+    }
+
+    fun savedFileMessage(fileName: String): String =
+        appContext.getString(R.string.meeting_exchange_saved_file, fileName)
+
     fun shareOpenedMessage(): String = appContext.getString(R.string.meeting_exchange_share_opened)
 
     /** Discards stale private staging copies; a recent in-flight write is retained. */
     override fun close() {
+        reopen = null
         stager.sweep()
     }
 }

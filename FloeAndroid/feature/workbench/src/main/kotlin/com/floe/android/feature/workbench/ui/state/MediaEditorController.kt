@@ -669,6 +669,13 @@ class MediaEditorController internal constructor(
             )
             return
         }
+        if (!isCurrentExport(receipt)) {
+            gallerySave = GallerySaveState(
+                jobID = jobID,
+                failure = MediaFailure(MediaFailureKind.REVISION_CONFLICT, "staleExport"),
+            )
+            return
+        }
         val job = r2?.exports?.job(jobID)
         if (job != null && !job.owner.matches(r2Context)) {
             gallerySave = GallerySaveState(
@@ -1445,10 +1452,16 @@ class MediaEditorController internal constructor(
         r2?.retryExport(jobID)
     }
 
+    fun isCurrentExport(receipt: com.floe.android.feature.workbench.MediaExportReceipt): Boolean =
+        !retired && !needsReload && receipt.binding.projectID == projectID &&
+            receipt.binding.projectRevision == revision
+
     suspend fun deliverExport(
         jobID: String,
         receipt: com.floe.android.feature.workbench.MediaExportReceipt,
-    ): WorkbenchExportDeliveryResult? = r2?.deliverExport(jobID, receipt)
+    ): WorkbenchExportDeliveryResult? =
+        if (isCurrentExport(receipt)) r2?.deliverExport(jobID, receipt)
+        else WorkbenchExportDeliveryResult.Failed("staleExport")
 
     fun clearExportFailure() {
         r2?.clearExportFailure()

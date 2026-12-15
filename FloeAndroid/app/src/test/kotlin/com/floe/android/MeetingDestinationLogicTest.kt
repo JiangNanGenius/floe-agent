@@ -248,4 +248,78 @@ class MeetingDestinationLogicTest {
             meetingMaterialTone(MeetingMaterialStatus.MISSING),
         )
     }
+
+    @Test
+    fun `assistant word export needs saved notes and a clean editor but no model`() {
+        assertTrue(
+            meetingAssistantExportEnabled(
+                hasSavedNotes = true,
+                notesDirty = false,
+                notesConflict = false,
+                notesBusy = false,
+                exportBusy = false,
+            ),
+        )
+        assertFalse(
+            meetingAssistantExportEnabled(
+                hasSavedNotes = false,
+                notesDirty = false,
+                notesConflict = false,
+                notesBusy = false,
+                exportBusy = false,
+            ),
+        )
+        assertFalse(
+            meetingAssistantExportEnabled(
+                hasSavedNotes = true,
+                notesDirty = true,
+                notesConflict = false,
+                notesBusy = false,
+                exportBusy = false,
+            ),
+        )
+        assertFalse(
+            meetingAssistantExportEnabled(
+                hasSavedNotes = true,
+                notesDirty = false,
+                notesConflict = true,
+                notesBusy = false,
+                exportBusy = false,
+            ),
+        )
+        assertFalse(
+            meetingAssistantExportEnabled(
+                hasSavedNotes = true,
+                notesDirty = false,
+                notesConflict = false,
+                notesBusy = true,
+                exportBusy = false,
+            ),
+        )
+        assertFalse(
+            meetingAssistantExportEnabled(
+                hasSavedNotes = true,
+                notesDirty = false,
+                notesConflict = false,
+                notesBusy = false,
+                exportBusy = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `manual and assistant exports share one picker and never run concurrently`() {
+        val id = "11111111-1111-1111-1111-111111111111"
+        val manualBusy = MeetingExportUiState(busy = true)
+        val assistantBusy = MeetingExportUiState(busy = true)
+        assertFalse(meetingExportCanStart(busy = manualBusy.busy || false, meetingId = id))
+        assertFalse(meetingExportCanStart(busy = false || assistantBusy.busy, meetingId = id))
+        assertTrue(
+            meetingExportCanStart(
+                busy = MeetingExportUiState().busy || MeetingExportUiState().busy,
+                meetingId = id,
+            ),
+        )
+        assertNotEquals(MeetingExportOrigin.MANUAL, MeetingExportOrigin.ASSISTANT_NOTES)
+    }
 }

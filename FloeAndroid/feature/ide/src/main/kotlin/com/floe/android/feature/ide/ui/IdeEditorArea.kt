@@ -99,7 +99,13 @@ internal fun IdeEditorArea(
                     }
                 }
             }
-            state.syncError?.let { message ->
+            val bannerMessage = state.syncError
+                ?: if (state.externalEditsPreserved && state.hasRejectedEdits) {
+                    stringResource(R.string.ide_external_edits_preserved)
+                } else {
+                    null
+                }
+            bannerMessage?.let { message ->
                 SyncBanner(
                     message = message,
                     canRestore = state.hasRejectedEdits,

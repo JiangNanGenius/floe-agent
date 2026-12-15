@@ -40,6 +40,7 @@ internal object MeetingExportTestFixtures {
         materials: List<MeetingMaterial> = emptyList(),
         recordings: List<MeetingMaterial> = materials.filter { it.kind == MeetingMaterialKind.RECORDING },
         imports: List<MeetingMaterial> = materials.filter { it.kind != MeetingMaterialKind.RECORDING },
+        notesRevision: Long = 0L,
         revision: Long = 1L,
         transcriptionRevision: Long = 0L,
     ): MeetingDetail = MeetingDetail(
@@ -48,7 +49,7 @@ internal object MeetingExportTestFixtures {
         createdAtMillis = createdAtMillis,
         updatedAtMillis = updatedAtMillis,
         notes = notes,
-        notesRevision = 0L,
+        notesRevision = notesRevision,
         revision = revision,
         transcription = MeetingTranscription(
             revision = transcriptionRevision,

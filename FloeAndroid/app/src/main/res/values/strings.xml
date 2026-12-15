@@ -712,4 +712,5 @@
     <string name="providers_probe_subscription_unavailable">The subscription model catalog is unavailable. Try again later.</string>
     <string name="providers_probe_credential">Enter the API key for these connection settings and try again.</string>
     <string name="providers_discovery_failed">Couldn\'t load models. Check the endpoint, API key and network, or add a model manually.</string>
+    <string name="workspace_terminal_multi_sync_hint">Changes are pending until the last terminal tab for this task closes.</string>
 </resources>

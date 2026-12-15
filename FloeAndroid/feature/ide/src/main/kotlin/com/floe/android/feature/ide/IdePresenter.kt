@@ -79,6 +79,9 @@ public class IdePresenter(
         var rejectedText: String? = null
         var recoveryId: String? = null
         var rejectedRecoveryId: String? = null
+        // Set when an external native adoption displaced unconfirmed local
+        // edits; cleared on explicit restore, recovery settlement or dismiss.
+        var externalTailDisplaced: Boolean = false
         // A second failed branch must not overwrite the first. Once an
         // older branch exists, input is fenced until explicit recovery.
         val olderRejected: LinkedHashMap<String, String> = LinkedHashMap()
@@ -247,6 +250,7 @@ public class IdePresenter(
                     if (doc.rejectedRecoveryId != projection.recoveryId || doc.rejectedText != projection.text) return@synchronized false
                     doc.rejectedText = null; doc.rejectedRecoveryId = null
                 }
+                if (doc.rejectedText == null && doc.olderRejected.isEmpty()) doc.externalTailDisplaced = false
                 if (doc.pending.isEmpty() && !doc.composing && doc.pendingAdoption == null) doc.snapshot?.let { adoptLocked(doc, it) }
             }
             IdeRecoverySource.PENDING -> {
@@ -365,6 +369,17 @@ public class IdePresenter(
                 if (snapshot.text != null && snapshot.text == doc.snapshot?.text) return
                 flushPendingLocked(doc)
                 saveRejectedTailLocked(doc, snapshot)
+            }
+            if (conflictState?.documentKey == snapshot.key) {
+                // An open conflict review owns this buffer until the user
+                // resolves or dismisses it; an external refresh never swaps
+                // the draft underneath the review.
+                _state.value = buildState()
+                return
+            }
+            if (adoptIfUnchangedLocked(doc, snapshot)) {
+                _state.value = buildState()
+                return
             }
             if (doc.composing && doc.key.documentId == activeDocumentId) {
                 doc.pendingAdoption = snapshot
@@ -547,6 +562,24 @@ public class IdePresenter(
         }
         expanded.forEach { parent -> sendTree(parent) }
         return true
+    }
+
+    /**
+     * Re-entry / foreground / assistant-writeback refresh: asks the host to
+     * re-read matching open documents from the native workspace authority
+     * ([relativePaths] == null checks every open tab), then coalesces the
+     * existing visible-tree re-read. Clean documents adopt their confirmed
+     * native revision; dirty drafts, in-flight IME composition and open
+     * conflict reviews stay intact, and tab order/focus are unchanged.
+     *
+     * @return true when the visible tree re-read was dispatched.
+     */
+    public fun refreshForExternalChanges(relativePaths: Set<String>? = null): Boolean {
+        synchronized(lock) {
+            if (released || !attached) return false
+        }
+        host.refreshOpenDocuments(relativePaths)
+        return refreshTreeForReentry()
     }
 
     public fun toggleTreeExpansion(relativePath: String) {
@@ -1167,6 +1200,7 @@ public class IdePresenter(
     public fun dismissSyncError() {
         synchronized(lock) {
             syncErrorMessage = null
+            docs[activeDocumentId]?.externalTailDisplaced = false
             _state.value = buildState()
         }
     }
@@ -1188,6 +1222,7 @@ public class IdePresenter(
             doc.mirror.setLength(0)
             doc.mirror.append(confirmed)
             doc.rejectedText = null
+            doc.externalTailDisplaced = false
             editorResetVersion++
             if (op != null) {
                 // Reentrant lock keeps selection/task changes from moving
@@ -1471,6 +1506,22 @@ public class IdePresenter(
         }
         doc.rejectedRecoveryId = null
         doc.rejectedText = desired
+        doc.externalTailDisplaced = true
+    }
+
+    /**
+     * A refresh or tab re-activation can confirm the EXACT revision already
+     * projected here. Adopt only dynamic host facts (capabilities) without
+     * calling [adoptLocked]: resetting an unchanged buffer would rewind the
+     * caret to a lagging native selection echo and discard Sora's projection.
+     */
+    private fun adoptIfUnchangedLocked(doc: Doc, snapshot: IdeDocumentSnapshot): Boolean {
+        val current = doc.snapshot ?: return false
+        if (!doc.mirrorReady || doc.pending.isNotEmpty() || doc.pendingAdoption != null || doc.composing) return false
+        if (current.revision != snapshot.revision || current.generation != snapshot.generation) return false
+        if (snapshot.text != null && snapshot.text != current.text) return false
+        doc.snapshot = snapshot.copy(text = current.text, contentRef = current.contentRef)
+        return true
     }
 
     /**
@@ -1573,14 +1624,18 @@ public class IdePresenter(
                 }
                 val target = docs.getOrPut(s.key.documentId) { Doc(s.key) }
                 if (target.pending.isNotEmpty()) {
-                    if (kind == CmdKind.OPEN && s.text != null && s.text == target.snapshot?.text) return
+                    if ((kind == CmdKind.OPEN || kind == CmdKind.ACTIVATE) &&
+                        s.text != null && s.text == target.snapshot?.text) return
                     // An explicit native action (undo/replace/resolve) owns
                     // its result, while edits typed during that action remain
                     // recoverable rather than disappearing on adoption.
                     flushPendingLocked(target)
                     saveRejectedTailLocked(target, s)
                 }
-                if (target.composing && s.key.documentId == activeDocumentId) {
+                if ((kind == CmdKind.OPEN || kind == CmdKind.ACTIVATE) && adoptIfUnchangedLocked(target, s)) {
+                    // Re-opening or activating an unchanged native revision
+                    // keeps the live buffer and local caret.
+                } else if (target.composing && s.key.documentId == activeDocumentId) {
                     target.pendingAdoption = s
                     target.pendingAdoptionAuthoritative = true
                 } else {
@@ -1749,6 +1804,7 @@ public class IdePresenter(
             saveInFlight = saveInFlight,
             syncError = syncErrorMessage,
             hasRejectedEdits = activeDoc?.rejectedText != null || activeDoc?.olderRejected?.isNotEmpty() == true,
+            externalEditsPreserved = activeDoc?.externalTailDisplaced == true,
             conflict = conflictState,
             find = IdeFindBarState(
                 open = findOpen,

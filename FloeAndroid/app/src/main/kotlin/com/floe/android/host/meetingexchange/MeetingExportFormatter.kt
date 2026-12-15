@@ -67,6 +67,7 @@ internal object MeetingExportFormatter {
         return MeetingExportDocument(
             meetingId = snapshot.meetingId,
             meetingRevision = snapshot.revision,
+            notesRevision = snapshot.notesRevision,
             title = title,
             format = format,
             suggestedFileName = fileName(title, snapshot.createdAtMillis, format, labels, zoneId),

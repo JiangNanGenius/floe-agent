@@ -272,6 +272,11 @@
     <string name="meeting_ui_assistant_kind_ask">Question</string>
     <string name="meeting_ui_assistant_kind_minutes">Minutes</string>
     <string name="meeting_ui_assistant_kind_todos">To-dos</string>
+    <string name="meeting_ui_assistant_export_label">Saved notes</string>
+    <string name="meeting_ui_assistant_export_word">Export Word</string>
+    <string name="meeting_ui_assistant_export_working">Exporting saved notes to Word…</string>
+    <string name="meeting_ui_assistant_export_unsaved_hint">Save or resolve your notes changes before exporting.</string>
+    <string name="meeting_ui_assistant_export_empty_hint">Save notes for this meeting before exporting them to Word.</string>
     <!-- Meeting export/share page actions. The host owns writing and sharing. -->
     <string name="meeting_ui_export_title">Export &amp; share</string>
     <string name="meeting_ui_export_body">Save this meeting’s details, notes and transcript as a file, or share them as plain text.</string>
@@ -286,4 +291,5 @@
     <string name="meeting_ui_export_request_lost">The export request was lost. Choose the meeting again and export.</string>
     <string name="meeting_ui_export_action_failed">The export could not start. Nothing was saved.</string>
     <string name="meeting_ui_export_share_action_failed">The share could not start. Nothing was sent.</string>
+    <string name="meeting_ui_open_saved_word">Open saved Word file</string>
 </resources>

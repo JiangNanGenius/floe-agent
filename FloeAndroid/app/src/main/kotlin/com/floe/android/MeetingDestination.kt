@@ -107,6 +107,9 @@ import com.floe.android.host.meetingassistant.MeetingAssistantAction
 import com.floe.android.host.meetingassistant.MeetingAssistantAvailability
 import com.floe.android.host.meetingassistant.MeetingAssistantEntry
 import com.floe.android.host.meetingassistant.MeetingAssistantEntryStatus
+import com.floe.android.host.meetingassistant.MeetingAssistantExportAdmission
+import com.floe.android.host.meetingassistant.MeetingAssistantExportBlock
+import com.floe.android.host.meetingassistant.MeetingAssistantExportPolicy
 import com.floe.android.host.meetingassistant.MeetingAssistantFailure
 import com.floe.android.host.meetingassistant.MeetingAssistantFailureCode
 import com.floe.android.host.meetingassistant.MeetingAssistantHost
@@ -310,11 +313,39 @@ internal fun MeetingDestination(
     }
     DisposableEffect(exchange) { onDispose { exchange.close() } }
     var exportUi by remember(selectedId) { mutableStateOf(MeetingExportUiState()) }
+    var assistantExportUi by remember(selectedId) { mutableStateOf(MeetingExportUiState()) }
     // Kept outside the meeting-keyed state until the picker returns: a late
-    // result must still be rejected visibly instead of adopting the newly
-    // selected meeting. The host checks identity again before any write.
-    var exportRequest by remember { mutableStateOf<MeetingDocumentRequest?>(null) }
+    // result is still checked against its origin meeting and surface instead
+    // of adopting the newly selected meeting. The host re-reads durable
+    // meeting and notes revisions again before any write.
+    var exportRequest by remember { mutableStateOf<PendingMeetingExport?>(null) }
     val currentSelectedMeetingId by rememberUpdatedState(selectedId)
+    val currentNotesDirty by rememberUpdatedState(notesState.dirty)
+    val currentNotesConflict by rememberUpdatedState(notesState.conflict)
+    val currentNotesBusy by rememberUpdatedState(notesBusy)
+    val anyExportBusy = exportUi.busy || assistantExportUi.busy || exportRequest != null
+
+    fun setExportBusy(origin: MeetingExportOrigin, busy: Boolean) {
+        if (origin == MeetingExportOrigin.ASSISTANT_NOTES) {
+            assistantExportUi = assistantExportUi.copy(busy = busy, error = null, notice = null)
+        } else {
+            exportUi = exportUi.copy(busy = busy, error = null, notice = null)
+        }
+    }
+
+    fun applyExportOutcome(
+        origin: MeetingExportOrigin,
+        meetingId: String,
+        outcome: MeetingExportUiState,
+    ) {
+        // A late result for another meeting never clears or overwrites the
+        // newly selected meeting's own export state.
+        if (!meetingExportBelongsToCurrentMeeting(currentSelectedMeetingId, meetingId)) return
+        when (origin) {
+            MeetingExportOrigin.MANUAL -> exportUi = outcome
+            MeetingExportOrigin.ASSISTANT_NOTES -> assistantExportUi = outcome
+        }
+    }
 
     // The raw system result Intent is passed through untouched so result.data
     // still carries the provider's returned flags; the host verifies the write
@@ -322,9 +353,9 @@ internal fun MeetingDestination(
     val documentLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
-        val request = exportRequest
+        val pending = exportRequest
         exportRequest = null
-        if (request == null) {
+        if (pending == null) {
             // A configuration/process recreation can drop the prepared
             // snapshot while the system picker is open. Never invent one from
             // whatever meeting is selected now.
@@ -335,6 +366,8 @@ internal fun MeetingDestination(
             }
             return@rememberLauncherForActivityResult
         }
+        val request = pending.request
+        val origin = pending.origin
         when (
             val accepted = exchange.acceptDocumentActivityResult(
                 request = request,
@@ -345,64 +378,85 @@ internal fun MeetingDestination(
         ) {
             is MeetingDocumentDestinationResult.Ready -> {
                 val target = accepted.target
-                exportUi = MeetingExportUiState(busy = true)
+                if (
+                    origin == MeetingExportOrigin.ASSISTANT_NOTES &&
+                    !MeetingAssistantExportPolicy.canCommitPickerResult(
+                        currentMeetingId = currentSelectedMeetingId,
+                        requestMeetingId = target.meetingId,
+                        notesDirty = currentNotesDirty,
+                        notesConflict = currentNotesConflict,
+                        notesBusy = currentNotesBusy,
+                    )
+                ) {
+                    applyExportOutcome(
+                        origin,
+                        target.meetingId,
+                        MeetingExportUiState(
+                            error = pageContext.getString(
+                                R.string.meeting_ui_assistant_export_unsaved_hint,
+                            ),
+                        ),
+                    )
+                    return@rememberLauncherForActivityResult
+                }
+                setExportBusy(origin, busy = true)
                 scope.launch {
                     try {
+                        // writeDocument re-reads durable storage and requires
+                        // the same meeting and notes revisions before opening
+                        // the chosen destination.
                         val written = exchange.writeDocument(target, currentSelectedMeetingId)
-                        if (
-                            meetingExportBelongsToCurrentMeeting(
-                                currentSelectedMeetingId,
-                                target.meetingId,
-                            )
-                        ) {
-                            exportUi = when (written) {
+                        applyExportOutcome(
+                            origin,
+                            target.meetingId,
+                            when (written) {
                                 is MeetingDocumentWriteResult.Written -> MeetingExportUiState(
-                                    notice = exchange.savedMessage(),
+                                    openSaved = if (origin == MeetingExportOrigin.ASSISTANT_NOTES) {
+                                        exchange.bindReadback(target.uri, result.data?.flags ?: 0, written)
+                                    } else null,
+                                    notice = if (origin == MeetingExportOrigin.ASSISTANT_NOTES) {
+                                        exchange.savedFileMessage(target.suggestedFileName)
+                                    } else {
+                                        exchange.savedMessage()
+                                    },
                                 )
                                 is MeetingDocumentWriteResult.Failed -> MeetingExportUiState(
                                     error = exchange.failureMessage(written.failure),
                                 )
-                            }
-                        }
+                            },
+                        )
                     } catch (error: CancellationException) {
                         throw error
                     } catch (_: Exception) {
-                        if (
-                            meetingExportBelongsToCurrentMeeting(
-                                currentSelectedMeetingId,
-                                target.meetingId,
-                            )
-                        ) {
-                            exportUi = MeetingExportUiState(
+                        applyExportOutcome(
+                            origin,
+                            target.meetingId,
+                            MeetingExportUiState(
                                 error = pageContext.getString(R.string.meeting_ui_export_action_failed),
-                            )
-                        }
+                            ),
+                        )
                     }
                 }
             }
             MeetingDocumentDestinationResult.Cancelled -> {
                 // The user backed out of the picker: no notice, never success.
-                exportUi = MeetingExportUiState()
+                applyExportOutcome(origin, request.meetingId, MeetingExportUiState())
             }
             is MeetingDocumentDestinationResult.Rejected -> {
-                exportUi = MeetingExportUiState(
-                    error = exchange.failureMessage(accepted.failure),
+                applyExportOutcome(
+                    origin,
+                    request.meetingId,
+                    MeetingExportUiState(
+                        error = exchange.failureMessage(accepted.failure),
+                    ),
                 )
             }
         }
     }
 
-    fun applyExportOutcome(meetingId: String, outcome: MeetingExportUiState) {
-        exportUi = if (meetingExportBelongsToCurrentMeeting(currentSelectedMeetingId, meetingId)) {
-            outcome
-        } else {
-            MeetingExportUiState()
-        }
-    }
-
     fun startDocumentExport(format: MeetingExportFormat) {
         val id = selectedId ?: return
-        if (!meetingExportCanStart(exportUi.busy, id)) return
+        if (!meetingExportCanStart(anyExportBusy, id)) return
         exportUi = MeetingExportUiState(busy = true)
         exportRequest = null
         scope.launch {
@@ -410,17 +464,17 @@ internal fun MeetingDestination(
                 when (val prepared = exchange.prepare(id, format)) {
                     is MeetingExportPreparationResult.Ready -> {
                         if (!meetingExportBelongsToCurrentMeeting(currentSelectedMeetingId, id)) {
-                            exportUi = MeetingExportUiState()
                             return@launch
                         }
                         val request = exchange.documentRequest(prepared.document)
-                        exportRequest = request
+                        exportRequest = PendingMeetingExport(request, MeetingExportOrigin.MANUAL)
                         try {
                             documentLauncher.launch(exchange.createDocumentIntent(request))
                         } catch (_: Exception) {
                             // No picker activity, or the launch was refused.
                             exportRequest = null
                             applyExportOutcome(
+                                MeetingExportOrigin.MANUAL,
                                 id,
                                 MeetingExportUiState(
                                     error = pageContext.getString(
@@ -432,6 +486,7 @@ internal fun MeetingDestination(
                     }
                     is MeetingExportPreparationResult.Failed -> {
                         applyExportOutcome(
+                            MeetingExportOrigin.MANUAL,
                             id,
                             MeetingExportUiState(
                                 error = exchange.failureMessage(prepared.failure),
@@ -443,6 +498,128 @@ internal fun MeetingDestination(
                 throw error
             } catch (_: Exception) {
                 applyExportOutcome(
+                    MeetingExportOrigin.MANUAL,
+                    id,
+                    MeetingExportUiState(
+                        error = pageContext.getString(R.string.meeting_ui_export_action_failed),
+                    ),
+                )
+            }
+        }
+    }
+
+    /**
+     * Explicit model-free assistant action: export the CURRENT saved notes to
+     * a real Word (.docx) document through the SAME [MeetingExchange] pipeline.
+     *
+     * The snapshot is pinned to the clean notes editor's `notesRevision` and
+     * re-verified against durable storage immediately before the destination
+     * is written. Unsaved/conflicted notes, a meeting switch, deletion, picker
+     * cancellation or a write/read-back failure never produce a saved receipt.
+     */
+    fun startAssistantNotesExport() {
+        val admission = MeetingAssistantExportPolicy.admit(
+            selectedMeetingId = selectedId,
+            detailMeetingId = detail?.id,
+            detailHasSavedNotes = detail?.notes?.isNotBlank() == true,
+            notesRevision = notesState.revision,
+            notesDirty = notesState.dirty,
+            notesConflict = notesState.conflict,
+            notesBusy = notesBusy,
+            exportBusy = anyExportBusy,
+        )
+        val ready = when (admission) {
+            is MeetingAssistantExportAdmission.Blocked -> {
+                when (admission.reason) {
+                    MeetingAssistantExportBlock.NO_MEETING,
+                    MeetingAssistantExportBlock.BUSY,
+                    -> return
+                    MeetingAssistantExportBlock.UNSAVED_NOTES -> applyExportOutcome(
+                        MeetingExportOrigin.ASSISTANT_NOTES,
+                        selectedId.orEmpty(),
+                        MeetingExportUiState(
+                            error = pageContext.getString(
+                                R.string.meeting_ui_assistant_export_unsaved_hint,
+                            ),
+                        ),
+                    )
+                    MeetingAssistantExportBlock.NO_SAVED_NOTES -> applyExportOutcome(
+                        MeetingExportOrigin.ASSISTANT_NOTES,
+                        selectedId.orEmpty(),
+                        MeetingExportUiState(
+                            error = pageContext.getString(R.string.meeting_exchange_error_no_notes),
+                        ),
+                    )
+                }
+                return
+            }
+            is MeetingAssistantExportAdmission.Ready -> admission
+        }
+        val id = ready.meetingId
+        assistantExportUi = MeetingExportUiState(busy = true)
+        exportRequest = null
+        scope.launch {
+            try {
+                when (
+                    val prepared = exchange.prepare(
+                        meetingId = id,
+                        format = MeetingExportFormat.DOCX,
+                        expectedNotesRevision = ready.expectedNotesRevision,
+                        requireNotes = true,
+                    )
+                ) {
+                    is MeetingExportPreparationResult.Ready -> {
+                        if (
+                            !MeetingAssistantExportPolicy.canCommitPickerResult(
+                                currentMeetingId = currentSelectedMeetingId,
+                                requestMeetingId = id,
+                                notesDirty = currentNotesDirty,
+                                notesConflict = currentNotesConflict,
+                                notesBusy = currentNotesBusy,
+                            )
+                        ) {
+                            applyExportOutcome(
+                                MeetingExportOrigin.ASSISTANT_NOTES,
+                                id,
+                                MeetingExportUiState(),
+                            )
+                            return@launch
+                        }
+                        val request = exchange.documentRequest(prepared.document)
+                        exportRequest = PendingMeetingExport(
+                            request,
+                            MeetingExportOrigin.ASSISTANT_NOTES,
+                        )
+                        try {
+                            documentLauncher.launch(exchange.createDocumentIntent(request))
+                        } catch (_: Exception) {
+                            exportRequest = null
+                            applyExportOutcome(
+                                MeetingExportOrigin.ASSISTANT_NOTES,
+                                id,
+                                MeetingExportUiState(
+                                    error = pageContext.getString(
+                                        R.string.meeting_ui_export_picker_unavailable,
+                                    ),
+                                ),
+                            )
+                        }
+                    }
+                    is MeetingExportPreparationResult.Failed -> {
+                        applyExportOutcome(
+                            MeetingExportOrigin.ASSISTANT_NOTES,
+                            id,
+                            MeetingExportUiState(
+                                error = exchange.failureMessage(prepared.failure),
+                            ),
+                        )
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                applyExportOutcome(
+                    MeetingExportOrigin.ASSISTANT_NOTES,
                     id,
                     MeetingExportUiState(
                         error = pageContext.getString(R.string.meeting_ui_export_action_failed),
@@ -454,7 +631,7 @@ internal fun MeetingDestination(
 
     fun shareCurrentMeetingText() {
         val id = selectedId ?: return
-        if (!meetingExportCanStart(exportUi.busy, id)) return
+        if (!meetingExportCanStart(anyExportBusy, id)) return
         exportUi = MeetingExportUiState(busy = true)
         exportRequest = null
         scope.launch {
@@ -462,15 +639,16 @@ internal fun MeetingDestination(
                 when (val prepared = exchange.prepare(id, MeetingExportFormat.TXT)) {
                     is MeetingExportPreparationResult.Ready -> {
                         if (!meetingExportBelongsToCurrentMeeting(currentSelectedMeetingId, id)) {
-                            exportUi = MeetingExportUiState()
                             return@launch
                         }
                         when (val shared = exchange.shareText(prepared.document, pageContext)) {
                             MeetingShareResult.ChooserOpened -> applyExportOutcome(
+                                MeetingExportOrigin.MANUAL,
                                 id,
                                 MeetingExportUiState(notice = exchange.shareOpenedMessage()),
                             )
                             is MeetingShareResult.Failed -> applyExportOutcome(
+                                MeetingExportOrigin.MANUAL,
                                 id,
                                 MeetingExportUiState(
                                     error = exchange.failureMessage(shared.failure),
@@ -480,6 +658,7 @@ internal fun MeetingDestination(
                     }
                     is MeetingExportPreparationResult.Failed -> {
                         applyExportOutcome(
+                            MeetingExportOrigin.MANUAL,
                             id,
                             MeetingExportUiState(
                                 error = exchange.failureMessage(prepared.failure),
@@ -491,6 +670,7 @@ internal fun MeetingDestination(
                 throw error
             } catch (_: Exception) {
                 applyExportOutcome(
+                    MeetingExportOrigin.MANUAL,
                     id,
                     MeetingExportUiState(
                         error = pageContext.getString(
@@ -1264,6 +1444,11 @@ internal fun MeetingDestination(
                             onAssistantInsert = { text, heading ->
                                 insertAssistantAnswer(text, heading)
                             },
+                            assistantExportState = assistantExportUi,
+                            assistantExportBusy = anyExportBusy,
+                            assistantNotesConflict = notesState.conflict,
+                            assistantNotesBusy = notesBusy,
+                            onAssistantExportSavedNotes = { startAssistantNotesExport() },
                             twoPane = true,
                             onBack = { requestNavigation(MeetingLeaveTarget.ClearSelection) },
                             onRefresh = {
@@ -1439,6 +1624,11 @@ internal fun MeetingDestination(
                 onAssistantInsert = { text, heading ->
                     insertAssistantAnswer(text, heading)
                 },
+                assistantExportState = assistantExportUi,
+                assistantExportBusy = anyExportBusy,
+                assistantNotesConflict = notesState.conflict,
+                assistantNotesBusy = notesBusy,
+                onAssistantExportSavedNotes = { startAssistantNotesExport() },
                 twoPane = false,
                 onBack = { requestNavigation(MeetingLeaveTarget.ClearSelection) },
                 onRefresh = {
@@ -1957,6 +2147,11 @@ private fun MeetingDetailHost(
     onAssistantSelectModel: (String) -> Unit,
     onAssistantRefresh: () -> Unit,
     onAssistantInsert: (String, String) -> Unit,
+    assistantExportState: MeetingExportUiState,
+    assistantExportBusy: Boolean,
+    assistantNotesConflict: Boolean,
+    assistantNotesBusy: Boolean,
+    onAssistantExportSavedNotes: () -> Unit,
     twoPane: Boolean,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
@@ -2084,6 +2279,11 @@ private fun MeetingDetailHost(
                                 onSelectModel = onAssistantSelectModel,
                                 onRefresh = onAssistantRefresh,
                                 onInsert = onAssistantInsert,
+                                exportState = assistantExportState,
+                                exportBusy = assistantExportBusy,
+                                notesConflict = assistantNotesConflict,
+                                notesBusy = assistantNotesBusy,
+                                onExportSavedNotes = onAssistantExportSavedNotes,
                             )
                         }
                     }
@@ -2275,10 +2475,20 @@ private fun MeetingExportSection(
 }
 
 /** Page-owned export attempt state; reset whenever the selected meeting changes. */
-private data class MeetingExportUiState(
+internal data class MeetingExportUiState(
     val busy: Boolean = false,
     val error: String? = null,
     val notice: String? = null,
+    val openSaved: (() -> Unit)? = null,
+)
+
+/** Which surface on the meeting page launched the shared system document picker. */
+internal enum class MeetingExportOrigin { MANUAL, ASSISTANT_NOTES }
+
+/** One in-flight picker request plus the surface that must receive its outcome. */
+private data class PendingMeetingExport(
+    val request: MeetingDocumentRequest,
+    val origin: MeetingExportOrigin,
 )
 
 @Composable
@@ -2412,6 +2622,11 @@ private fun MeetingAssistantSection(
     onSelectModel: (String) -> Unit,
     onRefresh: () -> Unit,
     onInsert: (String, String) -> Unit,
+    exportState: MeetingExportUiState,
+    exportBusy: Boolean,
+    notesConflict: Boolean,
+    notesBusy: Boolean,
+    onExportSavedNotes: () -> Unit,
 ) {
     val contextReady = meetingAssistantContextReady(detail)
     val availability = state.availability
@@ -2421,6 +2636,14 @@ private fun MeetingAssistantSection(
     val minutesHeading = stringResource(R.string.meeting_ui_assistant_minutes_heading)
     val todosHeading = stringResource(R.string.meeting_ui_assistant_todos_heading)
     val hasAnswer = state.entries.any { it.answer != null }
+    val hasSavedNotes = detail.notes.isNotBlank()
+    val canExportNotes = meetingAssistantExportEnabled(
+        hasSavedNotes = hasSavedNotes,
+        notesDirty = notesUnsaved,
+        notesConflict = notesConflict,
+        notesBusy = notesBusy,
+        exportBusy = exportBusy,
+    )
 
     FloeSettingsSectionCard(title = stringResource(R.string.meeting_ui_assistant_section)) {
         Column(
@@ -2502,6 +2725,58 @@ private fun MeetingAssistantSection(
                     )
                 }
             }
+
+            // Local, model-free export of the CURRENT saved notes. It stays
+            // available even when no text model is configured or while an AI
+            // turn is running; only a dirty/conflicted/saving notes editor or
+            // an in-flight export disables it.
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FloeText(
+                        text = stringResource(R.string.meeting_ui_assistant_export_label),
+                        style = Floe.typography.metadata,
+                        color = Floe.colors.secondaryLabel,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (exportState.busy) {
+                        FloeActivityIndicator(
+                            description = stringResource(R.string.meeting_ui_assistant_export_working),
+                        )
+                    } else {
+                        FloeCapsuleAction(
+                            label = stringResource(R.string.meeting_ui_assistant_export_word),
+                            onClick = onExportSavedNotes,
+                            enabled = canExportNotes,
+                        )
+                    }
+                }
+                when {
+                    exportState.busy -> FloeText(
+                        text = stringResource(R.string.meeting_ui_assistant_export_working),
+                        style = Floe.typography.metadata,
+                        color = Floe.colors.secondaryLabel,
+                    )
+                    notesUnsaved || notesConflict || notesBusy -> FloeText(
+                        text = stringResource(R.string.meeting_ui_assistant_export_unsaved_hint),
+                        style = Floe.typography.evidence,
+                        color = Floe.colors.tertiaryLabel,
+                    )
+                    !hasSavedNotes -> FloeText(
+                        text = stringResource(R.string.meeting_ui_assistant_export_empty_hint),
+                        style = Floe.typography.evidence,
+                        color = Floe.colors.tertiaryLabel,
+                    )
+                }
+                exportState.error?.let { MeetingErrorBanner(text = it) }
+                exportState.notice?.let { MeetingNoticeBanner(text = it) }
+                exportState.openSaved?.let { open ->
+                    FloeCapsuleAction(label = stringResource(R.string.meeting_ui_open_saved_word), onClick = open)
+                }
+            }
+            FloeDivider()
 
             if (!contextReady) {
                 MeetingInlineEmpty(
@@ -4587,6 +4862,23 @@ internal fun meetingAssistantCanInsertNotes(
     notesConflict: Boolean,
     notesBusy: Boolean,
 ): Boolean = !notesDirty && !notesConflict && !notesBusy
+
+/**
+ * The assistant's local Word export needs saved notes and a clean notes
+ * editor, but never a configured model. Manual and assistant exports share
+ * one system picker, so either surface being busy disables a new attempt.
+ */
+internal fun meetingAssistantExportEnabled(
+    hasSavedNotes: Boolean,
+    notesDirty: Boolean,
+    notesConflict: Boolean,
+    notesBusy: Boolean,
+    exportBusy: Boolean,
+): Boolean = hasSavedNotes &&
+    !notesDirty &&
+    !notesConflict &&
+    !notesBusy &&
+    !exportBusy
 
 /** Deterministic append used by the explicit "Add to notes" action. */
 internal fun meetingAssistantAppendText(

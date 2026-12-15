@@ -33,6 +33,9 @@ public data class IdeViewState(
     public val syncError: String? = null,
     /** Rejected local tail available for an explicit user restore. */
     public val hasRejectedEdits: Boolean = false,
+    /** An external workspace write displaced unconfirmed local edits on the
+     * active document; the tail is preserved for inline restore / recovery. */
+    public val externalEditsPreserved: Boolean = false,
     public val conflict: IdeConflictPayload? = null,
     public val find: IdeFindBarState = IdeFindBarState(),
     public val diff: IdeDiffState? = null,

@@ -420,6 +420,8 @@ internal class OfficePreviewController(context: Context, private val scope: Coro
         @Volatile var workingCopySha256: String? = null
         @Volatile var workingCopyBytes: Long = -1L
         /** True once the route staged an EDIT working copy for this operation. */
+        var exportDigest: String? = null
+        var providerCopy = false
         @Volatile var editable = false
         /** Provider same-original refusal facts from the source snapshot (null for workspace docs). */
         @Volatile var saveOriginal: OfficeSaveCopyOriginal? = null
@@ -466,9 +468,23 @@ internal class OfficePreviewController(context: Context, private val scope: Coro
         ).also { active = it }
     }
 
-    fun requestProviderPick() {
+    internal fun previewExport(uri: String, flags: Int, digest: String) {
         val op = admit(Phase.PICKING, owner = { true }) ?: return
-        synchronized(lock) { mutableState.value = State(picker = op.id) }
+        op.exportDigest = digest
+        onPickerResult(op.id, uri, flags)
+    }
+
+    fun requestProviderPick(editCopy: Boolean = false) {
+        val op = admit(Phase.PICKING, owner = { true }) ?: return
+        synchronized(lock) {
+            if (!current(op)) return
+            op.providerCopy = editCopy
+            if (editCopy && !com.floe.android.host.officecomponent.OfficeComponentController.installed(context)) {
+                // Install before picking: a process restart cannot strand a provider edit draft.
+                op.phase = Phase.COMPONENT
+                mutableState.value = State(componentRequired = true)
+            } else mutableState.value = State(picker = op.id)
+        }
     }
 
     fun onPickerResult(incarnation: Long, uri: String?, actualFlags: Int) {
@@ -497,6 +513,14 @@ internal class OfficePreviewController(context: Context, private val scope: Coro
                         op.snapshotSha256 = snapshot.sha256
                         op.snapshotBytes = snapshot.bytes
                         op.input = snapshot.file
+                        if (op.exportDigest != null && snapshot.sha256 != op.exportDigest) {
+                            settle(op, "source")
+                            return@launch
+                        }
+                        if (op.providerCopy) {
+                            stageProviderCopy(op, snapshot)
+                            return@launch
+                        }
                         // Global Open Document is a local preview. Editing is
                         // an explicit external/workspace action; downloading a
                         // component must not create an interrupted edit draft.
@@ -521,12 +545,50 @@ internal class OfficePreviewController(context: Context, private val scope: Coro
         }
     }
 
+    private fun stageProviderCopy(op: Operation, snapshot: OfficeProviderSnapshotStager.Snapshot) {
+        // Source identity is used only to reject saving back to the picked document.
+        // No task, workspace or original-save authority is granted by this route.
+        val original = OfficeSaveCopyOriginal(SafUriRef(snapshot.sourceUri), snapshot.sourceDocumentID)
+        val copy = working.stage(
+            source = snapshot.file, sourceBytes = snapshot.bytes,
+            sourceSha256 = snapshot.sha256, extension = snapshot.file.extension,
+            isCurrent = { current(op) },
+        )
+        op.workingCopy = copy.file
+        op.workingCopySha256 = copy.sha256
+        op.workingCopyBytes = copy.bytes
+        op.input = copy.file
+        op.editable = true
+        op.saveOriginal = original
+        val candidate = recordRecoveryCandidate(
+            op = op, route = OfficeRecoveryRoute.PROVIDER, displayName = snapshot.displayName,
+            snapshotSha256 = snapshot.sha256, snapshotBytes = snapshot.bytes,
+            copy = copy, original = original,
+        )
+        if (candidate == null) {
+            discardUnjournaledWorkingCopy(copy)
+            settle(op, "recovery")
+            return
+        }
+        op.recoveryCandidateId = candidate
+        prepare(op, OfficePreviewRequest.of(
+            sessionToken = copy.sessionID, stagedFilePath = copy.file.canonicalPath,
+            sha256 = copy.sha256, lengthBytes = copy.bytes, displayName = snapshot.displayName,
+            languageTag = languageTag(), permission = OfficePermission.EDIT,
+        ))
+    }
+
     /** Main-shell foreground continuation after split installation killed the
      * old process. Restores only a re-hashed private READ_ONLY provider copy;
      * old task/URI/write authority is never inferred from saved metadata. */
     fun restoreComponentPreview() {
         if (!com.floe.android.host.officecomponent.OfficeComponentController.installed(context)) return
         val waiting = synchronized(lock) {
+            active?.takeIf { it.providerCopy && it.phase == Phase.COMPONENT && current(it) }?.let { op ->
+                op.phase = Phase.PICKING
+                mutableState.value = State(picker = op.id)
+                return
+            }
             pendingComponentWorkspace?.takeIf { it.operation.phase == Phase.COMPONENT && current(it.operation) }
                 ?.also { pendingComponentWorkspace = null }
         }

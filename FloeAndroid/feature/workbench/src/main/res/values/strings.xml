@@ -468,4 +468,5 @@
     <string name="media_r2_export_source_fps_hint">Choose an export frame rate no higher than your clips.</string>
     <string name="media_r2_source_format_title">Source and settings do not match</string>
     <string name="media_r2_source_format_body">Try a lower export frame rate, a different format, or another source.</string>
+    <string name="media_r2_stale_export">Earlier export. Export again to save or share the current version.</string>
 </resources>

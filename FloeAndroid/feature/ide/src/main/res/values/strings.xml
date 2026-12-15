@@ -82,6 +82,8 @@
     <string name="ide_sync_error_cd">Dismiss</string>
     <string name="ide_sync_restore_cd">Restore my last edits</string>
     <string name="ide_sync_restore_action">Restore edits</string>
+    <string name="ide_external_edits_preserved">The workspace file changed outside the editor. Your unconfirmed edits are kept — restore them here or in Recover edits.</string>
+    <string name="ide_external_file_missing">An open file was removed or moved outside the editor. Its open copy is kept; edit and save to recreate it, or close the tab.</string>
 
     <!-- diff -->
     <string name="ide_diff_title">Changes</string>

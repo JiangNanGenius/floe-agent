@@ -38,6 +38,7 @@ internal object MeetingDocumentExport {
         return MeetingExportDocument(
             meetingId = snapshot.meetingId,
             meetingRevision = snapshot.revision,
+            notesRevision = snapshot.notesRevision,
             title = title,
             format = format,
             suggestedFileName = MeetingExportFormatter.fileName(

@@ -197,6 +197,11 @@ internal class MediaGallerySaveController(
         ) {
             return GalleryArtifactDecision.Refused("galleryOwnerMismatch", "The export belongs to another project")
         }
+        if (resolved.revision != receipt.binding.projectRevision ||
+            resolved.timelineDigest != receipt.binding.timelineDigest
+        ) {
+            return GalleryArtifactDecision.Refused("staleExport", "Export the current project again")
+        }
         val receiptRoot = runCatching {
             java.io.File(receipt.binding.mediaRootPath).canonicalFile.path
         }.getOrNull()

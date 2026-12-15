@@ -12,7 +12,7 @@
     <string name="space_toolbox_caption">Device features and connections.</string>
     <string name="space_new_task_caption">Start a task with the current model.</string>
     <string name="space_pick_document">Open a document</string>
-    <string name="space_pick_document_caption">Use the system file picker for a Word, Excel, PowerPoint, or PDF file.</string>
+    <string name="space_pick_document_caption">Preview a Word, Excel or PowerPoint file.</string>
     <string name="space_meetings">Meetings</string>
     <string name="space_meetings_caption">Recordings, transcripts, and meeting summaries.</string>
     <string name="space_project_sources">Project sources</string>
@@ -33,4 +33,6 @@
     <string name="space_tool_network_caption">Live connections, capture, and diagnostics.</string>
     <string name="space_tool_remote">Remote hosts</string>
     <string name="space_tool_remote_caption">Saved hosts and remote desktop sessions.</string>
+    <string name="space_edit_office_copy">Edit an Office copy</string>
+    <string name="space_edit_office_copy_caption">Edit a separate copy and choose where to save it. The original stays unchanged.</string>
 </resources>

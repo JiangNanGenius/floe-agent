@@ -30,6 +30,17 @@ public interface IdeHost {
 
     /** User command request. Reply arrives via [IdeReceiver.onCommandReply]. */
     public fun sendCommand(command: IdeCommandRequest)
+
+    /**
+     * Re-read open documents that may have changed on disk outside the editor
+     * (assistant write-back, terminal/Linux export, external app, foreground
+     * return). [relativePaths] limits the pass to matching workspace-relative
+     * paths when known; null checks every open document. Clean documents adopt
+     * the confirmed native revision without changing tab order or the active
+     * tab; dirty documents, in-flight edits and open conflict reviews are never
+     * overwritten. Default is a no-op for hosts without an external writer.
+     */
+    public fun refreshOpenDocuments(relativePaths: Set<String>? = null) {}
 }
 
 /**

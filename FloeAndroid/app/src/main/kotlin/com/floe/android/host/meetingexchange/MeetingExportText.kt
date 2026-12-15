@@ -12,6 +12,9 @@ object MeetingExportText {
     fun messageRes(code: MeetingExportFailureCode): Int = when (code) {
         MeetingExportFailureCode.INVALID_IDENTIFIER,
         MeetingExportFailureCode.NOT_FOUND -> R.string.meeting_exchange_error_not_found
+        MeetingExportFailureCode.NO_NOTES -> R.string.meeting_exchange_error_no_notes
+        MeetingExportFailureCode.REVISION_CHANGED ->
+            R.string.meeting_exchange_error_revision_changed
         MeetingExportFailureCode.READ_FAILED -> R.string.meeting_exchange_error_read_failed
         MeetingExportFailureCode.IDENTITY_MISMATCH -> R.string.meeting_exchange_error_identity_mismatch
         MeetingExportFailureCode.TOO_LARGE -> R.string.meeting_exchange_error_too_large

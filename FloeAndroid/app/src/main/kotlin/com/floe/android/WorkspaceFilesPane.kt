@@ -49,6 +49,9 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import com.floe.android.design.*
+import com.floe.android.feature.conversation.RunFileChangeUi
+import com.floe.android.feature.conversation.ThreadUiState
+import com.floe.android.feature.conversation.TimelineRowUi
 import com.floe.android.feature.ide.FloeIdeExpandGlyph
 import com.floe.android.feature.ide.FloeIdeWorkspace
 import com.floe.android.feature.ide.IdeBottomAccessory
@@ -71,6 +74,47 @@ import kotlinx.serialization.json.put
 private class WorkspacePaneOwner {
     val live = AtomicBoolean(true)
 }
+
+/**
+ * Minimal observable write-back signal derived from the owning task's trusted
+ * [ThreadUiState]. [eventWatermark] is the newest recorded event sequence of
+ * the run that owns the latest verified file-change receipts, so a second
+ * write to the SAME path still advances the signal. [paths] carries the exact
+ * workspace-relative paths from genuine receipts (never display names), and
+ * [settled] marks the run's non-running state.
+ */
+internal data class WorkspaceWritebackSignal(
+    val sessionKey: String,
+    val runId: String?,
+    val eventWatermark: Int,
+    val paths: Set<String>?,
+    val settled: Boolean,
+)
+
+internal fun workspaceWritebackSignal(state: ThreadUiState?): WorkspaceWritebackSignal? {
+    if (state == null || state.isTemporary) return null
+    val changes = state.rows.filterIsInstance<TimelineRowUi.RunFileChanges>().lastOrNull()
+    val runId = changes?.runId ?: state.selectedRunId
+    val watermark = if (runId == null) 0 else state.rows.maxOfOrNull { row ->
+        when (row) {
+            is TimelineRowUi.StepGroup -> row.events.asSequence()
+            is TimelineRowUi.Event -> sequenceOf(row.event)
+            is TimelineRowUi.Terminal -> sequenceOf(row.event)
+            else -> emptySequence()
+        }.filter { it.runId == runId }.maxOfOrNull { it.sequence } ?: 0
+    } ?: 0
+    val paths = changes?.changes
+        ?.filter { it.actionRaw != RunFileChangeUi.ACTION_DELIVERED }
+        ?.mapTo(LinkedHashSet()) { it.path }
+    return WorkspaceWritebackSignal(
+        sessionKey = "${state.session.conversationId}:${state.session.sessionEpoch}:${state.temporaryIncarnationId}",
+        runId = runId,
+        eventWatermark = watermark,
+        paths = paths,
+        settled = !state.isRunning,
+    )
+}
+
 private typealias WorkspacePaneBinding = G04WorkspaceEditorController.Binding
 private enum class WorkspaceAction(val label: Int) {
     FILE(R.string.workspace_new_file), DIRECTORY(R.string.workspace_new_folder),
@@ -135,6 +179,7 @@ internal fun WorkspaceFilesPane(
             // actionable fact: the name is already taken.
             "alreadyExists", "alreadyExistsOverwritable" ->
                 com.floe.android.feature.ide.R.string.ide_workspace_name_exists
+            "externalFileMissing" -> com.floe.android.feature.ide.R.string.ide_external_file_missing
             "ownerChanged", "ownerUnavailable", "retired", "epochMismatch" -> R.string.workspace_owner_error
             else -> R.string.workspace_operation_error
         })
@@ -176,29 +221,54 @@ internal fun WorkspaceFilesPane(
     val activeDocumentPath by remember(presenter) {
         presenter.state.map { it.snapshot?.relativePath }.distinctUntilChanged()
     }.collectAsState(initial = presenter.state.value.snapshot?.relativePath)
-    // Files re-entry: a retained presenter can keep showing a listing that an
-    // external writer (the owned terminal, a provider sync, a returning
-    // editor/task) changed outside this pane. Re-read only the visible tree,
-    // once per real entry, without reloading open documents, selections,
-    // drafts, undo history or recovery rows. refreshTreeForReentry itself
-    // coalesces while a root read is in flight and is fenced by the owner.
+    // Files re-entry: a retained presenter can keep showing a listing (and
+    // clean open buffers) that an external writer (the assistant, the owned
+    // terminal, a provider sync, a returning editor/task) changed outside this
+    // pane. Re-read the visible tree AND re-check open clean documents through
+    // native `open`, once per real entry, keeping dirty drafts, tab order,
+    // focus, selections, undo lineage and recovery rows. Both reads coalesce
+    // while in flight and are fenced by the owner.
     LaunchedEffect(owner, presenter) {
-        if (bound.isCurrent()) presenter.refreshTreeForReentry()
+        if (bound.isCurrent()) presenter.refreshForExternalChanges()
     }
-    // A separate Activity editor (the owned Office viewer) pauses this
-    // Activity; returning to it is a real Files re-entry even though this
-    // composition never left. Only ON_RESUME is observed: no timer, no
-    // composition-loop refresh, and the same coalesced/owner-fenced tree read.
+    // A separate Activity editor (the owned Office viewer or an external
+    // target app) pauses this Activity; returning to it is a real Files
+    // re-entry even though this composition never left. Only ON_RESUME is
+    // observed: no timer, no composition-loop refresh, and the same
+    // coalesced/owner-fenced document + tree read.
     val lifecycleOwner = uiContext as? androidx.activity.ComponentActivity
     DisposableEffect(lifecycleOwner, presenter, owner) {
         if (lifecycleOwner == null) return@DisposableEffect onDispose { }
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && bound.isCurrent()) {
-                presenter.refreshTreeForReentry()
+                presenter.refreshForExternalChanges()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    // Current-task assistant write-back: verified workspace tool receipts and
+    // the run's live→settled transition are trusted host events on the
+    // Application-owned conversation holder. snapshotFlow + distinctUntilChanged
+    // observes ONLY this small signal (never recomposing the pane per streamed
+    // token and never polling). Matching clean tabs refresh on each verified
+    // write; run settlement checks all open tabs for shell/Linux writes.
+    LaunchedEffect(bound, entry) {
+        var previous: WorkspaceWritebackSignal? = null
+        snapshotFlow { entry.holder.snapshot.value?.let(::workspaceWritebackSignal) }
+            .distinctUntilChanged()
+            .collect { signal ->
+                val old = previous
+                previous = signal
+                if (signal == null || old == null || old.sessionKey != signal.sessionKey ||
+                    !bound.isCurrent()) return@collect
+                when {
+                    !old.settled && signal.settled -> bound.ide.refreshWorkspace()
+                    signal.runId != old.runId ||
+                        (signal.eventWatermark > old.eventWatermark && !signal.paths.isNullOrEmpty()) ->
+                        bound.ide.refreshOpenDocuments(signal.paths)
+                }
+            }
     }
     val compactLevel by remember(presenter) {
         presenter.state.map { it.compactLevel }.distinctUntilChanged()
@@ -209,7 +279,7 @@ internal fun WorkspaceFilesPane(
         previousCompactLevel = compactLevel
         if (previous == IdeCompactLevel.EDITOR && compactLevel == IdeCompactLevel.FILE_LIST &&
             bound.isCurrent()) {
-            presenter.refreshTreeForReentry()
+            presenter.refreshForExternalChanges()
         }
     }
     // The explicit full-window document presentation (G07.1). This is
@@ -247,9 +317,9 @@ internal fun WorkspaceFilesPane(
         presenter.toggleBottomPane(false)
         // The document/editor may have been one of the external writers (or a
         // task may have produced files while it was open). Re-read the visible
-        // listing on the return to Files; drafts/tabs/undo stay in the
-        // presenter and are not reloaded here.
-        if (bound.isCurrent()) presenter.refreshTreeForReentry()
+        // listing and re-check open clean documents on the return to Files;
+        // drafts/tabs/undo stay in the presenter.
+        if (bound.isCurrent()) presenter.refreshForExternalChanges()
     }
     fun raiseDocument(path: String, surface: WorkspaceDocumentSurface) {
         documentToken += 1
@@ -431,7 +501,10 @@ internal fun WorkspaceFilesPane(
                 bound.client.taskID,
                 onOpenEnvironment = onOpenEnvironment,
                 onSessionSettled = {
-                    if (bound.isCurrent()) presenter.refreshTreeKeepingExpansion()
+                    if (bound.isCurrent()) {
+                        bound.ide.refreshWorkspace()
+                        presenter.refreshTreeKeepingExpansion()
+                    }
                 },
             )
         },
@@ -632,13 +705,19 @@ internal fun WorkspaceFilesPane(
             linuxDesktopVisible = true
         }, onDismiss = {
             externalEditorVisible = false
-            if (bound.isCurrent()) presenter.refreshTreeKeepingExpansion()
+            if (bound.isCurrent()) {
+                bound.ide.refreshWorkspace()
+                presenter.refreshTreeKeepingExpansion()
+            }
         })
     livePreviewSession?.let { sessionID ->
         if (liveController != null) WorkspaceLiveFilesDialog(liveController, bound.client.taskID, sessionID,
             onDismiss = {
                 livePreviewSession = null
-                if (bound.isCurrent()) presenter.refreshTreeKeepingExpansion()
+                if (bound.isCurrent()) {
+                    bound.ide.refreshWorkspace()
+                    presenter.refreshTreeKeepingExpansion()
+                }
             })
     }
     WorkspaceRecoveryPanel(host, bound.client, recoveryVisible, onDismiss = { recoveryVisible = false },

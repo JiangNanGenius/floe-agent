@@ -271,6 +271,11 @@
     <string name="meeting_ui_assistant_kind_ask">问题</string>
     <string name="meeting_ui_assistant_kind_minutes">纪要</string>
     <string name="meeting_ui_assistant_kind_todos">待办</string>
+    <string name="meeting_ui_assistant_export_label">已保存笔记</string>
+    <string name="meeting_ui_assistant_export_word">导出 Word</string>
+    <string name="meeting_ui_assistant_export_working">正在将已保存笔记导出为 Word…</string>
+    <string name="meeting_ui_assistant_export_unsaved_hint">请先保存或处理笔记更改，再导出。</string>
+    <string name="meeting_ui_assistant_export_empty_hint">请先为此会议保存笔记，再导出为 Word。</string>
     <!-- 会议导出/分享页面操作。文件写入与分享由 host 负责。 -->
     <string name="meeting_ui_export_title">导出与分享</string>
     <string name="meeting_ui_export_body">将此会议的详情、笔记和转录保存为文件，或以纯文本分享。</string>
@@ -285,4 +290,5 @@
     <string name="meeting_ui_export_request_lost">导出请求已丢失，请重新选择会议并导出。</string>
     <string name="meeting_ui_export_action_failed">导出未能开始，未保存任何内容。</string>
     <string name="meeting_ui_export_share_action_failed">分享未能开始，未发送任何内容。</string>
+    <string name="meeting_ui_open_saved_word">打开已保存的 Word 文件</string>
 </resources>
