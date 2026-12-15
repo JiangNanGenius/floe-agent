@@ -1,19 +1,19 @@
-<!-- docs-updated: 2026-12-15 -->
+<!-- docs-updated: 2026-12-16 -->
 # 当前版本与验证状态 / Current release and verification status
 
 这是带核实日期的渠道快照。各渠道独立更新；源码版本、公开下载、Apple 审核与测试组可用性分别核对。 / This is a dated channel snapshot. Source versions, public downloads, Apple review and beta-group availability are separate states.
 
-## 2026-12-15 安装包与指南 / Downloads and guides
+## 2026-12-16 安装包与指南 / Downloads and guides
 
 以下为已核对的 GitHub 发布文件。首次安装时按平台选包。 / These files were checked on GitHub. Choose the installer for your platform.
 
 | 平台 / Platform | 首次安装 / First install | 教程 / Tutorials |
 | --- | --- | --- |
-| iPhone / iPad | [1.8.104 · 425](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.8.104) · IPA 需自行签名 / Sign the IPA yourself | [中文](IOS_RECIPES.zh-CN.md) · [English](IOS_RECIPES.md) |
+| iPhone / iPad | [1.8.105 · 426](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.8.105) · IPA 需自行签名 / Sign the IPA yourself | [中文](IOS_RECIPES.zh-CN.md) · [English](IOS_RECIPES.md) |
 | Mac | [1.11.35 · DMG](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.35) · Apple silicon, macOS 15+ | [中文](MAC_GUIDE.zh-CN.md) · [English](MAC_GUIDE.md) |
 | Android | [1.0.32 · Full APK](https://github.com/JiangNanGenius/floe-agent/releases/tag/android/v1.0.32) · ARM64, Android 9+ | [中文](ANDROID_GUIDE.zh-CN.md) · [English](ANDROID_GUIDE.md) |
 
-2026-12-15 15:04 UTC 核实，1.8.104（425）已在 Floe QA 可安装，外测组 publictest1 已关联，等待 Apple 审核（`WAITING_FOR_BETA_REVIEW`）。GitHub 与 Feather 的公开 IPA 已下载核验。 / Floe QA can install 1.8.104 (425). Waiting for Apple beta review. The downloaded IPA matches GitHub and the live Feather feed. [425 交付记录 / Delivery](releases/builds/FLOE_1.8.104_BUILD425_DELIVERY.md)
+2026-12-15 18:24 UTC 核实，1.8.105（426）已在 Floe QA 可安装，外测组 publictest1 已关联，等待 Apple 审核（`WAITING_FOR_BETA_REVIEW`）。GitHub 与 Feather 的公开 IPA 已下载核验。 / Floe QA can install 1.8.105 (426). The external build awaits Apple beta review. The downloaded IPA matches GitHub and the live Feather feed. [426 交付记录 / Delivery](releases/builds/FLOE_1.8.105_BUILD426_DELIVERY.md)
 
 ## 2026-12-13 TestFlight 快照（421） / TestFlight snapshot (421)
 
