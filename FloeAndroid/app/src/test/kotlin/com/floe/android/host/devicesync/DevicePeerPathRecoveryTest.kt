@@ -71,6 +71,8 @@ class DevicePeerPathRecoveryTest {
             try {
                 val recovery = DevicePeerPathRecovery(
                     scope = scope,
+                    // Ordered synthetic updates to shared fixture state on this test's event loop.
+                    dispatcher = coroutineContext[kotlin.coroutines.ContinuationInterceptor] as kotlinx.coroutines.CoroutineDispatcher,
                     debounceMillis = 5L,
                     perPeerTimeoutMillis = 500L,
                     retryDelaysMillis = emptyList(),
@@ -93,8 +95,8 @@ class DevicePeerPathRecoveryTest {
                             next = candidate,
                             callbackEpoch = requestedEpoch,
                             callbackGeneration = generation,
-                            activeEpoch = activeGeneration,
-                            activeGeneration = generation,
+                            activeEpoch = requestedEpoch,
+                            activeGeneration = activeGeneration,
                             requestedEpoch = requestedEpoch,
                         )
                         if (updated != null) preferences = updated
@@ -510,6 +512,8 @@ class DevicePeerPathRecoveryTest {
             try {
                 val recovery = DevicePeerPathRecovery(
                     scope = scope,
+                    // Ordered synthetic updates to shared fixture state on this test's event loop.
+                    dispatcher = coroutineContext[kotlin.coroutines.ContinuationInterceptor] as kotlinx.coroutines.CoroutineDispatcher,
                     maxConcurrency = 1,
                     debounceMillis = 5L,
                     perPeerTimeoutMillis = 500L,

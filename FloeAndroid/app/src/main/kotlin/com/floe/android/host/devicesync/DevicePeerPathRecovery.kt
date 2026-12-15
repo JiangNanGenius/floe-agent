@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 package com.floe.android.host.devicesync
 
+import com.floe.android.core.devicelink.DeviceHistorySyncError
+import com.floe.android.core.devicelink.DeviceHistorySyncException
 import com.floe.android.core.devicelink.DeviceLinkAddressRecovery
 import com.floe.android.core.devicelink.FloeDeviceLinkAddress
 import kotlinx.coroutines.CancellationException
@@ -159,6 +161,7 @@ internal class DevicePeerPathRecovery(
 
     private suspend fun runLoop(gen: Long, jobId: Long, firstDelayMillis: Long) {
         val loopContext = currentCoroutineContext()
+        var retryPeers: Set<String>? = null
         var nextDelay = firstDelayMillis
         var retryIndex = 0
         try {
@@ -167,6 +170,10 @@ internal class DevicePeerPathRecovery(
                 val batchTargets: List<FloeDeviceLinkAddress>
                 synchronized(lock) {
                     if (generation != gen || !loopContext.isActive) return
+                    if (pendingFullPass) {
+                        retryPeers = null
+                        retryIndex = 0
+                    }
                     pendingFullPass = false
                 }
                 val snapshot = try {
@@ -180,7 +187,7 @@ internal class DevicePeerPathRecovery(
                     if (generation != gen || !loopContext.isActive) return
                     batchTargets = snapshot.filter { address ->
                         val id = address.endpointId
-                        id !in inFlight && (recoveredAt[id] ?: Long.MIN_VALUE) < triggerSequence
+                        retryPeers?.contains(id) != false && id !in inFlight && (recoveredAt[id] ?: Long.MIN_VALUE) < triggerSequence
                     }
                 }
                 val batch = probeAll(gen, batchTargets)
@@ -194,6 +201,7 @@ internal class DevicePeerPathRecovery(
                             true
                         }
                         batch.transientPeers.isNotEmpty() && retryIndex < retryDelaysMillis.size -> {
+                            retryPeers = batch.transientPeers
                             nextDelay = retryDelaysMillis[retryIndex]
                             retryIndex += 1
                             true
@@ -205,7 +213,7 @@ internal class DevicePeerPathRecovery(
                     onPass(
                         DevicePeerRecoveryPass(
                             generation = gen,
-                            attempted = batchTargets.size,
+                            attempted = batchTargets.size - batch.skipped,
                             reached = batch.reached,
                             transientFailures = batch.transientPeers.size,
                             skipped = batch.skipped,
@@ -232,6 +240,7 @@ internal class DevicePeerPathRecovery(
             synchronized(lock) {
                 if (passJobId == jobId) {
                     passJob = null
+                    if (generation == gen && pendingFullPass) scheduleLocked(debounceMillis, fullPass = false)
                     updateIdleLocked()
                 }
             }
@@ -290,6 +299,9 @@ internal class DevicePeerPathRecovery(
                                 }
                             }
                         }
+                    } catch (cancelled: CancellationException) {
+                        synchronized(lock) { if (generation == gen) skipped += 1 }
+                        throw cancelled
                     } finally {
                         synchronized(lock) {
                             if (inFlight[peerId] === job) inFlight.remove(peerId)
@@ -314,6 +326,8 @@ internal class DevicePeerPathRecovery(
         throw cancelled
     } catch (failure: Exception) {
         if (synchronized(lock) { generation != gen }) {
+            ProbeOutcome.SKIPPED
+        } else if (failure is DeviceHistorySyncException && failure.error == DeviceHistorySyncError.NOT_SHARED) {
             ProbeOutcome.SKIPPED
         } else if (DeviceLinkAddressRecovery.isTransientProbeFailure(failure)) {
             ProbeOutcome.TRANSIENT
