@@ -51,7 +51,34 @@ class UpdateFallbackTest {
         exerciseFallback(recreate = true, source = UpdateDownloadSource.GH_PROXY)
     }
 
+    @Test fun onlyMatchingAdjacentStablePatchIsEligible() {
+        fun release(current: String, next: String, patchBase: String = current): Boolean {
+            val name = "Floe-Android-$next-from-$patchBase.delta"
+            fun asset(key: String) = ReleaseAsset(key, 100L, "https://example.test/$key")
+            return AndroidRelease(
+                tag = "android/v$next", version = FloeVersion.parse(next)!!, summary = "",
+                apk = asset("Floe-Android-$next-full-arm64-v8a.apk"), checksums = asset("SHA256SUMS"),
+                delta = asset("update-delta-v1.json"), assets = mapOf(name to asset(name)),
+            ).canTryDeltaFrom(FloeVersion.parse(current))
+        }
+        assertTrue(release("1.0.33", "1.0.34"))
+        assertFalse(release("1.0.32", "1.0.34", "1.0.33"))
+        assertFalse(release("1.0.32", "1.0.34"))
+        assertFalse(release("1.0.33", "1.0.34", "1.0.32"))
+        assertFalse(release("1.0.33", "1.1.34"))
+        assertFalse(release("1.0.33", "2.0.34"))
+        assertFalse(release("1.0.33-alpha.1", "1.0.34"))
+        assertFalse(release("1.0.33", "1.0.34-beta.1"))
+        assertFalse(release("bad", "1.0.34"))
+    }
+
+    @Test fun skippedReleaseStartsAtFullWithoutOpeningTheDeltaManifestOrBase() = runBlocking {
+        exerciseFallback(recreate = false, directFull = true, skipRelease = true)
+        exerciseFallback(recreate = false, directFull = true, skipRelease = true, source = UpdateDownloadSource.GH_PROXY)
+    }
+
     private suspend fun exerciseFallback(recreate: Boolean, directFull: Boolean = false,
+        skipRelease: Boolean = false,
         source: UpdateDownloadSource = UpdateDownloadSource.GITHUB) {
         val dir = Files.createTempDirectory("floe-fallback-").toFile()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -59,8 +86,10 @@ class UpdateFallbackTest {
         val full = ByteArray(1000) { 8 }
         val patch = ByteArray(300) { 9 } // Hash-valid download, invalid FloePatch header.
         val signer = "5".repeat(64)
-        val apkName = "Floe-Android-0.1.0-alpha.17-full-arm64-v8a.apk"
-        val patchName = "Floe-Android-0.1.0-alpha.17-from-0.1.0-alpha.16.delta"
+        val target = if (skipRelease) "1.0.34" else "0.1.0-alpha.17"
+        val apkName = "Floe-Android-$target-full-arm64-v8a.apk"
+        val patchName = if (skipRelease) "Floe-Android-1.0.34-from-1.0.33.delta" else
+            "Floe-Android-0.1.0-alpha.17-from-0.1.0-alpha.16.delta"
         val manifest = """{
           "schema":"floe.android.update.delta/1","channel":"full-arm64-v8a",
           "package":"com.floe.agent.full","releaseTag":"android/v0.1.0-alpha.17",
@@ -75,6 +104,7 @@ class UpdateFallbackTest {
         val sums = "${sha(full)}  $apkName\n${sha(patch)}  $patchName\n${sha(manifest)}  update-delta-v1.json\n".toByteArray()
         val urls = java.util.Collections.synchronizedList(mutableListOf<String>())
         val patchOpens = AtomicInteger()
+        val baseReads = AtomicInteger()
         val fullOpens = AtomicInteger()
         val transport = object : DownloadTransport {
             override fun open(url: String, rangeFrom: Long?, ifRangeEtag: String?): DownloadResponse {
@@ -90,10 +120,10 @@ class UpdateFallbackTest {
             }
         }
         val canonical = if (source == UpdateDownloadSource.GITHUB) "https://example.test/" else
-            "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v0.1.0-alpha.17/"
+            "https://github.com/JiangNanGenius/floe-agent/releases/download/android/v$target/"
         fun asset(name: String, size: Int) = ReleaseAsset(name, size.toLong(), canonical + name)
         val release = AndroidRelease(
-            tag = "android/v0.1.0-alpha.17", version = FloeVersion.parse("0.1.0-alpha.17")!!, summary = "",
+            tag = "android/v$target", version = FloeVersion.parse(target)!!, summary = "",
             apk = asset(apkName, full.size), checksums = asset("SHA256SUMS", sums.size),
             delta = asset("update-delta-v1.json", manifest.size),
             assets = mapOf(patchName to asset(patchName, patch.size)),
@@ -102,12 +132,15 @@ class UpdateFallbackTest {
         val restoredScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val subject = UpdateDownloader(scope, transport, store, dir.resolve("staging"), { null },
             deltaBaseProvider = InstalledBaseProvider {
+                baseReads.incrementAndGet()
                 check(!directFull) { "Full download must not require an installed delta base" }
                 InstalledBaseInfo(base, base.length(), "com.floe.agent.full", "0.1.0-alpha.16", 18,
                     setOf(signer), false, 35)
             })
         try {
-            if (directFull) {
+            if (skipRelease) {
+                subject.startUpdate(release, FloeVersion.parse("1.0.32"))
+            } else if (directFull) {
                 subject.startFull(release)
             } else {
                 subject.start(release)
@@ -137,7 +170,10 @@ class UpdateFallbackTest {
             assertArrayEquals(full, downloader.readyFile()!!.readBytes())
             assertEquals(sha(ByteArray(900) { 7 }), sha(base.readBytes()))
             assertEquals(source, downloader.sourceState.value.selected)
-            if (source != UpdateDownloadSource.GITHUB) {
+            if (skipRelease) {
+                assertEquals(0, baseReads.get())
+                assertEquals(listOf(canonical + "SHA256SUMS", source.assetUrl(canonical + apkName)), urls.toList())
+            } else if (source != UpdateDownloadSource.GITHUB) {
                 assertTrue(urls.contains(canonical + "SHA256SUMS"))
                 assertTrue(urls.contains(canonical + "update-delta-v1.json"))
                 assertTrue(urls.contains(source.assetUrl(canonical + patchName)))

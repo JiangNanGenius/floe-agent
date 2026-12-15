@@ -191,9 +191,15 @@ private fun NewVersionContent(ui: AppUpdateUiState) {
             onClick = { expanded = !expanded },
         )
     }
-    if (release.delta != null) {
+    if (ui.offersDelta) {
         FloeText(
             stringResource(R.string.app_update_delta_offer),
+            style = Floe.typography.metadata,
+            color = Floe.colors.secondaryLabel,
+        )
+    } else {
+        FloeText(
+            stringResource(R.string.app_update_direct_full, ui.currentVersion, release.version.toString()),
             style = Floe.typography.metadata,
             color = Floe.colors.secondaryLabel,
         )
@@ -539,7 +545,7 @@ private fun SheetActions(controller: AppUpdateController, ui: AppUpdateUiState, 
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     FloeCapsuleAction(
-                        label = stringResource(R.string.app_update_update_now),
+                        label = stringResource(if (ui.offersDelta) R.string.app_update_update_now else R.string.app_update_download_full),
                         onClick = { controller.startDownload() },
                         tint = Floe.colors.accent,
                     )
@@ -548,10 +554,12 @@ private fun SheetActions(controller: AppUpdateController, ui: AppUpdateUiState, 
                         onClick = { controller.dismissDialog() },
                     )
                 }
-                FloeCapsuleAction(
-                    label = stringResource(R.string.app_update_download_full),
-                    onClick = { controller.startFullDownload() },
-                )
+                if (ui.offersDelta) {
+                    FloeCapsuleAction(
+                        label = stringResource(R.string.app_update_download_full),
+                        onClick = { controller.startFullDownload() },
+                    )
+                }
             }
         }
         else -> FloeCapsuleAction(

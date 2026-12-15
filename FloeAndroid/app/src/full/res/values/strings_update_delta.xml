@@ -28,4 +28,5 @@
     <string name="app_update_install_storage">Not enough free space to install the update</string>
     <string name="app_update_install_verification">The system could not verify the update</string>
     <string name="app_update_install_conflict">The system reported an installation conflict</string>
+    <string name="app_update_direct_full">Update directly from %1$s to %2$s with the full installer. No intermediate versions are needed.</string>
 </resources>

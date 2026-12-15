@@ -999,6 +999,8 @@ class FloeApplication : Application() {
         }
     }
 
+    internal val linuxReadinessRevision get() = linuxReadiness.readinessRevision
+
     /** Bounded read-only diagnostic for Diagnostics & About: the honest
      * current local-task-execution stage token from the ORIGINAL readiness
      * authority (closed vocabulary; never paths/keys/prompts/commands). */

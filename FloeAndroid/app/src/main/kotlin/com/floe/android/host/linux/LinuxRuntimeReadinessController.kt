@@ -6,6 +6,9 @@ import com.floe.android.bridge.LinuxReadinessNative
 import com.floe.android.runtimeipc.RuntimeConnection
 import com.floe.android.runtimeipc.RuntimePeerProof
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -94,6 +97,13 @@ class LinuxRuntimeReadinessController(
 
     private val context = context.applicationContext
     private val state = Mutex()
+
+    // A setup receipt and a native readiness measurement are separate commits.
+    // Never cache readiness here. Observers read the current fenced native facts.
+    private val revision = MutableStateFlow(0L)
+    val readinessRevision = revision.asStateFlow()
+
+    private fun signalReadinessChange() = revision.update { it + 1 }
 
     /**
      * SHORT publication fence (Main review): guards EVERY native fact
@@ -338,7 +348,10 @@ class LinuxRuntimeReadinessController(
         // surfaced for a generation whose ingress just fully re-measured.
         publish.lock()
         try {
-            if (bound === target) lastIngressRefusal = null
+            if (bound === target) {
+                lastIngressRefusal = null
+                signalReadinessChange()
+            }
         } finally { publish.unlock() }
     }
 
@@ -492,6 +505,7 @@ class LinuxRuntimeReadinessController(
         if (!ReadinessSnapshot.allSevenLiveAt(ReadinessSnapshot.from(status), epoch)) {
             return@withContext ActivationOutcome(Activation.REFUSED, "facts_not_all_live")
         }
+        if (isCurrentGeneration(epoch)) signalReadinessChange()
         ActivationOutcome(Activation.READY, "registered")
     }
 
@@ -668,7 +682,10 @@ class LinuxRuntimeReadinessController(
             stale = target.connection
             target.connection = null
             invalidateInternal(target, "root_stopped")
-            if (bound === target) bound = null
+            if (bound === target) {
+                bound = null
+                signalReadinessChange()
+            }
         } finally { publish.unlock() }
         // Peer-loss callbacks hold the connection monitor before taking publish.
         // Keep close outside publish so stop cannot invert those two locks.
@@ -736,6 +753,7 @@ class LinuxRuntimeReadinessController(
                 closedStageToken(reason)?.takeIf { it != REDACTED }?.let {
                     lastIngressRefusal = target.epoch to it
                 }
+                signalReadinessChange()
             }
             target.anchoredProof = null
             target.rootfsReceipt = null

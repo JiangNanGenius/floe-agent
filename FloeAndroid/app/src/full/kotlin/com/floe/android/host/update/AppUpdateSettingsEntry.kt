@@ -94,7 +94,7 @@ internal fun AppUpdateSettingsEntry() {
                     modifier = Modifier.padding(vertical = 2.dp),
                 )
             })
-            if (ui.check is AppCheckState.UpdateAvailable && ui.download is AppDownloadState.Idle) {
+            if (ui.offersDelta && ui.download is AppDownloadState.Idle) {
                 SectionItem(title = {
                     FloeCapsuleAction(
                         label = stringResource(R.string.app_update_download_full),
@@ -279,7 +279,8 @@ internal object AppUpdateCopy {
         ui.download is AppDownloadState.DeltaFallback -> stringResource(R.string.app_update_download_full)
         ui.download is AppDownloadState.Failed ->
             stringResource(if (ui.download.resumable) R.string.app_update_resume else R.string.retry)
-        ui.check is AppCheckState.UpdateAvailable -> stringResource(R.string.app_update_update_now)
+        ui.check is AppCheckState.UpdateAvailable -> stringResource(
+            if (ui.offersDelta) R.string.app_update_update_now else R.string.app_update_download_full)
         ui.check is AppCheckState.Checking -> stringResource(R.string.app_update_checking)
         ui.check is AppCheckState.Unavailable -> stringResource(R.string.retry)
         else -> stringResource(R.string.app_update_check_now)

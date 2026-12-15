@@ -25,4 +25,5 @@
     <string name="app_update_install_storage">安装空间不足</string>
     <string name="app_update_install_verification">系统无法验证此更新</string>
     <string name="app_update_install_conflict">系统报告安装冲突</string>
+    <string name="app_update_direct_full">将下载完整安装包，直接从 %1$s 更新到 %2$s，无需逐版安装。</string>
 </resources>

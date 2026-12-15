@@ -411,6 +411,10 @@ internal class UpdateDownloader(
         }
     }
 
+    fun startUpdate(release: AndroidRelease, current: FloeVersion?) {
+        start(release, allowDelta = release.canTryDeltaFrom(current))
+    }
+
     /** Starts (or resumes) the download for [release]. Never runs twice at once. */
     fun start(release: AndroidRelease, allowDelta: Boolean = true) {
         val fileName = release.apk.name

@@ -25,6 +25,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
+internal val AppUpdateUiState.offersDelta: Boolean
+    get() = (check as? AppCheckState.UpdateAvailable)?.release
+        ?.canTryDeltaFrom(FloeVersion.parse(currentVersion)) == true
+
 /** Everything the full-flavor settings entry and update dialog render. */
 internal data class AppUpdateUiState(
     val currentVersion: String,
@@ -215,7 +219,7 @@ internal class AppUpdateController private constructor(
         downloadRelease = available.release
         // The visible user tap is the consent for this transfer (metered or
         // not); nothing in the updater downloads without such a tap.
-        downloader.start(available.release, allowDelta = true)
+        downloader.startUpdate(available.release, currentVersion)
         startDownloadService()
         refresh()
     }

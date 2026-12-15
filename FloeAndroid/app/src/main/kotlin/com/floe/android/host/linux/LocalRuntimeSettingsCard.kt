@@ -157,36 +157,26 @@ fun LocalRuntimeSettingsCard(onInstalledDismiss: () -> Unit = {}) {
                         FloeCapsuleAction(label = stringResource(R.string.linux_environment_local_network),
                             onClick = { host.requestLocalNetworkAccess() })
                     }
-                    // Truthful task-execution state: ONE bounded observation
-                    // of the ORIGINAL readiness authority per open (no idle
-                    // polling), plus one more after the system permission
-                    // activity returns. A not-ready answer also reads the SAME
-                    // closed stage authority Diagnostics opens, so the copy
-                    // names the ONE real next step instead of a dead end: when
-                    // every prerequisite is live and only this task's receipt-
-                    // backed workspace facts are still missing, the terminal's
-                    // own run-less first-use preparation produces them. Any
-                    // other not-ready stage now ALSO names its honest cause
-                    // class and offers the SAME authorized user-initiated
-                    // recheck the Diagnostics surface uses — a bounded fresh
-                    // re-measure that never reinstalls, redownloads or resets
-                    // the installed environment.
-                    var taskState by remember { mutableStateOf(LocalRuntimeTaskState.UNVERIFIED) }
-                    var readinessToken by remember { mutableStateOf<String?>(null) }
+                    // The install receipt can arrive before the component has rebound.
+                    // Observe completed measurements, including cold-bind retries. Each
+                    // revision replaces any older read without starting another probe.
+                    val revision by app.linuxReadinessRevision.collectAsState()
                     var rechecking by remember { mutableStateOf(false) }
                     val scope = rememberCoroutineScope()
-                    LaunchedEffect(state.phase, state.localNetworkPermissionNeeded, state.pendingIntent != null) {
-                        val ready = app.linuxTaskExecutionReady()
-                        readinessToken = if (ready) null else app.linuxTaskExecutionDiagnostic()
-                        taskState = localRuntimeTaskState(ready, readinessToken)
+                    val status by produceState<String?>(
+                        null, revision, state.localNetworkPermissionNeeded, state.pendingIntent != null, rechecking,
+                    ) {
+                        if (!rechecking) value = app.linuxTaskExecutionDiagnostic()
                     }
+                    val readinessToken = status?.takeUnless { it == "ready" }
+                    val taskState = localRuntimeTaskState(status == "ready", readinessToken)
                     FloeText(stringResource(when (taskState) {
                         LocalRuntimeTaskState.READY -> R.string.linux_environment_tools_ready
                         LocalRuntimeTaskState.PREPARING_WORKSPACE ->
                             R.string.linux_environment_tools_prepare_terminal
                         LocalRuntimeTaskState.UNVERIFIED -> R.string.linux_environment_tools_pending
                     }), style = Floe.typography.metadata, color = Floe.colors.secondaryLabel)
-                    if (taskState == LocalRuntimeTaskState.UNVERIFIED) {
+                    if (status != null && taskState == LocalRuntimeTaskState.UNVERIFIED) {
                         // Concise bilingual recovery copy for the observed
                         // not-ready stage; the closed codes stay behind the
                         // explicit details expander below.
@@ -217,10 +207,6 @@ fun LocalRuntimeSettingsCard(onInstalledDismiss: () -> Unit = {}) {
                                         try {
                                             rechecking = true
                                             app.retryLinuxTaskExecutionIngress()
-                                            val ready = app.linuxTaskExecutionReady()
-                                            readinessToken =
-                                                if (ready) null else app.linuxTaskExecutionDiagnostic()
-                                            taskState = localRuntimeTaskState(ready, readinessToken)
                                         } finally {
                                             rechecking = false
                                         }

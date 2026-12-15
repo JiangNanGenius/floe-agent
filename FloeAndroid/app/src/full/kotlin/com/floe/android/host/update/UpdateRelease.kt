@@ -44,6 +44,21 @@ internal data class AndroidRelease(
 )
 
 /**
+ * Transport hint only. A skipped release must not depend on a manifest or
+ * hash an unrelated installed APK. A matching name never authorizes a patch:
+ * UpdateDeltaPolicy still verifies the exact base, target, hashes and signers.
+ */
+internal fun AndroidRelease.canTryDeltaFrom(current: FloeVersion?): Boolean {
+    if (current == null || delta == null || intermediate ||
+        current.prerelease.isNotEmpty() || version.prerelease.isNotEmpty() ||
+        current.major != version.major || current.minor != version.minor ||
+        version.patch.toLong() != current.patch.toLong() + 1L
+    ) return false
+    val name = "Floe-Android-$version-from-$current.delta"
+    return assets[name]?.name == name
+}
+
+/**
  * Android release discovery over the repository's own Releases API pages.
  *
  * Hard rules (they encode the settled release contract, not preferences):
