@@ -68,7 +68,16 @@ struct MacWorkspaceRootView: View {
     @ObservedObject var draftStore: MacWorkspaceDraftStore
     @ObservedObject var browserWorkbench: MacBrowserWorkbenchController
     let temporaryChat: MacTemporaryChatModel
-    @AppStorage("floe.mac.workspace.lastConversation") private var lastConversation = ""
+    // Used only on first open and explicit navigation. A live AppStorage
+    // subscription would invalidate the split view after every selection.
+    private static let lastConversationKey = "floe.mac.workspace.lastConversation"
+    private var lastConversation: String {
+        get { UserDefaults.standard.string(forKey: Self.lastConversationKey) ?? "" }
+        nonmutating set {
+            guard newValue != lastConversation else { return }
+            UserDefaults.standard.set(newValue, forKey: Self.lastConversationKey)
+        }
+    }
     @AppStorage("floe.mac.workspace.spaceProject") private var lastSpaceProject = ""
     @AppStorage("floe.mac.workspace.spaceFilesRoot") private var spaceFilesRootRaw = ""
 
@@ -235,7 +244,7 @@ struct MacWorkspaceRootView: View {
             inspector = .browser(request.owner)
         }
         .onChange(of: destination) { previous, newDestination in
-            taskPermissions = nil
+            if taskPermissions != nil { taskPermissions = nil }
             draftStore.flush()
             if newDestination == .creative {
                 creativeReturnDestination = previous
@@ -251,11 +260,11 @@ struct MacWorkspaceRootView: View {
                 creativeReturnDestination = nil
                 creativeTaskBinding = nil
             }
-            if newDestination != searchResultTarget.map({ .conversation($0.conversation) }) { searchResultTarget = nil }
-            conversationFindRequest = nil
-            fileFindRequest = nil
-            toolboxFindRequest = nil
-            taskCenterFindRequest = nil
+            if searchResultTarget != nil, newDestination != searchResultTarget.map({ .conversation($0.conversation) }) { searchResultTarget = nil }
+            if conversationFindRequest != nil { conversationFindRequest = nil }
+            if fileFindRequest != nil { fileFindRequest = nil }
+            if toolboxFindRequest != nil { toolboxFindRequest = nil }
+            if taskCenterFindRequest != nil { taskCenterFindRequest = nil }
             #if FLOE_MAC_HOST_SMOKE
             workspace.smokeSpacePage = activeSpacePage
             #endif
@@ -1292,10 +1301,10 @@ struct MacWorkspaceRootView: View {
             // Mount the task only when its messages, model, policy and pending
             // questions belong to the same completed selection. Avoid laying
             // out an empty composer followed by the full transcript.
-            // A live run already owns a stream. Prepare its read-only viewport
-            // during hydration; the composer is still gated by isLoadingHistory.
+            // The live stream buffers updates independently. Mount it once
+            // with its draft, or show the timed read-only preview below.
             if !workspace.isReady || (destinationConversationID == workspace.selectedID &&
-                (!workspace.isLoadingHistory || workspace.isSending || workspace.previewSelection == workspace.draftSelectionID)) {
+                (!workspace.isLoadingHistory || workspace.previewSelection == workspace.draftSelectionID)) {
                 let draftOwner = destinationConversationID ?? workspace.attachmentOwnerID
                 VStack(spacing: 0) {
                     if draftStore.exceedsCapacity(draftOwner) {

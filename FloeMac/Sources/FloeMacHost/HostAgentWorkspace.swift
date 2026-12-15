@@ -458,13 +458,24 @@ final class HostAgentWorkspace: ObservableObject {
     func navigate(to id: UUID) {
         guard isReady, !isTerminating, !isAcceptingPlan, selectedID != id,
               let runtime, let release = admit() else { return }
+        #if FLOE_MAC_HOST_SMOKE
+        traceNavigation(true)
+        #endif
+        sourceLibrary?.prioritizeInteraction()
         navigation?.cancel()
         if !stagedAttachments.isEmpty { clearStagedAttachments() }
         let selection = resetTaskSelection(to: id)
-        navigation = Task { @MainActor [weak self] in
+        let open: @MainActor @Sendable () async -> Void = { [weak self] in
             defer { release() }
             guard let self, historySelection == selection, !Task.isCancelled else { return }
             await finishSelection(id, selection: selection, runtime: runtime)
+        }
+        // Start the independent reads before SwiftUI lays out the selection
+        // transition. The stores perform their work off the UI actor.
+        if #available(macOS 26.0, *) {
+            navigation = Task.immediate(priority: .userInitiated) { @MainActor in await open() }
+        } else {
+            navigation = Task(priority: .userInitiated) { @MainActor in await open() }
         }
     }
     var endTaskTerminal: ((UUID) async -> Bool)?
@@ -477,6 +488,18 @@ final class HostAgentWorkspace: ObservableObject {
         previewSelection = selection
     }
     #if FLOE_MAC_HOST_SMOKE
+    var smokeNavigationTrace: [[Double]] = []
+    private var smokeStart: ContinuousClock.Instant?
+    private func traceNavigation(_ start: Bool = false) {
+        guard CommandLine.arguments.contains("--workbench-performance-only") else { return }
+        if start {
+            smokeStart = .now
+            smokeNavigationTrace.append([])
+        }
+        guard let smokeStart, !smokeNavigationTrace.isEmpty else { return }
+        let t = smokeStart.duration(to: .now).components
+        smokeNavigationTrace[smokeNavigationTrace.count - 1].append(Double(t.seconds) + Double(t.attoseconds) / 1e18)
+    }
     var smokeOwnerAuthentication: (() -> Bool)?
     var smokeAuxiliaryModelsMounted = false
     var smokeTaskSearchMounted = false
@@ -1755,8 +1778,26 @@ final class HostAgentWorkspace: ObservableObject {
         await finishSelection(id, selection: selection, runtime: runtime)
     }
 
+    #if FLOE_UNIFIED_MAC
+    private func refreshSelectedStream(_ handle: FloeMacSelfSessionHandle?) async {
+        guard let handle, !Task.isCancelled else { return }
+        await updateLiveRun(handle)
+    }
+
+    private func restoreSelectedInputs(for id: UUID, selection: UUID) async {
+        guard historySelection == selection, selectedID == id, !Task.isCancelled else { return }
+        // An answer can enqueue guidance. Keep that order while the transcript
+        // and policy load concurrently, and never apply another owner's inputs.
+        await restoreQuestion(for: id)
+        guard historySelection == selection, selectedID == id, !Task.isCancelled else { return }
+        await refreshQueue(id)
+    }
+    #endif
+
     private func finishSelection(_ id: UUID, selection: UUID, runtime: FloeMacSelfRuntime) async {
+        #if !FLOE_UNIFIED_MAC
         if let handle = liveRuns[id]?.handle { await updateLiveRun(handle) }
+        #endif
         defer {
             if historySelection == selection, isLoadingHistory {
                 if Task.isCancelled { historyLoadFailed = true }
@@ -1767,12 +1808,21 @@ final class HostAgentWorkspace: ObservableObject {
             #if FLOE_UNIFIED_MAC
             let fence = transcriptFence(for: id, selection: selection)
             try fence.guardCurrent()
+            #if FLOE_MAC_HOST_SMOKE
+            traceNavigation()
+            #endif
             async let readOwner = try? runtime.workspaceForConversation(id)
             async let readReasoning = runtime.chatReasoning(conversationID: id)
             async let readPolicy = runtime.taskPolicy(conversationID: id)
             async let planning = Self.readPlanning(conversationID: id, runtime: runtime)
+            async let pending: Void = restoreSelectedInputs(for: id, selection: selection)
+            let currentHandle = liveRuns[id]?.handle
+            async let snapshot: Void = refreshSelectedStream(currentHandle)
             try await refreshTranscript(for: id, runtime: runtime)
             try fence.guardCurrent()
+            #if FLOE_MAC_HOST_SMOKE
+            traceNavigation()
+            #endif
             readingCache.prewarm(messages.suffix(12).compactMap { $0.role == "assistant" ? $0.content : nil })
             if let anchor = readingPosition(in: id), !messages.contains(where: { $0.id == anchor }),
                let window = try? await runtime.conversationMessageWindow(conversationID: id, around: anchor) {
@@ -1787,11 +1837,11 @@ final class HostAgentWorkspace: ObservableObject {
             let (owner, reasoning, policy) = try await (readOwner, readReasoning, readPolicy)
             try fence.guardCurrent()
             let run = transcriptPager.runs.first
-            // Restoring a pending answer may enqueue a new steer. Read the queue
-            // afterwards so the composer and its queue open on the same revision.
-            await restoreQuestion(for: id)
-            try fence.guardCurrent()
-            await refreshQueue(id)
+            #if FLOE_MAC_HOST_SMOKE
+            traceNavigation()
+            #endif
+            await pending
+            await snapshot
             try fence.guardCurrent()
             let restored = await planning
             try fence.guardCurrent()
@@ -1801,7 +1851,9 @@ final class HostAgentWorkspace: ObservableObject {
             chatReasoning = reasoning
             applyComposerRun(run)
             applyPlanning(restored)
-            if let run, run.state != "completed" {
+            // An attached live session already owns its continuation. Opening
+            // its history must not compete with its event/checkpoint writer.
+            if let run, run.state != "completed", liveRuns[id]?.handle?.identity.runID != run.id {
                 await loadHistoryContinuation(run, runtime: runtime)
                 try fence.guardCurrent()
             }
@@ -1817,6 +1869,9 @@ final class HostAgentWorkspace: ObservableObject {
             #endif
             #if FLOE_UNIFIED_MAC
             try fence.guardCurrent()
+            #if FLOE_MAC_HOST_SMOKE
+            traceNavigation()
+            #endif
             isLoadingHistory = false
             await recoverSelectedSafePoint()
             // Auxiliary receipts must not delay the first usable composer.
@@ -4055,6 +4110,9 @@ final class HostAgentWorkspace: ObservableObject {
               liveSnapshotVersions[taskID] == generation else { return }
         let content = StreamContent(answer: snapshot?.assistantTextTail ?? "", reasoning: snapshot?.reasoningText ?? "")
         if let stream = liveRuns[taskID]?.stream, stream.content != content {
+            #if FLOE_UNIFIED_MAC
+            if taskID == selectedID { sourceLibrary?.prioritizeInteraction() }
+            #endif
             stream.content = content
         }
         let waiting = snapshot?.liveness.phase == .waitingForFirstEvent

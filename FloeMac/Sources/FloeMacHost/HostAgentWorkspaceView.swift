@@ -23,6 +23,14 @@ import UniformTypeIdentifiers
     private var text: String { snapshot.text }
 
     static func identical(_ left: String, _ right: String) -> Bool {
+        // Copies of a native Swift draft often share the same UTF-8 buffer.
+        // Compare only inside both pointer lifetimes. Bridged NSString and
+        // nonidentical buffers keep the exact existing comparison below.
+        if left.utf8.withContiguousStorageIfAvailable({ lhs in
+            right.utf8.withContiguousStorageIfAvailable { rhs in
+                lhs.count == rhs.count && lhs.baseAddress == rhs.baseAddress
+            } ?? false
+        }) == true { return true }
         let lhs = left as NSString
         let rhs = right as NSString
         return lhs === rhs || (lhs.length == rhs.length && lhs.isEqual(to: right))
@@ -836,23 +844,44 @@ struct HostAgentWorkspaceView: View {
             return (origins, y + rowHeight)
         }
 
-        private func sizes(of subviews: Subviews, width: CGFloat?) -> [CGSize] {
-            subviews.map { view in
-                let ideal = view.sizeThatFits(.unspecified)
-                guard let width, ideal.width > width else { return ideal }
-                return view.sizeThatFits(ProposedViewSize(width: width, height: nil))
-            }
+        struct Cache {
+            let ideals: [CGSize]
+            var constrainedWidth: CGFloat?
+            var constrained: [CGSize] = []
         }
 
-        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-            let sizes = sizes(of: subviews, width: proposal.width)
+        func makeCache(subviews: Subviews) -> Cache {
+            Cache(ideals: subviews.map { $0.sizeThatFits(.unspecified) })
+        }
+
+        func updateCache(_ cache: inout Cache, subviews: Subviews) {
+            cache = makeCache(subviews: subviews)
+        }
+
+        // The model and mode menus are native controls. Reuse their intrinsic
+        // measurements across proposals and the placement pass, never across
+        // subview changes (including font, locale and selection).
+        private func sizes(of subviews: Subviews, width: CGFloat?, cache: inout Cache) -> [CGSize] {
+            guard let width, cache.ideals.contains(where: { $0.width > width }) else { return cache.ideals }
+            if cache.constrainedWidth == width { return cache.constrained }
+            cache.constrainedWidth = width
+            var result = cache.ideals
+            for index in subviews.indices where result[index].width > width {
+                result[index] = subviews[index].sizeThatFits(ProposedViewSize(width: width, height: nil))
+            }
+            cache.constrained = result
+            return result
+        }
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+            let sizes = sizes(of: subviews, width: proposal.width, cache: &cache)
             let ideal = sizes.reduce(0) { $0 + $1.width } + spacing * CGFloat(max(sizes.count - 1, 0))
             let width = min(ideal, proposal.width ?? ideal)
             return CGSize(width: width, height: positions(for: sizes, width: width).height)
         }
 
-        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-            let sizes = sizes(of: subviews, width: bounds.width)
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+            let sizes = sizes(of: subviews, width: bounds.width, cache: &cache)
             let origins = positions(for: sizes, width: bounds.width).origins
             for (index, view) in subviews.enumerated() {
                 view.place(at: CGPoint(x: bounds.minX + origins[index].x, y: bounds.minY + origins[index].y),

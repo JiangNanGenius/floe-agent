@@ -16,9 +16,16 @@ struct ThreadTimelineRows<Row: View>: View {
 
     var body: some View {
         ForEach(items) { item in
+            #if FLOE_UNIFIED_MAC
+            // ForEach supplies the scroll target ID. Give the lazy stack one
+            // fixed child per ID so it can skip offscreen conditional rows.
+            VStack(alignment: .leading, spacing: 0) { datedRow(item) }
+                .transition(isRunning ? FloeTheme.stepTransition(reduceMotion: reduceMotion) : .identity)
+            #else
             datedRow(item)
                 .id(item.id)
                 .transition(isRunning ? FloeTheme.stepTransition(reduceMotion: reduceMotion) : .identity)
+            #endif
         }
         .animation(isRunning && !reduceMotion ? .easeOut(duration: 0.22) : nil, value: rowIDs)
     }
