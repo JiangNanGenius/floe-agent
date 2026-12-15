@@ -68,6 +68,7 @@ internal fun LinuxToolGroupSheet(visible: Boolean, onDismiss: () -> Unit) {
     val clipboard = LocalClipboardManager.current
     val zh = linuxToolsChinese()
     var choosingTask by rememberSaveable { mutableStateOf(false) }
+    var showSources by rememberSaveable { mutableStateOf(false) }
     var confirmPlan by remember { mutableStateOf<LinuxToolPlan?>(null) }
     var diagnosticDetails by remember { mutableStateOf<LinuxDiagnosticReport?>(null) }
 
@@ -115,6 +116,13 @@ internal fun LinuxToolGroupSheet(visible: Boolean, onDismiss: () -> Unit) {
                     onRefresh = { service.refreshTargets() },
                 )
 
+                FloeSettingsSectionCard(null) {
+                    FloeValueRow(
+                        title = t("软件源", "Package source"),
+                        value = state.source.label(zh),
+                        onClick = { showSources = true },
+                    )
+                }
                 val selected = state.selectedTarget
                 if (selected != null) {
                     OverviewSection(state = state, zh = zh, onCheck = { service.check() }, onCancel = { service.cancel() })
@@ -126,7 +134,8 @@ internal fun LinuxToolGroupSheet(visible: Boolean, onDismiss: () -> Unit) {
                             onPrepare = { service.prepare(group) },
                             onInstall = { plan -> confirmPlan = plan },
                             onCancel = { service.cancel() },
-                            onRetry = { service.retry() },
+                            onRetry = { service.prepare(group) },
+                            onChooseSource = { showSources = true },
                         )
                     }
                     DiagnosticsSection(
@@ -142,6 +151,42 @@ internal fun LinuxToolGroupSheet(visible: Boolean, onDismiss: () -> Unit) {
         }
     }
 
+    if (showSources) {
+        FloePageSheet(
+            visible = true, onDismiss = { showSources = false },
+            widthFraction = if (wide) 0.52f else 1f, heightFraction = if (wide) 0.66f else 0.8f,
+            placement = if (wide) FloeSheetPlacement.CENTER else FloeSheetPlacement.BOTTOM,
+            topInset = if (wide) 0.dp else FloeLayout.SettingsSheetTopInset,
+        ) {
+            Column(Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    FloeText(t("软件源", "Package source"), style = Floe.typography.title,
+                        color = Floe.colors.label, modifier = Modifier.weight(1f))
+                    FloeCapsuleAction(label = stringResource(R.string.done), onClick = { showSources = false })
+                }
+                FloeSettingsSectionCard(null) {
+                    LinuxAptSource.entries.forEach { source ->
+                        FloeSectionRow(
+                            enabled = !state.busy,
+                            onClick = { service.selectSource(source); showSources = false },
+                            title = { FloeText(source.label(zh), style = Floe.typography.body, color = Floe.colors.label) },
+                            trailing = if (source == state.source) {
+                                { IconGlyph(FloeIcons.Checkmark, Floe.colors.accent, 16.dp) }
+                            } else null,
+                        )
+                    }
+                }
+                FloeText(
+                    if (state.busy) t("请先取消或等待当前操作完成。", "Cancel the current operation or wait for it to finish.")
+                    else t("仅用于此设备的工具组，不修改终端的软件源。切换后请重新查看安装方案。",
+                        "Applies to tool groups on this device. Terminal sources stay unchanged. Review your installation plan again after switching."),
+                    style = Floe.typography.metadata, color = Floe.colors.secondaryLabel,
+                )
+            }
+        }
+    }
+
     confirmPlan?.let { plan ->
         val targetName = state.targets.firstOrNull { it.taskID == plan.targetTaskID }?.title
             ?: plan.targetTaskID.take(8)
@@ -149,6 +194,7 @@ internal fun LinuxToolGroupSheet(visible: Boolean, onDismiss: () -> Unit) {
             title = t("确认联网安装？", "Download and install?"),
             message = buildString {
                 appendLine("$targetName · ${plan.group.title(zh)}")
+                appendLine(plan.source.label(zh))
                 append(plan.missing.joinToString(", "))
                 append("\n\n")
                 append(t("软件将安装到该项目的 Linux 依赖层，安装期间请保持 Linux 运行。", "Packages install into this project's Linux dependency layer. Keep Linux running during installation."))
@@ -277,7 +323,12 @@ private fun OverviewSection(
             testTag = "linux.tools.check",
         )
         if (activeEntry != null && activeStatus != null) {
-            ActivePhaseRow(phase = activeStatus.phase, zh = zh, canCancel = activeStatus.canCancel, onCancel = onCancel)
+            ActivePhaseRow(phase = activeStatus.phase, zh = zh, canCancel = activeStatus.canCancel, onCancel = onCancel,
+                detail = if (activeStatus.phase == LinuxToolPhase.REFRESHING_INDEX) state.source.label(zh) else null)
+            val start = activeStatus.indexStartedNanos
+            if (activeStatus.phase == LinuxToolPhase.REFRESHING_INDEX && start != null) {
+                IndexProgressHint(start, zh)
+            }
         }
         if (checkNotice != null && activeEntry == null) {
             FloeSectionRow(title = {
@@ -300,6 +351,7 @@ private fun LinuxToolGroupCard(
     onInstall: (LinuxToolPlan) -> Unit,
     onCancel: () -> Unit,
     onRetry: () -> Unit,
+    onChooseSource: () -> Unit,
 ) {
     fun t(chinese: String, english: String) = if (zh) chinese else english
     val status = state.groups[group] ?: LinuxToolGroupState()
@@ -342,7 +394,7 @@ private fun LinuxToolGroupCard(
         if (status.phase != null) {
             ActivePhaseRow(phase = status.phase, zh = zh, canCancel = status.canCancel, onCancel = onCancel)
         }
-        val plan = status.plan
+        val plan = status.plan?.takeUnless { status.failed }
         if (plan != null && status.phase == null) {
             FloeValueRow(title = t("将安装", "To install"), value = plan.missing.joinToString(", "))
             FloeValueRow(
@@ -397,10 +449,14 @@ private fun LinuxToolGroupCard(
             FloeSectionRow(title = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     FloeText(
-                        noticeCopy(status.notice, zh),
+                        status.failureCode?.takeIf { it.startsWith("repo_") || it == "exit_100" }?.let { errorCopy(it, zh) }
+                            ?: noticeCopy(status.notice, zh),
                         style = Floe.typography.metadata,
                         color = if (status.failed) Floe.colors.destructive else Floe.colors.secondaryLabel,
                     )
+                    if (status.failed && (status.failureCode?.startsWith("repo_") == true || status.failureCode == "exit_100")) {
+                        FloeCapsuleAction(label = t("切换软件源", "Switch package source"), onClick = onChooseSource, enabled = !busy)
+                    }
                     if (status.failed) {
                         FloeCapsuleAction(label = stringResource(R.string.retry), onClick = onRetry, enabled = !busy)
                     }
@@ -592,6 +648,13 @@ private fun noticeCopy(notice: LinuxToolNotice, zh: Boolean): String = when (not
 }
 
 private fun errorCopy(code: String, zh: Boolean): String = when (code) {
+    "repo_timeout" -> if (zh) "连接软件源超时，请检查网络或切换软件源。" else "The package source timed out. Check your network or switch sources."
+    "repo_index" -> if (zh) "软件源刷新失败，请检查网络或切换软件源。" else "Couldn’t refresh package lists. Check your network or switch sources."
+    "repo_preview" -> if (zh) "当前软件源无法生成安装方案，请查看详情或切换软件源。" else "Couldn’t prepare an installation plan. Check details or switch sources."
+    "exit_100" -> if (zh) "软件包操作失败，请查看详情或切换软件源。" else "Package operation failed. Check details or switch sources."
+    "repo_unsupported" -> if (zh) "环境与镜像不匹配，请使用环境原有配置。" else "This mirror requires Debian 12. Use the environment’s own sources."
+    "repo_signature", "repo_tls" -> if (zh) "无法验证软件源。请检查日期和网络，或切换软件源。" else "Can’t verify the package source. Check the date and network or switch sources."
+    "repo_space" -> if (zh) "空间不足，请清理后重试。" else "Free up storage and try again."
     "runtime_unavailable" -> if (zh) "本地运行时尚未就绪，请稍后重试。" else "The local runtime is not ready yet. Try again shortly."
     "engine_unbound", "engine_unqualified" -> if (zh) "Linux 执行通道尚未就绪，请先在任务中打开一次终端。" else "The Linux execution lane is not ready. Open a terminal in a task once first."
     "workspace_unbound" -> if (zh) "该任务尚未准备工作区，请先在任务中打开一次终端。" else "This task has no prepared workspace yet. Open its terminal once first."
@@ -600,4 +663,32 @@ private fun errorCopy(code: String, zh: Boolean): String = when (code) {
     "workspace_refused", "workspace_changed" -> if (zh) "无法确认该任务的工作区归属。" else "Couldn’t verify this task’s workspace ownership."
     "targets_unreadable" -> if (zh) "无法读取任务列表，请重试。" else "Couldn’t read the task list. Try again."
     else -> if (zh) "操作未完成（$code）。" else "The operation did not finish ($code)."
+}
+
+@Composable
+private fun SectionScope.IndexProgressHint(start: Long, zh: Boolean) {
+    var seconds by remember(start) { mutableStateOf(0L) }
+    LaunchedEffect(start) {
+        while (true) {
+            seconds = (System.nanoTime() - start).coerceAtLeast(0L) / 1_000_000_000L
+            kotlinx.coroutines.delay(1_000)
+        }
+    }
+    if (seconds >= 10L) {
+        FloeSectionRow(title = {
+            FloeText(
+                if (zh) "已用 $seconds 秒。下载慢时可取消，切换软件源后重新查看方案。"
+                else "Elapsed ${seconds}s. If the download is slow, cancel, switch package sources and review again.",
+                style = Floe.typography.metadata, color = Floe.colors.secondaryLabel,
+            )
+        })
+    }
+}
+
+private fun LinuxAptSource.label(zh: Boolean): String = when (this) {
+    LinuxAptSource.ENVIRONMENT -> if (zh) "环境原有配置" else "Environment default"
+    LinuxAptSource.DEBIAN -> if (zh) "Debian 官方" else "Debian official"
+    LinuxAptSource.USTC -> if (zh) "中国科学技术大学" else "USTC"
+    LinuxAptSource.TUNA -> if (zh) "清华大学" else "Tsinghua University"
+    LinuxAptSource.ALIYUN -> if (zh) "阿里云" else "Alibaba Cloud"
 }

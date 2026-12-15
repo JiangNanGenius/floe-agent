@@ -67,6 +67,7 @@ internal enum class LinuxToolNotice {
 
 internal data class LinuxToolGroupState(
     val installed: Map<String, LinuxToolPackageInfo>? = null,
+    val indexStartedNanos: Long? = null,
     val phase: LinuxToolPhase? = null,
     val canCancel: Boolean = false,
     val plan: LinuxToolPlan? = null,
@@ -98,6 +99,7 @@ internal data class LinuxToolDiagnosticsState(
 )
 
 internal data class LinuxToolServiceState(
+    val source: LinuxAptSource = LinuxAptSource.ENVIRONMENT,
     val loadingTargets: Boolean = false,
     val targetsLoaded: Boolean = false,
     val targets: List<LinuxToolTarget> = emptyList(),
@@ -125,9 +127,11 @@ internal data class LinuxToolServiceState(
 internal class LinuxToolGroupService(
     private val backend: LinuxToolBackend,
     private val scope: CoroutineScope,
+    initialSource: LinuxAptSource = LinuxAptSource.ENVIRONMENT,
+    private val persistSource: (LinuxAptSource) -> Unit = {},
     private val clock: () -> Long = { System.currentTimeMillis() },
 ) {
-    private val mutable = MutableStateFlow(LinuxToolServiceState())
+    private val mutable = MutableStateFlow(LinuxToolServiceState(source = initialSource))
     val state: StateFlow<LinuxToolServiceState> = mutable.asStateFlow()
     private val serial = Mutex()
 
@@ -141,6 +145,21 @@ internal class LinuxToolGroupService(
 
     @Volatile private var active: ActiveOperation? = null
     @Volatile private var lastRetry: (() -> Unit)? = null
+
+    fun selectSource(source: LinuxAptSource) {
+        while (true) {
+            val current = mutable.value
+            if (current.busy || source == current.source) return
+            val next = current.copy(source = source, groups = current.groups.mapValues { (_, old) ->
+                LinuxToolGroupState(installed = old.installed)
+            })
+            if (mutable.compareAndSet(current, next)) {
+                lastRetry = null
+                persistSource(source)
+                return
+            }
+        }
+    }
 
     fun refreshTargets() {
         scope.launch(Dispatchers.IO) {
@@ -203,7 +222,7 @@ internal class LinuxToolGroupService(
         startOperation(target, group, onRetry = { prepare(group) }) { op, channel ->
             mutable.update { state ->
                 state.copy(groups = state.groups.mapValues { (key, value) ->
-                    if (key == group) value.copy(phase = LinuxToolPhase.CHECKING, plan = null, notice = null, failed = false)
+                    if (key == group) value.copy(phase = LinuxToolPhase.CHECKING, plan = null, notice = null, failed = false, details = "")
                     else value
                 })
             }
@@ -216,20 +235,22 @@ internal class LinuxToolGroupService(
                 finishGroup(op, group, notice = LinuxToolNotice.VERIFIED)
                 return@startOperation
             }
-            updateGroup(op, group) { it.copy(phase = LinuxToolPhase.REFRESHING_INDEX) }
+            updateGroup(op, group) { it.copy(phase = LinuxToolPhase.REFRESHING_INDEX, indexStartedNanos = System.nanoTime()) }
             val aptNames = group.aptPackagesFor(missing)
-            val update = channel.run(LinuxToolGroupCatalog.updateIndexCommand(), INDEX_TIMEOUT_MS)
+            val source = mutable.value.source
+            val update = channel.run(LinuxToolGroupCatalog.updateIndexCommand(source), INDEX_TIMEOUT_MS)
             appendDetails(op, group, update.output)
-            ensureSucceeded(update)
+            ensureRepository(update, "index")
             updateGroup(op, group) { it.copy(phase = LinuxToolPhase.ESTIMATING) }
-            val preview = channel.run(LinuxToolGroupCatalog.aptCommand(LinuxToolGroupCatalog.AptPhase.PREVIEW, aptNames), PREVIEW_TIMEOUT_MS)
+            val preview = channel.run(LinuxToolGroupCatalog.aptCommand(LinuxToolGroupCatalog.AptPhase.PREVIEW, aptNames, source), PREVIEW_TIMEOUT_MS)
             appendDetails(op, group, preview.output)
-            ensureSucceeded(preview)
+            ensureRepository(preview, "preview")
             val estimate = LinuxToolGroupCatalog.parseAptEstimate(preview.output)
             val plan = LinuxToolPlan(
                 id = UUID.randomUUID().toString(),
                 group = group,
                 targetTaskID = target.taskID,
+                source = source,
                 environmentID = channel.environmentID ?: throw LinuxToolBackendException("superseded"),
                 workspaceID = channel.workspaceID,
                 missing = missing,
@@ -251,10 +272,10 @@ internal class LinuxToolGroupService(
     fun confirmInstall(plan: LinuxToolPlan) {
         val current = mutable.value
         if (current.selectedTaskID != plan.targetTaskID) return
-        if (current.busy || current.groups[plan.group]?.plan != plan) return
+        if (current.busy || current.source != plan.source || current.groups[plan.group]?.plan != plan) return
         val target = current.selectedTarget ?: return
         startOperation(target, plan.group, onRetry = { confirmInstall(plan) }, expectedPlan = plan) { op, channel ->
-            if (channel.environmentID != plan.environmentID || channel.workspaceID != plan.workspaceID) {
+            if (mutable.value.source != plan.source || channel.environmentID != plan.environmentID || channel.workspaceID != plan.workspaceID) {
                 finishGroup(op, plan.group, notice = LinuxToolNotice.COMPONENTS_CHANGED)
                 return@startOperation
             }
@@ -270,10 +291,10 @@ internal class LinuxToolGroupService(
             if (missing.isNotEmpty()) {
                 val aptNames = plan.group.aptPackagesFor(missing)
                 updateGroup(op, plan.group) { it.copy(phase = LinuxToolPhase.DOWNLOADING, canCancel = true) }
-                val download = channel.run(LinuxToolGroupCatalog.aptCommand(LinuxToolGroupCatalog.AptPhase.DOWNLOAD, aptNames), INSTALL_TIMEOUT_MS)
+                val download = channel.run(LinuxToolGroupCatalog.aptCommand(LinuxToolGroupCatalog.AptPhase.DOWNLOAD, aptNames, plan.source), INSTALL_TIMEOUT_MS)
                 details = appendBounded(details, download.output)
                 if (!download.succeeded) updateGroup(op, plan.group) { it.copy(details = details) }
-                ensureSucceeded(download)
+                ensureRepository(download, "download")
                 if (op.cancelRequested.get()) throw LinuxToolCancelledException()
 
                 // Uncancellable dpkg phase: keep Linux running until the real receipt.
@@ -281,7 +302,7 @@ internal class LinuxToolGroupService(
                     if (op.cancelRequested.get()) throw LinuxToolCancelledException()
                     updateGroup(op, plan.group) { it.copy(phase = LinuxToolPhase.INSTALLING, canCancel = false) }
                 }
-                val install = channel.run(LinuxToolGroupCatalog.aptCommand(LinuxToolGroupCatalog.AptPhase.INSTALL, aptNames), INSTALL_TIMEOUT_MS)
+                val install = channel.run(LinuxToolGroupCatalog.aptCommand(LinuxToolGroupCatalog.AptPhase.INSTALL, aptNames, plan.source), INSTALL_TIMEOUT_MS)
                 details = appendBounded(details, install.output)
                 if (!install.succeeded) updateGroup(op, plan.group) { it.copy(details = details) }
                 ensureSucceeded(install)
@@ -321,6 +342,7 @@ internal class LinuxToolGroupService(
                             }
                             val result = channel.run(LinuxToolDiagnostics.script(probe), DIAGNOSTIC_TIMEOUT_MS, 65_536)
                             if (result.cancelled || op.cancelRequested.get()) throw LinuxToolCancelledException()
+                            if (result.timedOut) throw LinuxToolBackendException("timeout")
                             val report = LinuxToolDiagnostics.parse(probe, result.exitCode, result.output)
                             mutable.update {
                                 it.copy(diagnostics = it.diagnostics.copy(
@@ -469,6 +491,23 @@ internal class LinuxToolGroupService(
         ensureSucceeded(result)
     }
 
+    private fun ensureRepository(result: LinuxToolCommandResult, stage: String) {
+        if (!result.cancelled && !result.succeeded) {
+            val code = when {
+                result.timedOut -> "repo_timeout"
+                result.exitCode == 78 -> "repo_unsupported"
+                result.output.contains("NO_PUBKEY") || result.output.contains("not signed") ||
+                    result.output.contains("signature", ignoreCase = true) -> "repo_signature"
+                result.output.contains("Certificate verification failed") -> "repo_tls"
+                result.output.contains("No space left") -> "repo_space"
+                stage == "download" -> "exit_${result.exitCode}"
+                else -> "repo_$stage"
+            }
+            throw LinuxToolBackendException(code)
+        }
+        ensureSucceeded(result)
+    }
+
     private fun ensureSucceeded(result: LinuxToolCommandResult) {
         if (result.cancelled) throw LinuxToolCancelledException()
         if (!result.succeeded) {
@@ -533,7 +572,7 @@ internal class LinuxToolGroupService(
         if (!isCurrent(op)) return
         mutable.update { state ->
             state.copy(groups = state.groups.mapValues { (_, value) ->
-                value.copy(phase = null, canCancel = false, notice = notice)
+                if (value.phase == null) value else value.copy(phase = null, canCancel = false, notice = notice)
             })
         }
     }
