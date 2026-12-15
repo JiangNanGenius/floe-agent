@@ -176,6 +176,7 @@ struct MacThreadTranscript: View {
             updates: updates, firstRowID: items.first?.id, hasEarlierMessages: workspace.hasEarlierMessages,
             loadingEarlierMessages: workspace.isLoadingEarlierMessages || workspace.isTerminating,
             maximumLineWidth: 824,
+            hasEarlierActivityRows: items.contains { if case .earlierEvents = $0 { true } else { false } },
             readingAnchorChanged: { [selection = workspace.draftSelectionID] anchor in
                 guard let conversationID, !searchIsActive, requestedMessageID == nil, focusedMessageID == nil else { return }
                 workspace.rememberReadingAnchor(anchor.map { resolveMessage(in: $0) },

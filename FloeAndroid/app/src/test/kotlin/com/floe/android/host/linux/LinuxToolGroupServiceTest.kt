@@ -34,6 +34,7 @@ class LinuxToolGroupServiceTest {
         var sessionsOpened = 0
         var sessionsClosed = 0
         var failNextDownload = false
+        var indexError: LinuxToolCommandResult? = null
         var changeDuringInstall = false
         var downloadGate: CompletableDeferred<Unit>? = null
         var canCancelDuringInstall: Boolean? = null
@@ -84,7 +85,7 @@ class LinuxToolGroupServiceTest {
                         LinuxToolCommandResult(0, rows + "inventory-end\n")
                     }
                     command.contains("apt-get") && command.contains(" update") ->
-                        LinuxToolCommandResult(0, "Reading package lists...\n")
+                        backend.indexError ?: LinuxToolCommandResult(0, "Reading package lists...\n")
                     command.contains("--print-uris") -> LinuxToolCommandResult(
                         0,
                         "The following additional packages will be installed:\n  libcurl4t64\n" +
@@ -231,6 +232,65 @@ class LinuxToolGroupServiceTest {
             assertEquals(2, backend.sessionsClosed)
         } finally {
             scope.cancel()
+        }
+    }
+
+    @Test fun switchAfterIndexTimeoutPreservesTaskAndInvalidatesOldPlans() = runBlocking {
+        val backend = FakeBackend(listOf(taskA))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val saved = mutableListOf<String>()
+        try {
+            val service = LinuxToolGroupService(backend, scope, persistSource = { saved.add(it.key) })
+            service.refreshTargets()
+            awaitState(service) { it.targetsLoaded }
+            selectA(service)
+            val group = LinuxToolGroup.BASICS
+            backend.indexError = LinuxToolCommandResult(124, "Failed to fetch https://private.invalid/index", timedOut = true)
+            service.prepare(group)
+            val failed = awaitState(service) { it.groups[group]?.failed == true }.groups.getValue(group)
+            assertEquals("repo_timeout", failed.failureCode)
+            assertFalse(failed.details.contains("private.invalid"))
+            assertFalse(backend.commands.any { "--print-uris" in it })
+            backend.indexError = null
+            service.selectSource(LinuxAptSource.TUNA)
+            service.prepare(group)
+            val old = awaitState(service) { it.groups[group]?.plan != null }.groups.getValue(group).plan!!
+            assertEquals(LinuxAptSource.TUNA, old.source)
+            service.selectSource(LinuxAptSource.USTC)
+            assertNull(service.state.value.groups.getValue(group).plan)
+            val count = backend.sessionsOpened
+            service.confirmInstall(old)
+            assertEquals(count, backend.sessionsOpened)
+            backend.commands.clear()
+            service.prepare(group)
+            val plan = awaitState(service) { it.groups[group]?.plan != null }.groups.getValue(group).plan!!
+            backend.onCommand = { service.selectSource(LinuxAptSource.ALIYUN) }
+            service.confirmInstall(plan)
+            awaitState(service) { it.groups[group]?.notice == LinuxToolNotice.INSTALLED_VERIFIED }
+            assertEquals(listOf("tuna", "ustc"), saved)
+            assertEquals(LinuxAptSource.USTC, LinuxAptSource.stored(saved.last()))
+            assertEquals(LinuxAptSource.ENVIRONMENT, LinuxAptSource.stored("bad"))
+            val apt = backend.commands.filter { "apt-get" in it }
+            assertEquals(4, apt.size)
+            assertTrue(apt.all { "https://mirrors.ustc.edu.cn/" in it && "signed-by=" in it })
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun managedMirrorsNeverRewriteUserFilesOrOverrideTrust() {
+        for (source in LinuxAptSource.entries) {
+            val cmd = LinuxToolGroupCatalog.updateIndexCommand(source)
+            assertFalse("trusted=yes" in cmd || "allow-unauthenticated" in cmd)
+            assertFalse("/etc/apt/" in cmd)
+            if (source == LinuxAptSource.ENVIRONMENT) {
+                assertFalse("sourcelist" in cmd)
+            } else {
+                assertTrue("bookworm-security" in cmd && "bookworm-updates" in cmd)
+                assertTrue("Dir::Etc::sourceparts=-" in cmd)
+                assertTrue("debian-archive-keyring.gpg" in cmd)
+                assertTrue("https://" in cmd && "http://" !in cmd)
+            }
         }
     }
 

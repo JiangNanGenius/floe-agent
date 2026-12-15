@@ -106,6 +106,7 @@ internal data class LinuxToolPlan(
     val id: String,
     val group: LinuxToolGroup,
     val targetTaskID: String,
+    val source: LinuxAptSource,
     val environmentID: String,
     val workspaceID: String?,
     val missing: List<String>,
@@ -249,21 +250,19 @@ internal object LinuxToolGroupCatalog {
         return result
     }
 
-    fun updateIndexCommand(): String =
-        "LC_ALL=C /usr/bin/apt-get -o APT::Color=0 -o APT::Update::Error-Mode=any update"
+    fun updateIndexCommand(source: LinuxAptSource = LinuxAptSource.ENVIRONMENT): String =
+        source.command("-o APT::Update::Error-Mode=any update")
 
-    fun aptCommand(phase: AptPhase, packages: List<String>): String {
+    fun aptCommand(phase: AptPhase, packages: List<String>, source: LinuxAptSource = LinuxAptSource.ENVIRONMENT): String {
         require(packages.isNotEmpty() && packages.all { APT_PACKAGE_NAME.matches(it) })
         val options = when (phase) {
             AptPhase.PREVIEW -> listOf("--print-uris", "--download-only")
             AptPhase.DOWNLOAD -> listOf("--download-only")
             AptPhase.INSTALL -> listOf("--no-download")
         }
-        val argv = listOf(
-            "/usr/bin/env", "LC_ALL=C", "DEBIAN_FRONTEND=noninteractive",
-            "/usr/bin/apt-get", "-o", "APT::Color=0", "--no-remove", "--no-install-recommends", "-y",
-        ) + options + listOf("install", "--") + packages
-        return argv.joinToString(" ") { quote(it) }
+        val argv = listOf("--no-remove", "--no-install-recommends", "-y") +
+            options + listOf("install", "--") + packages
+        return source.command(argv.joinToString(" ") { quote(it) })
     }
 
     /** Real availability check: resolves every CLI entrypoint / Python import. */

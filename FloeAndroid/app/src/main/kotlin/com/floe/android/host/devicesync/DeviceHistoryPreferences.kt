@@ -80,6 +80,30 @@ internal fun DeviceHistoryPreferences.refreshPeerAddress(
     return updated to DevicePeerAddressRefresh.UPDATED
 }
 
+/**
+ * Fencing for a live same-identity route recovered by a background probe or a
+ * dial. A result may be persisted only when the calling endpoint generation
+ * and store epoch are still current, sync is still enabled, and the peer is
+ * still paired under the exact same endpoint ID. Returns null for every stale,
+ * disabled, removed or mismatched callback so callers never write old hints.
+ */
+internal fun DeviceHistoryPreferences?.recoveredPeerAddressUpdate(
+    peerId: String,
+    next: FloeDeviceLinkAddress,
+    callbackEpoch: Long,
+    callbackGeneration: Long,
+    activeEpoch: Long?,
+    activeGeneration: Long?,
+    requestedEpoch: Long,
+): DeviceHistoryPreferences? {
+    if (callbackEpoch <= 0 || requestedEpoch != callbackEpoch) return null
+    if (activeEpoch != callbackEpoch || activeGeneration != callbackGeneration) return null
+    val current = this ?: return null
+    if (!current.enabled) return null
+    val (updated, result) = current.refreshPeerAddress(peerId, next)
+    return updated.takeIf { result == DevicePeerAddressRefresh.UPDATED }
+}
+
 /** Pairings belong to the local installation, alongside the device's Keystore identity. */
 internal class DeviceHistoryPreferenceStore(context: Context) {
     private val file = AtomicFile(File(context.noBackupFilesDir, "device-history-settings.json"))

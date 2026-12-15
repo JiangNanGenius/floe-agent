@@ -93,6 +93,30 @@ object DeviceLinkAddressRecovery {
         else -> false
     }
 
+    /**
+     * Whether a failed background path-establishment probe is worth one of the
+     * host's bounded delayed retries. Timeouts, disconnects and temporarily
+     * unavailable relays are transient; policy refusals, missing hints,
+     * unauthorized identities and wire mismatches wait for a real network,
+     * pairing or manual refresh event instead of being hammered.
+     */
+    fun isTransientProbeFailure(error: Throwable): Boolean = when (error) {
+        is TimeoutCancellationException -> true
+        is DeviceHistorySyncException -> error.error == DeviceHistorySyncError.DISCONNECTED ||
+            error.error == DeviceHistorySyncError.UNAVAILABLE
+        is FloeDeviceLinkException -> error.reason == FloeDeviceLinkException.Reason.ENDPOINT_CLOSED ||
+            error.reason == FloeDeviceLinkException.Reason.RELAY_UNAVAILABLE
+        else -> false
+    }
+
+    /**
+     * Canonical local interface host set (ports stripped) used to distinguish
+     * an actual local address change from routine signal/bandwidth capability
+     * callbacks. Numeric parsing only; never performs DNS or interface I/O.
+     */
+    fun localHostKey(directAddresses: List<String>): Set<String> =
+        directAddresses.mapNotNullTo(sortedSetOf()) { parseSocketAddress(it)?.host }
+
     private data class SocketLiteral(val host: String, val port: Int, val isIpv6: Boolean)
 
     private fun parseSocketAddress(value: String): SocketLiteral? {

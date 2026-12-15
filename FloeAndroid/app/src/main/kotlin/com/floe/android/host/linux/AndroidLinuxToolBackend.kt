@@ -35,8 +35,12 @@ internal object LinuxToolGroupServices {
 
     fun forApp(app: FloeApplication): LinuxToolGroupService =
         instance ?: synchronized(this) {
-            instance ?: LinuxToolGroupService(AndroidLinuxToolBackend(app), serviceScope)
-                .also { instance = it }
+            val prefs = app.getSharedPreferences("linux-tool-groups", android.content.Context.MODE_PRIVATE)
+            instance ?: LinuxToolGroupService(
+                AndroidLinuxToolBackend(app), serviceScope,
+                initialSource = LinuxAptSource.stored(prefs.getString("apt-source", null)),
+                persistSource = { prefs.edit().putString("apt-source", it.key).apply() },
+            ).also { instance = it }
         }
 }
 
@@ -248,11 +252,12 @@ internal class PtyLinuxToolCommandChannel(
                 exit = withTimeoutOrNull(INTERRUPT_GRACE_MS) { current.completion.await() }
             }
             if (cancelRequested.get()) return cancelledResult()
-            if (exit == null) throw LinuxToolBackendException("command_unsettled")
+            // SIGINT can discard the trailer. Return the bounded output on
+            // timeout; the service will close the tab and never reuse it.
             val cap = maxOutputBytes.coerceIn(1, 262_144)
             val text = output.snapshot(cap)
             return LinuxToolCommandResult(
-                exitCode = exit,
+                exitCode = exit ?: 124,
                 output = LinuxToolGroupCatalog.safeDetails(text, cap),
                 truncated = output.truncated || text.length >= cap,
                 timedOut = timedOut,

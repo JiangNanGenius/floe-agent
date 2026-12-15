@@ -11,6 +11,31 @@ import FloeModels
 
 @Suite("MacSource controls and ownership")
 struct MacSourceTests {
+    @Test func cancellationAndRevocationDuringInteractiveIndexing() async throws {
+        let db = try DatabaseManager.inMemory()
+        try await db.migrate()
+        let conversations = SQLiteConversationStore(database: db)
+        let owner = UUID()
+        try await conversations.saveConversationWithCanonicalWorkspace(
+            .init(id: owner, title: "Interactive", createdAt: Date(), updatedAt: Date()))
+        try await conversations.appendMessage(.init(id: UUID(), conversationID: owner, role: "user",
+                                                     content: "界面调度验证", createdAt: Date()))
+        let library = MacSourceLibrary(database: db, memories: SQLiteIntelligenceStore(database: db))
+        library.prioritizeInteraction()
+        try await library.setOwner(owner, kind: .conversation, enabled: true)
+        await library.waitForRefresh()
+        #expect(try await library.state().indexed == 1)
+        library.prioritizeInteraction()
+        try await library.clear(rebuild: true)
+        try await library.setOwner(owner, kind: .conversation, enabled: false)
+        await library.waitForRefresh()
+        let status = try await library.state()
+        #expect(!status.running && !status.failed && status.indexed == 0)
+        #expect(try await library.search("界面调度验证").isEmpty)
+        await library.stop()
+        try await db.close()
+    }
+
     @Test func selectedOnlyAndRevocation() async throws {
         let db = try DatabaseManager.inMemory()
         try await db.migrate()

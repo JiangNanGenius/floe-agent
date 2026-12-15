@@ -342,7 +342,9 @@ private struct MarkdownBlockView: View {
         if let formula = text.runs.first?[MarkdownMath.self], formula.display, text.runs.count == 1 {
             MacDisplayFormula(formula: formula, fallback: text)
         } else if text.runs.contains(where: { $0.link != nil || $0[MarkdownMath.self] != nil })
-                    || text.characters.contains("\n") {
+                    // Short streaming batches stay in SwiftUI. Larger settled
+                    // groups reuse AppKit's measured, selectable layout.
+                    || (text.characters.prefix(513).count > 512 && text.characters.contains("\n")) {
             MacChatLinkText(text)
         } else {
             Text(text).font(FloeTheme.Typography.body).foregroundStyle(.primary).textSelection(.enabled)

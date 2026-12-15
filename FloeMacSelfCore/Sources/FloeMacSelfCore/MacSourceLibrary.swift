@@ -193,7 +193,30 @@ private actor MacSourceSummarizer: GlobalSourceSummaryGenerator {
 }
 
 /// Device-only controls. A single writer drains before a revocation purges its rows.
+/// One clock per library. Interaction never waits on database, embedding or
+/// scanner work. Bound each pause so continuous typing cannot starve indexing.
+final class MacSourceWorkPacer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var until = ContinuousClock.now
+
+    func interactive() {
+        lock.withLock { until = .now + .milliseconds(240) }
+    }
+
+    func checkpoint() async throws {
+        try Task.checkCancellation()
+        let deadline = lock.withLock { until }
+        if deadline > .now {
+            try await Task.sleep(until: deadline, clock: .continuous)
+        } else {
+            await Task.yield()
+        }
+    }
+}
+
 public actor MacSourceLibrary {
+    public nonisolated func prioritizeInteraction() { service.pacer.interactive() }
+
     private let index: GlobalSourceIndexStore
     private let roots: MacSourceRoots
     private let summary: MacSourceSummarizer
@@ -241,7 +264,7 @@ public actor MacSourceLibrary {
     public func refresh() async {
         guard !closed, !changing, scan == nil else { return }
         let token = epoch
-        scan = Task.detached(priority:.utility) { [weak self, index, service] in
+        scan = Task.detached(priority:.background) { [weak self, index, service] in
             var scanFailed = false
             do {
                 try Task.checkCancellation()
