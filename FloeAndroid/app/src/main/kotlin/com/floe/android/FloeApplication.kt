@@ -674,6 +674,14 @@ class FloeApplication : Application() {
             gatewayCapability = capability,
             bootstrapCapability = runtimeState,
         ).also { host ->
+            val balanceHttp by lazy { com.floe.android.host.balance.BalanceHttp() }
+            host.providers.balances = com.floe.android.host.balance.ProviderBalanceStore(
+                secrets = { account ->
+                    if (host.readiness.value.providerConfigurationAdmitted) dispatcher.balanceSecret(account) else null
+                },
+                fetch = { account, method, bytes -> balanceHttp.fetch(account, method, bytes) },
+                prefs = getSharedPreferences("provider_balance_v1", MODE_PRIVATE),
+            )
             host.workspaceSources = workspaceSources
             host.workspaceSourceHost = workspaceSourceHost
             host.networkWorkspaceHost = networkWorkspaceHost

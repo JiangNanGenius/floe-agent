@@ -334,7 +334,9 @@ private fun RowScope.ConversationContextChips(
             state.models.groupBy { it.providerName }.toSortedMap().forEach { (provider, models) ->
                 models.filter { it.isUsable }.forEach { model ->
                     CupertinoMenuEntry(
-                        title = "$provider · ${model.displayName}",
+                        title = listOfNotNull("$provider · ${model.displayName}",
+                            com.floe.android.design.LocalProviderBalances.current?.summary?.invoke(model.providerId)
+                        ).joinToString(" · "),
                         selected = model.modelId == holder.selectedModelId.value,
                         onClick = {
                             modelMenuExpanded = false

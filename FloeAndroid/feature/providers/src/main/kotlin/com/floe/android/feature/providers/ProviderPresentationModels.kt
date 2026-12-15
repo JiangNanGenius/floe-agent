@@ -137,6 +137,7 @@ data class ProviderEditorIdentity(
     val editorId: String,
     val epoch: Long,
     val role: ProviderServiceRoleUi,
+    val savedProviderId: String? = null,
 ) {
     init {
         require(epoch >= 0) { "epoch must be non-negative" }

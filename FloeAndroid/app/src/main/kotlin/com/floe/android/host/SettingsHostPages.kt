@@ -1883,6 +1883,7 @@ object SettingsHostPages {
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
+            com.floe.android.design.LocalProviderBalances.current?.entry?.invoke(null)
             FloeSettingsSectionCard(title = stringResource(R.string.settings_usage_dimension)) {
                 FloeSectionRow(title = {
                     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {

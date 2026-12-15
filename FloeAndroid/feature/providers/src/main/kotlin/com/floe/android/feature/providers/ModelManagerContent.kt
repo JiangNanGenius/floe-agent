@@ -83,6 +83,11 @@ fun ModelManagerContent(
         )
 
         Column(Modifier.padding(horizontal = 12.dp)) {
+            identity.savedProviderId?.let { id ->
+                com.floe.android.design.LocalProviderBalances.current?.summary?.invoke(id)?.let {
+                    com.floe.android.design.FloeText(it, style = Floe.typography.metadata, color = Floe.colors.secondaryLabel)
+                }
+            }
             com.floe.android.design.FloeSearchField(
                 value = slot.modelSearchQuery.value,
                 onValueChange = { slot.modelSearchQuery.value = it },

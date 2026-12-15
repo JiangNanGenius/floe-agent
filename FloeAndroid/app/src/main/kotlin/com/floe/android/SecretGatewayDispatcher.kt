@@ -264,6 +264,12 @@ class SecretGatewayDispatcher internal constructor(
     private val fencedPollers = LinkedHashSet<Generation>()
 
     @Volatile private var store: CredentialStore? = null
+
+    // The reference is derived from a provider UUID, never supplied by a UI or model.
+    internal suspend fun balanceSecret(account: com.floe.android.host.balance.BalanceAccount): ByteArray? {
+        if (capability.value != SecretGatewayCapability.Ready) return null
+        return store?.read(account.reference)
+    }
     @Volatile internal var failureCleanupHooksForTest: FailureCleanupHooks? = null
 
     /**

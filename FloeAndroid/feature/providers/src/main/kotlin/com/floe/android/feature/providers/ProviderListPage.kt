@@ -305,6 +305,9 @@ private fun ProviderRowTitle(row: ProviderListRowUi) {
                 )
             }
         }
+        com.floe.android.design.LocalProviderBalances.current?.summary?.invoke(row.providerId)?.let {
+            FloeText(it, style = Floe.typography.metadata, color = Floe.colors.secondaryLabel, maxLines = 1)
+        }
         FloeText(
             row.endpointSummary,
             style = Floe.typography.evidence,

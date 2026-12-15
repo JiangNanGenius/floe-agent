@@ -114,6 +114,7 @@ class ProviderFlowHolder(
         openCounter += 1
         val identity = ProviderEditorIdentity(
             editorId = "$providerId-${role.swiftRaw}-$openCounter",
+            savedProviderId = providerId,
             epoch = 1,
             role = role,
         )

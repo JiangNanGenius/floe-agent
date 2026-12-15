@@ -140,6 +140,12 @@ class ProviderHostController internal constructor(
      */
     internal var modelSets = ProviderModelSetStagingController()
 
+    @Volatile internal var balances: com.floe.android.host.balance.ProviderBalanceStore? = null
+        set(value) {
+            field = value
+            lastProviderPageValue?.let { value?.reconcile(com.floe.android.host.balance.BalanceAccount.from(it)) }
+        }
+
     internal fun start() {
         if (!admitted()) return
         // The custom-endpoint preset is a REAL, secret-free host option:
@@ -168,6 +174,9 @@ class ProviderHostController internal constructor(
     }
 
     internal fun stop() {
+        providerPageGeneration.incrementAndGet()
+        lastProviderPageValue = null
+        balances?.stop()
         // The native route/epoch fence retires any owned draft-probe work on
         // Root retirement; the App-side handles/attempts are cleared here so
         // a later start never resurrects stale polls.
@@ -339,6 +348,7 @@ class ProviderHostController internal constructor(
 
     private fun publishProviderPage(value: JsonElement) {
         lastProviderPageValue = value
+        balances?.reconcile(com.floe.android.host.balance.BalanceAccount.from(value))
         val counts = host.conversations.modelCountsByProvider()
         lastModelCounts = counts
         val rows = ProviderWire.decodeProviderRows(value, counts)
@@ -728,7 +738,10 @@ class ProviderHostController internal constructor(
             // refusal keeps the switch on the persisted value (never a
             // fabricated success).
             when (outcome) {
-                is HostOperationOutcome.Completed -> refreshProviders()
+                is HostOperationOutcome.Completed -> {
+                    balances?.invalidate(providerId)
+                    refreshProviders()
+                }
                 is HostOperationOutcome.Rejected,
                 is HostOperationOutcome.Failed -> {
                     // The row must NOT silently look successful: the switch
@@ -764,6 +777,7 @@ class ProviderHostController internal constructor(
                 revision = revision,
             ),
         ) { outcome ->
+            if (outcome is HostOperationOutcome.Completed) balances?.invalidate(providerId, forget = true)
             refreshProviders()
             if (outcome is HostOperationOutcome.Completed) refreshCatalog()
         }
@@ -1164,6 +1178,7 @@ class ProviderHostController internal constructor(
                 is HostOperationOutcome.Completed -> {
                     val providerID = outcome.detailProviderID()
                         ?: existingRevision?.resourceID?.removePrefix("provider.")
+                    providerID?.let { balances?.invalidate(it) }
                     onSaveSucceeded(identity)
                     refreshProviders()
                     refreshCatalog()

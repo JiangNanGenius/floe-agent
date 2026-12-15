@@ -126,7 +126,12 @@ fun FloeShell(
 ) {
     val runtimeHost = rememberRuntimeHost()
     val overlayMaterial = rememberFloeMaterialController()
-    CompositionLocalProvider(LocalFloeOverlayMaterial provides overlayMaterial) {
+    val balances = runtimeHost?.providers?.balances
+    val balanceSlots = remember(balances) { balances?.let { com.floe.android.host.balance.balanceSlots(it) } }
+    CompositionLocalProvider(
+        LocalFloeOverlayMaterial provides overlayMaterial,
+        com.floe.android.design.LocalProviderBalances provides balanceSlots,
+    ) {
         // The shell renders with or without the runtime host; without it every
         // G02 surface keeps its honest G01 unavailable state.
         if (runtimeHost != null) {

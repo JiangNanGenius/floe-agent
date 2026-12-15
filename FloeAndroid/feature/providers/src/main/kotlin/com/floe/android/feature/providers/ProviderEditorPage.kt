@@ -444,6 +444,13 @@ fun ProviderEditorPage(
                 }
             }
 
+            identity.savedProviderId?.let { id ->
+                item(key = "balance") {
+                    Column(Modifier.padding(horizontal = 16.dp)) {
+                        com.floe.android.design.LocalProviderBalances.current?.entry?.invoke(id)
+                    }
+                }
+            }
             item(key = "model-actions") {
                 Column(Modifier.padding(horizontal = 16.dp)) {
                     FloeSettingsSectionCard(title = stringResource(R.string.providers_models_section)) {
