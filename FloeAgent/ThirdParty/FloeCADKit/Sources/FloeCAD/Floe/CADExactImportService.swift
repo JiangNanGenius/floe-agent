@@ -70,6 +70,7 @@ public nonisolated struct CADExactImportPlan: Sendable {
         let render: RenderMesh
         let edges: FeatureEdgeSet
         let retainedBytes: Int
+        var triangleRGBA: [UInt32]? = nil
         var triangleCount: Int { render.indices.count / 3 }
     }
 }
@@ -113,7 +114,7 @@ public nonisolated enum CADExactImportService {
                              uniqueBodyNames: Bool = false,
                              limits: MeshImportLimits = .standard,
                              cancellation: (any MeshImportCancellationChecking)? = nil,
-                             waitForParser: Bool = true)
+                             waitForParser: Bool = true, componentAppearance: Bool = false)
         throws -> CADExactImportPlan {
         let format = normalizedFormat(rawFormat)
         let displayName = trimmedName(fileName) ?? "Imported"
@@ -179,10 +180,10 @@ public nonisolated enum CADExactImportService {
             case "step", "stp":
                 return try parseSTEP(data: data, format: format, displayName: displayName,
                                      baseName: baseName, uniqueBodyNames: uniqueBodyNames,
-                                     budget: budget)
+                                     budget: budget, appearance: componentAppearance)
             default:
                 return try parseIGES(data: data, format: format, displayName: displayName,
-                                     baseName: baseName, budget: budget)
+                                     baseName: baseName, budget: budget, appearance: componentAppearance)
             }
         } catch let error as MeshImportError {
             throw mapped(error)
@@ -206,13 +207,14 @@ public nonisolated enum CADExactImportService {
                                     bodyNameBase: String? = nil,
                                     uniqueBodyNames: Bool = false,
                                     limits: MeshImportLimits = .standard,
-                                    cancellation: MeshImportCancellation)
+                                    cancellation: MeshImportCancellation,
+                                    componentAppearance: Bool = false)
         async throws -> CADExactImportPlan {
         let worker = Task.detached(priority: .userInitiated) {
             try parse(data: data, format: format, fileName: fileName,
                       bodyNameBase: bodyNameBase, uniqueBodyNames: uniqueBodyNames,
                       limits: limits, cancellation: cancellation,
-                      waitForParser: true)
+                      waitForParser: true, componentAppearance: componentAppearance)
         }
         return try await withTaskCancellationHandler {
             try await worker.value
@@ -223,12 +225,12 @@ public nonisolated enum CADExactImportService {
 
     private static func parseSTEP(data: Data, format: String, displayName: String,
                                   baseName: String, uniqueBodyNames: Bool,
-                                  budget: MeshImportBudget)
+                                  budget: MeshImportBudget, appearance: Bool)
         throws -> CADExactImportPlan {
         // Immediately before the reader: a cancel that arrived while this
         // parse was queued, or between entry and here, must not start OCCT.
         try budget.checkCancellation()
-        let solids = STEPKit.solids(from: data)
+        let solids = STEPKit.solids(from: data, appearance: appearance)
         try budget.checkCancellation()
         #if DEBUG
         testCheckpoint?(CADExactImportCheckpoint(
@@ -282,11 +284,11 @@ public nonisolated enum CADExactImportService {
     }
 
     private static func parseIGES(data: Data, format: String, displayName: String,
-                                  baseName: String, budget: MeshImportBudget)
+                                  baseName: String, budget: MeshImportBudget, appearance: Bool)
         throws -> CADExactImportPlan {
         // Immediately before the reader (see parseSTEP).
         try budget.checkCancellation()
-        let iges = OCCTKernel.readIGES(data)
+        let iges = OCCTKernel.readIGES(data, appearance: appearance)
         try budget.checkCancellation()
         #if DEBUG
         testCheckpoint?(CADExactImportCheckpoint(
@@ -408,7 +410,10 @@ public nonisolated enum CADExactImportService {
         // reader's handle. Tessellation order can change across that boundary.
         // Prepare its matching display mesh here, still off the main actor;
         // picked triangles must identify the same native faces after apply.
-        let mesh = OCCTKernel.renderMesh(from: restored)
+        // PCB previews are never applied as editable document bodies. Only
+        // these opt-in handles need reader topology to bind imported colours.
+        let mesh = OCCTKernel.renderMeshWithAppearance(
+            from: handle.shape.sourceFaceRGBA == nil ? restored : handle)
         guard !mesh.positions.isEmpty, !mesh.indices.isEmpty else {
             throw CADDocumentError(code: "empty_mesh",
                                    message: "The imported shape produced no render mesh.")
@@ -430,7 +435,8 @@ public nonisolated enum CADExactImportService {
         return CADExactImportPlan.BodyPlan(
             isSurface: isSurface, baseName: baseName, uniqueName: uniqueName,
             faceCount: faceCount, exactData: exact, render: render, edges: edgeSet,
-            retainedBytes: renderBytes + exact.count)
+            retainedBytes: renderBytes + exact.count + (mesh.triangleRGBA?.count ?? 0) * MemoryLayout<UInt32>.stride,
+            triangleRGBA: mesh.triangleRGBA)
     }
 
     // MARK: - Apply (document MainActor)

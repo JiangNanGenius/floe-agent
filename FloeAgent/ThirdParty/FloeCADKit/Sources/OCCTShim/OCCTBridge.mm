@@ -53,6 +53,17 @@
 #include <BRepFilletAPI_LocalOperation.hxx>
 #include <STEPControl_Writer.hxx>
 #include <STEPControl_Reader.hxx>
+#include <STEPConstruct.hxx>
+#include <STEPConstruct_Styles.hxx>
+#include <StepVisual_StyledItem.hxx>
+#include <StepVisual_ColourRgb.hxx>
+#include <StepRepr_Representation.hxx>
+#include <XSControl_WorkSession.hxx>
+#include <XSControl_TransferReader.hxx>
+#include <IGESCAFControl.hxx>
+#include <IGESGraph_Color.hxx>
+#include <IGESData_IGESEntity.hxx>
+#include <Quantity_Color.hxx>
 #include <IGESControl_Reader.hxx>
 #include <IGESControl_Writer.hxx>
 #include <IGESControl_Controller.hxx>
@@ -225,9 +236,11 @@
 @interface OCCTShape () {
 @public
     TopoDS_Shape _shape;
+    NSData *_sourceFaceRGBA;
 }
 @end
 @implementation OCCTShape
+@synthesize sourceFaceRGBA = _sourceFaceRGBA;
 @end
 
 @interface OCCTPrimitiveShape () {
@@ -6215,24 +6228,132 @@ static BOOL OS3DWriteIGES(NSArray<OCCTShape *> *shapes, NSString *path, BOOL bre
     }
 }
 
+// The reader owns all transferred TShapes until the result has been copied.
+// Key by definition identity (not traversal order), so translated assembly
+// instances inherit their part styles. No kernel objects enter the UI cache.
+using OS3DSurfaceMap = std::map<const TopoDS_TShape *, uint32_t>;
+
+static uint32_t OS3DSourceRGBA(double r, double g, double b, double alpha) {
+    if (!std::isfinite(r) || !std::isfinite(g) || !std::isfinite(b) || !std::isfinite(alpha)) return 0;
+    const auto channel = [](double x) -> uint32_t { return (uint32_t)std::lround(std::clamp(x, 0.0, 1.0) * 255); };
+    return channel(r) << 24 | channel(g) << 16 | channel(b) << 8 | channel(alpha);
+}
+
+static void OS3DReadSTEPColors(STEPControl_Reader &reader, OS3DSurfaceMap &result) {
+    try {
+        STEPConstruct_Styles styles(reader.WS());
+        const auto process = reader.WS()->TransferReader()->TransientProcess();
+        const auto model = reader.Model();
+        if (process.IsNull() || model.IsNull()) return;
+        int remaining = 65536;
+        for (int i = 1; i <= model->NbEntities() && remaining > 0; ++i) {
+            const auto style = Handle(StepVisual_StyledItem)::DownCast(model->Value(i));
+            if (style.IsNull()) continue;
+            Handle(StepVisual_Colour) surface, boundary, curve, render;
+            double transparency = 0;
+            Standard_Boolean instance = Standard_False;
+            if (!styles.GetColors(style, surface, boundary, curve, render, transparency, instance)) continue;
+            const auto color = !render.IsNull() ? render : surface;
+            if (color.IsNull()) continue; // Do not paint faces with wire colours.
+            uint32_t rgba;
+            const auto rgb = Handle(StepVisual_ColourRgb)::DownCast(color);
+            if (!rgb.IsNull()) {
+                rgba = OS3DSourceRGBA(rgb->Red(), rgb->Green(), rgb->Blue(), 1 - transparency);
+            } else {
+                Quantity_Color decoded;
+                if (!STEPConstruct_Styles::DecodeColor(color, decoded)) continue;
+                rgba = OS3DSourceRGBA(decoded.Red(), decoded.Green(), decoded.Blue(), 1 - transparency);
+            }
+            if (!rgba) continue;
+            const auto bind = [&](const Handle(StepRepr_RepresentationItem) &item, bool inherited) {
+                if (--remaining < 0 || item.IsNull()) return;
+                const auto shape = STEPConstruct::FindShape(process, item);
+                if (shape.IsNull()) return;
+                const auto key = shape.TShape().get();
+                if (inherited) result.emplace(key, rgba);
+                else result[key] = rgba;
+            };
+            if (!style->Item().IsNull()) {
+                bind(style->Item(), false);
+            } else {
+                const auto representation = style->ItemAP242().Representation();
+                if (representation.IsNull()) continue;
+                for (int j = 1; j <= representation->NbItems() && remaining > 0; ++j)
+                    bind(representation->ItemsValue(j), true);
+            }
+        }
+    } catch (...) { /* Optional appearance must never invalidate a good shape. */ }
+}
+
+static void OS3DReadIGESColors(IGESControl_Reader &reader, OS3DSurfaceMap &result) {
+    try {
+        const auto transfer = reader.WS()->TransferReader();
+        const auto model = reader.Model();
+        if (transfer.IsNull() || model.IsNull()) return;
+        for (int i = 1; i <= model->NbEntities() && result.size() < 65536; ++i) {
+            const auto entity = Handle(IGESData_IGESEntity)::DownCast(model->Value(i));
+            if (entity.IsNull()) continue;
+            const auto custom = Handle(IGESGraph_Color)::DownCast(entity->Color());
+            uint32_t rgba;
+            if (!custom.IsNull()) {
+                double r, g, b;
+                custom->RGBIntensity(r, g, b);
+                rgba = OS3DSourceRGBA(r / 100, g / 100, b / 100, 1);
+            } else {
+                const int rank = entity->RankColor();
+                if (rank < 1 || rank > 8) continue;
+                const auto color = IGESCAFControl::DecodeColor(rank);
+                rgba = OS3DSourceRGBA(color.Red(), color.Green(), color.Blue(), 1);
+            }
+            const auto shape = transfer->ShapeResult(entity);
+            if (!shape.IsNull() && rgba) result[shape.TShape().get()] = rgba;
+        }
+    } catch (...) { /* Geometry remains usable when a colour table is incomplete. */ }
+}
+
+static NSData *OS3DSourceFaces(const TopoDS_Shape &shape, const OS3DSurfaceMap &colors) {
+    if (colors.empty()) return nil;
+    try {
+        TopTools_IndexedMapOfShape faces;
+        TopExp::MapShapes(shape, TopAbs_FACE, faces);
+        if (faces.Extent() == 0 || faces.Extent() > 200000) return nil;
+        const auto solid = colors.find(shape.TShape().get());
+        const auto fallback = solid == colors.end() ? 0U : solid->second;
+        std::vector<uint32_t> values(faces.Extent(), fallback);
+        bool any = fallback != 0;
+        for (int i = 1; i <= faces.Extent(); ++i) {
+            const auto face = colors.find(faces(i).TShape().get());
+            if (face != colors.end()) { values[i - 1] = face->second; any = true; }
+        }
+        return any ? [NSData dataWithBytes:values.data() length:values.size() * sizeof(uint32_t)] : nil;
+    } catch (...) { return nil; }
+}
+
 + (NSArray<OCCTShape *> *)readSTEPFromPath:(NSString *)path {
+    return [self readSTEPFromPath:path appearance:NO];
+}
+
++ (NSArray<OCCTShape *> *)readSTEPFromPath:(NSString *)path appearance:(BOOL)appearance {
     NSMutableArray<OCCTShape *> *out = [NSMutableArray array];
     if (path.length == 0) return out;
     try {
         STEPControl_Reader reader;
         if (reader.ReadFile(path.fileSystemRepresentation) != IFSelect_RetDone) return out;
         reader.TransferRoots();
+        OS3DSurfaceMap colors;
+        if (appearance) OS3DReadSTEPColors(reader, colors);
         // Imported geometry is a TRUST BOUNDARY: heal-and-validate each
         // solid on the way in (one ShapeFix pass — FreeCAD heals at import
         // too, docs/FREECAD_PLAYBOOK.md H1) and DROP what still doesn't
         // validate, so a dirty export can't seed a body every later op
         // chokes on.
-        const auto append = [out](const TopoDS_Shape &candidate) {
+        const auto append = [out, &colors](const TopoDS_Shape &candidate) {
             if (!OS3DFiniteBounds(candidate)) return;
             const TopoDS_Shape valid = OS3DHealAndValidate(candidate);
             if (valid.IsNull()) return;
             OCCTShape *w = [OCCTShape new];
             w->_shape = valid;
+            w->_sourceFaceRGBA = OS3DSourceFaces(valid, colors);
             [out addObject:w];
         };
         for (Standard_Integer i = 1; i <= reader.NbShapes(); ++i) {
@@ -6282,13 +6403,15 @@ static BOOL OS3DReadIGES(const char *path,
                          NSMutableArray<OCCTShape *> *surfaces,
                          NSMutableArray<NSNumber *> *solidFaceCounts,
                          NSMutableArray<NSNumber *> *surfaceFaceCounts,
-                         NSInteger *rootCount) {
+                         NSInteger *rootCount, BOOL appearance) {
     // The reader's own constructor registers the IGES norm; the explicit
     // call documents the dependency and is a no-op after the first time.
     IGESControl_Controller::Init();
     IGESControl_Reader reader;
     if (reader.ReadFile(path) != IFSelect_RetDone) return NO;
     reader.TransferRoots();
+    OS3DSurfaceMap colors;
+    if (appearance) OS3DReadIGESColors(reader, colors);
     *rootCount = (NSInteger)reader.NbShapes();
     for (Standard_Integer i = 1; i <= reader.NbShapes(); ++i) {
         const TopoDS_Shape shape = reader.Shape(i);
@@ -6300,6 +6423,7 @@ static BOOL OS3DReadIGES(const char *path,
                 if (valid.IsNull()) continue;
                 OCCTShape *w = [OCCTShape new];
                 w->_shape = valid;
+                w->_sourceFaceRGBA = OS3DSourceFaces(valid, colors);
                 [solids addObject:w];
                 [solidFaceCounts addObject:@(OS3DFaceCount(valid))];
             }
@@ -6308,6 +6432,7 @@ static BOOL OS3DReadIGES(const char *path,
             if (valid.IsNull()) continue;
             OCCTShape *w = [OCCTShape new];
             w->_shape = valid;
+            w->_sourceFaceRGBA = OS3DSourceFaces(valid, colors);
             [surfaces addObject:w];
             [surfaceFaceCounts addObject:@(OS3DFaceCount(valid))];
         }
@@ -6316,6 +6441,10 @@ static BOOL OS3DReadIGES(const char *path,
 }
 
 + (nullable OCCTIGESImport *)readIGESFromData:(NSData *)data {
+    return [self readIGESFromData:data appearance:NO];
+}
+
++ (nullable OCCTIGESImport *)readIGESFromData:(NSData *)data appearance:(BOOL)appearance {
     if (data.length == 0) return nil;
     // The IGES work library implements ReadFile only (its inherited
     // ReadStream is the default "unsupported" stub), so the caller's bytes
@@ -6336,7 +6465,7 @@ static BOOL OS3DReadIGES(const char *path,
     BOOL threw = NO;
     try {
         readOK = OS3DReadIGES(path.fileSystemRepresentation, solids, surfaces,
-                              solidFaceCounts, surfaceFaceCounts, &rootCount);
+                              solidFaceCounts, surfaceFaceCounts, &rootCount, appearance);
     } catch (...) {
         threw = YES;
     }

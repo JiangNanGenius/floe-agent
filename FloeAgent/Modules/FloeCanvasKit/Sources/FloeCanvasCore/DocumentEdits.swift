@@ -776,7 +776,7 @@ public enum CanvasDocumentEditEngine {
 
     /// Duplicate durable IDs in the STORED snapshot would trap dictionary
     /// builds; they are a hard data error, never repaired silently.
-    static func validateStoredIDs(_ snapshot: CanvasSnapshot) throws {
+    public static func validateStoredIDs(_ snapshot: CanvasSnapshot) throws {
         var pageIDs = Set<UUID>()
         for page in snapshot.pages {
             guard pageIDs.insert(page.id).inserted else {

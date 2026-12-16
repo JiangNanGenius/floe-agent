@@ -2,6 +2,11 @@
 import XCTest
 import Foundation
 import SceneKit
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 import simd
 @testable import FloeElectronicsUI
 import FloeElectronicsCore
@@ -183,6 +188,38 @@ final class EDBoard3DModelSceneTests: XCTestCase {
         renderer.stop()
         XCTAssertEqual(renderer.renderedModelCount, 0)
         XCTAssertEqual(renderer.scene.rootNode.childNodes(passingTest: { node, _ in node.name?.hasPrefix("electronics.3d.model.") == true }).count, 0)
+    }
+
+    func testSharedMaterialRetainsSourceColorAndTransparency() async throws {
+        let original = geometry()
+        let part = try XCTUnwrap(original.parts.first)
+        let colored = EDBoard3DModelPart(name: "Contact", positions: part.positions, normals: part.normals,
+                                          indices: part.indices, sourceRGBA: 0xd3af3880)
+        let loader = CountingModelLoader(geometry: .init(parts: [colored], triangleCount: original.triangleCount,
+                                                         bufferBytes: original.bufferBytes))
+        let design = project(references: [reference("colors.step")], placements: 2)
+        let renderer = EDBoard3DRenderer()
+        await renderer.load(project: design, boardID: nil, loader: loader)
+        await renderer.waitUntilIdle()
+        let contacts = renderer.scene.rootNode.childNodes(passingTest: { node, _ in
+            node.name == "electronics.3d.mesh.Contact"
+        })
+        XCTAssertEqual(contacts.count, 2)
+        let material = try XCTUnwrap(contacts.first?.geometry?.firstMaterial)
+        XCTAssertTrue(material === contacts.last?.geometry?.firstMaterial)
+        XCTAssertEqual(material.transparency, 128.0 / 255, accuracy: 0.001)
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+#if canImport(UIKit)
+        let color = try XCTUnwrap(material.diffuse.contents as? UIColor)
+        XCTAssertTrue(color.getRed(&red, green: &green, blue: &blue, alpha: &alpha))
+#elseif canImport(AppKit)
+        let color = try XCTUnwrap((material.diffuse.contents as? NSColor)?.usingColorSpace(.sRGB))
+        color.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+#endif
+        XCTAssertEqual(red, 211.0 / 255, accuracy: 0.001)
+        XCTAssertEqual(green, 175.0 / 255, accuracy: 0.001)
+        XCTAssertEqual(blue, 56.0 / 255, accuracy: 0.001)
+        renderer.stop()
     }
 
     func testAggregateBudgetRefusesSecondModelAndReportsPartialState() async {

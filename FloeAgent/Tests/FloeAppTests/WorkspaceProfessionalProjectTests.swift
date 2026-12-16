@@ -22,7 +22,40 @@ struct WorkspaceProfessionalProjectTests {
         }
     }
 
-    @Test func nativeFilesLinksAndConflictProtection() async throws {
+    @Test(arguments: PersonalContentKind.creationKinds.filter { ProfessionalFormat.output($0) == .portable } + [.game])
+    func portableDocumentReopensUnderNewOwner(_ kind: PersonalContentKind) async throws {
+        let root = try PortableWorkArchive.staging()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let service = PersonalContentService.shared
+        let environment = FloeAgentApp.liveEnvironment
+        try await environment.ensureDurableAutomationReady()
+        let original = try await service.create(kind: kind, title: "Portable " + kind.rawValue)
+        let library = try await service.library()
+        var copies = [original]
+        do {
+            let file = root.appendingPathComponent("First.floework")
+            _ = try await PortableWorkOriginal.export(original, sourceID: original.id, target: file)
+            let (restored, source) = try await PortableWorkOriginal.restore(file: file)
+            copies.append(restored)
+            #expect(restored.id != original.id)
+            #expect(source == original.id)
+            #expect(restored.kind == kind)
+            try await service.verify(restored)
+            let next = root.appendingPathComponent("Second.floework")
+            _ = try await PortableWorkOriginal.export(restored, sourceID: source, target: next)
+            let (third, identity) = try await PortableWorkOriginal.restore(file: next)
+            copies.append(third)
+            #expect(identity == source)
+            #expect(third.id != restored.id)
+            try await service.verify(third)
+        } catch {
+            for record in copies { _ = try? await library.softDelete(record) }
+            throw error
+        }
+        for record in copies { _ = try? await library.softDelete(record) }
+    }
+
+    @Test func nativeFilesAndConflictProtection() async throws {
         let environment = FloeAgentApp.liveEnvironment
         try await environment.ensureDurableAutomationReady()
         let center = WorkspaceCenter(environment: environment, publishesSharedState: false)
@@ -41,10 +74,10 @@ struct WorkspaceProfessionalProjectTests {
             try? FileManager.default.removeItem(at: scope.root)
         }
         do {
-            for kind in [PersonalContentKind.electronics, .diagram, .geography, .canvas] {
+            for kind in [PersonalContentKind.electronics, .diagram, .geography, .canvas, .document] {
                 let record = try await PersonalContentService.shared.create(kind: kind, title: "IDE QA " + kind.rawValue)
                 records.append(record)
-                let path = try await WorkspaceProfessionalProject.create(record, name: kind.rawValue, parent: "设计", scope: scope, center: center, link: false)
+                let path = try await WorkspaceProfessionalProject.create(record, name: kind.rawValue, parent: "设计", scope: scope, center: center)
                 let opened = try await WorkspaceProfessionalProject.open(path, center: center, scope: scope)
                 #expect(opened.record.id == record.id)
                 let url = scope.root.appendingPathComponent(path)
@@ -52,17 +85,34 @@ struct WorkspaceProfessionalProjectTests {
                 try await opened.save(center: center)
                 #expect(try Data(contentsOf: url) == original)
                 if kind == .canvas {
-                    try Data("{}".utf8).write(to: url)
-                    await #expect(throws: (any Error).self) { try await WorkspaceProfessionalProject.open(path, center: center, scope: scope) }
-                    continue
+                    let damaged = scope.root.appendingPathComponent("damaged.floework")
+                    try Data("{}".utf8).write(to: damaged)
+                    await #expect(throws: (any Error).self) { try await WorkspaceProfessionalProject.open("damaged.floework", center: center, scope: scope) }
                 }
-                let externalPath = "copy." + url.pathExtension
+                let externalPath = "copy-" + kind.rawValue + "." + url.pathExtension
+
                 let external = scope.root.appendingPathComponent(externalPath)
                 try original.write(to: external)
                 let session = try await WorkspaceProfessionalProject.open(externalPath, center: center, scope: scope)
                 records.append(session.record)
                 #expect(session.record.id != record.id)
                 #expect(session.record.kind == kind)
+                if kind == .document {
+                    let editorFile = try await PersonalContentService.shared.originalFile(session.record.id)
+                    let text = Data("# 保存验证\n第一版 → 第二版".utf8)
+                    try text.write(to: editorFile, options: .atomic)
+                    try await session.save(center: center)
+                    let transferred = try await PortableWorkOriginal.importSelection(external, folders: [])
+                    records.append(transferred)
+                    let movedFile = try await PersonalContentService.shared.originalFile(transferred.id)
+                    #expect(try Data(contentsOf: movedFile) == text)
+                    let reopened = try await WorkspaceProfessionalProject.open(externalPath, center: center, scope: scope)
+                    #expect(reopened.record.id == session.record.id)
+                    try Data("another edit".utf8).write(to: editorFile)
+                    try original.write(to: external, options: .atomic)
+                    await #expect(throws: (any Error).self) { try await reopened.save(center: center) }
+                    #expect(try Data(contentsOf: external) == original)
+                }
                 guard kind == .electronics else { continue }
                 let location = try await library.resolve(session.record.id)
                 let store = try EDAProjectStore(root: location.url.appendingPathComponent("Electronics"), projectID: session.record.id)

@@ -8,6 +8,8 @@ public nonisolated struct CADImportedModelMesh: Sendable {
     public let positions: [SIMD3<Float>]
     public let normals: [SIMD3<Float>]
     public let indices: [UInt32]
+    /// sRGB RRGGBBAA supplied by the exact exchange model, nil for unstyled faces.
+    public var sourceRGBA: UInt32? = nil
 }
 
 public nonisolated struct CADImportedModelGeometry: Sendable {
@@ -55,7 +57,7 @@ public nonisolated enum CADImportedModelMeshLoader {
                               maximumParts: maximumSolids,
                               maximumExpandedBytes: maximumRetainedPlanBytes,
                               maximumArchiveEntries: 1),
-                cancellation: cancellation)
+                cancellation: cancellation, componentAppearance: true)
             try checkCancellation(cancellation)
             let worker = Task.detached(priority: .utility) {
                 try validatedBuffers(from: plan, cancellation: cancellation)
@@ -130,6 +132,9 @@ public nonisolated enum CADImportedModelMeshLoader {
         guard triangles == plan.triangleCount else {
             throw failure("invalid_component_model", "The model triangle count does not match its buffers.")
         }
+        if plan.bodies.contains(where: { $0.triangleRGBA != nil }) {
+            return try styledBuffers(from: plan, cancellation: cancellation)
+        }
         // Component bodies are already in the same source-local coordinates.
         // Merge only after all input counts, indices and geometry are checked.
         if meshes.count > maximumMeshes {
@@ -150,6 +155,71 @@ public nonisolated enum CADImportedModelMeshLoader {
             meshes = groups
         }
         return .init(meshes: meshes, triangleCount: triangles, bufferBytes: bytes,
+                     parsedOffMain: plan.parsedOffMain && !Thread.isMainThread)
+    }
+
+    // Merge by appearance only after the original coordinates, counts and
+    // indices pass validation. Reindex per body so local indices cannot alias.
+    // OCCT emits independent vertices for each face. Budget the new buffers
+    // again rather than assuming vertices are never shared between styles.
+    private nonisolated struct Batch {
+        let name: String
+        let rgba: UInt32
+        var positions: [SIMD3<Float>] = []
+        var normals: [SIMD3<Float>] = []
+        var indices: [UInt32] = []
+    }
+
+    private static func styledBuffers(from plan: CADExactImportPlan,
+                                      cancellation: MeshImportCancellation) throws -> CADImportedModelGeometry {
+        var batches = [Batch]()
+        var lookup = [UInt32: Int]()
+        var vertices = 0
+        var bytes = plan.triangleCount * 3 * MemoryLayout<UInt32>.stride
+        for body in plan.bodies {
+            guard body.triangleRGBA == nil || body.triangleRGBA?.count == body.triangleCount else {
+                throw failure("invalid_component_model", "The model surface data does not match its triangles.")
+            }
+            var remap = [UInt64: UInt32]()
+            for triangle in 0..<body.triangleCount {
+                if triangle.isMultiple(of: 2_048) { try checkCancellation(cancellation) }
+                var rgba = body.triangleRGBA?[triangle] ?? 0
+                // Reserve one neutral fallback for absent or excessive styles.
+                if lookup[rgba] == nil, batches.count >= maximumMeshes - 1 { rgba = 0 }
+                let slot: Int
+                if let existing = lookup[rgba] {
+                    slot = existing
+                } else {
+                    slot = batches.count
+                    lookup[rgba] = slot
+                    batches.append(Batch(name: body.baseName, rgba: rgba))
+                }
+                for corner in 0..<3 {
+                    let source = body.render.indices[triangle * 3 + corner]
+                    let key = UInt64(slot) << 32 | UInt64(source)
+                    if let mapped = remap[key] {
+                        batches[slot].indices.append(mapped)
+                    } else {
+                        vertices += 1
+                        bytes += 2 * MemoryLayout<SIMD3<Float>>.stride
+                        guard vertices <= maximumVertices, bytes <= maximumBufferBytes else {
+                            throw failure("import_over_budget", "Styled geometry exceeds the component preview budget.")
+                        }
+                        let mapped = UInt32(batches[slot].positions.count)
+                        remap[key] = mapped
+                        batches[slot].positions.append(body.render.positions[Int(source)])
+                        batches[slot].normals.append(body.render.normals[Int(source)])
+                        batches[slot].indices.append(mapped)
+                    }
+                }
+            }
+        }
+        let meshes = batches.map {
+            CADImportedModelMesh(name: $0.name, positions: $0.positions, normals: $0.normals,
+                                 indices: $0.indices, sourceRGBA: $0.rgba == 0 ? nil : $0.rgba)
+        }
+        try checkCancellation(cancellation)
+        return .init(meshes: meshes, triangleCount: plan.triangleCount, bufferBytes: bytes,
                      parsedOffMain: plan.parsedOffMain && !Thread.isMainThread)
     }
 

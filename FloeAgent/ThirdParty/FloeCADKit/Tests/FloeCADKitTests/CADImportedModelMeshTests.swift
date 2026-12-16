@@ -14,6 +14,11 @@ nonisolated final class CADImportedModelMeshTests: XCTestCase {
             data: data, format: "step", fileName: "R_0603_1608Metric.step",
             cancellation: .init())
         XCTAssertTrue(geometry.parsedOffMain)
+        let colors = Set(geometry.meshes.compactMap(\.sourceRGBA))
+        XCTAssertTrue(colors.contains(0xd2d1c7ff), "KiCad 0603 ceramic body")
+        XCTAssertTrue(colors.contains(0xe4e3cfff), "KiCad 0603 terminations")
+        XCTAssertTrue(colors.contains(0x151618ff), "KiCad 0603 dark film")
+        XCTAssertEqual(geometry.meshes.reduce(0) { $0 + $1.indices.count / 3 }, geometry.triangleCount)
         XCTAssertFalse(geometry.meshes.isEmpty)
         XCTAssertGreaterThan(geometry.triangleCount, 0)
         XCTAssertLessThanOrEqual(geometry.triangleCount, CADImportedModelMeshLoader.maximumTriangles)

@@ -332,7 +332,7 @@ struct SpaceRootView: View {
             get: { notice != nil }, set: { if !$0 { notice = nil } })) {
             Button(IDELanguageRunText.t("好", "OK"), role: .cancel) { notice = nil }
         } message: { Text(notice ?? "") }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.content, BuildingProjectDocumentType.contentType], allowsMultipleSelection: false) { result in
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.content, .data, BuildingProjectDocumentType.contentType], allowsMultipleSelection: false) { result in
             Task {
                 do {
                     guard let file = try result.get().first else { return }
@@ -341,7 +341,9 @@ struct SpaceRootView: View {
                     let record:PersonalContentRecord
                     if importingGeography {record=try await PersonalContentService.shared.importGeography(file,folders:folders)}
                     else if importingLaTeX {record=try await PersonalContentService.shared.importLaTeX(file,folders:folders)}
-                    else {record=try await PersonalContentService.shared.importFile(file,folders:folders)}
+                    else if ["floework", "floemap"].contains(file.pathExtension.lowercased()) {
+                        record = try await PortableWorkOriginal.importSelection(file, folders: folders)
+                    } else {record=try await PersonalContentService.shared.importFile(file,folders:folders)}
                     await refresh()
                     presentWork(record)
                 } catch { notice = error.localizedDescription }

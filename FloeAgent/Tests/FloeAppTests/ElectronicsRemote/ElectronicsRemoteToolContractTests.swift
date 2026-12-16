@@ -88,7 +88,11 @@ struct ElectronicsRemoteToolContractTests {
             #expect(part.positions.count == part.normals.count)
             #expect(part.indices.allSatisfy { Int($0) < part.positions.count })
         }
-        print("PCB verified mesh", mesh.parts.count, mesh.triangleCount, mesh.bufferBytes)
+        let colors = Set(mesh.parts.compactMap(\.sourceRGBA))
+        #expect(colors.contains(0xd3af38ff)) // Gold contacts on this pinned ESP32 model.
+        #expect(colors.contains(0x707070ff)) // Face-level grey.
+        print("PCB verified mesh", mesh.parts.count, mesh.triangleCount, mesh.bufferBytes,
+              "source colors", colors.sorted().map { String($0, radix: 16) })
     }
 
     private func tool() -> ElectronicsRemoteTool {

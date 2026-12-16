@@ -180,6 +180,7 @@ extension MeetingDatabase {
     }
 
     func recordingTakes(meeting: MeetingID) throws -> [MeetingRecordingSnapshot] {
+        let root = URL(fileURLWithPath: pool.path).deletingLastPathComponent()
         do {
             return try pool.read { db in
                 let takes = try MeetingRecordingRecord.filter(Column("meetingID") == meeting.description)
@@ -198,7 +199,7 @@ extension MeetingDatabase {
                     let parts = rows.map { row in
                         CaptureSessionSnapshot(id: CaptureSessionID(UUID(uuidString: row.id)!), meetingID: meeting,
                             kind: .liveRecording, state: CaptureSessionState(rawValue: row.state) ?? .failed,
-                            directory: row.directory.map(URL.init(fileURLWithPath:)), sourceFile: row.sourceFile,
+                            directory: row.directory.map(URL.init(fileURLWithPath:)), sourceFile: PortableMeetingRows.resolved(row.sourceFile, root: root),
                             durationSeconds: row.durationSeconds, startedAt: row.startedAt, endedAt: row.endedAt,
                             stopReason: row.stopReason.flatMap(CaptureStopReason.init(rawValue:)),
                             recordingID: id, partOrdinal: row.partOrdinal, displayName: row.displayName)
@@ -260,6 +261,7 @@ extension MeetingDatabase {
     }
 
     func sessions(meeting: MeetingID) throws -> [CaptureSessionSnapshot] {
+        let root = URL(fileURLWithPath: pool.path).deletingLastPathComponent()
         do {
             return try pool.read { db in
                 try CaptureSessionRecord
@@ -272,7 +274,7 @@ extension MeetingDatabase {
                             kind: CaptureKind(rawValue: row.kind) ?? .liveRecording,
                             state: CaptureSessionState(rawValue: row.state) ?? .pending,
                             directory: row.directory.map(URL.init(fileURLWithPath:)),
-                            sourceFile: row.sourceFile,
+                            sourceFile: PortableMeetingRows.resolved(row.sourceFile, root: root),
                             durationSeconds: row.durationSeconds,
                             startedAt: row.startedAt,
                             endedAt: row.endedAt,
@@ -1278,5 +1280,178 @@ extension TodoItem {
         var copy = self
         copy.setStored(status: status, userModified: userModified, updatedAt: updatedAt)
         return copy
+    }
+}
+
+// A portable work is a typed, consistent snapshot of one meeting. No SQLite
+// file, schema, SQL, provider session or absolute media path crosses devices.
+private struct PortableMeetingRows: Codable {
+    var version: Int
+    var meeting: MeetingRecord
+    var recordings: [MeetingRecordingRecord]
+    var sessions: [CaptureSessionRecord]
+    var speakers: [SpeakerRecord]
+    var segments: [TranscriptSegmentRecord]
+    var notes: [NoteRecord]
+    var markers: [MarkerRecord]
+    var todos: [TodoRecord]
+    var decisions: [DecisionRecord]
+    var summaries: [SummaryRecordRow]
+
+    static var invalid: MeetingError { .persistenceFailed(MeetingStrings.text(
+        "Check the meeting data and media files.", "请检查会议数据和媒体文件。")) }
+
+    // Stored relative paths survive the library's staging rename and future moves.
+    static func resolved(_ path: String?, root: URL) -> String? {
+        guard let path, !path.hasPrefix("/") else { return path }
+        return validMedia(path) ? root.appendingPathComponent(path).path : nil
+    }
+
+    static func validMedia(_ path: String) -> Bool {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2, parts[0] == "Media" || parts[0] == "Recordings",
+              !parts[1].isEmpty, !parts[1].hasPrefix("."), parts[1].utf8.count <= 255,
+              !path.contains("\\"), !path.contains(":"), !path.contains("\0") else { return false }
+        return true
+    }
+
+    static func snapshot(_ db: Database, source: MeetingID, root: URL) throws -> Self {
+        guard let row = try MeetingRecord.fetchOne(db, key: source.description) else { throw invalid }
+        let filter = Column("meetingID") == source.description
+        let order = Column("id")
+        var sessions = try CaptureSessionRecord.filter(filter).order(order).fetchAll(db)
+        for i in sessions.indices {
+            sessions[i].directory = nil
+            if let file = sessions[i].sourceFile, file.hasPrefix("/") {
+                let url = URL(fileURLWithPath: file).standardizedFileURL
+                guard url.deletingLastPathComponent().deletingLastPathComponent().resolvingSymlinksInPath().path
+                      == root.resolvingSymlinksInPath().path else { throw invalid }
+                sessions[i].sourceFile = url.deletingLastPathComponent().lastPathComponent + "/" + url.lastPathComponent
+            } else if sessions[i].sourceFile == nil, sessions[i].kind == CaptureKind.liveRecording.rawValue {
+                guard let id = UUID(uuidString: sessions[i].id) else { throw invalid }
+                let base = "Recordings/meeting-" + id.uuidString
+                sessions[i].sourceFile = [base + "-pcm.m4a", base + ".m4a"].first {
+                    FileManager.default.fileExists(atPath: root.appendingPathComponent($0).path)
+                }
+            }
+        }
+        return try Self(version: 1, meeting: row,
+            recordings: MeetingRecordingRecord.filter(filter).order(order).fetchAll(db), sessions: sessions,
+            speakers: SpeakerRecord.filter(filter).order(order).fetchAll(db),
+            segments: TranscriptSegmentRecord.filter(filter).order(order).fetchAll(db),
+            notes: NoteRecord.filter(filter).order(order).fetchAll(db),
+            markers: MarkerRecord.filter(filter).order(order).fetchAll(db),
+            todos: TodoRecord.filter(filter).order(order).fetchAll(db),
+            decisions: DecisionRecord.filter(filter).order(order).fetchAll(db),
+            summaries: SummaryRecordRow.filter(filter).order(order).fetchAll(db))
+    }
+
+    func validate(source: MeetingID) throws {
+        guard version == 1, meeting.id == source.description, !meeting.title.isEmpty,
+              MeetingStatus(rawValue: meeting.status) != nil, meeting.status != MeetingStatus.capturing.rawValue,
+              sessions.count <= 20_000, segments.count <= 500_000 else { throw Self.invalid }
+        _ = try MeetingRecordCodec.decode(MeetingProcessingCapabilities.self, from: meeting.capabilitiesJSON)
+        func check(_ key: String, _ owner: String) throws {
+            guard UUID(uuidString: key)?.uuidString == key, owner == source.description else { throw Self.invalid }
+        }
+        func time(_ value: MediaTimeRange) throws {
+            guard value.start >= 0, value.end > value.start, value.end <= 1_000_000_000 else { throw Self.invalid }
+        }
+        func reference(_ json: String) throws {
+            let ref = try MeetingRecordCodec.decode(SourceReference.self, from: json)
+            switch ref {
+            case .recording(_, let range), .importedFile(_, .some(let range)): try time(range)
+            default: break
+            }
+        }
+        let sessionIDs = Set(sessions.map(\.id)), speakerIDs = Set(speakers.map(\.id))
+        let takes = Set(recordings.map(\.id))
+        var ordinals: [String: Set<Int>] = [:]
+        for row in recordings {
+            try check(row.id, row.meetingID)
+            guard let state = MeetingRecordingState(rawValue: row.state), state != .recording else { throw Self.invalid }
+        }
+        for row in sessions {
+            try check(row.id, row.meetingID)
+            guard let kind = CaptureKind(rawValue: row.kind), let state = CaptureSessionState(rawValue: row.state),
+                  [.stopped, .failed, .cancelled].contains(state), row.directory == nil,
+                  row.originSessionID.map(sessionIDs.contains) ?? true, row.originSessionID != row.id,
+                  row.durationSeconds.map({ (0...1_000_000_000).contains($0) }) ?? true,
+                  row.sourceFile.map(Self.validMedia) ?? (state != .stopped)
+            else { throw Self.invalid }
+            if let take = row.recordingID {
+                guard takes.contains(take), let n = row.partOrdinal, n >= 0,
+                      kind == .liveRecording, row.originSessionID == nil,
+                      ordinals[take, default: []].insert(n).inserted else { throw Self.invalid }
+            }
+        }
+        for take in takes {
+            guard let values = ordinals[take], values == Set(0..<values.count) else { throw Self.invalid }
+        }
+        let merges = Dictionary(grouping: speakers, by: \.id)
+        for row in speakers {
+            try check(row.id, row.meetingID)
+            var next = row.mergedInto, visited: Set<String> = [row.id]
+            while let id = next {
+                guard visited.count < 256, visited.insert(id).inserted, let target = merges[id]?.first else { throw Self.invalid }
+                next = target.mergedInto
+            }
+        }
+        for row in segments {
+            try check(row.id, row.meetingID); try reference(row.sourceJSON)
+            guard sessionIDs.contains(row.sessionID), row.speakerID.map(speakerIDs.contains) ?? true,
+                  (0...1_000_000_000).contains(row.ordinal), row.startSeconds >= 0, row.endSeconds > row.startSeconds,
+                  row.endSeconds <= 1_000_000_000 else { throw Self.invalid }
+        }
+        for row in notes {
+            try check(row.id, row.meetingID); try reference(row.sourceJSON)
+            guard (0...1_000_000_000).contains(row.revision) else { throw Self.invalid }
+        }
+        for row in markers { try check(row.id, row.meetingID); try reference(row.sourceJSON) }
+        for row in todos { try check(row.id, row.meetingID); try reference(row.sourceJSON) }
+        for row in decisions { try check(row.id, row.meetingID); try reference(row.sourceJSON) }
+        for row in summaries {
+            try check(row.id, row.meetingID)
+            if let json = row.windowJSON { try time(MeetingRecordCodec.decode(MediaTimeRange.self, from: json)) }
+        }
+    }
+}
+
+extension MeetingDatabase {
+    public func portableSnapshot(meeting: MeetingID) throws -> (data: Data, media: [String]) {
+        let root = URL(fileURLWithPath: pool.path).deletingLastPathComponent()
+        return try pool.read { db in
+            let rows = try PortableMeetingRows.snapshot(db, source: meeting, root: root)
+            try rows.validate(source: meeting)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            let data = try encoder.encode(rows)
+            guard data.count <= 128 << 20 else { throw PortableMeetingRows.invalid }
+            return (data, Array(Set(rows.sessions.compactMap(\.sourceFile))).sorted())
+        }
+    }
+
+    /// Restore only into a newly migrated, empty database. A failed import
+    /// cannot replace an existing meeting or partially commit its children.
+    public func restorePortableSnapshot(_ data: Data, source: MeetingID, as destination: MeetingID) throws -> [String] {
+        guard source != destination, data.count <= 128 << 20 else { throw PortableMeetingRows.invalid }
+        return try pool.write { db in
+            guard try MeetingRecord.fetchCount(db) == 0 else { throw PortableMeetingRows.invalid }
+            var rows = try JSONDecoder().decode(PortableMeetingRows.self, from: data)
+            try rows.validate(source: source)
+            let id = destination.description
+            rows.meeting.id = id
+            try rows.meeting.insert(db)
+            for var row in rows.recordings { row.meetingID = id; try row.insert(db) }
+            for var row in rows.sessions { row.meetingID = id; try row.insert(db) }
+            for var row in rows.speakers { row.meetingID = id; try row.insert(db) }
+            for var row in rows.segments { row.meetingID = id; try row.insert(db) }
+            for var row in rows.notes { row.meetingID = id; try row.insert(db) }
+            for var row in rows.markers { row.meetingID = id; try row.insert(db) }
+            for var row in rows.todos { row.meetingID = id; try row.insert(db) }
+            for var row in rows.decisions { row.meetingID = id; try row.insert(db) }
+            for var row in rows.summaries { row.meetingID = id; try row.insert(db) }
+            return Array(Set(rows.sessions.compactMap(\.sourceFile))).sorted()
+        }
     }
 }

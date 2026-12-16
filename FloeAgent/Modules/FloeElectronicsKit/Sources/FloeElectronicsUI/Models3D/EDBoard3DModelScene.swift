@@ -20,8 +20,12 @@ public struct EDBoard3DModelPart: Sendable {
     public let positions: [SIMD3<Float>]
     public let normals: [SIMD3<Float>]
     public let indices: [UInt32]
-    public init(name: String, positions: [SIMD3<Float>], normals: [SIMD3<Float>], indices: [UInt32]) {
+    /// Packed sRGB RRGGBBAA from the source CAD surface, if available.
+    public let sourceRGBA: UInt32?
+    public init(name: String, positions: [SIMD3<Float>], normals: [SIMD3<Float>], indices: [UInt32],
+                sourceRGBA: UInt32? = nil) {
         self.name = name; self.positions = positions; self.normals = normals; self.indices = indices
+        self.sourceRGBA = sourceRGBA
     }
     public var cpuBytes: Int {
         positions.count * MemoryLayout<SIMD3<Float>>.stride * 2 + indices.count * MemoryLayout<UInt32>.stride
@@ -369,7 +373,6 @@ public final class EDBoard3DModelCancellation: @unchecked Sendable {
             node.name = "electronics.3d.mesh." + prototype.name
             root.addChildNode(node)
         }
-        root.opacity = 0.95
         modelRoot.addChildNode(root)
     }
 
@@ -419,14 +422,36 @@ public final class EDBoard3DModelCancellation: @unchecked Sendable {
 
     private func buildSceneGeometries(_ geometry: EDBoard3DModelGeometry)
         -> [(name: String, geometry: SCNGeometry)] {
-        let material = SCNMaterial()
+        // Materials live with the shared prototypes. Repeated placements of
+        // the same model share both the upload and the imported appearance.
+        var materials = [UInt32?: SCNMaterial]()
+        func material(for source: UInt32?) -> SCNMaterial {
+            if let cached = materials[source] { return cached }
+            let value = SCNMaterial()
+            value.lightingModel = .physicallyBased
+            value.isDoubleSided = true
+            value.roughness.contents = NSNumber(value: 0.48)
+            if let rgba = source {
+                let red = CGFloat((rgba >> 24) & 255) / 255
+                let green = CGFloat((rgba >> 16) & 255) / 255
+                let blue = CGFloat((rgba >> 8) & 255) / 255
 #if canImport(UIKit)
-        material.diffuse.contents = UIColor.systemGray
+                value.diffuse.contents = UIColor(red: red, green: green, blue: blue, alpha: 1)
 #elseif canImport(AppKit)
-        material.diffuse.contents = NSColor.systemGray
+                value.diffuse.contents = NSColor(srgbRed: red, green: green, blue: blue, alpha: 1)
 #endif
-        material.lightingModel = .physicallyBased
-        material.isDoubleSided = true
+                value.transparency = CGFloat(rgba & 255) / 255
+                if value.transparency < 1 { value.transparencyMode = .dualLayer }
+            } else {
+#if canImport(UIKit)
+                value.diffuse.contents = UIColor.systemGray
+#elseif canImport(AppKit)
+                value.diffuse.contents = NSColor.systemGray
+#endif
+            }
+            materials[source] = value
+            return value
+        }
         var prototypes: [(String, SCNGeometry)] = []
         for part in geometry.parts {
             let vertices = part.positions.map { SCNVector3($0.x, $0.y, $0.z) }
@@ -435,7 +460,7 @@ public final class EDBoard3DModelCancellation: @unchecked Sendable {
             let normalSource = SCNGeometrySource(normals: normals)
             let element = SCNGeometryElement(indices: part.indices, primitiveType: .triangles)
             let value = SCNGeometry(sources: [source, normalSource], elements: [element])
-            value.firstMaterial = material
+            value.firstMaterial = material(for: part.sourceRGBA)
             prototypes.append((part.name, value))
         }
         return prototypes

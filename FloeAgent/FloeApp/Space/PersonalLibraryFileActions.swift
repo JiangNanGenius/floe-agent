@@ -460,7 +460,7 @@ nonisolated struct PersonalLibraryTrashRestoreResult: Sendable {
         switch action {
         case .move: [.document, .building, .cad2D, .cad3D, .biology, .latex, .electronics, .geography].contains(kind)
         case .duplicate: [.document, .building, .cad3D, .printing, .latex, .electronics, .geography].contains(kind)
-        case .share: [.document, .building, .diagram, .printing, .latex, .electronics, .geography].contains(kind)
+        case .share: true
         }
     }
     static func limitation(_ action: PersonalFileAction, kind: PersonalContentKind) -> String {
@@ -531,7 +531,7 @@ nonisolated struct PersonalLibraryTrashRestoreResult: Sendable {
         return result
     }
 
-    private static func prepareCADCopy(_ record: PersonalContentRecord, from source: URL, to destination: URL,
+    static func prepareCADCopy(_ record: PersonalContentRecord, from source: URL, to destination: URL,
                                        title: String, id: UUID) async throws {
         let target = destination.appendingPathComponent("Document.floecad")
         let disk = PrintProjectDisk(root: source.appendingPathComponent("Printing"))
@@ -539,7 +539,7 @@ nonisolated struct PersonalLibraryTrashRestoreResult: Sendable {
         guard frozen == nil || frozen?.projectID == record.id else { throw PersonalFileActionError.changed }
         let printRoot = destination.appendingPathComponent("Printing")
         var revision = "legacy"
-        if record.kind == .cad3D {
+        if record.kind == .cad3D || record.kind == .cad2D {
             let original = try checkedChildDirectory("Document.floecad", under: source)
             guard let before = await FloeCADDocument.storedIdentity(at: original) else { throw PersonalContentError.invalidProject }
             try await files.copyCADPackage(original, to: target)
@@ -734,7 +734,9 @@ nonisolated struct PersonalLibraryTrashRestoreResult: Sendable {
             try await files.zipDirectory(package, to: url)
             try FileManager.default.removeItem(at: package)
             guard try await disk.load().revision == frozen.revision else { throw PersonalFileActionError.changed }
-        default: throw PersonalFileActionError.unsupported
+        case .cad2D, .cad3D, .manufacturing, .image, .drawing, .video, .music, .meeting, .canvas, .chemistry, .biology, .game:
+            url = directory.appendingPathComponent(safeName(source.record.title) + ".floework")
+            _ = try await PortableWorkOriginal.export(source.record, sourceID: selection.id, target: url)
         }
         try await verifyLocation(selection.id, expected: source.record.relativePath)
         try Task.checkCancellation()

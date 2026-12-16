@@ -718,6 +718,7 @@ public struct WorkspaceFileService: Sendable {
     @discardableResult
     public func importUserFile(
         from source: URL, to path: String, expectedSHA256: String?,
+        replacing selected: WorkspaceFileMetadata? = nil,
         cancellation: CancellationToken? = nil,
         validateBeforeCommit: (@Sendable () throws -> Void)? = nil
     ) throws -> WriteOutcome {
@@ -748,7 +749,7 @@ public struct WorkspaceFileService: Sendable {
                 throw WorkspaceToolError.escapesRoot(path)
             }
         }
-        guard !fileManager.fileExists(atPath: destination.path) else { throw WorkspaceToolError.alreadyExists(path) }
+        guard selected != nil || !fileManager.fileExists(atPath: destination.path) else { throw WorkspaceToolError.alreadyExists(path) }
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey]
         let before = try source.resourceValues(forKeys: keys)
         guard before.isRegularFile == true, before.isSymbolicLink != true,
@@ -793,8 +794,19 @@ public struct WorkspaceFileService: Sendable {
         try guardResolver.assertWritable(destination)
         try assertNotFrozen(destination)
         try validateBeforeCommit?()
-        // FileManager.moveItem never overwrites a destination appearing late.
-        try fileManager.moveItem(at: staging, to: destination)
+        if let selected {
+            guard !selected.isDirectory, !selected.isSymlink,
+                  try guardResolver.resolve(path) == destination,
+                  try fileManager.attributesOfItem(atPath: destination.path)[.type] as? FileAttributeType == .typeRegular,
+                  try deletionMetadata(path, cancellation: cancellation) == selected else {
+                throw WorkspaceToolError.conflict(expected: "selected document", actual: "file changed")
+            }
+            try cancellation?.throwIfCancelled()
+            guard rename(staging.path, destination.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        } else {
+            // FileManager.moveItem never overwrites a destination appearing late.
+            try fileManager.moveItem(at: staging, to: destination)
+        }
         let modified = try destination.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
         return WriteOutcome(bytesWritten: count, sha256: digest, mtime: modified?.timeIntervalSince1970 ?? 0)
     }

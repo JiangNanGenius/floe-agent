@@ -755,6 +755,9 @@ struct PersonalContentEditor: View {
         closing = true; defer { closing = false }
         guard await authorizeEditorDeparture() else { return }
         switch content {
+        case .media(let directory):
+            do { try await PortableMediaOriginal.flush(record: record, directory: directory) }
+            catch { self.error = error.localizedDescription; return }
         case .diagram(let model): guard await model.closeIfSaved() else { return }
         case .manufacturing(let model):
             do { try model.saveDraft() } catch { model.report(error); return }

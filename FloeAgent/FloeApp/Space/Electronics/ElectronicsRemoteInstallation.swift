@@ -285,7 +285,8 @@ struct AppElectronicsBoard3DModelLoader: EDBoard3DModelLoading {
             throw EDBoard3DModelLoadError.invalidGeometry
         }
         let parts = value.meshes.map {
-            EDBoard3DModelPart(name: $0.name, positions: $0.positions, normals: $0.normals, indices: $0.indices)
+            EDBoard3DModelPart(name: $0.name, positions: $0.positions, normals: $0.normals, indices: $0.indices,
+                               sourceRGBA: $0.sourceRGBA)
         }
         return EDBoard3DModelGeometry(parts: parts, triangleCount: value.triangleCount, bufferBytes: value.bufferBytes)
     }

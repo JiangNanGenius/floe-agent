@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
 #if canImport(UIKit)
 import Foundation
+import Combine
+import FloeTools
 import FloeWorkspace
 import FloeDiagramCore
 import FloeDiagramIntegration
 import FloeDiagramExchange
 import FloeElectronicsCore
 
-/// Only the native interchange formats below round-trip. A local shortcut carries
-/// a random lookup key, never a path, a Space record ID, or an assistant identity.
+/// A file on disk is always self-contained. Local bindings only preserve editor continuity.
 nonisolated enum ProfessionalFormat: String, CaseIterable, Sendable {
     case electronics = "floeeda", geography = "floegis", diagram = "floemap"
-    case building = "floebuilding", link = "floelink"
+    case building = "floebuilding", portable = "floework"
 
     init?(path: String) { self.init(rawValue: (path as NSString).pathExtension.lowercased()) }
     var kind: PersonalContentKind? {
@@ -20,7 +21,7 @@ nonisolated enum ProfessionalFormat: String, CaseIterable, Sendable {
         case .geography: .geography
         case .diagram: .diagram
         case .building: .building
-        case .link: nil
+        case .portable: nil
         }
     }
     static func output(_ kind: PersonalContentKind) -> Self {
@@ -28,17 +29,17 @@ nonisolated enum ProfessionalFormat: String, CaseIterable, Sendable {
         case .electronics: .electronics
         case .geography: .geography
         case .diagram: .diagram
-        default: .link
+        default: .portable
         }
     }
 }
 
 extension PersonalContentService {
-    func importWorkspaceDiagram(_ data: Data) async throws -> PersonalContentRecord {
+    func importWorkspaceDiagram(_ data: Data, folders: [String] = []) async throws -> PersonalContentRecord {
         let source = try DiagramExchange.importData(data, format: .floemap)
         guard source.issues.isEmpty else { throw PersonalContentError.invalidProject }
         try source.document.validate()
-        return try await library().create(kind: .diagram, title: source.document.title) { directory, id in
+        return try await library().create(kind: .diagram, title: source.document.title, in: folders) { directory, id in
             var document = source.document
             document.id = id
             let assets = try FileDiagramAssets(directory: directory.appendingPathComponent("Assets"))
@@ -92,11 +93,8 @@ extension PersonalContentService {
     struct Binding: Codable, Sendable {
         let recordID: UUID
         let digest: String
-        let revision: UInt64
-    }
-    private struct Shortcut: Codable {
-        let version: Int
-        let key: UUID
+        let revision: String
+        let sourceID: UUID
     }
     let record: PersonalContentRecord
     let request: WorkspaceFileDeletionRequest
@@ -124,22 +122,37 @@ extension PersonalContentService {
     }
 
     static func create(_ record: PersonalContentRecord, name: String, parent: String,
-                       scope: WorkspaceFileActionScope, center: WorkspaceCenter, link: Bool) async throws -> String {
-        let format: ProfessionalFormat = link ? .link : .output(record.kind)
+                       scope: WorkspaceFileActionScope, center: WorkspaceCenter, bindOriginal: Bool = true) async throws -> String {
+        let format = ProfessionalFormat.output(record.kind)
         let path = try destination(name: name, parent: parent, format: format)
-        let token = UUID()
-        let data: Data, revision: UInt64
-        if format == .link {
-            data = try JSONEncoder().encode(Shortcut(version: 1, key: token))
-            revision = 0
+        let key = storageKey(scope, path: path)
+        let binding: Binding
+        if format == .portable {
+            binding = try await publish(record, sourceID: record.id, path: path, scope: scope, center: center, expected: nil)
         } else {
-            (data, revision) = try await PersonalContentService.shared.projectSnapshot(record)
+            let snapshot = try await PersonalContentService.shared.projectSnapshot(record)
+            let service = try service(center, scope: scope, path: path)
+            let result = try service.createBinaryFile(path, data: snapshot.data)
+            binding = Binding(recordID: record.id, digest: result.sha256, revision: String(snapshot.revision), sourceID: record.id)
         }
-        let service = try service(center, scope: scope, path: path)
-        let key = storageKey(scope, path: format == .link ? token.uuidString : path)
-        let result = try service.createBinaryFile(path, data: data)
-        try remember(Binding(recordID: record.id, digest: result.sha256, revision: revision), key: key)
+        if bindOriginal { try remember(binding, key: key) }
         return path
+    }
+
+    private static func publish(_ record: PersonalContentRecord, sourceID: UUID, path: String, scope: WorkspaceFileActionScope,
+                                center: WorkspaceCenter, expected: WorkspaceFileMetadata?) async throws -> Binding {
+        let stage = try PortableWorkArchive.staging()
+        defer { try? FileManager.default.removeItem(at: stage) }
+        let file = stage.appendingPathComponent("Project.floework")
+        let revision = try await PortableWorkOriginal.export(record, sourceID: sourceID, target: file)
+        let service = try service(center, scope: scope, path: path)
+        let token = CancellationToken()
+        let observation = center.$currentWorkspace.dropFirst().sink { _ in token.cancel() }
+        defer { observation.cancel() }
+        let result = try await personalPreviewOffMain {
+            try service.importUserFile(from: file, to: path, expectedSHA256: nil, replacing: expected, cancellation: token)
+        }
+        return Binding(recordID: record.id, digest: result.sha256, revision: revision, sourceID: sourceID)
     }
 
     static func destination(name: String, parent: String, format: ProfessionalFormat) throws -> String {
@@ -172,14 +185,7 @@ extension PersonalContentService {
         _ = try service(center, scope: scope, path: path)
         let request = try await WorkspaceFileDeletion.prepare(path: path, scope: scope, center: center)
         guard request.isDirectory == (format == .building) else { throw PersonalContentError.invalidProject }
-        let data = request.isDirectory ? Data() : try await bytes(request, limit: format == .link ? 512 : limit)
-        let lookup: String
-        if format == .link {
-            let token = try JSONDecoder().decode(Shortcut.self, from: data)
-            guard token.version == 1 else { throw PersonalContentError.invalidProject }
-            lookup = token.key.uuidString
-        } else { lookup = path }
-        let key = storageKey(scope, path: lookup)
+        let key = storageKey(scope, path: path)
         let library = try await PersonalContentService.shared.library()
         try scope.validate(center)
         if let saved = UserDefaults.standard.data(forKey: key),
@@ -189,22 +195,41 @@ extension PersonalContentService {
             try scope.validate(center)
             return Self(record: existing, request: request, binding: binding, key: key)
         }
-        guard format != .link else { throw PersonalContentError.missingDocument }
         let record: PersonalContentRecord
-        if format == .diagram {
-            record = try await PersonalContentService.shared.importWorkspaceDiagram(data)
-        } else if format == .building {
-            record = try await PersonalContentService.shared.importBuilding(request.resolvedURL, folders: [])
+        let binding: Binding
+        if format == .portable {
+            let stage = try PortableWorkArchive.staging()
+            defer { try? FileManager.default.removeItem(at: stage) }
+            let file = stage.appendingPathComponent("Import.floework")
+            try await personalPreviewOffMain {
+                let reader = try PersonalPreviewFile(root: scope.root, url: request.resolvedURL,
+                                                     maximumBytes: PortableWorkArchive.limit + (128 << 20))
+                guard try reader.copy(to: file, checkCancellation: { try Task.checkCancellation() }) == request.metadata.sha256
+                else { throw PersonalContentError.changedDocument }
+            }
+            try scope.validate(center)
+            let restored = try await PortableWorkOriginal.restore(file: file)
+            record = restored.0
+            binding = Binding(recordID: record.id, digest: request.metadata.sha256,
+                              revision: try await PortableWorkOriginal.revision(record), sourceID: restored.1)
         } else {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-            defer { try? FileManager.default.removeItem(at: directory) }
-            let file = directory.appendingPathComponent(request.name)
-            try data.write(to: file, options: .withoutOverwriting)
-            record = try await PersonalContentService.shared.importFile(file, folders: [])
+            if format == .building {
+                record = try await PersonalContentService.shared.importBuilding(request.resolvedURL, folders: [])
+            } else {
+                let data = try await bytes(request, limit: limit)
+                if format == .diagram {
+                    record = try await PersonalContentService.shared.importWorkspaceDiagram(data)
+                } else {
+                    let directory = try PortableWorkArchive.staging()
+                    defer { try? FileManager.default.removeItem(at: directory) }
+                    let file = directory.appendingPathComponent(request.name)
+                    try data.write(to: file, options: .withoutOverwriting)
+                    record = try await PersonalContentService.shared.importFile(file, folders: [])
+                }
+            }
+            let revision: UInt64 = format == .building ? 0 : try await PersonalContentService.shared.projectSnapshot(record).revision
+            binding = Binding(recordID: record.id, digest: request.metadata.sha256, revision: String(revision), sourceID: record.id)
         }
-        let revision: UInt64 = format == .building ? 0 : try await PersonalContentService.shared.projectSnapshot(record).revision
-        let binding = Binding(recordID: record.id, digest: request.metadata.sha256, revision: revision)
         try scope.validate(center)
         try remember(binding, key: key)
         return Self(record: record, request: request, binding: binding, key: key)
@@ -212,13 +237,21 @@ extension PersonalContentService {
 
     func save(center: WorkspaceCenter) async throws {
         let format = ProfessionalFormat(path: request.relativePath)
-        guard format != .link, format != .building else { return }
+        guard format != .building else { return }
+        if format == .portable {
+            try request.scope.validate(center)
+            guard try await PortableWorkOriginal.revision(record) != binding.revision else { return }
+            let updated = try await Self.publish(record, sourceID: binding.sourceID, path: request.relativePath,
+                                                 scope: request.scope, center: center, expected: request.metadata)
+            try Self.remember(updated, key: key)
+            return
+        }
         let original = try await Self.bytes(request, limit: Self.limit)
         let snapshot = try await PersonalContentService.shared.projectSnapshot(record, original: original)
-        guard snapshot.revision != binding.revision else { return }
+        guard String(snapshot.revision) != binding.revision else { return }
         let service = try Self.service(center, scope: request.scope, path: request.relativePath)
         let result = try service.createBinaryFile(request.relativePath, data: snapshot.data, overwrite: true, replacing: request.metadata)
-        try Self.remember(Binding(recordID: record.id, digest: result.sha256, revision: snapshot.revision), key: key)
+        try Self.remember(Binding(recordID: record.id, digest: result.sha256, revision: String(snapshot.revision), sourceID: binding.sourceID), key: key)
     }
 }
 #endif

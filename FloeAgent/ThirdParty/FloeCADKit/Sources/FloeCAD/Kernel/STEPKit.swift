@@ -70,13 +70,13 @@ nonisolated enum STEPKit {
     /// Solids in a STEP payload. Empty when the bytes are not a readable STEP
     /// file or carry no solid — the caller reports that as one recoverable
     /// import error either way, since neither gives us anything to place.
-    static func solids(from data: Data) -> [BRepHandle] {
+    static func solids(from data: Data, appearance: Bool = false) -> [BRepHandle] {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("os3d-step-in-\(UUID().uuidString)")
             .appendingPathExtension("step")
         defer { try? FileManager.default.removeItem(at: url) }
         guard (try? data.write(to: url)) != nil else { return [] }
-        return OCCTKernel.readSTEP(from: url)
+        return OCCTKernel.readSTEP(from: url, appearance: appearance)
     }
 
     /// Turn one imported solid into a body. Identity transform with the solid

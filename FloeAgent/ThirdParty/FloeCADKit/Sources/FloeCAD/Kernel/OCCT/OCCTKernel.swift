@@ -1206,8 +1206,8 @@ nonisolated enum OCCTKernel {
 
     /// Read every solid from a STEP file; empty when the file is unreadable or
     /// holds no solids, so the caller surfaces a recoverable import error.
-    static func readSTEP(from url: URL) -> [BRepHandle] {
-        OCCTBridge.readSTEP(fromPath: url.path).map(BRepHandle.init)
+    static func readSTEP(from url: URL, appearance: Bool = false) -> [BRepHandle] {
+        OCCTBridge.readSTEP(fromPath: url.path, appearance: appearance).map(BRepHandle.init)
     }
 
     /// Write exact B-rep shapes (closed solids and/or open shells/faces) to an
@@ -1251,8 +1251,8 @@ nonisolated enum OCCTKernel {
     /// and validated every root; a shape that survived here can still fail to
     /// tessellate, which callers handle per item (see `nativeImportData`).
     /// `writeIGES` below is the matching exact writer.
-    static func readIGES(_ data: Data) -> IGESImport {
-        guard let imported = OCCTBridge.readIGES(from: data) else {
+    static func readIGES(_ data: Data, appearance: Bool = false) -> IGESImport {
+        guard let imported = OCCTBridge.readIGES(from: data, appearance: appearance) else {
             return IGESImport(solids: [], surfaces: [],
                               solidFaceCounts: [], surfaceFaceCounts: [],
                               readSucceeded: false, rootCount: 0)
@@ -1294,6 +1294,14 @@ nonisolated enum OCCTKernel {
     /// Smooth world-space render mesh for a B-rep solid.
     static func renderMesh(from handle: BRepHandle)
         -> (positions: [SIMD3<Float>], normals: [SIMD3<Float>], indices: [UInt32]) {
+        let mesh = renderMeshWithAppearance(from: handle)
+        return (mesh.positions, mesh.normals, mesh.indices)
+    }
+
+    /// A component uses the face channel from this very tessellation, never
+    /// indices from a second tessellation or a serialized/restored shape.
+    static func renderMeshWithAppearance(from handle: BRepHandle)
+        -> (positions: [SIMD3<Float>], normals: [SIMD3<Float>], indices: [UInt32], triangleRGBA: [UInt32]?) {
         let mesh = OCCTBridge.renderMesh(
             from: handle.shape,
             angularDeflection: renderAngularDeflection,
@@ -1308,7 +1316,17 @@ nonisolated enum OCCTKernel {
             positions.append(SIMD3<Float>(p[3*v], p[3*v+1], p[3*v+2]))
             normals.append(SIMD3<Float>(nn[3*v], nn[3*v+1], nn[3*v+2]))
         }
-        return (positions, normals, indices)
+        var styles: [UInt32]?
+        if let data = handle.shape.sourceFaceRGBA, !data.isEmpty {
+            let palette = data.uint32Array()
+            let channel = mesh.faceIndices.uint32Array()
+            if channel.count == indices.count / 3 {
+                styles = channel.map { id in
+                    id > 0 && Int(id) <= palette.count ? palette[Int(id) - 1] : 0
+                }
+            }
+        }
+        return (positions, normals, indices, styles)
     }
 
     /// Per-triangle OCCT face channel for a B-rep render mesh: entry i is the

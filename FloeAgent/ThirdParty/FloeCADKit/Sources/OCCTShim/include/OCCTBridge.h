@@ -53,6 +53,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// Reference type; the underlying B-rep is freed on dealloc and is immutable
 /// after creation, so it is safe to pass across the kernel/render boundary.
 @interface OCCTShape : NSObject
+/// Optional host-order UInt32 sRGB RRGGBBAA by OCCT face map index minus one.
+/// Zero means no matching surface style. Only requested for component previews.
+@property(nonatomic, readonly, nullable) NSData *sourceFaceRGBA;
 @end
 
 /// Why a kernel op ended the way it did. Every mutating op used to collapse
@@ -818,6 +821,8 @@ typedef NS_ENUM(NSInteger, OCCTOpCode) {
 /// Read every solid from the STEP file at `path`. Empty array on failure — the
 /// caller reports an unreadable/unsupported file rather than crashing.
 + (NSArray<OCCTShape *> *)readSTEPFromPath:(NSString *)path;
++ (NSArray<OCCTShape *> *)readSTEPFromPath:(NSString *)path appearance:(BOOL)appearance
+    NS_SWIFT_NAME(readSTEP(fromPath:appearance:));
 
 /// Read IGES bytes through OCCT's IGES reader (`IGESControl_Reader`), then
 /// heal-and-validate every transferred root exactly the way STEP import does
@@ -828,6 +833,8 @@ typedef NS_ENUM(NSInteger, OCCTOpCode) {
 /// staged in the system temporary directory for the read (the IGES work
 /// library has no stream reader) and removed again.
 + (nullable OCCTIGESImport *)readIGESFromData:(NSData *)data;
++ (nullable OCCTIGESImport *)readIGESFromData:(NSData *)data appearance:(BOOL)appearance
+    NS_SWIFT_NAME(readIGES(from:appearance:));
 
 /// Write `shapes` to an IGES file at `path` through OCCT's IGES BRep
 /// translator (`IGESControl_Writer`, millimetres, BRep mode). Both closed

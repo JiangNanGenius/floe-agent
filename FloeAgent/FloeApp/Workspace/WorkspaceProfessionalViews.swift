@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 #if canImport(UIKit)
 import SwiftUI
-import FloeCAD
 
 struct WorkspaceProfessionalComposer: View {
     @ObservedObject var center: WorkspaceCenter
@@ -17,8 +16,7 @@ struct WorkspaceProfessionalComposer: View {
     @State private var busy = false
     @State private var link = false
 
-    private var format: ProfessionalFormat { link ? .link : .output(kind) }
-    private var nativeCAD: Bool { !link && (kind == .cad2D || kind == .cad3D) }
+    private var format: ProfessionalFormat { .output(link ? selected?.kind ?? kind : kind) }
     private var title: String { IDELanguageRunText.t("专业工程", "Professional Project") }
 
     var body: some View {
@@ -26,11 +24,11 @@ struct WorkspaceProfessionalComposer: View {
             Form {
                 Picker(title, selection: $link) {
                     Text(IDELanguageRunText.t("新建工程", "New Project")).tag(false)
-                    Text(IDELanguageRunText.t("关联空间作品", "Link from Space")).tag(true)
+                    Text(IDELanguageRunText.t("从空间添加副本", "Copy from Space")).tag(true)
                 }.pickerStyle(.segmented)
                 if link {
                     if records.isEmpty {
-                        Text(IDELanguageRunText.t("空间里还没有可关联的作品。", "There are no works to link in Space."))
+                        Text(IDELanguageRunText.t("空间里还没有可关联的作品。", "There are no works to copy in Space."))
                     } else {
                         Picker(IDELanguageRunText.t("作品", "Work"), selection: $selected) {
                             Text(IDELanguageRunText.t("选择作品", "Choose a work")).tag(nil as PersonalContentRecord?)
@@ -51,16 +49,10 @@ struct WorkspaceProfessionalComposer: View {
                     TextField(IDELanguageRunText.t("工程名称", "Project name"), text: $name)
                         .accessibilityIdentifier("studio.project.name")
                     if let path = try? WorkspaceProfessionalProject.destination(name: name, parent: parent, format: format) {
-                        Text(nativeCAD ? (path as NSString).deletingPathExtension + ".floecad" : path).font(.footnote).foregroundStyle(.secondary)
+                        Text(path).font(.footnote).foregroundStyle(.secondary)
                     }
                 } footer: {
-                    if nativeCAD {
-                        Text(IDELanguageRunText.t("CAD 工程包保存在当前项目中，可从建模工具进入切片和加工。", "The CAD package stays in the project. Open slicing and machining from the modeling tools."))
-                    } else if format == .link {
-                        Text(IDELanguageRunText.t("本机快捷方式。原件和助手保留在空间，复制这个文件不会带走作品。", "Local shortcut. The original and its assistant stay in Space. Copying this file does not transfer the work."))
-                    } else {
-                        Text(IDELanguageRunText.t("可携带的工程文件。完成编辑时写回项目，空间保留工作副本。", "Portable project file. Done updates the file and keeps a working copy in Space."))
-                    }
+                    Text(IDELanguageRunText.t("工程文件包含作品和素材。点完成写回文件，空间保留工作副本。", "The project includes the work and its assets. Done updates the file and keeps a working copy in Space."))
                 }
                 if let error { Text(error).foregroundStyle(.red) }
             }
@@ -94,24 +86,6 @@ struct WorkspaceProfessionalComposer: View {
         defer { busy = false }
         var created: PersonalContentRecord?
         do {
-            if nativeCAD {
-                try scope.validate(center)
-                let tree = FileTreeViewModel(center: center)
-                let path = try await tree.createNativeCADDocument(parent: parent, name: name)
-                try scope.validate(center)
-                if kind == .cad2D {
-                    guard let service = center.fileService else { throw WorkspaceFileDeletionError.changed }
-                    let document = try await FloeCADDocument.open(at: service.guardResolver.resolve(path))
-                    defer { document.close() }
-                    document.activate2DWorkspace()
-                    let outcome = await document.save()
-                    guard outcome.succeeded else { throw PersonalContentError.storageUnavailable }
-                    try scope.validate(center)
-                }
-                dismiss()
-                onOpen(path)
-                return
-            }
             try WorkspaceProfessionalProject.preflight(name: name, parent: parent, format: format, scope: scope, center: center)
             let record: PersonalContentRecord
             if link {
@@ -121,7 +95,7 @@ struct WorkspaceProfessionalComposer: View {
                 record = try await PersonalContentService.shared.create(kind: kind, title: name.trimmingCharacters(in: .whitespacesAndNewlines))
                 created = record
             }
-            let path = try await WorkspaceProfessionalProject.create(record, name: name, parent: parent, scope: scope, center: center, link: link)
+            let path = try await WorkspaceProfessionalProject.create(record, name: name, parent: parent, scope: scope, center: center, bindOriginal: !link)
             dismiss()
             onOpen(path)
         } catch {
@@ -148,7 +122,6 @@ struct WorkspaceProfessionalView: View {
         if let failure { return failure }
         switch format {
         case .building: return IDELanguageRunText.t("在空间编辑副本，原建筑包保持不变。", "Edit a copy in Space. The building package stays unchanged.")
-        case .link: return IDELanguageRunText.t("本机快捷方式，编辑会保存到空间里的原件。", "Local shortcut. Changes are saved to the original in Space.")
         default: return IDELanguageRunText.t("完成编辑时写回工程文件，空间保留工作副本。", "Done updates the project file and keeps a working copy in Space.")
         }
     }

@@ -169,7 +169,17 @@ public actor BiologyProjectStore {
     /// its already allocated identity without changing model-call identities.
     /// Existing originals (including deleted/recoverable ones) are never reused.
     public func createBound(id:UUID,title:String) throws -> BiologyProject {
-        try locked {
+        try createBound(id: id, snapshot: BiologyProject(title: title))
+    }
+
+    /// Reserved-library import. A transferred document has no execution rights.
+    /// Attached files must already have new native handles for this reservation.
+    public func createBound(id: UUID, snapshot: BiologyProject) throws -> BiologyProject {
+        guard snapshot.mutationReceipts == nil, snapshot.createdByOperation == nil,
+              snapshot.deletedAt == nil, snapshot.runs.allSatisfy({ !$0.isActive && $0.owner == nil }),
+              snapshot.assets.allSatisfy({ $0.fileReference?.projectID == nil || $0.fileReference?.projectID == id })
+        else { throw BiologyError.invalid("Invalid portable project ownership.") }
+        return try locked {
             let trash=root.appendingPathComponent("Trash")
             let prefix=id.uuidString.lowercased()
             let legacy=try fm.contentsOfDirectory(at:trash,includingPropertiesForKeys:nil)
@@ -177,7 +187,7 @@ public actor BiologyProjectStore {
             guard !legacy,!fm.fileExists(atPath:try directory(id).path) else {
                 throw BiologyError.invalid("This reserved project identity already exists. Keep the existing original.")
             }
-            var project=BiologyProject(title:title)
+            var project=snapshot
             project.id=id;project.revision=1
             try commit(project)
             return project
