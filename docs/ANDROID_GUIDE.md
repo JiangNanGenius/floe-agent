@@ -70,6 +70,12 @@ Floe for Android has no on-device model inference; tasks use the cloud model ser
 4. Tap **Test Connection**, then use **Manage Models** to add or refresh the model list.
 5. **Model Routing** (entry on the same settings page) assigns the primary, auxiliary, vision and other roles separately; unset roles inherit the defaults.
 
+**Check balances and limits**
+
+After saving a key, open **Settings → Usage → Balances & limits**, select the account, verify the destination and tap **Enable and test**. Each account requires its own opt-in. For New API or Sub2API, choose the template that matches the service. Balance checks require HTTPS.
+
+Balances refresh every 10 minutes while the balance page is open. The provider list and model menu display cached results. Accounts, currencies and plan windows stay separate. Hide amounts across the app or set a low balance warning by currency. Clear the threshold to turn off the warning. OpenRouter shows the current key’s limit. Visit its dashboard for account credits.
+
 ### 2.2 Run your first task
 
 1. On the home screen (New Task), type your instruction, for example “Summarize chapter 3 of the PDF in my workspace”.
