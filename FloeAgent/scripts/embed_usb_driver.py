@@ -36,11 +36,19 @@ def main():
             if (output / "build.log").is_file():
                 print((output / "build.log").read_text(errors="replace")[-3500:], file=sys.stderr)
             raise
-        for dest in (target / (name + ".dSYM"), folder / name):
+        # Apple 90939 requires the full identifier as the embedded wrapper
+        # name. The executable and its dSYM retain the Xcode target name.
+        wrapper = "org.floeagent.ios.FloeUSBSerialDriver.dext"
+        old = folder / name
+        if old.is_symlink():
+            raise ValueError("Unsafe legacy driver output")
+        if old.exists():
+            shutil.rmtree(old)
+        for source, dest in ((name + ".dSYM", target / (name + ".dSYM")), (name, folder / wrapper)):
             if dest.is_symlink():
                 raise ValueError("Unsafe driver output")
             if dest.exists(): shutil.rmtree(dest)
-            shutil.copytree(output / dest.name, dest)
+            shutil.copytree(output / source, dest)
 
 if __name__ == "__main__":
     main()

@@ -266,7 +266,7 @@ class USBDriverSigningTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.app = self.root / "Floe.app"
-        self.driver = self.app / "SystemExtensions/FloeUSBSerialDriver.dext"
+        self.driver = self.app / "SystemExtensions/org.floeagent.ios.FloeUSBSerialDriver.dext"
         self.driver.mkdir(parents=True)
         self.profiles = self.root / "profiles"
         self.profiles.mkdir()
@@ -406,6 +406,11 @@ class USBDriverSigningTests(unittest.TestCase):
             self.write(self.driver / "Info.plist", {**self.info, **patch})
             with self.assertRaises(ValueError):
                 inventory(self.app)
+
+    def test_reject_driver_named_after_executable(self):
+        self.driver.rename(self.driver.with_name("FloeUSBSerialDriver.dext"))
+        with self.assertRaisesRegex(ValueError, "driver inventory"):
+            inventory(self.app)
 
     def test_legacy_host_marker_presence_and_driver_path(self):
         self.host.pop(signer.DRIVER_MARKER)

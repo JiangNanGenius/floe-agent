@@ -26,8 +26,8 @@ include:
     relativePaths: false
 ```
 
-The consuming project sets team, profile, `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` on FloeUSBSerialDriver, and embeds the device build under `SystemExtensions/FloeUSBSerialDriver.dext`. XcodeGen uses a macOS placeholder with explicit `SDKROOT` and `SUPPORTED_PLATFORMS` set to driverkit. The linked driver targets DriverKit 25.0. With Xcode 27.2 a 26.0 deployment setting produced a 27.0 binary. Check the actual Mach-O minimum. iPadOS 26 installation and activation still need separate qualification.
-宿主工程给驱动目标设置团队、描述文件、版本和构建号，并把设备驱动嵌入 `SystemExtensions/FloeUSBSerialDriver.dext`。驱动的最低版本为 DriverKit 25.0。Xcode 27.2 会把 26.0 部署设置提升为 27.0，须以 Mach-O 回读为准。iPadOS 26 的安装与启用需要另行验收。
+The consuming project sets team, profile, `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` on FloeUSBSerialDriver, and embeds the device build under `SystemExtensions/org.floeagent.ios.FloeUSBSerialDriver.dext`. XcodeGen uses a macOS placeholder with explicit `SDKROOT` and `SUPPORTED_PLATFORMS` set to driverkit. The linked driver targets DriverKit 25.0. With Xcode 27.2 a 26.0 deployment setting produced a 27.0 binary. Check the actual Mach-O minimum. iPadOS 26 installation and activation still need separate qualification.
+宿主工程给驱动目标设置团队、描述文件、版本和构建号，并把设备驱动嵌入 `SystemExtensions/org.floeagent.ios.FloeUSBSerialDriver.dext`。驱动的最低版本为 DriverKit 25.0。Xcode 27.2 会把 26.0 部署设置提升为 27.0，须以 Mach-O 回读为准。iPadOS 26 的安装与启用需要另行验收。
 
 ## Scope / 匹配范围
 

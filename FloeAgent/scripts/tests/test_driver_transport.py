@@ -68,6 +68,12 @@ class DriverTransportTests(unittest.TestCase):
         return direct.verify_ipa(self.ipa, sidecar, {"bundle_id": "org.floeagent.ios",
                                                      "version": "1.9.2", "build": "430"})[1]
 
+    def test_apple_90939_requires_identifier_as_wrapper_name(self):
+        self.assertEqual(self.bundle.name, self.info["CFBundleIdentifier"] + ".dext")
+        self.bundle.rename(self.bundle.with_name("FloeUSBSerialDriver.dext"))
+        with self.assertRaisesRegex(ValueError, "exact driver path"):
+            driver.inspect_app(self.app)
+
     def test_legacy_and_marker_consistency(self):
         del self.host[driver.MARKER]
         (self.app / "Info.plist").write_bytes(plistlib.dumps(self.host))

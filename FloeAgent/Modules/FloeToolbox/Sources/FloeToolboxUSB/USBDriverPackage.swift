@@ -36,7 +36,7 @@ public enum USBDriverPackage {
     public static let bundleIdentifier = "org.floeagent.ios.FloeUSBSerialDriver"
     public static let serviceClass = "FloeUSBSerialDriver"
     public static let userClientClass = "FloeUSBSerialUserClient"
-    public static let payloadRelativePath = "SystemExtensions/FloeUSBSerialDriver.dext"
+    public static let payloadRelativePath = "SystemExtensions/org.floeagent.ios.FloeUSBSerialDriver.dext"
     public static let minimumDriverKitVersion = "25.0"
 
     /// Physical iPadOS hosts DriverKit USB extensions. Simulator, macOS and

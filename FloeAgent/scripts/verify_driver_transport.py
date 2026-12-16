@@ -21,7 +21,7 @@ import zipfile
 
 NAME = "FloeUSBSerialDriver"
 IDENTIFIER = "org.floeagent.ios." + NAME
-BUNDLE = "SystemExtensions/" + NAME + ".dext"
+BUNDLE = "SystemExtensions/" + IDENTIFIER + ".dext"
 SYMBOLS = NAME + ".dext.dSYM"
 MARKER = "FloeUSBSerialDriverEmbedded"
 SIGNING = {"embedded.mobileprovision", "embedded.provisionprofile", "_CodeSignature"}

@@ -230,7 +230,7 @@ def inventory(app):
         found[identifier] = extension
     require(set(found) == set(EXTENSIONS), "Required embedded extension missing")
     system = app / "SystemExtensions"
-    expected = system / (DRIVER + ".dext")
+    expected = system / (DRIVER_ID + ".dext")
     drivers = [path for path in app.rglob("*") if path.suffix.lower() == ".dext"]
     require(not system.is_symlink(), "Unsafe driver directory")
     if DRIVER_MARKER in host:
