@@ -3,7 +3,11 @@
 
 本文是 iOS／iPadOS 下一版版本选择的唯一维护入口；各渠道实际交付状态见[当前状态](CURRENT_STATUS.md)与[逐版交付记录](releases/README.md)。Android 版本独立管理。
 
-**最近已核验的 iOS 内部构建为 1.8.108（429）。** 标签 `v1.8.108` 冻结于 `3912f96425d26219a4dd1f52a33e92f2cc8c38bf`。2026-12-16 05:09 UTC 已确认 Floe QA 可安装，publictest1 已送审（`WAITING_FOR_BETA_REVIEW`）。GitHub Release 和在线 Feather 已核验。[429 交付记录](releases/builds/FLOE_1.8.108_BUILD429_DELIVERY.md)
+**最近已核验的 iOS 内部构建为 1.9.4（432）。** 标签 `v1.9.4` 冻结于 `647c4c266ea774491de8221f6552ff711a3275a5`。2026-12-16 19:37 UTC 已确认 Floe QA 可安装，publictest1 已送审（`WAITING_FOR_BETA_REVIEW`）。GitHub Release 和在线 Feather 已核验。[432 交付记录](releases/builds/FLOE_1.9.4_BUILD432_DELIVERY.md)
+
+1.9.2（430）和 1.9.3（431）分别因对应源码说明和 DriverKit 目录名校验未通过而由 432 接续，均未上传 Apple。
+
+1.8.108（429）已交付。 标签 `v1.8.108` 冻结于 `3912f96425d26219a4dd1f52a33e92f2cc8c38bf`。2026-12-16 05:09 UTC 已确认 Floe QA 可安装，publictest1 已送审（`WAITING_FOR_BETA_REVIEW`）。GitHub Release 和在线 Feather 已核验。[429 交付记录](releases/builds/FLOE_1.8.108_BUILD429_DELIVERY.md)
 
 1.8.106（427）和 1.8.107（428）保留冻结标签，因增加 IDE 工程、跨设备迁移和 PCB 材质支持而由 429 接续，均未上传 Apple。
 
