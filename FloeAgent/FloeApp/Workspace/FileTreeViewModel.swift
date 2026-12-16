@@ -37,7 +37,7 @@ struct FileTreeNode: Identifiable, Hashable, Sendable {
     var isWorkspaceVideoPackage: Bool {
         isDirectory && isBoundStudioVideo
     }
-    var isBrowsableDirectory: Bool { isDirectory && !isCADDocumentPackage && !isWorkspaceVideoPackage }
+    var isBrowsableDirectory: Bool { isDirectory && !isCADDocumentPackage && !isWorkspaceVideoPackage && ProfessionalFormat(path: name) != .building }
 }
 
 struct VisibleFileTreeNode: Identifiable, Sendable {

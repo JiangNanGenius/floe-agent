@@ -203,6 +203,9 @@ struct FilePreviewView: View {
                         Button("engineering.large_model.open") { largePreviewPath = displayedPath }
                     }
                 }
+            } else if let format = ProfessionalFormat(path: displayedPath), center.fileService != nil, !isWorkspaceVideoCandidate {
+                WorkspaceProfessionalView(path: displayedPath, format: format, center: center, autoOpen: !allowsIDEExpansion)
+                    .id(displayedPath)
             } else if let workspaceVideoOpen {
                 PersonalMediaEditorView(record: workspaceVideoOpen.record, directory: workspaceVideoOpen.directory,
                     sessionProvider: {
@@ -1739,6 +1742,7 @@ struct FilePreviewView: View {
                 return
             }
         }
+        if ProfessionalFormat(path: path) != nil { return }
         if (path as NSString).pathExtension.lowercased() == "floecad" {
             // Native FloeCAD package: a directory with JSON metadata and
             // separate binary B-rep/mesh blobs. Open it as a live document;

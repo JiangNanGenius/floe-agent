@@ -167,6 +167,7 @@ public final class EDBoard3DModelCancellation: @unchecked Sendable {
         renderedModelCount = 0; skippedModelCount = 0; retainedBytes = 0
         sceneGeometryBytes = 0; uniqueSceneGeometryCount = 0
         totalPlacementCount = 0; failureDetail = nil
+        boardRoot.childNodes.forEach { $0.removeFromParentNode() }
         guard let board = project.boards.first(where: { $0.id == boardID }) ?? project.boards.first,
               !board.outline.isEmpty else {
             state = .unavailable(edText("此工程没有可显示的三维板形。", "This design has no 3D board outline."))
@@ -174,7 +175,14 @@ public final class EDBoard3DModelCancellation: @unchecked Sendable {
         }
         let thickness = board.layers.reduce(0) { $0 + $1.thickness }
         currentBoardThickness = max(0.01, thickness)
-        buildBoard(project: project, board: board, thickness: currentBoardThickness)
+        state = .loading
+        let surface = Task { @MainActor [weak self] in
+            guard let self, generation == request, !Task.isCancelled else { return }
+            await buildBoard(project: project, board: board, thickness: currentBoardThickness, request: request)
+        }
+        work = surface
+        await surface.value
+        guard generation == request, !closed, !Task.isCancelled else { return }
         guard let loader else {
             state = .unavailable(edText("三维元件显示不可用；板形仍按实际尺寸显示。", "Component 3D display is unavailable; the actual board shape is still shown."))
             return
@@ -433,9 +441,13 @@ public final class EDBoard3DModelCancellation: @unchecked Sendable {
         return prototypes
     }
 
-    private func buildBoard(project: EDAProject, board: EDABoard, thickness: Double) {
-        boardRoot.childNodes.forEach { $0.removeFromParentNode() }
+    private func buildBoard(project: EDAProject, board: EDABoard, thickness: Double, request: UUID) async {
         let path = EDB3BezierPath()
+#if canImport(UIKit)
+        path.usesEvenOddFillRule = true
+#else
+        path.windingRule = .evenOdd
+#endif
         func polygon(_ points: [EDAPoint]) {
             guard let first = points.first else { return }
             path.move(to: .init(x: first.x, y: first.y))
@@ -450,10 +462,11 @@ public final class EDBoard3DModelCancellation: @unchecked Sendable {
         }
         polygon(board.outline)
         for points in board.cutouts { polygon(Array(points.reversed())) }
+        let definitions = Dictionary(project.footprints.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let holes = board.holes.filter { $0.endPosition == nil }.map { ($0.position, $0.diameter) }
-            + board.vias.map { ($0.position, $0.drill) }
+            + board.vias.filter(\.hasSurfaceThroughHole).map { ($0.position, $0.drill) }
             + board.footprints.flatMap { footprint -> [(EDAPoint, Double)] in
-                (project.footprints.first { $0.id == footprint.definitionID }?.pads ?? []).compactMap { pad in
+                (definitions[footprint.definitionID]?.pads ?? []).compactMap { pad in
                     pad.drill.map { (footprint.point(pad.position), $0) }
                 }
             }
@@ -472,19 +485,30 @@ public final class EDBoard3DModelCancellation: @unchecked Sendable {
             polygon(Array(contour.reversed()))
         }
         let shape = SCNShape(path: path, extrusionDepth: CGFloat(max(0.01, thickness)))
-#if canImport(UIKit)
-        shape.firstMaterial?.diffuse.contents = UIColor.systemGreen.withAlphaComponent(0.78)
-#elseif canImport(AppKit)
-        shape.firstMaterial?.diffuse.contents = NSColor.systemGreen.withAlphaComponent(0.78)
-#endif
+        let artwork = EDBoardSurface(board: board, revision: project.revision, definitions: definitions, bounds: path.bounds)
+        let faces = await artwork.textures()
+        guard generation == request, !closed, !Task.isCancelled else { return }
+        func material(_ texture: CGImage?, fallback: CGColor) -> SCNMaterial {
+            let material = SCNMaterial()
+            material.lightingModel = .blinn
+            material.diffuse.contents = texture as Any? ?? fallback
+            material.diffuse.mipFilter = .linear
+            material.diffuse.maxAnisotropy = 4
+            material.specular.contents = CGColor(gray: 0.14, alpha: 1)
+            material.shininess = 0.35
+            return material
+        }
+        let green = CGColor(red: 0.10, green: 0.34, blue: 0.20, alpha: 1)
+        let edge = board.edgePlated == true ? CGColor(red: 0.88, green: 0.67, blue: 0.30, alpha: 1)
+                                             : CGColor(red: 0.50, green: 0.37, blue: 0.18, alpha: 1)
+        shape.materials = [material(faces.front, fallback: green), material(faces.back, fallback: green),
+                           material(nil, fallback: edge)]
         let node = SCNNode(geometry: shape)
         node.name = "electronics.3d.board"
         boardRoot.addChildNode(node)
-        let center = EDAPoint(board.outline.map(\.x).reduce(0, +) / Double(board.outline.count),
-                              board.outline.map(\.y).reduce(0, +) / Double(board.outline.count))
-        let bounds = EDAGeometry.bounds(board.outline)
-        let span = bounds.map { max($0.max.x - $0.min.x, $0.max.y - $0.min.y) } ?? 0
-        camera.position = SCNVector3(Float(center.x), Float(center.y - max(40, span * 1.25)), Float(28 + thickness * 8))
+        let center = EDAPoint(path.bounds.midX, path.bounds.midY)
+        let span = max(10, path.bounds.width, path.bounds.height)
+        camera.position = SCNVector3(Float(center.x), Float(center.y - span * 0.82), Float(span * 1.12 + thickness))
         camera.look(at: SCNVector3(Float(center.x), Float(center.y), 0))
     }
 

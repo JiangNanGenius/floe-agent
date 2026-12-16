@@ -60,6 +60,79 @@ final class EDBoard3DModelSceneTests: XCTestCase {
             offsetMillimetres: offset, rotationDegrees: rotation, scale: scale)
     }
 
+    func testBoardSurfaceUsesActualLayersBackUVMaskAndCurrentFill() async throws {
+        var project = EDAProject(title: "Surfaces")
+        let definition = EDAFootprintDefinition(name: "Asymmetric", pads: [
+            .init(number: "1", position: .init(2, 0), size: .init(2, 1), angle: 90, shape: .rectangle,
+                  layers: ["F.Cu", "F.Mask"])
+        ], graphics: [.line(.init(0, 2), .init(0, 4), width: 0.3)],
+           graphicLayers: [.init(layerID: "F.SilkS", kind: .silkscreen)])
+        project.footprints = [definition]
+        var board = EDABoard(outline: [.init(-5, -5), .init(15, -5), .init(15, 5), .init(-5, 5)])
+        board.footprints = [.init(definitionID: definition.id, position: .init(9, 1), angle: 90, side: "B.Cu")]
+        board.tracks = [.init(netID: "a", width: 0.5, points: [.init(-3, 3), .init(3, 3)])]
+        board.graphics = [.line(.init(-3, 3), .init(-1, 3), width: 0.25),
+                          .line(.init(-3, 1), .init(-1, 1), width: 0.25)]
+        board.graphicLayers = [.init(layerID: "F.Mask", kind: .mask), .init(layerID: "F.Fab", kind: .fabrication)]
+        var zone = EDAZone(netID: "b", outline: [.init(-3, -4), .init(2, -4), .init(-3, 0)])
+        zone.filledPolygons = [zone.outline]
+        zone.fillRevision = project.revision
+        board.zones = [zone]
+        let bounds = CGRect(x: -5, y: -5, width: 20, height: 10)
+        let faces = await EDBoardSurface(board: board, revision: project.revision, definitions: [definition.id: definition], bounds: bounds).textures()
+        let front = try XCTUnwrap(faces.front), back = try XCTUnwrap(faces.back)
+        // Device RGB is encoded RGBA, row zero corresponds to maximum board Y.
+        func red(_ image: CGImage, _ x: CGFloat, _ y: CGFloat) throws -> UInt8 {
+            let col = Int((x - bounds.minX) * CGFloat(image.width) / bounds.width)
+            let row = Int((bounds.maxY - y) * CGFloat(image.height) / bounds.height)
+            let bytes = try XCTUnwrap(image.dataProvider?.data) as Data
+            return bytes[row * image.bytesPerRow + col * 4]
+        }
+        let green = try red(front, 4, 0)
+        XCTAssertEqual(try red(front, -2, 1), green, "Fabrication graphics are not silk")
+        XCTAssertGreaterThan(try red(front, 1, 3), green, "Masked trace")
+        XCTAssertGreaterThan(try red(front, -2, 3), 200, "Exposed copper")
+        XCTAssertGreaterThan(try red(front, -2, -3), green, "Current copper fill")
+        XCTAssertEqual(try red(front, 9, -1), green, "No reverse-side bleed")
+        // The bottom footprint flips local X and rotates 90 degrees. Its pad
+        // lands at (9,-1) and the mesh's reverse U maps that to texture X=1.
+        XCTAssertGreaterThan(try red(back, 1.75, -1), 200)
+        XCTAssertEqual(try red(back, 1, -1.75), green)
+        XCTAssertGreaterThan(try red(back, 4, 1), 230, "Mirrored local silkscreen")
+        XCTAssertEqual(try red(back, 12, 3), green)
+        project.revision += 1
+        let stale = await EDBoardSurface(board: board, revision: project.revision, definitions: [definition.id: definition], bounds: bounds).textures()
+        XCTAssertEqual(try red(XCTUnwrap(stale.front), -2, -3), green)
+    }
+
+    func testBoundedSurfacesAttachWithoutModelLoaderAndReleaseOnInvalidBoard() async throws {
+        var project = EDAProject(title: "Large")
+        project.boards[0].outline = [.zero, .init(2000, 0), .init(2000, 500), .init(0, 500)]
+        project.boards[0].vias = [
+            .init(netID: "a", position: .init(10, 10)),
+            .init(netID: "b", position: .init(15, 15), endLayer: "In1.Cu"),
+            .init(netID: "c", position: .init(20, 20), maskLayers: [])
+        ]
+        XCTAssertEqual(project.boards[0].vias.map(\.hasSurfaceThroughHole), [true, false, false])
+        let renderer = EDBoard3DRenderer()
+        await renderer.load(project: project, boardID: nil, loader: nil)
+        let root = renderer.scene.rootNode
+        let name = "electronics.3d.board"
+        let shape = try XCTUnwrap(root.childNode(withName: name, recursively: true)?.geometry as? SCNShape)
+        XCTAssertEqual(shape.materials.count, 3)
+        for material in shape.materials.prefix(2) {
+            let contents = try XCTUnwrap(material.diffuse.contents)
+            XCTAssertEqual(CFGetTypeID(contents as CFTypeRef), CGImage.typeID)
+            guard CFGetTypeID(contents as CFTypeRef) == CGImage.typeID else { return }
+            let image = contents as! CGImage
+            XCTAssertEqual(image.width, 1536)
+            XCTAssertEqual(image.height, 384)
+        }
+        project.boards = []
+        await renderer.load(project: project, boardID: nil, loader: nil)
+        XCTAssertNil(root.childNode(withName: name, recursively: true))
+    }
+
     func testMatrixUsesBoardCenteredThicknessAndBottomOffsetOnce() {
         let topReference = reference("top.step", offset: [1, 2, 3], rotation: [0, 90, 0])
         let topFootprint = EDAFootprint(definitionID: UUID(), position: .init(10, 20))

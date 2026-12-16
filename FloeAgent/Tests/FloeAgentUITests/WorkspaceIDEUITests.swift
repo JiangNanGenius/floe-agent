@@ -4,6 +4,42 @@ import UIKit
 
 @MainActor
 final class WorkspaceIDEUITests: XCTestCase {
+    func testNativePCBFromExplorer() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN", "-ui-testing",
+                               "-ui-testing-ipad", "--ui-test-skip-onboarding", "--ui-test-batch-fixture", "--ui-test-ide-fixture"]
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        defer { app.terminate() }
+        try openWorkbench(app, ipad: true)
+        let add = app.buttons["workspace.ide.newProject"]
+        XCTAssertTrue(add.waitForExistence(timeout: 10))
+        add.tap()
+        let field = app.textFields["studio.project.name"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        let name = "Board-" + UUID().uuidString.prefix(6)
+        field.tap()
+        field.typeText(name)
+        capture("ide-pcb-create")
+        app.buttons["studio.project.add"].tap()
+        for index in 0...1 {
+            let board = app.buttons["PCB"].firstMatch
+            XCTAssertTrue(board.waitForExistence(timeout: 25))
+            board.tap()
+            XCTAssertTrue(app.buttons["space.editor.assistant"].waitForExistence(timeout: 10))
+            capture("ide-pcb-open-\(index)")
+            app.buttons["space.editor.done"].tap()
+            XCTAssertTrue(app.buttons["studio.project.open"].waitForExistence(timeout: 20))
+            if index == 0 {
+                app.buttons["workspace.ide.tab.close"].firstMatch.tap()
+                let row = app.buttons["fileTree.row." + name + ".floeeda"]
+                XCTAssertTrue(row.waitForExistence(timeout: 10))
+                row.tap()
+            }
+        }
+    }
+
     func testWorkspaceVideoOpensAndReopensFromRealExplorer() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

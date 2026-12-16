@@ -489,6 +489,7 @@ public struct WorkspaceFileService: Sendable {
         _ path: String,
         data: Data,
         overwrite: Bool = false,
+        replacing expected: WorkspaceFileMetadata? = nil,
         cancellation: CancellationToken? = nil
     ) throws -> WriteOutcome {
         let mutationLock = WorkspaceMutationLocks.lock(for: guardResolver.rootURL)
@@ -496,6 +497,16 @@ public struct WorkspaceFileService: Sendable {
 
         try cancellation?.throwIfCancelled()
         let url = try guardResolver.resolve(path)
+        if let expected {
+            // Keep the original selection and the commit in one workspace mutation.
+            // A removed or redirected document must never become a new file.
+            guard overwrite, !expected.isDirectory, !expected.isSymlink,
+                  url.standardizedFileURL == guardResolver.rootURL.appendingPathComponent(path).standardizedFileURL,
+                  try fileManager.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType == .typeRegular,
+                  try deletionMetadata(path, cancellation: cancellation) == expected else {
+                throw WorkspaceToolError.conflict(expected: "selected document", actual: "file changed")
+            }
+        }
         var isDirectory: ObjCBool = false
         if fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory) {
             guard overwrite, !isDirectory.boolValue else {

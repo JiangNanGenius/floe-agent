@@ -121,6 +121,7 @@ public enum WorkspaceTextPolicy {
     public static let binaryExtensions: Set<String> = [
         "bin", "dat", "exe", "dll", "dylib", "so", "a", "o", "class",
         "pyc", "wasm", "sqlite", "db", "p12", "pfx", "cer", "der",
+        "floeeda", "floegis", "floemap", "floebuilding", "floelink",
         "mobileprovision", "keystore", "ttf", "otf", "woff", "woff2"
     ]
 

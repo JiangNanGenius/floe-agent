@@ -93,6 +93,9 @@ enum WorkspaceFileRouter {
     /// strings are kept bilingual inline instead of editing the localization
     /// catalog (owned by another worker and out of this task's scope).
     static func surfaceName(for relativePath: String) -> String {
+        if let format = ProfessionalFormat(path: relativePath) {
+            return format.kind?.title ?? OfficeInkText.t("空间作品", "Space work")
+        }
         switch destination(for: relativePath) {
         case .codeEditor: return OfficeInkText.t("代码编辑器", "code editor")
         case .officeEditor: return OfficeInkText.t("Office 编辑器", "Office editor")

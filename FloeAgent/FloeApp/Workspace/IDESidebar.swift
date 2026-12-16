@@ -61,6 +61,7 @@ struct IDESidebar: View {
     /// pane or to the typed viewer tab, never to a text decode.
     var onOpenFile: (String) -> Void = { _ in }
 
+    @State private var addingProject = false
     @StateObject private var tree: FileTreeViewModel
 
     init(
@@ -96,6 +97,23 @@ struct IDESidebar: View {
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
                 Spacer(minLength: 0)
+                if mode == .files && pinnedWorkspaceIsCurrent {
+                    Button { addingProject = true } label: {
+                        Image(systemName: "plus").frame(width: FloeTheme.minimumTarget, height: FloeTheme.minimumTarget)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(IDELanguageRunText.t("专业工程", "Professional Project"))
+                    .accessibilityIdentifier("workspace.ide.newProject")
+                    .sheet(isPresented: $addingProject) {
+                        WorkspaceProfessionalComposer(center: center, parent: "") { path in
+                            Task {
+                                await tree.loadRoot()
+                                guard pinnedWorkspaceIsCurrent else { return }
+                                onOpenFile(path)
+                            }
+                        }
+                    }
+                }
                 Button {
                     refresh()
                 } label: {

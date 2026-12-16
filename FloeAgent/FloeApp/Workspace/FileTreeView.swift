@@ -30,6 +30,8 @@ struct FileTreeView: View {
     @State private var showingNewFolder = false
     @State private var newFolderParent = ""
     @State private var newFolderName = ""
+    @State private var showingProfessional = false
+    @State private var studioParent = ""
     @State private var showingNewCAD = false
     @State private var newCADParent = ""
     @State private var newCADName = ""
@@ -67,6 +69,11 @@ struct FileTreeView: View {
 
     var body: some View {
         fileTreeWithDestructiveAlerts
+            .sheet(isPresented: $showingProfessional) {
+                WorkspaceProfessionalComposer(center: workspaceContext, parent: studioParent) { path in
+                    Task { await viewModel.loadRoot(); onSelectFile(path) }
+                }
+            }
             .alert("chat.conversation_list_view.action_failed", isPresented: operationErrorBinding) {
                 Button("workspace.office_document_editor_view.ok", role: .cancel) {}
             } message: {
@@ -91,6 +98,7 @@ struct FileTreeView: View {
             if showsToolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Menu {
+                        professionalButton(parent: "")
                         Button {
                             newCADParent = ""
                             newCADName = ""
@@ -326,6 +334,7 @@ struct FileTreeView: View {
         } else {
         if !deletionOnly {
         if node.isBrowsableDirectory {
+            professionalButton(parent: node.relativePath)
             Button {
                 newFolderParent = node.relativePath
                 newFolderName = ""
@@ -395,6 +404,15 @@ struct FileTreeView: View {
                 pendingDeleteBatch = batch
             } catch is CancellationError { }
             catch { if generation == deletionPreparationGeneration { operationError = error.localizedDescription } }
+        }
+    }
+
+    private func professionalButton(parent: String) -> some View {
+        Button {
+            studioParent = parent
+            showingProfessional = true
+        } label: {
+            Label(IDELanguageRunText.t("专业工程", "Professional Project"), systemImage: "square.stack.3d.up.badge.plus")
         }
     }
 
@@ -712,9 +730,9 @@ private struct FileTreeRow: View {
                 } else {
                     Color.clear.frame(width: 12, height: 1)
                 }
-                Image(systemName: node.isWorkspaceVideoPackage ? "film" : node.isCADDocumentPackage ? "cube.transparent" : node.isDirectory
+                Image(systemName: ProfessionalFormat(path: node.name)?.kind?.systemImage ?? (node.isWorkspaceVideoPackage ? "film" : node.isCADDocumentPackage ? "cube.transparent" : node.isDirectory
                     ? (isExpanded ? "folder.fill" : "folder")
-                    : "doc.text")
+                    : "doc.text"))
                     .foregroundStyle(node.isDirectory ? FloeTheme.primary : Color.secondary)
                 Text(node.name)
                     .font(FloeTheme.Typography.body)
