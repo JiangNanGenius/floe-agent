@@ -13,6 +13,7 @@ public struct ElectronicsRemoteNetwork: Sendable {
     public var canonicalBytes: @Sendable (URL, Int) async throws -> Data
     public var mirroredBytes: @Sendable (ElectronicsRemoteTarget, Int) async throws -> Data
     public var mirroredFile: @Sendable (ElectronicsRemoteTarget, Int, URL, ElectronicsRemoteProgress) async throws -> Void
+    public var partTables: (@Sendable (String) async throws -> URL?)? = nil
     public var archiveEntry: @Sendable (URL, String) async throws -> Data
 
     public init(canonicalBytes: @escaping @Sendable (URL, Int) async throws -> Data,
@@ -205,12 +206,30 @@ public actor ElectronicsRemoteService {
         return .init(library: librarySummary(source, publication: snapshot.publication), source: source)
     }
 
-    /// Downloads the exact per-library exchange ZIP when its normalized index
-    /// is not cached, verifies it against the release receipt, then reads the
-    /// publisher's actual `indexes/<source>.jsonl.gz`.
+    /// Cross-library searches may read the small publisher indexes only.
+    /// Never expand a search into a download of all geometry archives.
     public func searchParts(libraryID: String, query: ElectronicsRemotePartQuery,
                             progress: ElectronicsRemoteProgress = .init({ _, _ in })) async throws -> ElectronicsRemotePartPage {
         let snapshot = try await requireSnapshot()
+        if libraryID == "all" {
+            guard let archive = try await network.partTables?(snapshot.publication.tag) else {
+                throw ElectronicsRemoteError.notReady("Cross-library index unavailable. Select a source.")
+            }
+            var rows = [ElectronicsRemotePartSummary]()
+            for source in snapshot.catalog.sources {
+                try Task.checkCancellation()
+                let gzip = try await network.archiveEntry(archive, source.index.path)
+                let index = try ElectronicsRemotePartIndex.decode(compressed: gzip, sourceID: source.id,
+                                                                  catalog: snapshot.catalog)
+                for var row in index.rows {
+                    row.sourceID = source.id
+                    rows.append(row)
+                }
+            }
+            try Task.checkCancellation()
+            return try ElectronicsRemotePartIndex(sourceID: "all", rows: rows,
+                rowSHA256: snapshot.catalog.datasetSHA256).search(query)
+        }
         let index = try await partIndex(libraryID: libraryID, snapshot: snapshot, progress: progress)
         return try index.search(query)
     }
@@ -283,10 +302,13 @@ public actor ElectronicsRemoteService {
                      sha256: asset.sha256, role: asset.role, tag: snapshot.publication.tag, cached: cached.cached)
     }
 
-    public func downloadModel(id: String,
+    public func downloadModel(id: String, expectedBlob: String? = nil,
                               progress: ElectronicsRemoteProgress = .init({ _, _ in })) async throws -> ElectronicsRemoteModelReceipt {
         let snapshot = try await requireSnapshot()
         let record = try snapshot.modelIndex.record(id: id)
+        guard expectedBlob == nil || expectedBlob == record.gitBlobSHA1 else {
+            throw ElectronicsRemoteError.integrity("The model has changed since this footprint was installed")
+        }
         if let cached = await store.cachedModel(record: record) {
             return .init(id: record.id, sourceID: record.sourceID, repository: record.repository,
                 revision: record.revision, path: record.path, gitBlobSHA1: record.gitBlobSHA1,
@@ -363,7 +385,12 @@ public actor ElectronicsRemoteService {
             partIndexes[libraryID] = index
             return index
         }
-        let zipURL = try await libraryEntrySource(libraryID: libraryID, snapshot: snapshot, progress: progress)
+        let zipURL: URL
+        if let tables = try await network.partTables?(snapshot.publication.tag) {
+            zipURL = tables
+        } else {
+            zipURL = try await libraryEntrySource(libraryID: libraryID, snapshot: snapshot, progress: progress)
+        }
         try Task.checkCancellation()
         let gzip = try await network.archiveEntry(zipURL, source.index.path)
         let index = try ElectronicsRemotePartIndex.decode(compressed: gzip, sourceID: libraryID,

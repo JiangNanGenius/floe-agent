@@ -14,16 +14,61 @@ import FloeElectronicsUI
     let id: UUID
     let directory: URL
     let workbench: EDWorkbenchSession
+    private let referencedModels: ElectronicsReferencedModels
+    private var modelTask: Task<Void, Never>?
+    private var modelKeys = Set<String>()
+    private(set) var modelProgress: String?
+    private(set) var modelRetry = false
     private var publication: Task<Void, Never>?
     private(set) var listingError: String?
 
     private init(id: UUID, directory: URL, workbench: EDWorkbenchSession) {
         self.id = id; self.directory = directory; self.workbench = workbench
         workbench.library = try? ElectronicsLibraryService.shared()
-        workbench.board3DModelLoader = AppElectronicsBoard3DModelLoader(cacheRootProvider: {
+        let root: ElectronicsReferencedModels.Root = {
             try FloeArtifactStore.root().appendingPathComponent("ElectronicsRemote", isDirectory: true)
-        })
-        workbench.onSaved = { [weak self] _ in self?.schedulePublication() }
+        }
+        referencedModels = ElectronicsReferencedModels(root: root)
+        workbench.board3DModelLoader = AppElectronicsBoard3DModelLoader(referencedModels: referencedModels, cacheRootProvider: root)
+        workbench.onSaved = { [weak self] _ in
+            self?.schedulePublication()
+            self?.prepareModels()
+        }
+    }
+
+    func prepareModels(retry: Bool = false) {
+        guard !workbench.isClosed else { return }
+        let references = ElectronicsReferencedModels.referenced(in: workbench.project)
+        let keys = Set(references.map(\.renderKey))
+        guard retry || keys != modelKeys else { return }
+        let pending = references.filter { retry || modelRetry || modelTask != nil || !modelKeys.contains($0.renderKey) }
+        modelKeys = keys
+        modelTask?.cancel()
+        modelTask = nil
+        modelProgress = nil
+        modelRetry = false
+        guard !pending.isEmpty else { return }
+        modelTask = Task { [weak self, referencedModels] in
+            var failures = 0
+            for (i, reference) in pending.enumerated() {
+                guard !Task.isCancelled, self?.workbench.isClosed == false else { return }
+                self?.modelProgress = IDELanguageRunText.t("正在准备三维模型", "Preparing 3D models") + " \(i + 1)/\(pending.count)"
+                do { try await referencedModels.prepare(reference) }
+                catch { failures += 1 }
+            }
+            guard !Task.isCancelled, self?.workbench.isClosed == false else { return }
+            self?.modelRetry = failures > 0
+            self?.modelProgress = failures == 0 ? nil : IDELanguageRunText.t(
+                "\(failures) 个三维模型未就绪，仍可编辑。", "\(failures) 3D model(s) unavailable. You can keep editing.")
+            self?.modelTask = nil
+        }
+    }
+
+    private func stopModels() async {
+        modelTask?.cancel()
+        await referencedModels.stop()
+        await modelTask?.value
+        modelTask = nil
     }
     static func open(id: UUID, directory: URL) async throws -> ElectronicsProjectSession {
         let root = directory.standardizedFileURL
@@ -77,6 +122,7 @@ import FloeElectronicsUI
     func awaitPublication() async { await publication?.value }
     func flushForClose() async -> Bool {
         guard await workbench.flushForClose() else { return false }
+        await stopModels()
         await awaitPublication()
         if Self.sessions[id] === self { Self.sessions[id] = nil }
         return true
@@ -95,6 +141,7 @@ import FloeElectronicsUI
               !value.workbench.isFilling, !value.workbench.isExporting else { throw PersonalFileActionError.busy }
         await value.workbench.close()
         guard value.workbench.isClosed, opening[id] == nil, sessions[id] === value else { throw PersonalFileActionError.busy }
+        await value.stopModels()
         sessions[id] = nil
     }
 }

@@ -6,17 +6,26 @@ import FloeElectronicsCore
 
 private actor FakeRemoteLibraryService: EDRemoteLibraryServing {
     var installCount = 0
+    var refreshCount = 0
+    private let empty: Bool
+    init(empty: Bool = false) { self.empty = empty }
     var downloaded: [String] = []
     var installedParts: [(String, String)] = []
     let libraryID = "kicad-footprints"
 
     func status() async throws -> ElectronicsRemoteStatus {
-        try JSONDecoder().decode(ElectronicsRemoteStatus.self, from: Data(#"""
+        if empty && refreshCount == 0 {
+            return try JSONDecoder().decode(ElectronicsRemoteStatus.self, from: Data(#"""
+            {"installed":false,"sourceCount":0,"modelCount":0,"cache":{"assets":0,"models":0,"indexes":0,"bytes":0}}
+            """#.utf8))
+        }
+        return try JSONDecoder().decode(ElectronicsRemoteStatus.self, from: Data(#"""
         {"installed":true,"tag":"data-v1-394500c9831cbd7575b8","dataVersion":"v1-394500c9831cbd7575b8","datasetSHA256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sourceCount":1,"modelCount":1,"installedAt":null,"cache":{"assets":1,"models":1,"indexes":1,"bytes":12}}
         """#.utf8))
     }
     func refresh(progress: ElectronicsRemoteProgress) async throws -> ElectronicsRemoteRefreshReceipt {
-        try JSONDecoder().decode(ElectronicsRemoteRefreshReceipt.self, from: Data(#"""
+        refreshCount += 1
+        return try JSONDecoder().decode(ElectronicsRemoteRefreshReceipt.self, from: Data(#"""
         {"tag":"data-v1-394500c9831cbd7575b8","dataVersion":"v1-394500c9831cbd7575b8","datasetSHA256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","producerRevision":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","sourceCount":1,"modelCount":1,"catalogBytes":10,"modelIndexBytes":10,"changed":false}
         """#.utf8))
     }
@@ -59,6 +68,21 @@ final class EDRemoteLibraryControllerTests: XCTestCase {
             try? await Task.sleep(for: .milliseconds(20))
         }
         XCTFail("controller did not settle")
+    }
+
+    func testFirstOpenFetchesOnlyMissingCatalogue() async {
+        for empty in [true, false] {
+            let service = FakeRemoteLibraryService(empty: empty)
+            let controller = EDRemoteLibraryController(service: service)
+            controller.start()
+            controller.start()
+            await waitIdle(controller)
+            XCTAssertEqual(controller.libraries.count, 1)
+            XCTAssertEqual(controller.status?.installed, true)
+            XCTAssertFalse(controller.hasSearched)
+            let count = await service.refreshCount
+            XCTAssertEqual(count, empty ? 1 : 0)
+        }
     }
 
     func testSearchInstallAndInstalledCallbackUseTheInjectedService() async {

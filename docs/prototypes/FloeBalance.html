@@ -14,7 +14,31 @@ header{margin:8px 0 22px}main{display:grid;grid-template-columns:minmax(320px,2f
 meter{display:block;width:100%;height:13px;margin:7px 0;accent-color:var(--green)}meter::-webkit-meter-bar{background:var(--line);border:none}meter::-webkit-meter-optimum-value{background:var(--green)}meter::-webkit-meter-suboptimum-value{background:var(--warn)}
 footer{margin-top:28px;padding-top:14px;border-top:1px solid var(--line)}#back{display:none}#live{min-height:24px;font-size:14px;color:var(--sub)}select{background:var(--card)}
 @media(max-width:730px){body{padding:16px}main{display:block}aside{display:none;padding:18px}h1{font-size:26px}.tools button{font-size:14px;padding:8px 12px}body.detail section,body.detail header{display:none}body.detail aside{display:block}body.detail #back{display:block;padding-left:0}.row[aria-current=true]{background:transparent}.amt{font-size:32px}}
+
+.composer{margin:12px 0 28px;padding:14px 16px 10px;border:1px solid var(--line);border-radius:22px;background:var(--card);box-shadow:0 4px 16px #22324508}
+.composer p{padding:2px 4px 16px}
+.picker{display:flex;gap:8px;overflow:auto;align-items:center;white-space:nowrap;scrollbar-width:none}
+.picker select,.picker button{background:var(--base);border-radius:14px;min-height:40px;font-size:14px;color:var(--ink);font-weight:500}
+.picker button{display:flex;gap:6px;align-items:center;font-variant-numeric:tabular-nums}
+.picker svg{color:var(--blue)}
+.picker .hint-text{color:var(--sub);font-size:13px}
+dialog{min-width:min(440px,95vw);max-width:95vw;padding:20px;border:none;border-radius:22px;background:var(--card);color:var(--ink)}
+dialog::backdrop{background:#14172655}
+#quickContent{margin:14px 0}
+#quickContent .major{padding:12px 0}
+#quickContent .info{padding:10px 0;border-top:1px solid var(--line)}
+#quickContent .hint{color:var(--sub);font-size:14px;line-height:1.5;padding:10px 0}
+@media(max-width:730px){dialog{position:fixed;inset:auto 0 0;margin:0;max-width:none;width:100%;border-radius:22px 22px 0 0}.picker .hint-text{display:none}}
 </style>
+<p>Floe　/　对话预览 · 示例数据</p>
+<div class="composer">
+<p>给 Floe 发送消息</p>
+<div class="picker"><select id="account" aria-label="选择模型"></select>
+<button id="wallet" aria-label="查看当前余额"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="2" y="5" width="19" height="15" rx="3"/><path d="M3 6 16 2v3M21 10h-6a2.5 2.5 0 0 0 0 5h6"/><circle cx="15" cy="12.5" r=".6"/></svg><span id="brief"></span></button>
+<span class="hint-text">点钱包查看当前账户</span></div>
+</div>
+<dialog id="quick"><div class="line"><button id="done">完成</button><b id="quickName"></b><button id="showAll">全部账户</button></div><div id="quickContent"></div>
+<div class="line"><button id="quickMask"></button><button id="quickRefresh">刷新</button></div></dialog>
 <p>Floe　/　设置　/　用量统计</p>
 <header><h1>余额与额度</h1><div class="tools"><button id="mask">隐藏金额</button><button id="all">全部刷新</button></div></header>
 <button id="back">‹　余额与额度</button>
@@ -29,7 +53,7 @@ const $=id=>document.getElementById(id)
 const items=[
  {name:'DeepSeek',kind:'账户余额',amount:'¥ 128.40',note:'个人 · CNY',sub:'可用余额',rows:[['充值余额','¥ 108.40'],['赠送余额','¥ 20.00'],['其他钱包 · USD','$ 0.00']],tip:'充值和赠送已包含在人民币可用余额中。不同币种分别显示。'},
  {name:'OpenRouter',kind:'密钥额度',amount:'$ 3.70',note:'项目 A · 本月剩余',sub:'本月密钥剩余额度',rows:[['本月上限','$ 20.00'],['账户积分','未配置查询']],tip:'这里只能看到当前密钥的额度。查询账户积分需单独配置管理密钥。',warn:true},
- {name:'Kimi Code',kind:'套餐',amount:'剩余 12%',note:'5 小时窗口',sub:'5 小时窗口',windows:[[12,'5 小时','1 小时 20 分钟后重置'],[68,'本周','周一 08:00 重置']],warn:true,tip:'两项限制同时生效。这里只突出剩余比例最低的窗口。'},
+ {name:'Kimi Code',kind:'套餐',amount:'剩余 12 次',note:'5 小时窗口',sub:'5 小时窗口',windows:[[12,'5 小时','1 小时 20 分钟后重置'],[68,'本周','周一 08:00 重置']],warn:true,tip:'两项限制同时生效。此处示例上限为 100 次，实际按各窗口返回值分别显示。'},
  {name:'MiniMax',kind:'套餐',amount:'剩余 74%',note:'通用 · 当前周期',sub:'通用模型',windows:[[74,'当前周期','3 小时后重置'],[89,'本周','周一 00:00 重置']],tip:'不同产品的额度独立计算。'},
  {name:'New API',kind:'密钥额度',amount:'12,500 点',note:'工作室 · 站点点数',sub:'密钥剩余点数',tip:'站点未提供换算比例，按原始点数显示。',state:'offline'},
  {name:'硅基流动',kind:'其他',amount:'官网查看',note:'国内站 · 暂无查询接口',sub:'查询途径',tip:'旧接口已停止服务，可前往供应商控制台查看。模型调用不受此提示影响。',disabled:true}
@@ -37,6 +61,14 @@ const items=[
 let current=0,hidden=false,busy=false
 const statusText={offline:'网络中断',limited:'稍后再试',auth:'需要重新授权'}
 function val(v){return hidden&&/[0-9]/.test(v)?'••••':v}
+const models=['DeepSeek Chat','OpenRouter · 项目 A','Kimi Code','MiniMax','New API · 工作室']
+$('account').innerHTML=models.map((name,i)=>'<option value="'+i+'">'+name+'</option>').join('')
+$('account').onchange=()=>{current=Number($('account').value);render()}
+$('wallet').onclick=()=>{current=Number($('account').value);render();$('quick').showModal()}
+$('quickMask').onclick=()=>{$('mask').click()}
+$('quickRefresh').onclick=()=>refresh(false)
+$('done').onclick=()=>$('quick').close()
+$('showAll').onclick=()=>{$('quick').close();document.body.classList.remove('detail');$('list').scrollIntoView({block:'nearest'})}
 function render(){
  $('mask').textContent=hidden?'显示金额':'隐藏金额'
  $('list').innerHTML=['账户余额','密钥额度','套餐','其他'].map(k=>'<div class="cap">'+k+'</div><div class="stack">'+items.map((x,i)=>x.kind===k?'<button class="row" data-id="'+i+'" aria-current="'+(current===i)+'"><span>'+x.name+'<small>'+(x.state?statusText[x.state]+' · 上次结果':x.note)+'</small></span><b class="'+(x.warn||x.state?'warn':'')+'">'+val(x.amount)+'</b><span>›</span></button>':'').join('')+'</div>').join('')
@@ -45,6 +77,12 @@ function render(){
  (x.rows||[]).map(([k,v])=>'<div class="info line"><span>'+k+'</span><strong>'+val(v)+'</strong></div>').join('')+
  (x.windows||[]).map(([n,label,time])=>'<div class="info"><div class="line"><span>'+label+'</span><strong>'+val(n+'%')+'</strong></div>'+(hidden?'':'<meter min="0" low="20" high="80" optimum="100" max="100" value="'+n+'" aria-label="'+label+'剩余比例"></meter>')+'<small>'+time+'</small></div>').join('')+
  '<div class="hint">'+x.tip+'</div>'
+ const pick=Number($('account').value),account=items[pick]
+ $('brief').textContent=hidden?'••••':(account.state?'上次 · ':'')+['CNY 128.4 +1','USD 3.7','5h 剩余 12 次 +1','MiniMax 剩余 74% +1','12,500 点'][pick]
+ $('quickName').textContent=x.name
+ $('quickMask').textContent=$('mask').textContent
+ $('quickRefresh').disabled=busy
+ $('quickContent').innerHTML=$('content').innerHTML
 }
 $('list').onclick=e=>{let b=e.target.closest('button');if(!b)return;current=+b.dataset.id;document.body.classList.add('detail');render();$('title').focus()}
 $('back').onclick=()=>{document.body.classList.remove('detail');document.querySelector('[aria-current=true]').focus()}

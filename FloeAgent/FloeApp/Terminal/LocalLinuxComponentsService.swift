@@ -9,12 +9,19 @@ import FloeEnvironments
 import FloeTools
 
 enum LinuxSoftwareGroup: String, CaseIterable, Identifiable, Sendable {
-    case basics, development, science, multimedia, graphics
+    case recommended, basics, development, science, multimedia, graphics
+
+    static var individual: [Self] { allCases.filter { $0 != .recommended } }
+
+    static func split(_ names: [String]) -> (system: [String], python: [String]) {
+        let python = Set(science.packages)
+        return (names.filter { !python.contains($0) }, names.filter { python.contains($0) })
+    }
 
     var id: String { rawValue }
 
     // A batch of large wheels can exceed the single-package UI's three minutes.
-    var pythonInstallDeadline: ShellExecutionDeadline? { self == .science ? .seconds(900) : nil }
+    var pythonInstallDeadline: ShellExecutionDeadline? { self == .science || self == .recommended ? .seconds(900) : nil }
 
     static func safeDetails(_ output: String) -> String {
         let sanitized = output.replacingOccurrences(of: #"(?i)\b(?:https?|ftp)://\S+"#,
@@ -24,6 +31,7 @@ enum LinuxSoftwareGroup: String, CaseIterable, Identifiable, Sendable {
 
     var packages: [String] {
         switch self {
+        case .recommended: Self.individual.flatMap(\.packages)
         case .basics: ["git", "curl", "wget", "less", "procps"]
         case .development: ["build-essential", "cmake", "pkg-config"]
         case .science: ["scipy", "pandas", "Pillow", "requests", "aiohttp"]
@@ -34,6 +42,7 @@ enum LinuxSoftwareGroup: String, CaseIterable, Identifiable, Sendable {
 
     var commands: [String] {
         switch self {
+        case .recommended: Self.individual.flatMap(\.commands)
         case .basics: ["git", "curl", "wget", "less", "ps", "top"]
         case .development: ["gcc", "g++", "make", "cmake", "pkg-config"]
         case .science: ["scipy", "pandas", "PIL", "requests", "aiohttp"]
@@ -231,7 +240,7 @@ enum LinuxSoftwareGroup: String, CaseIterable, Identifiable, Sendable {
         }
 
         func inspect() async throws -> [String: String] {
-            let names = LinuxSoftwareGroup.allCases.filter { $0 != .science }.flatMap(\.packages)
+            let names = LinuxSoftwareGroup.individual.filter { $0 != .science }.flatMap(\.packages)
             let system = try await run(["/bin/sh", "-c", LinuxSoftwareGroup.inventoryScript, "components"] + names)
             var versions = try LinuxSoftwareGroup.versions(system, names: names)
             let python = LinuxSoftwareGroup.science.packages
@@ -252,13 +261,14 @@ enum LinuxSoftwareGroup: String, CaseIterable, Identifiable, Sendable {
         case .install(let plan): group = plan.group
         }
         let missing = group.packages.filter { versions[$0] == nil }
+        let batch = LinuxSoftwareGroup.split(missing)
         if case .prepare = request, !missing.isEmpty {
             var size: (download: String?, disk: String?) = (nil, nil)
-            if group != .science {
+            if !batch.system.isEmpty {
                 records[id]?.phase = t("正在更新软件源索引…", "Refreshing package lists…")
                 _ = try await run(["/usr/bin/apt-get", "-o", "APT::Update::Error-Mode=any", "update"], timeout: 600)
                 records[id]?.phase = t("正在估算所需空间…", "Estimating storage…")
-                size = LinuxSoftwareGroup.estimate(try await run(LinuxSoftwareGroup.apt(.preview, packages: missing)))
+                size = LinuxSoftwareGroup.estimate(try await run(LinuxSoftwareGroup.apt(.preview, packages: batch.system)))
             }
             records[id]?.plan = Plan(group: group, missing: missing, download: size.download, disk: size.disk)
             return t("请确认安装方案。", "Review the installation plan.")
@@ -266,33 +276,37 @@ enum LinuxSoftwareGroup: String, CaseIterable, Identifiable, Sendable {
         if case .install(let plan) = request, plan.missing != missing {
             throw FloeError.validationFailed(t("组件已变更，请重新检查。", "Components changed. Check again."))
         }
-        if !missing.isEmpty, group == .science {
-            records[id]?.phase = t("正在下载并安装 Python 包…", "Downloading and installing Python packages…")
-            let packages = try FloePlatformServices.shared.languagePackageService()
-            let output = try await packages.pythonFromShell(environment: environment, operation: .install(missing),
-                                                            installDeadline: group.pythonInstallDeadline, cancellation: token)
-            log(output, id: id)
-        } else if !missing.isEmpty {
+        if !batch.system.isEmpty {
             records[id]?.phase = t("正在下载软件包…", "Downloading packages…")
-            let output = try await run(LinuxSoftwareGroup.apt(.download, packages: missing), timeout: 900)
+            let output = try await run(LinuxSoftwareGroup.apt(.download, packages: batch.system), timeout: 900)
             log(output, id: id)
             // Avoid a user-initiated interruption between dpkg unpack and configuration.
             records[id]?.canCancel = false
             records[id]?.phase = t("正在安装，请保持 Linux 运行…", "Installing. Keep Linux running…")
-            let install = try await run(LinuxSoftwareGroup.apt(.install, packages: missing), timeout: 900)
+            let install = try await run(LinuxSoftwareGroup.apt(.install, packages: batch.system), timeout: 900)
             log(install, id: id)
         }
         records[id]?.canCancel = true
+        if !batch.python.isEmpty {
+            records[id]?.phase = t("正在下载并安装 Python 包…", "Downloading and installing Python packages…")
+            let packages = try FloePlatformServices.shared.languagePackageService()
+            let output = try await packages.pythonFromShell(environment: environment, operation: .install(batch.python),
+                                                            installDeadline: group.pythonInstallDeadline, cancellation: token)
+            log(output, id: id)
+        }
         records[id]?.phase = t("正在验证组件…", "Verifying components…")
         let actual = missing.isEmpty ? versions : try await inspect()
         guard group.packages.allSatisfy({ actual[$0] != nil }) else {
             throw FloeError.validationFailed(t("部分组件未安装。", "Some components are missing."))
         }
-        if group == .science {
+        if group == .science || group == .recommended {
             let args = ["-I", "-B", "-c", "import importlib, sys; [importlib.import_module(name) for name in sys.argv[1:]]"]
-            _ = try await run(LinuxGuestPythonEnvironment.activatedArgv(command: "python3", arguments: args + group.commands))
-        } else {
-            _ = try await run(["/bin/sh", "-c", LinuxSoftwareGroup.checkCommands, "verify"] + group.commands)
+            _ = try await run(LinuxGuestPythonEnvironment.activatedArgv(command: "python3", arguments: args + LinuxSoftwareGroup.science.commands))
+        }
+        if group != .science {
+            let commands = group == .recommended
+                ? LinuxSoftwareGroup.individual.filter { $0 != .science }.flatMap(\.commands) : group.commands
+            _ = try await run(["/bin/sh", "-c", LinuxSoftwareGroup.checkCommands, "verify"] + commands)
         }
         return missing.isEmpty ? t("验证已完成。", "Verification complete.") : t("安装和验证已完成。", "Installed and verified.")
     }

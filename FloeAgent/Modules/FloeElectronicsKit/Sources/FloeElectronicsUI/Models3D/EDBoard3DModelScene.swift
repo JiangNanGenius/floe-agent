@@ -55,7 +55,7 @@ public enum EDBoard3DModelLoadError: Error, Equatable, LocalizedError, Sendable 
     case cancelled
     public var errorDescription: String? {
         switch self {
-        case .notDownloaded: "The verified 3D model bytes are not cached. Download the model from the online library first."
+        case .notDownloaded: "No verified model is available for this footprint. Check its library reference."
         case .unsupportedFormat(let format): "The \(format.uppercased()) 3D model format is retained but is not rendered by this view."
         case .integrity: "The cached 3D model failed its source/digest verification."
         case .invalidGeometry: "The 3D model produced no supported triangle geometry."
@@ -183,8 +183,8 @@ public final class EDBoard3DModelCancellation: @unchecked Sendable {
         totalPlacementCount = placements.count
         guard !placements.isEmpty else {
             state = .ready
-            status = edText("此板没有带三维模型引用的元件。可在在线元件库中安装并下载模型。",
-                            "No placed footprint has a 3D model reference. Install and download a model from the online library.")
+            status = edText("请放置带三维模型的封装，模型会自动下载。",
+                            "Place a footprint with a 3D reference to download its model automatically.")
             return
         }
         let unique = Self.uniqueModels(placements)
@@ -333,8 +333,8 @@ public final class EDBoard3DModelCancellation: @unchecked Sendable {
         retainedBytes = aggregate
         if published == 0 {
             state = .unavailable(failures.first ?? edText(
-                "元件三维模型尚未下载或不受支持；引用仍保留。请在在线元件库中下载模型。",
-                "Component 3D models are not downloaded or not supported; references are retained. Download them in the online library."))
+                "三维模型未就绪，已保留引用。请检查网络或封装匹配。",
+                "Models unavailable. References were kept. Check the connection and footprint match."))
         } else {
             state = .ready
             if skippedModelCount > 0 {

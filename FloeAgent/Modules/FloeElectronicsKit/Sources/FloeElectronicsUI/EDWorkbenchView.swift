@@ -153,6 +153,7 @@ public struct EDWorkbenchView: View {
     @State private var libraryPlacement: EDALibraryPlacementSelection?
     @State private var replacementPlan: EDALibraryReplacementPlan?
     @State private var pendingReplacement: EDALibraryReplacementPlan?
+    @State private var pendingOnlineLibrary = false
     @State private var pendingLibraryUpdates = false
     @State private var pendingLibraryChooser = false
     @State private var placementAngle = 0.0
@@ -311,6 +312,7 @@ public struct EDWorkbenchView: View {
         .sheet(item: $panel, onDismiss: {
             if let pending = pendingReplacement, !session.isClosed, pending.projectID == session.project.id, pending.sourceRevision == session.revision { replacementPlan = pending }
             pendingReplacement = nil
+            if pendingOnlineLibrary { pendingOnlineLibrary = false; onRemoteLibrary?() }
             if pendingLibraryUpdates { pendingLibraryUpdates = false; onLibraryUpdates?() }
             if pendingLibraryChooser { pendingLibraryChooser = false; panel = .parts }
         }) { item in
@@ -350,12 +352,18 @@ public struct EDWorkbenchView: View {
         .confirmationDialog(edText("放弃未保存的修改并重新载入？", "Discard unsaved changes and reload?"), isPresented: $reload, titleVisibility: .visible) {
             Button(edText("重新载入", "Reload"), role: .destructive) { Task { do { try await session.refresh(discardChanges: true) } catch { session.report(error) } } }
         }
+        .onChange(of: session.importedChoice) { _, choice in
+            guard let choice else { return }
+            let destination: EDWorkspaceTab = choice.snapshot.part.symbol == nil ? .board : .schematic
+            if tab == destination { takeImportedChoice() } else { tab = destination }
+        }
         .onChange(of: tab) { _, _ in
             tool = .select; libraryTool = .select; libraryPlacement = nil; placementAngle = 0; placementFlipped = false
             if let token=focusNavigationToken,let request=session.focusRequest,request.token==token,request.context==context{
                 session.selection = .init(context:request.context,objectIDs:request.objectIDs)
             }else{session.selection = .none}
             focusNavigationToken=nil
+            takeImportedChoice()
         }
         .onChange(of: session.focusRequest) { _, request in
             guard let request else { return }
@@ -502,6 +510,12 @@ public struct EDWorkbenchView: View {
         .frame(minHeight: 44)
         .background(.bar)
         .accessibilityIdentifier("electronics.editorHeader")
+    }
+    private func takeImportedChoice() {
+        guard let choice = session.importedChoice else { return }
+        session.importedChoice = nil
+        libraryPlacement = choice
+        tool = .place; placementAngle = 0; placementFlipped = false
     }
     private var libraryMenu: some View {
         Menu {
@@ -694,7 +708,8 @@ public struct EDWorkbenchView: View {
             }, replaceLibrary: selectedComponentID.map { component in { snapshot in
                 do { pendingReplacement = try EDALibraryProject.planReplacement(snapshot, componentID: component, project: session.project); panel = nil }
                 catch { session.report(error) }
-            } }, onUpdates: onLibraryUpdates.map { _ in { pendingLibraryUpdates = true; panel = nil } })
+            } }, onRemoteLibrary: onRemoteLibrary.map { _ in { pendingOnlineLibrary = true; panel = nil } },
+               onUpdates: onLibraryUpdates.map { _ in { pendingLibraryUpdates = true; panel = nil } })
         case .properties:
             EDAInspector(session: session, context: context, onReplaceLibrary: libraryReplacementAction,
                          activeLayer: $activeLayer,

@@ -23,7 +23,7 @@ struct ElectronicsRemoteTool: AgentTool {
     }
 
     static let name = "electronics.library"
-    static let toolDescription = "Search, download and install the verified public Floe electronics catalogue. Actions: refresh fetches the official release receipt and re-verifies catalog.json, manifest.json and the model index through the existing signed GitHub mirror policy; status reports the installed snapshot and cache; search kind=libraries lists sources, kind=parts searches a library's actual normalized 2D index (downloading and verifying that exact per-library ZIP when its index is not cached), kind=models searches the metadata index of individually downloadable 3D files; read returns a library, a normalized part record or one exact model record; install libraryID=<source id> partID=<exact part id> converts that verified converted record through the native KiCad adapter, retains its exact original/license and installs a small immutable native EDALibraryPackage, returning the exact EDALibraryReference after catalog read-back; download libraryID=<library> downloads that verified 2D exchange ZIP, full2D=true downloads the complete package; downloadModel modelID=<exact model id> downloads one verified Git blob. Only IDs returned by search/read are accepted; never a URL, host path, credentials or model-authored policy. Files are returned as verified run-owned outputFile receipts. Install is not project placement; use eda.library.place with the returned reference. 3D metadata download or install is not rendering acceptance."
+    static let toolDescription = "Search, download and install the verified public Floe electronics catalogue. Actions: refresh fetches the official release receipt and re-verifies catalog.json, manifest.json and the model index through the existing signed GitHub mirror policy; status reports the installed snapshot and cache; search kind=libraries lists sources, kind=parts searches a library's actual normalized 2D index (downloading and verifying that exact per-library ZIP when its index is not cached), kind=models searches the metadata index of individually downloadable 3D files; read returns a library, a normalized part record or one exact model record; install libraryID=<source id> partID=<exact part id> converts that verified converted record through the native KiCad adapter, retains its exact original/license and installs a small immutable native EDALibraryPackage, returning the exact EDALibraryReference after catalog read-back; download libraryID=<library> downloads that verified 2D exchange ZIP, full2D=true downloads the complete package; downloadModel modelID=<exact model id> downloads one verified Git blob. Only IDs returned by search/read are accepted; never a URL, host path, credentials or model-authored policy. Files are returned as verified run-owned outputFile receipts. Install is not project placement; use eda.library.place with the returned reference. For cross-library selection use search kind parts with libraryID all. Copy the chosen row’s sourceID as libraryID and id as partID. A placed footprint with a verified STEP/IGES reference fetches its model automatically. Never claim rendering without a preview."
     static let parametersJSON = #"""
     {
       "type": "object",
@@ -77,9 +77,10 @@ struct ElectronicsRemoteTool: AgentTool {
         do { cacheRoot = try cacheRootProvider() } catch {
             throw FloeError.storageCorrupted("Electronics library cache is unavailable")
         }
-        let policy = await policyStore.policyForTransfer(download: manifestDownload)
+        let policy = networkAction ? await policyStore.policyRefreshingIfNeeded(download: manifestDownload)
+            : await policyStore.snapshot()
         try context.cancellation.throwIfCancelled()
-        let network = Self.network(policy: policy.roles, archiveReader: archiveReaderOverride)
+        let network = Self.network(policy: policy.roles, cacheRoot: cacheRoot, archiveReader: archiveReaderOverride)
         let service = ElectronicsRemoteService(storeRoot: cacheRoot, network: network)
         let progress = Self.progress(context: context)
         switch args.action {
@@ -102,6 +103,9 @@ struct ElectronicsRemoteTool: AgentTool {
             case "parts":
                 try Self.reject(object, outside: ["kind", "text", "libraryID", "partKind", "status", "offset", "limit"])
                 let libraryID = try Self.requiredString(object, "libraryID")
+                if libraryID == "all", !(try await service.status()).installed {
+                    _ = try await service.refresh(progress: progress)
+                }
                 let query = ElectronicsRemotePartQuery(text: try Self.string(object, "text") ?? "",
                     kind: try Self.string(object, "partKind"), status: try Self.string(object, "status"),
                     offset: try Self.integer(object, "offset") ?? 0, limit: try Self.integer(object, "limit") ?? 50)
@@ -225,7 +229,7 @@ struct ElectronicsRemoteTool: AgentTool {
             sourcePath = result.sourcePath; models = result.models
             catalogRevision = String(result.catalogRevision)
             semantics = result.semantics
-            nextAction = "Use eda.library.place with this exact reference. Model references are metadata; download a model separately before expecting 3D rendering."
+            nextAction = "Use eda.library.place with this exact reference. Placing a referenced footprint prepares verified STEP/IGES data automatically. Check the PCB 3D view for rendering."
         }
     }
 
@@ -437,16 +441,24 @@ struct ElectronicsRemoteTool: AgentTool {
 
     // MARK: - Network
 
-    static func network(policy roles: GitHubTransportMirrorRoles,
+    static func network(policy roles: GitHubTransportMirrorRoles, cacheRoot: URL,
                         archiveReader: @escaping @Sendable (URL, String) async throws -> Data) -> ElectronicsRemoteNetwork {
         let candidates: @Sendable (ElectronicsRemoteTarget) -> [URL] = { target in
             target.routes.flatMap { route in
-                ElectronicsLibraryMirrorTransport.candidates(for: route.url, roles: roles)
+                ElectronicsLibraryMirrorTransport.downloadRoutes(for: route.url, roles: roles)
             }
         }
-        return .init(
+        var network = ElectronicsRemoteNetwork(
             canonicalBytes: { url, maximum in
-                try await ElectronicsRemoteHTTPDownloader().data(url, maximumBytes: maximum, redirectHosts: Self.receiptRedirectHosts)
+                try await ElectronicsLibraryMirrorTransport.receipt(url) { route in
+                    if route != url, let current = try await ElectronicsRemoteStore(root: cacheRoot).loadSnapshot(),
+                       current.publication.tag != ElectronicsLibraryMirrorTransport.snapshotTag {
+                        // A pinned fallback must never roll back a different installed catalogue.
+                        throw URLError(.cannotConnectToHost)
+                    }
+                    let hosts = route == url ? Self.receiptRedirectHosts : []
+                    return try await ElectronicsRemoteHTTPDownloader().data(route, maximumBytes: maximum, redirectHosts: hosts)
+                }
             },
             mirroredBytes: { target, maximum in
                 let routes = candidates(target)
@@ -455,7 +467,7 @@ struct ElectronicsRemoteTool: AgentTool {
                 for (index, url) in routes.enumerated() {
                     try Task.checkCancellation()
                     do { return try await ElectronicsRemoteHTTPDownloader().data(url, maximumBytes: maximum,
-                                                          redirectHosts: Self.dataRedirectHosts) }
+                                                          redirectHosts: url.host == "www.floe-agent.com" ? [] : Self.dataRedirectHosts) }
                     catch {
                         if Task.isCancelled { throw CancellationError() }
                         last = error
@@ -474,7 +486,7 @@ struct ElectronicsRemoteTool: AgentTool {
                     progress.report(received: 0, expected: nil)
                     do {
                         try await ElectronicsRemoteHTTPDownloader().download(url, to: destination, maximumBytes: maximum,
-                                                      redirectHosts: Self.dataRedirectHosts, progress: progress)
+                                                      redirectHosts: url.host == "www.floe-agent.com" ? [] : Self.dataRedirectHosts, progress: progress)
                         return
                     } catch {
                         try? FileManager.default.removeItem(at: destination)
@@ -488,6 +500,10 @@ struct ElectronicsRemoteTool: AgentTool {
             },
             archiveEntry: archiveReader
         )
+        network.partTables = { tag in
+            try await ElectronicsPartTables.shared.archive(tag: tag, root: cacheRoot)
+        }
+        return network
     }
 
     static let receiptRedirectHosts: Set<String> = [
@@ -613,8 +629,9 @@ final class ElectronicsRemoteHTTPDownloader: NSObject, URLSessionDownloadDelegat
                 configuration.urlCache = nil
                 configuration.httpCookieStorage = nil
                 configuration.urlCredentialStorage = nil
-                configuration.timeoutIntervalForRequest = 120
-                configuration.timeoutIntervalForResource = 3_600
+                let receipt = url.absoluteString == ElectronicsLibraryMirrorTransport.latestReceiptURLString
+                configuration.timeoutIntervalForRequest = receipt ? 6 : 15
+                configuration.timeoutIntervalForResource = receipt ? 10 : 3_600
                 let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
                 var request = URLRequest(url: url)
                 request.httpMethod = "GET"
@@ -713,5 +730,41 @@ final class ElectronicsRemoteHTTPDownloader: NSObject, URLSessionDownloadDelegat
         lock.unlock()
         task?.cancel(); session?.invalidateAndCancel()
         continuation?.resume(with: result)
+    }
+}
+
+/// The archive contains the unmodified 52 gzip indexes from the same frozen
+/// release. Each member is checked again against its own catalogue receipt.
+actor ElectronicsPartTables {
+    static let shared = ElectronicsPartTables()
+    private var jobs: [URL: Task<URL?, Error>] = [:]
+
+    func archive(tag: String, root: URL) async throws -> URL? {
+        guard tag == ElectronicsLibraryMirrorTransport.snapshotTag else { return nil }
+        let digest = "c15210a1062ee7f9d454880af78f5bf4dc06e355752dd0d648920001547579ed"
+        let file = root.appendingPathComponent("indexes-" + digest + ".zip")
+        if let job = jobs[file] { return try await job.value }
+        let job = Task<URL?, Error>(priority: .utility) {
+            let limit = 3_139_703
+            if (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) == limit,
+               (try? ElectronicsRemoteDigest.sha256(fileAt: file)) == digest { return file }
+            guard let origin = URL(string: "https://www.floe-agent.com/api/v1/distribution/electronics/" + tag + "/part-indexes.zip") else { return nil }
+            let bytes: Data
+            do {
+                bytes = try await ElectronicsRemoteHTTPDownloader().data(origin, maximumBytes: limit, redirectHosts: [])
+            } catch {
+                if ElectronicsLibraryMirrorTransport.isAvailabilityFailure(error) { return nil }
+                throw error
+            }
+            guard bytes.count == limit, ElectronicsRemoteDigest.sha256(bytes) == digest else {
+                throw ElectronicsRemoteError.integrity("The component table differs from the published index")
+            }
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try bytes.write(to: file, options: .atomic)
+            return file
+        }
+        jobs[file] = job
+        defer { jobs[file] = nil }
+        return try await job.value
     }
 }

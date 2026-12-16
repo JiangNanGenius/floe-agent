@@ -38,6 +38,48 @@ private actor BalanceRequestCounter {
 
 @MainActor struct BalanceStoreTests {
     let address = URL(string: "https://api.deepseek.com/v1")!
+    @Test func walletSummaryKeepsCurrenciesSeparateAndMasksEveryAmount() async {
+        let suite = UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = ProviderBalanceStore(defaults: defaults, read: { _ in Data("fixture".utf8) },
+            request: { _,_,_ in [.init(label: "CNY", unit: "CNY", remaining: 17),
+                                  .init(label: "USD", unit: "USD", remaining: 9)] })
+        let p = ProviderProfile(kind: .custom, wireProtocol: .openAIChatCompletions, baseURL: address)
+        store.set(.deepSeek, for: p)
+        await store.refresh(p)
+        #expect(store.summary(p)?.contains("CNY 17") == true)
+        #expect(store.summary(p)?.contains("USD 9") == true)
+        #expect(store.summary(p, compact: true)?.contains("+1") == true)
+        store.hidden = true
+        #expect(store.summary(p, compact: true) == "••••")
+        #expect(store.summary(p)?.contains("17") == false)
+    }
+
+    @Test func limitingWindowShownWithLabel() async {
+        let suite = UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = ProviderBalanceStore(defaults: defaults, read: { _ in Data("fixture".utf8) },
+            request: { _,_,_ in [.init(label: "Week", unit: "count", remaining: 700, total: 1000),
+                                  .init(label: "5h", unit: "count", remaining: 10, total: 100)] })
+        let p = ProviderProfile(kind: .custom, wireProtocol: .openAIChatCompletions,
+                                baseURL: URL(string: "https://api.kimi.com/coding/v1")!)
+        store.set(.kimiCode, for: p)
+        await store.refresh(p)
+        let text = store.summary(p, compact: true)
+        #expect(text?.hasPrefix("5h") == true)
+        #expect(text?.contains("10") == true)
+        #expect(text?.contains("700") == false)
+    }
+
+    @Test func expiredWindowIsNotLiveQuota() {
+        var entry = ProviderBalanceStore.Entry()
+        entry.observed = Date()
+        entry.items = [.init(label: "5h", unit: "percent", remaining: 12, total: 100, resetAt: .distantPast)]
+        #expect(entry.stale)
+    }
+
     @Test func isolatedTransport() async throws {
         let rows = try await BalanceHTTP.fetch(.deepSeek, address, "test-wallet", protocols: [BalanceFixture.self])
         #expect(rows.first?.remaining == Decimal(string: "7.80"))

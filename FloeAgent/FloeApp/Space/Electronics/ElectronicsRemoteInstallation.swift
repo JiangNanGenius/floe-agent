@@ -120,23 +120,31 @@ enum ElectronicsRemoteInstallSupport {
         self.manifestDownload = manifestDownload
     }
 
-    private func service() async throws -> ElectronicsRemoteService {
-        let policy = await policyStore.policyForTransfer(download: manifestDownload)
-        let network = ElectronicsRemoteTool.network(policy: policy.roles,
+    private func service(localOnly: Bool = false) async throws -> ElectronicsRemoteService {
+        let policy = localOnly ? await policyStore.snapshot()
+            : await policyStore.policyRefreshingIfNeeded(download: manifestDownload)
+        let root = try cacheRootProvider()
+        let network = ElectronicsRemoteTool.network(policy: policy.roles, cacheRoot: root,
             archiveReader: ElectronicsRemoteTool.readArchiveEntry)
-        return ElectronicsRemoteService(storeRoot: try cacheRootProvider(), network: network)
+        return ElectronicsRemoteService(storeRoot: root, network: network)
     }
 
     private func library() throws -> EDLibraryController { try ElectronicsLibraryService.shared() }
 
-    func status() async throws -> ElectronicsRemoteStatus { try await service().status() }
+    func status() async throws -> ElectronicsRemoteStatus { try await service(localOnly: true).status() }
 
     func refresh(progress: ElectronicsRemoteProgress) async throws -> ElectronicsRemoteRefreshReceipt {
         try await service().refresh(progress: progress)
     }
 
     func searchLibraries(text: String, offset: Int, limit: Int) async throws -> ElectronicsRemoteLibraryPage {
-        try await service().searchLibraries(.init(text: text, offset: offset, limit: limit))
+        let local = try await service(localOnly: true)
+        let page = try await local.searchLibraries(.init(text: text, offset: offset, limit: limit))
+        if let tag = try await local.status().tag {
+            let root = try cacheRootProvider()
+            Task(priority: .utility) { _ = try? await ElectronicsPartTables.shared.archive(tag: tag, root: root) }
+        }
+        return page
     }
 
     func searchParts(libraryID: String, text: String, kind: String?, status: String?,
@@ -146,7 +154,7 @@ enum ElectronicsRemoteInstallSupport {
     }
 
     func searchModels(text: String, format: String?, offset: Int, limit: Int) async throws -> ElectronicsRemoteModelPage {
-        try await service().searchModels(.init(text: text, format: format, offset: offset, limit: limit))
+        try await service(localOnly: true).searchModels(.init(text: text, format: format, offset: offset, limit: limit))
     }
 
     func install(libraryID: String, partID: String,
@@ -176,7 +184,62 @@ private nonisolated final class ElectronicsModelCancellationBridge: MeshImportCa
 /// Reads only App-owned verified model cache bytes, then asks the coordinator-
 /// owned exact CAD bridge for bounded millimetre mesh values. No CAD document,
 /// kernel handle, URL or host path crosses into Core/UI.
+actor ElectronicsReferencedModels {
+    typealias Root = @Sendable () throws -> URL
+    private let root: Root
+    private var inflight: [String: Task<Void, Error>] = [:]
+
+    init(root: @escaping Root) { self.root = root }
+
+    nonisolated static func referenced(in project: EDAProject) -> [EDAFootprintModelReference] {
+        var used = Set(project.components.compactMap(\.footprintID))
+        for board in project.boards { used.formUnion(board.footprints.map(\.definitionID)) }
+        var seen = Set<String>()
+        return project.footprints.filter { used.contains($0.id) }.flatMap { $0.modelReferences ?? [] }
+            .filter { $0.isExactRenderable && $0.modelID != nil && $0.gitBlobSHA1 != nil && seen.insert($0.renderKey).inserted }
+    }
+
+    func stop() {
+        for task in inflight.values { task.cancel() }
+    }
+
+    func prepare(_ reference: EDAFootprintModelReference) async throws {
+        try Task.checkCancellation()
+        try reference.validate()
+        guard reference.isExactRenderable, let id = reference.modelID, let hash = reference.gitBlobSHA1 else {
+            throw EDBoard3DModelLoadError.notDownloaded
+        }
+        let root = try root()
+        let store = ElectronicsRemoteStore(root: root)
+        if await store.cachedModel(reference: reference) != nil { return }
+        let key = reference.renderKey
+        if let job = inflight[key] {
+            try await job.value
+        } else {
+            let job = Task(priority: .utility) {
+                let network = ElectronicsRemoteTool.network(policy: .bundled, cacheRoot: root,
+                    archiveReader: ElectronicsRemoteTool.readArchiveEntry)
+                let service = ElectronicsRemoteService(store: store, network: network)
+                if !(try await service.status()).installed { _ = try await service.refresh() }
+                let record = try await service.readModel(id: id)
+                guard record.gitBlobSHA1 == hash, record.sourceID == reference.sourceID,
+                      record.revision == reference.revision, record.repository == reference.repository,
+                      record.displayName == reference.fileName, record.format.lowercased() == reference.format.lowercased()
+                else { throw EDBoard3DModelLoadError.integrity }
+                try Task.checkCancellation()
+                _ = try await service.downloadModel(id: id, expectedBlob: hash)
+            }
+            inflight[key] = job
+            defer { inflight[key] = nil }
+            try await job.value
+        }
+        try Task.checkCancellation()
+        guard await store.cachedModel(reference: reference) != nil else { throw EDBoard3DModelLoadError.integrity }
+    }
+}
+
 struct AppElectronicsBoard3DModelLoader: EDBoard3DModelLoading {
+    let referencedModels: ElectronicsReferencedModels
     let cacheRootProvider: @Sendable () throws -> URL
 
     func loadModel(_ reference: EDAFootprintModelReference,
@@ -187,6 +250,11 @@ struct AppElectronicsBoard3DModelLoader: EDBoard3DModelLoading {
         }
         let root = try cacheRootProvider()
         let store = ElectronicsRemoteStore(root: root)
+        if await store.cachedModel(reference: reference) == nil {
+            guard !token.isCancelled else { throw EDBoard3DModelLoadError.cancelled }
+            try await referencedModels.prepare(reference)
+        }
+        guard !token.isCancelled else { throw EDBoard3DModelLoadError.cancelled }
         guard let cached = await store.cachedModel(reference: reference) else {
             throw EDBoard3DModelLoadError.notDownloaded
         }

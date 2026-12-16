@@ -12,6 +12,9 @@
 // disk.
 
 import Foundation
+#if os(iOS)
+import CryptoKit
+#endif
 import FloeCore
 import FloeTools
 
@@ -1987,8 +1990,14 @@ public actor LinuxGuestRegistry {
             channel: sessionChannel,
             generation: launchGeneration
         )
-        if case .failedCommandUnavailable = loopbackOutcome,
-           await sessionChannel.isPoisoned {
+        #if os(iOS)
+        if factory.usesResidentMachine, pendingStops.contains(environmentID) == false,
+           LinuxGuestImageDistributionCatalog.bundled.contains(where: { $0.id == descriptor.imageID }),
+           !(await sessionChannel.isPoisoned) {
+            await provisionAccelerationTools(channel: sessionChannel)
+        }
+        #endif
+        if await sessionChannel.isPoisoned {
             // The single console is in an unknown state and the channel
             // contract never reuses it: abandon this boot exactly like a
             // failed runner upgrade so the next start cold-boots a fresh
@@ -1996,7 +2005,7 @@ public actor LinuxGuestRegistry {
             // command would throw. The loopback attempt is never reported
             // as the start's cause.
             let consoleError = LinuxGuestError.consoleUnavailable(
-                "the guest console became unavailable during startup loopback provisioning; a fresh guest is cold-started on the next run"
+                "the guest console became unavailable during startup provisioning; a fresh guest is cold-started on the next run"
             )
             lastErrors[environmentID] = consoleError.localizedDescription
             quarantinedByFailure = await abandonFailedStart(
@@ -2097,6 +2106,31 @@ public actor LinuxGuestRegistry {
             lastErrors[environmentID] = "Linux guest network \(network.rawValue): \(diagnostic)"
         }
     }
+
+    #if os(iOS)
+    /// Bring existing managed disks up to the signed app's offline CLI before
+    /// the first shell/terminal opens. Never use apt, SSH, or a host shell.
+    private func provisionAccelerationTools(channel: LinuxGuestCommandChannel) async {
+        guard let installer = Bundle.main.url(forResource: "floe-install-acceleration", withExtension: "sh"),
+              let package = Bundle.main.url(forResource: "floe-acceleration-tools", withExtension: "deb") else { return }
+        let log = FloeLogger(category: .tools)
+        do {
+            let script = try String(contentsOf: installer, encoding: .utf8)
+            let command = ["/bin/sh", "-c", script, "floe-install-acceleration"]
+            let check = try await channel.run(argv: command + ["--needs-update"], timeout: 15,
+                                              maxOutputBytes: 2048, cancellation: nil)
+            guard check.exitCode == 20, !Task.isCancelled else { return }
+            let bytes = try Data(contentsOf: package, options: .mappedIfSafe)
+            guard bytes.count <= 192 * 1024 else { return }
+            let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+            let result = try await channel.run(argv: command + [digest, "--managed"], standardInput: bytes.base64EncodedString(),
+                                               timeout: 150, maxOutputBytes: 8192, cancellation: nil)
+            if result.exitCode != 0 { log.error("Guest offline acceleration installation failed") }
+        } catch {
+            log.error("Guest offline acceleration check unavailable")
+        }
+    }
+    #endif
 
     /// Runs the one per-boot guest loopback provisioning frame and records
     /// its outcome. Deliberately NOT routed through `self.run`: this seam

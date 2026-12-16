@@ -16,7 +16,7 @@ from build_floe_repo import ar_member, tar_bytes
 
 PACKAGE = "floe-acceleration-tools"
 CONTROL = f"""Package: {PACKAGE}
-Version: 1.0-4
+Version: 1.0-5
 Architecture: arm64
 Section: utils
 Priority: optional

@@ -40,7 +40,11 @@ private struct ElectronicsExportPreviewRoute: Identifiable {
     let session: ElectronicsProjectSession
     @EnvironmentObject private var environment: AppEnvironment
     @State private var showingLibraryUpdates = false
-    @State private var showingRemoteLibrary = false
+    private struct LibraryRoute: Identifiable {
+        let controller: EDRemoteLibraryController
+        var id: ObjectIdentifier { ObjectIdentifier(controller) }
+    }
+    @State private var libraryRoute: LibraryRoute?
     @State private var remoteLibrary: EDRemoteLibraryController?
     @State private var active = false
     @State private var generation: UUID?
@@ -49,6 +53,16 @@ private struct ElectronicsExportPreviewRoute: Identifiable {
 
     var body: some View {
         VStack(spacing: 0) {
+            if let progress = session.modelProgress {
+                HStack {
+                    if !session.modelRetry { ProgressView().controlSize(.small) }
+                    Text(progress).font(.caption)
+                    Spacer()
+                    if session.modelRetry {
+                        Button(IDELanguageRunText.t("重试", "Retry")) { session.prepareModels(retry: true) }
+                    }
+                }.padding(.horizontal).frame(minHeight: 36)
+            }
             if let listingError = session.listingError {
                 HStack(spacing: 6) {
                     Image(systemName: "info.circle")
@@ -65,9 +79,13 @@ private struct ElectronicsExportPreviewRoute: Identifiable {
             }, onLibraryUpdates: { showingLibraryUpdates = true },
                onRemoteLibrary: { presentRemoteLibrary() })
         }
-        .sheet(isPresented: $showingRemoteLibrary) {
-            if let remoteLibrary {
-                EDRemoteLibrarySheet(controller: remoteLibrary)
+        .sheet(item: $libraryRoute) { route in
+            EDRemoteLibrarySheet(controller: route.controller) { [source = session] reference in
+                guard let library = source.workbench.library else { throw PersonalContentError.invalidProject }
+                let snapshot = try await library.snapshot(reference)
+                guard active, source === session, !source.workbench.isClosed,
+                      libraryRoute?.id == route.id else { throw CancellationError() }
+                source.workbench.importedChoice = .init(snapshot: snapshot)
             }
         }
         .sheet(isPresented: $showingLibraryUpdates) {
@@ -76,7 +94,7 @@ private struct ElectronicsExportPreviewRoute: Identifiable {
                     .toolbar { ToolbarItem(placement: .confirmationAction) { Button(IDELanguageRunText.t("完成", "Done")) { showingLibraryUpdates = false } } }
             }
         }
-        .onAppear { active = true }
+        .onAppear { active = true; session.prepareModels() }
         .onDisappear { active = false; cancelPreview() }
         .onChange(of: ObjectIdentifier(session)) { _, _ in cancelPreview() }
         .onChange(of: session.workbench.revision) { _, _ in cancelPreview() }
@@ -106,7 +124,7 @@ private struct ElectronicsExportPreviewRoute: Identifiable {
             }
             remoteLibrary = value
         }
-        showingRemoteLibrary = true
+        if let remoteLibrary { libraryRoute = LibraryRoute(controller: remoteLibrary) }
     }
 
     private func matches(_ source: ElectronicsProjectSession, projectID: UUID, revision: UInt64) -> Bool {

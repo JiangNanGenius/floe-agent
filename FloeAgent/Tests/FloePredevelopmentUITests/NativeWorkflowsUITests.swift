@@ -31,6 +31,7 @@ import UIKit
             app.launchArguments.append("--floe-editor-input-ownership-observation")
         }
         if name.contains("testNewWordOriginalReachesNativeEditorAndReopens")
+            || name.contains("testOnlinePartsSheetShowsSourcesOnFirstOpenAndReturn")
             || name.contains("testDiagnosticsRefreshExpandAndFeedbackAreIndependent")
             || name.contains("testMusicTimbreWaveformWithoutRecordedClips") {
             app.launchArguments += ["--ui-test-skip-onboarding", "-ui-testing", "-ui-testing-ipad"]
@@ -2052,6 +2053,73 @@ import UIKit
                 "The media editor must keep its actual footer at the bottom of the available page")
             closeEditor()
         }
+    }
+
+    func testOnlinePartsSheetShowsSourcesOnFirstOpenAndReturn() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["FLOE_TEST_PCB_MIRROR"] == "1")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        openFiles()
+        app.buttons["space.new"].tap()
+        let entry = app.buttons["space.create.electronics"].firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 10))
+        entry.tap()
+        confirmWorkCreation(appendTitle: " QA-Catalog-" + UUID().uuidString.prefix(8))
+        let board = app.buttons["PCB"].firstMatch
+        XCTAssertTrue(board.waitForExistence(timeout: 15))
+        board.tap()
+        for i in 1...2 {
+            let menu = app.buttons.matching(NSPredicate(format: "label == %@", "元件库")).firstMatch
+            XCTAssertTrue(menu.waitForExistence(timeout: 10))
+            menu.tap()
+            if i == 2 {
+                let choose = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "放置元件")).firstMatch
+                XCTAssertTrue(choose.waitForExistence(timeout: 8))
+                choose.tap()
+                let online = app.buttons.matching(NSPredicate(format: "label == %@", "从在线元件库导入")).firstMatch
+                XCTAssertTrue(online.waitForExistence(timeout: 12))
+                online.tap()
+            } else {
+                let online = app.buttons.matching(NSPredicate(format: "label == %@", "在线元件库")).firstMatch
+                XCTAssertTrue(online.waitForExistence(timeout: 5))
+                online.tap()
+            }
+            let done = app.navigationBars["在线元件库"].buttons["完成"].firstMatch
+            XCTAssertTrue(done.waitForExistence(timeout: 8))
+            let source = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ AND label CONTAINS %@", "espressif", "条记录")).firstMatch
+            XCTAssertTrue(source.waitForExistence(timeout: 60))
+            capture("Online PCB catalogue \(i)")
+            if i == 2 {
+                let search = app.textFields.firstMatch
+                XCTAssertTrue(search.waitForExistence(timeout: 6))
+                search.tap()
+                search.typeText("ESP32-C3-WROOM-02U")
+                let filter = app.buttons.matching(NSPredicate(format: "label == %@", "espressif")).firstMatch
+                filter.tap()
+                let all = app.buttons.matching(NSPredicate(format: "label == %@", "全部来源")).firstMatch
+                XCTAssertTrue(all.waitForExistence(timeout: 8))
+                all.tap()
+                let install = app.buttons.matching(NSPredicate(format: "label == %@", "安装 ESP32-C3-WROOM-02U")).firstMatch
+                XCTAssertTrue(install.waitForExistence(timeout: 65))
+                capture("Verified PCB parts")
+                install.tap()
+                let place = app.buttons.matching(NSPredicate(format: "label == %@", "放置 ESP32-C3-WROOM-02U")).firstMatch
+                XCTAssertTrue(place.waitForExistence(timeout: 45))
+                place.tap()
+            } else { done.tap() }
+            XCTAssertTrue(done.waitForNonExistence(timeout: 8))
+        }
+        capture("Selected library footprint")
+        let canvas = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "设计画布")).firstMatch
+        XCTAssertTrue(canvas.waitForExistence(timeout: 10))
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        capture("Placed library footprint")
+        let threeD = app.buttons["三维"].firstMatch
+        XCTAssertTrue(threeD.waitForExistence(timeout: 10))
+        threeD.tap()
+        let verified = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "1 个元件的已验证三维模型")).firstMatch
+        XCTAssertTrue(verified.waitForExistence(timeout: 100))
+        capture("Placed component rendered on PCB")
+        closeEditor()
     }
 
     func testNativeElectronicsLibrarySearchAndPreview() {

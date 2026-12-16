@@ -11,7 +11,16 @@ public struct EDRemoteLibrarySheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showingDiagnostics = false
 
-    public init(controller: EDRemoteLibraryController) { self.controller = controller }
+    private let place: (@MainActor (EDALibraryReference) async throws -> Void)?
+    @FocusState private var searching: Bool
+    @State private var placing = false
+    @State private var placementFailed = false
+
+    public init(controller: EDRemoteLibraryController,
+                place: (@MainActor (EDALibraryReference) async throws -> Void)? = nil) {
+        self.controller = controller
+        self.place = place
+    }
 
     public var body: some View {
         NavigationStack {
@@ -20,9 +29,29 @@ public struct EDRemoteLibrarySheet: View {
                 if let message = controller.message {
                     messageBar(message)
                 }
+                if let install = controller.lastInstall, let place {
+                    Button {
+                        placing = true
+                        Task { @MainActor in
+                            defer { placing = false }
+                            do { try await place(install.reference); dismiss() }
+                            catch { placementFailed = true }
+                        }
+                    } label: {
+                        Label(edText("放置 ", "Place ") + install.partName, systemImage: "plus.square")
+                            .lineLimit(1)
+                    }.buttonStyle(.borderedProminent).padding(.vertical, 5)
+                        .accessibilityIdentifier("electronics.remote.place")
+                        .disabled(placing || controller.busy)
+                }
                 if controller.busy { progressBar }
                 searchBar
                 partList
+            }
+            .disabled(placing)
+            .interactiveDismissDisabled(placing)
+            .alert(edText("无法读取该版本，请重新安装元件。", "Couldn’t open this version. Reinstall the part."), isPresented: $placementFailed) {
+                Button(edText("好", "OK")) {}
             }
             .navigationTitle(edText("在线元件库", "Online library"))
             .edLibraryInlineNavigationTitle()
@@ -55,6 +84,7 @@ public struct EDRemoteLibrarySheet: View {
                         .toolbar { ToolbarItem(placement: .confirmationAction) { Button(edText("完成", "Done")) { showingDiagnostics = false } } }
                 }
             }
+            .accessibilityIdentifier("electronics.remote.library")
             .task { controller.start() }
         }
         .accessibilityIdentifier("electronics.remote.sheet")
@@ -120,34 +150,43 @@ public struct EDRemoteLibrarySheet: View {
         .background(.quaternary)
     }
 
+    private func submitQuery() {
+        searching = false
+        controller.searchParts()
+    }
+
     private var searchBar: some View {
         VStack(spacing: 10) {
             HStack(spacing: 10) {
                 Menu {
+                    Button(edText("全部来源", "All sources")) {
+                        controller.selectedLibraryID = "all"
+                        submitQuery()
+                    }
                     ForEach(controller.librarySelection, id: \.id) { library in
                         Button {
                             controller.selectedLibraryID = library.id
-                            controller.searchParts()
+                            submitQuery()
                         } label: {
                             Text(library.id + " · " + String(library.recordCount))
                         }
                     }
                 } label: {
-                    Label(controller.selectedLibraryID ?? edText("选择数据源", "Choose source"), systemImage: "books.vertical")
+                    Label(controller.selectedLibraryID == "all" ? edText("全部来源", "All sources") : controller.selectedLibraryID ?? edText("选择数据源", "Choose source"), systemImage: "books.vertical")
                         .lineLimit(1)
                 }
                 .disabled(controller.busy || controller.libraries.isEmpty)
                 HStack {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                     TextField(edText("型号、封装或记录名", "Part, footprint or record"), text: $controller.query)
-                        .textFieldStyle(.plain).autocorrectionDisabled().onSubmit { controller.searchParts() }
+                        .focused($searching).textFieldStyle(.plain).autocorrectionDisabled().onSubmit { submitQuery() }
                     if !controller.query.isEmpty {
-                        Button { controller.query = ""; controller.searchParts() } label: { Image(systemName: "xmark.circle.fill") }
+                        Button { controller.query = ""; submitQuery() } label: { Image(systemName: "xmark.circle.fill") }
                             .foregroundStyle(.secondary)
                     }
                 }
                 .padding(9).background(.quaternary, in: RoundedRectangle(cornerRadius: 9))
-                Button(edText("搜索", "Search")) { controller.searchParts() }
+                Button(edText("搜索", "Search")) { submitQuery() }
                     .buttonStyle(.bordered).disabled(controller.busy || controller.selectedLibraryID == nil)
             }
             if let library = controller.selectedLibrary {
@@ -165,7 +204,10 @@ public struct EDRemoteLibrarySheet: View {
 
     private var partList: some View {
         Group {
-            if controller.status?.installed != true {
+            if controller.phase == .loading && controller.status?.installed != true {
+                ProgressView(edText("正在载入元件目录…", "Loading component catalogue…"))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if controller.status?.installed != true {
                 ContentUnavailableView {
                     Label(edText("官方目录未安装", "Catalogue not installed"), systemImage: "icloud.slash")
                 } description: {
@@ -173,6 +215,23 @@ public struct EDRemoteLibrarySheet: View {
                 }
             } else if controller.phase == .loading && controller.parts.isEmpty {
                 ProgressView(edText("正在读取记录…", "Reading records…")).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if !controller.hasSearched {
+                List(controller.librarySelection, id: \.id) { library in
+                    Button {
+                        controller.selectedLibraryID = library.id
+                        submitQuery()
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(verbatim: library.id).foregroundStyle(.primary)
+                                Text(String(library.recordCount) + edText(" 条记录", " records"))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "arrow.down.circle")
+                        }.contentShape(Rectangle())
+                    }.disabled(controller.busy)
+                }.listStyle(.plain)
             } else if controller.parts.isEmpty {
                 ContentUnavailableView {
                     Label(edText("没有匹配记录", "No matching records"), systemImage: "magnifyingglass")
@@ -206,7 +265,7 @@ public struct EDRemoteLibrarySheet: View {
                 .frame(width: 24)
             VStack(alignment: .leading, spacing: 3) {
                 Text(part.name).font(.body.weight(.medium)).lineLimit(1)
-                Text(part.sourcePath).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                Text((part.sourceID.map { $0 + " · " } ?? "") + part.sourcePath).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
             statusBadge(part.status)

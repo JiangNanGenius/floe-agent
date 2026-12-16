@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "floe_codec_v4l2.h"
+#include "floe_codec_nv12.h"
 #include "floe_codec_annexb.h"
 
 #include <errno.h>
@@ -225,6 +226,16 @@ int floe_codec_v4l2_decode(const char *device, uint32_t codec_fourcc,
     fmt.fmt.pix.height = height;
     fmt.fmt.pix.field = V4L2_FIELD_NONE;
     if (xioctl(fd, VIDIOC_S_FMT, &fmt, "S_FMT CAPTURE") < 0) { close(fd); return -1; }
+    /* A capture buffer is one negotiated NV12 frame, not one wakeup. A
+     * zero-byte LAST buffer only signals EOS. Keep padding out of raw output. */
+    const uint32_t w = fmt.fmt.pix.width, h = fmt.fmt.pix.height;
+    const uint32_t pitch = fmt.fmt.pix.bytesperline ? fmt.fmt.pix.bytesperline : w;
+    if (fmt.fmt.pix.pixelformat != V4L2_PIX_FMT_NV12 || !w || !h ||
+        ((w | h) & 1u) || pitch < w || (uint64_t)pitch * h > UINT32_MAX / 3u * 2u) {
+        close(fd);
+        return -1;
+    }
+
 
     unsigned src_count = FLOE_V4L2_BUFFERS, dst_count = FLOE_V4L2_BUFFERS;
     if (reqbufs(fd, V4L2_BUF_TYPE_VIDEO_OUTPUT, &src_count) < 0 ||
@@ -284,11 +295,13 @@ int floe_codec_v4l2_decode(const char *device, uint32_t codec_fourcc,
             goto fail;
         }
         if (b.index >= dst_count || (b.flags & V4L2_BUF_FLAG_ERROR)) goto fail;
-        if (b.bytesused) {
-            if (write_capture(output, dst, dst_count, &b, 0, &total_bytes) != 0) goto fail;
-            frames++;
-            idle = 0;
+        int captured = floe_write_nv12_capture(output, dst[b.index].addr, dst[b.index].len,
+                                                b.bytesused, w, h, pitch, &frames, &total_bytes);
+        if (captured < 0) {
+            fprintf(stderr, "floe-codec: invalid NV12 capture or output write failure (%u bytes)\n", b.bytesused);
+            goto fail;
         }
+        if (captured) idle = 0;
         if ((b.flags & V4L2_BUF_FLAG_LAST) || (limit && frames >= limit)) break;
         if (qbuf(fd, V4L2_BUF_TYPE_VIDEO_CAPTURE, b.index, 0)) goto fail;
     }

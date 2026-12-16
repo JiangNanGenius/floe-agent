@@ -1230,6 +1230,13 @@ struct ThreadComposerView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
                 modelPicker
+                if !temporary, let model = models.first(where: { $0.id == selectedModelID }),
+                   model.providerID != ProviderProfile.onDeviceProviderID,
+                   let provider = environment.conversationCenter.providers.first(where: { $0.id == model.providerID }),
+                   provider.isEnabled, provider.secretRef != nil {
+                    ComposerBalanceButton(provider: provider, center: environment.conversationCenter)
+                        .id(provider.id)
+                }
                 reasoningPicker
                 if !embedded, !temporary, agentMode != .chat {
                     projectPicker

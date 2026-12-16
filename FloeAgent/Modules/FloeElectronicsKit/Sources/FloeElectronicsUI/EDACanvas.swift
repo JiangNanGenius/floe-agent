@@ -302,6 +302,7 @@ struct EDCanvasInputIdentity:Equatable{
 /// UIKit reports the input source; no hidden "saw Pencil" mode switching.
 struct EDAInputSurface: UIViewRepresentable {
     var fingerDrawing: Bool
+    var placingLibraryPart = false
     let identity:EDCanvasInputIdentity
     let editingEnabled:Bool
     let tap: (CGPoint)->Void
@@ -357,7 +358,16 @@ struct EDAInputSurface: UIViewRepresentable {
         }
         override var canBecomeFirstResponder:Bool{true}
         @objc private func tapped(_ g:UITapGestureRecognizer){becomeFirstResponder();guard input?.editingEnabled==true else{return};input?.tap(g.location(in:self))}
-        @objc private func selected(_ g:UITapGestureRecognizer){becomeFirstResponder();input?.select(g.location(in:self))}
+        @objc private func selected(_ g: UITapGestureRecognizer) {
+            becomeFirstResponder()
+            guard let input else { return }
+            let point = g.location(in: self)
+            // An explicitly selected library part can be positioned with a tap.
+            // One-finger drags still pan when finger drawing is off.
+            if input.placingLibraryPart {
+                if input.editingEnabled { input.tap(point) }
+            } else { input.select(point) }
+        }
         @objc private func hovered(_ g:UIHoverGestureRecognizer){if g.state == .began || g.state == .changed{input?.hover(g.location(in:self))}}
         @objc private func dragged(_ g:UIPanGestureRecognizer){
             switch g.state {

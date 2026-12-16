@@ -85,7 +85,10 @@ final class ProviderBalanceStore: ObservableObject {
         var next = Date.distantPast
         var last = Date.distantPast
         var busy = false
-        var stale: Bool { issue != nil || (observed?.timeIntervalSinceNow ?? 0) < -600 }
+        var stale: Bool {
+            issue != nil || (observed?.timeIntervalSinceNow ?? 0) < -600 ||
+                items.contains { ($0.resetAt?.timeIntervalSinceNow ?? 1) <= 0 }
+        }
     }
     #if !FLOE_UNIFIED_MAC
     static let shared = ProviderBalanceStore()

@@ -106,6 +106,7 @@ struct EDCanvasEditor:View {
                 }.background(.background)
 #if canImport(UIKit)
                 EDAInputSurface(fingerDrawing:session.fingerDrawingEnabled,
+                    placingLibraryPart: tool == .place && libraryPlacement != nil,
                     identity:.init(context:context,mode:mode,generation:gestureGeneration,center:projection.center,scale:projection.scale,size:geometry.size),editingEnabled:editingEnabled,
                     tap:{tap(projection.world($0),tolerance:Self.hitTolerance(for:projection))},
                     move:{move(projection.world($0),projection.world($1),tolerance:Self.hitTolerance(for:projection))},
@@ -173,7 +174,7 @@ struct EDCanvasEditor:View {
             VStack(alignment:.leading,spacing:2){
                 Text(drawingInstruction)
                     .lineLimit(2)
-                if !session.fingerDrawingEnabled && (tool != .select || libraryTool.map({$0 != .select}) == true){
+                if !session.fingerDrawingEnabled && !(tool == .place && libraryPlacement != nil) && (tool != .select || libraryTool.map({$0 != .select}) == true){
                     Text(edText("使用 Pencil／鼠标，或开启手指绘图","Use Pencil or mouse, or enable finger drawing"))
                         .font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
                 }

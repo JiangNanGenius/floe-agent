@@ -14,6 +14,8 @@ public struct ElectronicsRemotePartSummary: Codable, Hashable, Sendable, Identif
     public var line: Int
     public var sha256: String
     public var sourcePath: String
+    /// Set by the verified cross-library index, never taken from a publisher row.
+    public var sourceID: String?
 
     public init(id: String, kind: String, name: String, library: String, status: String,
                 path: String, line: Int, sha256: String, sourcePath: String) {

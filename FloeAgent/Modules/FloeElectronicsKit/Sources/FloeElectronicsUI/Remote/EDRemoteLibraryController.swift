@@ -41,9 +41,10 @@ public enum EDRemoteLibraryPhase: Equatable, Sendable {
     public private(set) var progressExpected: Int64?
     public private(set) var lastInstall: ElectronicsRemoteInstallResult?
     public private(set) var partTotal = 0
+    public private(set) var hasSearched = false
     public private(set) var nextPartOffset: Int?
     public var selectedLibraryID: String? {
-        didSet { if oldValue != selectedLibraryID { parts = []; partTotal = 0; nextPartOffset = nil; lastInstall = nil } }
+        didSet { if oldValue != selectedLibraryID { parts = []; hasSearched = false; partTotal = 0; nextPartOffset = nil; lastInstall = nil } }
     }
     public var query = ""
     public var includeReviewRequired = false
@@ -73,30 +74,33 @@ public enum EDRemoteLibraryPhase: Equatable, Sendable {
 
     public func start() {
         guard status == nil, operation == nil else { return }
+        retryAction = .refresh
         submit(.loading) {
-            let status = try await self.service.status()
-            self.status = status
-            guard status.installed else {
-                self.message = edText("先刷新官方目录，再搜索或安装元件。", "Refresh the official catalogue before searching or installing parts.")
-                return
-            }
-            let page = try await self.service.searchLibraries(text: "", offset: 0, limit: 100)
-            self.libraries = page.libraries
-            if self.selectedLibraryID == nil { self.selectedLibraryID = page.libraries.first?.id }
+            let local = try await self.service.status()
+            self.status = local
+            try await self.loadCatalogue(refresh: !local.installed)
         }
     }
 
     public func refresh() {
         retryAction = .refresh
-        submit(.loading) {
-            _ = try await self.service.refresh(progress: self.progress())
-            self.status = try await self.service.status()
-            let page = try await self.service.searchLibraries(text: "", offset: 0, limit: 100)
-            self.libraries = page.libraries
-            if self.selectedLibraryID == nil { self.selectedLibraryID = page.libraries.first?.id }
-            self.message = edText("目录已更新。", "Catalogue updated.")
-            self.retryAction = nil
+        submit(.loading) { try await self.loadCatalogue(refresh: true) }
+    }
+
+    private func loadCatalogue(refresh: Bool) async throws {
+        if refresh {
+            _ = try await service.refresh(progress: progress())
+            try Task.checkCancellation()
+            status = try await service.status()
+            parts = []; partTotal = 0; nextPartOffset = nil; hasSearched = false
+            lastInstall = nil
         }
+        let page = try await service.searchLibraries(text: "", offset: 0, limit: 100)
+        libraries = page.libraries
+        if !libraries.contains(where: { $0.id == selectedLibraryID }) {
+            selectedLibraryID = libraries.first?.id
+        }
+        retryAction = nil
     }
 
     public func searchParts(reset: Bool = true) {
@@ -115,6 +119,7 @@ public enum EDRemoteLibraryPhase: Equatable, Sendable {
             } else {
                 self.parts += page.parts
             }
+            self.hasSearched = true
             self.partTotal = page.total; self.nextPartOffset = page.nextOffset
             self.message = page.total == 0
                 ? edText("没有匹配的已转换记录。可显示待复核项，但它们不能安装。", "No matching converted records. Review-required records can be shown but cannot be installed.")
@@ -134,7 +139,7 @@ public enum EDRemoteLibraryPhase: Equatable, Sendable {
             message = edText("此记录需要先复核，不能直接安装。原始记录仍可查看或下载。", "This record needs review and cannot be installed directly. Its original record remains readable and downloadable.")
             return
         }
-        guard let libraryID = selectedLibraryID else {
+        guard let libraryID = selectedLibraryID == "all" ? part.sourceID : selectedLibraryID else {
             message = edText("请先选择元件所属的数据源。", "Choose the source library first.")
             return
         }
@@ -183,7 +188,7 @@ public enum EDRemoteLibraryPhase: Equatable, Sendable {
         case .refresh: refresh()
         case .searchParts: searchParts()
         case .install(let libraryID, let partID):
-            if let part = parts.first(where: { $0.id == partID && $0.library == libraryID }) { install(part) }
+            if let part = parts.first(where: { $0.id == partID && (selectedLibraryID == "all" ? $0.sourceID : selectedLibraryID) == libraryID }) { install(part) }
         case .downloadModel(let id): downloadModel(id)
         }
     }

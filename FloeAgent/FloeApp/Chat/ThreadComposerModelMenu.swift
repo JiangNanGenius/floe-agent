@@ -11,6 +11,8 @@ struct ThreadComposerModelMenu<Trigger: View, ExtraActions: View>: View {
     let providers: [ProviderProfile]
     #if FLOE_UNIFIED_MAC
     @ObservedObject var balances: ProviderBalanceStore
+    #elseif canImport(UIKit)
+    @ObservedObject private var balances = ProviderBalanceStore.shared
     #endif
     var appleSystemModelID: String? = nil
     let selectedModelID: UUID?
@@ -76,13 +78,10 @@ struct ThreadComposerModelMenu<Trigger: View, ExtraActions: View>: View {
         HStack(spacing: 6) {
             if let name = group.cloudProvider {
                 let title = "\(String(localized: "composer.model.group.cloud_prefix")) · \(name)"
-                #if FLOE_UNIFIED_MAC
+                #if FLOE_UNIFIED_MAC || canImport(UIKit)
                 // Native menu section headers accept one text label.
                 let amount = providers.first(where: { $0.id.uuidString == group.id }).flatMap { balances.summary($0) }
                 Text(verbatim: title + (amount.map { " · " + $0 } ?? "")).privacySensitive()
-                #elseif canImport(UIKit)
-                Text(verbatim: title)
-                if let p = providers.first(where: { $0.id.uuidString == group.id }) { ProviderBalanceHint(provider: p) }
                 #else
                 Text(verbatim: title)
                 #endif

@@ -42,6 +42,9 @@ public struct EDWorkbenchFailure: Error, Hashable, Sendable {
     public let board3DRenderer = EDBoard3DRenderer()
     /// Injected by the App layer that owns the verified remote model cache.
     /// UI stays independent of FloeCAD and filesystem locations.
+    /// Consumed by the canvas. Importing a library item never places it until
+    /// the user chooses a position through the normal placement tool.
+    public var importedChoice: EDALibraryPlacementSelection?
     public var board3DModelLoader: (any EDBoard3DModelLoading)?
     private var editing: EDAEditingSession
     public var project: EDAProject { editing.project }

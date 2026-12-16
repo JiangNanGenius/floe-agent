@@ -26,8 +26,15 @@ struct TaskEnvironmentOwnershipTests {
         """
         let packages = LinuxSoftwareGroup.basics.packages
         #expect(try LinuxSoftwareGroup.versions(rows, names: packages) == ["git": "1:2.47", "curl": "8.14"])
-        #expect(throws: FloeError.self) {
-            try LinuxSoftwareGroup.versions("git\t1:2.47\tinstall ok installed", names: packages)
+        do {
+            _ = try LinuxSoftwareGroup.versions("git\t1:2.47\tinstall ok installed", names: packages)
+            Issue.record("A truncated inventory must not be accepted")
+        } catch {
+            // The hosted runner can report distinct metadata identities for
+            // FloeError. Check the qualified type, case and payload across images.
+            let expected = FloeError.validationFailed(IDELanguageRunText.t("组件列表不完整。", "Incomplete package list."))
+            #expect(String(reflecting: type(of: error)) == String(reflecting: FloeError.self))
+            #expect(String(reflecting: error) == String(reflecting: expected))
         }
     }
 
@@ -51,6 +58,13 @@ struct TaskEnvironmentOwnershipTests {
 
     @Test("Optional software distinguishes package names from commands and Python imports")
     func linuxSoftwareCoverage() {
+        let all = LinuxSoftwareGroup.recommended
+        let batch = LinuxSoftwareGroup.split(all.packages)
+        #expect(Set(all.packages).count == all.packages.count)
+        #expect(batch.python == LinuxSoftwareGroup.science.packages)
+        #expect(batch.system.contains("build-essential") && !batch.system.contains("Pillow"))
+        #expect(all.commands.contains("ffprobe") && all.commands.contains("PIL"))
+        #expect(all.pythonInstallDeadline == .seconds(900))
         #expect(LinuxSoftwareGroup.development.packages.contains("build-essential"))
         #expect(LinuxSoftwareGroup.development.commands.contains("make"))
         #expect(LinuxSoftwareGroup.multimedia.commands.contains("ffprobe"))

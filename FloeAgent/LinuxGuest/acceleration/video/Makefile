@@ -10,7 +10,7 @@ CPPFLAGS += -D_GNU_SOURCE -I$(FLOE_VIDEO_INC)/FloeLinuxVideoNative/include \
             -I$(FLOE_VIDEO_INC)/FloeLinuxVideoBroker/include
 LDFLAGS ?= -static
 
-floe-codec: floe_codec.c floe_codec_broker.c floe_codec_v4l2.c floe_codec_broker.h floe_codec_v4l2.h floe_codec_annexb.h
+floe-codec: floe_codec.c floe_codec_broker.c floe_codec_v4l2.c floe_codec_broker.h floe_codec_v4l2.h floe_codec_annexb.h floe_codec_nv12.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ floe_codec.c floe_codec_broker.c floe_codec_v4l2.c $(LDFLAGS)
 
 clean:

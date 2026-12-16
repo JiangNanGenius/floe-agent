@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import Foundation
+import Crypto
 
 /// Fixed, anonymous byte routes for the official Floe electronics data
 /// release and its approved pinned source-model origins. Only the signed
@@ -61,6 +62,37 @@ public enum ElectronicsLibraryMirrorTransport {
               isApprovedRawRepository(owner: path.owner, repository: path.repository) else { return [] }
         return [canonical] + roles.rawFiles.map { mirror in
             URL(string: mirror.prefix + canonical.absoluteString)!
+        }
+    }
+
+    // Only this byte-identical snapshot is provisioned at the first-party origin.
+    // Never send mutable discovery requests or third-party URLs to a proxy.
+    public static let snapshotTag = "data-v1-394500c9831cbd7575b8"
+    private static let snapshotRoot = "https://www.floe-agent.com/api/v1/distribution/electronics/" + snapshotTag + "/"
+    private static let receiptDigest = "282576ca5406d25ef4d7807f1931ca0549542fab4b18dafe15ca04c19ba82941"
+
+    public static func downloadRoutes(for canonical: URL, roles: GitHubTransportMirrorRoles = .bundled) -> [URL] {
+        let routes = candidates(for: canonical, roles: roles)
+        let prefix = "https://github.com/\(dataOwner)/\(dataRepository)/releases/download/\(snapshotTag)/"
+        guard !routes.isEmpty, canonical.absoluteString.hasPrefix(prefix),
+              let name = releaseAsset(canonical.path), name != "release.json",
+              let mirror = URL(string: snapshotRoot + name) else { return routes }
+        return [mirror] + routes
+    }
+
+    public static func receipt(_ canonical: URL,
+                               request: @Sendable (URL) async throws -> Data) async throws -> Data {
+        guard canonical.absoluteString == latestReceiptURLString else { throw Failure.invalidTarget }
+        try Task.checkCancellation()
+        do { return try await request(canonical) }
+        catch {
+            try Task.checkCancellation()
+            guard isAvailabilityFailure(error), let mirror = URL(string: snapshotRoot + "release.json") else { throw error }
+            let data = try await request(mirror)
+            try Task.checkCancellation()
+            let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            guard digest == receiptDigest else { throw Failure.invalidResponse }
+            return data
         }
     }
 

@@ -1,0 +1,3 @@
+Floe Agent runs without a Floe account. On the iPad, open Space, create an electronics project, select PCB, then open the component library and choose Online Library. Open a source and return to the project. Public library downloads need a network connection.
+The balance shortcut appears next to the selected model for a saved cloud provider. Balance checks are optional and off by default. No provider credentials are required to test the electronics library.
+In a managed local Linux environment, open the terminal acceleration panel to inspect graphics and video checks. Installing optional software requires confirmation. There is no remote sign-in for the local Linux environment.

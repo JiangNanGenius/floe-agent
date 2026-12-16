@@ -10,10 +10,17 @@ struct EDPartChooser: View {
     let choose: (UUID) -> Void
     var chooseLibrary: ((EDALibraryPlacementSelection) -> Void)? = nil
     var replaceLibrary: ((EDALibrarySnapshot) -> Void)? = nil
+    var onRemoteLibrary: (() -> Void)? = nil
     var onUpdates: (() -> Void)? = nil
     @State private var collection = 0
     var body: some View {
         VStack(spacing: 0) {
+            if let onRemoteLibrary {
+                Button(action: onRemoteLibrary) {
+                    Label(edText("从在线元件库导入", "Import from online library"), systemImage: "globe")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }.accessibilityIdentifier("electronics.parts.online")
+            }
             if library != nil {
                 Picker(edText("元件来源", "Part source"), selection: $collection) {
                     Text(edText("元件库", "Libraries")).tag(0); Text(edText("当前项目", "This project")).tag(1)

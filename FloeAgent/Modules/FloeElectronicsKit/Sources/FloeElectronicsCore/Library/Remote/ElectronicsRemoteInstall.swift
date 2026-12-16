@@ -325,9 +325,17 @@ public enum ElectronicsRemoteInstaller {
             guard !format.isEmpty, format.utf8.count <= 16 else {
                 throw ElectronicsRemoteInstallError.invalidRecord("footprint model file has no format suffix")
             }
-            let record = material.modelRecords.first { candidate in
-                candidate.path == relative || candidate.path.hasSuffix("/" + relative) || relative.hasSuffix("/" + candidate.path)
+            // KiCad third-party installs use a package directory which is not
+            // part of the upstream repository. Map only the publisher's known
+            // prefix, never a basename from an unrelated library.
+            let prefix = "3dmodels/com_github_espressif_kicad-libraries/"
+            let canonical = source.id == "espressif" && relative.hasPrefix(prefix)
+                ? "3dmodels/" + relative.dropFirst(prefix.count) : relative
+            let matches = material.modelRecords.filter { candidate in
+                (candidate.licenseSourceID == source.id || candidate.sourceID == source.id) &&
+                (candidate.path == canonical || candidate.path.hasSuffix("/" + canonical) || canonical.hasSuffix("/" + candidate.path))
             }
+            let record = matches.count == 1 ? matches.first : nil
             // An unmatched reference remains retained and truthful; bytes are
             // unavailable and 3D status reports it rather than inventing one.
             let reference = EDAFootprintModelReference(modelID: record?.id, sourceID: record?.sourceID,

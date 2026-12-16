@@ -25,6 +25,9 @@ public nonisolated enum CADImportedModelMeshLoader {
     public static let maximumTriangles = 200_000
     public static let maximumVertices = 600_000
     public static let maximumMeshes = 128
+    // A single packaged component can contain hundreds of contact and shield
+    // solids. Bound the input separately from the SceneKit draw batches.
+    private static let maximumSolids = 512
     public static let maximumBufferBytes = 24 * 1024 * 1024
     public static let maximumAbsoluteCoordinateMM: Float = 10_000
     private static let maximumRetainedPlanBytes = 48 * 1024 * 1024
@@ -49,7 +52,7 @@ public nonisolated enum CADImportedModelMeshLoader {
             let plan = try await CADExactImportService.parseOffMain(
                 data: data, format: format, fileName: fileName,
                 limits: .init(maximumTriangles: maximumTriangles,
-                              maximumParts: maximumMeshes,
+                              maximumParts: maximumSolids,
                               maximumExpandedBytes: maximumRetainedPlanBytes,
                               maximumArchiveEntries: 1),
                 cancellation: cancellation)
@@ -76,7 +79,7 @@ public nonisolated enum CADImportedModelMeshLoader {
     static func validatedBuffers(from plan: CADExactImportPlan,
                                  cancellation: MeshImportCancellation) throws -> CADImportedModelGeometry {
         try checkCancellation(cancellation)
-        guard !plan.bodies.isEmpty, plan.bodies.count <= maximumMeshes,
+        guard !plan.bodies.isEmpty, plan.bodies.count <= maximumSolids,
               plan.skippedSurfaceCount == 0,
               plan.chargedBytes >= 0, plan.chargedBytes <= maximumRetainedPlanBytes,
               plan.retainedBytes >= 0, plan.retainedBytes <= maximumRetainedPlanBytes else {
@@ -126,6 +129,25 @@ public nonisolated enum CADImportedModelMeshLoader {
         try checkCancellation(cancellation)
         guard triangles == plan.triangleCount else {
             throw failure("invalid_component_model", "The model triangle count does not match its buffers.")
+        }
+        // Component bodies are already in the same source-local coordinates.
+        // Merge only after all input counts, indices and geometry are checked.
+        if meshes.count > maximumMeshes {
+            let stride = (meshes.count + maximumMeshes - 1) / maximumMeshes
+            var groups = [CADImportedModelMesh]()
+            for start in Swift.stride(from: 0, to: meshes.count, by: stride) {
+                try checkCancellation(cancellation)
+                let batch = meshes[start..<min(start + stride, meshes.count)]
+                var positions = [SIMD3<Float>](), normals = [SIMD3<Float>](), indices = [UInt32]()
+                for mesh in batch {
+                    let base = UInt32(positions.count)
+                    positions.append(contentsOf: mesh.positions)
+                    normals.append(contentsOf: mesh.normals)
+                    indices.append(contentsOf: mesh.indices.lazy.map { base + $0 })
+                }
+                groups.append(.init(name: meshes[start].name, positions: positions, normals: normals, indices: indices))
+            }
+            meshes = groups
         }
         return .init(meshes: meshes, triangleCount: triangles, bufferBytes: bytes,
                      parsedOffMain: plan.parsedOffMain && !Thread.isMainThread)

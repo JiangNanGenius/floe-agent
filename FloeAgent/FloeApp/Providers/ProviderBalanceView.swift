@@ -37,11 +37,13 @@ private extension BalanceItem {
         return NSDecimalNumber(decimal: remaining / total).doubleValue
     }
     func display(_ value: Decimal) -> String {
-        let text = value.formatted(.number.precision(.fractionLength(0...8)))
+        let rounded = value.formatted(.number.precision(.fractionLength(0...8)))
+        let text = value != 0 && abs(value) < Decimal(sign: .plus, exponent: -8, significand: 1)
+            ? NSDecimalNumber(decimal: value).stringValue : rounded
         switch unit {
         case "percent": return text + "%"
         case "points": return bt(text + " 点", text + " points")
-        case "count": return text
+        case "count": return bt(text + " 次", text + " uses")
         default: return unit + " " + text
         }
     }
@@ -66,20 +68,99 @@ private extension BalanceIssue {
 }
 
 extension ProviderBalanceStore {
-    func summary(_ p: ProviderProfile) -> String? {
+    func summary(_ p: ProviderProfile, compact: Bool = false) -> String? {
         guard let method = method(p), p.isEnabled else { return nil }
-        guard let state = entries[p.id] else { return method.section }
-        guard let item = state.items.min(by: { ($0.fraction ?? 2) < ($1.fraction ?? 2) }) else {
-            return state.issue?.title ?? bt("查询中…", "Checking…")
+        let section = method.section
+        if hidden { return compact ? "••••" : section + " · ••••" }
+        guard let state = entries[p.id] else { return section }
+        guard !state.items.isEmpty else {
+            if let issue = state.issue { return compact ? bt("查询失败", "Check failed") : issue.title }
+            return state.busy ? bt("查询中…", "Checking…") : section
         }
-        if !hidden, !state.stale, let left = item.remaining,
-           let threshold = balanceThreshold(provider: p, unit: item.unit), left < threshold {
-            return bt("余额较低", "Low balance") + " · " + item.headline
+        var rows = state.items
+        let warning = rows.firstIndex { item in
+            guard !state.stale, let left = item.remaining,
+                  let threshold = balanceThreshold(provider: p, unit: item.unit) else { return false }
+            return left < threshold
         }
-        let label = state.stale ? bt("上次结果", "Last result") : method.section
-        return label + " · " + (hidden ? "••••" : item.headline)
+        // Never compare currencies. For rate windows prefer the tightest remaining fraction.
+        if let warning {
+            let item = rows.remove(at: warning)
+            rows.insert(item, at: 0)
+        } else if method == .kimiCode || method == .zhipu || method == .miniMax {
+            rows.sort { ($0.fraction ?? 2) < ($1.fraction ?? 2) }
+        }
+        let count = compact ? 1 : 2
+        let amounts = rows.prefix(count).map { item in
+            if item.unit == "percent" || item.unit == "count" {
+                if item.unlimited { return item.label + " · " + item.headline }
+                return item.label + " " + bt("剩余 " + item.headline, item.headline + " left")
+            }
+            return item.headline
+        }.joined(separator: " · ")
+        let suffix = rows.count > count ? " +\(rows.count - count)" : ""
+        let scope: String
+        if !compact { scope = section }
+        else if method == .openRouter || method == .newAPI { scope = bt("密钥", "Key") }
+        else if method == .sub2API { scope = bt("额度", "Quota") }
+        else { scope = "" }
+        let status = state.stale ? bt("上次", "Last") : warning != nil ? bt("余额较低", "Low balance") : ""
+        return [status, scope, amounts + suffix].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
+
+#if canImport(UIKit) && !FLOE_UNIFIED_MAC
+/// Keep the balance observation local so updates never rebuild the text editor.
+struct ComposerBalanceButton: View {
+    let provider: ProviderProfile
+    @ObservedObject var center: ConversationCenter
+    @ObservedObject private var store = ProviderBalanceStore.shared
+    @State private var showing = false
+
+    var body: some View {
+        let enabled = store.method(provider) != nil
+        Button { showing = true } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "wallet.pass")
+                if enabled, let amount = store.summary(provider, compact: true) {
+                    Text(verbatim: amount).monospacedDigit().lineLimit(1)
+                }
+            }
+            .font(FloeTheme.Typography.metadata)
+            .padding(.horizontal, 8)
+            .frame(minWidth: FloeTheme.minimumTarget, minHeight: FloeTheme.minimumTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+        .privacySensitive()
+        .accessibilityIdentifier("composer.balance")
+        .accessibilityLabel(Text(bt("余额与额度", "Balances & limits") + " · " + (provider.displayName ?? provider.baseURL.host ?? "")))
+        .accessibilityValue(Text(verbatim: store.summary(provider) ?? bt("设置查询", "Configure")))
+        .modifier(BalanceWatch(providers: enabled ? [provider] : [], store: store))
+        .sheet(isPresented: $showing) {
+            NavigationStack {
+                BalanceDetail(provider: provider)
+                    .navigationTitle(bt("余额与额度", "Balances & limits"))
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button(bt("完成", "Done")) { showing = false }
+                        }
+                        ToolbarItem(placement: .topBarTrailing) {
+                            NavigationLink {
+                                BalanceOverview(center: center)
+                            } label: {
+                                Text(bt("全部账户", "All accounts"))
+                            }.accessibilityIdentifier("composer.balance.all")
+                        }
+                    }
+            }
+            .presentationDetents([.medium, .large])
+        }
+    }
+}
+#endif
 
 extension View {
     @ViewBuilder
@@ -111,7 +192,7 @@ private struct BalanceWatch: ViewModifier {
     @Environment(\.scenePhase) var phase
     func body(content: Content) -> some View {
         content.task(id: phase == .active ? providers : []) {
-            guard phase == .active else { return }
+            guard phase == .active, !providers.isEmpty else { return }
             while !Task.isCancelled {
                 await store.refreshAll(providers, manual: false)
                 do { try await Task.sleep(for: .seconds(600)) } catch { return }
@@ -379,7 +460,7 @@ struct BalanceDetail: View {
                         .balanceControl("providers.balance.disable")
                 }
             } header: { Text(bt("查询设置", "Query settings")) } footer: {
-                Text(bt("仅使用此账户已保存的密钥。开启后，在查看额度时每 10 分钟自动更新。", "Uses this account’s saved key only. Refreshes every 10 minutes while viewing balances."))
+                Text(bt("仅使用此账户已保存的密钥。显示余额时每 10 分钟自动更新。", "Uses this account’s saved key only. Refreshes every 10 minutes while viewing balances."))
             }
         }
         #if !FLOE_UNIFIED_MAC
@@ -422,13 +503,21 @@ private struct BalanceAmount: View {
     let stale: Bool
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Text(verbatim: item.label).font(.subheadline).foregroundStyle(.secondary)
+            HStack {
+                Text(verbatim: item.label).font(.subheadline.weight(.medium))
+                Spacer()
+                if !hidden && !item.unlimited && item.remaining != nil {
+                    Text(stale ? bt("上次剩余", "Last remaining") : bt("剩余", "Remaining"))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
             if hidden { Text("••••").accessibilityLabel(bt("已隐藏", "Hidden")) }
             else {
                 if !stale, let fraction = item.fraction, fraction < 0.2 {
                     Label(bt("剩余额度不足 20%", "Less than 20% remaining"), systemImage: "exclamationmark.circle").font(.footnote).foregroundStyle(.orange)
                 }
                 Text(verbatim: item.headline).font(.title2.weight(.semibold)).monospacedDigit()
+                    .accessibilityLabel(Text(verbatim: bt("剩余 ", "Remaining ") + item.headline))
                     .foregroundStyle(!stale && (item.fraction ?? 1) < 0.2 ? Color.orange : Color.primary)
                 if let fraction = item.fraction, !item.unlimited {
                     ProgressView(value: min(1, max(0, fraction))).tint(!stale && fraction < 0.2 ? .orange : .accentColor)

@@ -9,6 +9,7 @@ private extension LinuxSoftwareGroup {
     var title: String {
         let t = IDELanguageRunText.t
         return switch self {
+        case .recommended: t("全部常用组件", "All common components")
         case .basics: t("基础工具", "Essentials")
         case .development: t("开发工具", "Development")
         case .science: t("科学计算与数据处理", "Scientific Python")
@@ -19,6 +20,7 @@ private extension LinuxSoftwareGroup {
 
     var icon: String {
         switch self {
+        case .recommended: "square.stack.3d.up"
         case .basics: "terminal"
         case .development: "hammer"
         case .science: "chart.xyaxis.line"
@@ -153,7 +155,7 @@ private struct LinuxSoftwareList: View {
         let missing = group.packages.filter { status.versions?[$0] == nil }
         return Section {
             Label(group.title, systemImage: group.icon).font(.headline)
-            Text(group.commands.joined(separator: " · ")).font(.subheadline).foregroundStyle(.secondary)
+            Text(group == .recommended ? t("一次检查并补齐下方五组组件。", "Check and install missing items across all five groups.") : group.commands.joined(separator: " · ")).font(.subheadline).foregroundStyle(.secondary)
             if let versions = status.versions {
                 DisclosureGroup(t("已安装", "Installed") + " \(group.packages.count - missing.count)/\(group.packages.count)") {
                     ForEach(group.packages, id: \.self) { name in
@@ -180,6 +182,10 @@ private struct LinuxSoftwareList: View {
     @ViewBuilder private func preview(_ plan: LocalLinuxComponentsService.Plan) -> some View {
         let unknown = t("暂时无法估算", "Estimate unavailable")
         LabeledContent(t("将安装", "To install"), value: plan.missing.joined(separator: ", "))
+        if plan.group == .recommended && !LinuxSoftwareGroup.split(plan.missing).python.isEmpty {
+            Text(t("大小估算仅含系统软件包，Python 包会另行下载。", "Estimates cover system packages only. Python packages download separately."))
+                .font(.footnote).foregroundStyle(.secondary)
+        }
         LabeledContent(t("预计下载", "Estimated download"), value: plan.download ?? unknown)
         LabeledContent(t("新增占用", "Additional storage"), value: plan.disk ?? unknown)
         Text(plan.group == .science

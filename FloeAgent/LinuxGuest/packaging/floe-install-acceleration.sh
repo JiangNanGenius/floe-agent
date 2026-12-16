@@ -15,6 +15,33 @@ if [ "$(id -u)" != 0 ]; then
     echo 'Installing tools requires the package manager in this Linux environment.' >&2
     exit 2
 fi
+# The signed app asks once per managed guest boot. Avoid moving the package
+# over the console when the installed tools are already current.
+name=floe-acceleration-tools
+if [ "${1:-}" = --needs-update ]; then
+    test ! -e /etc/floe/disable-tool-updates || exit 0
+    current=$(dpkg-query -W -f='${Version}' "$name" 2>/dev/null || :)
+    if [ -n "$current" ] && dpkg --compare-versions "$current" gt 1.0-5; then exit 0; fi
+    if [ "$current" = 1.0-5 ] &&
+        [ "$(dpkg-query -W -f='${Status}' "$name")" = 'install ok installed' ] &&
+        [ -x /usr/local/bin/floe-accel ] && [ -x /usr/local/bin/floe-codec ] &&
+        [ -x /usr/local/bin/floe-vk-probe ] && [ -x /usr/local/bin/floe-video-probe ] &&
+        [ -x /usr/local/bin/floe-blas-probe ]; then
+        exit 0
+    fi
+    # A held package or another package's binary belongs to the user.
+    case "$(dpkg-query -W -f='${Status}' "$name" 2>/dev/null || :)" in hold*) exit 0 ;; esac
+    for binary in floe-codec floe-accel floe-vk-probe floe-video-probe floe-blas-probe; do
+        file=/usr/local/bin/$binary
+        if [ -L "$file" ]; then exit 0; fi
+        if [ -e "$file" ]; then
+            test -f "$file" || exit 0
+            owner=$(dpkg-query -S "$file" 2>/dev/null || :)
+            case "$owner" in "$name: "*) ;; ?*) exit 0 ;; esac
+        fi
+    done
+    exit 20
+fi
 umask 077
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
@@ -38,6 +65,25 @@ if [ "$installed" = 'install ok installed' ]; then
         echo "Acceleration tools $version are ready."
         exit 0
     fi
+fi
+if [ "${2:-}" = --managed ]; then
+    [ "$version" = 1.0-5 ]
+    # Legacy base images supplied loose helpers. Preserve their original
+    # bytes before letting dpkg take ownership, including on a partial retry.
+    backup=/var/backups/floe-acceleration/pre-1.0-5
+    for binary in floe-codec floe-accel floe-vk-probe floe-video-probe floe-blas-probe; do
+        file=/usr/local/bin/$binary
+        test ! -L "$file" || exit 0
+        test -e "$file" || continue
+        test -f "$file" || exit 0
+        owner=$(dpkg-query -S "$file" 2>/dev/null || :)
+        case "$owner" in "$name: "*) continue ;; ?*) exit 0 ;; esac
+        mkdir -p "$backup"
+        if [ ! -e "$backup/$binary" ]; then
+            cp -p "$file" "$backup/.$binary.tmp"
+            mv "$backup/.$binary.tmp" "$backup/$binary"
+        fi
+    done
 fi
 dpkg --install "$package"
 [ "$(dpkg-query -W -f='${Status}' "$name")" = 'install ok installed' ]
