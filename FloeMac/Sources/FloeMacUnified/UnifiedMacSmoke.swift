@@ -119,6 +119,10 @@ final class UnifiedMacSmoke {
     }
 
     func exercise(model: BridgeAppModel) async {
+        if CommandLine.arguments.contains("--balances-only") {
+            await exerciseBalances(model)
+            return
+        }
         let stagesBridgeUpgrade = CommandLine.arguments.contains("--stage-bridge-agent-upgrade")
         if stagesBridgeUpgrade || CommandLine.arguments.contains("--verify-bridge-agent-relaunch") {
             await exerciseBridgeAgentUpgrade(model, stagesUpgrade: stagesBridgeUpgrade)
@@ -4423,6 +4427,141 @@ final class UnifiedMacSmoke {
             guard updated() else { return false }
         }
         return true
+    }
+
+    // The transport is real URLSession, intercepted before DNS. No live keys or accounts.
+    private final class BalanceResponse: URLProtocol, @unchecked Sendable {
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        override func startLoading() {
+            guard let url = request.url, url.absoluteString == "https://api.deepseek.com/user/balance",
+                  request.httpMethod == "GET" else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+                return
+            }
+            let status: Int
+            switch request.value(forHTTPHeaderField: "Authorization") {
+            case "Bearer synthetic-wallet": status = 200
+            case "Bearer synthetic-wait": status = 429
+            case "Bearer synthetic-denied": status = 403
+            default: status = 401
+            }
+            let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil,
+                                            headerFields: ["Retry-After": "480", "Content-Type": "application/json"])!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(#"{"is_available":true,"balance_infos":[{"currency":"CNY","total_balance":"128.50","topped_up_balance":"120","granted_balance":"8.5"}]}"#.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+        }
+        override func stopLoading() {}
+    }
+
+    private actor WalletRequests {
+        private(set) var count = 0
+        func fetch(_ method: BalanceMethod, _ url: URL, _ key: String) async throws -> [BalanceItem] {
+            count += 1
+            return try await BalanceHTTP.fetch(method, url, key, protocols: [BalanceResponse.self])
+        }
+    }
+
+    static var balanceFrames: [String: CGRect] = [:]
+
+    private func exerciseBalances(_ model: BridgeAppModel) async {
+        let address = "https://api.deepseek.com/v1"
+        guard let agent = await readyFixtureWorkbench(model), agent.accounts.isEmpty else {
+            finish(["isolated": false]); return
+        }
+        let requests = WalletRequests()
+        let store = ProviderBalanceStore(defaults: preferences, read: { [weak agent] profile in
+            guard let agent else { throw BalanceIssue.credentials }
+            return try await agent.savedBalanceKey(profile)
+        }, request: { try await requests.fetch($0, $1, $2) })
+        agent.balances = store
+        guard agent.saveProvider(endpoint: address, protocolKind: .openAIChatCompletions,
+                                 modelID: "deepseek-chat", key: "synthetic-wallet"),
+              let initialProfile = agent.accounts.first?.profile else { finish(["saved": false]); return }
+        let id = initialProfile.id
+        var checks: [String: Bool] = [:]
+        await store.refreshAll([initialProfile], manual: true)
+        checks["offByDefault"] = await requests.count == 0 && store.summary(initialProfile) == nil
+        // A stale account must not retain access even when its URL and UUID stay the same.
+        _ = agent.setAccountEnabled(id: id, enabled: false)
+        checks["providerDisabled"] = (try? agent.savedBalanceKey(initialProfile)) == nil
+        _ = agent.setAccountEnabled(id: id, enabled: true)
+        guard let profile = agent.accounts.first?.profile else { finish(["reenabled": false]); return }
+        guard agent.addProvider(name: "Second account", endpoint: "https://openrouter.ai/api/v1",
+                                protocolKind: .openAIChatCompletions, modelID: "fixture-chat", key: "synthetic-other"),
+              let other = agent.accounts.first(where: { $0.id != id })?.profile else { finish(["second": false]); return }
+        checks["usage"] = await exerciseSettingsPage(.usage, model: model)
+        func press(_ identifier: String) async -> Bool {
+            let end = ContinuousClock.now + .seconds(2)
+            while ContinuousClock.now < end {
+                if let window = model.smokeAgentSettingsSheet,
+                   clickFixtureButton(in: window.attachedSheet ?? window, ids: [identifier], frame: Self.balanceFrames[identifier]) {
+                    try? await Task.sleep(for: .milliseconds(250))
+                    return true
+                }
+                try? await Task.sleep(for: .milliseconds(80))
+            }
+            return false
+        }
+        checks["openedFromUsage"] = await press("usage.balances")
+        checks["otherAccount"] = await press("usage.balanceAccount." + other.id.uuidString)
+        checks["firstAccount"] = await press("usage.balanceAccount." + id.uuidString)
+        checks["enabledFromDetail"] = await press("providers.balance.enable")
+        checks["accountIsolation"] = store.method(other) == nil && store.summary(other) == nil && store.entries[other.id] == nil
+        if let window = model.smokeAgentSettingsSheet, let view = (window.attachedSheet ?? window).contentView {
+            capture(view, extension: "balances.png")
+        }
+        checks["savedKeyAmount"] = store.entries[id]?.items.first?.remaining == Decimal(string: "128.50")
+            && store.summary(profile)?.contains("128") == true
+        await store.refresh(profile, manual: true)
+        checks["cooldown"] = await requests.count == 1
+        checks["mask"] = await press("usage.balanceMask") && store.hidden && store.summary(profile)?.contains("128") == false
+        if let window = model.smokeAgentSettingsSheet?.attachedSheet {
+            captureWindow(window, suffix: "masked.png")
+        }
+        let reloaded = ProviderBalanceStore(defaults: preferences, read: { _ in throw BalanceIssue.credentials })
+        checks["localPreferencesOnly"] = reloaded.method(profile) == .deepSeek && reloaded.hidden && reloaded.entries.isEmpty
+        checks["disabledFromDetail"] = await press("providers.balance.disable") && store.entries.isEmpty && store.method(profile) == nil
+        checks["done"] = await press("usage.balanceDone")
+        _ = agent.removeProvider(id: other.id)
+        model.closeSettingsWindow()
+        try? await Task.sleep(for: .milliseconds(250))
+        checks["providers"] = await exerciseSettingsPage(.models, model: model)
+        let accountKey = "conversation." + id.uuidString
+        let opened = clickFixtureButton(in: model.smokeAgentSettingsSheet, ids: ["settings.providers.account." + accountKey],
+                                        frame: MacProviderSettingsView.smokeAccountFrames[accountKey])
+        try? await Task.sleep(for: .milliseconds(350))
+        let clicked = await press("providers.balance")
+        checks["editorDetail"] = opened && clicked && model.smokeAgentSettingsSheet?.attachedSheet != nil
+        if let view = model.smokeAgentSettingsSheet?.attachedSheet?.contentView {
+            capture(view, extension: "editor.png")
+            _ = await press("usage.balanceDone")
+        }
+        model.closeSettingsWindow()
+        func change(_ key: String, endpoint: String) -> ProviderProfile? {
+            guard agent.updateProviderAccount(id: id, name: nil, endpoint: endpoint, protocolKind: .openAIChatCompletions,
+                                              key: key, presetID: nil, allowsPlainHTTP: false) else { return nil }
+            return agent.accounts.first?.profile
+        }
+        store.set(.deepSeek, for: profile)
+        await store.refresh(profile)
+        if let next = change("synthetic-wait", endpoint: address) {
+            checks["changedKeyClears"] = store.entries[id] == nil && (try? agent.savedBalanceKey(profile)) == nil
+            await store.refresh(next)
+            checks["rateLimit"] = store.entries[id]?.issue == .limited(480)
+        }
+        if let next = change("synthetic-denied", endpoint: address) {
+            await store.refresh(next)
+            checks["denied"] = store.entries[id]?.issue == .forbidden && store.entries[id]?.items.isEmpty == true
+        }
+        if let next = change("synthetic-other", endpoint: "https://example.invalid/v1") {
+            store.set(.deepSeek, for: profile)
+            checks["changedEndpointRevokes"] = store.method(next) == nil && store.method(profile) == nil
+            store.set(.newAPI, for: next)
+            checks["removed"] = agent.removeProvider(id: id) && store.method(next) == nil && store.entries.isEmpty
+        }
+        finish(checks)
     }
 
     private func exerciseProviderRejection(_ model: BridgeAppModel, endpoint: URL) async {

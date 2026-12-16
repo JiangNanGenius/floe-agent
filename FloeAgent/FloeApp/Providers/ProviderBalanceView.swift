@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-#if canImport(UIKit)
+#if canImport(UIKit) || FLOE_UNIFIED_MAC
 import SwiftUI
 import FloeCore
 import FloeProviders
@@ -81,9 +81,23 @@ extension ProviderBalanceStore {
     }
 }
 
+extension View {
+    @ViewBuilder
+    func balanceControl(_ id: String) -> some View {
+        accessibilityIdentifier(id)
+            #if FLOE_MAC_HOST_SMOKE && FLOE_UNIFIED_MAC
+            .background(MacWorkbenchButtonFrameReader { UnifiedMacSmoke.balanceFrames[id] = $0 })
+            #endif
+    }
+}
+
 struct ProviderBalanceHint: View {
     let provider: ProviderProfile
+    #if FLOE_UNIFIED_MAC
+    @ObservedObject var store: ProviderBalanceStore
+    #else
     @ObservedObject private var store = ProviderBalanceStore.shared
+    #endif
     var body: some View {
         if let text = store.summary(provider) {
             Text(verbatim: text).font(.caption).foregroundStyle(.secondary).lineLimit(2).privacySensitive()
@@ -107,14 +121,32 @@ private struct BalanceWatch: ViewModifier {
 }
 
 struct BalanceOverview: View {
+    #if FLOE_UNIFIED_MAC
+    @ObservedObject var workspace: HostAgentWorkspace
+    @ObservedObject private var store: ProviderBalanceStore
+    @Environment(\.dismiss) private var dismiss
+    init(workspace: HostAgentWorkspace, selected: UUID? = nil) {
+        self.workspace = workspace
+        self.store = workspace.balances
+        _selected = State(initialValue: selected)
+    }
+    #else
     @ObservedObject var center: ConversationCenter
     @ObservedObject private var store = ProviderBalanceStore.shared
     @Environment(\.horizontalSizeClass) private var size
+    #endif
     @State private var selected: UUID?
     @State private var refreshing = false
     @State private var result: String?
     private var profiles: [ProviderProfile] {
+        #if FLOE_UNIFIED_MAC
+        workspace.accounts.filter { $0.id != ProviderProfile.onDeviceProviderID && !$0.apiKey.isEmpty }.map(\.profile)
+        #else
         center.configuredProviders.filter { $0.id != ProviderProfile.onDeviceProviderID && $0.secretRef != nil }
+        #endif
+    }
+    private var selectedProfile: ProviderProfile? {
+        profiles.first(where: { $0.id == selected }) ?? profiles.first
     }
     private func row(_ p: ProviderProfile) -> some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -122,13 +154,26 @@ struct BalanceOverview: View {
             if store.method(p) == nil || !p.isEnabled {
                 Text(p.isEnabled ? bt("设置查询", "Configure") : bt("已停用", "Disabled"))
                     .font(.footnote).foregroundStyle(.secondary)
-            } else { ProviderBalanceHint(provider: p) }
+            } else if let text = store.summary(p) {
+                Text(verbatim: text).font(.caption).foregroundStyle(.secondary).lineLimit(2).privacySensitive()
+            }
         }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4).contentShape(Rectangle())
     }
+    private var accountNote: String {
+        result ?? bt("启用后向对应供应商查询。不同账户和币种分别显示。", "Enable each account to query its provider. Currencies and accounts stay separate.")
+    }
+
     private var accounts: some View {
         List {
             Section {
                 ForEach(profiles) { p in
+                    #if FLOE_UNIFIED_MAC
+                    Button { selected = p.id } label: { row(p) }
+                        .buttonStyle(.plain)
+                        .balanceControl("usage.balanceAccount." + p.id.uuidString)
+                        .listRowBackground(selected == p.id
+                            ? Color.accentColor.opacity(0.15) : Color.clear)
+                    #else
                     if size == .regular {
                         Button { selected = p.id } label: { row(p) }
                             .buttonStyle(.plain)
@@ -136,71 +181,132 @@ struct BalanceOverview: View {
                     } else {
                         NavigationLink { BalanceDetail(provider: p) } label: { row(p) }
                     }
+                    #endif
                 }
             } header: { Text(bt("账户", "Accounts")) } footer: {
-                Text(result ?? bt("启用后向对应供应商查询。不同账户和币种分别显示。", "Enable each account to query its provider. Currencies and accounts stay separate."))
+                #if !FLOE_UNIFIED_MAC
+                Text(accountNote)
+                #endif
             }
         }
     }
-    var body: some View {
+    private var content: some View {
         Group {
             if profiles.isEmpty {
                 ContentUnavailableView(bt("暂无可查询的账户", "No accounts yet"), systemImage: "wallet.pass",
                     description: Text(bt("请先在「模型与供应商」保存密钥。", "Save a key in Models & Providers first.")))
-            } else if size == .regular {
+            } else {
+                #if FLOE_UNIFIED_MAC
                 HStack(spacing: 0) {
-                    accounts.frame(minWidth: 210, idealWidth: 280, maxWidth: 320)
+                    VStack(alignment: .leading, spacing: 0) {
+                        accounts
+                        Divider()
+                        Text(accountNote)
+                            .font(.callout).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(14)
+                    }.frame(width: 242)
                     Divider()
-                    if let p = profiles.first(where: { $0.id == selected }) ?? profiles.first {
-                        BalanceDetail(provider: p, embedded: true).id(p.id)
+                    if let p = selectedProfile {
+                        BalanceDetail(provider: p, embedded: true, store: store)
+                            .id(p).formStyle(.grouped)
                     }
                 }
-            } else { accounts }
-        }
-        .accessibilityIdentifier("usage.balanceOverview")
-        .navigationTitle(bt("余额与额度", "Balances & limits"))
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                BalanceMaskButton()
-                Button {
-                    refreshing = true
-                    Task {
-                        let before = store.entries
-                        await store.refreshAll(profiles, manual: true)
-                        let queried = profiles.compactMap { p -> ProviderBalanceStore.Entry? in
-                            guard let entry = store.entries[p.id], entry.last != before[p.id]?.last || entry.issue != before[p.id]?.issue else { return nil }
-                            return entry
+                #else
+                if size == .regular {
+                    HStack(spacing: 0) {
+                        accounts.frame(minWidth: 210, idealWidth: 280, maxWidth: 320)
+                        Divider()
+                        if let p = selectedProfile {
+                            BalanceDetail(provider: p, embedded: true).id(p.id)
                         }
-                        let failed = queried.filter { $0.issue != nil }.count
-                        let ok = queried.count - failed
-                        let skipped = profiles.count - queried.count
-                        result = bt("更新 \(ok) 项，失败 \(failed) 项，跳过 \(skipped) 项", "Updated \(ok), failed \(failed), skipped \(skipped)")
-                        refreshing = false
                     }
-                } label: { Label(bt("全部刷新", "Refresh all"), systemImage: "arrow.clockwise") }
-                .disabled(refreshing || !profiles.contains { store.method($0) != nil && $0.isEnabled })
+                } else { accounts }
+                #endif
             }
         }
+        .accessibilityIdentifier("usage.balanceOverview")
         .modifier(BalanceWatch(providers: profiles, store: store))
+    }
+
+    var body: some View {
+        #if FLOE_UNIFIED_MAC
+        VStack(spacing: 0) {
+            HStack {
+                Text(bt("余额与额度", "Balances & limits")).font(.headline)
+                Spacer()
+                BalanceMaskButton(store: store)
+                refreshButton
+                Button(bt("完成", "Done")) { dismiss() }.keyboardShortcut(.cancelAction).balanceControl("usage.balanceDone")
+            }.padding().background(.background)
+            Divider()
+            content
+        }
+        .frame(minWidth: 690, idealWidth: 760, minHeight: 440, idealHeight: 560)
+        .onChange(of: profiles.map(\.id), initial: true) { _, ids in
+            if !ids.contains(where: { $0 == selected }) { selected = ids.first }
+        }
+        #else
+        content
+            .navigationTitle(bt("余额与额度", "Balances & limits"))
+            .toolbar {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    BalanceMaskButton(store: store)
+                    refreshButton
+                }
+            }
+        #endif
+    }
+
+    private var refreshButton: some View {
+        Button {
+            refreshing = true
+            Task {
+                let before = store.entries
+                await store.refreshAll(profiles, manual: true)
+                let queried = profiles.compactMap { p -> ProviderBalanceStore.Entry? in
+                    guard let entry = store.entries[p.id], entry.last != before[p.id]?.last || entry.issue != before[p.id]?.issue else { return nil }
+                    return entry
+                }
+                let failed = queried.filter { $0.issue != nil }.count
+                let ok = queried.count - failed
+                let skipped = profiles.count - queried.count
+                result = bt("更新 \(ok) 项，失败 \(failed) 项，跳过 \(skipped) 项", "Updated \(ok), failed \(failed), skipped \(skipped)")
+                refreshing = false
+            }
+        } label: { Label(bt("全部刷新", "Refresh all"), systemImage: "arrow.clockwise") }
+        .disabled(refreshing || !profiles.contains { store.method($0) != nil && $0.isEnabled })
     }
 }
 
 private struct BalanceMaskButton: View {
-    @ObservedObject var store = ProviderBalanceStore.shared
+    @ObservedObject var store: ProviderBalanceStore
     var body: some View {
         Button { store.hidden.toggle() } label: {
             Label(store.hidden ? bt("显示金额", "Reveal amounts") : bt("隐藏金额", "Hide amounts"),
                   systemImage: store.hidden ? "eye.slash" : "eye")
         }
-        .accessibilityIdentifier("usage.balanceMask")
+        .balanceControl("usage.balanceMask")
     }
 }
 
 struct BalanceDetail: View {
     let provider: ProviderProfile
     var embedded = false
+    #if FLOE_UNIFIED_MAC
+    @ObservedObject var store: ProviderBalanceStore
+    #else
     @ObservedObject private var store = ProviderBalanceStore.shared
+    #endif
     @State private var custom: BalanceMethod?
+    private var canQuery: Bool {
+        #if FLOE_UNIFIED_MAC
+        // The Mac overview only includes saved, keyed accounts. The host checks again on every read.
+        provider.isEnabled
+        #else
+        provider.isEnabled && provider.secretRef != nil
+        #endif
+    }
     private var selected: BalanceMethod? { store.method(provider) }
     private var candidate: BalanceMethod? { custom ?? selected ?? BalanceMethod.suggested(for: provider.baseURL) }
     private var entry: ProviderBalanceStore.Entry { store.entries[provider.id] ?? .init() }
@@ -265,17 +371,20 @@ struct BalanceDetail: View {
                         Button(bt("启用并测试查询", "Enable and test")) {
                             store.set(candidate, for: provider)
                             Task { await store.refresh(provider, manual: true) }
-                        }.disabled(!provider.isEnabled || provider.secretRef == nil)
+                        }.disabled(!canQuery).balanceControl("providers.balance.enable")
                     }
                 }
                 if selected != nil {
                     Button(bt("关闭查询", "Disable checks"), role: .destructive) { store.set(nil, for: provider) }
+                        .balanceControl("providers.balance.disable")
                 }
             } header: { Text(bt("查询设置", "Query settings")) } footer: {
                 Text(bt("仅使用此账户已保存的密钥。开启后，在查看额度时每 10 分钟自动更新。", "Uses this account’s saved key only. Refreshes every 10 minutes while viewing balances."))
             }
         }
-        .toolbar { if !embedded { ToolbarItem(placement: .topBarTrailing) { BalanceMaskButton() } } }
+        #if !FLOE_UNIFIED_MAC
+        .toolbar { if !embedded { ToolbarItem(placement: .topBarTrailing) { BalanceMaskButton(store: store) } } }
+        #endif
         .modifier(BalanceWatch(providers: embedded ? [] : [provider], store: store))
     }
 }
@@ -296,7 +405,12 @@ private struct BalanceThreshold: View {
     var body: some View {
         LabeledContent(bt("低余额提醒", "Low balance") + " · " + unit) {
             TextField(bt("关闭", "Off"), text: $threshold)
-                .multilineTextAlignment(.trailing).keyboardType(.decimalPad)
+                .multilineTextAlignment(.trailing)
+                    #if canImport(UIKit)
+                    .keyboardType(.decimalPad)
+                    #else
+                    .frame(maxWidth: 140)
+                    #endif
                 .accessibilityLabel(bt("低余额提醒", "Low balance") + " " + unit)
         }
     }

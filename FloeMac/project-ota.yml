@@ -47,6 +47,8 @@ targets:
       - path: ../FloeAgent/FloeApp/Settings/UsageStatisticsView.swift
       - path: ../FloeAgent/FloeApp/Providers/ProviderCatalogAddView.swift
       - path: ../FloeAgent/FloeApp/Providers/ModelPickerView.swift
+      - path: ../FloeAgent/FloeApp/Providers/ProviderBalanceStore.swift
+      - path: ../FloeAgent/FloeApp/Providers/ProviderBalanceView.swift
       - path: ../FloeAgent/FloeApp/Providers/ProviderCapabilityMigrationView.swift
       - path: ../FloeAgent/FloeApp/Browser/BrowserDownloadService.swift
       - path: ../FloeAgent/FloeApp/Browser/BrowserTaskControlContract.swift

@@ -1480,7 +1480,33 @@ final class HostAgentWorkspace: ObservableObject {
     private var questionSubscription: UUID?
     private static let settingsAccount = "selected-chat-provider.v1"
     private static let providerListAccount = "chat-providers.v2"
-    @Published private(set) var accounts: [HostProviderAccount] = []
+    #if FLOE_UNIFIED_MAC
+    // Mac stores each key in the saved account envelope. Never query an editor draft.
+    lazy var balances = ProviderBalanceStore(defaults: preferences, read: { [weak self] profile in
+        guard let self else { throw BalanceIssue.credentials }
+        return try await self.savedBalanceKey(profile)
+    })
+
+    func savedBalanceKey(_ profile: ProviderProfile) throws -> Data {
+        guard !isTerminating, profile.isEnabled, profile.id != ProviderProfile.onDeviceProviderID,
+              let account = accounts.first(where: { $0.id == profile.id }),
+              account.profile == profile, !account.apiKey.isEmpty else { throw BalanceIssue.credentials }
+        return Data(account.apiKey.utf8)
+    }
+    #endif
+
+    @Published private(set) var accounts: [HostProviderAccount] = [] {
+        didSet {
+            #if FLOE_UNIFIED_MAC
+            balances.reconcile(previous: oldValue.map(\.profile), updated: accounts.map(\.profile))
+            // Key-only edits keep the same profile. Cancel in-flight requests and clear the old result.
+            let prior = Dictionary(oldValue.map { ($0.id, $0.apiKey) }, uniquingKeysWith: { _, new in new })
+            for account in accounts where prior[account.id] != nil && prior[account.id] != account.apiKey {
+                balances.invalidate(account.id, forget: account.apiKey.isEmpty)
+            }
+            #endif
+        }
+    }
     @Published private(set) var selectedModelID: UUID?
 
     init(supportDirectory: URL, namespace: String, useKeychain: Bool = true, preferences: UserDefaults = .standard,

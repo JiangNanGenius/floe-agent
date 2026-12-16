@@ -45,6 +45,7 @@ struct MacProviderSettingsView: View {
     @State private var testingMediaListing = false
     @State private var showsCatalog = false
     @State private var showsModelPicker = false
+    @State private var showingBalances = false
     @State private var catalogError: String?
     private struct CapabilityReview: Identifiable {
         let id = UUID()
@@ -116,6 +117,14 @@ struct MacProviderSettingsView: View {
                     }
                     .buttonStyle(.plain)
                     Spacer()
+                    if let id = editingID, workspace.accounts.contains(where: { $0.id == id && !$0.apiKey.isEmpty }) {
+                        Button(MacProviderText.t("余额与额度", "Balances & limits"), systemImage: "wallet.pass") {
+                            showingBalances = true
+                        }
+                        .disabled(!connectionMatchesSavedAccount)
+                        .help(MacProviderText.t("使用已保存的账户查询，修改连接后请先保存。", "Uses the saved account. Save connection changes first."))
+                        .balanceControl("providers.balance")
+                    }
                     Button(MacProviderText.t("模型列表", "Model List"), systemImage: "list.bullet") {
                         showsModelPicker = true
                     }
@@ -176,8 +185,13 @@ struct MacProviderSettingsView: View {
             cancelConnectionCheck()
             workspace.cancelModelDiscovery()
         }
+        .sheet(isPresented: $showingBalances) {
+            BalanceOverview(workspace: workspace, selected: editingID)
+        }
         .sheet(isPresented: $showsModelPicker) {
             MacProviderModelSelectionSheet(
+                balanceProfile: connectionMatchesSavedAccount ? workspace.accounts.first(where: { $0.id == editingID })?.profile : nil,
+                balances: workspace.balances,
                 initial: modelSelectionForEditor(),
                 discovered: discoveredForRole,
                 refreshing: workspace.modelDiscoveryState == .discovering,
@@ -351,7 +365,10 @@ struct MacProviderSettingsView: View {
         return HStack(spacing: 8) {
             Button { beginEditingAccount(group, role: role) } label: {
                 HStack {
-                    Text(verbatim: group.name).lineLimit(1)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: group.name).lineLimit(1)
+                        ProviderBalanceHint(provider: group.profile, store: workspace.balances)
+                    }
                     Spacer()
                     Text(MacProviderText.t("\(count) 个模型", "\(count) models"))
                         .font(.caption).foregroundStyle(.secondary)
@@ -1131,7 +1148,10 @@ private struct MacProviderModelSelectionSheet: View {
     let manualModel: (String, String) -> ModelProfile
     let confirm: (ProviderModelSelection) -> Void
 
-    init(initial: ProviderModelSelection, discovered: [ModelProfile], refreshing: Bool, supportsRefresh: Bool,
+    let balanceProfile: ProviderProfile?
+    let balances: ProviderBalanceStore
+
+    init(balanceProfile: ProviderProfile?, balances: ProviderBalanceStore, initial: ProviderModelSelection, discovered: [ModelProfile], refreshing: Bool, supportsRefresh: Bool,
          status: HostAgentWorkspace.HostModelDiscoveryState, refresh: @escaping () -> Void,
          manualModel: @escaping (String, String) -> ModelProfile, confirm: @escaping (ProviderModelSelection) -> Void) {
         _selection = State(initialValue: initial)
@@ -1140,6 +1160,8 @@ private struct MacProviderModelSelectionSheet: View {
         self.supportsRefresh = supportsRefresh
         self.status = status
         self.refresh = refresh
+        self.balanceProfile = balanceProfile
+        self.balances = balances
         self.manualModel = manualModel
         self.confirm = confirm
     }
@@ -1148,6 +1170,7 @@ private struct MacProviderModelSelectionSheet: View {
         VStack(spacing: 0) {
             HStack {
                 Text(MacProviderText.t("模型列表", "Model List")).font(.headline)
+                if let balanceProfile { ProviderBalanceHint(provider: balanceProfile, store: balances) }
                 Spacer()
                 if supportsRefresh {
                     if refreshing { ProgressView().controlSize(.small) }

@@ -9,6 +9,9 @@ import SwiftUI
 struct ThreadComposerModelMenu<Trigger: View, ExtraActions: View>: View {
     let models: [ModelProfile]
     let providers: [ProviderProfile]
+    #if FLOE_UNIFIED_MAC
+    @ObservedObject var balances: ProviderBalanceStore
+    #endif
     var appleSystemModelID: String? = nil
     let selectedModelID: UUID?
     let onSelect: (ModelProfile) -> Void
@@ -72,9 +75,16 @@ struct ThreadComposerModelMenu<Trigger: View, ExtraActions: View>: View {
     private func sectionHeader(_ group: Group) -> some View {
         HStack(spacing: 6) {
             if let name = group.cloudProvider {
-                Text(verbatim: "\(String(localized: "composer.model.group.cloud_prefix")) · \(name)")
-                #if canImport(UIKit)
+                let title = "\(String(localized: "composer.model.group.cloud_prefix")) · \(name)"
+                #if FLOE_UNIFIED_MAC
+                // Native menu section headers accept one text label.
+                let amount = providers.first(where: { $0.id.uuidString == group.id }).flatMap { balances.summary($0) }
+                Text(verbatim: title + (amount.map { " · " + $0 } ?? "")).privacySensitive()
+                #elseif canImport(UIKit)
+                Text(verbatim: title)
                 if let p = providers.first(where: { $0.id.uuidString == group.id }) { ProviderBalanceHint(provider: p) }
+                #else
+                Text(verbatim: title)
                 #endif
             } else {
                 Text(group.title)
