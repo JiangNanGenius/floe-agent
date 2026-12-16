@@ -168,6 +168,54 @@ def ensure_profile(api, profile_path, declared, report):
                   expiration=new["ExpirationDate"].isoformat())
 
 
+def prepare_driver_profiles(api, path, declared, report):
+    """Resolve active distribution profiles bound to the existing signing certificate."""
+    from tempfile import TemporaryDirectory
+    original = decode_profile(path)
+    require(original.get("TeamIdentifier") == [TEAM], "Wrong signing team")
+    require(original["Entitlements"]["application-identifier"] == TEAM + "." + APP_ID,
+            "Unexpected signing host")
+    certificates = {digest(bytes(c)) for c in original["DeveloperCertificates"]}
+    require(len(certificates) == 1, "Expected a single distribution certificate")
+    driver = APP_ID + ".FloeUSBSerialDriver"
+    with TemporaryDirectory(dir=path.parent) as staging:
+        for bundle, filename in [(APP_ID, path.name), (driver, "FloeUSBSerialDriver.mobileprovision")]:
+            rows = api.rows("/v1/bundleIds?" + urlencode({"filter[identifier]": bundle}))
+            exact = [row["id"] for row in rows if row["attributes"]["identifier"] == bundle]
+            require(len(exact) == 1, "Expected a single exact bundle ID")
+            profiles = api.rows("/v1/bundleIds/" + exact[0] + "/profiles?limit=100")
+            target = Path(staging) / filename
+            for row in sorted(profiles, key=lambda item: item["attributes"].get("expirationDate") or "", reverse=True):
+                value = row["attributes"]
+                if value["profileState"] != "ACTIVE" or value["profileType"] != "IOS_APP_STORE":
+                    continue
+                data = value.get("profileContent") or api.call("GET", "/v1/profiles/" + row["id"])["data"]["attributes"]["profileContent"]
+                target.write_bytes(base64.b64decode(data, validate=True))
+                target.chmod(0o600)
+                profile = decode_profile(target)
+                granted = profile["Entitlements"]
+                if (profile.get("TeamIdentifier") != [TEAM] or granted.get("application-identifier") != TEAM + "." + bundle
+                        or {digest(bytes(c)) for c in profile["DeveloperCertificates"]} != certificates):
+                    continue
+                if bundle == driver:
+                    grants = granted.get("com.apple.developer.driverkit.transport.usb", [])
+                    if not granted.get("com.apple.developer.driverkit") or sorted(r.get("idVendor", -1) for r in grants) != [1027, 1659, 4292, 6790]:
+                        continue
+                else:
+                    if not all(granted.get(key) is True for key in ("com.apple.developer.driverkit.communicates-with-drivers",
+                                                                  "com.apple.developer.carplay-voice-based-conversation")):
+                        continue
+                    validated_entitlements(profile, declared, APP_ID)
+                break
+            else:
+                raise ValueError("Active distribution profile required for " + bundle)
+        report.update(driverProfileVerified=True, originalSHA256=digest(path.read_bytes()), profileReplaced=True,
+                      created=False, bundleID=APP_ID, state="verified-current-distribution")
+        os.replace(Path(staging) / "FloeUSBSerialDriver.mobileprovision", path.parent / "FloeUSBSerialDriver.mobileprovision")
+        os.replace(Path(staging) / path.name, path)
+        report["profileSHA256"] = digest(path.read_bytes())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", type=Path, required=True)
@@ -180,6 +228,10 @@ def main():
         declared = production_host_entitlements(
             read_plist(args.source_root / "FloeApp/Entitlements/Floe.entitlements"),
             read_plist(args.app / "Info.plist"))
+        if read_plist(args.app / "Info.plist").get("FloeUSBSerialDriverEmbedded") is True:
+            prepare_driver_profiles(AppleAPI(), args.profile, declared, report)
+            print("Verified active host and DriverKit profiles for the existing certificate.")
+            return
         # API credentials are only loaded when the requested grant is absent.
         old = decode_profile(args.profile)
         api = None if "aps-environment" not in declared or old.get("Entitlements", {}).get("aps-environment") == "production" else AppleAPI()

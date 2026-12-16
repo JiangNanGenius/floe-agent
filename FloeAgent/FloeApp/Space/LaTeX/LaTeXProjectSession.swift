@@ -30,7 +30,9 @@ import FloeLaTeXHostAdapter
         let editor=LaTeXEditorSession(store:access.store,builds:host.builds,chinese:IDELanguageRunText.isChinese,
             lifetime:access,formulaRenderer:LaTeXFormulaImage.image,typesetAction:{store,revision,configuration in
                 try await composition.nativeRuntime.typeset(store,revision:revision,configuration:configuration)
-            },operationIsActive:{composition.nativeRuntime.operations[id] != nil})
+            },operationIsActive:{composition.nativeRuntime.operations[id] != nil},preflightProvider:{_,revision,offline in
+                try? await host.preflight(project:access,expectedRevision:revision,configuration:LaTeXBuildConfiguration(offline:offline))
+            })
         await editor.load()
         return .init(original:original,access:access,composition:composition,editor:editor)
     }
@@ -103,6 +105,8 @@ import FloeLaTeXHostAdapter
         do {
             try await savePendingInput()
             guard let revision=editor.manifest?.revision else {throw LaTeXError.invalidProject}
+            await editor.refreshPreflight()
+            if let blocking=editor.preflightReport?.validationError() {throw blocking}
             let task=Task { @MainActor in try await self.composition.nativeRuntime.prepare(self.editor.store,revision:revision) }
             preparationTask=task
             let values=try await withTaskCancellationHandler(operation:{try await task.value},onCancel:{task.cancel()})

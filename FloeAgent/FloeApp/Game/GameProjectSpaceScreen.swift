@@ -20,6 +20,11 @@ import FloeWorkspace
 /// services. It never creates a second file tree or IDE.
 struct GameProjectSpaceScreen: View {
     let record: PersonalContentRecord
+    var opensAssistantOnLoad = false
+    @Environment(\.isPresented) private var isPresented
+    @StateObject private var assistantLeave = DocumentAssistantLeaveCoordinator()
+    @State private var finishing = false
+    @State private var openedInitialAssistant = false
     @EnvironmentObject private var environment: AppEnvironment
     @Environment(\.dismiss) private var dismiss
     @State private var session: GameWorkspaceSession?
@@ -76,7 +81,9 @@ struct GameProjectSpaceScreen: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(IDELanguageRunText.t("完成", "Done")) { dismiss() }
+                    Button(IDELanguageRunText.t("完成", "Done")) { Task { await finish() } }
+                        .disabled(finishing || pending != nil || resourceBusy)
+                        .accessibilityIdentifier("game.project.done")
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if let session, !session.project.project.files.isEmpty {
@@ -94,6 +101,7 @@ struct GameProjectSpaceScreen: View {
                     }
                 }
             }
+            .documentAssistantLeavePresentation(assistantLeave)
             .task { await load() }
             .onAppear {
                 environment.gameWorkspaces.navigation.handler = { request in
@@ -544,8 +552,13 @@ struct GameProjectSpaceScreen: View {
             if session.environmentID == nil {
                 _ = try await environment.gameWorkspaces.prepareEnvironment(for: session, backend: .linuxVM)
             }
+            try Task.checkCancellation()
+            guard self.session === session, isPresented, !finishing else { return }
             showingAssistant = true
+        } catch is CancellationError {
+            return
         } catch {
+            guard self.session === session, isPresented, !finishing else { return }
             self.error = error.localizedDescription
             showingAssistant = true
         }
@@ -798,13 +811,43 @@ struct GameProjectSpaceScreen: View {
     }
 
     private func load() async {
+        let target = openedCopy ?? record
         loading = true
         defer { loading = false }
         do {
-            let (value, reused) = try await environment.gameWorkspaces.openSpaceGameSession(record: openedCopy ?? record)
+            let (value, reused) = try await environment.gameWorkspaces.openSpaceGameSession(record: target)
+            guard !Task.isCancelled, isPresented, (openedCopy ?? record).id == target.id else { return }
             session = value
             error = nil
             if reused { await refresh(value) }
+            guard opensAssistantOnLoad, !openedInitialAssistant, target.id == record.id,
+                  !Task.isCancelled, isPresented, session === value else { return }
+            openedInitialAssistant = true
+            await prepareForAI(value)
+        } catch is CancellationError {
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    /// Child IDE saves can still be waiting on their asynchronous refresh.
+    /// Adopt the actual files before the outer project snapshots its content.
+    private func finish() async {
+        guard !finishing, pending == nil, !resourceBusy else { return }
+        guard let session, let original = session.record else { dismiss(); return }
+        finishing = true
+        defer { finishing = false }
+        do {
+            guard try await DocumentAssistantLeaveBindings.studio(record: original, environment: environment,
+                coordinator: assistantLeave, isStillCurrent: {
+                    self.session === session && isPresented
+                }) else { return }
+            if !session.project.isClosed {
+                try await session.project.prepareForIDE()
+                try await session.project.refresh(allowRecognitionFailure: true)
+            }
+            guard self.session === session, isPresented, !Task.isCancelled else { return }
+            dismiss()
         } catch {
             self.error = error.localizedDescription
         }
@@ -1372,6 +1415,8 @@ struct GameProjectIDEPresentation: View {
                               systemImage: "folder.badge.questionmark")
                     } description: {
                         Text(IDELanguageRunText.t("请从游戏项目重新打开。", "Reopen from the game project."))
+                    } actions: {
+                        Button(IDELanguageRunText.t("返回游戏工程", "Return to game")) { dismiss() }
                     }
                 }
             } else {

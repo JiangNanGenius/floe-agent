@@ -18,6 +18,15 @@ import FloeElectronicsUI
         let unit: Int?
         let contextName: String
     }
+    struct SelectedComponent: Encodable, Sendable {
+        let componentID: UUID
+        let reference: String
+        let value: String
+        let footprintID: UUID?
+        let footprintName: String?
+        let boardInstanceSelected: Bool
+        let modelRenderKeys: [String]
+    }
     struct Selection: Encodable, Sendable {
         let status: String
         let nativeRevision: String?
@@ -27,6 +36,7 @@ import FloeElectronicsUI
         let contextID: UUID?
         let objectIDs: [UUID]
         let objectIDsTruncated: Bool
+        let selectedComponents: [SelectedComponent]
         let crossProbeStatus: String
         let crossProbeTargets: [CrossProbeTarget]
         let crossProbeTargetsTruncated: Bool
@@ -34,7 +44,7 @@ import FloeElectronicsUI
     static func selection(id: UUID, directory: URL, savedProject: EDAProject? = nil) throws -> Selection {
         guard let session = try ElectronicsProjectSession.existing(id: id, directory: directory) else {
             return .init(status: "noExistingNativeSession", nativeRevision: nil, hasUnsavedChanges: false, conflictsWithOriginal: false,
-                context: nil, contextID: nil, objectIDs: [], objectIDsTruncated: false,
+                context: nil, contextID: nil, objectIDs: [], objectIDsTruncated: false, selectedComponents: [],
                 crossProbeStatus: "noExistingNativeSession", crossProbeTargets: [], crossProbeTargetsTruncated: false)
         }
         let value = session.workbench
@@ -71,9 +81,16 @@ import FloeElectronicsUI
                 }
             } catch { probeStatus = String(describing: error) }
         }
+        let selectedComponents = selectedComponentSummaries(project: value.project, context: value.selection.context,
+            objectIDs: value.selection.objectIDs, renderedKeys: Set(value.board3DRenderer.selectedFootprintIDs.compactMap { id in
+                guard case .board(let boardID) = value.selection.context,
+                      let definitionID = value.project.boards.first(where: { $0.id == boardID })?.footprints.first(where: { $0.id == id })?.definitionID,
+                      let definition = value.project.footprints.first(where: { $0.id == definitionID }) else { return nil }
+                return definition.modelReferences?.first?.renderKey
+            }))
         return .init(status: "existingNativeSession", nativeRevision: String(value.revision), hasUnsavedChanges: value.isDirty,
             conflictsWithOriginal: value.conflictWithOriginal, context: kind, contextID: contextID,
-            objectIDs: Array(ids.prefix(500)), objectIDsTruncated: ids.count > 500,
+            objectIDs: Array(ids.prefix(500)), objectIDsTruncated: ids.count > 500, selectedComponents: selectedComponents,
             crossProbeStatus: probeStatus, crossProbeTargets: probeTargets, crossProbeTargetsTruncated: probeTruncated)
     }
     private struct Receipt: Encodable {
@@ -94,6 +111,9 @@ import FloeElectronicsUI
     }
     static func run(record: PersonalContentRecord, directory: URL, action: String, inputJSON: String?, context: ToolContext,
                     validateOwner: @escaping @MainActor @Sendable () async throws -> Void) async throws -> ToolExecutionOutput {
+        if StudioElectronicsReviewContract.actions.contains(action) {
+            return try await StudioElectronicsReviewRuntime.run(record: record, directory: directory, action: action, inputJSON: inputJSON, context: context, validateOwner: validateOwner)
+        }
         if StudioElectronicsLibraryContract.actions.contains(action) {
             return try await StudioElectronicsLibraryRuntime.run(record: record, directory: directory, action: action, inputJSON: inputJSON, context: context, validateOwner: validateOwner)
         }
@@ -349,6 +369,32 @@ import FloeElectronicsUI
             }
         }
     }
+    private static func selectedComponentSummaries(project: EDAProject, context: EDADocumentContext?,
+                                                   objectIDs: Set<UUID>, renderedKeys: Set<String>) -> [SelectedComponent] {
+        guard objectIDs.count <= 500 else { return [] }
+        var components: [EDAComponent] = []
+        switch context {
+        case .schematic(let sheetID):
+            let ids = Set(project.sheets.first(where: { $0.id == sheetID })?.symbols.filter { objectIDs.contains($0.id) }.map(\.componentID) ?? [])
+            components = project.components.filter { ids.contains($0.id) }
+        case .board(let boardID):
+            let ids = Set(project.boards.first(where: { $0.id == boardID })?.footprints.filter { objectIDs.contains($0.id) }.compactMap(\.componentID) ?? [])
+            components = project.components.filter { ids.contains($0.id) }
+        default: return []
+        }
+        return components.prefix(500).map { component in
+            let definition = component.footprintID.flatMap { id in project.footprints.first(where: { $0.id == id }) }
+            return SelectedComponent(componentID: component.id, reference: component.reference, value: component.value,
+                footprintID: component.footprintID, footprintName: definition?.name,
+                boardInstanceSelected: caseIsBoard(context),
+                modelRenderKeys: (definition?.modelReferences ?? []).map(\.renderKey).filter { renderedKeys.isEmpty || renderedKeys.contains($0) })
+        }
+    }
+    private static func caseIsBoard(_ context: EDADocumentContext?) -> Bool {
+        if case .board = context { return true }
+        return false
+    }
+
     private static func forwardAnnotationBlocker(_ plan: EDAForwardAnnotationPlan, project: EDAProject) -> String {
         let chinese = FloeL10n.isChinese
         func labels(_ ids: [UUID], reference: (UUID) -> String?) -> String {

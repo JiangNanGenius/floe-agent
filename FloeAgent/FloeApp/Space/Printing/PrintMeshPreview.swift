@@ -15,17 +15,19 @@ struct PrintMeshPreview: View {
     let document: PrintProjectDocument
     var machine: PrintMachineConfiguration? = nil
     var selectedObjectID: UUID? = nil
+    var issueObjectIDs: Set<UUID> = []
     var reset: Int = 0
     var selectObject: (UUID) -> Void = { _ in }
     @State private var objects: [PrintPreviewObject] = []
     @State private var diagnostic: String?
     @State private var geometryGeneration = UUID()
     var body: some View {
+        let issueKey = issueObjectIDs.map(\.uuidString).sorted().joined(separator: ",")
         Group {
             if let diagnostic {
                 ContentUnavailableView { Label(IDELanguageRunText.t("预览未能打开", "Unable to open preview"), systemImage: "cube") } description: { Text(diagnostic) }
             } else {
-                PrintMeshScene(objects: objects, identity: "\(document.revision):\(geometryGeneration):\(reset)", preset: document.preset, machine: machine ?? document.machine ?? .generic(for: document.preset), selected: selectedObjectID, selectObject: selectObject)
+                PrintMeshScene(objects: objects, identity: "\(document.revision):\(geometryGeneration):\(reset):\(issueKey)", preset: document.preset, machine: machine ?? document.machine ?? .generic(for: document.preset), selected: selectedObjectID, issueObjectIDs: issueObjectIDs, selectObject: selectObject)
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
             .accessibilityLabel(IDELanguageRunText.t("打印模型三维预览", "3D print model preview"))
@@ -57,6 +59,7 @@ private struct PrintMeshScene: UIViewRepresentable {
     let preset: PrintPreset
     let machine: PrintMachineConfiguration
     let selected: UUID?
+    let issueObjectIDs: Set<UUID>
     var selectObject: (UUID) -> Void
     @MainActor final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var identity: String?
@@ -105,7 +108,7 @@ private struct PrintMeshScene: UIViewRepresentable {
                 normals += Array(repeating: SCNVector3(normal.x, normal.y, normal.z), count: 3)
             }
             let geometry = SCNGeometry(sources: [SCNGeometrySource(vertices: vertices), SCNGeometrySource(normals: normals)], elements: [SCNGeometryElement(indices: vertices.indices.map(UInt32.init), primitiveType: .triangles)])
-            let material = SCNMaterial(); material.diffuse.contents = preset == .genericCTBV3 ? UIColor.systemPurple : object.toolID == 0 ? UIColor.systemTeal : UIColor.systemOrange
+            let material = SCNMaterial(); material.diffuse.contents = issueObjectIDs.contains(object.id) ? UIColor.systemRed : preset == .genericCTBV3 ? UIColor.systemPurple : object.toolID == 0 ? UIColor.systemTeal : UIColor.systemOrange
             material.lightingModel = .physicallyBased; material.roughness.contents = 0.7; material.isDoubleSided = true
             if object.id == selected { material.emission.contents = UIColor.systemTeal.withAlphaComponent(0.15) }
             geometry.materials = [material]

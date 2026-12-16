@@ -94,6 +94,9 @@ private nonisolated struct MusicImportDirectory: Sendable {
     private(set) var exportedFiles: [URL] = []
     var selectedTrack: MusicTrackID?
     var selectedClip: MusicClipID?
+    var selectedTrackIDs: Set<MusicTrackID> = []
+    var selectedClipIDs: Set<MusicClipID> = []
+    var multipleTrackSelection = false
     var playheadSeconds: Double = 0
     var looping = false
     private(set) var waveforms: [MusicAssetID: [Float]] = [:]
@@ -165,6 +168,7 @@ private nonisolated struct MusicImportDirectory: Sendable {
         audio = NativeCreativeAudioSession(environment: environment)
         keyboard = KeyboardPerformanceController(owner: KeyboardOwnerToken(id.uuidString), sink: sink)
         selectedTrack = document.tracks.first?.id
+        selectedTrackIDs = document.tracks.first.map { [$0.id] } ?? []
         sink.handler = { [weak self] in self?.receive($0) }
         let savedDJ = root.appendingPathComponent("dj-session.json")
         if FileManager.default.fileExists(atPath: savedDJ.path) {
@@ -1291,20 +1295,64 @@ private nonisolated struct MusicImportDirectory: Sendable {
     }
     func setLooping(_ value: Bool) { looping = value; player?.numberOfLoops = value ? -1 : 0 }
     func selectTrack(_ id: MusicTrackID) {
+        selectTrack(id, extending: false)
+    }
+    func selectTrack(_ id: MusicTrackID, extending: Bool) {
         guard document.tracks.contains(where: { $0.id == id }) else { return }
         guard !isMIDIRecording || selectedTrack == id else {
             diagnostic = IDELanguageRunText.t("请先结束演奏录制，再切换轨道。", "Finish the performance recording before changing tracks."); return
+        }
+        if extending || multipleTrackSelection {
+            toggleTrackSelection(id)
+            return
         }
         let wasLive = isLive
         stopPresetPreview()
         if selectedTrack != id { stopLive() }
         selectedTrack = id
-        if currentClip?.trackID != id { selectedClip = nil }
+        selectedTrackIDs = [id]
+        multipleTrackSelection = false
+        if currentClip?.trackID != id { selectedClip = nil; selectedClipIDs = [] }
         if wasLive, currentTrack?.kind == .midi { startLive() }
+    }
+    func toggleTrackSelection(_ id: MusicTrackID) {
+        guard document.tracks.contains(where: { $0.id == id }), !isMIDIRecording else { return }
+        stopPresetPreview()
+        if selectedTrackIDs.contains(id) {
+            selectedTrackIDs.remove(id)
+            if selectedTrack == id {
+                stopLive()
+                selectedTrack = document.tracks.first { selectedTrackIDs.contains($0.id) }?.id
+            }
+        } else {
+            if selectedTrack != id { stopLive() }
+            selectedTrackIDs.insert(id)
+            selectedTrack = id
+        }
+        multipleTrackSelection = selectedTrackIDs.count > 1
+        if currentClip?.trackID != selectedTrack { selectedClip = nil; selectedClipIDs = [] }
+    }
+    func selectAllTracks() {
+        guard !isMIDIRecording else { return }
+        selectedTrackIDs = Set(document.tracks.map(\.id))
+        if selectedTrack.map({ !selectedTrackIDs.contains($0) }) ?? true { selectedTrack = document.tracks.first?.id }
+        multipleTrackSelection = selectedTrackIDs.count > 1
+    }
+    func clearTrackSelection() {
+        guard !isMIDIRecording else { return }
+        stopLive()
+        selectedTrackIDs = []; selectedTrack = nil; multipleTrackSelection = false
+        selectedClipIDs = []; selectedClip = nil
+    }
+    func toggleClipSelection(_ clip: MusicClip) {
+        guard document.tracks.contains(where: { $0.id == clip.trackID }) else { return }
+        selectTrack(clip.trackID)
+        if selectedClipIDs.contains(clip.id) { selectedClipIDs.remove(clip.id) } else { selectedClipIDs.insert(clip.id) }
+        selectedClip = selectedClipIDs.contains(clip.id) ? clip.id : selectedClipIDs.first
     }
     func selectClip(_ clip: MusicClip) {
         selectTrack(clip.trackID)
-        if selectedTrack == clip.trackID { selectedClip = clip.id }
+        if selectedTrack == clip.trackID { selectedClip = clip.id; selectedClipIDs = [clip.id] }
     }
     private var canReloadArrangement: Bool {
         !saving && !notationRestoring && !notationImporting && !isRecording && !isMIDIRecording && !djCaptureBusy
@@ -1343,12 +1391,20 @@ private nonisolated struct MusicImportDirectory: Sendable {
         try await previous.close(previousHandle)
     }
     private func reconcileSelection() {
-        if let selectedTrack, !document.tracks.contains(where: { $0.id == selectedTrack }) {
-            stopLive(); self.selectedTrack = nil
+        let validTracks = Set(document.tracks.map(\.id))
+        selectedTrackIDs.formIntersection(validTracks)
+        if let selectedTrack, !validTracks.contains(selectedTrack) {
+            stopLive(); self.selectedTrack = selectedTrackIDs.first
         }
+        if selectedTrack == nil { selectedTrack = document.tracks.first?.id }
+        if let selectedTrack { selectedTrackIDs.insert(selectedTrack) }
+        multipleTrackSelection = selectedTrackIDs.count > 1
+        let validClips = Set(document.tracks.flatMap(\.clips).map(\.id))
+        selectedClipIDs.formIntersection(validClips)
         if let selectedClip, !document.tracks.flatMap(\.clips).contains(where: { $0.id == selectedClip && $0.trackID == selectedTrack }) {
             self.selectedClip = nil
         }
+        if let selectedClip { selectedClipIDs.insert(selectedClip) }
     }
     func edit(_ operations: [MusicEditOp]) {
         Task { do { try await apply(operations) } catch { diagnostic = error.localizedDescription } }
@@ -1845,35 +1901,25 @@ private nonisolated struct MusicImportDirectory: Sendable {
     }
 
     func exportOriginals(stems: Bool) {
-        guard !isRendering, !notationRestoring, !notationImporting else { return }
+        exportOriginals(stems: stems, trackIDs: nil)
+    }
+
+    func exportOriginals(stems: Bool, trackIDs: Set<MusicTrackID>?) {
+        guard !isRendering, !notationRestoring, !notationImporting, !isRecording, !isMIDIRecording, !djCaptureBusy else { return }
         stopPresetPreview()
         let frozen = document
-        isRendering = true; diagnostic = nil; renderError = nil
+        isRendering = true; diagnostic = nil; renderError = nil; exportedFiles = []; exportedFile = nil
         renderTask = Task { [self] in
-            defer { isRendering = false; renderTask = nil }
+            defer { isRendering = false; renderTask = nil; lease = nil }
             do {
                 let lease = try MusicRenderLease(document: frozen, ownerToken: handle.ownerToken)
                 self.lease = lease
                 let directory = root.appendingPathComponent("Exports")
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                _ = try MusicImportDirectory(directory)
                 var outputs: [URL] = []
                 if stems {
-                    var sources: [ResolvedMusicSource] = []
-                    for asset in frozen.assets where asset.kind != .midiFile {
-                        sources.append(.init(asset: asset, url: try await repository.resolvedURL(for: asset)))
-                    }
-                    for (index, track) in frozen.tracks.enumerated() where !track.clips.isEmpty {
-                        try Task.checkCancellation(); try lease.validate(document: document)
-                        var stem = frozen
-                        var audible = track; audible.strip.muted = false; audible.strip.soloed = true
-                        stem.tracks = [audible]
-                        let owners = Set([track.id.rawValue] + stem.buses.map { $0.id.rawValue })
-                        stem.automationLanes.removeAll { !owners.contains($0.ownerID) }
-                        let output = directory.appendingPathComponent("stem-\(index + 1)-r\(frozen.revision)-\(UUID().uuidString).wav")
-                        _ = try await renderer.render(document: stem, sources: sources, destination: output, lease: lease)
-                        outputs.append(output)
-                    }
-                    guard !outputs.isEmpty else { throw MusicNativeError.render("No clips to export") }
+                    outputs = try await renderStemBatch(frozen: frozen, trackIDs: trackIDs, lease: lease, directory: directory)
                 } else {
                     let staging = root.appendingPathComponent(".package-\(UUID().uuidString)")
                     defer { try? FileManager.default.removeItem(at: staging) }
@@ -1908,8 +1954,216 @@ private nonisolated struct MusicImportDirectory: Sendable {
                 }
                 try Task.checkCancellation(); try lease.validate(document: document)
                 exportedFiles = outputs; exportedFile = outputs.first
-            } catch { renderError = error; if !Task.isCancelled { diagnostic = error.localizedDescription } }
+            } catch {
+                renderError = error
+                if !Task.isCancelled { diagnostic = error.localizedDescription }
+            }
         }
+    }
+
+    private func renderStemBatch(frozen: MusicDocument, trackIDs: Set<MusicTrackID>?,
+                                 lease: MusicRenderLease, directory: URL) async throws -> [URL] {
+        var sources: [ResolvedMusicSource] = []
+        var missing = Set<MusicAssetID>()
+        for asset in frozen.assets where asset.kind != .midiFile {
+            let url = try repository.resolvedURL(for: asset)
+            guard FileManager.default.fileExists(atPath: url.path) else { missing.insert(asset.id); continue }
+            sources.append(.init(asset: asset, url: url))
+        }
+        let plan = try MusicBatchEditing.stemPlan(trackIDs: trackIDs, in: frozen, missingAssetIDs: missing)
+        if let issue = plan.blockingIssues.first {
+            let name = frozen.tracks.first(where: { $0.id == issue.trackID })?.name ?? issue.trackID.rawValue
+            let reason: String
+            switch issue.kind {
+            case .missingInstrument:
+                reason = IDELanguageRunText.t("轨道“\(name)”缺少可渲染的合成音色。", "Track “\(name)” has no renderable synth instrument.")
+            case .missingAsset:
+                reason = IDELanguageRunText.t("轨道“\(name)”引用的音频素材缺失，请先重新链接。", "An audio asset on “\(name)” is missing. Relink it first.")
+            case .unsupportedController:
+                reason = IDELanguageRunText.t("轨道“\(name)”包含离线渲染不支持的 MIDI 控制器。", "Track “\(name)” uses an unsupported MIDI controller.")
+            default:
+                reason = IDELanguageRunText.t("轨道“\(name)”无法导出分轨。", "Track “\(name)” cannot be exported as a stem.")
+            }
+            throw MusicNativeError.invalid(reason)
+        }
+        var outputs: [URL] = []
+        do {
+            for (index, stem) in plan.documents.enumerated() {
+                try Task.checkCancellation(); try lease.validate(document: document)
+                let track = stem.tracks[0]
+                let stemName = MusicBatchEditing.stemFileStem(index: index, track: track, revision: frozen.revision, unique: UUID().uuidString)
+                let output = directory.appendingPathComponent(stemName + ".wav")
+                _ = try await renderer.render(document: stem, sources: sources, destination: output,
+                                              lease: lease, tailFrames: 48_000)
+                outputs.append(output)
+            }
+            return outputs
+        } catch {
+            // Only retire the derivative stems created by this unfinished
+            // batch; immutable source assets and originals are untouched.
+            for url in outputs { try? FileManager.default.removeItem(at: url) }
+            throw error
+        }
+    }
+
+    /// Awaitable selected/all stem export sharing the exact same planner,
+    /// revision lease and cleanup as the interactive export button.
+    func renderStemsAndWait(trackIDs: Set<MusicTrackID>? = nil) async throws -> [URL] {
+        guard !isRendering, !notationRestoring, !notationImporting, !isRecording, !isMIDIRecording, !djCaptureBusy else {
+            throw MusicError.invalidBatch(reason: "another render, recording or restore is running")
+        }
+        exportOriginals(stems: true, trackIDs: trackIDs)
+        guard let work = renderTask else { throw MusicNativeError.invalid("stem export did not start") }
+        await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+        try Task.checkCancellation()
+        if let renderError { throw renderError }
+        guard !exportedFiles.isEmpty else { throw MusicNativeError.render("no stems rendered") }
+        return exportedFiles
+    }
+
+    func stemPreflight(trackIDs: Set<MusicTrackID>?) async throws -> MusicStemExportPlan {
+        var missing = Set<MusicAssetID>()
+        for asset in document.assets where asset.kind != .midiFile {
+            let url = try repository.resolvedURL(for: asset)
+            if !FileManager.default.fileExists(atPath: url.path) { missing.insert(asset.id) }
+        }
+        return try MusicBatchEditing.stemPlan(trackIDs: trackIDs, in: document, missingAssetIDs: missing)
+    }
+
+    // MARK: - Studio multi-track batch editing and relink
+
+    var batchTrackSet: Set<MusicTrackID> {
+        let valid = Set(document.tracks.map(\.id))
+        if !selectedTrackIDs.isEmpty { return selectedTrackIDs.intersection(valid) }
+        return selectedTrack.map { [$0] } ?? []
+    }
+    var batchClipSet: Set<MusicClipID> {
+        let valid = Set(document.tracks.flatMap(\.clips).map(\.id))
+        if !selectedClipIDs.isEmpty { return selectedClipIDs.intersection(valid) }
+        return selectedClip.map { [$0] } ?? []
+    }
+
+    func applyBatchTrack(_ edit: MusicTrackBatchEdit) async {
+        let targets = batchTrackSet
+        guard !targets.isEmpty else { return }
+        do {
+            let ops = try MusicBatchEditing.trackOperations(edit, trackIDs: targets, in: document)
+            try await apply(ops, expectedRevision: document.revision)
+            if case .remove = edit {
+                selectedTrackIDs = []; selectedTrack = document.tracks.first?.id
+                selectedClipIDs = []; selectedClip = nil; multipleTrackSelection = false
+                reconcileSelection()
+            }
+        } catch { diagnostic = error.localizedDescription }
+    }
+
+    func applyBatchClip(_ edit: MusicClipBatchEdit) async {
+        let targets = batchClipSet
+        guard !targets.isEmpty else { return }
+        do {
+            let before = Set(document.tracks.flatMap(\.clips).map(\.id))
+            let ops = try MusicBatchEditing.clipOperations(edit, clipIDs: targets, in: document)
+            try await apply(ops, expectedRevision: document.revision)
+            let after = Set(document.tracks.flatMap(\.clips).map(\.id))
+            let inserted = after.subtracting(before)
+            if case .remove = edit {
+                selectedClipIDs = []; selectedClip = nil
+            } else if !inserted.isEmpty {
+                selectedClipIDs = targets.intersection(after).union(inserted)
+                selectedClip = selectedClipIDs.first
+            }
+        } catch { diagnostic = error.localizedDescription }
+    }
+
+    nonisolated struct AssetInspection: Sendable, Identifiable, Hashable {
+        let asset: MusicAsset
+        let isAvailable: Bool
+        let byteCount: Int64?
+        let clipUses: Int
+        var id: MusicAssetID { asset.id }
+    }
+
+    func inspectAssets(verifyHash: Bool = false) async -> [AssetInspection] {
+        let assets = document.assets
+        let clips = document.tracks.flatMap(\.clips)
+        let repository = self.repository
+        return await Task.detached(priority: .utility) {
+            assets.map { asset in
+                let uses = clips.reduce(0) { count, clip in
+                    guard case .audio(let payload) = clip.body, payload.assetID == asset.id else { return count }
+                    return count + 1
+                }
+                guard let url = try? repository.resolvedURL(for: asset),
+                      let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                      values.isRegularFile == true else {
+                    return AssetInspection(asset: asset, isAvailable: false, byteCount: nil, clipUses: uses)
+                }
+                var ok = true
+                if verifyHash, let digest = try? MusicAudioPreparation.hashFile(url) { ok = digest == asset.contentHash }
+                else if !FileManager.default.fileExists(atPath: url.path) { ok = false }
+                return AssetInspection(asset: asset, isAvailable: ok, byteCount: values.fileSize.map(Int64.init), clipUses: uses)
+            }
+        }.value
+    }
+
+    /// Relinks a missing or moved audio/MIDI source without mutating the old
+    /// immutable blob: the replacement is staged under a fresh asset ID and
+    /// every referencing clip (plus any loaded DJ deck) is rebound in one
+    /// revision-checked store commit.
+    @discardableResult
+    func relinkAsset(_ assetID: MusicAssetID, to url: URL) async throws -> MusicAsset {
+        guard canReloadArrangement, !isRendering, !djCaptureBusy else {
+            throw MusicError.invalidBatch(reason: "finish the current recording, render or save before relinking")
+        }
+        guard let old = document.assets.first(where: { $0.id == assetID }) else {
+            throw MusicError.invalidAsset(reason: "unknown asset \(assetID)")
+        }
+        stopLive(); stopPlayback()
+        let sampleRate = document.tempoMap.sampleRate, ppq = document.tempoMap.ticksPerQuarter
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        let prepared = try await Task.detached(priority: .userInitiated) { () -> (MusicAsset, Data) in
+            let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? Int.max
+            guard size > 0, size <= 128 * 1_024 * 1_024 else { throw MusicError.invalidAsset(reason: "file size limit") }
+            let bytes = try Data(contentsOf: url, options: .mappedIfSafe)
+            if old.kind == .midiFile {
+                guard ["mid", "midi"].contains(url.pathExtension.lowercased()) else {
+                    throw MusicError.invalidAsset(reason: "Choose a MIDI file to relink this MIDI asset")
+                }
+                let parsed = try MusicMIDINoteImport.read(url: url, sampleRate: sampleRate, ticksPerQuarter: ppq)
+                var asset = parsed.source
+                asset.name = url.lastPathComponent
+                return (asset, bytes)
+            } else {
+                guard ["wav", "caf", "aif", "aiff", "mp3", "m4a"].contains(url.pathExtension.lowercased()) else {
+                    throw MusicError.invalidAsset(reason: "Unsupported audio format")
+                }
+                var asset = try MusicAudioPreparation.inspect(url: url, projectSampleRate: sampleRate)
+                asset.name = url.lastPathComponent
+                return (asset, bytes)
+            }
+        }.value
+        guard (prepared.0.kind == .midiFile) == (old.kind == .midiFile) else {
+            throw MusicError.invalidAsset(reason: "Replacement kind cannot change between audio and MIDI")
+        }
+        let replacement = try MusicAsset(sourceLocator: "relink/\(old.id.rawValue)/\(prepared.0.contentHash)",
+            contentHash: prepared.0.contentHash, sourceRevision: old.sourceRevision + 1, kind: prepared.0.kind,
+            durationSamples: prepared.0.durationSamples, name: url.lastPathComponent, provenance: "relink:\(old.name)")
+        try Task.checkCancellation()
+        try await repository.stageAsset(.init(asset: replacement, bytes: prepared.1))
+        let operations = try MusicBatchEditing.relinkOperations(assetID: assetID, replacement: replacement, in: document)
+        try await apply(operations, expectedRevision: document.revision)
+        if let base = djWorkspace {
+            let next = try base.editing(document: document, expectedMusicRevision: document.revision,
+                expectedDJRevision: base.revision, runtime: djPresentationState) { value in
+                    if value.deckA.assetID == assetID { try value.ejectDeck(.a) }
+                    if value.deckB.assetID == assetID { try value.ejectDeck(.b) }
+                }
+            try persistDJ(next)
+        }
+        waveforms[assetID] = nil; waveformErrors[assetID] = nil
+        loadWaveforms()
+        return replacement
     }
     func analyzeDJForModel(_ slot: MusicDJSession.DeckSlot, expectedMusicRevision: Int64,
                            expectedDJRevision: Int64) async throws -> MusicDJBeatEstimate {

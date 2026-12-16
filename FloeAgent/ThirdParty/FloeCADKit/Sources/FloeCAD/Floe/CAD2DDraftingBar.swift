@@ -9,6 +9,11 @@ struct CAD2DDraftingBar: View {
     @Bindable private var settings = CADPreferences.shared
     @State private var showSketches = false
     @State private var showCurve = false
+    @State private var showBatch = false
+    @State private var layerBatchMode = false
+    @State private var checkedLayerIDs = Set<UUID>()
+    @State private var confirmLayerDelete = false
+    @State private var layerError: String?
     @State private var availableWidth: CGFloat = 0
     private var model: EditorViewModel { document.viewModel() }
     var body: some View {
@@ -18,8 +23,13 @@ struct CAD2DDraftingBar: View {
         .fixedSize(horizontal: false, vertical: true)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { availableWidth = $0 }
         .background(.bar)
-        .sheet(isPresented: $showSketches) { sketchSheet }
+        .sheet(isPresented: $showSketches, onDismiss: {
+            layerBatchMode = false
+            checkedLayerIDs.removeAll()
+            layerError = nil
+        }) { sketchSheet }
         .sheet(isPresented: $showCurve) { CAD2DFitSplineSheet(document: document) }
+        .sheet(isPresented: $showBatch) { CAD2DBatchEditPanel(document: document) }
         .accessibilityIdentifier("CAD2DDraftingBar")
     }
     private var toolbarGroups: some View {
@@ -44,6 +54,12 @@ struct CAD2DDraftingBar: View {
                     Label(text("尺寸", "Dimension"), systemImage: "ruler")
                         .padding(.horizontal, 10).frame(minHeight: 44)
                 }.disabled(document.isReadOnly || !model.canDimensionSelection)
+                Button { showBatch = true } label: {
+                    Label(text("批量", "Batch"), systemImage: "square.stack.3d.down.right")
+                        .padding(.horizontal, 10).frame(minHeight: 44)
+                }
+                .disabled(document.isReadOnly)
+                .accessibilityIdentifier("CAD2DBatchButton")
             }
             Spacer(minLength: 12)
             CAD2DToolbarGroup {
@@ -120,25 +136,142 @@ struct CAD2DDraftingBar: View {
     private var sketchSheet: some View {
         NavigationStack {
             List {
-                ForEach(document.session.document.sketches, id: \.id) { sketch in
-                    HStack {
-                        Button { model.openItemSketch(sketch.id); model.requestDraftingCamera(for: sketch.plane); showSketches = false } label: {
-                            HStack { Text(sketch.name); Spacer(); if model.activeSketch?.id == sketch.id { Image(systemName: "checkmark") } }.frame(minHeight: 44)
-                        }
-                        Button { model.setItemHidden(.sketch(sketch.id), hidden: !sketch.isHidden) } label: { Image(systemName: sketch.isHidden ? "eye.slash" : "eye").frame(width: 44, height: 44) }.buttonStyle(.borderless)
-                            .disabled(document.isReadOnly)
-                            .accessibilityLabel(sketch.isHidden ? text("显示草图", "Show sketch") : text("隐藏草图", "Hide sketch"))
+                if let layerError {
+                    Section {
+                        Label(layerError, systemImage: "exclamationmark.triangle")
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                Button(text("新建草图", "New sketch"), systemImage: "plus") {
-                    let sketch = Sketch(name: text("草图", "Sketch") + " \(document.session.document.sketches.count + 1)", plane: model.activeSketch?.plane ?? .worldXY)
-                    document.session.perform(AddSketchCommand(sketch: sketch, title: text("新建草图", "New sketch")))
-                    model.openItemSketch(sketch.id); model.requestDraftingCamera(for: sketch.plane); showSketches = false
-                }.disabled(document.isReadOnly).frame(minHeight: 44)
+                Section(layerBatchMode
+                        ? text("选择要批量管理的图层", "Select layers to manage")
+                        : text("草图图层", "Sketch layers")) {
+                    ForEach(document.session.document.sketches, id: \.id) { sketch in
+                        sketchLayerRow(sketch)
+                    }
+                }
+                if !layerBatchMode {
+                    Section {
+                        Button(text("新建草图", "New sketch"), systemImage: "plus") {
+                            let sketch = Sketch(name: text("草图", "Sketch") + " \(document.session.document.sketches.count + 1)", plane: model.activeSketch?.plane ?? .worldXY)
+                            document.session.perform(AddSketchCommand(sketch: sketch, title: text("新建草图", "New sketch")))
+                            model.openItemSketch(sketch.id); model.requestDraftingCamera(for: sketch.plane); showSketches = false
+                        }.disabled(document.isReadOnly).frame(minHeight: 44)
+                    }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if layerBatchMode { layerBatchBar }
             }
             .navigationTitle(text("草图", "Sketches")).navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button(text("完成", "Done")) { showSketches = false } } }
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(layerBatchMode ? text("取消选择", "Cancel Selection") : text("批量管理", "Manage Layers")) {
+                        layerBatchMode.toggle()
+                        checkedLayerIDs.removeAll()
+                        layerError = nil
+                    }
+                    .accessibilityIdentifier("CAD2DLayerBatchModeButton")
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(text("完成", "Done")) { showSketches = false }
+                }
+            }
+            .confirmationDialog(
+                text("删除所选草图图层？", "Delete Selected Sketch Layers?"),
+                isPresented: $confirmLayerDelete,
+                titleVisibility: .visible
+            ) {
+                Button(text("删除所选图层", "Delete Selected Layers"), role: .destructive) {
+                    runLayerBatch(delete: true)
+                }
+                .accessibilityIdentifier("CAD2DLayerBatchDeleteConfirm")
+                Button(text("取消", "Cancel"), role: .cancel) {}
+            } message: {
+                Text(layerDeleteMessage)
+            }
         }.presentationDetents([.medium, .large])
+    }
+    private var layerDeleteMessage: String {
+        text(
+            "将删除 \(checkedLayerIDs.count) 个草图图层及其图元、尺寸，可通过一次撤销恢复。仍被 3D 特征引用的草图会被拒绝删除。",
+            "This deletes \(checkedLayerIDs.count) sketch layers with their entities and dimensions. One Undo restores them; layers consumed by 3D features are refused.")
+    }
+    private func sketchLayerRow(_ sketch: Sketch) -> some View {
+        let checked = checkedLayerIDs.contains(sketch.id.raw)
+        return HStack {
+            Button {
+                if layerBatchMode {
+                    if checked { checkedLayerIDs.remove(sketch.id.raw) }
+                    else { checkedLayerIDs.insert(sketch.id.raw) }
+                } else {
+                    model.openItemSketch(sketch.id)
+                    model.requestDraftingCamera(for: sketch.plane)
+                    showSketches = false
+                }
+            } label: {
+                HStack {
+                    if layerBatchMode {
+                        Image(systemName: checked ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(checked ? Color.accentColor : Color.secondary)
+                    }
+                    Text(sketch.name)
+                    Spacer()
+                    if !layerBatchMode, model.activeSketch?.id == sketch.id {
+                        Image(systemName: "checkmark")
+                    }
+                }.frame(minHeight: 44)
+            }
+            .accessibilityIdentifier("CAD2DLayerRow-\(sketch.id.raw.uuidString)")
+            Button {
+                let outcome = document.apply2DLayerBatch(CAD2DLayerBatchRequest(
+                    sketchIDs: [sketch.id.raw],
+                    expectedChangeCount: document.session.changeCount,
+                    hidden: !sketch.isHidden))
+                layerError = outcome.isOK ? nil : outcome.message
+            } label: {
+                Image(systemName: sketch.isHidden ? "eye.slash" : "eye")
+                    .frame(width: 44, height: 44)
+            }
+            .buttonStyle(.borderless)
+            .disabled(document.isReadOnly)
+            .accessibilityLabel(sketch.isHidden ? text("显示草图", "Show sketch") : text("隐藏草图", "Hide sketch"))
+        }
+    }
+    private var layerBatchBar: some View {
+        HStack(spacing: 10) {
+            Button(text("显示", "Show")) { runLayerBatch(hidden: false) }
+                .buttonStyle(.bordered)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .disabled(checkedLayerIDs.isEmpty || document.isReadOnly)
+                .accessibilityIdentifier("CAD2DLayerBatchShow")
+            Button(text("隐藏", "Hide")) { runLayerBatch(hidden: true) }
+                .buttonStyle(.bordered)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .disabled(checkedLayerIDs.isEmpty || document.isReadOnly)
+                .accessibilityIdentifier("CAD2DLayerBatchHide")
+            Button(text("删除", "Delete"), role: .destructive) { confirmLayerDelete = true }
+                .buttonStyle(.bordered)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .disabled(checkedLayerIDs.isEmpty || document.isReadOnly)
+                .accessibilityIdentifier("CAD2DLayerBatchDelete")
+        }
+        .padding(.horizontal, 16).padding(.vertical, 8)
+        .background(.bar)
+    }
+    private func runLayerBatch(hidden: Bool? = nil, delete: Bool = false) {
+        let outcome = document.apply2DLayerBatch(CAD2DLayerBatchRequest(
+            sketchIDs: checkedLayerIDs,
+            expectedChangeCount: document.session.changeCount,
+            hidden: hidden, delete: delete))
+        if outcome.isOK {
+            layerError = nil
+            checkedLayerIDs.removeAll()
+            if delete { layerBatchMode = false }
+        } else {
+            layerError = outcome.message
+        }
     }
     private func text(_ zh: String, _ en: String) -> String { CAD2DDraftingText.text(zh, en) }
 }

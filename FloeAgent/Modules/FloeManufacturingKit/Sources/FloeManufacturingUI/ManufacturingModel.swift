@@ -21,6 +21,8 @@ func L(_ zh: String, _ en: String) -> String {
     return Locale.preferredLanguages.first?.hasPrefix("zh") == true ? zh : en
 }
 
+func prefersChinese() -> Bool { L("中文", "en") == "中文" }
+
 @MainActor @Observable public final class ManufacturingModel {
     public enum State: Equatable { case prepared, running, cancelling, completed, cancelled, failed }
     public var study: ManufacturingStudy {
@@ -40,6 +42,9 @@ func L(_ zh: String, _ en: String) -> String {
     public var prepareResearch: (@MainActor (ManufacturingResearchFamily) async throws -> Void)?
     public var validateLiveSource: (@MainActor () async throws -> Void)?
     public private(set) var artifact: ManufacturingArtifact?
+    /// Exact study bound to the last verified saved result. Retained after
+    /// edits invalidate `artifact` so review can diff current against saved.
+    public private(set) var lastSavedStudy: ManufacturingStudy?
     public private(set) var state: State = .prepared
     private var verifyingResult = false
     public private(set) var progress = 0.0
@@ -97,6 +102,7 @@ func L(_ zh: String, _ en: String) -> String {
             let archive = directory.appendingPathComponent("latest.floemanufacturing")
             if FileManager.default.fileExists(atPath: archive.path) {
                 let (saved, result) = try ManufacturingArchive.open(archive)
+                lastSavedStudy = saved
                 if !hasDraft { study = saved }
                 if try study.fingerprint() == saved.fingerprint() {
                     artifact = result; state = .completed; progress = 1
@@ -165,7 +171,7 @@ func L(_ zh: String, _ en: String) -> String {
     }
     public func invalidate() {
         generation = UUID(); calculation?.cancel(); calculation = nil
-        artifact = nil; state = .prepared; progress = 0; phase = ""; notice = ""; diagnostic = ""; replay = 1
+        artifact = nil; state = .prepared; verifyingResult = false; progress = 0; phase = ""; notice = ""; diagnostic = ""; replay = 1
     }
     public func calculate() {
         guard !isBusy else { return }
@@ -206,8 +212,10 @@ func L(_ zh: String, _ en: String) -> String {
                 try Task.checkCancellation()
                 guard result.inputSHA256 == (try self.study.fingerprint()) else { throw ManufacturingError.stale }
                 try self.commitResult(prepared)
+                self.lastSavedStudy = frozen
                 self.artifact = result
                 self.progress = 1
+                self.verifyingResult = false
                 self.state = .completed
                 self.calculation = nil
             } catch {
@@ -265,7 +273,7 @@ func L(_ zh: String, _ en: String) -> String {
         } catch { diagnostic = error.localizedDescription; notice = L("文件未加载，当前工件已保留","File not loaded; current workpiece retained") }
     }
     private func install(_ study: ManufacturingStudy, _ artifact: ManufacturingArtifact) {
-        invalidate(); self.study = study; self.artifact = artifact; state = .completed; progress = 1
+        invalidate(); self.study = study; self.lastSavedStudy = study; self.artifact = artifact; state = .completed; progress = 1
     }
     public func exportGCode(options: ManufacturingNCOptions? = nil,
                             validateSource: (@MainActor () async throws -> Void)? = nil) async throws -> URL {
@@ -335,6 +343,108 @@ func L(_ zh: String, _ en: String) -> String {
         notice = L("工艺单已导出","Process sheet exported")
         return url
     }
+    // MARK: CAM review, templates, batch edits and sequence invalidation
+
+    /// Builds a deterministic review report for the live study or an
+    /// unapplied editor draft. Review remains available while CAD sync is
+    /// required, and explicitly records that state instead of hiding it.
+    public func camReviewReport(for proposed: ManufacturingStudy? = nil,
+                                baseline: ManufacturingStudy? = nil,
+                                generatedAt: Date = Date()) throws -> CAMReviewReport {
+        let candidate = proposed ?? study
+        let reference = baseline ?? lastSavedStudy
+        // Pass the same-study artifact even when stale so the report records
+        // the explicit staleArtifact finding instead of hiding its existence.
+        let candidateArtifact = candidate.id == study.id ? artifact : nil
+        return try CAMReviewReport.build(study: candidate, baseline: reference, artifact: candidateArtifact,
+                                         sourceNeedsUpdate: requiresSourceUpdate, generatedAt: generatedAt)
+    }
+
+    @discardableResult
+    public func exportCAMReviewReport(format: CAMReviewReportFormat = .markdown,
+                                      for proposed: ManufacturingStudy? = nil,
+                                      baseline: ManufacturingStudy? = nil,
+                                      generatedAt: Date = Date()) throws -> URL {
+        let report = try camReviewReport(for: proposed, baseline: baseline, generatedAt: generatedAt)
+        let data: Data
+        switch format {
+        case .json: data = try report.encoded()
+        case .markdown: data = Data(report.markdown(zh: prefersChinese()).utf8)
+        }
+        let url = directory.appendingPathComponent("cam-review-report." + format.fileExtension)
+        let lease = try storageLeaseProvider?(); defer { withExtendedLifetime(lease) {} }
+        try ManufacturingArchive.writeVerified(data, to: url, limit: ManufacturingArchive.draftByteLimit)
+        notice = L("复核报告已导出","Review report exported")
+        return url
+    }
+
+    @discardableResult
+    public func applyCAMBatchEdit(_ edit: CAMBatchEdit, operationIDs: Set<String>, expectedFingerprint: String) throws -> CAMBatchEdit.Result {
+        guard !isBusy, !verifyingResult else { throw ManufacturingError.invalid("calculation is running") }
+        guard try study.fingerprint() == expectedFingerprint else { throw ManufacturingError.stale }
+        let result = try edit.apply(to: study, operationIDs: operationIDs)
+        try replaceStudy(result.study, expectedFingerprint: expectedFingerprint)
+        notice = L("已批量更新 \(result.changedOperationIDs.count) 道工序，请重新生成刀路。",
+                   "Updated \(result.changedOperationIDs.count) operations. Regenerate toolpaths.")
+        return result
+    }
+
+    /// Reordering changes material chronology. `replaceStudy` persists the new
+    /// order and synchronously invalidates any in-flight or completed output.
+    @discardableResult
+    public func reorderCAMOperations(from: IndexSet, to: Int, expectedFingerprint: String) throws -> Bool {
+        guard !isBusy, !verifyingResult else { throw ManufacturingError.invalid("calculation is running") }
+        guard try study.fingerprint() == expectedFingerprint else { throw ManufacturingError.stale }
+        let edited = try CAMSequenceEdit.moving(study, from: from, to: to)
+        guard edited != study else { return false }
+        try replaceStudy(edited, expectedFingerprint: expectedFingerprint)
+        notice = L("工序顺序已调整，原刀路已失效。","Operation order changed; previous toolpaths were invalidated.")
+        return true
+    }
+
+    @discardableResult
+    public func moveCAMOperation(id: String, by offset: Int, expectedFingerprint: String) throws -> Bool {
+        guard !isBusy, !verifyingResult else { throw ManufacturingError.invalid("calculation is running") }
+        guard try study.fingerprint() == expectedFingerprint else { throw ManufacturingError.stale }
+        let edited = try CAMSequenceEdit.moving(study, operationID: id, by: offset)
+        guard edited != study else { return false }
+        try replaceStudy(edited, expectedFingerprint: expectedFingerprint)
+        notice = L("工序顺序已调整，原刀路已失效。","Operation order changed; previous toolpaths were invalidated.")
+        return true
+    }
+
+    public func loadCAMTemplates() throws -> CAMOperationTemplateLibrary {
+        try CAMOperationTemplateLibrary.load(from: CAMOperationTemplateLibrary.fileURL(in: directory))
+    }
+    @discardableResult
+    public func saveCAMTemplate(_ template: CAMOperationTemplate) throws -> CAMOperationTemplateLibrary {
+        let lease = try storageLeaseProvider?(); defer { withExtendedLifetime(lease) {} }
+        var library = try loadCAMTemplates()
+        try library.upsert(template)
+        try library.save(to: CAMOperationTemplateLibrary.fileURL(in: directory))
+        notice = L("工序模板已保存","Operation template saved")
+        return library
+    }
+    @discardableResult
+    public func deleteCAMTemplate(id: String) throws -> CAMOperationTemplateLibrary {
+        let lease = try storageLeaseProvider?(); defer { withExtendedLifetime(lease) {} }
+        var library = try loadCAMTemplates()
+        library.remove(id: id)
+        try library.save(to: CAMOperationTemplateLibrary.fileURL(in: directory))
+        return library
+    }
+    @discardableResult
+    public func applyCAMTemplate(_ template: CAMOperationTemplate, toolID: String,
+                                 replacingOperationID: String? = nil, expectedFingerprint: String) throws -> String {
+        guard !isBusy, !verifyingResult else { throw ManufacturingError.invalid("calculation is running") }
+        guard try study.fingerprint() == expectedFingerprint else { throw ManufacturingError.stale }
+        let edited = try study.applyingCAMTemplate(template, toolID: toolID, replacingOperationID: replacingOperationID)
+        let insertedID = edited.cam?.operations.first { op in !(study.cam?.operations.contains { $0.id == op.id } ?? false) }?.id
+        try replaceStudy(edited, expectedFingerprint: expectedFingerprint)
+        notice = L("已应用工序模板，请核对尺寸并生成刀路。","Template applied. Review dimensions and generate toolpaths.")
+        return insertedID ?? ""
+    }
+
     public func report(_ error: Error) {
         diagnostic = error.localizedDescription
         switch error as? ManufacturingError {

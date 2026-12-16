@@ -53,7 +53,23 @@ import FloeNotes
                 }
                 tint.setStroke(); path.lineWidth = 2; path.stroke()
             }
+            if element.source != nil {
+                drawReferenceBadge(in: frame)
+            }
         }
+    }
+
+    /// Small visible "↗" marker on cited elements so cross-page references are
+    /// discoverable on the canvas (and distinguishable in exported PDFs).
+    private static func drawReferenceBadge(in frame: CGRect) {
+        let size: CGFloat = 22
+        let rect = CGRect(x: frame.maxX - size - 2, y: frame.minY - 6, width: size, height: size * 0.8)
+        UIColor.systemBlue.withAlphaComponent(0.92).setFill()
+        UIBezierPath(roundedRect: rect, cornerRadius: 5).fill()
+        ("↗" as NSString).draw(in: rect.insetBy(dx: 4, dy: 0), withAttributes: [
+            .font: UIFont.systemFont(ofSize: 13, weight: .bold),
+            .foregroundColor: UIColor.white
+        ])
     }
 
     static func color(_ hex: String) -> UIColor {

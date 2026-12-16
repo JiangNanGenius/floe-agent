@@ -27,12 +27,24 @@ public struct USBDeviceInformation: Sendable {
     }
 }
 public actor USBUserClientExecutor: USBTransferExecutor {
+    // Public IOReturn.h iokit_common_err codes shared by DriverKit replies and IOKit.
+    static func isDetachedStatus(_ status: Int32) -> Bool {
+        [0x2c0, 0x2d7, 0x2d9, 0x2eb].contains(UInt32(bitPattern: status) & 0xffff) && UInt32(bitPattern: status) >> 16 == 0xe000
+    }
+    static func isBusyStatus(_ status: Int32) -> Bool {
+        [0x2c5, 0x2d5].contains(UInt32(bitPattern: status) & 0xffff) && UInt32(bitPattern: status) >> 16 == 0xe000
+    }
     private let channel: any USBUserClientChannel
+    private let readTimeoutMS: UInt32
     private var generation: UInt64 = 0
     private var nextID: UInt64 = 1
     private var closed = false
     private var active = false
-    public init(channel: any USBUserClientChannel) { self.channel = channel }
+    /// Short read polls keep the single-lock DriverKit backend responsive to TX.
+    public init(channel: any USBUserClientChannel, readTimeoutMS: UInt32 = 200) {
+        self.channel = channel
+        self.readTimeoutMS = (1...5000).contains(readTimeoutMS) ? readTimeoutMS : 200
+    }
     private func request(operation: UInt16, payload: Data = Data(), capacity: Int = 0,
                          control: USBControlRequest? = nil) async throws -> (FloeUSBResponse,Data) {
         guard !closed else { throw USBClientError.detached }; guard !active else { throw USBClientError.busy }
@@ -41,7 +53,8 @@ public actor USBUserClientExecutor: USBTransferExecutor {
         var header = FloeUSBRequest()
         header.magic = FLOE_USB_MAGIC; header.version = UInt16(FLOE_USB_VERSION); header.operation = operation
         header.generation = operation == FLOE_USB_OP_INFO ? 0 : generation; header.requestID = nextID; nextID += 1
-        header.timeoutMS = 1000; header.payloadSize = UInt32(payload.count); header.capacity = UInt32(capacity)
+        header.timeoutMS = operation == UInt16(FLOE_USB_OP_READ) ? readTimeoutMS : 1000
+        header.payloadSize = UInt32(payload.count); header.capacity = UInt32(capacity)
         if let control { header.requestType = control.requestType; header.request = control.request; header.value = control.value; header.index = control.index }
         var bytes = withUnsafeBytes(of:header) { Data($0) }; bytes += payload
         var verified = FloeUSBRequest()
@@ -49,8 +62,24 @@ public actor USBUserClientExecutor: USBTransferExecutor {
         let response = try await channel.exchange(bytes,maximumReplyBytes:MemoryLayout<FloeUSBResponse>.size+capacity)
         guard !closed, !Task.isCancelled else { throw USBClientError.detached }
         var reply = FloeUSBResponse()
-        guard response.withUnsafeBytes({ floe_usb_validate_response($0.baseAddress,$0.count,&header,&reply) }) else { await close(); throw USBClientError.invalidPacket }
-        guard reply.status == 0 else { throw USBClientError.io(reply.status) }
+        guard response.withUnsafeBytes({ floe_usb_validate_response($0.baseAddress,$0.count,&header,&reply) }) else {
+            // DriverKit Stop() bumps the service generation before completing pending
+            // transfers with kIOReturnNoDevice. Accept only a header-only, request-bound
+            // detach error from a strictly newer generation as a disconnect.
+            if header.operation != UInt16(FLOE_USB_OP_INFO), response.count == MemoryLayout<FloeUSBResponse>.size {
+                let stopped = response.withUnsafeBytes { $0.loadUnaligned(as: FloeUSBResponse.self) }
+                if stopped.magic == FLOE_USB_MAGIC, stopped.version == UInt16(FLOE_USB_VERSION),
+                   stopped.operation == header.operation, stopped.requestID == header.requestID,
+                   stopped.actual == 0, stopped.generation > header.generation, Self.isDetachedStatus(stopped.status) {
+                    await close(); throw USBClientError.detached
+                }
+            }
+            await close(); throw USBClientError.invalidPacket
+        }
+        guard reply.status == 0 else {
+            if Self.isDetachedStatus(reply.status) { await close(); throw USBClientError.detached }
+            throw USBClientError.io(reply.status)
+        }
         if operation == FLOE_USB_OP_INFO { generation = reply.generation }
         return (reply,Data(response.dropFirst(MemoryLayout<FloeUSBResponse>.size)))
     }
@@ -118,6 +147,8 @@ public final class IOKitUSBUserClientChannel: USBUserClientChannel, @unchecked S
             let status = request.withUnsafeBytes { input in result.withUnsafeMutableBytes { output in
                 floe_usb_host_exchange(connection,input.baseAddress,input.count,output.baseAddress,&count)
             } }
+            if USBUserClientExecutor.isDetachedStatus(status) { continuation.resume(throwing: USBClientError.detached); return }
+            if USBUserClientExecutor.isBusyStatus(status) { continuation.resume(throwing: USBClientError.busy); return }
             do { try USBRegistryError.check(status) }
             catch { continuation.resume(throwing: error); return }
             guard (0...result.count).contains(count) else { continuation.resume(throwing: USBClientError.invalidPacket); return }

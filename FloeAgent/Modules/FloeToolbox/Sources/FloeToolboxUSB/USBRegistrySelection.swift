@@ -93,6 +93,11 @@ public struct USBRegistryDiscovery: Sendable {
 protocol USBRegistryBackend: Sendable {
     func discover() async throws -> [USBRegistryIdentity]
     func open(expected: USBRegistryIdentity) async throws -> any USBUserClientChannel
+    /// Coalesced native arrival/termination signals for this driver's services.
+    func hotplugEvents() -> AsyncStream<Void>
+}
+extension USBRegistryBackend {
+    func hotplugEvents() -> AsyncStream<Void> { AsyncStream { $0.finish() } }
 }
 
 /// Native service boundary only. The App later supplies an inspection of its
@@ -108,6 +113,7 @@ public struct USBRegistryHost: Sendable {
         case .invalid: throw USBRegistryError.invalidPackage
         case .bundledUnverified(let manifest):
             guard manifest.bundleIdentifier == USBDriverPackage.bundleIdentifier,
+                  manifest.minimumDriverKitVersion == USBDriverPackage.minimumDriverKitVersion,
                   manifest.wireVersion == Int(FLOE_USB_VERSION) else { throw USBRegistryError.invalidPackage }
             try self.init(matches: manifest.matches, backend: NativeUSBRegistryBackend())
         }
@@ -142,6 +148,7 @@ public struct USBRegistryHost: Sendable {
             return try await USBSerialClient.connect(channel: channel, settings: settings, expectedIdentity: selection.identity)
         } catch { await channel.close(); throw error }
     }
+    public func hotplugEvents() -> AsyncStream<Void> { backend.hotplugEvents() }
 }
 
 private struct NativeUSBRegistryBackend: USBRegistryBackend {
@@ -164,5 +171,42 @@ private struct NativeUSBRegistryBackend: USBRegistryBackend {
     }
     func open(expected: USBRegistryIdentity) async throws -> any USBUserClientChannel {
         try await IOKitUSBUserClientChannel.open(expectedIdentity: expected)
+    }
+    func hotplugEvents() -> AsyncStream<Void> {
+        #if os(iOS) && !targetEnvironment(macCatalyst) && !targetEnvironment(simulator)
+        return USBHotplugMonitor.events()
+        #else
+        return AsyncStream { $0.finish() }
+        #endif
+    }
+}
+
+// IOKit ships as C headers on iPadOS. Keep the system calls in the same
+// C target as discovery and keep callback lifetime on a single serial queue.
+private final class USBHotplugMonitor: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "floe.toolbox.usb-hotplug")
+    private var observer: OpaquePointer?
+    private var continuation: AsyncStream<Void>.Continuation?
+
+    static func events() -> AsyncStream<Void> {
+        let monitor = USBHotplugMonitor()
+        return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            continuation.onTermination = { _ in monitor.queue.async { monitor.stop() } }
+            monitor.queue.sync {
+                monitor.continuation = continuation
+                monitor.observer = floe_usb_observe(monitor.queue, { context in
+                    guard let context else { return }
+                    let owner = Unmanaged<USBHotplugMonitor>.fromOpaque(context).takeUnretainedValue()
+                    owner.continuation?.yield()
+                }, Unmanaged.passUnretained(monitor).toOpaque())
+                if monitor.observer == nil { continuation.finish() }
+            }
+        }
+    }
+
+    private func stop() {
+        if let observer { floe_usb_stop_observing(observer) }
+        observer = nil
+        continuation = nil
     }
 }

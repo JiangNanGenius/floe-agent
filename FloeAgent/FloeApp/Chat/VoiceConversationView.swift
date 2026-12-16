@@ -66,8 +66,10 @@ final class ContinuousVoiceScreenSession: ObservableObject {
     private var pendingTypedText = ""
     private var pendingFiles: [AttachmentRef] = []
     private let wasTemporary: Bool
+    private let carPlay: Bool
 
-    init(request: ContinuousVoiceRequest, presentation: ContinuousVoicePresentation, environment: AppEnvironment) {
+    init(request: ContinuousVoiceRequest, presentation: ContinuousVoicePresentation, environment: AppEnvironment, carPlay: Bool = false) {
+        self.carPlay = carPlay
         self.request = request
         self.presentation = presentation
         self.environment = environment
@@ -105,6 +107,7 @@ final class ContinuousVoiceScreenSession: ObservableObject {
         coordinator = VoiceConversationCoordinator.live(
             driving: driver,
             language: language,
+            carPlay: carPlay,
             speechNormalizer: { text in projection.normalize(text) },
             supportsStreamingSpeech: { projection.current.provider == .deepSeek })
         coordinator.allowBargeIn = environment.ttsSettingsService.snapshot.allowBargeIn
@@ -138,7 +141,7 @@ final class ContinuousVoiceScreenSession: ObservableObject {
             }
             self.state = state
             self.presentation.setRecording(state.hasSession && !self.muted, for: request.id)
-            if state == .listening || state == .paused { self.refreshHistory() }
+            if !self.carPlay, state == .listening || state == .paused { self.refreshHistory() }
         }.store(in: &subscriptions)
         coordinator.$stagedTranscript.removeDuplicates().sink { [weak self] in self?.stagedText = $0 }.store(in: &subscriptions)
         coordinator.$answerText.removeDuplicates().sink { [weak self] in self?.answerText = $0 }.store(in: &subscriptions)
@@ -272,13 +275,16 @@ final class ContinuousVoiceScreenSession: ObservableObject {
         await Self.boundedJoin(seconds: 2) { [input = environment.voiceInput] in
             await input.stopAndWait()
         }
+        guard isActive, !Task.isCancelled else { return }
         await Self.boundedJoin(seconds: 2) { [speech = environment.speechService] in
             await speech.stopAndWait()
         }
         guard isActive, !Task.isCancelled else { return }
         bridge?.connect()
-        refreshHistory()
-        ToolboxNavigationVoice.shared.attach(coordinator)
+        if !carPlay {
+            refreshHistory()
+            ToolboxNavigationVoice.shared.attach(coordinator)
+        }
         await coordinator.start()
     }
 
@@ -313,11 +319,11 @@ final class ContinuousVoiceScreenSession: ObservableObject {
     func close() { end(); presentation.dismiss(request.id) }
     func end() {
         guard !ended else { return }
-        preserveDraft()
+        if !carPlay { preserveDraft() }
         ended = true
         bridge?.stop()
-        ToolboxNavigationVoice.shared.detach(coordinator)
-        coordinator.end()
+        if !carPlay { ToolboxNavigationVoice.shared.detach(coordinator) }
+        coordinator.end(releaseAudioImmediately: carPlay)
         historyTask?.cancel()
         subscriptions.removeAll()
         // ONE counts-only orb cadence line at the session boundary (active

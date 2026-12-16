@@ -318,6 +318,7 @@ actor PersonalContentLibrary {
             record.modifiedAt = Date()
             try encoder.encode(record).write(to: value.url.appendingPathComponent(manifestName), options: .atomic)
         }
+        NotificationCenter.default.post(name: Notification.Name("FloeStudioWorkCommitted"), object: id)
     }
 
     func pin(_ id: UUID, pinned: Bool) throws {

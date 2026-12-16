@@ -84,6 +84,7 @@ extension MeetingProjectSession {
     func playTranscriptBubble(_ bubble: MeetingTranscriptBubble) {
         guard bubble.meetingID == id, let range = bubble.playbackRange,
               let recording = recordings.first(where: { $0.id.rawValue == bubble.recordingID }) else { return }
+        activeTranscriptSegmentID = bubble.fragments.first(where: \.isFinal).map { TranscriptSegmentID($0.id) }
         play(recording, at: range.start, until: range.end)
     }
     func playTranscriptFragment(_ fragment: MeetingTranscriptFragment) {
@@ -91,6 +92,7 @@ extension MeetingProjectSession {
               let start = fragment.start, let end = fragment.end else { return }
         let original = originalCaptureSession(for: CaptureSessionID(fragment.sessionID))
         guard let recording = recordings.first(where: { $0.id == original }) else { return }
+        activeTranscriptSegmentID = TranscriptSegmentID(fragment.id)
         play(recording, at: start, until: end)
     }
     func mergeTranscriptSpeaker(_ source: Speaker, into target: Speaker) async {

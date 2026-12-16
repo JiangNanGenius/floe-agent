@@ -190,6 +190,12 @@ public enum EDADRC {
                     try budget.step()
                     let a = copper[i], b = copper[j]
                     guard a.layer == b.layer else { continue }
+                    // A fill is decomposed into simple polygons around voids.
+                    // Shared seams within one zone are not a copper short, even
+                    // when it has no assigned net. Keep distinct unassigned
+                    // zones, pads and all other objects electrically separate.
+                    if a.net == nil, a.object.kind == .zone, b.object.kind == .zone,
+                       a.object.objectID == b.object.objectID { continue }
                     let pair = try EDADRCGeometry.distance(a.shape, b.shape, budget: budget)
                     let sameNet = a.net != nil && a.net == b.net
                     if sameNet {

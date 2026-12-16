@@ -46,7 +46,7 @@ public enum FloeCADStrings {
     /// a host localizer. Arguments are consumed left to right. A specifier with
     /// no argument left (or a malformed specifier) is emitted verbatim rather
     /// than trapping — a raw conversion token is still better than a crash.
-    public static func formatTemplate(_ template: String, arguments: [Any]) -> String {
+    nonisolated public static func formatTemplate(_ template: String, arguments: [Any]) -> String {
         var result = ""
         var nextArgument = 0
         var index = template.startIndex
@@ -81,7 +81,7 @@ public enum FloeCADStrings {
         return result
     }
 
-    private enum Parse {
+    private nonisolated enum Parse {
         struct Scanned {
             let end: String.Index
             let conversion: String

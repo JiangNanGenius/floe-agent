@@ -74,12 +74,18 @@ struct CADAssemblyStagedBodyCommand: DocumentCommand {
 /// display mesh.
 enum CADAssemblyGeometryDigest {
     static func digest(of body: Body) -> String {
+        digest(transform: body.transform, mesh: body.render)
+    }
+
+    /// Same digest over persisted record parts, so a verified checkpoint can
+    /// be reference-checked off-main without reconstructing a live `Body`.
+    static func digest(transform: Transform3D, mesh: RenderMesh) -> String {
         var hasher = SHA256()
-        feed(body.transform, into: &hasher)
-        feed(body.render.positions, into: &hasher)
-        feed(body.render.normals, into: &hasher)
-        feed(body.render.indices, into: &hasher)
-        if let texcoords = body.render.texcoords {
+        feed(transform, into: &hasher)
+        feed(mesh.positions, into: &hasher)
+        feed(mesh.normals, into: &hasher)
+        feed(mesh.indices, into: &hasher)
+        if let texcoords = mesh.texcoords {
             feed(texcoords, into: &hasher)
         }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()

@@ -4,6 +4,10 @@
 <dict>
 	<key>aps-environment</key>
 	<string>$(FLOE_APNS_ENVIRONMENT)</string>
+	<key>com.apple.developer.carplay-voice-based-conversation</key>
+	<true/>
+	<key>com.apple.developer.driverkit.communicates-with-drivers</key>
+	<true/>
 	<key>com.apple.developer.healthkit</key>
 	<true/>
 	<key>com.apple.developer.homekit</key>

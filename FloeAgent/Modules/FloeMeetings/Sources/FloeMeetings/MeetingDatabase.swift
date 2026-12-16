@@ -1120,9 +1120,9 @@ extension MeetingDatabase {
         do {
             try pool.write { db in
                 try db.execute(
-                    sql: "UPDATE todos SET text = ?, status = ?, origin = ?, userModified = ?, sourceJSON = ?, updatedAt = ? WHERE id = ?",
+                    sql: "UPDATE todos SET text = ?, normalizedText = ?, status = ?, origin = ?, userModified = ?, sourceJSON = ?, updatedAt = ? WHERE id = ?",
                     arguments: [
-                        todo.text, todo.status.rawValue, todo.origin.rawValue, todo.userModified,
+                        todo.text, todo.normalizedText, todo.status.rawValue, todo.origin.rawValue, todo.userModified,
                         MeetingRecordCodec.json(todo.source), todo.updatedAt, todo.id.description
                     ]
                 )
@@ -1135,9 +1135,21 @@ extension MeetingDatabase {
     func todo(meeting: MeetingID, normalizedText: String) throws -> TodoItem? {
         do {
             return try pool.read { db in
-                guard let row = try TodoRecord
+                var match = try TodoRecord
                     .filter(Column("meetingID") == meeting.description && Column("normalizedText") == normalizedText)
-                    .fetchOne(db) else { return nil }
+                    .fetchOne(db)
+                // Older stores retained spaces between ideographs. Check only
+                // legacy candidates in this meeting, then let updateTodo save
+                // the canonical key without a destructive bulk migration.
+                if match == nil, normalizedText.unicodeScalars.contains(where: { $0.properties.isIdeographic }) {
+                    let candidates = try TodoRecord.fetchCursor(db,
+                        sql: "SELECT * FROM todos WHERE meetingID = ? AND instr(normalizedText, ' ') > 0 ORDER BY userModified DESC, updatedAt DESC",
+                        arguments: [meeting.description])
+                    while let row = try candidates.next() {
+                        if TodoItem.normalized(row.text) == normalizedText { match = row; break }
+                    }
+                }
+                guard let row = match else { return nil }
                 return TodoItem(
                     id: TodoItemID(UUID(uuidString: row.id) ?? UUID()),
                     meetingID: meeting,

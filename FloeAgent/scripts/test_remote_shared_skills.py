@@ -192,7 +192,7 @@ class SharedSkillsTests(unittest.TestCase):
         payload = Path(__file__).resolve().parents[1] / "Sources/FloeExecution/RemoteAgentPayload.swift"
         swift = payload.read_text()
         self.assertIn(f'public static let version = "{self.agent.VERSION}"', swift)
-        self.assertEqual(self.agent.VERSION, "1.5.0")
+        self.assertEqual(self.agent.VERSION, "1.6.0")
 
     # ---- rejection gates ------------------------------------------------------
 

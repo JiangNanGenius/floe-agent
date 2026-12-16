@@ -108,23 +108,75 @@ struct LaTeXSidePanel:View {
     }
     private var builds:some View {
         List {
+            if let report=session.preflightReport {
+                Section(session.t("依赖预检","Dependency preflight")) {
+                    Text(report.summary(chinese:session.chinese)).font(.callout).foregroundStyle(report.canCompileNow ? Color.secondary:Color.orange)
+                    ForEach(report.items.filter{$0.status != .ready}.prefix(30)) {item in
+                        Button {Task {await session.jump(to:item)}}label:{VStack(alignment:.leading,spacing:3) {
+                            Label(item.value,systemImage:preflightIcon(item.status)).font(.callout).foregroundStyle(item.isBlocking ? Color.red:Color.secondary)
+                            HStack(spacing:4) {
+                                Text(item.title(chinese:session.chinese)).font(.caption2)
+                                if let path=item.path {Text("· "+path+(item.line.map{":\($0)"} ?? "")).font(.caption2).foregroundStyle(.secondary).lineLimit(1)}
+                            }
+                        }}.buttonStyle(.plain).accessibilityIdentifier("latex.preflight.item")
+                    }
+                    Button(session.isCheckingPreflight ? session.t("正在检查…","Checking…") : session.t("重新检查依赖","Recheck dependencies")) {Task {await session.refreshPreflight()}}
+                        .disabled(session.isCheckingPreflight).accessibilityIdentifier("latex.preflight.recheck")
+                }
+            } else if !session.isCheckingPreflight {
+                Section(session.t("依赖预检","Dependency preflight")) {
+                    Button(session.t("检查依赖","Check dependencies")) {Task {await session.refreshPreflight()}}
+                }
+            }
             if let build=session.build {
                 Section(session.t("当前排版","Current build")) {
-                    Text("\(build.engine.title) · r\(build.revision)").font(.callout)
+                    HStack {
+                        Text("\(build.engine.title) · r\(build.revision)").font(.callout)
+                        Spacer(minLength:4)
+                        if build.succeeded,let manifest=session.manifest {
+                            Text(LaTeXBuildFreshness.evaluate(record:build,manifest:manifest,dirty:session.dirty).isCurrent ? session.t("当前","Current") : session.t("已过期","Stale"))
+                                .font(.caption2).foregroundStyle(build.revision == manifest.revision && !session.dirty ? Color.green:Color.orange)
+                        }
+                    }
                     if build.isActive {ProgressView();Button(session.t("停止排版","Stop typesetting")) {session.stop()}}
                     ForEach(build.diagnostics) {diagnostic in
-                        Button {if let line=diagnostic.line {Task {await session.selectSource(path:diagnostic.path ?? session.path,line:line)}}}label:{VStack(alignment:.leading,spacing:4) {
+                        Button {Task {await session.selectSource(path:diagnostic.path,line:diagnostic.line,column:diagnostic.column)}}label:{VStack(alignment:.leading,spacing:4) {
                             Label(diagnostic.message,systemImage:diagnostic.severity == .error ? "xmark.circle":"exclamationmark.triangle").font(.callout).foregroundStyle(diagnostic.severity == .error ? Color.red:Color.secondary)
-                            if let path=diagnostic.path {Text(path+(diagnostic.line.map{":\($0)"} ?? "")).font(.caption).foregroundStyle(.secondary)}
-                        }}.buttonStyle(.plain)
+                            if let path=diagnostic.path {
+                                Text(path+(diagnostic.line.map{":\($0)"} ?? "")+(diagnostic.column.map{":\($0)"} ?? "")).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }}.buttonStyle(.plain).accessibilityIdentifier("latex.diagnostic.jump")
                     }
                     DisclosureGroup(session.t("查看日志","Show log")) {Text(build.messages.joined(separator:"\n")).font(.system(.caption,design:.monospaced)).textSelection(.enabled)}
                 }
             }
             Section(session.t("排版历史","Build history")) {ForEach(session.buildHistory) {record in
-                VStack(alignment:.leading) {Label("r\(record.revision) · \(record.state.rawValue)",systemImage:record.succeeded ? "checkmark.circle":"doc");Text(record.startedAt,style:.time).font(.caption).foregroundStyle(.secondary)}.font(.callout)
+                VStack(alignment:.leading,spacing:3) {
+                    HStack {
+                        Label("r\(record.revision) · \(record.state.rawValue)",systemImage:record.succeeded ? "checkmark.circle":"doc")
+                        Spacer(minLength:4)
+                        if record.succeeded,let current=session.manifest,record.revision != current.revision {
+                            Text(session.t("历史版本","Older revision")).font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
+                    Text(record.startedAt,style:.time).font(.caption).foregroundStyle(.secondary)
+                    if !record.diagnostics.isEmpty {
+                        Button(session.t("查看诊断（","View diagnostics (")+"\(record.diagnostics.count)"+"）") {session.inspectBuild(record)}
+                            .font(.caption).buttonStyle(.borderless)
+                    }
+                }.font(.callout)
             }}
         }.listStyle(.sidebar)
+    }
+    private func preflightIcon(_ status:LaTeXPreflightItem.Status)->String {
+        switch status {
+        case .ready:return "checkmark.circle"
+        case .needsDownload:return "arrow.down.circle"
+        case .missingLocal:return "exclamationmark.doc.fill"
+        case .unsupported:return "nosign"
+        case .blockedOffline:return "wifi.slash"
+        case .dynamic:return "questionmark.circle"
+        }
     }
     private var settings:some View {
         Form {

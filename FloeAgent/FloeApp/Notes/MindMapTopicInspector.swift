@@ -217,7 +217,7 @@ struct MindMapTopicInspector: View {
             let lease = await StorageCleanupLeaseCenter.shared.acquireToken(path: folder.path)
             do {
                 try attachment.validate()
-                let source = try await store.resourceURL(attachment.resourceID)
+                let source = try await NotesAttachmentIntegrity.verifiedResourceURL(attachment.resourceID, role: attachment.fileName, store: store)
                 let destination = folder.appendingPathComponent(attachment.fileName)
                 try await Task.detached(priority: .userInitiated) {
                     try FileManager.default.copyItem(at: source, to: destination)

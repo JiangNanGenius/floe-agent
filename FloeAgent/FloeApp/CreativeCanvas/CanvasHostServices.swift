@@ -22,6 +22,7 @@ import FloeCanvasTemplates
     }
     static func edit(record: PersonalContentRecord, directory: URL, batch: CanvasEditBatch,
                      expectedRevision: Int64, requestID: UUID) async throws -> CanvasCommitReceipt {
+        let origin = ToolProgressOrigin.current
         let repository = try repository(record: record, directory: directory)
         let snapshot = try await repository.load(canvasID: record.id)
         let adapted = try assistantSafeBatch(batch, in: snapshot)
@@ -29,8 +30,12 @@ import FloeCanvasTemplates
         // exact request-ID replay: the framework envelope stays an envelope
         // after the text edit, so the retried batch hashes identically and
         // the repository returns the original receipt without a second write.
-        return try await repository.commit(adapted, canvasID: record.id,
+        let receipt = try await repository.commit(adapted, canvasID: record.id,
             expectedRevision: expectedRevision, requestID: requestID)
+        if receipt.previousRevision == snapshot.revision {
+            CanvasAssistantChanges.publish(.init(receipt: receipt, batch: adapted, before: snapshot, origin: origin))
+        }
+        return receipt
     }
 
     /// Assistant boundary for `studio.edit` on a canvas. Locking is a user

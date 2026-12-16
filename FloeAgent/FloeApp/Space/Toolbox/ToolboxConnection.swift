@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #if canImport(UIKit)
 import Foundation
+import Combine
 import SwiftUI
 import FloeCore
 import FloeExecution
@@ -12,13 +13,14 @@ import FloeToolboxWorkbenches
 import FloeToolboxUSB
 
 nonisolated enum ToolboxConnectionInputIssue: Error, LocalizedError, Equatable, Sendable {
-    enum Field: String, Sendable { case address, port, bluetooth }
+    enum Field: String, Sendable { case address, port, bluetooth, usb }
     case addressRequired, webSocketURLRequired, invalidWebSocketURL, invalidHost, portRequired, invalidPort
-    case bluetoothDeviceRequired, invalidBluetoothChannel
+    case bluetoothDeviceRequired, invalidBluetoothChannel, invalidUSBSettings
     var field: Field {
         switch self {
         case .portRequired, .invalidPort: .port
         case .bluetoothDeviceRequired, .invalidBluetoothChannel: .bluetooth
+        case .invalidUSBSettings: .usb
         default: .address
         }
     }
@@ -28,6 +30,8 @@ nonisolated enum ToolboxConnectionInputIssue: Error, LocalizedError, Equatable, 
             IDELanguageRunText.t("请选择蓝牙设备。", "Choose a Bluetooth device.")
         case .invalidBluetoothChannel:
             IDELanguageRunText.t("请检查高级通道设置。", "Check the advanced channel settings.")
+        case .invalidUSBSettings:
+            IDELanguageRunText.t("波特率须为 50–3500000 的整数，并选择有效的数据位、校验和停止位。", "Baud rate must be a whole number from 50 to 3500000, with valid data bits, parity and stop bits.")
         case .addressRequired:
             IDELanguageRunText.t("请输入服务器主机名或 IP 地址。", "Enter the server hostname or IP address.")
         case .webSocketURLRequired:
@@ -69,6 +73,8 @@ nonisolated struct ToolboxConnectionSetup: Sendable {
             guard let id = bluetoothPeripheralID ?? bluetooth?.peripheralID else { return [.bluetoothDeviceRequired] }
             if let bluetooth, bluetooth.peripheralID != id || (try? bluetooth.validate()) == nil { return [.invalidBluetoothChannel] }
             return []
+        case .serialAssistant where serial.connection == .usb:
+            return (try? usbSettings()) == nil ? [.invalidUSBSettings] : []
         case .webSocket:
             guard !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [.webSocketURLRequired] }
             guard let url = URL(string: address), let host = url.host,
@@ -114,6 +120,7 @@ nonisolated struct ToolboxConnectionSetup: Sendable {
     @Published private(set) var active = true
     private(set) var serial: SerialSession?
     private(set) var bluetoothEndpoint: BluetoothSerialEndpoint?
+    private(set) var usbSummary: String?
     private(set) var modbus: ModbusClient?
     private(set) var mqtt: MQTTClient?
     private(set) var http: HTTPDebugSession?
@@ -124,8 +131,10 @@ nonisolated struct ToolboxConnectionSetup: Sendable {
     private(set) var serialModel: SerialPanelModel?
     private var receiver: SerialReceiveService?
     private var transport: (any SerialConnection)?
+    private var usbObservations = Set<AnyCancellable>()
 
     static var includesUSBSerialDriver: Bool {
+        guard USBDriverPackage.isPlatformSupported else { return false }
         if case .bundledUnverified = USBDriverPackage.inspect(in: Bundle.main.bundleURL) { return true }
         return false
     }
@@ -222,9 +231,22 @@ nonisolated struct ToolboxConnectionSetup: Sendable {
                         await owner?.close()
                     })
                     owner.transport = adapter // Own immediately, including later DB/session failure.
-                    connection = adapter
+                    connection = ToolboxUSBDataConnection(transport: adapter)
+                    owner.usbSummary = request.captureDescription
                     endpoint = try SerialEndpoint(title: request.title, transport: .usb, wireProtocol: wire,
                         usbVendorID: request.device.vendorID, usbProductID: request.device.productID)
+                    if let usbDevices {
+                        // Detects cable removal even while an idle Modbus session has no RX pump.
+                        let boundID = request.device.id
+                        usbDevices.$state.sink { [weak owner] state in
+                            Task { @MainActor in
+                                guard let owner, owner.active, case .result(let snapshot) = state,
+                                      !snapshot.devices.contains(where: { $0.id == boundID }) else { return }
+                                owner.invalidate(); onUSBFailure?(.closed)
+                                await owner.close()
+                            }
+                        }.store(in: &owner.usbObservations)
+                    }
                     try await repository.describe(captureID: lease.sessionID, ownerID: lease.ownerID,
                         title: request.title, kind: tool.rawValue)
                     try await journal.append([CaptureEvent(bytes: Data(), direction: .observation, notes: [request.captureDescription])])
@@ -277,6 +299,7 @@ nonisolated struct ToolboxConnectionSetup: Sendable {
     }
     func invalidate() {
         active = false
+        usbObservations.removeAll()
         serialModel?.invalidate()
         httpModel?.capture.cancelAnalysis()
         webSocketModel?.capture.cancelAnalysis()

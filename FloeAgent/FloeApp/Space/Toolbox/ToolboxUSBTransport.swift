@@ -125,4 +125,20 @@ actor ToolboxUSBTransport: SerialConnection {
         await task.value // Coalesces concurrent closes; never waits for drain/read.
     }
 }
+
+/// SerialSession records every returned receive buffer. USB polls finish empty
+/// while idle; waiting here keeps idle polls out of the capture log and out of
+/// Modbus framing while ToolboxUSBTransport still interleaves queued TX jobs.
+nonisolated struct ToolboxUSBDataConnection: SerialConnection {
+    let transport: ToolboxUSBTransport
+    func send(_ bytes: Data) async throws { try await transport.send(bytes) }
+    func receive(maximumBytes: Int) async throws -> Data {
+        while true {
+            try Task.checkCancellation()
+            let bytes = try await transport.receive(maximumBytes: maximumBytes)
+            if !bytes.isEmpty { return bytes }
+        }
+    }
+    func close() async { await transport.close() }
+}
 #endif

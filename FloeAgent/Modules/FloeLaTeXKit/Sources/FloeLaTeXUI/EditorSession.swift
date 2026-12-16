@@ -10,6 +10,7 @@ import FloeLaTeXEngine
 
 public typealias LaTeXFormulaRenderer = @MainActor @Sendable (String,CGFloat)->UIImage?
 public typealias LaTeXTypesetAction = @MainActor @Sendable (LaTeXProjectStore,Int64,LaTeXBuildConfiguration) async throws -> LaTeXBuildRecord
+public typealias LaTeXPreflightProvider = @MainActor @Sendable (LaTeXProjectStore,Int64,Bool) async -> LaTeXPreflightReport?
 
 @MainActor @Observable public final class LaTeXEditorSession {
     public enum Mode:String,CaseIterable {case visual,source}
@@ -18,6 +19,7 @@ public typealias LaTeXTypesetAction = @MainActor @Sendable (LaTeXProjectStore,In
     public let formulaRenderer:LaTeXFormulaRenderer?
     private let lifetime:(any LaTeXBuildLifetime)?
     private let typesetAction:LaTeXTypesetAction?
+    private let preflightProvider:LaTeXPreflightProvider?
     private let engineCapabilities:(@MainActor @Sendable () async -> [LaTeXEngineCapability])?
     private let operationIsActive:@MainActor @Sendable ()->Bool
     public var chinese:Bool
@@ -37,6 +39,8 @@ public typealias LaTeXTypesetAction = @MainActor @Sendable (LaTeXProjectStore,In
     public private(set) var projectLabels=[String]()
     public private(set) var statistics=LaTeXWritingStatistics()
     public private(set) var capabilities=[LaTeXEngineCapability]()
+    public internal(set) var preflightReport:LaTeXPreflightReport?
+    public internal(set) var isCheckingPreflight=false
     public var mode:Mode = .visual
     public var autoCompile=false
     public var offline=false
@@ -65,9 +69,9 @@ public typealias LaTeXTypesetAction = @MainActor @Sendable (LaTeXProjectStore,In
     @ObservationIgnored private var lastEdit=Date.distantPast
     @ObservationIgnored private let editorID=UUID()
 
-    public init(store:LaTeXProjectStore,builds:LaTeXBuildService,chinese:Bool = Locale.preferredLanguages.first?.hasPrefix("zh") == true,lifetime:(any LaTeXBuildLifetime)?=nil,formulaRenderer:LaTeXFormulaRenderer?=nil,typesetAction:LaTeXTypesetAction?=nil,engineCapabilities:(@MainActor @Sendable () async -> [LaTeXEngineCapability])?=nil,operationIsActive:@escaping @MainActor @Sendable ()->Bool = {false}) {
+    public init(store:LaTeXProjectStore,builds:LaTeXBuildService,chinese:Bool = Locale.preferredLanguages.first?.hasPrefix("zh") == true,lifetime:(any LaTeXBuildLifetime)?=nil,formulaRenderer:LaTeXFormulaRenderer?=nil,typesetAction:LaTeXTypesetAction?=nil,engineCapabilities:(@MainActor @Sendable () async -> [LaTeXEngineCapability])?=nil,operationIsActive:@escaping @MainActor @Sendable ()->Bool = {false},preflightProvider:LaTeXPreflightProvider?=nil) {
         self.store=store;self.builds=builds;self.chinese=chinese;self.lifetime=lifetime;self.formulaRenderer=formulaRenderer;self.typesetAction=typesetAction;self.engineCapabilities=engineCapabilities
-        self.operationIsActive=operationIsActive
+        self.operationIsActive=operationIsActive;self.preflightProvider=preflightProvider
     }
     public func t(_ zh:String,_ en:String)->String {chinese ? zh:en}
     public func updateCapabilities(_ values:[LaTeXEngineCapability]) {capabilities=values}
@@ -88,7 +92,27 @@ public typealias LaTeXTypesetAction = @MainActor @Sendable (LaTeXProjectStore,In
         }catch {report(error)}
     }
     public var pdfURL:URL? {guard let record=pdfBuild,let relative=record.pdfRelativePath else{return nil};return store.root.appendingPathComponent("Builds/"+record.id.uuidString).appendingPathComponent(relative)}
-    public var pdfIsCurrent:Bool {pdfBuild?.revision == manifest?.revision && !dirty}
+    public var pdfFreshness:LaTeXBuildFreshness {
+        LaTeXBuildFreshness.evaluate(record:pdfBuild,manifest:manifest,dirty:dirty) { record in
+            guard let relative=record.pdfRelativePath else {return false}
+            return FileManager.default.fileExists(atPath:store.root.appendingPathComponent("Builds/"+record.id.uuidString).appendingPathComponent(relative).path)
+        }
+    }
+    public var pdfIsCurrent:Bool {pdfFreshness.isCurrent}
+    /// Re-validates revision, manifest fingerprint, archived SourceManifest and
+    /// PDF header immediately before sharing or publishing the PDF.
+    public func verifiedCurrentPDF() async throws -> URL {
+        try await save()
+        guard !dirty,let record=pdfBuild,let revision=manifest?.revision else {throw LaTeXError.invalidOperation(pdfFreshness.message(chinese:chinese))}
+        return try await builds.verifiedPDFURL(for:record,store:store,expectedRevision:revision)
+    }
+    public func refreshPreflight() async {
+        guard let manifest,let preflightProvider,!isCheckingPreflight else {return}
+        isCheckingPreflight=true;defer {isCheckingPreflight=false}
+        let report=await preflightProvider(store,manifest.revision,offline)
+        guard self.manifest?.revision==manifest.revision else {return}
+        preflightReport=report
+    }
     public var isBuilding:Bool {preparingTypeset || build?.isActive == true || operationIsActive()}
     public func load() async {
         do {
@@ -197,12 +221,14 @@ public typealias LaTeXTypesetAction = @MainActor @Sendable (LaTeXProjectStore,In
     public func reloadPanels() async throws {
         history=try await store.history();buildHistory=try await builds.history(store:store)
         if let latest=buildHistory.first {build=latest}
+        sync=nil
         if let success=buildHistory.first(where:{$0.succeeded}) {
             pdfBuild=success
             if let path=success.synctexRelativePath {
                 sync=try? LaTeXSyncTeX(url:store.root.appendingPathComponent("Builds/"+success.id.uuidString).appendingPathComponent(path),sourceRoot:store.root.appendingPathComponent("Snapshots/"+success.snapshotID.uuidString),mainFile:manifest?.mainFile ?? "main.tex")
             }
         }
+        await refreshPreflight()
         references=try await LaTeXProjectEditing.bibliography(store:store).flatMap(\.bibliography.entries)
         let inputs=try await store.textFiles()
         projectLabels=Array(Set(inputs.manifest.files.filter{$0.kind == .source}.flatMap{LaTeXParser.parse(inputs.files[$0.path] ?? "").labels})).sorted()
@@ -229,6 +255,11 @@ public typealias LaTeXTypesetAction = @MainActor @Sendable (LaTeXProjectStore,In
             try await save();guard let revision=manifest?.revision else {throw LaTeXError.invalidProject}
             try Task.checkCancellation()
             guard !stopRequested else {throw CancellationError()}
+            if let preflightProvider {
+                let report=await preflightProvider(store,revision,offline)
+                preflightReport=report
+                if let blocking=report?.validationError() {throw blocking}
+            }
             if let typesetAction {
                 let store=self.store,configuration=LaTeXBuildConfiguration(offline:offline)
                 let task=Task { @MainActor in try await typesetAction(store,revision,configuration) }
@@ -256,10 +287,31 @@ public typealias LaTeXTypesetAction = @MainActor @Sendable (LaTeXProjectStore,In
         } catch {report(error)}
     }
     public func selectSource(path:String,line:Int) async {
-        if path != self.path {await open(path)}
+        await selectSource(path:path,line:line,column:nil)
+    }
+    /// Jumps to an exact project file, 1-based line and optional 1-based column.
+    /// Missing/unresolvable paths keep the current file instead of throwing.
+    public func selectSource(path:String?,line:Int?,column:Int?=nil) async {
+        if let manifest {
+            if let path,path != self.path {
+                guard let resolved=LaTeXDiagnosticLocator.resolvePath(path,in:manifest) else {return}
+                await open(resolved)
+                guard self.path==resolved else {return}
+            }
+        } else if let path,path != self.path {
+            await open(path)
+            guard self.path==path else {return}
+        }
         mode = .source
-        let lines=source.components(separatedBy:"\n"),prefix=lines.prefix(max(0,min(line-1,lines.count))).joined(separator:"\n")
-        sourceSelection = .init(location:min(source.utf16.count,prefix.utf16.count+(line>1 ? 1:0)),length:0);sourceReveal=UUID()
+        sourceSelection=LaTeXDiagnosticLocator.utf16Range(in:source,line:line,column:column) ?? .init(location:0,length:0)
+        sourceReveal=UUID()
+    }
+    public func jump(to item:LaTeXPreflightItem) async {
+        await selectSource(path:item.path,line:item.line)
+    }
+    public func inspectBuild(_ record:LaTeXBuildRecord) {
+        guard buildHistory.contains(where:{$0.id==record.id}) else {return}
+        build=record
     }
     public func revealPDF() {
         guard !dirty,pdfIsCurrent else {error=t("先排版最新内容，再定位到 PDF。","Typeset the latest content before locating it in the PDF.");return}

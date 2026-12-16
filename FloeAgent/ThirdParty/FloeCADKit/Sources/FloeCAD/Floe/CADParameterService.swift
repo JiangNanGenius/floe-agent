@@ -5929,6 +5929,197 @@ public final class CADParameterService {
         }
     }
 
+    // MARK: - 2D batch edit seams (Studio 2D workbench)
+
+    nonisolated struct BatchEditFailure: Error, Equatable, Sendable {
+        var code: String
+        var message: String
+    }
+
+    struct BatchPlannedEdit {
+        var before: SketchEntity
+        var after: SketchEntity
+        var heldRefs: [ConstraintRef]
+        var heldSplinePointIndices: [Int]
+        var dimensionUpdates: [(before: SketchDimension, after: SketchDimension)]
+        var title: String
+    }
+
+    /// Plan one entity of a multi-selection batch through the EXACT same
+    /// reference gate and kind-specific edit planner as `updateSketchEntity`.
+    static func planBatchEntityEdit(
+        _ before: SketchEntity, args: [String: Any], in sketch: Sketch
+    ) -> Result<BatchPlannedEdit, BatchEditFailure> {
+        let entityUUID = before.id
+        if sketch.curveOffsetLinks.contains(where: { $0.targetID == entityUUID }) {
+            return .failure(BatchEditFailure(
+                code: "linked_curve_target",
+                message: "Make this offset independent before editing it."))
+        }
+        if sketch.externalReference(forEntityID: entityUUID) != nil {
+            return .failure(BatchEditFailure(
+                code: "external_reference",
+                message: "The \(entityKindName(before)) is a linked projection of a source body edge; detach it first."))
+        }
+        if let failure = editReferenceFailure(entity: before, entityID: entityUUID, sketch: sketch) {
+            return .failure(BatchEditFailure(code: failure.code, message: failure.message))
+        }
+        let planned: Result<SketchEntityEditPlan, SketchEditFailure>
+        switch before {
+        case let .line(_, a, b):
+            planned = lineEditPlan(args: args, id: entityUUID, a: a, b: b, dimensions: sketch.dimensions)
+        case let .rect(_, low, high):
+            planned = rectEditPlan(args: args, id: entityUUID, low: low, high: high, dimensions: sketch.dimensions)
+        case let .circle(_, center, radius):
+            planned = circleEditPlan(args: args, id: entityUUID, center: center, radius: radius, dimensions: sketch.dimensions)
+        case let .arc(_, center, radius, startAngle, endAngle):
+            planned = arcEditPlan(args: args, id: entityUUID, center: center, radius: radius,
+                                  startAngle: startAngle, endAngle: endAngle,
+                                  dimensions: sketch.dimensions,
+                                  endpointConnected: arcIsEndpointConnected(entityUUID, in: sketch))
+        case let .ellipse(_, center, radiusX, radiusY, rotation):
+            planned = ellipseEditPlan(args: args, id: entityUUID, center: center,
+                                      radiusX: radiusX, radiusY: radiusY, rotation: rotation)
+        case let .spline(_, points, closed):
+            planned = splineEditPlan(args: args, id: entityUUID, points: points, closed: closed)
+        case .polygon, .exactCurve:
+            return .failure(BatchEditFailure(
+                code: "unsupported_entity",
+                message: "This entity kind does not support typed parameter batch edits."))
+        }
+        switch planned {
+        case .failure(let failure):
+            return .failure(BatchEditFailure(code: failure.code, message: failure.message))
+        case .success(let plan):
+            var splineHolds: [Int] = []
+            if case let .spline(_, afterPoints, closed) = plan.after, !closed {
+                if args["points"] != nil {
+                    splineHolds = Array(afterPoints.indices)
+                } else if case let .spline(_, beforePoints, _) = before,
+                          beforePoints.count == afterPoints.count {
+                    splineHolds = afterPoints.indices.filter { beforePoints[$0] != afterPoints[$0] }
+                }
+            }
+            return .success(BatchPlannedEdit(
+                before: before, after: plan.after, heldRefs: plan.heldRefs,
+                heldSplinePointIndices: splineHolds,
+                dimensionUpdates: plan.dimensionUpdates, title: plan.title))
+        }
+    }
+
+    /// Solve a whole multi-entity batch ONCE against the saved sketch
+    /// constraints and driving dimensions. Every edited entity's explicitly
+    /// requested fields are held transiently; coincident followers are carried
+    /// first, then one joint `SketchSolverBridge` solve validates the complete
+    /// batch. Returns the solved sketch (including updated driving dimensions).
+    static func solveBatchSketch(
+        _ base: Sketch, edits: [BatchPlannedEdit]
+    ) -> Result<Sketch, BatchEditFailure> {
+        var working = base
+        var allHeld: [ConstraintRef] = []
+        var splineHolds: [UUID: Set<Int>] = [:]
+        // The follower pass updates partners only. Install every requested
+        // primitive first, just as updateSketchEntity does before solving.
+        // Otherwise a new driving radius gets tested against the old circle
+        // and an unconstrained translation silently becomes a no-op.
+        var indices: [UUID: Int] = [:]
+        for (index, entity) in base.entities.enumerated() {
+            guard indices.updateValue(index, forKey: entity.id) == nil else {
+                return .failure(BatchEditFailure(code: "invalid_sketch",
+                    message: CADStudioText.text("草图中有重复的图元标识。", "The sketch contains duplicate entity IDs.")))
+            }
+        }
+        var edited = Set<UUID>()
+        for edit in edits {
+            guard let index = indices[edit.before.id], edit.before.id == edit.after.id,
+                  base.entities[index] == edit.before, edited.insert(edit.before.id).inserted else {
+                return .failure(BatchEditFailure(code: "concurrent_edit",
+                    message: CADStudioText.text("草图已更改，请重新预览。", "The sketch changed. Preview the batch again.")))
+            }
+            working.entities[index] = edit.after
+            allHeld.append(contentsOf: edit.heldRefs)
+            if !edit.heldSplinePointIndices.isEmpty {
+                splineHolds[edit.after.id] = Set(edit.heldSplinePointIndices)
+            }
+        }
+        var dimensionUpdates: [UUID: SketchDimension] = [:]
+        for edit in edits {
+            for (beforeDimension, afterDimension) in edit.dimensionUpdates {
+                dimensionUpdates[beforeDimension.id] = afterDimension
+            }
+        }
+        for index in working.dimensions.indices {
+            if let updated = dimensionUpdates[working.dimensions[index].id] {
+                working.dimensions[index] = updated
+            }
+        }
+        if !allHeld.isEmpty {
+            working.constraints.append(SketchConstraint(kind: .fixed, refs: allHeld))
+        }
+        // Install temporary holds before propagating welds. A shared endpoint
+        // requested at two different locations must fail, never become the
+        // value of whichever entity happened to be processed last.
+        let welded = Set(base.constraints.filter { $0.kind == .coincident }.flatMap { $0.refs.map(\.entityID) })
+        for edit in edits where welded.contains(edit.after.id) {
+            switch applyingCoincidentFollowers(working, edited: edit.after) {
+            case .failure(let failure):
+                return .failure(BatchEditFailure(code: failure.code, message: failure.message))
+            case .success(let followed):
+                working = followed
+            }
+        }
+        let outcome = SketchSolverBridge.solveOutcome(
+            working, movingEntity: nil, dragTarget: nil, holdingSplinePoints: splineHolds)
+        guard outcome.converged, outcome.structuralResidual <= overConstraintTolerance else {
+            let blame = SketchSolverBridge.conflictAttribution(
+                working, tolerance: overConstraintTolerance)
+            var rows = blame.constraintIDs.map(\.uuidString).sorted()
+                + blame.dimensionIDs.map(\.uuidString).sorted()
+            rows += blame.entityIDs.map { "geometry:\($0.uuidString)" }.sorted()
+            return .failure(BatchEditFailure(
+                code: "constraint_conflict",
+                message: "The batch edit cannot satisfy the saved constraints and driving dimensions"
+                    + (rows.isEmpty ? "." : ": " + rows.joined(separator: ", ") + ".")))
+        }
+        var solved = base
+        solved.entities = outcome.entities
+        // A solve can move followers outside the request. Linked projections
+        // are owned by their source and cannot be baked into this Undo step.
+        for (before, after) in zip(base.entities, solved.entities) where before != after {
+            if base.externalReference(forEntityID: before.id) != nil {
+                return .failure(BatchEditFailure(code: "external_reference",
+                    message: CADStudioText.text("此操作会移动关联投影，请先分离。",
+                                                "This batch would move a linked projection. Detach it first.")))
+            }
+        }
+        for index in solved.dimensions.indices {
+            if let updated = dimensionUpdates[solved.dimensions[index].id] {
+                solved.dimensions[index] = updated
+            }
+        }
+        guard solved.validateConstraintRefs() else {
+            return .failure(BatchEditFailure(
+                code: "constraint_conflict",
+                message: "The batch edit left an invalid constraint or dimension reference."))
+        }
+        return .success(solved)
+    }
+
+    /// Same rebuild-failure rollback gate as single-entity parameter edits.
+    static func rollbackBatchIfRebuildBroke(
+        document: FloeCADDocument, beforeErrors: [FeatureID: FeatureError],
+        beforeChangeCount: Int, checkpoint: CADEditCheckpoint
+    ) -> BatchEditFailure? {
+        guard let reply = rollbackIfRebuildBroke(
+            document: document, beforeErrors: beforeErrors,
+            beforeChangeCount: beforeChangeCount, checkpoint: checkpoint,
+            message: "The batch edit broke the rebuild; it was rolled back (nothing was kept)."
+        ) else { return nil }
+        return BatchEditFailure(
+            code: reply["error"] as? String ?? "rebuild_failed",
+            message: reply["message"] as? String ?? "The batch edit was rolled back.")
+    }
+
     // MARK: - Reply helpers
 
     static func ok(_ object: [String: Any]) -> [String: Any] {

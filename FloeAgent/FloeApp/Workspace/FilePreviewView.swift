@@ -287,7 +287,7 @@ struct FilePreviewView: View {
                     let resolved = try service.guardResolver.resolve(displayedPath)
                     guard resolved.standardizedFileURL == pdfURL.standardizedFileURL else { throw CocoaError(.fileReadNoPermission) }
                     try service.guardResolver.assertReadableSize(resolved)
-                }).id(pdfURL)
+                }, host: workspacePDFHost(pdfURL)).id(pdfURL)
             } else if let binaryPreviewURL {
                 VStack(spacing: 0) {
                     // Read-only/unsupported image locations keep the Quick Look
@@ -600,6 +600,23 @@ struct FilePreviewView: View {
         guard let id = conversationID ?? router.selectedConversationID,
               center.workspaceID(for: id) == center.currentWorkspace?.id else { return nil }
         return id
+    }
+
+    private func workspacePDFHost(_ url: URL) -> StudioPDFHostContext? {
+        let path = displayedPath
+        guard remotePreview.url != url, !center.isNetworkWorkspacePath(path), !center.isCloudWorkspacePath(path),
+              let scope = try? WorkspaceFileActionScope(center: center) else { return nil }
+        let validate: () throws -> Void = { [center] in
+            try scope.validate(center)
+            guard let service = center.fileService,
+                  !center.isNetworkWorkspacePath(path), !center.isCloudWorkspacePath(path),
+                  try service.guardResolver.resolve(path).standardizedFileURL == url.standardizedFileURL
+            else { throw StudioPDFError.unauthorized }
+            try service.guardResolver.assertReadableSize(url)
+        }
+        return StudioPDFHostContext(environment: environment, center: center, relativePath: path,
+                                    workspaceID: scope.workspaceID, conversationID: engineeringConversationID,
+                                    validateRead: validate, validateWrite: validate)
     }
 
     /// Durable, drawing-specific assistant conversation, validated against

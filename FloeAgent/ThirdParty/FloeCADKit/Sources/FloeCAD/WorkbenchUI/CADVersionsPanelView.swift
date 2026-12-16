@@ -37,6 +37,13 @@ struct CADVersionsPanelView: View {
     @State private var showCreate = false
     @State private var newName = ""
     @State private var comparison: CADNamedVersionComparison?
+    @State private var compareAgainstID: UUID?
+    @State private var compareSectionFilter: String = "all"
+    @State private var referenceReport: CADWorkbenchReferenceReport?
+    @State private var referenceVersionID: UUID?
+    @State private var referenceLoading = false
+    @State private var restorePreview: CADVersionRestorePreview?
+    @State private var restorePreviewLoading = false
     @State private var pendingRestore: CADNamedVersionSummary?
     @State private var pendingDelete: CADNamedVersionSummary?
     @State private var pendingDiscardRecovery: CADNamedVersionRecoverySummary?
@@ -239,10 +246,7 @@ struct CADVersionsPanelView: View {
                 pendingRestore = nil
             }
         } message: { version in
-            Text(FloeCADStrings.format(
-                "cad.versions.restore.message",
-                "The document will be restored in place from “%@” and a new branch checkpoint will be created. The current design is saved as a recovery version first. Undo history starts fresh; the recovery version is how you go back to the previous design.",
-                version.name))
+            Text(restoreConfirmationMessage(for: version))
         }
         .alert(FloeCADStrings.text("cad.versions.delete.title", "Delete Version?"),
                isPresented: Binding(
@@ -352,7 +356,7 @@ struct CADVersionsPanelView: View {
                 .accessibilityIdentifier("CADVersionCompare-\(version.id.uuidString)"))
 
                 panelHitTarget(Button {
-                    pendingRestore = version
+                    requestRestore(version)
                 } label: {
                     Label(FloeCADStrings.label("cad.versions.action.restore", "Restore"),
                           systemImage: "arrow.uturn.backward")
@@ -523,8 +527,116 @@ struct CADVersionsPanelView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+
+            Divider().padding(.vertical, 2)
+            restoreImpactAndReferenceSections(for: version)
         }
         .font(.caption)
+    }
+
+    @ViewBuilder
+    private func restoreImpactAndReferenceSections(for version: CADNamedVersionSummary) -> some View {
+        Text(CADStudioText.text("恢复影响预览", "Restore impact preview"))
+            .font(.caption.weight(.semibold))
+        if restorePreviewLoading, restorePreview?.version.id != version.id {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text(CADStudioText.text("正在分析差异与装配引用…",
+                                        "Analyzing differences and assembly references…"))
+                    .foregroundStyle(.secondary)
+            }
+        } else if let restorePreview, restorePreview.version.id == version.id {
+            Text(restorePreview.summaryText)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("CADVersionRestoreImpactSummary")
+            if restorePreview.alreadyCurrent {
+                Label(CADStudioText.text("该版本与当前设计一致。",
+                                         "This version matches the current design."),
+                      systemImage: "checkmark.circle")
+                    .foregroundStyle(.green)
+            }
+        } else {
+            Button {
+                Task { await loadRestorePreview(version) }
+            } label: {
+                Label(CADStudioText.text("分析恢复影响", "Analyze restore impact"),
+                      systemImage: "doc.text.magnifyingglass")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .accessibilityIdentifier("CADVersionAnalyzeRestore-\(version.id.uuidString)")
+        }
+
+        Divider().padding(.vertical, 2)
+
+        Text(CADStudioText.text("装配与尺寸引用检查", "Assembly & dimension reference check"))
+            .font(.caption.weight(.semibold))
+        if referenceLoading, referenceVersionID == version.id {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text(CADStudioText.text("正在检查引用…", "Checking references…"))
+                    .foregroundStyle(.secondary)
+            }
+        } else if let referenceReport, referenceVersionID == version.id {
+            referenceReportView(referenceReport)
+        } else {
+            Button {
+                Task { await checkReferences(version) }
+            } label: {
+                Label(CADStudioText.text("检查装配与尺寸引用", "Check assembly & dimension references"),
+                      systemImage: "checkmark.shield")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .accessibilityIdentifier("CADVersionCheckReferences-\(version.id.uuidString)")
+        }
+    }
+
+    @ViewBuilder
+    private func referenceReportView(_ report: CADWorkbenchReferenceReport) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if report.issues.isEmpty {
+                Label(report.summaryText, systemImage: "checkmark.shield.fill")
+                    .foregroundStyle(.green)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("CADVersionReferenceHealthy")
+            } else {
+                Label(report.summaryText,
+                      systemImage: report.isHealthy ? "exclamationmark.triangle" : "xmark.octagon")
+                    .foregroundStyle(report.isHealthy ? .orange : .red)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("CADVersionReferenceIssues")
+                ForEach(report.issues.prefix(12)) { issue in
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            PanelBadge(text: domainTitle(issue.domain),
+                                       tint: issue.severity == .error ? .red : .orange)
+                            Text(issue.name)
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                        }
+                        Text(issue.message)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                if report.issues.count > 12 {
+                    Text(CADStudioText.format(
+                        "仅显示前 12 个问题，共 %d 个。",
+                        "Showing first 12 of %d issues.", report.issues.count))
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func domainTitle(_ domain: CADReferenceDomain) -> String {
+        switch domain {
+        case .assembly: return CADStudioText.text("装配", "Assembly")
+        case .sketch: return CADStudioText.text("草图", "Sketch")
+        case .drawing: return CADStudioText.text("图纸", "Drawing")
+        }
     }
 
     @ViewBuilder
@@ -558,12 +670,15 @@ struct CADVersionsPanelView: View {
                       : FloeCADStrings.text("cad.versions.compare.contentDifferent", "Content changed"),
                       color: comparison.contentIdentical ? .green : .orange)
             }
+            compareTargetPicker(for: comparison)
+            diffCategoryPicker(for: comparison)
             if let note = comparison.note {
                 Text(note)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            let visibleDifferences = filteredDifferences(comparison.differences)
             if comparison.differences.isEmpty {
                 Text(comparison.identical
                      ? FloeCADStrings.label("cad.versions.compare.none", "No differences in stored model data.")
@@ -571,38 +686,13 @@ struct CADVersionsPanelView: View {
                                             "The stored digests differ, but no addressable record difference was found."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            } else if visibleDifferences.isEmpty {
+                Text(CADStudioText.text("该类别下没有差异。", "No differences in this category."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             } else {
-                ForEach(Array(comparison.differences.enumerated()), id: \.offset) { _, difference in
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(sectionTitle(difference.section))
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                            Text(difference.change.capitalized)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                        Text(difference.name)
-                            .font(.caption.weight(.semibold))
-                        Text(difference.detail)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .textSelection(.enabled)
-                        Button {
-                            openRecord(difference)
-                        } label: {
-                            Label(FloeCADStrings.label("cad.versions.compare.record",
-                                                       "Stored record"),
-                                  systemImage: "doc.text.magnifyingglass")
-                                .font(.caption)
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.tint)
-                        .accessibilityIdentifier(
-                            "CADVersionRecord-\(difference.section)-\(difference.identifier)")
-                    }
-                    .padding(.vertical, 2)
+                ForEach(Array(visibleDifferences.enumerated()), id: \.offset) { _, difference in
+                    differenceRow(difference)
                 }
                 if comparison.totalDifferences > 0 {
                     Text(comparison.truncated
@@ -635,6 +725,86 @@ struct CADVersionsPanelView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("CADVersionCompareResult")
+    }
+
+    private func compareTargetBinding(for sourceID: UUID) -> Binding<UUID?> {
+        Binding<UUID?>(
+            get: { compareAgainstID },
+            set: { newTarget in
+                compareAgainstID = newTarget
+                if let source = versions.first(where: { $0.id == sourceID }) {
+                    Task { await compare(source, against: newTarget) }
+                }
+            })
+    }
+
+    @ViewBuilder
+    private func compareTargetPicker(for comparison: CADNamedVersionComparison) -> some View {
+        if let versionID = comparison.from.versionID {
+            let candidates = versions.filter { $0.isUsable && $0.id != versionID }
+            if !candidates.isEmpty {
+                Picker(CADStudioText.text("对比目标", "Compare against"),
+                       selection: compareTargetBinding(for: versionID)) {
+                    Text(CADStudioText.text("当前设计", "Current design")).tag(UUID?.none)
+                    ForEach(candidates) { candidate in
+                        Text(candidate.name).tag(UUID?.some(candidate.id))
+                    }
+                }
+                .font(.caption)
+                .disabled(busyAction != nil)
+                .accessibilityIdentifier("CADVersionCompareTargetPicker")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func diffCategoryPicker(for comparison: CADNamedVersionComparison) -> some View {
+        if !comparison.changedSections.isEmpty {
+            Picker(CADStudioText.text("差异类别", "Diff category"),
+                   selection: $compareSectionFilter) {
+                Text(CADStudioText.text("全部", "All")).tag("all")
+                ForEach(comparison.changedSections, id: \.self) { section in
+                    Text(sectionTitle(section)).tag(section)
+                }
+            }
+            .pickerStyle(.menu)
+            .font(.caption)
+            .accessibilityIdentifier("CADVersionCompareSectionFilter")
+        }
+    }
+
+    @ViewBuilder
+    private func differenceRow(_ difference: CADNamedVersionDifference) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                Text(sectionTitle(difference.section))
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Text(changeTitle(difference.change))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            Text(difference.name)
+                .font(.caption.weight(.semibold))
+            Text(difference.detail)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            Button {
+                openRecord(difference)
+            } label: {
+                Label(FloeCADStrings.label("cad.versions.compare.record",
+                                           "Stored record"),
+                      systemImage: "doc.text.magnifyingglass")
+                    .font(.caption)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.tint)
+            .accessibilityIdentifier(
+                "CADVersionRecord-\(difference.section)-\(difference.identifier)")
+        }
+        .padding(.vertical, 2)
     }
 
     private func badge(_ text: String, color: Color) -> some View {
@@ -724,18 +894,99 @@ struct CADVersionsPanelView: View {
         busyAction = nil
     }
 
-    private func compare(_ version: CADNamedVersionSummary) async {
-        guard version.isUsable else { return }
+    private func compare(_ version: CADNamedVersionSummary, against: UUID? = nil) async {
+        guard version.isUsable, against != version.id else { return }
         busyAction = version.id.uuidString
         errorMessage = nil
         outcomeMessage = nil
         do {
-            comparison = try await document.compareNamedVersion(version.id)
+            comparison = try await document.compareNamedVersion(version.id, against: against)
+            compareAgainstID = against
+            compareSectionFilter = "all"
             selectedID = version.id
         } catch {
             errorMessage = error.localizedDescription
         }
         busyAction = nil
+    }
+
+    private func filteredDifferences(_ differences: [CADNamedVersionDifference]) -> [CADNamedVersionDifference] {
+        guard compareSectionFilter != "all" else { return differences }
+        return differences.filter { $0.section == compareSectionFilter }
+    }
+
+    private func changeTitle(_ change: String) -> String {
+        switch change {
+        case "added": return CADStudioText.text("新增", "Added")
+        case "removed": return CADStudioText.text("移除", "Removed")
+        case "modified": return CADStudioText.text("修改", "Modified")
+        default: return change.capitalized
+        }
+    }
+
+    private func requestRestore(_ version: CADNamedVersionSummary) {
+        pendingRestore = version
+        restorePreview = nil
+        restorePreviewLoading = true
+        Task { await loadRestorePreview(version) }
+    }
+
+    private func loadRestorePreview(_ version: CADNamedVersionSummary) async {
+        restorePreviewLoading = true
+        defer { restorePreviewLoading = false }
+        do {
+            let preview = try await document.previewNamedVersionRestore(version.id)
+            if selectedID == version.id || pendingRestore?.id == version.id {
+                restorePreview = preview
+            }
+        } catch {
+            if pendingRestore?.id == version.id {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func restoreConfirmationMessage(for version: CADNamedVersionSummary) -> String {
+        var lines: [String] = []
+        if let restorePreview, restorePreview.version.id == version.id {
+            lines.append(restorePreview.summaryText)
+            if restorePreview.alreadyCurrent {
+                lines.append(CADStudioText.text(
+                    "该版本与当前已提交设计一致，无需覆盖。",
+                    "This version already matches the current committed design."))
+            }
+            let target = restorePreview.targetReferences
+            lines.append(CADStudioText.format(
+                "目标版本引用检查：%@", "Target reference check: %@", target.summaryText))
+            if let first = target.issues.first {
+                lines.append("• \(first.message)")
+            }
+        } else if restorePreviewLoading {
+            lines.append(CADStudioText.text(
+                "正在检查目标版本的差异与装配引用…",
+                "Checking target differences and assembly references…"))
+        }
+        lines.append(FloeCADStrings.format(
+            "cad.versions.restore.message",
+            "The document will be restored in place from “%@” and a new branch checkpoint will be created. The current design is saved as a recovery version first. Undo history starts fresh; the recovery version is how you go back to the previous design.",
+            version.name))
+        return lines.joined(separator: "\n\n")
+    }
+
+    private func checkReferences(_ version: CADNamedVersionSummary) async {
+        referenceVersionID = version.id
+        referenceLoading = true
+        referenceReport = nil
+        errorMessage = nil
+        defer { referenceLoading = false }
+        do {
+            let report = try await document.inspectNamedVersionReferences(version.id)
+            if referenceVersionID == version.id {
+                referenceReport = report
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 
     private func restore(_ version: CADNamedVersionSummary) async {

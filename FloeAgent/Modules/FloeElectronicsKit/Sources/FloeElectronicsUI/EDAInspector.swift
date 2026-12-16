@@ -24,7 +24,11 @@ struct EDAInspector: View {
     @ViewBuilder private var content: some View {
         switch context {
         case .schematic(let sheetID):
-            if let placement = session.project.sheets.first(where: { $0.id == sheetID })?.symbols.first(where: { session.selection.objectIDs.contains($0.id) }),
+            if let sheet = session.project.sheets.first(where: { $0.id == sheetID }), session.selection.objectIDs.count > 1 {
+                let ids = sheet.symbols.filter { session.selection.objectIDs.contains($0.id) }.map(\.componentID)
+                EDBatchSelectionInspector(session: session, count: session.selection.objectIDs.count, componentIDs: ids)
+                    .id("batch-schematic-\(sheetID)")
+            } else if let placement = session.project.sheets.first(where: { $0.id == sheetID })?.symbols.first(where: { session.selection.objectIDs.contains($0.id) }),
                let component = session.project.components.first(where: { $0.id == placement.componentID }) {
                 EDComponentProperties(session: session, sheetID: sheetID, placement: placement, component: component, onReplaceLibrary: onReplaceLibrary).id(placement.id)
             } else if let value=EDBusInspectorSelection.read(session.project,sheetID:sheetID,objectIDs:session.selection.objectIDs) {
@@ -39,7 +43,11 @@ struct EDAInspector: View {
             }
         case .board(let boardID):
             if let board = session.project.boards.first(where: { $0.id == boardID }) {
-                if let item = board.footprints.first(where: { session.selection.objectIDs.contains($0.id) }) {
+                if session.selection.objectIDs.count > 1 {
+                    let ids = board.footprints.filter { session.selection.objectIDs.contains($0.id) }.compactMap(\.componentID)
+                    EDBatchSelectionInspector(session: session, count: session.selection.objectIDs.count, componentIDs: ids)
+                        .id("batch-board-\(boardID)")
+                } else if let item = board.footprints.first(where: { session.selection.objectIDs.contains($0.id) }) {
                     EDFootprintProperties(session: session, boardID: boardID, value: item).id(item.id)
                 } else if let item = board.tracks.first(where: { session.selection.objectIDs.contains($0.id) }) {
                     EDTrackProperties(session: session, boardID: boardID, value: item).id(item.id)
@@ -335,6 +343,9 @@ private struct EDComponentProperties: View {
                         .frame(minWidth: 44, minHeight: 44).accessibilityLabel(edText("旋转 90°", "Rotate 90°"))
                 }
                 Toggle(edText("镜像", "Mirror"), isOn: value.placement.mirrored)
+                if let definition = session.project.footprints.first(where: { $0.id == component.footprintID }) {
+                    EDModelReferenceStatus(session: session, definition: definition)
+                }
                 DisclosureGroup(edText("精确位置与封装", "Position and footprint")) {
                     VStack(alignment: .leading, spacing: 12) {
                         EDInspectorPointFields(value.placement.position)
@@ -380,6 +391,9 @@ private struct EDFootprintProperties: View {
                     Text(edText("正面", "Front")).tag("F.Cu"); Text(edText("背面", "Back")).tag("B.Cu")
                 }.pickerStyle(.segmented).disabled(draft.wrappedValue.locked)
                 Toggle(edText("锁定", "Locked"), isOn: draft.locked)
+                if let definition = session.project.footprints.first(where: { $0.id == value.definitionID }) {
+                    EDModelReferenceStatus(session: session, definition: definition)
+                }
                 DisclosureGroup(edText("精确位置", "Position")) { EDInspectorPointFields(draft.position).padding(.top, 8).disabled(draft.wrappedValue.locked) }
             }
     }
@@ -706,6 +720,112 @@ private struct EDGraphicsEditor:View {
                 Button(role:.destructive){change{g,l in try EDAGraphicEditing.remove(at:index,graphics:&g,layers:&l)}}label:{Image(systemName:"trash")}.accessibilityLabel(edText("删除图形","Delete graphic"))
             }.buttonStyle(.borderless)
         }
+    }
+}
+
+private struct EDBatchSelectionInspector: View {
+    let session: EDWorkbenchSession
+    let count: Int
+    let componentIDs: [UUID]
+    @State private var showingBatch = false
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text(edText("已选择 \(count) 个对象", "\(count) objects selected")).font(.headline)
+                if componentIDs.isEmpty {
+                    Text(edText("所选对象中没有可替换的元件。", "No replaceable components in this selection."))
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text(edText("包含 \(componentIDs.count) 个关联元件。批量替换会逐项核对引脚位置、焊盘差异和锁定状态，并作为一次修改保存。",
+                                "\(componentIDs.count) linked components. Batch replacement checks every pin layout, pad difference and lock, then saves as one edit."))
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button { showingBatch = true } label: {
+                        Label(edText("批量替换所选元件…", "Replace selected parts…"), systemImage: "arrow.triangle.2.circlepath")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }.buttonStyle(.borderedProminent).disabled(session.library == nil || session.isClosed)
+                        .accessibilityIdentifier("eda.inspector.batchReplace")
+                }
+            }.padding(12)
+        }
+        .sheet(isPresented: $showingBatch) {
+            NavigationStack {
+                EDAProductionReviewView(session: session, initialComponentIDs: componentIDs)
+                    .navigationTitle(edText("批量替换与复核", "Batch replace & review"))
+                    .edInlineBatchTitle()
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button(edText("完成", "Done")) { showingBatch = false } } }
+            }
+        }
+    }
+}
+
+private struct EDModelReferenceStatus: View {
+    let session: EDWorkbenchSession
+    let definition: EDAFootprintDefinition
+    @State private var report: EDAProjectAssetReport?
+    @State private var repairing: String?
+    @State private var repairMessage: String?
+    var body: some View {
+        if let references = definition.modelReferences, !references.isEmpty {
+            DisclosureGroup(edText("三维模型与离线状态", "3D models & offline status")) {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(references) { reference in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(reference.fileName).font(.caption.weight(.medium)).lineLimit(1)
+                                Text(stateLabel(reference)).font(.caption2).foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 4)
+                            if session.modelRepairHandler != nil {
+                                Button(edText("修复", "Repair")) { repair(reference) }
+                                    .controlSize(.small).frame(minHeight: 44)
+                                    .disabled(repairing != nil)
+                            }
+                        }
+                    }
+                    if let repairMessage { Text(repairMessage).font(.caption2).foregroundStyle(.secondary) }
+                }.padding(.top, 6)
+            }
+            .task(id: session.revision) { await refresh() }
+        }
+    }
+    private func stateLabel(_ reference: EDAFootprintModelReference) -> String {
+        guard let item = report?.assets.first(where: { $0.modelID == reference.modelID && $0.fileName == reference.fileName }) else {
+            return edText("正在检查…", "Checking…")
+        }
+        switch item.state {
+        case "embeddedAndCached": return edText("已嵌入并缓存", "Embedded & cached")
+        case "embedded": return edText("已嵌入文件", "Embedded in file")
+        case "cached": return edText("已缓存（导出时嵌入）", "Cached (embedded on export)")
+        case "unverified": return edText("未固定校验值", "Unpinned reference")
+        default: return edText("未离线就绪", "Not ready offline")
+        }
+    }
+    private func refresh() async {
+        report = await session.assetInspector?(session.project)
+    }
+    private func repair(_ reference: EDAFootprintModelReference) {
+        guard let handler = session.modelRepairHandler else { return }
+        repairing = reference.renderKey; repairMessage = nil
+        Task { @MainActor in
+            defer { repairing = nil }
+            do {
+                try await handler(reference)
+                await refresh()
+                repairMessage = edText("模型校验已更新。", "Model verification updated.")
+            } catch {
+                repairMessage = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+            }
+        }
+    }
+}
+
+private extension View {
+    @ViewBuilder func edInlineBatchTitle() -> some View {
+#if canImport(UIKit)
+        navigationBarTitleDisplayMode(.inline)
+#else
+        self
+#endif
     }
 }
 

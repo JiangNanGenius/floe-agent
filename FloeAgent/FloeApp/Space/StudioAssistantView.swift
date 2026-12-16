@@ -183,6 +183,9 @@ private struct StudioAssistantSession: View {
                 HStack {
                     quoteActions
                     Spacer()
+                    StudioBriefButton(document: document, conversationID: conversationID)
+                        .id(conversationID)
+                        .disabled(restarting)
                     Menu {
                         Button("notes.assistant.restart", systemImage: "arrow.counterclockwise") {
                             Task { await restart(conversationID) }
@@ -251,6 +254,102 @@ private struct StudioAssistantSession: View {
             conversationID = id
         } catch is CancellationError { }
         catch { diagnostic = error.localizedDescription }
+    }
+}
+
+/// Keep the conversation usable before the optional local snapshot is ready.
+/// Existing conversations only request metadata when the user opens the sheet.
+private struct StudioBriefButton: View {
+    let document: StudioAssistantDocument
+    let conversationID: UUID
+    @EnvironmentObject private var environment: AppEnvironment
+    @State private var opening: StudioAssistantProjectBrief?
+    @State private var showing = false
+    @State private var current: StudioAssistantProjectBrief?
+    @State private var refreshing = false
+    @State private var requestID = UUID()
+
+    private var title: String { IDELanguageRunText.t("工程概览", "Project overview") }
+    var body: some View {
+        Button { current = nil; showing = true } label: {
+            ViewThatFits(in: .horizontal) {
+                if let opening {
+                    Label(opening.compact, systemImage: "list.bullet.rectangle")
+                        .font(.subheadline).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                }
+                Image(systemName: "list.bullet.rectangle")
+            }
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(title)
+        .accessibilityValue(opening?.compact ?? "")
+        .accessibilityIdentifier("studio.assistant.brief")
+        .task {
+            guard let recent = try? await environment.runStore.recentRuns(conversationID: conversationID, limit: 1),
+                  recent.isEmpty, let value = try? await environment.studioCoordinator.projectBrief(
+                    for: document, conversationID: conversationID), !Task.isCancelled else { return }
+            opening = value
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .floeStudioDocumentDidChange)) { note in
+            guard (note.object as? UUID) == document.id else { return }
+            opening = nil
+            current = nil
+            if showing { requestID = UUID() }
+        }
+        .sheet(isPresented: $showing) {
+            NavigationStack {
+                Group {
+                    if let current {
+                        List {
+                            Section(IDELanguageRunText.t("项目结构", "Project structure")) {
+                                ForEach(current.rows, id: \.self) { field in
+                                    LabeledContent(field.title, value: current.formatted(field))
+                                }
+                            }
+                            if !current.attention.isEmpty {
+                                Section(IDELanguageRunText.t("需要关注", "Needs attention")) {
+                                    ForEach(current.attention, id: \.self) { item in
+                                        Label(item.title, systemImage: "exclamationmark.circle")
+                                    }
+                                }
+                            }
+                            Text(IDELanguageRunText.t("概览在本机生成，打开时不会向模型发送请求。",
+                                "Generated locally. Opening this overview does not contact a model."))
+                                .font(.footnote).foregroundStyle(.secondary).listRowBackground(Color.clear)
+                        }
+                    } else if refreshing { ProgressView() }
+                    else {
+                        ContentUnavailableView(IDELanguageRunText.t("暂时无法显示概览", "Overview unavailable"),
+                            systemImage: "doc.text.magnifyingglass",
+                            description: Text(IDELanguageRunText.t("请保存工程后刷新。大型工程可直接在编辑器中查看。",
+                                "Save the project and refresh. Large projects can be reviewed in the editor.")))
+                    }
+                }
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(IDELanguageRunText.t("刷新", "Refresh"), systemImage: "arrow.clockwise") {
+                            requestID = UUID()
+                        }.disabled(refreshing)
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(IDELanguageRunText.t("完成", "Done")) { showing = false }
+                    }
+                }
+                .task(id: requestID) {
+                    refreshing = true
+                    current = nil
+                    let value = try? await environment.studioCoordinator.projectBrief(
+                        for: document, conversationID: conversationID, refresh: true)
+                    guard !Task.isCancelled else { return }
+                    current = value
+                    refreshing = false
+                }
+            }
+            .presentationDetents([.medium, .large])
+        }
     }
 }
 

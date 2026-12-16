@@ -67,35 +67,47 @@ public enum CanvasPageDrawer {
             drawConnectionDecorations(connection, source: source.node, target: target.node, appearance: appearance, in: context)
         }
 
-        // Freehand strokes (eraser strokes repaint the background).
-        for stroke in page.strokes {
-            guard stroke.points.count > 1 else { continue }
-            let path = CGMutablePath()
-            path.move(to: CGPoint(x: stroke.points[0].x, y: stroke.points[0].y))
-            for point in stroke.points.dropFirst() {
-                guard CanvasExchangeGeometry.isUsableCoordinate(point.x), CanvasExchangeGeometry.isUsableCoordinate(point.y) else { continue }
-                path.addLine(to: CGPoint(x: point.x, y: point.y))
-            }
+        // Freehand strokes (eraser strokes repaint the background). Scoped
+        // exports clip ink to the region/selection so off-scope ink never leaks.
+        let scopedStrokes = CanvasScopedInk.strokes(page.strokes, intersecting: layout.inkClip)
+        if !scopedStrokes.isEmpty {
             context.saveGState()
-            context.setLineWidth(CGFloat(stroke.width))
-            context.setLineCap(.round)
-            context.setLineJoin(.round)
-            if stroke.isEraser {
-                context.setStrokeColor(background)
-                context.setBlendMode(.copy)
-            } else {
-                context.setStrokeColor(CanvasPageRenderer.color(stroke.color, fallback: "text", appearance: appearance))
+            if let clip = layout.inkClip {
+                context.clip(to: CGRect(x: clip.minX, y: clip.minY, width: clip.size.width, height: clip.size.height))
             }
-            context.addPath(path)
-            context.strokePath()
+            for stroke in scopedStrokes {
+                guard stroke.points.count > 1 else { continue }
+                let path = CGMutablePath()
+                path.move(to: CGPoint(x: stroke.points[0].x, y: stroke.points[0].y))
+                for point in stroke.points.dropFirst() {
+                    guard CanvasExchangeGeometry.isUsableCoordinate(point.x), CanvasExchangeGeometry.isUsableCoordinate(point.y) else { continue }
+                    path.addLine(to: CGPoint(x: point.x, y: point.y))
+                }
+                context.saveGState()
+                context.setLineWidth(CGFloat(stroke.width))
+                context.setLineCap(.round)
+                context.setLineJoin(.round)
+                if stroke.isEraser {
+                    context.setStrokeColor(background)
+                    context.setBlendMode(.copy)
+                } else {
+                    context.setStrokeColor(CanvasPageRenderer.color(stroke.color, fallback: "text", appearance: appearance))
+                }
+                context.addPath(path)
+                context.strokePath()
+                context.restoreGState()
+            }
             context.restoreGState()
         }
 
         // Page-native PKDrawing ink (pressure/style preserved), world-space.
-        if let data = CanvasExchangePencilSupport.drawingData(of: page) {
+        if let data = CanvasScopedInk.pencilData(CanvasExchangePencilSupport.drawingData(of: page), intersecting: layout.inkClip) {
             do {
                 if let (image, rect) = try DiagramNativeInk.image(data) {
                     context.saveGState()
+                    if let clip = layout.inkClip {
+                        context.clip(to: CGRect(x: clip.minX, y: clip.minY, width: clip.size.width, height: clip.size.height))
+                    }
                     context.translateBy(x: rect.x, y: rect.maxY)
                     context.scaleBy(x: 1, y: -1)
                     context.draw(image, in: CGRect(x: 0, y: 0, width: rect.width, height: rect.height))

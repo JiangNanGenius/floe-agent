@@ -359,6 +359,8 @@ final class OfficeFileSession: ObservableObject {
     /// True while a committed batch can still be reverted: the file SHA is the
     /// batch's committed SHA and no later edit/commit happened.
     @Published private(set) var canRevertLastEngineBatch = false
+    /// Identity of the armed in-memory revert batch, when one exists.
+    var engineBatchID: String? { engineBatchJournalID }
     /// Set when a failed command batch could not be proven restored; the
     /// working copy is quarantined and manual save refuses until the document
     /// is reloaded from the committed bytes or the edits are discarded.
@@ -2817,6 +2819,160 @@ final class OfficeFileSession: ObservableObject {
         canRevertLastEngineBatch = false
     }
 
+    struct OfficeStructuredApplyResult {
+        var sha256: String
+        var baseSHA256: String
+        var verifiedFields: Int
+        var batchID: String
+    }
+
+    /// Applies a validated set of visible text/cell field updates to the
+    /// original through this mounted editable session. Unlike UNO selection
+    /// commands, the staged OOXML package is rewritten and reopened BEFORE
+    /// commit, the pre-edit bytes are journaled for exact CAS undo, and the
+    /// mounted controller reloads onto the committed original afterwards.
+    func applyStructuredFieldUpdates(_ updates: [String: String],
+                                     projectID: UUID,
+                                     projectDirectory: URL,
+                                     expectedSHA256: String,
+                                     batchID: String? = nil) async throws -> OfficeStructuredApplyResult {
+        #if canImport(FloeOfficeNative)
+        try StudioOfficeFieldDiff.validate(updates)
+        guard commandReady, !readOnly, let workspace, let session, let controller else {
+            throw FloeError.validationFailed(OfficeInkText.t(
+                "文档尚未进入可编辑状态，无法应用原件修改。",
+                "The document is not ready for original edits (preview, read-only or still opening)."))
+        }
+        guard !operating else {
+            throw FloeError.validationFailed(OfficeInkText.t(
+                "另一个文档操作正在进行，请完成后再试。",
+                "Another document operation is in progress; retry when it finishes."))
+        }
+        operating = true
+        phase = .saving
+        error = nil
+        defer { phase = runtimeFailed || self.controller == nil ? .failed : .ready; finishOperation() }
+        guard !(await hasLocalEditsToProtect()), !(await hasActivePenContact()) else {
+            throw FloeError.validationFailed(OfficeInkText.t(
+                "编辑器有未保存的修改或正在书写，请先保存或完成后再试。",
+                "The editor has unsaved changes or an active pen stroke; save or finish first."))
+        }
+        let canonicalExpected = expectedSHA256.lowercased()
+        guard try FloeDigest.sha256Hex(ofFileAt: session.originalURL).lowercased() == canonicalExpected,
+              try FloeDigest.sha256Hex(ofFileAt: session.workingURL).lowercased() == canonicalExpected else {
+            throw OfficeDocumentError.revisionConflict
+        }
+        try await workspace.verifyCommittedOriginal(session)
+        guard let native = controller as? FloeOfficeNativeViewController else { throw CocoaError(.featureUnsupported) }
+        native.view.isUserInteractionEnabled = false
+        defer { native.view.isUserInteractionEnabled = true }
+
+        let journalBatchID = (batchID ?? UUID().uuidString).lowercased()
+        let before = try OfficeOutputSnapshot.capture(url: session.originalURL)
+        guard before.sha256.lowercased() == canonicalExpected else { throw OfficeDocumentError.revisionConflict }
+        let preview = try StudioOfficeFieldDiff.make(projectID: projectID, file: session.originalURL, updates: updates)
+
+        let snapshotDirectory = session.workingURL.deletingLastPathComponent()
+            .appendingPathComponent("batch-snapshots", isDirectory: true)
+        let snapshotURL = snapshotDirectory
+            .appendingPathComponent("\(journalBatchID).\(session.workingURL.pathExtension)")
+        do {
+            try FileManager.default.createDirectory(at: snapshotDirectory, withIntermediateDirectories: true)
+            try? FileManager.default.removeItem(at: snapshotURL)
+            try FileManager.default.copyItem(at: session.originalURL, to: snapshotURL)
+            guard try FloeDigest.sha256Hex(ofFileAt: snapshotURL).lowercased() == canonicalExpected else {
+                throw OfficeDocumentError.revisionConflict
+            }
+            _ = try StudioOfficeHistoryStore.stageSnapshot(
+                projectDirectory: projectDirectory, batchID: journalBatchID,
+                fileExtension: session.originalURL.pathExtension,
+                sourceURL: session.originalURL, expectedBaseSHA: canonicalExpected)
+        } catch {
+            try? FileManager.default.removeItem(at: snapshotURL)
+            throw error
+        }
+
+        let staged = session.workingURL.deletingLastPathComponent()
+            .appendingPathComponent(".floe-fields-\(UUID().uuidString).\(session.workingURL.pathExtension)")
+        defer { try? FileManager.default.removeItem(at: staged) }
+        let committedSHA: String
+        do {
+            _ = try OfficeDocumentService.update(sourceURL: session.originalURL, outputURL: staged,
+                updates: updates, expectedSHA256: canonicalExpected, allowsWorkbookCellCreation: true)
+            let after = try StudioOfficeFieldDiff.verify(staged: staged, before: before, updates: updates)
+            committedSHA = after.sha256.lowercased()
+            guard committedSHA != canonicalExpected else { throw PersonalContentError.changedDocument }
+        } catch {
+            try? FileManager.default.removeItem(at: snapshotURL)
+            throw error
+        }
+
+        let prepared = OfficeCommittedBatchJournal.Entry(
+            batchID: journalBatchID,
+            documentID: liveDocumentID ?? session.originalURL.lastPathComponent,
+            workspacePath: liveWorkspaceRoot?.path,
+            operationID: journalBatchID,
+            expectedSHA256: committedSHA,
+            snapshotPath: snapshotURL.path,
+            snapshotSHA256: canonicalExpected,
+            commands: ["studio.office.fields"],
+            preparedAt: Date(), committedAt: nil, note: nil)
+        do {
+            try OfficeCommittedBatchJournal.shared.prepare(prepared)
+        } catch {
+            try? FileManager.default.removeItem(at: snapshotURL)
+            throw FloeError.storageCorrupted(
+                "The field batch could not be journaled before the commit, so it was not applied: \(error.localizedDescription)")
+        }
+        do {
+            let swap = session.workingURL.deletingLastPathComponent()
+                .appendingPathComponent(".floe-fields-swap-\(UUID().uuidString).\(session.workingURL.pathExtension)")
+            defer { try? FileManager.default.removeItem(at: swap) }
+            try FileManager.default.copyItem(at: staged, to: swap)
+            _ = try FileManager.default.replaceItemAt(session.workingURL, withItemAt: swap)
+            try await workspace.save(session)
+        } catch {
+            _ = await restoreFailedEngineBatch(session: session, baseline: before)
+            try? OfficeCommittedBatchJournal.shared.remove(batchID: journalBatchID)
+            try? FileManager.default.removeItem(at: snapshotURL)
+            throw error
+        }
+        try? OfficeCommittedBatchJournal.shared.complete(batchID: journalBatchID)
+        try? StudioOfficeHistoryStore.commit(
+            projectDirectory: projectDirectory, batchID: journalBatchID,
+            fileExtension: session.originalURL.pathExtension,
+            baseRevision: canonicalExpected, committedRevision: committedSHA,
+            fieldCount: preview.changes.count)
+        if let previous = engineBatchSnapshotURL, previous != snapshotURL {
+            try? FileManager.default.removeItem(at: previous)
+        }
+        engineBatchSnapshotURL = snapshotURL
+        engineBatchCommittedSHA = committedSHA
+        engineBatchJournalID = journalBatchID
+        canRevertLastEngineBatch = true
+        hasUncommittedChanges = false
+        await OfficeExplicitSaveBridge.didCommit(controller: native)
+        onCommitted?()
+        recordStage("engine.fields.ok", ["count": "\(preview.changes.count)"])
+        // The commit is already durable. Reload the visible engine onto the new
+        // original; a reload failure must never misreport the durable commit as
+        // lost, and the exact CAS undo point stays armed either way.
+        do {
+            try await replaceWithExternalVersion(url: session.originalURL, readOnly: false)
+        } catch {
+            recordStage("engine.fields.reloadFailed", ["domain": (error as NSError).domain])
+        }
+        engineBatchSnapshotURL = snapshotURL
+        engineBatchCommittedSHA = committedSHA
+        engineBatchJournalID = journalBatchID
+        canRevertLastEngineBatch = true
+        return OfficeStructuredApplyResult(sha256: committedSHA, baseSHA256: canonicalExpected,
+                                           verifiedFields: preview.changes.count, batchID: journalBatchID)
+        #else
+        throw CocoaError(.featureUnsupported)
+        #endif
+    }
+
     /// Restores after a failed engine batch. The original was never committed
     /// on this path, so the validated recovery is: verify the original still
     /// has the pre-batch bytes, then rebuild the working copy from it. If the
@@ -2853,7 +3009,7 @@ final class OfficeFileSession: ObservableObject {
     /// unless the file still has the batch's exact committed SHA and the live
     /// editor has no unsaved edits.
     @discardableResult
-    func revertLastEngineBatch() async -> Bool {
+    func revertLastEngineBatch(expectedSHA256: String? = nil) async -> Bool {
         #if canImport(FloeOfficeNative)
         guard !operating, let workspace, let session, let controller,
               controller is FloeOfficeNativeViewController else { return false }
@@ -2873,6 +3029,12 @@ final class OfficeFileSession: ObservableObject {
         guard let resolved else { return false }
         let snapshotURL = resolved.snapshot
         let committedSHA = resolved.committedSHA
+        if let expectedSHA256, expectedSHA256.lowercased() != committedSHA.lowercased() {
+            error = OfficeInkText.t(
+                "文档已变化，未撤销该修改。",
+                "The document changed; the edit was not reverted.")
+            return false
+        }
         operating = true
         phase = .saving
         error = nil
@@ -2905,6 +3067,8 @@ final class OfficeFileSession: ObservableObject {
             try? FileManager.default.removeItem(at: snapshotURL)
             clearEngineBatchSnapshot()
             try? await replaceWithExternalVersion(url: session.originalURL, readOnly: false)
+            hasUncommittedChanges = false
+            onCommitted?()
             recordStage("engine.batch.reverted")
             return true
         } catch {
@@ -5184,6 +5348,13 @@ struct OfficeDocumentEditorView: View {
             // share remain — those download truthfully to local files.
             if !session.isRemoteSnapshot {
                 Button("workspace.office_document_editor_view.save_and_return") { Task { await saveAndDismiss() } }
+            }
+            if session.canRevertLastEngineBatch {
+                Button(OfficeInkText.t("撤销上次助手修改", "Undo last assistant edit"),
+                       systemImage: "arrow.uturn.backward") {
+                    Task { _ = await session.revertLastEngineBatch() }
+                }
+                .accessibilityIdentifier("office.editor.revertBatch")
             }
             if !session.exportFormats.isEmpty {
                 Menu("workspace.office_document_editor_view.export_format", systemImage: "square.and.arrow.up") {

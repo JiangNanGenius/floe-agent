@@ -7,6 +7,10 @@ public enum MusicEditOp: Sendable, Hashable, Codable {
     case saveTimbre(MusicTimbre)
     case removeTimbre(String)
     case insertAsset(MusicAsset)
+    /// Rebinds an asset slot to a freshly staged immutable source revision.
+    /// Pair with `updateClip` in the same batch when the new source duration
+    /// or asset ID changes; the old blob is never overwritten in place.
+    case replaceAsset(expected: MusicAsset, replacement: MusicAsset)
     case insertTrack(MusicTrack)
     case removeTrack(MusicTrackID)
     case renameTrack(MusicTrackID, String)
@@ -61,6 +65,31 @@ extension MusicDocument {
                 throw MusicError.invalidAsset(reason: "duplicate asset id \(asset.id)")
             }
             assets.append(asset)
+        case .replaceAsset(let expected, let replacement):
+            guard let index = assets.firstIndex(where: { $0.id == expected.id }) else {
+                throw MusicError.invalidAsset(reason: "unknown asset \(expected.id)")
+            }
+            guard assets[index] == expected else {
+                throw MusicError.invalidAsset(reason: "asset \(expected.id) changed since it was read")
+            }
+            guard replacement.id != expected.id, !assets.contains(where: { $0.id == replacement.id }) else {
+                throw MusicError.invalidAsset(reason: "replacement asset must use a fresh id")
+            }
+            guard (replacement.kind == .midiFile) == (expected.kind == .midiFile) else {
+                throw MusicError.invalidAsset(reason: "replacement asset kind cannot change between audio and MIDI")
+            }
+            guard replacement.sourceRevision > expected.sourceRevision else {
+                throw MusicError.invalidAsset(reason: "replacement asset must advance sourceRevision")
+            }
+            let requiredSamples = tracks.flatMap(\.clips).compactMap { clip -> Int64? in
+                guard case .audio(let payload) = clip.body, payload.assetID == expected.id else { return nil }
+                let (end, overflow) = payload.trimStartSamples.addingReportingOverflow(payload.durationSamples)
+                return overflow ? Int64.max : end
+            }.max() ?? 0
+            if replacement.durationSamples.value > 0, replacement.durationSamples.value < requiredSamples {
+                throw MusicError.invalidAsset(reason: "replacement asset is shorter than a referencing clip")
+            }
+            assets[index] = replacement
         case .insertTrack(let track):
             guard !tracks.contains(where: { $0.id == track.id }) else {
                 throw MusicError.invalidTrack(reason: "duplicate track id \(track.id)")

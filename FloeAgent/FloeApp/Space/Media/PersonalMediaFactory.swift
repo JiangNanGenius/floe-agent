@@ -72,7 +72,11 @@ struct PersonalMediaEditorView: View {
     @State private var diagnostic: String?
     var body: some View {
         Group {
-            if let session { MediaV2Workspace(session: session, onAssistant: onAssistant) }
+            if let session {
+                MediaV2WorkbenchChrome(session: session) {
+                    MediaV2Workspace(session: session, onAssistant: onAssistant)
+                }
+            }
             else if let diagnostic {
                 ContentUnavailableView { Label(WorkbenchText.t("无法打开", "Unable to open"), systemImage: "exclamationmark.triangle") }
                     description: { Text(diagnostic) } actions: { Button(WorkbenchText.t("重试", "Retry")) { Task { await load() } } }

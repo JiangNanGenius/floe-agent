@@ -27,6 +27,8 @@ struct BuildingProjectWorkspaceView: View {
     @State private var assistant: StudioAssistantDocument?
     @State private var assistantError: String?
     @State private var openedAssistantOnLoad = false
+    @State private var mountedContext: BuildingEditorToolContext?
+    @State private var showingFloorsAndQuantities = false
 
     private struct DeliveryPreview: Identifiable {
         let url: URL
@@ -42,11 +44,14 @@ struct BuildingProjectWorkspaceView: View {
                                         openAssistant(context)
                                     },
                                     projectDidMount: { context in
+                                        mountedContext = context
                                         guard opensAssistantOnLoad, !openedAssistantOnLoad else { return }
                                         openedAssistantOnLoad = true
                                         openAssistant(context)
                                     },
                                     beforeDeparture: { _ in
+                                        showingFloorsAndQuantities = false
+                                        mountedContext = nil
                                         if let mount = buildingMount {
                                             try await environment.studioCoordinator.retireBuildingAssistant(mount).value
                                             buildingMount = nil
@@ -67,8 +72,24 @@ struct BuildingProjectWorkspaceView: View {
                                   importingNativeDocument: importingNativeDocument,
                                   spaceRecordID: spaceRecordID)
             .interactiveDismissDisabled(true)
+            .toolbar {
+                if mountedContext != nil {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { showingFloorsAndQuantities = true } label: {
+                            Label(IDELanguageRunText.t("楼层与数量", "Floors & quantities"), systemImage: "building.2.crop.circle")
+                                .frame(minHeight: 44)
+                        }
+                        .accessibilityIdentifier("building.floorsAndQuantities.open")
+                    }
+                }
+            }
+            .sheet(isPresented: $showingFloorsAndQuantities) {
+                if let mountedContext { BuildingFloorQuantitySheet(context: mountedContext) }
+            }
             .onChange(of: finished) { _, value in if value { onFinished() } }
             .onDisappear {
+                showingFloorsAndQuantities = false
+                mountedContext = nil
                 if let mount = buildingMount {
                     let studio = environment.studioCoordinator
                     let stop = studio.retireBuildingAssistant(mount)

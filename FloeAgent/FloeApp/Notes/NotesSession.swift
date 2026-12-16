@@ -230,10 +230,18 @@ final class NotesSession {
 
     func reload() async throws {
         guard let store else { return }
-        documents = try await store.documents(includeTrash: true)
-        editConflicts = try await store.conflictReviews()
-        notebooks = try await store.notebooks()
-        recentDocumentIDs = try await store.recentDocuments().map(\.id)
+        // A previous tab's reload can be suspended while a newly created
+        // notebook is opened. Never prune the new tab with the old snapshot.
+        let navigation = navigationGeneration
+        let conflicts = try await store.conflictReviews()
+        let foldersSnapshot = try await store.notebooks()
+        let recent = try await store.recentDocuments().map(\.id)
+        let snapshot = try await store.documents(includeTrash: true)
+        guard navigation == navigationGeneration, self.store === store else { return }
+        editConflicts = conflicts
+        notebooks = foldersSnapshot
+        recentDocumentIDs = recent
+        documents = snapshot
         startOfficeIndexing()
         let recovery = try inkRecoveryRoot()
         let folders = (try? FileManager.default.contentsOfDirectory(at: recovery, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
@@ -248,6 +256,7 @@ final class NotesSession {
         persistTabs()
         if let id = document?.id {
             let history = try await store.historyState(id)
+            guard document?.id == id, self.store === store else { return }
             canUndo = history.canUndo; canRedo = history.canRedo
         } else { canUndo = false; canRedo = false }
     }
@@ -345,15 +354,27 @@ final class NotesSession {
             }
             if let save = leaveGuards[current], !(await save()) { return false }
         }
-        let target = value.flatMap { selected in documents.first { $0.id == selected.id && $0.deletedAt == nil } }
-        if value != nil && target == nil { errorMessage = FloeL10n.l("notes.notes_session.this_document_was_deleted"); return false }
         do {
-            if let id = target?.id, let store { try await store.markOpened(id) }
+            // A new note or a restored reference can be selected before the
+            // library's change stream has refreshed the sidebar.
+            let target: NoteDocument?
+            if let value {
+                guard let store else { throw NoteError.resourceUnavailable }
+                let saved = try await store.document(value.id)
+                guard saved.deletedAt == nil else {
+                    errorMessage = FloeL10n.l("notes.notes_session.this_document_was_deleted")
+                    return false
+                }
+                try await store.markOpened(saved.id)
+                target = saved
+            } else {
+                target = nil
+            }
             guard document?.id == leavingID else { return false }
             document = target
             requestedPageID = nil
             try await reload()
-            return true
+            return document?.id == target?.id
         } catch { errorMessage = error.localizedDescription; return false }
     }
 
@@ -377,18 +398,88 @@ final class NotesSession {
         persistTabs()
     }
 
+    /// One-shot cross-page/cross-document reference navigation. Carries the
+    /// exact page, mind-map topic and page region, plus an honest notice when
+    /// the original page was deleted and relocated or opened at the document.
+    struct NoteSourceFocus: Equatable {
+        let documentID: UUID
+        let pageID: UUID?
+        let nodeID: UUID?
+        let region: NoteRect?
+        let notice: String?
+        let requestID: UUID
+    }
+    var sourceFocus: NoteSourceFocus?
+    private(set) var attachmentReport: NotesAttachmentIntegrity.Report?
+    private(set) var isCheckingAttachments = false
+
     @discardableResult
-    func openSource(_ source: NoteSourceReference) async -> Bool {
+    func openSource(_ source: NoteSourceReference, excerpt: String? = nil) async -> Bool {
         guard source.space == .notes, let store else { errorMessage = FloeL10n.l("notes.notes_session.this_reference_does_not_belong_to"); return false }
         do {
             let value = try await store.document(source.documentID)
             guard value.deletedAt == nil else { throw NoteError.invalidOperation(FloeL10n.l("notes.notes_session.the_cited_material_is_in_trash")) }
-            if let pageID = source.pageID, !value.pages.contains(where: { $0.id == pageID }) {
-                throw NoteError.invalidOperation(FloeL10n.l("notes.notes_session.the_cited_page_was_deleted_you"))
+            let resolution = NotesCrossPageReference.resolve(source, excerpt: excerpt, in: value)
+            let targetPage: UUID?
+            let targetNode: UUID?
+            let targetRegion: NoteRect?
+            let notice: String?
+            switch resolution {
+            case .exact(let pageID, _, let nodeID, let region):
+                targetPage = pageID; targetNode = nodeID; targetRegion = region; notice = nil
+            case .relocated(let pageID, let index):
+                targetPage = pageID; targetNode = nil; targetRegion = nil
+                notice = IDELanguageRunText.t("原页面已删除，已在第 \(index) 页找到引用内容。",
+                                              "The original page was deleted; the cited content was found on page \(index).")
+            case .documentOnly(let pageID):
+                targetPage = pageID; targetNode = nil; targetRegion = nil
+                notice = source.pageID != nil
+                    ? IDELanguageRunText.t("原页面已删除，已打开所在文档。", "The original page was deleted; opened its document.")
+                    : nil
             }
-            await select(value)
-            requestedPageID = source.pageID
+            if document?.id != value.id {
+                guard await select(value) else { return false }
+            }
+            requestedPageID = targetPage
+            sourceFocus = NoteSourceFocus(documentID: value.id, pageID: targetPage, nodeID: targetNode,
+                                          region: targetRegion, notice: notice, requestID: UUID())
             return document?.id == value.id
+        } catch { errorMessage = error.localizedDescription; return false }
+    }
+
+    func clearSourceFocus() { sourceFocus = nil }
+
+    /// Verifies every CAS attachment in the document from disk. Visible ink is
+    /// flushed first so the audit covers the latest saved page state.
+    func checkAttachments(documentID: UUID) async {
+        guard let store, !isCheckingAttachments else { return }
+        isCheckingAttachments = true
+        defer { isCheckingAttachments = false }
+        do {
+            try await flushForExternalAccess(documentID: documentID, store: store)
+            let current = try await store.document(documentID)
+            let report = try await NotesAttachmentIntegrity.audit(document: current, store: store)
+            guard !Task.isCancelled else { return }
+            attachmentReport = report
+        } catch { errorMessage = error.localizedDescription }
+    }
+
+    /// Restores an earlier snapshot as a new forward, undoable revision, then
+    /// navigates to the first affected location.
+    func restoreHistoryEntry(_ entry: NotesHistoryEntry) async -> Bool {
+        guard let store, document?.id == entry.documentID, pendingWrites == 0 else { return false }
+        pendingWrites += 1
+        defer { finishWrite() }
+        do {
+            let restored = try await NotesAssistantHistoryStore.shared.restore(
+                entryID: entry.id, documentID: entry.documentID,
+                expectedCurrentRevision: document?.revision ?? -1, store: store, session: self)
+            try await reload()
+            if let first = entry.changes.first {
+                _ = await openSource(NoteSourceReference(documentID: restored.id, revision: restored.revision,
+                                                         pageID: first.pageID, nodeID: first.nodeID))
+            }
+            return true
         } catch { errorMessage = error.localizedDescription; return false }
     }
 
@@ -457,7 +548,13 @@ final class NotesSession {
 
     private func commitPreservingConflict(_ batch: NoteEditBatch, base: NoteDocument) async throws -> NoteDocument {
         guard let store else { throw NoteError.resourceUnavailable }
-        do { return try await store.applyRebased(batch, base: base) }
+        do {
+            let saved = try await store.applyRebased(batch, base: base)
+            _ = try? await NotesAssistantHistoryStore.shared.record(
+                documentID: base.id, before: base, after: saved, title: batch.title,
+                author: .user, requestID: batch.requestID)
+            return saved
+        }
         catch NoteError.conflict {
             try await preserveEditConflict(batch, base: base)
             throw NoteError.invalidOperation(String(localized: "edit.conflict.notesPreserved"))

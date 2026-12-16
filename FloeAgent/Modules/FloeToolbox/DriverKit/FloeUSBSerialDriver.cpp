@@ -1,6 +1,7 @@
 #include "FloeUSBSerialDriver.h"
 #include "FloeUSBSerialUserClient.h"
 #include "USBSerialBackend.hpp"
+#include "Packaging/USBSerialInterfaces.hpp"
 #include "../Sources/FloeToolboxUSBWire/include/FloeUSBWire.h"
 #include <DriverKit/OSData.h>
 #include <USBDriverKit/IOUSBHostDevice.h>
@@ -42,6 +43,10 @@ kern_return_t IMPL(FloeUSBSerialDriver,Start) {
         size_t total=(uint16_t)configuration->wTotalLength;
         if (!floe_usb_find_endpoints(configuration,total,descriptor->bInterfaceNumber,descriptor->bAlternateSetting,&endpoints)) status=kIOReturnUnsupported;
         else if (interface->CopyDevice(&device)!=kIOReturnSuccess || !device || !(deviceDescriptor=device->CopyDeviceDescriptor())) status=kIOReturnNoDevice;
+        else if (!FloeUSBSerialInterfaces::supports(deviceDescriptor->idVendor, deviceDescriptor->idProduct,
+                    configuration->bConfigurationValue, descriptor->bInterfaceNumber,
+                    descriptor->bInterfaceClass, descriptor->bInterfaceSubClass, descriptor->bInterfaceProtocol))
+            status=kIOReturnUnsupported;
         else {
             FloeUSBDeviceInfo info={}; info.vendor=deviceDescriptor->idVendor; info.product=deviceDescriptor->idProduct;
             info.usbVersion=deviceDescriptor->bcdUSB; info.deviceVersion=deviceDescriptor->bcdDevice;

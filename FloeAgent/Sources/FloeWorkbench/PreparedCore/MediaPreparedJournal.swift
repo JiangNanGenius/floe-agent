@@ -322,6 +322,16 @@ public enum MediaPreparedEngine {
 
         let restoresCanvas=entry.changes.contains{$0.ref.kind == .canvas}
         let createdRefs = Set(entry.changes.filter { $0.before == nil }.map(\.ref))
+        // Grouping creates a parent and moves existing layers into it in the
+        // same journal entry. Only those exact moves are reversible here.
+        // Each moved layer still undergoes the state and lock checks below.
+        let reparented = Set(entry.changes.compactMap { change -> UUID? in
+            guard change.ref.kind == .layer,
+                  case .layer(let before)? = change.before, case .layer(let after)? = change.after,
+                  before.id == change.ref.id, after.id == change.ref.id, before.parentID != after.parentID
+            else { return nil }
+            return change.ref.id
+        })
         for change in entry.changes {
             let current = currentState(of: change.ref, in: document)
             switch (change.after, current) {
@@ -356,6 +366,7 @@ public enum MediaPreparedEngine {
                document.layers.contains(where: {
                    $0.parentID == layer.id
                        && !createdRefs.contains(MediaPreparedObjectRef(kind: .layer, id: $0.id))
+                       && !reparented.contains($0.id)
                }) {
                 throw MediaPreparedCoreError.conflict(
                     "group \(layer.id.uuidString) gained children after creation")
@@ -382,12 +393,37 @@ public enum MediaPreparedEngine {
         }
 
         var draft = document
+        // A move records its source index at the time of that operation.
+        // Reverse the structural edits before discarding the group's slot.
+        // Redo snapshots instead record absolute target positions.
+        let changes: [MediaPreparedObjectChange]
+        if reparented.isEmpty {
+            changes = entry.changes
+        } else {
+            let layers = entry.changes.filter { $0.ref.kind == .layer }
+            for change in layers.reversed() {
+                try restore(change, in: &draft)
+            }
+            if entry.redoChanges != nil {
+                let targets = layers.compactMap { change -> (Int, MediaPreparedLayer)? in
+                    guard let position = change.position, change.before != nil,
+                          let layer = draft.layer(change.ref.id) else { return nil }
+                    return (position, layer)
+                }
+                let ids = Set(targets.map { $0.1.id })
+                draft.layers.removeAll { ids.contains($0.id) }
+                for (index, layer) in targets.sorted(by: { $0.0 < $1.0 }) {
+                    draft.layers.insert(layer, at: min(max(index, 0), draft.layers.count))
+                }
+            }
+            changes = entry.changes.filter { $0.ref.kind != .layer }
+        }
         // Order restorations by dependency: remove creations newest-first
         // (clips before tracks, children before groups), apply updates, then
         // reinsert deletions oldest-first (parents/tracks before children).
-        let created = entry.changes.filter { $0.before == nil }
-        let updated = entry.changes.filter { $0.before != nil && $0.after != nil }
-        let deleted = entry.changes.filter { $0.after == nil }
+        let created = changes.filter { $0.before == nil }
+        let updated = changes.filter { $0.before != nil && $0.after != nil }
+        let deleted = changes.filter { $0.after == nil }
         for change in created.reversed() {
             try restore(change, in: &draft)
         }

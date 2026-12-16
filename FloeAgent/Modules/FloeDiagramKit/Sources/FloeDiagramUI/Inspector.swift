@@ -111,6 +111,7 @@ private struct ElementInspector: View {
                         if let excerpt = source.excerpt { Text(excerpt).font(.caption).foregroundStyle(.secondary).lineLimit(4) }
                     }
                     if model.callbacks.refreshSources != nil, !draft.sources.isEmpty { Button(DL("检查资料更新", "Check source updates")) { model.prepareSourceRefresh() } }
+                    DiagramInlineAttachmentIssues(model: model, elementID: node.id, connectionID: nil)
                 }
             } else {
                 Section(DL("主题样式", "Topic style")) {
@@ -194,6 +195,7 @@ private struct ConnectionInspector: View {
                 }.disabled(base == draft)
                 Button(DL("删除连线", "Delete connection"),role: .destructive) { model.removeSelection() }
             }
+            DiagramInlineAttachmentIssues(model: model, elementID: nil, connectionID: connection.id)
         }.onChange(of: connection) { _, latest in if base == draft { base = latest; draft = latest } }
     }
     private func anchorPicker(_ title: String,value: Binding<DiagramAnchorSide>) -> some View {
@@ -230,6 +232,7 @@ private struct PageInspector: View {
                 Button(DL("识别并替换对应笔迹", "Recognize and replace matching ink")) { model.promoteInk(keepOriginal: false) }.disabled(model.page.ink == nil)
                 Button(DL("识别笔迹文字", "Recognize ink text")) { model.recognizeInkText() }.disabled(model.page.ink == nil)
             }
+            DiagramAttachmentCheckSection(model: model)
             if model.callbacks.refreshSources != nil { Section { Button(DL("检查资料更新", "Check source updates")) { model.prepareSourceRefresh() } } }
         }
     }
@@ -254,12 +257,134 @@ private struct BatchInspector: View {
                 TextField(DL("添加标签", "Add tag"),text: $tag)
                 Button(DL("应用标签", "Apply tag")) { let value = tag; model.editSelection(DL("添加标签", "Add tag")) { if !$0.tags.contains(value) { $0.tags.append(value) } } }.disabled(tag.isEmpty)
             }
-            Section {
-                Button(DL("左对齐", "Align left")) { model.alignSelection() }; Button(DL("顶部对齐", "Align top")) { model.alignSelection(vertical: true) }
-                Button(DL("横向均匀分布", "Distribute horizontally")) { model.alignSelection(distribute: true) }; Button(DL("纵向均匀分布", "Distribute vertically")) { model.alignSelection(vertical: true,distribute: true) }
-                Button(DL("整理选区", "Arrange selection")) { model.arrangeSelection() }; Button(DL("转为任务", "Make tasks")) { model.makeTask() }
+            Section(DL("排列", "Arrange")) {
+                HStack(spacing: 4) {
+                    alignButton(DL("左对齐", "Align left"), "align.horizontal.left", .left)
+                    alignButton(DL("水平居中", "Align center X"), "align.horizontal.center", .centerX)
+                    alignButton(DL("右对齐", "Align right"), "align.horizontal.right", .right)
+                }
+                HStack(spacing: 4) {
+                    alignButton(DL("顶部对齐", "Align top"), "align.vertical.top", .top)
+                    alignButton(DL("垂直居中", "Align middle Y"), "align.vertical.center", .centerY)
+                    alignButton(DL("底部对齐", "Align bottom"), "align.vertical.bottom", .bottom)
+                }
+                Button(DL("横向等间距分布", "Distribute horizontally")) { model.distributeSelection(.horizontal) }
+                Button(DL("纵向等间距分布", "Distribute vertically")) { model.distributeSelection(.vertical) }
+                Button(DL("整理为网格", "Tidy as grid")) { model.tidySelection() }.accessibilityIdentifier("diagram.tidyGrid")
+                Button(DL("整理分支布局", "Arrange branch layout")) { model.arrangeSelection() }
+                Button(DL("转为任务", "Make tasks")) { model.makeTask() }
+            }
+            DiagramAttachmentCheckSection(model: model)
+        }
+    }
+    private func alignButton(_ title: String, _ symbol: String, _ alignment: DiagramSelectionArranger.Alignment) -> some View {
+        Button { model.alignSelection(alignment) } label: {
+            Label(title, systemImage: symbol).labelStyle(.iconOnly).frame(maxWidth: .infinity, minHeight: 36)
+        }
+        .buttonStyle(.bordered).accessibilityLabel(title)
+    }
+}
+
+/// Shows cached audit findings for the single open topic or connection.
+private struct DiagramInlineAttachmentIssues: View {
+    let model: DiagramEditorModel
+    let elementID: UUID?
+    let connectionID: UUID?
+    private var matches: [DiagramAttachmentIssue] {
+        (model.attachmentIssues ?? []).filter { issue in
+            if let elementID { return issue.elementID == elementID }
+            if let connectionID { return issue.connectionID == connectionID }
+            return false
+        }
+    }
+    var body: some View {
+        if !matches.isEmpty {
+            ForEach(matches) { issue in
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(DL(issue.title(chinese: true), issue.title(chinese: false)),
+                          systemImage: issue.severity == .error ? "xmark.circle" : "exclamationmark.triangle")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(issue.severity == .error ? Color.red : Color.orange)
+                    Text(DL(issue.explanation(chinese: true), issue.explanation(chinese: false)))
+                        .font(.caption2).foregroundStyle(.secondary)
+                    if issue.isAutoRepairable {
+                        Button(DL("修复此项", "Fix item")) { model.repairAttachmentIssues([issue]) }
+                            .font(.caption).buttonStyle(.bordered).controlSize(.small)
+                    }
+                }
             }
         }
+    }
+}
+
+/// Explicit link/attachment/endpoint audit shared by the page and batch inspectors.
+private struct DiagramAttachmentCheckSection: View {
+    let model: DiagramEditorModel
+    private var issues: [DiagramAttachmentIssue] { model.attachmentIssues ?? [] }
+    private var repairable: [DiagramAttachmentIssue] { issues.filter(\.isAutoRepairable) }
+    var body: some View {
+        Section {
+            if let current = model.attachmentIssues, current.isEmpty {
+                Label(DL("未发现链接或附件问题", "No link or attachment issues"), systemImage: "checkmark.circle")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            ForEach(issues.prefix(50)) { issue in
+                VStack(alignment: .leading, spacing: 6) {
+                    Button { Task { await model.revealAttachmentIssue(issue) } } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label(DL(issue.title(chinese: true), issue.title(chinese: false)),
+                                  systemImage: issue.severity == .error ? "xmark.circle" : "exclamationmark.triangle")
+                                .font(.callout.weight(.medium))
+                                .foregroundStyle(issue.severity == .error ? Color.red : Color.orange)
+                            Text(targetLabel(issue)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            Text(DL(issue.explanation(chinese: true), issue.explanation(chinese: false))).font(.caption2).foregroundStyle(.secondary)
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }.buttonStyle(.plain).accessibilityIdentifier("diagram.attachment.issue")
+                    if issue.isAutoRepairable {
+                        Button(DL("修复此项", "Fix item")) { model.repairAttachmentIssues([issue]) }
+                            .font(.caption).buttonStyle(.bordered).controlSize(.small)
+                    }
+                }.padding(.vertical, 2)
+            }
+            if issues.count > 50 {
+                Text(DL("还有 ", "And ")+"\(issues.count - 50)"+DL(" 项，请先修复或调整后再检查。", " more. Fix these or narrow the scope, then check again."))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Button {
+                Task { await model.checkAttachments() }
+            } label: {
+                HStack {
+                    Label(model.attachmentIssues == nil ? DL("检查连接与附件", "Check links & attachments") : DL("重新检查", "Check again"),
+                          systemImage: "checklist")
+                    if model.isCheckingAttachments { Spacer(); ProgressView().controlSize(.small) }
+                }
+            }
+            .disabled(model.isCheckingAttachments || model.isSaving)
+            .accessibilityIdentifier("diagram.checkAttachments")
+            if !repairable.isEmpty {
+                Button(DL("修复全部可修复项（", "Fix all repairable (")+"\(repairable.count)"+"）") {
+                    model.repairAttachmentIssues(repairable)
+                }.accessibilityIdentifier("diagram.repairAttachments")
+            }
+            if model.attachmentIssues != nil, !issues.isEmpty {
+                Text(DL("仅修复可安全清理的引用与拐点；缺少文件内容的附件需重新导入。", "Only stale references and waypoints are repaired. Attachments with missing bytes must be re-imported."))
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        } header: {
+            Text(DL("连接与附件检查", "Links & attachments"))
+        }
+    }
+    private func targetLabel(_ issue: DiagramAttachmentIssue) -> String {
+        var parts: [String] = []
+        if model.document.pages.count > 1, let page = model.document.page(issue.pageID) { parts.append(page.title) }
+        if let id = issue.elementID, let node = model.document.element(id) { parts.append(node.title) }
+        else if let id = issue.connectionID, let page = model.document.page(issue.pageID),
+                let edge = page.connections.first(where: { $0.id == id }) {
+            let from = page.elements.first { $0.id == edge.from }?.title ?? "?"
+            let to = page.elements.first { $0.id == edge.to }?.title ?? "?"
+            parts.append(edge.label.isEmpty ? "\(from) → \(to)" : edge.label)
+        }
+        return parts.joined(separator: " · ")
     }
 }
 private struct TaskInspector: View {

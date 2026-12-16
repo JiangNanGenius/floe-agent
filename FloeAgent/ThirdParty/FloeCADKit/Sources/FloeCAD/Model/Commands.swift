@@ -671,7 +671,7 @@ struct DisconnectSketchEndpointsCommand: DocumentCommand {
 /// amend-coalesces cleanly across drag frames — every frame re-applies the
 /// complete solved state, leaving no stale intermediate positions behind.
 struct UpdateSketchEntitiesCommand: DocumentCommand {
-    let title = "Move"
+    var title: String = "Move"
     let sketchID: SketchID
     let before: [SketchEntity]
     let after: [SketchEntity]

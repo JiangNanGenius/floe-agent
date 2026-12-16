@@ -4,7 +4,7 @@ import Testing
 
 /// Contract tests for the host-side launch line that SSHCommandService.runRouted
 /// generates for NEW disposable task containers, plus fidelity of the frozen
-/// shared-Skills wire fixtures the daemon (floe_remote_agent.py 1.5.0) emits.
+/// shared-Skills wire fixtures the daemon (floe_remote_agent.py 1.6.0) emits.
 /// Existing containers are never touched by this path, so the suite pins that
 /// the string only ever launches (`run`) and reports the mount truthfully.
 @Suite("Remote shared Skill container routing")

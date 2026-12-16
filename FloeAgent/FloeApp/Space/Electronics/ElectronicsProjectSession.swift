@@ -15,6 +15,7 @@ import FloeElectronicsUI
     let directory: URL
     let workbench: EDWorkbenchSession
     private let referencedModels: ElectronicsReferencedModels
+    private let embeddedAssets: [EDAProjectAsset]
     private var modelTask: Task<Void, Never>?
     private var modelKeys = Set<String>()
     private(set) var modelProgress: String?
@@ -29,7 +30,19 @@ import FloeElectronicsUI
             try FloeArtifactStore.root().appendingPathComponent("ElectronicsRemote", isDirectory: true)
         }
         referencedModels = ElectronicsReferencedModels(root: root)
+        embeddedAssets = ElectronicsProjectSnapshot.embeddedAssetsFromOriginal(directory: directory, projectID: id)
         workbench.board3DModelLoader = AppElectronicsBoard3DModelLoader(referencedModels: referencedModels, cacheRootProvider: root)
+        let retainedAssets = embeddedAssets
+        workbench.portableAssetLoader = { project in
+            try await ElectronicsProjectSnapshot.embeddedAssets(for: project, extraEmbedded: retainedAssets).assets
+        }
+        workbench.assetInspector = { project in
+            await ElectronicsProjectSnapshot.inspect(project: project, embedded: retainedAssets)
+        }
+        workbench.modelRepairHandler = { [weak self] reference in
+            try await ElectronicsProjectSnapshot.repair(reference: reference, embedded: retainedAssets)
+            await self?.prepareModels(retry: true)
+        }
         workbench.onSaved = { [weak self] _ in
             self?.schedulePublication()
             self?.prepareModels()
@@ -48,13 +61,16 @@ import FloeElectronicsUI
         modelProgress = nil
         modelRetry = false
         guard !pending.isEmpty else { return }
-        modelTask = Task { [weak self, referencedModels] in
+        modelTask = Task { [weak self, referencedModels, embeddedAssets] in
             var failures = 0
             for (i, reference) in pending.enumerated() {
                 guard !Task.isCancelled, self?.workbench.isClosed == false else { return }
                 self?.modelProgress = IDELanguageRunText.t("正在准备三维模型", "Preparing 3D models") + " \(i + 1)/\(pending.count)"
                 do { try await referencedModels.prepare(reference) }
-                catch { failures += 1 }
+                catch {
+                    do { try await ElectronicsProjectSnapshot.repair(reference: reference, embedded: embeddedAssets) }
+                    catch { failures += 1 }
+                }
             }
             guard !Task.isCancelled, self?.workbench.isClosed == false else { return }
             self?.modelRetry = failures > 0

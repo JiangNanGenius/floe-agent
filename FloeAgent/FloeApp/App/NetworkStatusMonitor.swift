@@ -3,6 +3,10 @@ import Foundation
 import Network
 import FloeCore
 
+extension Notification.Name {
+    static let floeNetworkDidReconnect = Notification.Name("org.floeagent.network.reconnected")
+}
+
 /// Process-wide reachability signal used only for routing decisions. Provider
 /// requests still own their transport errors; this monitor never claims that
 /// an individual endpoint is healthy merely because a network path exists.
@@ -17,8 +21,10 @@ final class NetworkStatusMonitor: @unchecked Sendable {
         monitor.pathUpdateHandler = { [weak self] path in
             guard let self else { return }
             self.lock.lock()
+            let recovered = self.status != .satisfied && path.status == .satisfied
             self.status = path.status
             self.lock.unlock()
+            if recovered { NotificationCenter.default.post(name: .floeNetworkDidReconnect, object: nil) }
             FloeLogger(category: .app).info(
                 "networkPathChanged status=\(String(describing: path.status)) expensive=\(path.isExpensive) constrained=\(path.isConstrained)"
             )

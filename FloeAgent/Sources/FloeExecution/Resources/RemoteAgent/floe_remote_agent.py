@@ -7,11 +7,12 @@ Jobs survive client disconnects and resume by id. Hard safety boundaries are
 enforced here instead of relying on model prompts.
 """
 import base64, fcntl, hashlib, hmac, ipaddress, json, os, pathlib, re, secrets, signal, socket, ssl
-import subprocess, tempfile, threading, time, uuid
+import stat, subprocess, tempfile, threading, time, uuid
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 ROOT = pathlib.Path(os.environ.get("FLOE_CLOUD_ROOT", "~/.floe/cloud-workspaces")).expanduser().resolve()
 STATE = pathlib.Path(os.environ.get("FLOE_STATE_ROOT", "~/.local/state/floe-agent")).expanduser().resolve()
 CONFIG = pathlib.Path(os.environ.get("FLOE_CONFIG_ROOT", "~/.config/floe-agent")).expanduser().resolve()
@@ -44,6 +45,83 @@ def resolve(relative):
     candidate = (ROOT / relative).resolve()
     if candidate != ROOT and ROOT not in candidate.parents: raise ValueError("path escapes cloud workspace")
     return candidate
+
+class FileConflict(Exception):
+    """The IDE must keep its local revision and fetch the remote one again."""
+
+@contextmanager
+def file_parent(target, create=False):
+    """Pin the resolved parent so a directory swap cannot redirect a write."""
+    parts = target.relative_to(ROOT).parts
+    if not parts: raise ValueError("file path required")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    directory = os.open(ROOT, flags)
+    try:
+        for name in parts[:-1]:
+            if create:
+                try: os.mkdir(name, dir_fd=directory)
+                except FileExistsError: pass
+            child = os.open(name, flags, dir_fd=directory)
+            os.close(directory)
+            directory = child
+        yield directory, parts[-1]
+    finally:
+        os.close(directory)
+
+def read_regular(directory, name):
+    # Bound the read itself, including when a file grows after the size check.
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode): raise ValueError("regular file required")
+        data = stream.read(MAX_BYTES + 1)
+        if len(data) > MAX_BYTES: raise ValueError("file too large")
+        return data
+
+def replace_supported(relative, target):
+    # Older clients can read in-root links, but they are not stable edit bindings.
+    return (target != ROOT and target.name != WORKSPACE_MARKER
+            and target.relative_to(ROOT).as_posix() == relative)
+
+def write_workspace_file(body, conditional):
+    relative = body.get("path", "")
+    expected = body.get("expected_sha256")
+    if conditional:
+        if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", expected):
+            raise ValueError("expected_sha256 required")
+        if "data_base64" not in body: raise ValueError("data_base64 required")
+    data = base64.b64decode(body.get("data_base64", ""), validate=True)
+    if len(data) > MAX_BYTES: raise ValueError("file too large")
+    digest = hashlib.sha256(data).hexdigest()
+    # Both transports and legacy writes share the same critical section. Stage
+    # first, then check the current bytes just before the same-directory rename.
+    with open(STATE / "files.lock", "a+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        target = resolve(relative)
+        if conditional and not replace_supported(relative, target):
+            raise ValueError("replace requires a direct file path")
+        with file_parent(target, create=not conditional) as (directory, name):
+            temporary = ".floe-" + uuid.uuid4().hex
+            fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=directory)
+            try:
+                with os.fdopen(fd, "wb") as stream:
+                    stream.write(data)
+                    stream.flush()
+                    os.fsync(fd)
+                if conditional:
+                    try: current = read_regular(directory, name)
+                    except (ValueError, IsADirectoryError): raise FileConflict()
+                    if hashlib.sha256(current).hexdigest() != expected.lower():
+                        raise FileConflict()
+                os.replace(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
+            finally:
+                try: os.unlink(temporary, dir_fd=directory)
+                except FileNotFoundError: pass
+        if conditional:
+            with file_parent(target) as (directory, name):
+                if hashlib.sha256(read_regular(directory, name)).hexdigest() != digest:
+                    raise FileConflict()
+        return {"ok": True, "sha256": digest}
 
 def truth(value): return value is True or (isinstance(value, str) and value.lower() in ("1", "true", "yes", "on"))
 
@@ -782,9 +860,11 @@ class Handler(BaseHTTPRequestHandler):
                     stat=item.stat(); rows.append({"name":item.name,"directory":item.is_dir(),"bytes":stat.st_size,"mtime":stat.st_mtime})
                 return self._send(200,{"path":relative,"entries":rows})
             if parsed.path=="/v1/files/read":
-                data=target.read_bytes()
-                if len(data)>MAX_BYTES: raise ValueError("file too large")
-                return self._send(200,{"path":relative,"sha256":hashlib.sha256(data).hexdigest(),"data_base64":base64.b64encode(data).decode()})
+                with file_parent(target) as (directory, name):
+                    data = read_regular(directory, name)
+                return self._send(200,{"path":relative,"sha256":hashlib.sha256(data).hexdigest(),
+                                       "data_base64":base64.b64encode(data).decode(),
+                                       "supports_replace":replace_supported(relative, target)})
             self._send(404,{"error":"not_found"})
         except Exception as error: self._send(400,{"error":str(error)})
     def do_POST(self):
@@ -812,18 +892,17 @@ class Handler(BaseHTTPRequestHandler):
             if self.path=="/v1/workspaces/delete":
                 return self._send(200,delete_workspace(body.get("workspace_id","")))
             if self.path=="/v1/git": return self._send(200,git_action(body))
-            target=resolve(body.get("path",""))
-            if self.path=="/v1/files/mkdir": target.mkdir(parents=True,exist_ok=True); return self._send(200,{"ok":True})
+            if self.path=="/v1/files/mkdir":
+                resolve(body.get("path","")).mkdir(parents=True,exist_ok=True)
+                return self._send(200,{"ok":True})
             if self.path=="/v1/files/write":
-                data=base64.b64decode(body.get("data_base64",""),validate=True)
-                if len(data)>MAX_BYTES: raise ValueError("file too large")
-                target.parent.mkdir(parents=True,exist_ok=True); fd,temporary=tempfile.mkstemp(prefix=".floe-",dir=str(target.parent))
+                return self._send(200, write_workspace_file(body, conditional=False))
+            if self.path=="/v1/files/replace":
                 try:
-                    with os.fdopen(fd,"wb") as stream: stream.write(data)
-                    os.replace(temporary,target)
-                finally:
-                    if os.path.exists(temporary): os.unlink(temporary)
-                return self._send(200,{"ok":True,"sha256":hashlib.sha256(data).hexdigest()})
+                    receipt = write_workspace_file(body, conditional=True)
+                except (FileConflict, FileNotFoundError, NotADirectoryError):
+                    return self._send(409, {"error":"file_changed"})
+                return self._send(200, receipt)
             if self.path=="/v1/devices/revoke":
                 if not self._bearer(): return self._send(403,{"error":"recovery credential required"})
                 device_id=valid_id(body.get("device_id",""),"device id"); values=revoked(); values.add(device_id); atomic_json(REVOCATIONS,sorted(values)); return self._send(200,{"ok":True,"device_id":device_id})

@@ -46,6 +46,11 @@ public struct EDWorkbenchFailure: Error, Hashable, Sendable {
     /// the user chooses a position through the normal placement tool.
     public var importedChoice: EDALibraryPlacementSelection?
     public var board3DModelLoader: (any EDBoard3DModelLoading)?
+    /// Injected by the App layer to embed verified cached 3D models in
+    /// portable `.floeeda` exports without giving UI a filesystem path.
+    public var portableAssetLoader: (@Sendable (EDAProject) async throws -> [EDAProjectAsset])?
+    public var assetInspector: (@Sendable (EDAProject) async -> EDAProjectAssetReport)?
+    public var modelRepairHandler: (@Sendable (EDAFootprintModelReference) async throws -> Void)?
     private var editing: EDAEditingSession
     public var project: EDAProject { editing.project }
     public var revision: UInt64 { project.revision }
@@ -244,7 +249,12 @@ public struct EDWorkbenchFailure: Error, Hashable, Sendable {
         let saved=try await save(),snapshot=saved.project
         guard !isClosed, !closing else { throw EDAError.cancelled }
         try Task.checkCancellation()
-        let task=Task.detached(priority:.userInitiated){try EDAExchange.export(snapshot,format:format,boardID:boardID,variant:variant,gerberLayers:gerberLayers,cancelled:{Task.isCancelled})}
+        let portableAssets: [EDAProjectAsset]?
+        if format == .project, let portableAssetLoader {
+            portableAssets = try await portableAssetLoader(snapshot)
+            try Task.checkCancellation()
+        } else { portableAssets = nil }
+        let task=Task.detached(priority:.userInitiated){try EDAExchange.export(snapshot,format:format,boardID:boardID,variant:variant,gerberLayers:gerberLayers,assets:portableAssets,cancelled:{Task.isCancelled})}
         exportTask=task
         let result=try await withTaskCancellationHandler(operation:{try await task.value},onCancel:{task.cancel()})
         try Task.checkCancellation()

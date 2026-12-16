@@ -3,6 +3,7 @@
 #define FLOE_USB_HOST_IOKIT_H
 #include <stdint.h>
 #include <stddef.h>
+#include <dispatch/dispatch.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -37,6 +38,12 @@ int32_t floe_usb_host_discover(FloeUSBRegistryIdentity *devices, size_t capacity
 int32_t floe_usb_host_open(const FloeUSBRegistryIdentity *expected, uint32_t *connection);
 int32_t floe_usb_host_exchange(uint32_t connection, const void *request, size_t requestSize,
                                void *reply, size_t *replySize);
+/// Start and stop only on the supplied serial queue. A notification is
+/// just a discovery hint, never an authorization or a device handle.
+typedef struct FloeUSBObserver *FloeUSBObserverRef;
+typedef void (*FloeUSBNotify)(void *context);
+FloeUSBObserverRef floe_usb_observe(dispatch_queue_t queue, FloeUSBNotify notify, void *context);
+void floe_usb_stop_observing(FloeUSBObserverRef observer);
 int32_t floe_usb_host_close(uint32_t connection);
 #ifdef __cplusplus
 }

@@ -7,7 +7,9 @@ from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import argparse
+from collections import Counter
 import json
+import re
 import socket
 import subprocess
 import tempfile
@@ -17,9 +19,45 @@ FILES = {}
 COUNTS = {}
 POSTS = []
 REDIRECTS = []
+REQUESTS = []
+UPLOAD_FLAGS = []
+MODES = ("fixture", "lost-reply", "reported-start", "reported-queue")
+FILENAME = r"Floe-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.gcode"
+
+
+def require(condition, reason):
+    if not condition:
+        raise AssertionError(reason)
+
+
+def verify_traffic():
+    # Record every request, including unexpected verbs, redirects, query strings
+    # and requests a client might ignore after they receive an error.
+    reads = {"/server/info", "/api/version", "/api/job",
+             "/printer/objects/query?print_stats&virtual_sdcard"}
+    metadata = re.compile(r"/(?:server/files/metadata\?filename=|api/files/local/)" + FILENAME)
+    uploads = {"/server/files/upload", "/api/files/local"}
+    for verb, path in REQUESTS:
+        if verb == "GET" and (path in reads or metadata.fullmatch(path)):
+            continue
+        require(verb == "POST" and path in uploads, "Unexpected command or request target")
+    require(not REDIRECTS, "Followed a redirect")
+    require(Counter(POSTS) == Counter((path, mode) for path in uploads for mode in MODES),
+            "Unexpected upload or automatic retry")
+    require(len(UPLOAD_FLAGS) == len(FILES) == len(POSTS), "Missing or rejected upload evidence")
+    for moon, fields in UPLOAD_FLAGS:
+        require(fields["print"] == "false" and (moon or fields["select"] == "false"),
+                "The client requested a print or selection")
+    print(f"Verified {len(REQUESTS)} loopback requests, {len(POSTS)} uploads, no start/select/queue commands")
 
 
 class LocalServer(BaseHTTPRequestHandler):
+    def parse_request(self):
+        valid = super().parse_request()
+        if valid:
+            REQUESTS.append((self.command, self.path))
+        return valid
+
     def log_message(self, *args):
         pass
 
@@ -40,7 +78,7 @@ class LocalServer(BaseHTTPRequestHandler):
             self.send_header("Location", "/trap")
             self.end_headers()
             return
-        if key not in ("fixture", "lost-reply"):
+        if key not in MODES:
             return self.respond(401)
         if path == "/server/info":
             return self.respond(result=dict(moonraker_version="fixture", components=["file_manager"]))
@@ -71,29 +109,41 @@ class LocalServer(BaseHTTPRequestHandler):
                             job=dict(file=dict(path=filename, origin="local")), progress=dict(completion=progress*100))
 
     def do_POST(self):
-        POSTS.append(self.path)
+        mode = self.headers.get("X-Api-Key")
+        POSTS.append((self.path, mode))
         moon = self.path == "/server/files/upload"
-        assert moon or self.path == "/api/files/local"
+        require(moon or self.path == "/api/files/local", "Unexpected action endpoint")
+        require(mode in MODES, "Unexpected mode")
         n = int(self.headers["Content-Length"])
-        assert 0 < n < 1000000
+        require(0 < n < 1000000, "Unexpected request size")
         body = self.rfile.read(n)
         msg = BytesParser(policy=policy.default).parsebytes(
             ("Content-Type: " + self.headers["Content-Type"] + "\r\n\r\n").encode() + body)
-        parts = {p.get_param("name", header="content-disposition"): p for p in msg.iter_parts()}
+        parts = {}
+        for part in msg.iter_parts():
+            name = part.get_param("name", header="content-disposition")
+            require(name and name not in parts, "Missing or duplicate multipart field")
+            parts[name] = part
         f = parts.pop("file")
         name, data = f.get_filename(), f.get_payload(decode=True)
-        assert name not in FILES and data == b"; Floe local-only transport fixture\n" * 12000
+        require(name and re.fullmatch(FILENAME, name), "Non-canonical upload filename")
+        require(name not in FILES and data == b"; Floe local-only transport fixture\n" * 12000,
+                "Duplicate file or changed bytes")
         fields = {k: v.get_payload(decode=True).decode() for k, v in parts.items()}
-        assert fields == (dict(print="false", root="gcodes", checksum=sha256(data).hexdigest()) if moon
-                          else dict(print="false", select="false"))
+        expected = (dict(print="false", root="gcodes", checksum=sha256(data).hexdigest()) if moon
+                    else dict(print="false", select="false"))
+        require(fields == expected, "Unexpected upload options")
+        UPLOAD_FLAGS.append((moon, fields))
         FILES[name], COUNTS[name] = data, [moon, 0]
-        if self.headers["X-Api-Key"] == "lost-reply":
+        if mode == "lost-reply":
             self.connection.shutdown(socket.SHUT_RDWR)
             self.connection.close()
             return
         if moon:
-            return self.respond(201, item=dict(root="gcodes", path=name), print_started=False, print_queued=False)
-        self.respond(201, files=dict(local=dict(path=name)), effectivePrint=False, effectiveSelect=False)
+            return self.respond(201, item=dict(root="gcodes", path=name),
+                                print_started=mode == "reported-start", print_queued=mode == "reported-queue")
+        self.respond(201, files=dict(local=dict(path=name)),
+                     effectivePrint=mode == "reported-start", effectiveSelect=mode == "reported-queue")
 
 
 if __name__ == "__main__":
@@ -112,6 +162,6 @@ if __name__ == "__main__":
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             subprocess.run([*runner, binary, str(server.server_port)], check=True, timeout=90)
-            assert len(POSTS) == 4 and len(FILES) == 4 and not REDIRECTS
+            verify_traffic()
         finally:
             server.shutdown()

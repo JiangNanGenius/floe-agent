@@ -6,7 +6,7 @@ import FloePrintCore
 
 private func printText(_ zh: String, _ en: String) -> String { IDELanguageRunText.t(zh, en) }
 
-private extension PrinterIssue {
+extension PrinterIssue {
     var message: String {
         switch self {
         case .address: printText("请输入带 http 或 https 的局域网 IPv4 地址或 .local 主机名。", "Use a LAN IPv4 address or .local hostname with http or https.")
@@ -22,7 +22,7 @@ private extension PrinterIssue {
     }
 }
 
-private extension PrinterReceipt.Phase {
+extension PrinterReceipt.Phase {
     var label: String {
         switch self {
         case .absent: printText("服务未找到文件，请核对后再发送", "File not found. Check the service before sending again.")
@@ -58,14 +58,21 @@ private extension PrinterReceipt.Phase {
 
     var printers: [PrinterDestination] { catalog.printers }
     func history(_ id: UUID) -> [PrinterReceipt] { catalog.jobs.filter { $0.project == id } }
+    func history(_ id: UUID, plate: UUID) -> [PrinterReceipt] { catalog.jobs.filter { $0.project == id && $0.plate == plate } }
+    func summary(for plate: PrintPlateDocument, project: UUID) -> PrintPlateDeliverySummary {
+        PrintDeliveryRecovery.summarize(plateID: plate.id, plateResultAsset: plate.resultAsset, receipts: history(project))
+    }
     func inUse(_ printer: UUID) -> Bool { catalog.jobs.contains { $0.printer == printer && ($0.phase == .sending || refreshing.contains($0.id)) } }
 
     private init() {
         guard FileManager.default.fileExists(atPath: file.path) else { return }
         do {
             var value = try JSONDecoder().decode(Catalog.self, from: Data(contentsOf: file))
-            for i in value.jobs.indices where value.jobs[i].phase == .sending { value.jobs[i].phase = .uncertain }
+            value.jobs = PrintDeliveryRecovery.restoredJobs(value.jobs)
             catalog = value
+            // Persist the recovered state so a relaunch never re-reads an
+            // interrupted transfer as actively sending.
+            try? persist(value)
         } catch { unavailable = true }
     }
 
@@ -183,6 +190,45 @@ private extension PrinterReceipt.Phase {
             messages[id] = nil
         } catch {
             if !Task.isCancelled { messages[id] = (error as? PrinterIssue ?? .unknown).message }
+        }
+    }
+
+    /// Restores live delivery status using read-only queries: one live-job
+    /// snapshot per printer, reconciled against every pending plate's own file.
+    /// It never uploads a file, starts a print, or copies another file's state.
+    func refreshProject(_ project: UUID) async {
+        let pending = history(project).filter { !$0.phase.terminal && $0.phase != .sending }
+        let grouped = Dictionary(grouping: pending, by: \.printer)
+        for (printerID, candidates) in grouped {
+            guard !Task.isCancelled else { return }
+            // Another refresh may have finished while the previous printer was queried.
+            let ids = Set(candidates.map(\.id))
+            let jobs = catalog.jobs.filter {
+                ids.contains($0.id) && !refreshing.contains($0.id) && !$0.phase.terminal && $0.phase != .sending
+            }
+            guard let target = printers.first(where: { $0.id == printerID }), !jobs.isEmpty else { continue }
+            refreshing.formUnion(jobs.map(\.id))
+            defer { refreshing.subtract(jobs.map(\.id)) }
+            do {
+                let client = try connection(target)
+                let live = try await client.liveStatus()
+                for job in jobs {
+                    try Task.checkCancellation()
+                    do {
+                        let updated = try await client.reconcile(job, with: live)
+                        try Task.checkCancellation()
+                        try replace(updated)
+                        messages[job.id] = nil
+                    } catch {
+                        if !Task.isCancelled { messages[job.id] = (error as? PrinterIssue ?? .unknown).message }
+                    }
+                }
+            } catch {
+                if !Task.isCancelled {
+                    let message = (error as? PrinterIssue ?? .unknown).message
+                    for job in jobs { messages[job.id] = message }
+                }
+            }
         }
     }
 }
@@ -322,12 +368,7 @@ struct PrintDeliverySection: View {
         .task(id: scenePhase == .active ? session.id : nil) {
             guard scenePhase == .active else { return }
             while !Task.isCancelled {
-                let pending = store.history(session.id).filter { !$0.phase.terminal && $0.phase != .sending }
-                var seen = Set<UUID>()
-                for item in pending where seen.insert(item.printer).inserted {
-                    guard !Task.isCancelled else { return }
-                    await store.refresh(item.id)
-                }
+                await store.refreshProject(session.id)
                 do { try await Task.sleep(for: .seconds(8)) } catch { return }
             }
         }
@@ -342,9 +383,19 @@ struct PrintDeliverySection: View {
     }
 
     private func receipt(_ job: PrinterReceipt) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
+        let plate = session.plates.first(where: { $0.id == job.plate })
+        let matchesCurrent = session.document.plateID == job.plate && session.document.resultAsset == job.digest + ".gcode"
+        return VStack(alignment: .leading, spacing: 5) {
             Divider()
-            Text(store.printers.first(where: { $0.id == job.printer })?.name ?? "").font(.headline)
+            HStack {
+                Text(store.printers.first(where: { $0.id == job.printer })?.name ?? "").font(.headline)
+                Spacer()
+                Text(plate?.name ?? printText("已移除的打印盘", "Removed plate")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            if !matchesCurrent {
+                Text(printText("来自较早的切片，不是当前盘最新结果。", "From an earlier slice, not the current plate result."))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Text(job.filename).font(.caption.monospaced()).textSelection(.enabled)
             Text(job.created.formatted()).font(.caption).foregroundStyle(.secondary)
             if job.phase == .sending {

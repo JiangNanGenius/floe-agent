@@ -100,6 +100,52 @@ private struct CADManufacturingHandoffError: LocalizedError {
 
     private static let updateMarker = "pending-cad-update"
 
+    /// The copy and its dirty check must select the same editable input.
+    /// A result is consulted only for legacy projects without a draft.
+    private nonisolated struct SetupInput {
+        let family: ManufacturingResearchFamily?
+        let file: PersonalPreviewFile
+        let isDraft: Bool
+    }
+
+    private nonisolated static func setupInputs(in project: URL) throws -> [SetupInput] {
+        guard try hasDirectory(project) else { throw ManufacturingError.stale }
+        let root = project.standardizedFileURL.resolvingSymlinksInPath()
+        let source = root.appendingPathComponent("Manufacturing", isDirectory: true)
+        guard try hasDirectory(source) else { return [] }
+        var inputs: [SetupInput] = []
+        func select(_ folder: URL, _ family: ManufacturingResearchFamily?) throws {
+            let draft = folder.appendingPathComponent("draft.json")
+            let draftLimit = family == nil ? ManufacturingArchive.draftByteLimit : 2 * 1_024 * 1_024
+            let isDraft = try hasRegularFile(draft, limit: draftLimit)
+            let url = isDraft ? draft : folder.appendingPathComponent(family?.fileName ?? "latest.floemanufacturing")
+            let limit = isDraft ? draftLimit : (family == nil ? ManufacturingArchive.archiveByteLimit : ResearchArchive.byteLimit)
+            if !isDraft, try !hasRegularFile(url, limit: limit) { return }
+            let file = try PersonalPreviewFile(root: root, url: url, maximumBytes: limit)
+            inputs.append(SetupInput(family: family, file: file, isDraft: isDraft))
+        }
+        try select(source, nil)
+        for family in ManufacturingResearchFamily.allCases {
+            let folder = source.appendingPathComponent(family.directoryName, isDirectory: true)
+            if try hasDirectory(folder) { try select(folder, family) }
+        }
+        return inputs
+    }
+
+    nonisolated static func portableSetupRevision(in root: URL) throws -> String {
+        // Retain the legacy two hash slots for projects without research.
+        var cam = "--", research = ""
+        for input in try setupInputs(in: root) {
+            let digest = try input.file.sha256()
+            if let family = input.family {
+                research += ":" + family.rawValue + ":" + (input.isDraft ? "d:" : "a:") + digest
+            } else {
+                cam = input.isDraft ? digest + "-" : "-" + digest
+            }
+        }
+        return cam + research
+    }
+
     /// Both URLs are project roots. Copy only editable, verified setup values
     /// into a new companion. Never publish old toolpaths under the new owner.
     static func copySetup(from:URL,to:URL,newID:UUID) async throws {
@@ -111,48 +157,42 @@ private struct CADManufacturingHandoffError: LocalizedError {
               researchOwners[cadKey(source)]?.sessions.isBusy != true else { throw PersonalFileActionError.busy }
         let work = Task.detached(priority:.userInitiated) {
             let fm = FileManager.default
-            guard fm.fileExists(atPath:source.path) else { return }
-            guard !fm.fileExists(atPath:target.path) else { throw ManufacturingError.stale }
-            try requirePlainDirectory(source)
-            try requirePlainDirectory(to)
+            let inputs = try setupInputs(in: from)
+            guard !inputs.isEmpty else { return }
+            guard !fm.fileExists(atPath:target.path), try hasDirectory(to) else { throw ManufacturingError.stale }
             let staging = to.appendingPathComponent(".machining-copy-" + UUID().uuidString,isDirectory:true)
             try fm.createDirectory(at:staging,withIntermediateDirectories:false)
             defer { try? fm.removeItem(at:staging) }
-            let draft = source.appendingPathComponent("draft.json")
-            let archive = source.appendingPathComponent("latest.floemanufacturing")
             let decoder = JSONDecoder()
-            var setup:ManufacturingStudy?
-            if try hasRegularFile(draft,limit:ManufacturingArchive.draftByteLimit) {
-                setup = try decoder.decode(ManufacturingStudy.self,from:Data(contentsOf:draft))
-            } else if try hasRegularFile(archive,limit:ManufacturingArchive.archiveByteLimit) {
-                setup = try ManufacturingArchive.open(archive).0
-            }
-            if var study = setup {
-                try study.validate(requireOperations:false)
-                study.id = newID
-                study.source.documentID = "cad:" + newID.uuidString.lowercased()
-                try study.validate(requireOperations:false)
-                try ManufacturingArchive.writeVerified(study.encoded(),to:staging.appendingPathComponent("draft.json"),
-                                                        limit:ManufacturingArchive.draftByteLimit)
-                // Retain the original mesh hash for inspection, even for a
-                // clone with identical geometry. Updating still requires consent.
-                try Data(newID.uuidString.utf8).write(to:staging.appendingPathComponent(marker),options:.withoutOverwriting)
-            }
-            for family in ManufacturingResearchFamily.allCases {
+            for input in inputs {
                 try Task.checkCancellation()
-                let folder = source.appendingPathComponent(family.directoryName,isDirectory:true)
-                guard fm.fileExists(atPath:folder.path) else { continue }
-                try requirePlainDirectory(folder)
-                let input = folder.appendingPathComponent("draft.json")
-                let saved = folder.appendingPathComponent(family.fileName)
+                // Archive decoders require a URL. Give them a verified private
+                // snapshot, never a re-opened path from the source project.
+                let saved = staging.appendingPathComponent(".archive-" + UUID().uuidString)
+                let data: Data?
+                if input.isDraft {
+                    data = try input.file.data()
+                } else {
+                    _ = try input.file.copy(to: saved, checkCancellation: { try Task.checkCancellation() })
+                    data = nil
+                }
+                defer { if !input.isDraft { try? fm.removeItem(at: saved) } }
+                guard let family = input.family else {
+                    var study = try data.map { try decoder.decode(ManufacturingStudy.self, from: $0) }
+                        ?? ManufacturingArchive.open(saved).0
+                    try study.validate(requireOperations:false)
+                    study.id = newID
+                    study.source.documentID = "cad:" + newID.uuidString.lowercased()
+                    try study.validate(requireOperations:false)
+                    try ManufacturingArchive.writeVerified(study.encoded(),to:staging.appendingPathComponent("draft.json"),
+                                                            limit:ManufacturingArchive.draftByteLimit)
+                    // Retain the original mesh hash for inspection, even for a
+                    // clone with identical geometry. Updating still requires consent.
+                    try Data(newID.uuidString.utf8).write(to:staging.appendingPathComponent(marker),options:.withoutOverwriting)
+                    continue
+                }
                 let output = staging.appendingPathComponent(family.directoryName).appendingPathComponent("draft.json")
-                let data:Data?
-                if try hasRegularFile(input,limit:2 * 1_024 * 1_024) {
-                    let bytes = try Data(contentsOf:input)
-                    _ = try ManufacturingResearchSessions.inputFingerprint(bytes,family:family)
-                    data = bytes
-                } else if try hasRegularFile(saved,limit:ResearchArchive.byteLimit) { data = nil }
-                else { continue }
+                if let data { _ = try ManufacturingResearchSessions.inputFingerprint(data, family: family) }
                 switch family {
                 case .manufacturingCell:
                     var cell = try data.map { try decoder.decode(ManufacturingCellProject.self,from:$0) } ?? ManufacturingCellArchive.open(saved).0
@@ -172,17 +212,26 @@ private struct CADManufacturingHandoffError: LocalizedError {
                 }
             }
             try Task.checkCancellation()
-            if try !fm.contentsOfDirectory(atPath:staging.path).isEmpty {
-                guard renameatx_np(AT_FDCWD,staging.path,AT_FDCWD,target.path,UInt32(RENAME_EXCL)) == 0 else {
-                    throw ManufacturingError.stale
-                }
+            let current = try setupInputs(in: from)
+            guard current.count == inputs.count, zip(current, inputs).allSatisfy({
+                $0.file.relativePath == $1.file.relativePath && $0.file.identity == $1.file.identity
+            }) else { throw ManufacturingError.stale }
+            let contents = try fm.contentsOfDirectory(atPath: staging.path)
+            guard !contents.isEmpty, !contents.contains(where: { $0.hasPrefix(".archive-") }),
+                  renameatx_np(AT_FDCWD,staging.path,AT_FDCWD,target.path,UInt32(RENAME_EXCL)) == 0 else {
+                throw ManufacturingError.stale
             }
         }
         try await withTaskCancellationHandler(operation:{ try await work.value },onCancel:{ work.cancel() })
     }
-    private nonisolated static func requirePlainDirectory(_ url:URL) throws {
+    private nonisolated static func hasDirectory(_ url: URL) throws -> Bool {
         var info = stat()
-        guard lstat(url.path,&info) == 0, info.st_mode & S_IFMT == S_IFDIR else { throw ManufacturingError.stale }
+        if lstat(url.path, &info) != 0 {
+            if errno == ENOENT { return false }
+            throw ManufacturingError.stale
+        }
+        guard info.st_mode & S_IFMT == S_IFDIR else { throw ManufacturingError.stale }
+        return true
     }
     private nonisolated static func hasRegularFile(_ url:URL,limit:Int) throws -> Bool {
         var info = stat()

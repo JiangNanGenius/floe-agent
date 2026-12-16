@@ -1,0 +1,4 @@
+{
+  "en-US": "Open a project in the IDE, edit it with the assistant, wait for Saved, then rename and reopen it. Try a copy and confirm its chat is separate. On the canvas, save two views, present them, tidy a selection and export a region. Check CAD history, multi-plate slicing, CAM review and PCB model recovery offline. Test PDF copies, Office undo, and reopening a media project. Use a test server for print uploads. On a compatible iPad, test serial loopback with a supported USB adapter, then reconnect it. With the vehicle parked, try mute, interrupt, end and disconnect in CarPlay. Report device, system version, last step and any error.",
+  "zh-Hans": "请从 IDE 打开工程，让助手修改，等显示已保存后改名并重开。复制工程，检查助手会话是否独立。在无限画布保存两个视图，试用演示、整理选区和分区导出。检查 CAD 历史、多盘切片、CAM 复核和 PCB 离线恢复。试用 PDF 副本、Office 撤销和媒体工程重开。打印上传请用测试服务。在兼容的 iPad 上使用支持的 USB 串口转接器测试回环收发和拔插。车辆停稳后再试用 CarPlay 静音、打断、结束和断连。反馈请附设备、系统版本、最后一步和错误提示。"
+}

@@ -104,6 +104,22 @@ private struct ElectronicsRemoteModelRecordReceipt: Codable {
     var downloadedAt: String
 }
 
+private struct ElectronicsRemoteEmbeddedModelReceipt: Codable {
+    var schemaVersion: Int
+    var sha256: String
+    var gitBlobSHA1: String?
+    var bytes: Int
+    var displayName: String
+    var sourcePath: String
+    var repository: String?
+    var revision: String?
+    var licenseID: String
+    var licenseAttribution: String
+    var licenseURL: String?
+    var modifications: String?
+    var downloadedAt: String
+}
+
 /// App-owned, atomically switched catalogue and content cache. A failed or
 /// cancelled operation never moves the current pointer or replaces bytes that
 /// still verify; only this actor's own temporary paths are removed.
@@ -317,16 +333,20 @@ public actor ElectronicsRemoteStore {
     /// fields from a footprint's model reference. Never accepts a model path
     /// from a caller; the reference was built from a verified catalogue record.
     public func cachedModel(reference: EDAFootprintModelReference) -> (url: URL, sha256: String)? {
-        guard let gitBlobSHA1 = reference.gitBlobSHA1,
-              ElectronicsRemoteDigest.isGitObjectHash(gitBlobSHA1),
-              ElectronicsRemoteValidation.safeAssetName(reference.fileName) else { return nil }
-        let url = modelsRoot.appendingPathComponent(gitBlobSHA1, isDirectory: true)
+        let directoryName: String
+        if let gitBlobSHA1 = reference.gitBlobSHA1, ElectronicsRemoteDigest.isGitObjectHash(gitBlobSHA1) {
+            directoryName = gitBlobSHA1
+        } else if let sha256 = reference.sha256, ElectronicsRemoteDigest.isSHA256(sha256) {
+            directoryName = "sha256-" + sha256
+        } else { return nil }
+        guard ElectronicsRemoteValidation.safeAssetName(reference.fileName) else { return nil }
+        let url = modelsRoot.appendingPathComponent(directoryName, isDirectory: true)
             .appendingPathComponent(reference.fileName)
         guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
               values.isRegularFile == true, let bytes = values.fileSize,
               (1...ElectronicsRemoteLimits.modelBytes).contains(bytes),
               reference.byteCount.map({ $0 == bytes }) ?? true,
-              (try? ElectronicsRemoteDigest.gitBlobSHA1(fileAt: url, byteCount: bytes)) == gitBlobSHA1 else {
+              reference.gitBlobSHA1.map({ (try? ElectronicsRemoteDigest.gitBlobSHA1(fileAt: url, byteCount: bytes)) == $0 }) ?? true else {
             return nil
         }
         let receiptData = try? Data(contentsOf: url.deletingLastPathComponent().appendingPathComponent("receipt.json"))
@@ -335,6 +355,91 @@ public actor ElectronicsRemoteStore {
               ElectronicsRemoteDigest.isSHA256(digest),
               reference.sha256.map({ $0 == digest }) ?? true else { return nil }
         return (url, digest)
+    }
+
+    // One Git blob can appear in several packages with different attribution.
+    // Keep per-source metadata separate from the download receipt and never
+    // derive a filesystem path from the model-supplied identity itself.
+    private func attributionReceipt(for url: URL, path: String, repository: String?, revision: String?,
+                                    modelID: String?, sourceID: String?) throws -> URL {
+        let identity: [String?] = [url.lastPathComponent, path, repository, revision, modelID, sourceID]
+        let digest = ElectronicsRemoteDigest.sha256(try JSONEncoder().encode(identity))
+        return url.deletingLastPathComponent().appendingPathComponent(".attribution-" + digest + ".json")
+    }
+
+    /// Reuses the App-owned verified model cache for bytes carried inside a
+    /// portable `.floeeda` envelope. Every byte is re-verified here before
+    /// installation; an existing valid cache entry is reused, while a missing
+    /// or corrupt entry is atomically repaired from the verified payload.
+    @discardableResult
+    public func installEmbeddedAsset(_ asset: EDAProjectAsset) throws -> URL {
+        try asset.validate()
+        let directoryName = asset.gitBlobSHA1 ?? ("sha256-" + asset.sha256)
+        let directory = modelsRoot.appendingPathComponent(directoryName, isDirectory: true)
+        try ensureDirectory(directory)
+        let destination = directory.appendingPathComponent(asset.fileName)
+        let receiptURL = try attributionReceipt(for: destination, path: asset.sourcePath,
+            repository: asset.repository, revision: asset.revision, modelID: asset.modelID, sourceID: asset.sourceID)
+        let receipt = ElectronicsRemoteEmbeddedModelReceipt(schemaVersion: 1, sha256: asset.sha256,
+            gitBlobSHA1: asset.gitBlobSHA1, bytes: asset.byteCount, displayName: asset.fileName,
+            sourcePath: asset.sourcePath, repository: asset.repository, revision: asset.revision,
+            licenseID: asset.licenseID, licenseAttribution: asset.licenseAttribution,
+            licenseURL: asset.licenseURL, modifications: asset.modifications, downloadedAt: formatter.string(from: Date()))
+        let metadata = try JSONEncoder().encode(receipt)
+        if FileManager.default.fileExists(atPath: destination.path),
+           let values = try? destination.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+           values.isRegularFile == true, values.fileSize == asset.byteCount,
+           (try? ElectronicsRemoteDigest.sha256(fileAt: destination)) == asset.sha256,
+           asset.gitBlobSHA1.map({ (try? ElectronicsRemoteDigest.gitBlobSHA1(fileAt: destination, byteCount: asset.byteCount)) == $0 }) ?? true {
+            try metadata.write(to: receiptURL, options: .atomic)
+            return destination
+        }
+        let pending = directory.appendingPathComponent(".pending-" + UUID().uuidString)
+        do {
+            try asset.data.write(to: pending, options: .withoutOverwriting)
+            guard (try? ElectronicsRemoteDigest.sha256(fileAt: pending)) == asset.sha256 else {
+                throw ElectronicsRemoteError.integrity("embedded model changed while staging")
+            }
+            if FileManager.default.fileExists(atPath: destination.path) {
+                try FileManager.default.removeItem(at: destination)
+            }
+            try FileManager.default.moveItem(at: pending, to: destination)
+            try metadata.write(to: receiptURL, options: .atomic)
+            return destination
+        } catch {
+            try? FileManager.default.removeItem(at: pending)
+            throw error
+        }
+    }
+
+    /// Loads verified cached bytes for portable export or assistant inspection.
+    public func verifiedModelData(reference: EDAFootprintModelReference,
+                                  maximumBytes: Int = ElectronicsRemoteLimits.modelBytes) -> Data? {
+        verifiedPortableModel(reference: reference, maximumBytes: maximumBytes)?.data
+    }
+
+    public func verifiedPortableModel(reference: EDAFootprintModelReference,
+                                      maximumBytes: Int = ElectronicsRemoteLimits.modelBytes) -> EDAPortableAssets.LoadedModel? {
+        guard let cached = cachedModel(reference: reference),
+              let size = try? cached.url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              size > 0, size <= maximumBytes,
+              let data = try? Data(contentsOf: cached.url, options: [.mappedIfSafe]),
+              data.count == size, ElectronicsRemoteDigest.sha256(data) == cached.sha256 else { return nil }
+        let current = try? attributionReceipt(for: cached.url, path: reference.sourcePath,
+            repository: reference.repository, revision: reference.revision,
+            modelID: reference.modelID, sourceID: reference.sourceID)
+        let legacy = cached.url.deletingLastPathComponent().appendingPathComponent("receipt.json")
+        for url in [current, legacy].compactMap({ $0 }) {
+            guard let bytes = try? Data(contentsOf: url),
+                  let receipt = try? JSONDecoder().decode(ElectronicsRemoteEmbeddedModelReceipt.self, from: bytes),
+                  receipt.schemaVersion == 1, receipt.sha256 == cached.sha256,
+                  receipt.gitBlobSHA1 == reference.gitBlobSHA1, receipt.bytes == size,
+                  receipt.displayName == reference.fileName, receipt.sourcePath == reference.sourcePath,
+                  receipt.repository == reference.repository, receipt.revision == reference.revision else { continue }
+            return .init(data: data, licenseID: receipt.licenseID, licenseAttribution: receipt.licenseAttribution,
+                         licenseURL: receipt.licenseURL, modifications: receipt.modifications)
+        }
+        return .init(data: data)
     }
 
     @discardableResult
@@ -400,7 +505,7 @@ public actor ElectronicsRemoteStore {
             guard let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey]) else { return }
             for case let url as URL in enumerator {
                 guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
-                if url.lastPathComponent == "receipt.json" { continue }
+                if url.lastPathComponent == "receipt.json" || url.lastPathComponent.hasPrefix(".attribution-") { continue }
                 files += 1
                 bytes += (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             }

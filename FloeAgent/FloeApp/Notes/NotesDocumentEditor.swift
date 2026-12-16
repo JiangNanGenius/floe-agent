@@ -76,6 +76,11 @@ struct NotesDocumentEditor: View {
     @State private var focusNotice: String?
     @State private var pendingProposals: [NoteProposal] = []
     @State private var acceptingProposalID: UUID?
+    @State private var showingReferencePicker = false
+    @State private var showingBacklinks = false
+    @State private var backlinkTarget: NotesCrossPageReference.Target?
+    @State private var showingIntegrity = false
+    @State private var showingHistory = false
     /// Identity of this editor instance's handwriting canvas. The session
     /// binds an acknowledged ink baseline to the lineage that produced it (or
     /// to a canvas that demonstrably reloaded those exact bytes); a stale
@@ -370,9 +375,19 @@ struct NotesDocumentEditor: View {
                                    captureSelectionRequest: captureSelectionRequest, regionSelection: tool == .region,
                                    onSelectionCapture: { bounds, image in stageSelection(page: page, bounds: bounds, image: image) },
                                    inkShapeRequest: inkShapeRequest, onInkShapeCapture: receiveInkShapeCapture,
-                                   elementImages: elementImages,
-                                   onPencilAction: handlePencilAction,
-                                   initialViewport: session.editorState(for: document.id).viewports[page.id],
+                                    elementImages: elementImages,
+                                    documentID: document.id,
+                                    sourceFocus: session.sourceFocus,
+                                    onSourceFocusApplied: { requestID in
+                        Task { @MainActor in
+                            if session.sourceFocus?.requestID == requestID { session.clearSourceFocus() }
+                        }
+                    },
+                                    onOpenSource: { source, excerpt in
+                        Task { _ = await session.openSource(source, excerpt: excerpt) }
+                    },
+                                    onPencilAction: handlePencilAction,
+                                    initialViewport: session.editorState(for: document.id).viewports[page.id],
                                    onViewportChanged: { viewport in
                         var state = session.editorState(for: document.id)
                         state.viewports[page.id] = viewport
@@ -437,6 +452,9 @@ struct NotesDocumentEditor: View {
         }
         .onChange(of: session.searchFocus, initial: true) { _, value in
             consumeSearchFocus(value)
+        }
+        .onChange(of: session.sourceFocus, initial: true) { _, value in
+            consumeSourceFocus(value)
         }
         .task(id: document.id) {
             // Install the runtime transport and recover any decision intents
@@ -592,6 +610,17 @@ struct NotesDocumentEditor: View {
                                 exportPages([value.id])
                             } label: { Label("notes.notes_document_editor.export_page", systemImage: "square.and.arrow.up") }
                             .accessibilityIdentifier("notes.pages.export.\(value.id.uuidString)")
+                            if value.id != page?.id {
+                                Button {
+                                    insertReference(toPage: value, pageIndex: index + 1)
+                                } label: { Label(IDELanguageRunText.t("插入引用到当前页", "Insert reference on current page"), systemImage: "quote.badge.plus") }
+                                .accessibilityIdentifier("notes.pages.reference.\(value.id.uuidString)")
+                            }
+                            Button {
+                                backlinkTarget = pageTarget(value, index: index)
+                                showingBacklinks = true
+                            } label: { Label(IDELanguageRunText.t("查看反向引用", "View backlinks"), systemImage: "link") }
+                            .accessibilityIdentifier("notes.pages.backlinks.\(value.id.uuidString)")
                         }
                     }
                     .onMove { indices, destination in
@@ -608,6 +637,36 @@ struct NotesDocumentEditor: View {
         }
         .fullScreenCover(isPresented: $isReadingModePresented) {
             TextReaderView(source: TextReaderSource.notes(document: document))
+        }
+        .sheet(isPresented: $showingReferencePicker) {
+            NotesCrossPageReferencePicker(
+                documents: session.documents, currentDocument: document, currentPageID: page?.id,
+                onInsert: { target in
+                    showingReferencePicker = false
+                    insertReference(target)
+                },
+                onOpen: { target in
+                    showingReferencePicker = false
+                    Task { _ = await session.openSource(target.source, excerpt: target.excerpt) }
+                })
+        }
+        .sheet(isPresented: $showingBacklinks) {
+            let target = backlinkTarget ?? page.flatMap { current in
+                document.pages.firstIndex(where: { $0.id == current.id }).map { pageTarget(current, index: $0) }
+            }
+            NotesBacklinksView(
+                title: IDELanguageRunText.t("反向引用", "Backlinks"),
+                backlinks: target.map { NotesCrossPageReference.backlinks(to: $0, in: session.documents) } ?? [],
+                onOpen: { source in
+                    showingBacklinks = false
+                    Task { _ = await session.openSource(source) }
+                })
+        }
+        .sheet(isPresented: $showingIntegrity) {
+            NotesAttachmentIntegrityView(session: session, document: document)
+        }
+        .sheet(isPresented: $showingHistory) {
+            NotesHistoryPanel(session: session, document: document)
         }
         .sheet(isPresented: $showText) {
             NavigationStack {
@@ -677,6 +736,41 @@ struct NotesDocumentEditor: View {
             try? await Task.sleep(for: .seconds(4))
             if focusNotice == text { focusNotice = nil }
         }
+    }
+
+    private func consumeSourceFocus(_ focus: NotesSession.NoteSourceFocus?) {
+        guard let focus, focus.documentID == document.id else { return }
+        if let nodeID = focus.nodeID, document.nodes.contains(where: { $0.id == nodeID }) {
+            selectedMapNodeID = nodeID
+            showOutline = false
+        }
+        if let targetPage = focus.pageID, document.pages.contains(where: { $0.id == targetPage }) {
+            pageID = targetPage
+        }
+        if let notice = focus.notice { showFocusNotice(notice) }
+        if focus.region == nil { session.clearSourceFocus() }
+    }
+
+    private func pageTarget(_ value: NotePage, index: Int) -> NotesCrossPageReference.Target {
+        let text = NotesCrossPageReference.pageText(value, textSources: document.textSources ?? [:])
+            .components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
+        return NotesCrossPageReference.Target(
+            documentID: document.id, documentTitle: document.title,
+            pageID: value.id, pageIndex: index + 1, nodeID: nil, elementID: nil,
+            excerpt: text.isEmpty ? IDELanguageRunText.t("空白页", "Blank page") : String(text.prefix(140)),
+            revision: document.revision, kind: .notebook)
+    }
+
+    private func insertReference(toPage value: NotePage, pageIndex: Int) {
+        insertReference(pageTarget(value, index: pageIndex - 1))
+    }
+
+    private func insertReference(_ target: NotesCrossPageReference.Target) {
+        guard let pageID = page?.id else { return }
+        do {
+            let edits = try NotesCrossPageReference.insertEdit(for: target, on: pageID, in: document)
+            session.apply(edits, title: IDELanguageRunText.t("插入跨页引用", "Insert page reference"), base: document)
+        } catch { session.errorMessage = error.localizedDescription }
     }
 
     private func reloadProposals() async {
@@ -924,6 +1018,12 @@ struct NotesDocumentEditor: View {
             Button("notes.notes_linked_mind_maps.floe_assistant", systemImage: FloeTheme.assistantSymbol) { showAssistant.toggle() }
                 .frame(minWidth: 44, minHeight: 44)
                 .accessibilityIdentifier("notes.assistant")
+            Button(IDELanguageRunText.t("修改历史与定位", "Modification history"), systemImage: "clock.arrow.counterclockwise") { showingHistory = true }
+                .frame(minWidth: 44, minHeight: 44)
+                .accessibilityIdentifier("notes.history.open")
+            Button(IDELanguageRunText.t("检查附件完整性", "Check attachment integrity"), systemImage: "checkmark.seal") { showingIntegrity = true }
+                .frame(minWidth: 44, minHeight: 44)
+                .accessibilityIdentifier("notes.integrity.open")
             Button("notes.notes_linked_mind_maps.undo", systemImage: "arrow.uturn.backward") { session.undo() }
                 .frame(minWidth: 44, minHeight: 44)
                 .disabled(!session.canUndo || session.pendingWrites > 0)
@@ -1070,6 +1170,19 @@ struct NotesDocumentEditor: View {
                 Button("notes.notes_document_editor.text", systemImage: "textformat") { editedElement = nil; textDraft = ""; textBase = document; textPageID = page?.id; showText = true }.labelStyle(.iconOnly).frame(width: 44, height: 44)
                 Menu {
                     Button("workspace.workspace_canvas_view.image", systemImage: "photo") { importingImage = true }
+                    if document.kind == .notebook {
+                        Button(IDELanguageRunText.t("引用其他页面…", "Reference another page…"), systemImage: "quote.badge.plus") {
+                            showingReferencePicker = true
+                        }
+                        .accessibilityIdentifier("notes.insert.reference")
+                        Button(IDELanguageRunText.t("查看本页反向引用", "View page backlinks"), systemImage: "link") {
+                            backlinkTarget = page.flatMap { current in
+                                document.pages.firstIndex(where: { $0.id == current.id }).map { pageTarget(current, index: $0) }
+                            }
+                            showingBacklinks = true
+                        }
+                        .accessibilityIdentifier("notes.page.backlinks")
+                    }
                     Button(IDELanguageRunText.t("化学工程", "Chemistry project"), systemImage: "atom") { showingChemistry = true }
                         .disabled(session.pendingWrites > 0).accessibilityIdentifier("notes.insert.chemistry")
                     ForEach([NoteElement.Kind.rectangle, .ellipse, .line, .arrow], id: \.self) { kind in

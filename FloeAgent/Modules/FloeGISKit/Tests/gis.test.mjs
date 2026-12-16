@@ -5,6 +5,7 @@ import path from 'node:path';
 import { EditorEngine } from '../../FloeHeavyEditorSupport/Web/runtime.js';
 import { createGIS,sampleGIS,normalizeGIS,registerModelCommands,proj4,defineCRS,vectorLayer,rasterLayer,featureCollection,turf,validateGeometry,transformGeometry,gridSample } from '../Web/model.js';
 import { registerAnalysis,compileRasterExpression,terrainRaster,contours,shortestPath,rasterStatistics,geometryDistanceMeters } from '../Web/analysis.js';
+import { registerThematic,computeThematic } from '../Web/thematic.js';
 import { writeWKB,readWKB,parseCSV,writeGeoPackage,readGeoPackage,writeGeoTIFF,readGeoTIFF,writeASCIIGrid,readASCIIGrid,exportGIS,importGIS,registerFormats,writeShapefile,writeMBTiles,readMBTiles,sql,readWorldFile,writeWorldFile,querySQL,csvCoordinateKind,zipWorldFileEntry,zipSidecarEntry,archiveImageCRS } from '../Web/formats.js';
 import { registerViewCommands, makeMapSVG, makeViewportMapSVG, viewportExtent, layoutExtent, GISView, mapObservationEvidence, OBSERVE_IMAGE_BUDGET } from '../Web/view.js';
 import { installGISReadOnlyRenderPolicy } from '../Web/readonly.js';
@@ -15,7 +16,7 @@ import { unzipSync, zipSync, unzlibSync } from 'fflate';
 import { bytes64,from64 } from '../../FloeHeavyEditorSupport/Web/runtime.js';
 globalThis.FloeEditorTestSQLWasm=process.env.FLOE_EDITOR_SQL_WASM;
 globalThis.FloeEditorTestSQLiteModule=process.env.FLOE_EDITOR_SQLITE_MODULE;
-const make=()=>{const e=new EditorEngine({kind:'gis',create:sampleGIS,normalize:normalizeGIS});registerModelCommands(e);registerAnalysis(e);registerFormats(e);registerViewCommands(e);return e;};
+const make=()=>{const e=new EditorEngine({kind:'gis',create:sampleGIS,normalize:normalizeGIS});registerModelCommands(e);registerAnalysis(e);registerThematic(e);registerFormats(e);registerViewCommands(e);registerGISUI(e);return e;};
 test('UTM southern hemisphere and Mercator round-trip actual coordinates',()=>{
   defineCRS('EPSG:32756');const projected=proj4('EPSG:4326','EPSG:32756',[151.2,-33.9]);assert.ok(Math.abs(projected[0]-333568.94)<1);assert.ok(Math.abs(projected[1]-6247473.34)<1);
   const geographic=proj4('EPSG:32756','EPSG:4326',projected);assert.ok(Math.abs(geographic[0]-151.2)<1e-8);assert.ok(Math.abs(geographic[1]+33.9)<1e-8);
@@ -353,4 +354,93 @@ test('archived Shapefiles and world-file images never guess a missing CRS',async
   assert.equal(zipSidecarEntry(['a/S.SHP','a/S.prj'],'a/S','prj'),'a/S.prj');assert.equal(zipSidecarEntry(['a/S.SHP','a/s.prj'],'a/S','prj'),undefined,'the shpjs-paired stem match stays case-sensitive');
   const worldOnly=zipSync({'map.png':new Uint8Array([137,80,78,71,13,10,26,10]),'map.pgw':new TextEncoder().encode('1\n0\n0\n-1\n100\n200\n')});
   await assert.rejects(importGIS(make(),{name:'image.zip',base64:bytes64(worldOnly)}),/no coordinate system/);
+});
+
+test('batch layer properties and feature attributes validate atomically and persist through save/reopen',async()=>{
+  const e=make(),zones=e.state.layers[0],sites=e.state.layers[1],roads=e.state.layers[2];
+  sites.data.features[1].properties.population=800;
+  await run(e,'field.edit',{layer:sites.id,name:'population',action:'add',type:'number',value:'0'});
+  const updated=await run(e,'layer.batchUpdate',{layers:[zones.id,sites.id],visible:'hide',opacity:.65,setGroup:true,group:'专题组',styleMode:'graduated',method:'quantile',field:'population',classes:3,colors:['#eff6ff','#2563eb','#1e3a8a']});
+  assert.equal(updated.result.count,2);
+  for(const layer of [zones,sites]){assert.equal(layer.visible,false);assert.equal(layer.opacity,.65);assert.equal(layer.group,'专题组');assert.equal(layer.style.mode,'graduated');assert.equal(layer.style.method,'quantile');assert.deepEqual(layer.style.colors,['#eff6ff','#2563eb','#1e3a8a']);}
+  // A locked target rejects the whole batch before any earlier layer is mutated.
+  roads.locked=true;const before=JSON.stringify(e.state);
+  await assert.rejects(run(e,'layer.batchUpdate',{layers:[zones.id,roads.id],visible:'show',styleMode:'single',color:'#ff0000'}),/Unlock/);
+  assert.equal(JSON.stringify(e.state),before,'rejected batch layer update leaves every layer untouched');
+  roads.locked=false;
+  // Batch feature attributes: explicit IDs, onlyMissing, and typed values.
+  const siteLayer=()=>e.state.layers.find(l=>l.id===sites.id);
+  const ids=siteLayer().data.features.map(f=>f.id);
+  const batch=await run(e,'attribute.batchSet',{layer:sites.id,features:ids,field:'status',type:'string',value:'已核验',onlyMissing:true});
+  assert.equal(batch.result.count,3);
+  assert.ok(siteLayer().data.features.every(f=>f.properties.status==='已核验'));
+  await run(e,'attribute.batchSet',{layer:sites.id,features:[ids[0]],field:'status',type:'string',value:''});
+  await run(e,'attribute.batchSet',{layer:sites.id,features:[ids[1]],field:'status',type:'string',value:'草稿'});
+  const filled=await run(e,'attribute.batchSet',{layer:sites.id,all:true,field:'status',type:'string',value:'已核验',onlyMissing:true});
+  assert.equal(filled.result.count,1,'onlyMissing fills only the empty row and preserves existing values');
+  const unchanged=JSON.stringify(e.state);
+  await assert.rejects(run(e,'attribute.batchSet',{layer:sites.id,all:true,field:'population',type:'number',value:'not-a-number'}),/Enter a number/);
+  assert.equal(JSON.stringify(e.state),unchanged,'invalid typed batch value changes nothing');
+  const saved=await exportGIS(e,{format:'floegis',name:'batch'}),fresh=make();
+  await importGIS(fresh,{name:'batch.floegis',base64:saved.artifacts[0].base64});
+  const reopened=fresh.state.layers.find(l=>l.id===sites.id);
+  assert.equal(reopened.group,'专题组');assert.equal(reopened.style.method,'quantile');
+  assert.equal(reopened.data.features[0].properties.status,'已核验');assert.equal(reopened.data.features[1].properties.status,'草稿');assert.equal(reopened.data.features[2].properties.status,'已核验');
+});
+
+test('spatial and attribute filtering previews read-only, selects explicitly, and creates a real source-CRS layer',async()=>{
+  const e=make(),zones=e.state.layers[0],sites=e.state.layers[1];
+  e.state.layers.push(vectorLayer('Projected zones',zones.data.features.map(f=>({...f,geometry:transformGeometry(f.geometry,'EPSG:4326','EPSG:3857')})),'EPSG:3857'));
+  const projected=e.state.layers.at(-1);
+  e.selection={layer:sites.id,features:[sites.data.features[2].id]};e.liveView={center:[151.18,-33.88],zoom:13};
+  const before=JSON.stringify({state:e.state,selection:e.selection,live:e.liveView});
+  const preview=await run(e,'query.spatialFilter',{layer:sites.id,target:projected.id,predicate:'within',field:'value',operator:'greater',value:'15'});
+  assert.equal(preview.result.count,2);assert.deepEqual(preview.result.featureIDs,sites.data.features.slice(1).map(f=>f.id));
+  assert.equal(JSON.stringify({state:e.state,selection:e.selection,live:e.liveView}),before,'filter preview is observationally read-only');
+  await run(e,'gis.ui.selection',{layer:sites.id,features:preview.result.featureIDs});
+  assert.deepEqual(e.selection.features,sites.data.features.slice(1).map(f=>f.id));
+  const created=await run(e,'vector.spatialFilter',{layer:sites.id,target:zones.id,predicate:'within',selectedOnly:true,name:'筛选站点'});
+  const filtered=e.state.layers.find(l=>l.id===created.result.layerID);
+  assert.equal(filtered.name,'筛选站点');assert.equal(filtered.crs,'EPSG:4326');assert.equal(filtered.locked,false);
+  assert.deepEqual(filtered.data.features.map(f=>f.id),sites.data.features.slice(1).map(f=>f.id));
+  assert.ok(filtered.fields.some(f=>f.name==='value'&&f.type==='number'));
+  await assert.rejects(run(e,'vector.spatialFilter',{layer:sites.id,target:zones.id,predicate:'within',field:'value',operator:'greater',value:'999'}),/No features match/);
+  const empty=vectorLayer('Empty reference',[]);e.state.layers.push(empty);
+  await assert.rejects(run(e,'query.spatialFilter',{layer:sites.id,target:empty.id,predicate:'disjoint'}),/no geometry to filter against/);
+});
+
+test('thematic preview, quantile/equal classes, style application and SVG/GeoJSON export agree and reopen',async()=>{
+  const e=make(),zones=e.state.layers[0];
+  zones.data.features.push({type:'Feature',id:'north',geometry:{type:'Polygon',coordinates:[[[151.15,-33.87],[151.16,-33.87],[151.16,-33.86],[151.15,-33.86],[151.15,-33.87]]]},properties:{name:'North',population:4000}});
+  zones.data.features.push({type:'Feature',id:'missing',geometry:null,properties:{name:'Unknown',population:null}});
+  normalizeGIS(e.state);
+  const preview=await run(e,'thematic.preview',{layer:zones.id,field:'population',mode:'graduated',method:'equal',classes:4});
+  const spec=preview.result;
+  assert.equal(spec.total,4);assert.equal(spec.classified,3);assert.equal(spec.missing,1);
+  assert.equal(spec.classes.reduce((sum,c)=>sum+c.count,0),3);
+  assert.equal(spec.classes[0].count,2);assert.equal(spec.classes[3].count,1);
+  const before=JSON.stringify(e.state),revision=e.revision;
+  const exported=await run(e,'thematic.export',{layer:zones.id,field:'population',mode:'graduated',method:'quantile',classes:3,format:'both',extentMode:'layer',label:'name',colors:['#fef3c7','#d97706','#78350f']});
+  assert.equal(JSON.stringify(e.state),before,'thematic export without apply does not mutate the document');
+  assert.equal(e.revision,revision);
+  const artifacts=exported.artifacts;assert.equal(artifacts.length,3);
+  const svg=Buffer.from(artifacts.find(a=>a.name.endsWith('.svg')).base64,'base64').toString('utf8');
+  assert.ok(svg.includes('population'));assert.ok(svg.includes('North'));assert.ok(!svg.includes('NaN'));
+  const extent=svg.match(/data-extent="([^"]+)"/)[1].split(',').map(Number);
+  assert.ok(extent[0]<151.15&&extent[2]>151.21,'layer-fitted thematic extent covers the actual polygons');
+  const geojson=JSON.parse(Buffer.from(artifacts.find(a=>a.name.endsWith('.geojson')).base64,'base64').toString('utf8'));
+  assert.equal(geojson.features.length,4);
+  const north=geojson.features.find(f=>f.id==='north'),missing=geojson.features.find(f=>f.id==='missing');
+  assert.equal(north.properties._theme_class,2);assert.equal(north.properties._theme_color,'#78350f');
+  assert.equal(missing.properties._theme_class,null);
+  const legend=JSON.parse(Buffer.from(artifacts.find(a=>a.name.endsWith('-legend.json')).base64,'base64').toString('utf8'));
+  assert.equal(legend.format,'org.floe.gis.thematic');assert.equal(legend.classes.length,3);assert.equal(legend.missing,1);
+  await run(e,'thematic.apply',{layer:zones.id,field:'population',mode:'graduated',method:'quantile',classes:3,colors:['#fef3c7','#d97706','#78350f'],label:'name'});
+  const styled=e.state.layers.find(l=>l.id===zones.id);
+  assert.equal(styled.style.mode,'graduated');assert.equal(styled.style.method,'quantile');assert.equal(styled.style.label,'name');
+  const saved=await exportGIS(e,{format:'floegis',name:'thematic'}),fresh=make();
+  await importGIS(fresh,{name:'thematic.floegis',base64:saved.artifacts[0].base64});
+  const reopened=fresh.state.layers.find(l=>l.id===zones.id);
+  assert.deepEqual(reopened.style.colors,['#fef3c7','#d97706','#78350f']);
+  assert.equal(computeThematic(reopened,{field:'population',mode:'categorical'}).classes.length,4);
 });

@@ -52,6 +52,7 @@ struct CanvasModuleExportMenu<Legacy: View>: View {
     let providedSession: CanvasHostSession?
     @EnvironmentObject private var environment: AppEnvironment
     @State private var sheet: Sheet?
+    @State private var sectionExport: CanvasSectionExportRequest?
     @State private var importing = false
     @State private var diagnostic: String?
     @State private var busy = false
@@ -75,7 +76,6 @@ struct CanvasModuleExportMenu<Legacy: View>: View {
                 guard message.userInfo?["canvasID"] as? UUID == record.id,
                       let format = message.userInfo?["format"] as? String else { return }
                 Task {
-                    await store.refreshFromHost()
                     if format == "json" { await exportSnapshot() }
                     else { await export(format == "pdf" ? .pdf : format == "png" ? .png : .floecanvaslab) }
                 }
@@ -83,6 +83,9 @@ struct CanvasModuleExportMenu<Legacy: View>: View {
             .environment(\.canvasModuleMenus, CanvasModuleMenus(
                 actions: { AnyView(moduleActionItems) },
                 exports: { AnyView(moduleExportMenu) }))
+            .sheet(item: $sectionExport) { request in
+                CanvasSectionExportSheet(request: request, store: store)
+            }
             .sheet(item: $sheet) { value in
                 switch value {
                 case .templates:
@@ -188,8 +191,9 @@ struct CanvasModuleExportMenu<Legacy: View>: View {
         Menu(IDELanguageRunText.t("导出", "Export"), systemImage: "square.and.arrow.up") {
             ForEach(CanvasExchangeFormat.allCases, id: \.self) { format in
                 Button(exportTitle(format)) {
-                    Task { await store.refreshFromHost(); await export(format) }
+                    Task { await export(format) }
                 }
+                .accessibilityIdentifier("canvas.export." + format.rawValue)
             }
             Button("workspace.workspace_canvas_view.canvas_json_without_assets") {
                 Task { await store.refreshFromHost(); await exportSnapshot() }
@@ -331,10 +335,23 @@ struct CanvasModuleExportMenu<Legacy: View>: View {
         }
     }
     @MainActor private func export(_ format: CanvasExchangeFormat) async {
+        guard !busy, sectionExport == nil else { return }
         busy = true; defer { busy = false }
         do {
+            let page = store.selectedPageID, selection = store.selection
+            await store.refreshFromHost()
             let session = try await session()
             let snapshot = store.snapshot
+            if format == .pdf || format == .png {
+                guard !store.isMutating, snapshot.id == record.id, session.record.id == record.id,
+                      store.selectedPageID == page, store.selection == selection,
+                      snapshot.pages.contains(where: { $0.id == page }), selection == liveSelection else {
+                    throw CanvasSectionExport.Failure.changed
+                }
+                sectionExport = .init(snapshot: snapshot, page: page, selection: selection,
+                    format: format == .pdf ? .pdf : .png, session: session)
+                return
+            }
             let output = try await CanvasExchange.export(snapshot, format: format,
                 options: .init(pageID: store.selectedPageID, assetResolver: CanvasHostExchangeAssets(assets: session.assets),
                     scope: liveSelection.isEmpty ? .wholePage : .selection(liveSelection)))
@@ -370,14 +387,14 @@ struct CanvasModuleExportMenu<Legacy: View>: View {
         case .jsonCanvas: "Obsidian Canvas"
         case .excalidraw: "Excalidraw"
         case .drawio: "draw.io"
-        case .pdf: "PDF"
+        case .pdf: IDELanguageRunText.t("PDF · 多页、选区或分区", "PDF · Pages, selection or region")
         case .svg: "SVG"
-        case .png: "PNG"
+        case .png: IDELanguageRunText.t("PNG · 单页、选区或分区", "PNG · Page, selection or region")
         }
     }
 }
 
-private struct CanvasHostExchangeAssets: CanvasAssetResolver {
+struct CanvasHostExchangeAssets: CanvasAssetResolver {
     let assets: CanvasHostAssets
     func data(for locator: CanvasAssetLocator) async throws -> Data { try await assets.bytes(for: locator) }
 }

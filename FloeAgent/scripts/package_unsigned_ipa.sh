@@ -19,7 +19,7 @@ if [[ "$ASSET_NAME" != *-unsigned.ipa || "$ASSET_NAME" == */* ]]; then
     echo "error: asset name must end in -unsigned.ipa and contain no path separators" >&2
     exit 1
 fi
-if [[ -e "$APP_PATH/embedded.mobileprovision" || -d "$APP_PATH/_CodeSignature" ]]; then
+if [[ -e "$APP_PATH/embedded.mobileprovision" || -e "$APP_PATH/embedded.provisionprofile" || -d "$APP_PATH/_CodeSignature" ]]; then
     echo "error: app contains signing material" >&2
     exit 1
 fi
@@ -48,10 +48,11 @@ if [[ "$APP_COUNT" != "1" ]]; then
     echo "error: IPA must contain exactly one top-level app bundle (found $APP_COUNT)" >&2
     exit 1
 fi
-if /usr/bin/unzip -Z1 "$IPA_PATH" | grep -Eq '(^|/)(embedded\.mobileprovision|_CodeSignature)(/|$)'; then
+if /usr/bin/unzip -Z1 "$IPA_PATH" | grep -E '(^|/)(embedded\.(mobileprovision|provisionprofile)|_CodeSignature)(/|$)' >/dev/null; then
     echo "error: IPA contains signing material" >&2
     exit 1
 fi
+python3 -B "$(dirname "$0")/verify_driver_transport.py" --unsigned-ipa "$IPA_PATH"
 
 (
     cd "$OUTPUT_DIRECTORY"

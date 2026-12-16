@@ -44,11 +44,16 @@ import FloeCore
         guard !pages.isEmpty else { throw NoteError.invalidOperation(FloeL10n.l("notes.notes_export.no_pages_to_export")) }
         for (index, page) in pages.enumerated() {
             try Task.checkCancellation()
+            let pageRole = IDELanguageRunText.t("第 \(index + 1) 页", "Page \(index + 1)")
+            for resourceID in [page.backgroundResourceID, page.drawingResourceID].compactMap({ $0 })
+                + page.elements.filter({ $0.kind == .image }).compactMap(\.resourceID) {
+                _ = try await NotesAttachmentIntegrity.verifiedResourceURL(resourceID, role: pageRole, store: store)
+            }
             let sourcePDF: CGPDFDocument?
             let sourcePage: CGPDFPage?
             let background: UIImage?
             if let index = page.pdfPageIndex, let resource = page.backgroundResourceID {
-                let source = try await store.resourceURL(resource)
+                let source = try await NotesAttachmentIntegrity.verifiedResourceURL(resource, role: pageRole, store: store)
                 sourcePDF = CGPDFDocument(source as CFURL)
                 guard let pdfPage = sourcePDF?.page(at: index + 1) else { throw NoteError.resourceUnavailable }
                 sourcePage = pdfPage; background = nil
@@ -59,7 +64,7 @@ import FloeCore
             let images = try await NoteFileImporter.elementImages(page: page, store: store).compactMapValues { UIImage(data: $0) }
             let drawing: PKDrawing?
             if let id = page.drawingResourceID {
-                let url = try await store.resourceURL(id)
+                let url = try await NotesAttachmentIntegrity.verifiedResourceURL(id, role: pageRole, store: store)
                 let data = try await Task.detached { try Data(contentsOf: url) }.value
                 drawing = try PKDrawing(data: data)
             } else { drawing = nil }

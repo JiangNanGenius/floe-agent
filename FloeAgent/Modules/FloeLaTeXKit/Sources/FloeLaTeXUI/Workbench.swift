@@ -123,7 +123,7 @@ public struct LaTeXWorkbench:View {
                 Button {setPreview(!showingPreview)}label:{Image(systemName:"doc.richtext")}.accessibilityLabel(session.t("PDF 预览","PDF preview"))
                 Button {endEditing();session.revealPDF();setPreview(true)}label:{Image(systemName:"scope")}.accessibilityLabel(session.t("定位到 PDF","Locate in PDF"))
                 Menu {
-                    if let url=session.pdfURL {Button(session.t("导出 PDF","Export PDF")) {if session.pdfIsCurrent {share = .init(url:url)}else {session.error=session.t("先排版最新内容，再导出 PDF。","Typeset the latest content before exporting PDF.")}}}
+                    if session.pdfURL != nil {Button(session.t("导出 PDF","Export PDF")) {exportPDF()}}
                     Button(session.t("导出工程 ZIP","Export project ZIP")) {endEditing();Task {do {share = .init(url:try await session.exportZIP())}catch {session.report(error)}}}
                 }label:{Image(systemName:"square.and.arrow.up")}.accessibilityLabel(session.t("导出","Export"))
                 if let onAssistant {Button(action:onAssistant) {Image(systemName:"sparkles")}.accessibilityLabel(session.t("论文助手","Writing assistant"))}
@@ -158,11 +158,14 @@ public struct LaTeXWorkbench:View {
                         Button(session.t("查看问题","View issues")) {showingPreview=false;panel = .builds}
                     }
                     if session.pdfIsCurrent {
-                        Button {share = .init(url:url)}label:{Image(systemName:"square.and.arrow.up")}
+                        Button {exportPDF()}label:{Image(systemName:"square.and.arrow.up")}
                             .accessibilityLabel(session.t("导出 PDF","Export PDF"))
                     }
                 }.padding(10).background(.bar)
-                if !session.pdfIsCurrent {Text(session.t("显示上次成功排版的版本","Showing the last successful PDF")).font(.caption).foregroundStyle(.secondary).padding(8)}
+                if !session.pdfIsCurrent {
+                    Label(session.pdfFreshness.message(chinese:session.chinese),systemImage:"exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(.orange).padding(8).accessibilityIdentifier("latex.preview.stale")
+                }
                 pdfRenderer(.init(url:url,location:session.pdfLocation,onSource:{page,x,y in
                     session.reversePDF(page:page,x:x,y:y)
                     if sizeClass != .regular {showingPreview=false}
@@ -211,6 +214,13 @@ public struct LaTeXWorkbench:View {
     private func setPreview(_ visible:Bool) {
         if visible,sizeClass == .regular,availableWidth<1_050 {panel=nil}
         showingPreview=visible
+    }
+    private func exportPDF() {
+        endEditing()
+        Task {
+            do {share = .init(url:try await session.verifiedCurrentPDF())}
+            catch {session.report(error)}
+        }
     }
     private func endEditing() {session.commitInput()}
     private func title(_ panel:Panel)->String {switch panel {case .files:session.t("文件","Files");case .outline:session.t("大纲","Outline");case .references:session.t("文献","References");case .search:session.t("查找与替换","Find and replace");case .history:session.t("历史","History");case .builds:session.t("排版记录","Builds");case .settings:session.t("项目设置","Project settings")}}

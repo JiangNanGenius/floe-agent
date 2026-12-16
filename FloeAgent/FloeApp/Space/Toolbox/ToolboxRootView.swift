@@ -460,8 +460,12 @@ private struct ToolboxConnectionPage: View {
                 if tool == .serialAssistant, setup.serial.connection == .bluetooth {
                     bluetoothFields
                 } else if tool == .serialAssistant, setup.serial.connection == .usb {
-                    ToolboxUSBSetupView(devices: usbDevices, setup: $setup,
-                        busy: center.connecting.contains(tool), find: center.refreshUSBDevices)
+                    if ToolboxConnection.includesUSBSerialDriver {
+                        ToolboxUSBSetupView(devices: usbDevices, setup: $setup,
+                            busy: center.connecting.contains(tool), showValidation: attemptedConnection,
+                            find: center.refreshUSBDevices)
+                        inputError(.usb)
+                    } else { usbUnavailableFallback }
                 } else {
                     TextField([ToolboxTool.http, .webSocket].contains(tool) ? "URL" : IDELanguageRunText.t("地址或主机名", "Address or hostname"), text: $setup.address)
                         .textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("toolbox.address")
@@ -498,7 +502,7 @@ private struct ToolboxConnectionPage: View {
                         }
                         center.connect(tool, setup: value); setup.password = ""
                     } catch { center.reportUSBFailure(error) }
-                }.disabled(center.connecting.contains(tool) || (tool == .serialAssistant && setup.serial.connection == .usb && !usbDevices.canConnect))
+                }.disabled(center.connecting.contains(tool) || (tool == .serialAssistant && setup.serial.connection == .usb && (!ToolboxConnection.includesUSBSerialDriver || !usbDevices.canConnect)))
                     .accessibilityIdentifier("toolbox.connect")
                 if center.connecting.contains(tool) {
                     HStack { ProgressView(); Button(IDELanguageRunText.t("取消", "Cancel")) { Task { await center.disconnect(tool) } } }
@@ -521,6 +525,19 @@ private struct ToolboxConnectionPage: View {
             if value != .bluetooth { cancelBluetoothScan(); center.clearBluetoothChannels() }
         }
         .onDisappear { cancelBluetoothScan() }
+    }
+    private var usbUnavailableFallback: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(IDELanguageRunText.t("此设备或版本不支持 USB 串口，请改用网络或蓝牙连接。",
+                "USB serial is not supported on this device or build. Use a network or Bluetooth connection instead."),
+                systemImage: "cable.connector.slash")
+                .font(.callout).foregroundStyle(.secondary)
+                .accessibilityIdentifier("toolbox.usb.unsupported")
+            HStack {
+                Button("TCP") { setup.serial.connection = .tcp }
+                Button(IDELanguageRunText.t("蓝牙", "Bluetooth")) { setup.serial.connection = .bluetooth }
+            }.buttonStyle(.bordered).accessibilityIdentifier("toolbox.usb.fallback")
+        }
     }
     private var connectionInput: ToolboxConnectionSetup {
         var value = setup
@@ -624,7 +641,10 @@ private struct ToolboxConnectionPage: View {
                         Label(IDELanguageRunText.t("已连接", "Connected"), systemImage: "checkmark.circle.fill")
                             .foregroundStyle(.green)
                             .accessibilityIdentifier("toolbox.serial.connectionStatus")
-                        if let endpoint = owner.serial?.endpoint { Text(endpoint.title).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
+                        if let endpoint = owner.serial?.endpoint {
+                            Text([endpoint.title, owner.usbSummary].compactMap { $0 }.joined(separator: " · "))
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        }
                     }
                     Spacer()
                     Button(IDELanguageRunText.t("连接设置", "Connection settings"), systemImage: "slider.horizontal.3") { confirmingConfiguration = true }

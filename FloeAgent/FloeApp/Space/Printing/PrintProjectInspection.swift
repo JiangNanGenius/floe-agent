@@ -67,6 +67,23 @@ extension PrintProjectSession {
         state["geometry"] = try JSONSerialization.jsonObject(with: StudioToolOutput.data(geometry))
         state["resultIsCurrent"] = resultIsCurrent
         state["needsSlicing"] = !resultIsCurrent
+        if let plates = frozen.plates {
+            let summaries = plateSummaries
+            let review: [[String: Any]] = plates.map { plate in
+                let summary = summaries[plate.id]
+                var row: [String: Any] = [
+                    "id": plate.id.uuidString, "name": plate.name, "selected": plate.id == frozen.plateID,
+                    "objectCount": summary?.objectCount ?? 0, "hasSettingsOverride": plate.settings != nil,
+                    "errorCount": summary?.errorCount ?? 0, "warningCount": summary?.warningCount ?? 0,
+                    "resultIsCurrent": summary?.resultIsCurrent ?? false
+                ]
+                if let layers = plate.resultLayerCount { row["layerCount"] = layers }
+                if let mm = plate.resultFilamentMM { row["filamentMM"] = mm }
+                if let seconds = plate.resultEstimatedSeconds { row["estimatedSeconds"] = seconds }
+                return row
+            }
+            state["plates"] = review
+        }
         return try JSONSerialization.data(withJSONObject: state, options: [.sortedKeys])
     }
 }

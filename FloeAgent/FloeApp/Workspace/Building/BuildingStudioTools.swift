@@ -18,7 +18,7 @@ private struct BuildingStudioPage: Encodable {
     let contentSHA256: String
     let contentJSON: String
     let nextOffset: Int?
-    let readFormat = "The optional building field accepts {action:'overview'}, {action:'drawingPages'}, {action:'search',query,rowOffset?} (50 hits), {action:'observations',roomID} (latest 100 observations) or {action:'sourceText',sourceVersionID} (UTF-8). Outer offset/limit page the same JSON result in characters."
+    let readFormat = "The optional building field accepts {action:'overview'}, {action:'drawingPages'}, {action:'floors'}, {action:'quantities'}, {action:'search',query,rowOffset?} (50 hits), {action:'observations',roomID} (latest 100 observations) or {action:'sourceText',sourceVersionID} (UTF-8). Outer offset/limit page the same JSON result in characters."
     let editFormat: String?
     let buildingChangeCount: Int?
     let wallRevision: Int?
@@ -144,6 +144,19 @@ extension StudioCoordinator {
             bytes = try StudioToolOutput.data(original.projectDrawingPages().map { Page(id: $0.id, title: $0.title) })
         case .walls:
             bytes = try StudioToolOutput.data(walls)
+        case .floors:
+            struct FloorsPage: Encodable {
+                let model: BuildingModelSnapshot
+                let changeCount: Int
+                let wallRevision: Int
+                let generationID: String?
+            }
+            bytes = try StudioToolOutput.data(FloorsPage(model: try BuildingFloorComponentService.initialSnapshot(context: original),
+                changeCount: walls.changeCount, wallRevision: walls.wallRevision, generationID: walls.generationID))
+        case .quantities:
+            bytes = try StudioToolOutput.data(BuildingQuantityEngine.overview(
+                model: try BuildingFloorComponentService.initialSnapshot(context: original),
+                bom: BuildingFloorComponentService.bomQuantity(snapshot)))
         case .exportOptions:
             struct Option: Encodable { let id: UUID; let name: String; let storeyID: UUID; let discipline: String }
             struct Options: Encodable { let storeys: [CADBuildingStorey]; let elements: [Option]; let nextRow: Int? }
@@ -366,6 +379,34 @@ extension StudioCoordinator {
                 expectedChangeCount: changeCount, expectedWallRevision: wallRevision)
             result = try await wallResult(value, projectID: projectID, original: original,
                                           outcome: "wallFinishesSwapped", wallID: wallID)
+        case let .addComponent(kind, storeyID, name, a, b, thickness, height, baseOffset, hostID, offset, width, steps, changeCount, wallRevision):
+            guard BuildingComponentSpec.supportedKinds.contains(kind), kind != "wall" else {
+                throw BuildingStudioInputError.invalid("Use addWall for walls; component kind must be slab, roof, stair, column, beam, space, pipe, duct, door or window.")
+            }
+            let targetStorey = try storeyID ?? original.wallSnapshot().storeys.first?.id
+            guard let targetStorey else { throw BuildingStudioInputError.invalid("The building has no floor.") }
+            let component = BuildingComponentSpec(storeyID: targetStorey, kind: kind, name: name ?? kind, a: a, b: b,
+                thicknessMM: thickness ?? 200, heightMM: height ?? 3000, baseOffsetMM: baseOffset ?? 0,
+                hostID: hostID, offsetMM: offset, widthMM: width, stepCount: steps)
+            result = try await floorEditResult(try await BuildingFloorComponentService.apply(
+                context: original, edit: .addComponent(component), expectedChangeCount: changeCount, expectedWallRevision: wallRevision),
+                projectID: projectID, original: original, outcome: "componentAdded", id: component.id)
+        case let .addFloor(_, _, _, changeCount, wallRevision), let .updateFloor(_, _, _, _, changeCount, wallRevision),
+             let .deleteFloor(_, _, changeCount, wallRevision), let .updateComponent(_, _, _, _, _, _, _, _, _, changeCount, wallRevision),
+             let .deleteComponent(_, changeCount, wallRevision):
+            guard let edit = edit.floorModelEdit else { throw PersonalContentError.invalidProject }
+            let outcome: String
+            switch edit {
+            case .addFloor: outcome = "floorAdded"
+            case .updateFloor: outcome = "floorUpdated"
+            case .deleteFloor: outcome = "floorDeleted"
+            case .updateComponent: outcome = "componentUpdated"
+            case .deleteComponent: outcome = "componentDeleted"
+            case .addComponent: outcome = "componentAdded"
+            }
+            let changedID = try await BuildingFloorComponentService.apply(
+                context: original, edit: edit, expectedChangeCount: changeCount, expectedWallRevision: wallRevision)
+            result = try await floorEditResult(changedID, projectID: projectID, original: original, outcome: outcome, id: changedID)
         case let .saveAsBuilding(title, _):
             let saved = try await original.recordsSnapshot()
             let copy = try await original.saveBuildingCopy(title: title)
@@ -394,6 +435,17 @@ extension StudioCoordinator {
                            detail: copy.losses.joined(separator: "\n"), copies: [copy], saveScope: "independentSpaceProject")
         }
         return .init(receipt: result)
+    }
+
+    private func floorEditResult(_ value: UUID?, projectID: UUID,
+                                 original: BuildingEditorToolContext, outcome: String,
+                                 id: UUID?) async throws -> BuildingStudioMutationReceipt {
+        let walls = try original.wallSnapshot()
+        var ids: [String: UUID] = [:]
+        if let id { ids[outcome.hasPrefix("floor") ? "floorID" : "elementID"] = id }
+        return .init(projectID: projectID, revision: String(walls.recordsRevision),
+                     result: outcome, ids: ids, buildingChangeCount: walls.changeCount,
+                     wallRevision: walls.wallRevision, saveScope: "projectWorkingCopy")
     }
 
     private func wallResult(_ value: BuildingWallEditResult, projectID: UUID,

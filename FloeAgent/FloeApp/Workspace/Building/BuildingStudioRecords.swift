@@ -8,7 +8,7 @@ import FloeCAD
 
 struct BuildingStudioReadQuery: Decodable, Sendable {
     enum Action: String, Decodable, Sendable {
-        case overview, search, observations, sourceText, drawingPages, walls, copies, exportOptions
+        case overview, search, observations, sourceText, drawingPages, walls, copies, exportOptions, floors, quantities
     }
     var action: Action = .overview
     var query: String?
@@ -42,6 +42,16 @@ enum BuildingStudioEdit: Decodable, Sendable {
     case setWallFinish(wallID: UUID, side: InteriorWallSide, finishID: String?, expectedChangeCount: Int,
                        expectedWallRevision: Int)
     case swapWallFinishes(wallID: UUID, expectedChangeCount: Int, expectedWallRevision: Int)
+    case addFloor(name: String, elevationMM: Double?, heightMM: Double, expectedChangeCount: Int, expectedWallRevision: Int)
+    case updateFloor(floorID: UUID, name: String?, elevationMM: Double?, heightMM: Double?, expectedChangeCount: Int, expectedWallRevision: Int)
+    case deleteFloor(floorID: UUID, moveElementsTo: UUID?, expectedChangeCount: Int, expectedWallRevision: Int)
+    case addComponent(kind: String, storeyID: UUID?, name: String?, a: [Double], b: [Double],
+                      thicknessMM: Double?, heightMM: Double?, baseOffsetMM: Double?, hostID: UUID?,
+                      offsetMM: Double?, widthMM: Double?, stepCount: Int?, expectedChangeCount: Int, expectedWallRevision: Int)
+    case updateComponent(elementID: UUID, name: String?, storeyID: UUID?, a: [Double]?, b: [Double]?,
+                         thicknessMM: Double?, heightMM: Double?, baseOffsetMM: Double?, stepCount: Int?,
+                         expectedChangeCount: Int, expectedWallRevision: Int)
+    case deleteComponent(elementID: UUID, expectedChangeCount: Int, expectedWallRevision: Int)
     case saveAsBuilding(title: String?, expectedGenerationID: String?)
     case exportCADCopy(kind: BuildingProjectCopyKind, pageID: UUID?, title: String?, scope: CADBuildingExportScope, expectedGenerationID: String?)
 
@@ -51,11 +61,13 @@ enum BuildingStudioEdit: Decodable, Sendable {
         case action, name, roomID, propertyKey, rawValue, normalizedValue, origin, sourceVersionID, locator, note
         case observationID, title, text, originalName, csv, targetID
         case storeyID, a, b, thicknessMM, heightMM, end, point, wallID, side, finishID
+        case floorID, moveElementsTo, elevationMM, elementID, baseOffsetMM, hostID, offsetMM, widthMM, stepCount
         case format, kind, pageID, scope, elementIDs, discipline, expectedGenerationID, expectedChangeCount, expectedWallRevision
     }
     private enum Action: String, Decodable {
         case createRoom, recordObservation, adoptObservation, addNote, importBOMCSV
         case addWall, moveWallEndpoint, updateWall, deleteWall, setWallFinish, swapWallFinishes
+        case addFloor, updateFloor, deleteFloor, addComponent, updateComponent, deleteComponent
         case saveAsBuilding, exportCADCopy, exportExchange
     }
     private enum AIOrigin: String, Decodable { case inferred = "ai_inferred", extracted = "ai_extracted" }
@@ -156,6 +168,54 @@ enum BuildingStudioEdit: Decodable, Sendable {
                 expectedChangeCount: try fields.decode(Int.self, forKey: .expectedChangeCount),
                 expectedWallRevision: try fields.decode(Int.self, forKey: .expectedWallRevision)
             )
+        case .addFloor:
+            let height = try fields.decodeIfPresent(Double.self, forKey: .heightMM) ?? 3000
+            self = .addFloor(name: try fields.decode(String.self, forKey: .name),
+                elevationMM: try fields.decodeIfPresent(Double.self, forKey: .elevationMM), heightMM: height,
+                expectedChangeCount: try fields.decode(Int.self, forKey: .expectedChangeCount),
+                expectedWallRevision: try fields.decode(Int.self, forKey: .expectedWallRevision))
+        case .updateFloor:
+            self = .updateFloor(floorID: try fields.decode(UUID.self, forKey: .floorID),
+                name: try fields.decodeIfPresent(String.self, forKey: .name),
+                elevationMM: try fields.decodeIfPresent(Double.self, forKey: .elevationMM),
+                heightMM: try fields.decodeIfPresent(Double.self, forKey: .heightMM),
+                expectedChangeCount: try fields.decode(Int.self, forKey: .expectedChangeCount),
+                expectedWallRevision: try fields.decode(Int.self, forKey: .expectedWallRevision))
+        case .deleteFloor:
+            self = .deleteFloor(floorID: try fields.decode(UUID.self, forKey: .floorID),
+                moveElementsTo: try fields.decodeIfPresent(UUID.self, forKey: .moveElementsTo),
+                expectedChangeCount: try fields.decode(Int.self, forKey: .expectedChangeCount),
+                expectedWallRevision: try fields.decode(Int.self, forKey: .expectedWallRevision))
+        case .addComponent:
+            self = .addComponent(kind: try fields.decode(String.self, forKey: .kind),
+                storeyID: try fields.decodeIfPresent(UUID.self, forKey: .storeyID),
+                name: try fields.decodeIfPresent(String.self, forKey: .name),
+                a: try fields.decode([Double].self, forKey: .a), b: try fields.decode([Double].self, forKey: .b),
+                thicknessMM: try fields.decodeIfPresent(Double.self, forKey: .thicknessMM),
+                heightMM: try fields.decodeIfPresent(Double.self, forKey: .heightMM),
+                baseOffsetMM: try fields.decodeIfPresent(Double.self, forKey: .baseOffsetMM),
+                hostID: try fields.decodeIfPresent(UUID.self, forKey: .hostID),
+                offsetMM: try fields.decodeIfPresent(Double.self, forKey: .offsetMM),
+                widthMM: try fields.decodeIfPresent(Double.self, forKey: .widthMM),
+                stepCount: try fields.decodeIfPresent(Int.self, forKey: .stepCount),
+                expectedChangeCount: try fields.decode(Int.self, forKey: .expectedChangeCount),
+                expectedWallRevision: try fields.decode(Int.self, forKey: .expectedWallRevision))
+        case .updateComponent:
+            self = .updateComponent(elementID: try fields.decode(UUID.self, forKey: .elementID),
+                name: try fields.decodeIfPresent(String.self, forKey: .name),
+                storeyID: try fields.decodeIfPresent(UUID.self, forKey: .storeyID),
+                a: try fields.decodeIfPresent([Double].self, forKey: .a),
+                b: try fields.decodeIfPresent([Double].self, forKey: .b),
+                thicknessMM: try fields.decodeIfPresent(Double.self, forKey: .thicknessMM),
+                heightMM: try fields.decodeIfPresent(Double.self, forKey: .heightMM),
+                baseOffsetMM: try fields.decodeIfPresent(Double.self, forKey: .baseOffsetMM),
+                stepCount: try fields.decodeIfPresent(Int.self, forKey: .stepCount),
+                expectedChangeCount: try fields.decode(Int.self, forKey: .expectedChangeCount),
+                expectedWallRevision: try fields.decode(Int.self, forKey: .expectedWallRevision))
+        case .deleteComponent:
+            self = .deleteComponent(elementID: try fields.decode(UUID.self, forKey: .elementID),
+                expectedChangeCount: try fields.decode(Int.self, forKey: .expectedChangeCount),
+                expectedWallRevision: try fields.decode(Int.self, forKey: .expectedWallRevision))
         case .saveAsBuilding:
             self = .saveAsBuilding(
                 title: try fields.decodeIfPresent(String.self, forKey: .title),
@@ -199,6 +259,12 @@ enum BuildingStudioEdit: Decodable, Sendable {
         case let .deleteWall(_, expected, _): return expected
         case let .setWallFinish(_, _, _, expected, _): return expected
         case let .swapWallFinishes(_, expected, _): return expected
+        case let .addFloor(_, _, _, expected, _): return expected
+        case let .updateFloor(_, _, _, _, expected, _): return expected
+        case let .deleteFloor(_, _, expected, _): return expected
+        case let .addComponent(_, _, _, _, _, _, _, _, _, _, _, _, expected, _): return expected
+        case let .updateComponent(_, _, _, _, _, _, _, _, _, expected, _): return expected
+        case let .deleteComponent(_, expected, _): return expected
         default: return nil
         }
     }
@@ -211,6 +277,28 @@ enum BuildingStudioEdit: Decodable, Sendable {
         case let .deleteWall(_, _, revision): return revision
         case let .setWallFinish(_, _, _, _, revision): return revision
         case let .swapWallFinishes(_, _, revision): return revision
+        case let .addFloor(_, _, _, _, revision): return revision
+        case let .updateFloor(_, _, _, _, _, revision): return revision
+        case let .deleteFloor(_, _, _, revision): return revision
+        case let .addComponent(_, _, _, _, _, _, _, _, _, _, _, _, _, revision): return revision
+        case let .updateComponent(_, _, _, _, _, _, _, _, _, _, revision): return revision
+        case let .deleteComponent(_, _, revision): return revision
+        default: return nil
+        }
+    }
+
+    var floorModelEdit: BuildingModelEdit? {
+        switch self {
+        case let .addFloor(name, elevation, height, _, _): return .addFloor(name: name, elevationMM: elevation, heightMM: height)
+        case let .updateFloor(id, name, elevation, height, _, _): return .updateFloor(id: id, name: name, elevationMM: elevation, heightMM: height)
+        case let .deleteFloor(id, destination, _, _): return .deleteFloor(id: id, moveElementsTo: destination)
+        case let .addComponent(kind, storeyID, name, a, b, thickness, height, baseOffset, hostID, offset, width, steps, _, _):
+            return .addComponent(BuildingComponentSpec(storeyID: storeyID ?? UUID(), kind: kind,
+                name: name ?? kind, a: a, b: b, thicknessMM: thickness ?? 200, heightMM: height ?? 3000,
+                baseOffsetMM: baseOffset ?? 0, hostID: hostID, offsetMM: offset, widthMM: width, stepCount: steps))
+        case let .updateComponent(id, name, storeyID, a, b, thickness, height, baseOffset, steps, _, _):
+            return .updateComponent(id: id, name: name, storeyID: storeyID, a: a, b: b, thicknessMM: thickness, heightMM: height, baseOffsetMM: baseOffset, stepCount: steps)
+        case let .deleteComponent(id, _, _): return .deleteComponent(id: id)
         default: return nil
         }
     }
@@ -223,7 +311,7 @@ enum BuildingStudioEdit: Decodable, Sendable {
         }
     }
 
-    static let guide = "Use one JSON object with an action. Record actions use the exact records revision from the current studio.read overview. Wall actions also require expectedChangeCount from buildingChangeCount and expectedWallRevision from wallRevision (or the walls result) and must use current wall IDs; the wall revision also advances on finish-only edits. Actions: createRoom(name); recordObservation(roomID,propertyKey,rawValue,optional normalizedValue/origin/sourceVersionID/locator/note); adoptObservation(observationID); addNote(title,text); importBOMCSV(originalName,csv,optional targetID); addWall(a,b,optional storeyID/thicknessMM/heightMM/name,expectedChangeCount,expectedWallRevision); moveWallEndpoint(wallID,end:start|end,point,expectedChangeCount,expectedWallRevision); updateWall(wallID,optional thicknessMM/heightMM/name,expectedChangeCount,expectedWallRevision); deleteWall(wallID,expectedChangeCount,expectedWallRevision); setWallFinish(wallID,side:left|right,optional finishID,expectedChangeCount,expectedWallRevision) — null finishID clears the face; swapWallFinishes(wallID,expectedChangeCount,expectedWallRevision); saveAsBuilding(optional title, optional expectedGenerationID); exportCADCopy(kind:cad2D|cad3D, optional pageID/title/expectedGenerationID, scope wholeProject|storey|elements|discipline, corresponding storeyID|elementIDs|discipline). exportExchange(format:dwg|dxf|pdf|ifc|step|glb|obj|stl, same scope fields) delivers an independent file. The 2D plan and 3D model belong to the current building project. Keep modeling work in that project. Use saveAsBuilding or exportCADCopy only when the user requests an independent project copy. These actions return a new project ID. 2D defaults to an editable floor plan from the selected geometry. A pageID selects an existing drawing page for a whole-project 2D copy. Use studio.read exportOptions for current IDs. Finish IDs must come from finishCatalog in the walls result. Example: {\"action\":\"createRoom\",\"name\":\"Study\"}. Geometry examples: {\"action\":\"addWall\",\"a\":[0,0],\"b\":[4000,0],\"thicknessMM\":200,\"heightMM\":2700,\"expectedChangeCount\":12,\"expectedWallRevision\":0}. The native project Save checkpoints the complete project, including wall finishes and pending drafts."
+    static let guide = "Use one JSON object with an action. Record actions use the exact records revision from the current studio.read overview. Wall, floor and component actions also require expectedChangeCount from buildingChangeCount and expectedWallRevision from wallRevision (or the walls/floors result) and must use current IDs; the wall revision also advances on finish-only edits. Actions: createRoom(name); recordObservation(roomID,propertyKey,rawValue,optional normalizedValue/origin/sourceVersionID/locator/note); adoptObservation(observationID); addNote(title,text); importBOMCSV(originalName,csv,optional targetID); addWall(a,b,optional storeyID/thicknessMM/heightMM/name,expectedChangeCount,expectedWallRevision); moveWallEndpoint(wallID,end:start|end,point,expectedChangeCount,expectedWallRevision); updateWall(wallID,optional thicknessMM/heightMM/name,expectedChangeCount,expectedWallRevision); deleteWall(wallID,expectedChangeCount,expectedWallRevision); setWallFinish(wallID,side:left|right,optional finishID,expectedChangeCount,expectedWallRevision) — null finishID clears the face; swapWallFinishes(wallID,expectedChangeCount,expectedWallRevision); addFloor(name,optional elevationMM/heightMM,expectedChangeCount,expectedWallRevision); updateFloor(floorID,optional name/elevationMM/heightMM,expectedChangeCount,expectedWallRevision); deleteFloor(floorID,optional moveElementsTo,expectedChangeCount,expectedWallRevision); addComponent(kind:slab|roof|stair|column|beam|space|pipe|duct|door|window,optional storeyID/name/thicknessMM/heightMM/baseOffsetMM/hostID/offsetMM/widthMM/stepCount,a,b,expectedChangeCount,expectedWallRevision); updateComponent(elementID,optional name/storeyID/a/b/thicknessMM/heightMM/baseOffsetMM/stepCount,expectedChangeCount,expectedWallRevision); deleteComponent(elementID,expectedChangeCount,expectedWallRevision); saveAsBuilding(optional title, optional expectedGenerationID); exportCADCopy(kind:cad2D|cad3D, optional pageID/title/expectedGenerationID, scope wholeProject|storey|elements|discipline, corresponding storeyID|elementIDs|discipline). Read studio.read floors for the floor/component model and quantities for geometry + BOM takeoff. exportExchange(format:dwg|dxf|pdf|ifc|step|glb|obj|stl, same scope fields) delivers an independent file. The 2D plan and 3D model belong to the current building project. Keep modeling work in that project. Use saveAsBuilding or exportCADCopy only when the user requests an independent project copy. These actions return a new project ID. 2D defaults to an editable floor plan from the selected geometry. A pageID selects an existing drawing page for a whole-project 2D copy. Use studio.read exportOptions for current IDs. Finish IDs must come from finishCatalog in the walls result. Example: {\"action\":\"createRoom\",\"name\":\"Study\"}. Geometry examples: {\"action\":\"addWall\",\"a\":[0,0],\"b\":[4000,0],\"thicknessMM\":200,\"heightMM\":2700,\"expectedChangeCount\":12,\"expectedWallRevision\":0}. The native project Save checkpoints the complete project, including wall finishes and pending drafts."
 }
 
 struct BuildingStudioOverview: Encodable {

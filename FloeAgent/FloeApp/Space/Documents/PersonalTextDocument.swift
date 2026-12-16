@@ -15,15 +15,25 @@ import CryptoKit
     private(set) var isClosed = false
     private(set) var isClosing = false
     var diagnostic: String?
+    private(set) var lastEditReceipt: StudioTextEditReceipt?
+    var pendingPreview: StudioTextDiffPreview?
     private var pending: Task<Void, Never>?
     private var activeSave: Task<Bool, Never>?
     private var editRevision = 0
     private var attachedToEditor = false
-    private static let maximumBytes = 4 * 1_024 * 1_024
+    private nonisolated static let maximumBytes = 4 * 1_024 * 1_024
+    private nonisolated static let maximumHistoryEntries = 50
+    nonisolated static let textExtensions: Set<String> = ["md", "markdown", "txt", "json", "csv", "yaml", "yml"]
     private init(url: URL, projectID: UUID, data: Data) throws {
         guard data.count <= Self.maximumBytes, let text = String(data: data, encoding: .utf8) else { throw PersonalContentError.invalidProject }
         self.url = url; self.projectID = projectID; self.text = text
         revision = Self.digest(data)
+    }
+    var outline: [StudioTextHeading] { StudioTextOutline.headings(in: text) }
+    static func existing(url: URL, projectID: UUID) -> PersonalTextDocument? {
+        guard let session = sessions[url], session.projectID == projectID,
+              !session.isClosed, !session.isClosing else { return nil }
+        return session
     }
     private static func resolve(url: URL, projectID: UUID) throws -> PersonalTextDocument {
         try PersonalLibraryFileActions.requireAvailable(projectID)
@@ -56,8 +66,19 @@ import CryptoKit
         try resolve(url: url, projectID: projectID).text
     }
 
+    /// Read-only diff preview of an assistant replace/append against the live
+    /// buffer. Never writes to disk or acquires an editor lifetime.
+    nonisolated static func previewAssistantEdit(current: String, expectedRevision: String,
+                                                 text: String, append: Bool) throws -> StudioTextDiffPreview {
+        guard digest(Data(current.utf8)) == expectedRevision else { throw PersonalContentError.changedDocument }
+        let next = append ? current + text : text
+        guard next.utf8.count <= maximumBytes else { throw PersonalContentError.invalidProject }
+        return StudioTextDiff.preview(before: current, after: next)
+    }
+
+    @discardableResult
     static func applyAssistantEdit(url: URL, projectID: UUID, expectedRevision: String,
-                                   text: String, append: Bool, checkCancellation: @MainActor () throws -> Void) async throws {
+                                   text: String, append: Bool, checkCancellation: @MainActor () throws -> Void) async throws -> StudioTextDiffPreview {
         let document = try resolve(url: url, projectID: projectID)
         // Share a writer with any view that mounts during the disk transaction.
         sessions[url] = document
@@ -73,6 +94,8 @@ import CryptoKit
         let prior = document.text
         let next = append ? prior + text : text
         guard next.utf8.count <= maximumBytes else { throw PersonalContentError.invalidProject }
+        let diff = StudioTextDiff.preview(before: prior, after: next)
+        if diff.isEmpty { return diff }
         document.pending?.cancel()
         document.pending = nil
         document.text = next
@@ -87,11 +110,17 @@ import CryptoKit
             }
             throw PersonalContentError.changedDocument
         }
+        document.lastEditReceipt = StudioTextEditReceipt(
+            projectID: projectID, action: append ? "append" : "replace",
+            baseRevision: expectedRevision, revision: document.revision,
+            diff: diff, canUndo: true, outline: document.outline)
+        return diff
     }
     private nonisolated static func digest(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
     func setText(_ value: String) {
         guard !isClosed, !isClosing, !value.utf8.elementsEqual(text.utf8) else { return }
         text = value; editRevision += 1
+        lastEditReceipt = nil
         pending?.cancel()
         pending = Task { [self] in
             do { try await Task.sleep(for: .milliseconds(700)); try Task.checkCancellation(); _ = await save() }
@@ -155,9 +184,19 @@ import CryptoKit
                               targetValues.isSymbolicLink != true else { throw PersonalContentError.changedDocument }
                         let current = try Data(contentsOf: target)
                         guard Self.digest(current) == expected else { throw PersonalContentError.changedDocument }
-                        let history = target.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("DocumentHistory")
-                        try FileManager.default.createDirectory(at: history, withIntermediateDirectories: true)
-                        try current.write(to: history.appendingPathComponent(UUID().uuidString + ".md"), options: .atomic)
+                        let history = PersonalTextDocument.historyDirectory(for: target)
+                        let manager = FileManager.default
+                        if !manager.fileExists(atPath: history.path) {
+                            try manager.createDirectory(at: history, withIntermediateDirectories: false)
+                        }
+                        let historyValues = try history.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                        guard historyValues.isDirectory == true, historyValues.isSymbolicLink != true else {
+                            throw PersonalContentError.invalidProject
+                        }
+                        let ext = PersonalTextDocument.textExtensions.contains(target.pathExtension.lowercased())
+                            ? target.pathExtension.lowercased() : "md"
+                        try current.write(to: history.appendingPathComponent(UUID().uuidString + "." + ext), options: .atomic)
+                        PersonalTextDocument.pruneHistory(in: history, keeping: PersonalTextDocument.maximumHistoryEntries)
                         try data.write(to: target, options: .atomic)
                     }
                 }
@@ -171,27 +210,468 @@ import CryptoKit
             return true
         } catch { diagnostic = error.localizedDescription; return false }
     }
+
+    // MARK: - History inspection and recovery
+
+    nonisolated private static func historyDirectory(for file: URL) -> URL {
+        file.deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("DocumentHistory", isDirectory: true)
+    }
+
+    nonisolated private static func isSnapshotFile(_ url: URL) -> Bool {
+        guard textExtensions.contains(url.pathExtension.lowercased()),
+              let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else { return false }
+        return url.lastPathComponent == id.uuidString + "." + url.pathExtension.lowercased()
+    }
+
+    /// Cheap directory count for `studio.read`; never reads snapshot bytes.
+    nonisolated static func historyCount(url: URL) -> Int {
+        let folder = historyDirectory(for: url)
+        guard let urls = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) else { return 0 }
+        return urls.reduce(0) { $0 + (isSnapshotFile($1) ? 1 : 0) }
+    }
+
+    nonisolated private static func pruneHistory(in folder: URL, keeping limit: Int) {
+        let manager = FileManager.default
+        let urls = (try? manager.contentsOfDirectory(
+            at: folder, includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey, .isSymbolicLinkKey])) ?? []
+        let snapshots = urls.filter { url in
+            let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            return values?.isRegularFile == true && values?.isSymbolicLink != true && isSnapshotFile(url)
+        }.sorted { lhs, rhs in
+            let l = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let r = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return l == r ? lhs.lastPathComponent < rhs.lastPathComponent : l < r
+        }
+        guard snapshots.count > limit else { return }
+        for old in snapshots.prefix(snapshots.count - limit) { try? manager.removeItem(at: old) }
+    }
+
+    nonisolated private static func readHistorySnapshots(file: URL) throws -> [(entry: StudioTextHistoryEntry, text: String)] {
+        let folder = historyDirectory(for: file)
+        guard FileManager.default.fileExists(atPath: folder.path) else { return [] }
+        let values = try folder.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard values.isDirectory == true, values.isSymbolicLink != true else { throw PersonalContentError.invalidProject }
+        let urls = try FileManager.default.contentsOfDirectory(
+            at: folder, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey])
+        var result: [(StudioTextHistoryEntry, String)] = []
+        for url in urls where isSnapshotFile(url) {
+            let rv = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey])
+            guard rv.isRegularFile == true, rv.isSymbolicLink != true,
+                  let size = rv.fileSize, size > 0, size <= maximumBytes else { continue }
+            let data = try Data(contentsOf: url, options: [.mappedIfSafe])
+            guard data.count == size, let snapshot = String(data: data, encoding: .utf8) else { continue }
+            result.append((StudioTextHistoryEntry(id: UUID(uuidString: url.deletingPathExtension().lastPathComponent)!,
+                          fileName: url.lastPathComponent, byteCount: size, sha256: digest(data),
+                          modifiedAt: rv.contentModificationDate ?? .distantPast), snapshot))
+        }
+        return result.sorted {
+            $0.0.modifiedAt != $1.0.modifiedAt ? $0.0.modifiedAt > $1.0.modifiedAt : $0.0.id.uuidString < $1.0.id.uuidString
+        }
+    }
+
+    static func historySummary(url: URL, projectID: UUID, expectedRevision: String,
+                               limit: Int = 20) async throws -> StudioTextHistorySummary {
+        let boundedLimit = min(max(1, limit), 50)
+        let current = try resolve(url: url, projectID: projectID).text
+        guard digest(Data(current.utf8)) == expectedRevision else { throw PersonalContentError.changedDocument }
+        let snapshots = try await Task.detached(priority: .userInitiated) {
+            try PersonalTextDocument.readHistorySnapshots(file: url)
+        }.value
+        let currentRevision = try resolve(url: url, projectID: projectID).text
+        guard currentRevision == current else { throw PersonalContentError.changedDocument }
+        let all = snapshots.map { item in
+            let diff = StudioTextDiff.preview(before: current, after: item.text, maximumLines: 1)
+            return StudioTextHistoryItem(entry: item.entry, addedLines: diff.addedLines, removedLines: diff.removedLines)
+        }
+        return StudioTextHistorySummary(
+            projectID: projectID, revision: expectedRevision,
+            canUndo: all.contains { $0.addedLines + $0.removedLines > 0 },
+            truncated: all.count > boundedLimit, items: Array(all.prefix(boundedLimit)))
+    }
+
+    func historyPreview(entryID: UUID) async throws -> (entry: StudioTextHistoryEntry, text: String, diff: StudioTextDiffPreview) {
+        guard !isClosed, !isClosing else { throw PersonalContentError.changedDocument }
+        let file = url, live = text
+        let found = try await Task.detached(priority: .userInitiated) {
+            try PersonalTextDocument.readHistorySnapshots(file: file).first { $0.entry.id == entryID }
+        }.value
+        guard let found, text == live else { throw PersonalContentError.changedDocument }
+        return (found.entry, found.text, StudioTextDiff.preview(before: live, after: found.text))
+    }
+
+    @discardableResult
+    func restoreHistory(entryID: UUID? = nil, expectedRevision: String) async throws -> StudioTextEditReceipt {
+        guard !isClosed, !isClosing else { throw PersonalContentError.changedDocument }
+        if let activeSave, !(await activeSave.value) { throw PersonalContentError.changedDocument }
+        pending?.cancel(); pending = nil
+        guard !isClosing, !isClosed, activeSave == nil,
+              Self.digest(Data(text.utf8)) == expectedRevision else { throw PersonalContentError.changedDocument }
+        let file = url, live = text
+        let found = try await Task.detached(priority: .userInitiated) { () -> (entry: StudioTextHistoryEntry, text: String)? in
+            let disk = try Data(contentsOf: file)
+            guard PersonalTextDocument.digest(disk) == expectedRevision else { throw PersonalContentError.changedDocument }
+            let snapshots = try PersonalTextDocument.readHistorySnapshots(file: file)
+            if let entryID { return snapshots.first { $0.entry.id == entryID } }
+            return snapshots.first { $0.text != live }
+        }.value
+        guard let found, text == live else { throw PersonalContentError.changedDocument }
+        let diff = StudioTextDiff.preview(before: live, after: found.text)
+        if diff.isEmpty {
+            return StudioTextEditReceipt(projectID: projectID, action: "restoreHistory",
+                                         baseRevision: expectedRevision, revision: expectedRevision,
+                                         diff: diff, canUndo: false, outline: outline)
+        }
+        text = found.text
+        editRevision += 1
+        let stamp = editRevision
+        guard await save() else {
+            if stamp == editRevision, revision != Self.digest(Data(found.text.utf8)) {
+                text = live; editRevision += 1
+            }
+            throw PersonalContentError.changedDocument
+        }
+        let receipt = StudioTextEditReceipt(
+            projectID: projectID, action: "restoreHistory",
+            baseRevision: expectedRevision, revision: revision,
+            diff: diff, canUndo: true, outline: outline)
+        lastEditReceipt = receipt
+        return receipt
+    }
+
+    static func restoreLatestHistory(url: URL, projectID: UUID, entryID: UUID? = nil,
+                                     expectedRevision: String,
+                                     checkCancellation: @MainActor () throws -> Void) async throws -> StudioTextEditReceipt {
+        let document = try resolve(url: url, projectID: projectID)
+        sessions[url] = document
+        defer {
+            if !document.attachedToEditor, sessions[url] === document { sessions.removeValue(forKey: url) }
+        }
+        try checkCancellation()
+        return try await document.restoreHistory(entryID: entryID, expectedRevision: expectedRevision)
+    }
 }
+
+// MARK: - Native text editor with outline, history diff preview and undo
 
 struct PersonalTextDocumentView: View {
     @Bindable var document: PersonalTextDocument
+    @State private var selection: TextSelection?
+    @State private var showingOutline = false
+    @State private var showingHistory = false
+    @State private var showingLastDiff = false
+    @State private var showingPendingDiff = false
+    @State private var undoing = false
+
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
+            HStack(spacing: 8) {
                 Text(["md", "markdown"].contains(document.url.pathExtension.lowercased()) ? "Markdown" : document.url.pathExtension.uppercased())
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if document.saving { ProgressView() }
+                Button(IDELanguageRunText.t("大纲", "Outline"), systemImage: "list.bullet.indent") { showingOutline = true }
+                    .labelStyle(.iconOnly).frame(width: 44, height: 44)
+                    .accessibilityIdentifier("space.document.outline")
+                    .popover(isPresented: $showingOutline) { outlinePopover }
+                Button(IDELanguageRunText.t("历史版本", "History"), systemImage: "clock.arrow.counterclockwise") { showingHistory = true }
+                    .labelStyle(.iconOnly).frame(width: 44, height: 44)
+                    .disabled(document.isClosing || document.isClosed)
+                    .accessibilityIdentifier("space.document.history")
+                    .sheet(isPresented: $showingHistory) { StudioTextHistorySheet(document: document) }
                 Button(IDELanguageRunText.t("保存", "Save"), systemImage: "checkmark") { Task { await document.save() } }
                     .disabled(document.saving || document.isClosing || document.isClosed).frame(minHeight: 44)
             }.padding(.horizontal)
             Divider()
-            TextEditor(text: Binding(get: { document.text }, set: { document.setText($0) }))
+            TextEditor(text: Binding(get: { document.text }, set: { document.setText($0) }), selection: $selection)
                 .font(.body).padding(12).disabled(document.isClosing || document.isClosed).accessibilityIdentifier("space.document.editor")
+            if let preview = document.pendingPreview {
+                HStack(spacing: 8) {
+                    Label(IDELanguageRunText.t("助手修改预览 +\(preview.addedLines) / −\(preview.removedLines) 行",
+                                               "Assistant preview +\(preview.addedLines) / −\(preview.removedLines) lines"),
+                          systemImage: "doc.text.magnifyingglass").font(.callout).lineLimit(1)
+                    Spacer(minLength: 4)
+                    Button(IDELanguageRunText.t("查看差异", "Review diff")) { showingPendingDiff = true }
+                        .frame(minHeight: 44)
+                    Button(IDELanguageRunText.t("忽略", "Dismiss")) { document.pendingPreview = nil }
+                        .frame(minHeight: 44)
+                }
+                .padding(.horizontal, 12).background(.bar)
+                .accessibilityIdentifier("space.document.pendingDiff")
+                .sheet(isPresented: $showingPendingDiff) {
+                    NavigationStack {
+                        StudioTextDiffView(diff: preview)
+                            .navigationTitle(IDELanguageRunText.t("助手修改预览", "Assistant preview"))
+                            .navigationBarTitleDisplayMode(.inline)
+                            .toolbar { ToolbarItem(placement: .confirmationAction) { Button(IDELanguageRunText.t("完成", "Done")) { showingPendingDiff = false } } }
+                    }
+                }
+            }
+            if let receipt = document.lastEditReceipt {
+                HStack(spacing: 8) {
+                    Label(IDELanguageRunText.t("已更新 +\(receipt.diff.addedLines) / −\(receipt.diff.removedLines) 行",
+                                               "Updated +\(receipt.diff.addedLines) / −\(receipt.diff.removedLines) lines"),
+                          systemImage: "doc.text.magnifyingglass")
+                        .font(.callout).lineLimit(1)
+                    Spacer(minLength: 4)
+                    Button(IDELanguageRunText.t("查看差异", "Review diff")) { showingLastDiff = true }
+                        .frame(minHeight: 44)
+                    if receipt.canUndo {
+                        Button(IDELanguageRunText.t("撤销", "Undo"), systemImage: "arrow.uturn.backward") {
+                            Task {
+                                guard !undoing else { return }
+                                undoing = true; defer { undoing = false }
+                                _ = try? await document.restoreHistory(entryID: nil, expectedRevision: receipt.revision)
+                            }
+                        }
+                        .disabled(undoing || document.saving)
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("space.document.undoAssistant")
+                    }
+                }
+                .padding(.horizontal, 12).background(.bar)
+                .sheet(isPresented: $showingLastDiff) {
+                    NavigationStack {
+                        StudioTextDiffView(diff: receipt.diff)
+                            .navigationTitle(IDELanguageRunText.t("修改差异", "Changes"))
+                            .navigationBarTitleDisplayMode(.inline)
+                            .toolbar { ToolbarItem(placement: .confirmationAction) { Button(IDELanguageRunText.t("完成", "Done")) { showingLastDiff = false } } }
+                    }
+                }
+            }
             if let error = document.diagnostic {
                 DisclosureGroup(IDELanguageRunText.t("尚未保存，查看详情", "Not saved. View details")) { Text(error).font(.caption) }.padding()
             }
         }.background(Color(uiColor: .systemBackground))
+    }
+
+    private var outlinePopover: some View {
+        NavigationStack {
+            Group {
+                if document.outline.isEmpty {
+                    ContentUnavailableView(IDELanguageRunText.t("暂无标题", "No headings"),
+                                           systemImage: "text.alignleft",
+                                           description: Text(IDELanguageRunText.t("使用 # 标题或 === / --- 下划线标题后，可在此快速跳转。",
+                                                                                  "Use # headings or === / --- underlines to jump between sections.")))
+                } else {
+                    List(document.outline) { heading in
+                        Button {
+                            jump(to: heading)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Text("H\(heading.level)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                    .frame(width: 24, alignment: .leading)
+                                Text(heading.title).lineLimit(2)
+                                Spacer()
+                            }
+                            .padding(.leading, CGFloat(max(0, heading.level - 1)) * 12)
+                            .frame(minHeight: 36)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .navigationTitle(IDELanguageRunText.t("大纲", "Outline"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button(IDELanguageRunText.t("完成", "Done")) { showingOutline = false } } }
+        }
+        .frame(minWidth: 280, minHeight: 240)
+    }
+
+    private func jump(to heading: StudioTextHeading) {
+        let current = document.text
+        let offset = min(max(0, heading.utf16Location), current.utf16.count)
+        guard let utf16Index = current.utf16.index(current.utf16.startIndex, offsetBy: offset, limitedBy: current.utf16.endIndex),
+              let index = utf16Index.samePosition(in: current) else { return }
+        selection = TextSelection(insertionPoint: index)
+        showingOutline = false
+    }
+}
+
+/// Bounded line-diff rendering shared by assistant edit receipts and history
+/// recovery previews.
+struct StudioTextDiffView: View {
+    let diff: StudioTextDiffPreview
+
+    var body: some View {
+        if diff.isEmpty {
+            ContentUnavailableView(IDELanguageRunText.t("没有差异", "No changes"),
+                                   systemImage: "equal.circle")
+        } else {
+            List {
+                ForEach(Array(diff.hunks.enumerated()), id: \.offset) { _, hunk in
+                    Section {
+                        ForEach(Array(hunk.lines.enumerated()), id: \.offset) { _, line in
+                            HStack(alignment: .top, spacing: 6) {
+                                Text(prefix(for: line.kind))
+                                    .font(.caption.monospaced().weight(.semibold))
+                                    .foregroundStyle(color(for: line.kind))
+                                    .frame(width: 14, alignment: .leading)
+                                Text(line.text.isEmpty ? " " : line.text)
+                                    .font(.callout.monospaced())
+                                    .foregroundStyle(line.kind == .context ? .secondary : .primary)
+                                    .textSelection(.enabled)
+                            }
+                            .listRowBackground(background(for: line.kind))
+                        }
+                    } header: {
+                        Text(IDELanguageRunText.t("原文第 \(hunk.oldStart) 行 · 新文第 \(hunk.newStart) 行",
+                                                  "Old line \(hunk.oldStart) · New line \(hunk.newStart)"))
+                            .font(.caption.monospacedDigit())
+                    }
+                }
+                if diff.truncated {
+                    Text(IDELanguageRunText.t("差异较长，仅显示前一部分；完整内容请保存后在编辑器中查看。",
+                                              "Large diff: showing the first part only. Save and review the full text in the editor."))
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func prefix(for kind: StudioTextDiffLine.Kind) -> String {
+        switch kind { case .context: " "; case .added: "+"; case .removed: "−" }
+    }
+    private func color(for kind: StudioTextDiffLine.Kind) -> Color {
+        switch kind { case .context: .secondary; case .added: .green; case .removed: .red }
+    }
+    private func background(for kind: StudioTextDiffLine.Kind) -> Color {
+        switch kind {
+        case .context: .clear
+        case .added: Color.green.opacity(0.10)
+        case .removed: Color.red.opacity(0.10)
+        }
+    }
+}
+
+/// History browser: selecting a snapshot shows its exact line diff against the
+/// current live buffer before any restore is committed.
+private struct StudioTextHistorySheet: View {
+    @Bindable var document: PersonalTextDocument
+    @Environment(\.dismiss) private var dismiss
+    @State private var summary: StudioTextHistorySummary?
+    @State private var selectedID: UUID?
+    @State private var preview: (entry: StudioTextHistoryEntry, text: String, diff: StudioTextDiffPreview)?
+    @State private var loading = false
+    @State private var restoring = false
+    @State private var confirmingRestore = false
+    @State private var showingDiff = false
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if loading && summary == nil {
+                    ProgressView(IDELanguageRunText.t("正在读取历史版本", "Loading history"))
+                } else if let summary, !summary.items.isEmpty {
+                    List {
+                        ForEach(summary.items, id: \.entry.id) { item in
+                            Button {
+                                Task { await select(item.entry.id) }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(item.entry.modifiedAt.formatted(date: .abbreviated, time: .shortened))
+                                        .font(.callout.weight(.medium))
+                                    HStack(spacing: 8) {
+                                        Text("+\(item.addedLines) / −\(item.removedLines)")
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(item.addedLines + item.removedLines == 0 ? .secondary : .primary)
+                                        Text(ByteCountFormatter.string(fromByteCount: Int64(item.entry.byteCount), countStyle: .file))
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                                .frame(minHeight: 36)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                } else {
+                    ContentUnavailableView(IDELanguageRunText.t("暂无历史版本", "No history yet"),
+                                           systemImage: "clock",
+                                           description: Text(IDELanguageRunText.t("每次保存修改前，上一个版本会保留在这里。",
+                                                                                  "The previous version is kept here before each saved change.")))
+                }
+            }
+            .navigationTitle(IDELanguageRunText.t("历史版本", "History"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button(IDELanguageRunText.t("关闭", "Close")) { dismiss() } }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if let preview {
+                    VStack(spacing: 0) {
+                        Divider()
+                        HStack {
+                            Text(IDELanguageRunText.t("与当前内容相比 +\(preview.diff.addedLines) / −\(preview.diff.removedLines) 行",
+                                                      "Compared with current: +\(preview.diff.addedLines) / −\(preview.diff.removedLines) lines"))
+                                .font(.callout)
+                            Spacer()
+                            Button(IDELanguageRunText.t("恢复此版本", "Restore version"), systemImage: "arrow.uturn.backward") {
+                                confirmingRestore = true
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(restoring || preview.diff.isEmpty || summary?.revision != document.revision)
+                        }
+                        .padding(12)
+                        if preview.diff.truncated {
+                            Text(IDELanguageRunText.t("差异预览已截断，恢复前请确认。", "Diff preview is truncated; confirm before restoring."))
+                                .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 12)
+                        }
+                        if let error { Text(error).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 12) }
+                    }
+                    .background(.bar)
+                } else if let error {
+                    Text(error).font(.caption).padding()
+                }
+            }
+            .sheet(isPresented: Binding(get: { preview != nil && showingDiff }, set: { showingDiff = $0 })) {
+                if let preview {
+                    NavigationStack {
+                        StudioTextDiffView(diff: preview.diff)
+                            .navigationTitle(IDELanguageRunText.t("恢复预览", "Restore preview"))
+                            .navigationBarTitleDisplayMode(.inline)
+                            .toolbar { ToolbarItem(placement: .confirmationAction) { Button(IDELanguageRunText.t("完成", "Done")) { showingDiff = false } } }
+                    }
+                }
+            }
+            .confirmationDialog(IDELanguageRunText.t("恢复所选历史版本？", "Restore the selected version?"),
+                                isPresented: $confirmingRestore, titleVisibility: .visible) {
+                Button(IDELanguageRunText.t("恢复", "Restore")) { Task { await restore() } }
+                Button(IDELanguageRunText.t("取消", "Cancel"), role: .cancel) {}
+            } message: {
+                Text(IDELanguageRunText.t("当前内容会先保存为新的历史版本，再替换为所选版本。",
+                                          "The current text is saved as a new history version before restoring the selected one."))
+            }
+            .task { await load() }
+        }
+    }
+
+    private func load() async {
+        loading = true; defer { loading = false }
+        do {
+            let rev = document.revision
+            summary = try await PersonalTextDocument.historySummary(
+                url: document.url, projectID: document.projectID, expectedRevision: rev)
+            error = nil
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func select(_ id: UUID) async {
+        selectedID = id
+        do {
+            preview = try await document.historyPreview(entryID: id)
+            showingDiff = true
+            error = nil
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func restore() async {
+        guard let preview, !restoring else { return }
+        restoring = true; defer { restoring = false }
+        do {
+            _ = try await document.restoreHistory(entryID: preview.entry.id, expectedRevision: document.revision)
+            dismiss()
+        } catch { self.error = error.localizedDescription }
     }
 }
 #endif

@@ -57,6 +57,10 @@ public struct DiagramPreparedMerge: Identifiable {
     public var notice: DiagramEditorNotice?
     public var preparedMerge: DiagramPreparedMerge?
     public var exchangeIssues: [DiagramExchangeIssue] = []
+    /// Explicit attachment/link audit result for `attachmentRevision`; nil when stale.
+    public internal(set) var attachmentIssues: [DiagramAttachmentIssue]?
+    public internal(set) var attachmentRevision: Int?
+    public internal(set) var isCheckingAttachments = false
     public private(set) var history = DiagramHistoryState(canUndo: false, canRedo: false)
     public private(set) var isSaving = false
     public private(set) var isWorking = false

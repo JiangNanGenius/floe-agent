@@ -84,6 +84,9 @@ public struct ManufacturingWorkbenchView: View {
                     }
                     if model.study.acMotion != nil { operationRow("ac",name:L("A/C 五轴轨迹","A/C five-axis path"),editor:.motion) }
                     Button(L("编辑加工顺序","Edit machining sequence"),systemImage:"list.bullet.rectangle") { editor = .cam }
+                    Button { editor = .camReview } label: {
+                        Label(L("差异与几何复核","Diff and geometry review"),systemImage:"checklist")
+                    }.accessibilityIdentifier("study.camReview.sidebar")
                 }
                 Section {
                     Button(L("加工仿真","Simulate machining"),systemImage:"play.rectangle") { openSimulation() }
@@ -392,6 +395,10 @@ public struct ManufacturingWorkbenchView: View {
         }.disabled(model.artifact == nil || model.isBusy || model.requiresSourceUpdate).accessibilityIdentifier("study.exportResult")
         Button(L("导出余料 STL","Export remaining stock STL")) { export(stl:true) }.disabled(model.artifact == nil || model.isBusy || model.requiresSourceUpdate).accessibilityIdentifier("study.exportSTL")
         Button(L("导出刀路","Export toolpath")) { export(stl:false) }.disabled(model.artifact == nil || model.isBusy || model.requiresSourceUpdate).accessibilityIdentifier("study.exportPath")
+        Button(L("导出复核报告","Export review report"),systemImage:"doc.text.magnifyingglass") {
+            guard !model.isBusy, !checkingSource else { return }
+            do { exportItem = .init(url:try model.exportCAMReviewReport(format:.markdown)) } catch { model.report(error) }
+        }.disabled(model.isBusy || checkingSource).accessibilityIdentifier("study.exportReview")
     }
 
     private func openResearch(_ family:ManufacturingResearchFamily,editor route:EditorSheet) {
@@ -740,7 +747,7 @@ public struct ManufacturingWorkbenchView: View {
 
 private struct NCWorkbenchRequest:Identifiable { let id=UUID();let file:URL? }
 private enum EditorSheet: String, Identifiable, Hashable {
-    case profile,motion,parameters,assembly,cutting,cam,stock,machine,turningSetup,assessment,cell,engineering,virtual,ncPost
+    case profile,motion,parameters,assembly,cutting,cam,camReview,stock,machine,turningSetup,assessment,cell,engineering,virtual,ncPost
     var id:String { rawValue }
     var isResearch:Bool { switch self { case .cell,.engineering,.virtual:true;default:false } }
 }
@@ -765,7 +772,8 @@ private struct MachiningEditSheet: View {
     var body: some View {
         switch kind {
         case .machine: MachineSetupEditor(study:original,apply:apply)
-        case .cam: CAMEditor(study:original,directory:model.directory,apply:apply)
+        case .cam: CAMEditor(model:model,study:original,directory:model.directory,apply:apply)
+        case .camReview: CAMReviewView(model:model)
         case .turningSetup: TurningSetupEditor(study:original,apply:apply)
         case .profile: ProfileEditor(study:original,apply:apply)
         case .motion: MotionEditor(study:original,apply:apply)
@@ -804,6 +812,8 @@ struct MachiningExportReview: View {
             switch url.lastPathComponent {
             case "toolpath.json": return L("刀路数据，用于分析与复核，不能直接上机。","Toolpath data for analysis and review only.")
             case "manufacturing-study.json": return L("工艺单包含输入设置，重新打开后需生成刀路。","The process sheet contains input settings. Regenerate toolpaths after reopening.")
+            case "cam-review-report.md": return L("工序差异、几何与刀路有效性复核报告，仅供预览与核对。","Operation diff and geometry/toolpath validity report for preview and review only.")
+            case "cam-review-report.json": return L("结构化复核报告，含指纹、差异与有效性检查。","Structured review report with fingerprints, differences and validity findings.")
             default:
                 return url.lastPathComponent.hasSuffix("-input.json")
                     ? L("项目设置，可在相应工作台导入并重新计算。","Import these settings in the same workbench to calculate again.")

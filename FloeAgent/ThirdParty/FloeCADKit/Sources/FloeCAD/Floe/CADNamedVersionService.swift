@@ -903,6 +903,98 @@ final class CADNamedVersionService {
         }
     }
 
+    // MARK: - Reference checks and restore impact preview
+
+    /// Read-only assembly reference and 2D dimension-association check on one
+    /// verified checkpoint. Never mutates the checkpoint or current document.
+    func referenceCheck(versionID: UUID) async throws -> CADWorkbenchReferenceReport {
+        try requireOpen()
+        let url = document.url
+        let package = try await Self.loadCheckpointDetached(url: url, versionID: versionID)
+        try Task.checkCancellation()
+        return try await Self.ownedDetached {
+            CADWorkbenchReferenceInspector.inspect(
+                document: package.state.document, blobs: package.state.blobs)
+        }
+    }
+
+    /// Read-only pre-restore impact summary and reference verification. Runs
+    /// off-main against the verified checkpoint and last committed current
+    /// state so the confirmation surface can show exact consequences first.
+    func restorePreview(versionID: UUID) async throws -> CADVersionRestorePreview {
+        try requireOpen()
+        let url = document.url
+        let package = try await Self.loadCheckpointDetached(url: url, versionID: versionID)
+        try Task.checkCancellation()
+        let targetState = try await readCurrentState()
+        let currentLive = document.checkWorkbenchReferences()
+        let versionSummary = package.record.summary()
+        let versionRef = reference(for: package)
+        let currentRef = CADNamedVersionReference(
+            kind: "current", versionID: nil,
+            name: targetState.manifest.name,
+            revision: targetState.manifest.revision,
+            contentSHA256: targetState.manifest.contentSHA256,
+            modelSHA256: targetState.modelSHA256,
+            schemaVersion: targetState.manifest.schemaVersion)
+        let hasUnsaved = document.hasUnsavedChanges
+        return try await Self.ownedDetached {
+            let comparison = CADNamedVersionComparisonBuilder.compare(
+                from: package.state, fromReference: versionRef,
+                to: targetState, toReference: currentRef,
+                currentHasUnsavedChanges: hasUnsaved,
+                offset: 0, limit: CADNamedVersionComparison.defaultPageLimit)
+            let targetReport = CADWorkbenchReferenceInspector.inspect(
+                document: package.state.document, blobs: package.state.blobs)
+            let geometry = comparison.differences.filter {
+                $0.section == "geometry" || $0.section == "sketches"
+            }.count
+            let parameters = comparison.differences.filter {
+                $0.section == "parameters" || $0.section == "variables"
+            }.count
+            let features = comparison.differences.filter { $0.section == "features" }.count
+            let drawings = comparison.differences.filter { $0.section == "drawings" }.count
+            let assembly = comparison.differences.filter { $0.section == "assembly" }.count
+            let already = comparison.identical && comparison.contentIdentical && !hasUnsaved
+            let summary: String
+            if already {
+                summary = CADStudioText.text(
+                    "该版本与当前已提交设计一致。",
+                    "This version matches the current committed design.")
+            } else if comparison.totalDifferences == 0 {
+                summary = CADStudioText.text(
+                    "存储内容有差异，但没有可定位的记录变化。",
+                    "Stored content differs, but no addressable record change was found.")
+            } else {
+                var parts = [CADStudioText.format(
+                    "共 %d 处差异", "%d difference(s)", comparison.totalDifferences)]
+                if geometry > 0 {
+                    parts.append(CADStudioText.format("几何/草图 %d", "geometry/sketches %d", geometry))
+                }
+                if parameters > 0 {
+                    parts.append(CADStudioText.format("参数 %d", "parameters %d", parameters))
+                }
+                if features > 0 {
+                    parts.append(CADStudioText.format("特征 %d", "features %d", features))
+                }
+                if assembly > 0 {
+                    parts.append(CADStudioText.format("装配 %d", "assembly %d", assembly))
+                }
+                if drawings > 0 {
+                    parts.append(CADStudioText.format("图纸 %d", "drawings %d", drawings))
+                }
+                summary = parts.joined(separator: " · ")
+            }
+            return CADVersionRestorePreview(
+                version: versionSummary, comparison: comparison,
+                targetReferences: targetReport, currentReferences: currentLive,
+                alreadyCurrent: already,
+                geometryChangeCount: geometry, parameterChangeCount: parameters,
+                featureChangeCount: features, drawingChangeCount: drawings,
+                assemblyChangeCount: assembly, summaryText: summary)
+        }
+    }
+
     private func removeRecoveryAfterFailedRestore(_ id: UUID) async {
         let url = document.url
         // Cleanup must finish even when the caller's task is being cancelled
@@ -1093,6 +1185,18 @@ public extension FloeCADDocument {
     @discardableResult
     func discardNamedVersionRecovery(_ id: UUID) async throws -> CADNamedVersionDeleteResult {
         try await CADNamedVersionService(document: self).discardRetainedRecovery(id)
+    }
+
+    /// Read-only assembly reference and 2D dimension-association check on one
+    /// stored version checkpoint.
+    func inspectNamedVersionReferences(_ id: UUID) async throws -> CADWorkbenchReferenceReport {
+        try await CADNamedVersionService(document: self).referenceCheck(versionID: id)
+    }
+
+    /// Read-only pre-restore impact summary (geometry/parameter/feature/assembly/
+    /// drawing diff plus reference checks on both sides). Never writes.
+    func previewNamedVersionRestore(_ id: UUID) async throws -> CADVersionRestorePreview {
+        try await CADNamedVersionService(document: self).restorePreview(versionID: id)
     }
 
     /// JSON action surface shared by the App bridge and `cad.document`.

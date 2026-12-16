@@ -827,20 +827,31 @@ public actor MeetingService {
     @discardableResult
     public func addTodo(meeting: MeetingID, text: String, source: SourceReference = .none, origin: TodoOrigin) async throws -> TodoItem {
         guard try await database.meeting(meeting) != nil else { throw MeetingError.meetingNotFound(meeting) }
-        let normalized = TodoItem.normalized(text)
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.utf8.count <= 128_000 else { throw MeetingError.invalidTodoText }
+        let normalized = TodoItem.normalized(trimmed)
         if var existing = try await database.todo(meeting: meeting, normalizedText: normalized) {
-            existing.applyProposal(text: text, source: source)
+            if origin == .user {
+                existing.applyUserReadd(source: source)
+            } else {
+                existing.applyProposal(text: trimmed, source: source)
+            }
             try await database.updateTodo(existing)
             return existing
         }
-        let todo = TodoItem(meetingID: meeting, text: text, origin: origin, source: source)
+        let todo = TodoItem(meetingID: meeting, text: trimmed, origin: origin, source: source)
         try await database.insertTodo(todo)
         return todo
     }
 
-    /// User edit of a to-do; marks it protected against later proposals.
+    /// User edit of a to-do; marks it protected against later proposals and
+    /// updates its normalized dedup key so later proposals cannot duplicate it.
     @discardableResult
     public func updateTodo(_ id: TodoItemID, meeting: MeetingID, text: String? = nil, status: TodoStatus? = nil) async throws -> TodoItem {
+        if let text {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, trimmed.utf8.count <= 128_000 else { throw MeetingError.invalidTodoText }
+        }
         var todo = try await loadTodo(id, meeting: meeting)
         todo.applyUserEdit(text: text, status: status)
         try await database.updateTodo(todo)

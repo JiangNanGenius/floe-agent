@@ -8,6 +8,14 @@ import FloeWorkbench
 /// Do not archive the whole Media directory: previous exports, caches and the
 /// local edit journal can include assets removed from the current document.
 @MainActor enum PortableMediaOriginal {
+    /// Revision probes often observe the exact same committed file. Keep only
+    /// validated metadata, never project bytes, decoded layers or user assets.
+    private struct Probe: Sendable {
+        let file: PersonalPreviewFile
+        let kind: PersonalContentKind
+        let revision: UInt64
+    }
+    private static var probes: [UUID: Probe] = [:]
     /// A last brush stroke or inspector edit can still be queued when Done
     /// is tapped. Do not publish the preceding on-disk revision in its place.
     static func flush(record: PersonalContentRecord, directory: URL) async throws {
@@ -27,19 +35,26 @@ import FloeWorkbench
 
     static func revision(record: PersonalContentRecord, directory: URL) async throws -> UInt64 {
         try await flush(record: record, directory: directory)
-        return try await personalPreviewOffMain {
+        let cached = probes[record.id]
+        let probe = try await personalPreviewOffMain {
+            if let cached, cached.kind == record.kind, cached.file.root == directory.standardizedFileURL,
+               (try? cached.file.validate()) != nil { return cached }
             let original = try local(record, directory: directory)
-            return UInt64(original.project.revision)
+            return Probe(file: original.file, kind: record.kind, revision: UInt64(original.project.revision))
         }
+        if probes.count >= 32, probes[record.id] == nil { probes.removeAll(keepingCapacity: true) }
+        probes[record.id] = probe
+        return probe.revision
     }
 
     static func export(record: PersonalContentRecord, directory: URL, to output: URL,
-                       sourceID: UUID? = nil) async throws {
+                       sourceID: UUID, expectedRevision: String) async throws -> [PortableWorkArchive.Asset] {
         try await flush(record: record, directory: directory)
-        try await personalPreviewOffMain {
+        return try await personalPreviewOffMain {
             let original = try local(record, directory: directory)
-            let project = try rebound(original.project, id: sourceID ?? record.id, portable: true)
-            try copyAssets(project, from: directory.appendingPathComponent("Media", isDirectory: true), to: output)
+            guard String(original.project.revision) == expectedRevision else { throw PersonalContentError.changedDocument }
+            let project = try rebound(original.project, id: sourceID, portable: true)
+            let files = try assets(project, from: directory.appendingPathComponent("Media", isDirectory: true), to: output)
             let encoder = JSONEncoder()
             encoder.dateEncodingStrategy = .iso8601
             encoder.outputFormatting = [.sortedKeys]
@@ -49,6 +64,7 @@ import FloeWorkbench
             }
             try bytes.write(to: output.appendingPathComponent("Media.json"), options: .withoutOverwriting)
             try original.file.validate()
+            return files
         }
     }
 
@@ -65,7 +81,10 @@ import FloeWorkbench
             }
             let result = try rebound(source.project, id: id, portable: false)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
-            try copyAssets(result, from: input, to: root)
+            for asset in try assets(result, from: input, to: root) {
+                let hash = try asset.source.copy(to: root.appendingPathComponent(asset.path)) { try Task.checkCancellation() }
+                guard hash == asset.sha256 else { throw PersonalContentError.invalidProject }
+            }
             try source.file.validate()
             return result
         }
@@ -157,10 +176,12 @@ import FloeWorkbench
         }
     }
 
-    private nonisolated static func copyAssets(_ project: MediaProject, from root: URL, to output: URL) throws {
+    private nonisolated static func assets(_ project: MediaProject, from root: URL, to output: URL) throws -> [PortableWorkArchive.Asset] {
         let files = FileManager.default
         try files.createDirectory(at: output.appendingPathComponent("Assets"), withIntermediateDirectories: false)
-        var remaining: Int64 = 2 << 30
+        var remaining = Int64(PortableWorkArchive.limit)
+        var assets: [PortableWorkArchive.Asset] = []
+        var uniquePaths = Set<String>()
         var copied: [String: (size: Int64, hash: String)] = [:]
         for asset in MediaPreparedAssets.retainedAssets(in: project) {
             try Task.checkCancellation()
@@ -179,18 +200,20 @@ import FloeWorkbench
                 guard previous.size == size, previous.hash == digest else { throw PersonalContentError.invalidProject }
                 continue
             }
-            guard size <= remaining else { throw PersonalContentPreviewError.tooLarge }
+            guard uniquePaths.insert(path.precomposedStringWithCanonicalMapping.lowercased()).inserted
+            else { throw PersonalContentError.invalidProject }
+            guard size <= remaining, assets.count < PortableWorkArchive.maximumEntries else { throw PersonalContentPreviewError.tooLarge }
             let source = try PersonalPreviewFile(root: root, url: root.appendingPathComponent(path), maximumBytes: Int(size))
             let target = output.appendingPathComponent(path)
             guard source.identity.size == size, !files.fileExists(atPath: target.path) else {
                 throw PersonalContentError.invalidProject
             }
             try files.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let hash = try source.copy(to: target) { try Task.checkCancellation() }
-            guard hash == digest else { throw PersonalContentError.invalidProject }
+            assets.append(.init(path: path, source: source, sha256: digest))
             remaining -= size
-            copied[path] = (size, hash)
+            copied[path] = (size, digest)
         }
+        return assets
     }
 }
 #endif

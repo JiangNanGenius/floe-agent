@@ -29,4 +29,15 @@ extension EDWorkbenchSession {
         }
         await library?.recordUse(plan.snapshot)
     }
+    /// Applies a reviewed batch replacement as one native revision and one
+    /// undo entry through the same session CAS/save path.
+    @discardableResult public func replaceBatchLibrary(_ plan: EDALibraryBatchReplacementPlan, acceptedDifferences: Set<String>,
+        cancelled: @escaping @Sendable () -> Bool = { false }) async throws -> [UUID] {
+        var changed: [UUID] = []
+        try await transaction(expectedRevision: plan.sourceRevision, cancelBeforeCommit: true, cancelled: cancelled) { project in
+            changed = try EDALibraryBatchReplacement.apply(plan, acceptedDifferences: acceptedDifferences, in: &project, cancelled: cancelled)
+        }
+        await library?.recordUse(plan.snapshot)
+        return changed
+    }
 }

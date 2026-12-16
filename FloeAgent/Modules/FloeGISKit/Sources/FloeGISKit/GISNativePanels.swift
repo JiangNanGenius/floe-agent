@@ -98,6 +98,7 @@ private struct GISSnapshot {
 
 @MainActor struct GISNativeOutline: View {
     let controller: HeavyEditorController
+    @State private var scienceSheet: GISScienceSheet?
     private var actions: GISNativeActions { .init(controller: controller) }
     private var snapshot: GISSnapshot { actions.snapshot }
     private var groupNames: [String] {
@@ -136,6 +137,22 @@ private struct GISSnapshot {
                 }
                 Button(gisText("保存视图书签", "Bookmark view")) { actions.form("project.bookmark") }
             }
+            Section(gisText("批量与专题", "Batch & thematic")) {
+                Button { scienceSheet = .batchLayers(snapshot.layer?.id) } label: {
+                    Label(gisText("批量图层属性", "Batch layer properties"), systemImage: "square.stack.3d.up")
+                }.accessibilityIdentifier("gis.outline.batchLayers")
+                if snapshot.layers.contains(where: { $0.kind == "vector" }) {
+                    Button { scienceSheet = .spatialFilter(snapshot.layer?.id) } label: {
+                        Label(gisText("空间筛选", "Spatial filter"), systemImage: "line.3.horizontal.decrease.circle")
+                    }.accessibilityIdentifier("gis.outline.spatialFilter")
+                    Button { scienceSheet = .thematic(snapshot.layer?.kind == "vector" ? snapshot.layer?.id : nil) } label: {
+                        Label(gisText("专题输出", "Thematic output"), systemImage: "map")
+                    }.accessibilityIdentifier("gis.outline.thematic")
+                }
+            }
+        }
+        .sheet(item: $scienceSheet) { sheet in
+            GISScienceSheetHost(controller: controller, sheet: sheet)
         }
         .listStyle(.sidebar)
         .disabled(!controller.isReady || controller.isWorking)
@@ -161,9 +178,38 @@ private struct GISSnapshot {
     }
 }
 
+enum GISScienceSheet: Identifiable {
+    case batchLayers(String?)
+    case spatialFilter(String?)
+    case thematic(String?)
+    case batchFeatures(String, String, Int)
+    var id: String {
+        switch self {
+        case .batchLayers(let id): "batchLayers:\(id ?? "")"
+        case .spatialFilter(let id): "spatialFilter:\(id ?? "")"
+        case .thematic(let id): "thematic:\(id ?? "")"
+        case .batchFeatures(let id, _, _): "batchFeatures:\(id)"
+        }
+    }
+}
+
+@MainActor struct GISScienceSheetHost: View {
+    let controller: HeavyEditorController
+    let sheet: GISScienceSheet
+    var body: some View {
+        switch sheet {
+        case .batchLayers(let id): GISBatchLayersSheet(controller: controller, initialLayerID: id)
+        case .spatialFilter(let id): GISSpatialFilterSheet(controller: controller, initialLayerID: id)
+        case .thematic(let id): GISThematicOutputSheet(controller: controller, initialLayerID: id)
+        case .batchFeatures(let id, let name, let count): GISBatchFeaturesSheet(controller: controller, layerID: id, layerName: name, selectedCount: count)
+        }
+    }
+}
+
 @MainActor private struct GISNativeLayerRow: View {
     let controller: HeavyEditorController
     let layer: GISLayerSummary
+    @State private var scienceSheet: GISScienceSheet?
     private var actions: GISNativeActions { .init(controller: controller) }
     var body: some View {
         HStack(spacing: 8) {
@@ -190,8 +236,14 @@ private struct GISSnapshot {
                 .disabled(layer.index >= actions.snapshot.layers.count - 1)
             Button(gisText("下移", "Move down")) { actions.run("layer.move", ["layer": .string(layer.id), "index": .number(Double(layer.index - 1))]) }.disabled(layer.index == 0)
             Button(gisText("导出图层", "Export layer")) { actions.form("file.export", ["layer": .string(layer.id)]) }
+            Button(gisText("批量图层属性…", "Batch layer properties…")) { scienceSheet = .batchLayers(layer.id) }
+            if layer.kind == "vector" {
+                Button(gisText("空间筛选…", "Spatial filter…")) { scienceSheet = .spatialFilter(layer.id) }
+                Button(gisText("专题输出…", "Thematic output…")) { scienceSheet = .thematic(layer.id) }
+            }
             Button(role: .destructive) { actions.run("layer.delete", ["layer": .string(layer.id)]) } label: { Text(gisText("删除图层", "Delete layer")) }.disabled(layer.locked)
         }
+        .sheet(item: $scienceSheet) { sheet in GISScienceSheetHost(controller: controller, sheet: sheet) }
         .accessibilityIdentifier("gis.native.layer.\(layer.id)")
     }
 }
@@ -199,6 +251,7 @@ private struct GISSnapshot {
 @MainActor struct GISNativeCanvasToolbar: View {
     let controller: HeavyEditorController
     @State private var confirmingClearAnnotations = false
+    @State private var scienceSheet: GISScienceSheet?
     private var actions: GISNativeActions { .init(controller: controller) }
     private var snapshot: GISSnapshot { actions.snapshot }
     private var layerPreset: [String: EditorJSON] { snapshot.layer.map { ["layer": .string($0.id)] } ?? [:] }
@@ -225,8 +278,10 @@ private struct GISSnapshot {
                 if snapshot.mode == "terrain" { terrainControls }
                 if snapshot.mode == "layout" { layoutControls }
                 analysisMenu
+                scienceMenu
             }.padding(.horizontal, 10).padding(.vertical, 6)
         }
+        .sheet(item: $scienceSheet) { sheet in GISScienceSheetHost(controller: controller, sheet: sheet) }
         .disabled(!controller.isReady || controller.isWorking)
         .accessibilityIdentifier("gis.native.canvas-toolbar")
     }
@@ -340,6 +395,21 @@ private struct GISSnapshot {
         } label: { Label(gisText("分析", "Analysis"), systemImage: "function") }
         .disabled(snapshot.layer == nil)
     }
+    private var scienceMenu: some View {
+        Menu {
+            Button(gisText("批量图层属性…", "Batch layer properties…")) { scienceSheet = .batchLayers(snapshot.layer?.id) }
+            if snapshot.layers.contains(where: { $0.kind == "vector" }) {
+                Button(gisText("空间筛选…", "Spatial filter…")) { scienceSheet = .spatialFilter(snapshot.layer?.id) }
+                Button(gisText("专题输出…", "Thematic output…")) { scienceSheet = .thematic(snapshot.layer?.kind == "vector" ? snapshot.layer?.id : nil) }
+            }
+            if snapshot.layer?.kind == "vector" {
+                Button(gisText("批量修改要素属性…", "Batch feature attributes…")) {
+                    if let layer = snapshot.layer { scienceSheet = .batchFeatures(layer.id, layer.name, snapshot.selectedIDs.count) }
+                }
+            }
+        } label: { Label(gisText("批量／专题", "Batch / thematic"), systemImage: "square.stack.3d.up") }
+        .accessibilityIdentifier("gis.native.scienceMenu")
+    }
     private func commandButton(_ name: String, _ zh: String, _ en: String) -> some View {
         Button(gisText(zh, en)) { actions.form(name, layerPreset) }
     }
@@ -367,6 +437,7 @@ private struct GISSnapshot {
 @MainActor private struct GISNativeLayerInspector: View {
     let controller: HeavyEditorController
     let layer: GISLayerSummary
+    @State private var scienceSheet: GISScienceSheet?
     private var actions: GISNativeActions { .init(controller: controller) }
     private var snapshot: GISSnapshot { actions.snapshot }
     private var preset: [String: EditorJSON] { ["layer": .string(layer.id)] }
@@ -385,7 +456,10 @@ private struct GISSnapshot {
                 Section(gisText("字段与查询", "Fields & queries")) {
                     Button(gisText("管理字段", "Manage fields")) { actions.form("field.edit", preset) }.disabled(layer.locked)
                     Button(gisText("计算字段", "Calculate field")) { actions.form("field.calculate", preset) }.disabled(layer.locked)
+                    Button(gisText("批量修改要素属性", "Batch feature attributes")) { scienceSheet = .batchFeatures(layer.id, layer.name, snapshot.selectedIDs.count) }
                     Button(gisText("按属性选择", "Select by attributes")) { actions.form("query.attributes", preset) }
+                    Button(gisText("空间筛选", "Spatial filter")) { scienceSheet = .spatialFilter(layer.id) }
+                    Button(gisText("专题输出", "Thematic output")) { scienceSheet = .thematic(layer.id) }
                     Button(gisText("SQL 查询", "SQL query")) { actions.form("query.sql", preset) }
                 }
             } else if layer.kind == "raster" { rasterControls }
@@ -397,6 +471,7 @@ private struct GISSnapshot {
             }
             Section { Button(gisText("导出数据／工程", "Export data / project")) { actions.form("file.export", preset) } }
         }.formStyle(.grouped).disabled(!controller.isReady || controller.isWorking)
+        .sheet(item: $scienceSheet) { sheet in GISScienceSheetHost(controller: controller, sheet: sheet) }
     }
     private var selectedFeatures: some View {
         Section(gisText("选区", "Selection")) {
@@ -466,6 +541,10 @@ private struct GISSnapshot {
             }
             fieldPicker(gisText("分类字段", "Class field"), key: "field")
             if style["mode"].string == "graduated" {
+                Picker(gisText("分级方法", "Method"), selection: Binding(get: { style["method"].string ?? "equal" }, set: { actions.style(["method": .string($0)]) })) {
+                    Text(gisText("等间隔", "Equal interval")).tag("equal")
+                    Text(gisText("分位数", "Quantile")).tag("quantile")
+                }
                 Stepper(gisText("级数", "Classes") + ": \(style["classes"].gisInt)", value: Binding(get: { max(2, style["classes"].gisInt) }, set: { actions.style(["classes": .number(Double($0))]) }), in: 2...16)
             }
             GISNativeColorField(title: gisText("线／点颜色", "Line / point color"), initial: style["color"].string ?? "#2879c7") { actions.style(["color": .string($0)]) }

@@ -6,6 +6,11 @@ import SwiftUI
 struct MusicEditorView: View {
     @Bindable var session: MusicProjectSession
     // PersonalContentEditor owns the single navigation-bar assistant entry.
-    var body: some View { MusicWorkbenchView(session: session) }
+    var body: some View {
+        VStack(spacing: 0) {
+            MusicStudioBatchBar(session: session)
+            MusicWorkbenchView(session: session)
+        }
+    }
 }
 #endif

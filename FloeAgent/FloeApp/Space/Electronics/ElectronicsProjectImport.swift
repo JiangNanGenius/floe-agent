@@ -10,15 +10,15 @@ extension PersonalContentService {
         let imported = try await personalPreviewOffMain {
             let access = source.startAccessingSecurityScopedResource()
             defer { if access { source.stopAccessingSecurityScopedResource() } }
-            var coordinationError: NSError?, result: Result<(Data, EDAProject), Error>?
+            var coordinationError: NSError?, result: Result<(Data, EDAProject, [EDAProjectAsset]), Error>?
             NSFileCoordinator().coordinate(readingItemAt: source, options: [], error: &coordinationError) { readable in
                 result = Result {
                     let attributes = try readable.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
                     guard attributes.isRegularFile == true, attributes.isSymbolicLink != true else { throw PersonalContentError.invalidProject }
                     let parent = readable.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
-                    let file = try PersonalPreviewFile(root: parent, url: parent.appendingPathComponent(readable.lastPathComponent), maximumBytes: 64 * 1_024 * 1_024)
-                    let bytes = try file.data(), project = try EDAExchange.decodeProject(bytes)
-                    return (bytes, project)
+                    let file = try PersonalPreviewFile(root: parent, url: parent.appendingPathComponent(readable.lastPathComponent), maximumBytes: EDAPortableAssets.maximumEnvelopeBytes)
+                    let bytes = try file.data(), envelope = try EDAExchange.decodeEnvelope(bytes)
+                    return (bytes, envelope.project, envelope.assets)
                 }
             }
             if let coordinationError { throw coordinationError }
@@ -35,6 +35,7 @@ extension PersonalContentService {
             } }
             let root = directory.appendingPathComponent("Electronics")
             _ = try await EDAProjectStore.create(root: root, project: project)
+            _ = try await ElectronicsProjectSnapshot.installEmbeddedContent(imported.2, project: project)
             let originals = root.appendingPathComponent("Imported", isDirectory: true)
             try FileManager.default.createDirectory(at: originals, withIntermediateDirectories: false)
             try imported.0.write(to: originals.appendingPathComponent("Original.floeeda"), options: .withoutOverwriting)

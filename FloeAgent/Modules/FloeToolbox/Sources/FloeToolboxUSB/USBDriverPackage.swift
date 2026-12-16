@@ -37,7 +37,17 @@ public enum USBDriverPackage {
     public static let serviceClass = "FloeUSBSerialDriver"
     public static let userClientClass = "FloeUSBSerialUserClient"
     public static let payloadRelativePath = "SystemExtensions/FloeUSBSerialDriver.dext"
-    public static let minimumDriverKitVersion = "27.0"
+    public static let minimumDriverKitVersion = "25.0"
+
+    /// Physical iPadOS hosts DriverKit USB extensions. Simulator, macOS and
+    /// Mac Catalyst keep the existing TCP/UDP/Bluetooth fallback instead.
+    public static var isPlatformSupported: Bool {
+        #if os(iOS) && !targetEnvironment(macCatalyst) && !targetEnvironment(simulator)
+        return true
+        #else
+        return false
+        #endif
+    }
 
     public static func inspect(in appBundleURL: URL) -> USBDriverPackageInspection {
         guard appBundleURL.isFileURL else { return .invalid("non-file App bundle") }

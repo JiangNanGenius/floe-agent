@@ -144,10 +144,10 @@ import FloeToolboxWorkbenches
         generations[tool] = UUID()
         operations.removeValue(forKey: tool)?.cancel()
         connecting.remove(tool)
-        if tool == .serialAssistant { resetUSBDevices(); bluetoothChannels = [] }
         let connection = connections.removeValue(forKey: tool)
-        if let connection { fenceAssistant(ownerID: connection.id) }
         connection?.invalidate()
+        if tool == .serialAssistant { resetUSBDevices(); bluetoothChannels = [] }
+        if let connection { fenceAssistant(ownerID: connection.id) }
         if let connection {
             frozen = frozen.filter { $0.value.host.lease != connection.lease }
             conversationOwners = conversationOwners.filter { $0.value != connection.id }

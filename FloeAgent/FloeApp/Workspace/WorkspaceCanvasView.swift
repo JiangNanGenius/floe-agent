@@ -1798,6 +1798,9 @@ final class WorkspaceCanvasStoreQualification {
     var canUndo: Bool { store.canUndo }
     func addNote(at point: CGPoint) -> UUID { store.addNote(at: point) }
     func updateNode(_ id: UUID, text: String) { store.updateNode(id, text: text) }
+    func applyTidy(_ plan: CanvasTidyPlan, selectedIDs: Set<UUID>) throws {
+        try store.applyTidy(plan, selectedIDs: selectedIDs)
+    }
     func undo() { store.undo() }
     func redo() { store.redo() }
 }
@@ -2104,7 +2107,7 @@ private final class CanvasDocumentStore: ObservableObject {
                 project = try frameworkBacking.undo(expectedRevision: project.revision)
                 saveError = nil
                 scheduleReachableReconciliation(deltas: CanvasDrawingRevisionHistory.reachableDeltas(from: previous, to: project))
-                NotificationCenter.default.post(name: .floeStudioDocumentDidChange, object: nil)
+                NotificationCenter.default.post(name: .floeStudioDocumentDidChange, object: frameworkBacking.record.id)
             } catch { saveError = error.localizedDescription }
             return
         }
@@ -2128,7 +2131,7 @@ private final class CanvasDocumentStore: ObservableObject {
                 project = try frameworkBacking.redo(expectedRevision: project.revision)
                 saveError = nil
                 scheduleReachableReconciliation(deltas: CanvasDrawingRevisionHistory.reachableDeltas(from: previous, to: project))
-                NotificationCenter.default.post(name: .floeStudioDocumentDidChange, object: nil)
+                NotificationCenter.default.post(name: .floeStudioDocumentDidChange, object: frameworkBacking.record.id)
             } catch { saveError = error.localizedDescription }
             return
         }
@@ -3290,6 +3293,24 @@ private final class CanvasDocumentStore: ObservableObject {
         }
     }
 
+    var canApplyAssistantUndo: Bool {
+        !interactiveMutationRecorded && frameworkBacking != nil && canUndo && saveError == nil
+    }
+
+    func applyTidy(_ plan: CanvasTidyPlan, selectedIDs: Set<UUID>) throws {
+        guard !interactiveMutationRecorded else { throw PersonalFileActionError.busy }
+        let before = project
+        let changed = try plan.applying(to: before, selectedIDs: selectedIDs)
+        let candidate = projectPreparedForPersistence(changed, incrementRevision: true)
+        do {
+            try writeCandidate(candidate, expectedRevision: before.revision, reconcilingFrom: before)
+            recordHistory(before)
+        } catch {
+            if CanvasProjectFileWriter.isRevisionConflict(error) { _ = reloadAuthoritativeProject(after: error) }
+            throw error
+        }
+    }
+
     func distribute(_ ids: Set<UUID>, horizontally: Bool) {
         guard ids.count > 2 else { return }
         mutateSelectedDocument { document in
@@ -3754,7 +3775,7 @@ private final class CanvasDocumentStore: ObservableObject {
             if let previousProject {
                 scheduleReachableReconciliation(deltas: CanvasDrawingRevisionHistory.reachableDeltas(from: previousProject, to: committed))
             }
-            NotificationCenter.default.post(name: .floeStudioDocumentDidChange, object: nil)
+            NotificationCenter.default.post(name: .floeStudioDocumentDidChange, object: frameworkBacking.record.id)
             if frameworkBacking.isLegacySource { try enqueueFrameworkSync(committed) }
             return
         }
@@ -5919,6 +5940,12 @@ struct WorkspaceCanvasView: View {
     @State private var moduleSourceRequest: CanvasFrameworkSourceRequest?
     @State private var referenceGeneration = UUID()
     @State private var selectedNodeIDs = Set<UUID>()
+    @State private var tidySelection: CanvasTidySelection?
+    @State private var showsBoardNavigator = false
+    @State private var boardNavigationTarget: BoardDestination?
+    @State private var sceneStops: [BoardSceneStop] = []
+    @State private var sceneStep = 0
+    @State private var beforePresentation: BoardDestination?
     /// Manual canvas→ordinary-task handoff: the SAME service the model
     /// tool uses (supplementary path; materials are explicit by selection).
     @State private var ordinaryTaskHandoffGoal = false
@@ -6403,6 +6430,17 @@ struct WorkspaceCanvasView: View {
 
     private var canvasWithLifecycle: some View {
         canvasWithEditors
+        .sheet(item: $tidySelection) { selection in
+            CanvasTidyPanel(selection: selection) { plan in
+                try store.applyTidy(plan, selectedIDs: selectedNodeIDs)
+                focusCanvasNodes(selectedNodeIDs, pageID: store.project.selectedDocumentID)
+            }
+        }
+        .sheet(isPresented: $showsBoardNavigator) {
+            BoardNavigator(project: store.project, current: boardCamera, size: canvasViewportSize, kitStore: kitStore,
+                           navigate: navigateBoard, present: beginScenePresentation,
+                           didChange: { store.reloadExternalChange() })
+        }
         .onDisappear {
             if !nativeEditorCovered && moduleSourceRequest == nil { referenceGeneration = UUID() }
             // The canvas is going away: flush unsaved CAD edits to their
@@ -6436,6 +6474,13 @@ struct WorkspaceCanvasView: View {
             selectedConnectionID = nil
             editingNodeID = nil
             cancelConnectionCreation()
+            selectedStrokeIDs.removeAll()
+            sceneStops = []
+            beforePresentation = nil
+            if let target = boardNavigationTarget, target.pageID == store.project.selectedDocumentID {
+                applyCamera(target)
+            }
+            boardNavigationTarget = nil
             if let kitStore {
                 let pageID = store.project.selectedDocumentID
                 Task { await kitStore.refreshFromHost(); await kitStore.selectPage(pageID) }
@@ -6909,13 +6954,15 @@ struct WorkspaceCanvasView: View {
                     previouslyExpanded: canvasChromeExpanded,
                     isPhoneIdiom: UIDevice.current.userInterfaceIdiom == .phone)
             }
+            .allowsHitTesting(sceneStops.isEmpty)
+            .overlay(alignment: .topLeading) { assistantChanges }
             .overlay(alignment: .bottomTrailing) {
-                if editingNodeID == nil {
+                if editingNodeID == nil, sceneStops.isEmpty {
                     zoomControls.padding(.bottom, compactCanvas(size: geometry.size) ? 130 : 0)
                 }
             }
             .overlay(alignment: .bottomLeading) {
-                if editingNodeID == nil, showsMiniMap, !compactCanvas(size: geometry.size), let document = store.selectedDocument {
+                if editingNodeID == nil, sceneStops.isEmpty, showsMiniMap, !compactCanvas(size: geometry.size), let document = store.selectedDocument {
                     CanvasMiniMap(
                         document: document,
                         viewportCenter: CanvasPoint(
@@ -6938,7 +6985,9 @@ struct WorkspaceCanvasView: View {
                 }
             }
             .overlay(alignment: .bottom) {
-                if editingNodeID == nil {
+                if !sceneStops.isEmpty {
+                    presentationControls
+                } else if editingNodeID == nil {
                     VStack(spacing: 6) {
                         ScrollView(.horizontal, showsIndicators: false) {
                             selectionToolbar.frame(minWidth: max(0, geometry.size.width - 24))
@@ -7093,6 +7142,14 @@ struct WorkspaceCanvasView: View {
                     }
                 }
             }
+            Button(IDELanguageRunText.t("画布导航与场景", "Navigator & Scenes"), systemImage: "map") {
+                showsBoardNavigator = true
+            }.accessibilityIdentifier("canvas.navigator.open")
+            Button(IDELanguageRunText.t("整理所选对象", "Tidy Selection"), systemImage: "square.grid.3x3") {
+                tidySelection = CanvasTidySelection(project: store.project, selectedIDs: selectedNodeIDs)
+            }
+            .disabled(selectedNodeIDs.count < 2)
+            .accessibilityIdentifier("canvas.tidy.open")
             Toggle("workspace.workspace_canvas_view.show_minimap", isOn: $showsMiniMap)
             Button("design.panel.title", systemImage: "square.on.square.dashed") {
                 showsDesignWorkflow = true
@@ -9265,36 +9322,122 @@ struct WorkspaceCanvasView: View {
         return node
     }
 
-    private var zoomControls: some View {
-        HStack(spacing: 4) {
-            Button {
-                scale = max(0.3, scale - 0.2)
-                scaleStart = scale
-            } label: {
-                Image(systemName: "minus")
-            }
-            Text("\(Int(scale * 100))%")
-                .font(.caption.monospacedDigit())
-                .frame(minWidth: 48)
-            Button {
-                scale = min(3, scale + 0.2)
-                scaleStart = scale
-            } label: {
-                Image(systemName: "plus")
-            }
-            Button {
-                scale = 1
-                scaleStart = 1
-                pan = .zero
-                panStart = .zero
-                persistViewport()
-            } label: {
-                Image(systemName: "scope")
-            }
-            .accessibilityLabel("workspace.workspace_canvas_view.reset_canvas_view")
+    @ViewBuilder private var assistantChanges: some View {
+        if sceneStops.isEmpty {
+            CanvasAssistantChangesBar(project: store.project, personal: personalRecord != nil,
+                busy: editingNodeID != nil || activeStrokeID != nil || !nodeDragOrigins.isEmpty || isMultiTouchNavigating,
+                canUndo: store.canApplyAssistantUndo, reload: { store.reloadExternalChange() },
+                current: { store.project }, focus: { focusCanvasNodes($0, pageID: $1) }, undo: { store.undo() })
         }
-        .buttonStyle(.bordered)
-        .padding(10)
+    }
+
+    private var boardCamera: BoardDestination {
+        BoardDestination(pageID: store.project.selectedDocumentID, size: canvasViewportSize,
+                         pan: pan, scale: scale, selection: selectedNodeIDs)
+    }
+
+    private func focusCanvasNodes(_ ids: Set<UUID>, pageID: UUID) {
+        guard !ids.isEmpty, let page = store.project.documents.first(where: { $0.id == pageID }),
+              let target = BoardDestination.fit(page, ids: ids, size: canvasViewportSize) else { return }
+        navigateBoard(target)
+    }
+
+    private func navigateBoard(_ target: BoardDestination) {
+        guard store.project.documents.contains(where: { $0.id == target.pageID }) else { return }
+        editingNodeID = nil
+        cancelConnectionCreation()
+        selectedStrokeIDs.removeAll()
+        selectedConnectionID = nil
+        mode = .select
+        if store.project.selectedDocumentID != target.pageID {
+            boardNavigationTarget = target
+            store.select(target.pageID)
+        } else {
+            applyCamera(target)
+        }
+    }
+
+    private func applyCamera(_ target: BoardDestination) {
+        guard let page = store.selectedDocument, page.id == target.pageID,
+              let view = target.transform(in: canvasViewportSize) else { return }
+        scale = view.scale
+        scaleStart = view.scale
+        pan = view.pan
+        panStart = view.pan
+        selectedNodeIDs = target.selection.intersection(page.nodes.map(\.id))
+    }
+
+    private func beginScenePresentation(_ stops: [BoardSceneStop]) {
+        guard let first = stops.first, first.destination.pageID == store.project.selectedDocumentID else { return }
+        beforePresentation = boardCamera
+        sceneStops = stops
+        sceneStep = 0
+        applyCamera(first.destination)
+    }
+
+    @ViewBuilder private var presentationControls: some View {
+        if sceneStops.indices.contains(sceneStep) {
+            HStack(spacing: 10) {
+                Button {
+                    guard sceneStep > 0 else { return }
+                    sceneStep -= 1
+                    applyCamera(sceneStops[sceneStep].destination)
+                } label: { Image(systemName: "chevron.left").frame(width: 38, height: 40) }
+                .disabled(sceneStep == 0).accessibilityLabel(IDELanguageRunText.t("上一场景", "Previous Scene"))
+                VStack(spacing: 2) {
+                    Text(sceneStops[sceneStep].name).font(.headline).lineLimit(1)
+                    Text("\(sceneStep + 1) / \(sceneStops.count)").font(.caption.monospacedDigit())
+                }.frame(maxWidth: 230)
+                Button {
+                    guard sceneStops.indices.contains(sceneStep + 1) else { return }
+                    sceneStep += 1
+                    applyCamera(sceneStops[sceneStep].destination)
+                } label: { Image(systemName: "chevron.right").frame(width: 38, height: 40) }
+                .disabled(sceneStep + 1 >= sceneStops.count).accessibilityLabel(IDELanguageRunText.t("下一场景", "Next Scene"))
+                Button {
+                    sceneStops = []
+                    if let original = beforePresentation { applyCamera(original) }
+                    beforePresentation = nil
+                } label: { Image(systemName: "xmark.circle.fill").frame(width: 38, height: 40) }
+                .accessibilityLabel(IDELanguageRunText.t("结束演示", "End Presentation"))
+            }
+            .padding(8).background(.regularMaterial, in: Capsule()).padding()
+        }
+    }
+
+    private func zoomBoard(by factor: Double) {
+        applyMultiTouchZoom(factor: factor, anchor: visibleCanvasCenter)
+        persistViewport()
+    }
+
+    private var zoomControls: some View {
+        HStack(spacing: 2) {
+            Button { zoomBoard(by: 0.8) } label: { Image(systemName: "minus").frame(width: 40, height: 42) }
+                .disabled(scale <= 0.3).accessibilityLabel(IDELanguageRunText.t("缩小", "Zoom Out"))
+            Button { showsBoardNavigator = true } label: {
+                Text("\(Int((scale * 100).rounded()))%").font(.caption.monospacedDigit()).frame(minWidth: 46, minHeight: 42)
+            }.accessibilityLabel(IDELanguageRunText.t("画布导航与场景", "Navigator & Scenes"))
+                .accessibilityIdentifier("canvas.navigator.zoom")
+            Button { zoomBoard(by: 1.25) } label: { Image(systemName: "plus").frame(width: 40, height: 42) }
+                .disabled(scale >= 3).accessibilityLabel(IDELanguageRunText.t("放大", "Zoom In"))
+            Menu {
+                Button(IDELanguageRunText.t("查看整页", "Fit Page"), systemImage: "arrow.up.left.and.arrow.down.right") {
+                    if let page = store.selectedDocument, let target = BoardDestination.fit(page, size: canvasViewportSize) { navigateBoard(target) }
+                }
+                if !selectedNodeIDs.isEmpty {
+                    Button(IDELanguageRunText.t("聚焦选择", "Fit Selection"), systemImage: "scope") {
+                        focusCanvasNodes(selectedNodeIDs, pageID: store.project.selectedDocumentID)
+                    }
+                }
+                Button(IDELanguageRunText.t("实际大小", "Actual Size"), systemImage: "1.magnifyingglass") { zoomBoard(by: 1 / scale) }
+                Button("workspace.workspace_canvas_view.reset_canvas_view", systemImage: "arrow.counterclockwise") {
+                    scale = 1; scaleStart = 1; pan = .zero; panStart = .zero
+                    persistViewport()
+                }
+            } label: { Image(systemName: "scope").frame(width: 40, height: 42) }
+            .accessibilityLabel(IDELanguageRunText.t("缩放选项", "Zoom Options"))
+        }
+        .buttonStyle(.plain).padding(.horizontal, 4)
         .background(.regularMaterial, in: Capsule())
         .padding(12)
     }
@@ -9340,16 +9483,8 @@ struct WorkspaceCanvasView: View {
                 let point = lastCanvasPointerPoint ?? visibleCanvasCenter
                 createNode(.shape, at: canvasPoint(point))
             },
-            zoomIn: {
-                scale = min(3, scale + 0.2)
-                scaleStart = scale
-                persistViewport()
-            },
-            zoomOut: {
-                scale = max(0.3, scale - 0.2)
-                scaleStart = scale
-                persistViewport()
-            },
+            zoomIn: { zoomBoard(by: 1.25) },
+            zoomOut: { zoomBoard(by: 0.8) },
             resetView: {
                 scale = 1; scaleStart = 1; pan = .zero; panStart = .zero
                 persistViewport()

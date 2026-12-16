@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import plistlib
@@ -181,7 +182,7 @@ def verify_ipa(ipa: Path, sidecar: Path, expected: dict) -> tuple[dict, dict]:
 
     with zipfile.ZipFile(ipa) as bundle:
         names = bundle.namelist()
-        require(not any(re.search(r'(^|/)(embedded\.mobileprovision|_CodeSignature)(/|$)', name)
+        require(not any(re.search(r'(^|/)(embedded\.(mobileprovision|provisionprofile)|_CodeSignature)(/|$)', name)
                         for name in names), 'Retained IPA contains signing material')
         app_roots = sorted({name.split('/')[1] for name in names
                             if name.startswith('Payload/') and name.count('/') >= 2
@@ -190,10 +191,24 @@ def verify_ipa(ipa: Path, sidecar: Path, expected: dict) -> tuple[dict, dict]:
         app_root = f'Payload/{app_roots[0]}'
         require(f'{app_root}/Info.plist' in names, 'Retained IPA app bundle has no Info.plist')
         plist = plistlib.loads(bundle.read(f'{app_root}/Info.plist'))
+        driver = None
+        if 'FloeUSBSerialDriverEmbedded' in plist or any('.dext/' in name.lower() for name in names):
+            # This verifier is also loaded by path, outside scripts/ on sys.path.
+            spec = importlib.util.spec_from_file_location(
+                'floe_driver_transport', Path(__file__).resolve().with_name('verify_driver_transport.py'))
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            try:
+                driver = module.inspect_archive(bundle)
+            except (ValueError, plistlib.InvalidFileException) as error:
+                raise VerificationError(str(error)) from error
     require(plist.get('CFBundleIdentifier') == expected['bundle_id'], 'IPA bundle identifier mismatch')
     require(plist.get('CFBundleShortVersionString') == expected['version'], 'IPA version mismatch')
     require(plist.get('CFBundleVersion') == expected['build'], 'IPA build mismatch')
-    return plist, {'sha256': fields[0], 'bytes': ipa.stat().st_size, 'appRoot': app_root}
+    details = {'sha256': fields[0], 'bytes': ipa.stat().st_size, 'appRoot': app_root}
+    if driver:
+        details['usbSerialDriver'] = driver
+    return plist, details
 
 
 def verify_record(record: dict, *, expected: dict, run_id: int) -> None:
@@ -317,6 +332,7 @@ def verify(*, run: dict, artifacts: dict, repository: str, artifact_name: str, t
         'ipaSHA256': ipa_fields['sha256'],
         'ipaBytes': ipa_fields['bytes'],
         'appRoot': ipa_fields['appRoot'],
+        **({'usbSerialDriver': ipa_fields['usbSerialDriver']} if 'usbSerialDriver' in ipa_fields else {}),
         'testflightAccepted': testflight_accepted,
         'testflightEvidenceArtifact': evidence_name if testflight_accepted else None,
         'testflightEvidenceSource': ('artifact_run' if evidence[0][0] == 0 else 'caller_run')

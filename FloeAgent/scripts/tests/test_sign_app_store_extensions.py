@@ -3,6 +3,8 @@ from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import plistlib
+import hashlib
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -13,6 +15,7 @@ from sign_app_store_extensions import (APP_ID, EXTENSIONS, TEAM, inventory,
     production_host_entitlements, validated_entitlements)
 from ensure_apns_profile import exact_bundle_id, SigningAPIError, ensure_profile
 import ensure_apns_profile
+import sign_app_store_extensions as signer
 
 
 class ExtensionSigningTests(unittest.TestCase):
@@ -253,6 +256,183 @@ class ExtensionSigningTests(unittest.TestCase):
             info_path.write_bytes(original)
             info_path.unlink()
             with self.assertRaises(ValueError): inventory(app)
+
+
+class USBDriverSigningTests(unittest.TestCase):
+    """Exercise the full preflight and mock only platform signing/CMS operations."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.app = self.root / "Floe.app"
+        self.driver = self.app / "SystemExtensions/FloeUSBSerialDriver.dext"
+        self.driver.mkdir(parents=True)
+        self.profiles = self.root / "profiles"
+        self.profiles.mkdir()
+        self.source = self.root / "Source"
+        self.certificate = b"synthetic developer certificate"
+        self.identity = hashlib.sha1(self.certificate).hexdigest().upper()
+        self.host = {"CFBundleIdentifier": APP_ID, "CFBundleShortVersionString": "1.9.2",
+                     "CFBundleVersion": "430", signer.DRIVER_MARKER: True}
+        self.write(self.app / "Info.plist", self.host)
+        folder = Path(__file__).resolve().parents[2] / signer.DRIVER_FOLDER
+        self.info = signer.read_plist(folder / "Driver-Info.plist")
+        self.info.update(CFBundleVersion="430", CFBundleShortVersionString="1.9.2",
+                         OSMinimumDriverKitVersion="25.0", DTPlatformName="driverkit")
+        self.write(self.driver / "Info.plist", self.info)
+        binary = self.driver / signer.DRIVER
+        binary.write_bytes(bytes.fromhex("cffaedfe0c0000010000000002000000"))
+        binary.chmod(0o755)
+        group = {"com.apple.security.application-groups": ["group." + APP_ID]}
+        self.decoded = {}
+        self.profile("Floe", APP_ID, "FloeApp/Entitlements/Floe.entitlements",
+                     {**group, signer.HOST_USB_KEY: True})
+        for identifier, (stem, folder_name, _) in EXTENSIONS.items():
+            self.write(self.app / "PlugIns" / (stem + ".appex") / "Info.plist",
+                       {"CFBundleIdentifier": identifier, "CFBundleShortVersionString": "1.9.2",
+                        "CFBundleVersion": "430"})
+            self.profile(stem, identifier, Path(folder_name) / (stem + ".entitlements"), group)
+        self.declared = signer.read_plist(folder / "Driver.entitlements")
+        self.profile(signer.DRIVER, signer.DRIVER_ID, signer.DRIVER_FOLDER / "Driver.entitlements", self.declared)
+        self.driver_profile = self.decoded[signer.DRIVER]
+        self.grants = self.driver_profile["Entitlements"]
+        self.grants[signer.TRANSPORT_KEY].reverse()  # Grant order has no authority.
+        self.signed = []
+        self.wrong_leaf = False
+        self.wrong_entitlement = False
+
+    @staticmethod
+    def write(path, contents):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(plistlib.dumps(contents))
+
+    def profile(self, stem, bundle_id, relative_path, capabilities):
+        self.write(self.source / relative_path, capabilities)
+        (self.profiles / (stem + ".mobileprovision")).write_bytes(stem.encode())
+        self.decoded[stem] = {"ExpirationDate": datetime.now(timezone.utc) + timedelta(days=2),
+            "TeamIdentifier": [TEAM], "DeveloperCertificates": [self.certificate], "Entitlements": {
+                **deepcopy(capabilities), "com.apple.developer.team-identifier": TEAM,
+                "application-identifier": TEAM + "." + bundle_id, "beta-reports-active": True,
+                "get-task-allow": False, "keychain-access-groups": [TEAM + ".*"]}}
+
+    def codesign(self, command, **kwargs):
+        self.assertEqual(command[0], "codesign")
+        if "--force" in command:
+            self.assertEqual(command[command.index("--sign") + 1], self.identity)
+            self.signed.append(Path(command[-1]))
+        elif "--display" in command:
+            self.assertEqual(command[-1], str(self.driver))
+            [prefix] = [arg.split("=", 1)[1] for arg in command if arg.startswith("--extract-certificates=")]
+            Path(prefix + "0").write_bytes(b"foreign" if self.wrong_leaf else self.certificate)
+            values = signer.read_plist(self.profiles / (signer.DRIVER + ".entitlements"))
+            if self.wrong_entitlement:
+                values["get-task-allow"] = True
+            return subprocess.CompletedProcess(command, 0, stdout=plistlib.dumps(values))
+        else:
+            self.assertIn("--verify", command)
+            self.assertIn("--strict", command)
+        return subprocess.CompletedProcess(command, 0)
+
+    def run_signer(self):
+        argv = ["sign", "--app", str(self.app), "--profiles-dir", str(self.profiles),
+                "--source-root", str(self.source)]
+        with mock.patch.object(sys, "argv", argv), mock.patch.dict(signer.os.environ, {"SIGN_IDENTITY": self.identity}), \
+             mock.patch.object(signer, "decode_profile", side_effect=lambda p: self.decoded[p.stem]), \
+             mock.patch.object(signer.subprocess, "run", side_effect=self.codesign), mock.patch("builtins.print"):
+            signer.main()
+
+    def test_six_bundle_signing_keeps_driver_profile_and_no_app_group(self):
+        self.run_signer()
+        self.assertEqual(len(self.signed), 5)
+        self.assertEqual(self.signed[-1], self.driver)
+        self.assertEqual((self.driver / "embedded.provisionprofile").read_bytes(), signer.DRIVER.encode())
+        self.assertFalse((self.driver / "embedded.mobileprovision").exists())
+        signed = signer.read_plist(self.profiles / (signer.DRIVER + ".entitlements"))
+        self.assertEqual(set(signed), signer.DRIVER_PROFILE_KEYS)
+        self.assertEqual(signed[signer.TRANSPORT_KEY], self.grants[signer.TRANSPORT_KEY])
+        self.assertEqual(signed["keychain-access-groups"], [TEAM + "." + signer.DRIVER_ID])
+        self.assertNotIn("com.apple.security.application-groups", signed)
+
+    def test_extra_vendor_missing_vendor_duplicate_or_wildcard_refused_on_both_sides(self):
+        valid = self.grants[signer.TRANSPORT_KEY]
+        for invalid in [valid + [{"idVendor": 999}], valid[:3], valid[:3] + valid[:1],
+                        valid[:3] + [{"idVendor": "*"}], valid[:3] + [{"idVendor": 1027.0}],
+                        valid[:3] + [{"idVendor": 1027, "idProduct": 0x6001}]]:
+            profile = deepcopy(self.driver_profile)
+            profile["Entitlements"][signer.TRANSPORT_KEY] = invalid
+            with self.assertRaises(ValueError):
+                validated_entitlements(profile, self.declared, signer.DRIVER_ID)
+            with self.assertRaises(ValueError):
+                validated_entitlements(self.driver_profile, {**self.declared, signer.TRANSPORT_KEY: invalid}, signer.DRIVER_ID)
+
+    def test_extra_privilege_missing_team_and_missing_host_grant_are_rejected_before_signing(self):
+        for extra in ({"other": True}, {"com.apple.security.application-groups": ["group." + APP_ID]},
+                      {signer.DRIVER_KEY: 1}, {"com.apple.developer.team-identifier": "OTHER"}):
+            with mock.patch.dict(self.grants, extra), self.assertRaises(ValueError):
+                self.run_signer()
+            with self.assertRaises(ValueError):
+                validated_entitlements(self.driver_profile, {**self.declared, **extra}, signer.DRIVER_ID)
+        self.decoded["Floe"]["Entitlements"].pop(signer.HOST_USB_KEY)
+        with self.assertRaises(ValueError):
+            self.run_signer()
+        self.assertFalse(self.signed)
+
+    def test_wrong_certificate_fails_before_signing_any_extension(self):
+        for profile in self.decoded.values():
+            with mock.patch.dict(profile, {"DeveloperCertificates": [b"foreign"]}), self.assertRaises(ValueError):
+                self.run_signer()
+        self.assertFalse(self.signed)
+
+    def test_signed_leaf_and_entitlements_are_verified(self):
+        self.wrong_leaf = True
+        with self.assertRaises(ValueError):
+            self.run_signer()
+        self.wrong_leaf = False
+        self.wrong_entitlement = True
+        with self.assertRaises(ValueError):
+            self.run_signer()
+
+    def test_driver_personality_edit_and_metadata_drift_rejected(self):
+        for patch in [{"idVendor": 123}, {"bInterfaceClass": 1}, {"bInterfaceNumber": True},
+                      {"bInterfaceSubClass": "*"}, {"bInterfaceProtocol": 0.5}, {"extra": True}]:
+            info = deepcopy(self.info)
+            next(iter(info["IOKitPersonalities"].values())).update(patch)
+            self.write(self.driver / "Info.plist", info)
+            with self.assertRaises(ValueError):
+                inventory(self.app)
+        for patch in [{"CFBundleVersion": "429"}, {"CFBundleIdentifier": APP_ID}, {"DTPlatformName": "iphoneos"},
+                      {"CFBundleExecutable": "../other"}, {"FloeUSBWireVersion": True}]:
+            self.write(self.driver / "Info.plist", {**self.info, **patch})
+            with self.assertRaises(ValueError):
+                inventory(self.app)
+
+    def test_legacy_host_marker_presence_and_driver_path(self):
+        self.host.pop(signer.DRIVER_MARKER)
+        self.write(self.app / "Info.plist", self.host)
+        with self.assertRaises(ValueError):
+            inventory(self.app)
+        parked = self.root / "parked"
+        self.driver.parent.rename(parked)
+        self.run_signer()
+        self.assertEqual(len(self.signed), 4)
+        self.write(self.app / "Info.plist", {**self.host, signer.DRIVER_MARKER: True})
+        with self.assertRaises(ValueError):
+            inventory(self.app)
+        self.driver.parent.symlink_to(parked)
+        with self.assertRaises(ValueError):
+            inventory(self.app)
+
+    def test_reject_misplaced_nested_driver_and_symlink(self):
+        rogue = self.app / "Frameworks/extra.dext"
+        rogue.mkdir(parents=True)
+        with self.assertRaises(ValueError):
+            inventory(self.app)
+        rogue.rmdir()
+        (self.driver / "embedded.provisionprofile").symlink_to(self.profiles / "Floe.mobileprovision")
+        with self.assertRaises(ValueError):
+            self.run_signer()
+        self.assertFalse(self.signed)
 
 
 if __name__ == "__main__":

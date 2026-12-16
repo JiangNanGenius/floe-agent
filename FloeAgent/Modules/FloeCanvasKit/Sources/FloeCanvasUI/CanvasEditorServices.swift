@@ -66,6 +66,9 @@ public struct CanvasEditorServices: Sendable {
     )?
     /// Host-only sample/measurement actions shown under the Lab menu.
     public var labActions: [CanvasLabAction]
+    /// Optional host export surface (for example the App's revision-checked
+    /// region/page/selection sheet). Nil hides the toolbar export entry.
+    public var presentScopedExport: (@MainActor (CanvasEditorStore) -> Void)?
 
     public init(
         documentStore: any CanvasDocumentStore,
@@ -85,7 +88,8 @@ public struct CanvasEditorServices: Sendable {
             @Sendable (_ snapshot: CanvasSnapshot, _ pageID: UUID, _ graph: FlowGraph)
                 async throws -> FlowRunConfiguration
         )? = nil,
-        labActions: [CanvasLabAction] = []
+        labActions: [CanvasLabAction] = [],
+        presentScopedExport: (@MainActor (CanvasEditorStore) -> Void)? = nil
     ) {
         self.documentStore = documentStore
         self.assetStore = assetStore
@@ -102,6 +106,7 @@ public struct CanvasEditorServices: Sendable {
         self.makeFlowRuntime = makeFlowRuntime
         self.makeRunConfiguration = makeRunConfiguration
         self.labActions = labActions
+        self.presentScopedExport = presentScopedExport
     }
 }
 

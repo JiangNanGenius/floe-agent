@@ -118,32 +118,42 @@ public enum CanvasSVGExporter {
         // Edge labels and arrowheads above the cards.
         body += connectionDecorations
 
-        // Freehand strokes.
-        for stroke in layout.page.strokes where stroke.points.count > 1 {
+        // Freehand strokes (clipped to the exported region/selection when scoped).
+        let scopedStrokes = CanvasScopedInk.strokes(layout.page.strokes, intersecting: layout.inkClip)
+        let clipPath: String
+        if let clip = layout.inkClip {
+            clipPath = "<clipPath id=\"floe-ink-clip\"><rect x=\"\(number(clip.minX))\" y=\"\(number(clip.minY))\" width=\"\(number(clip.size.width))\" height=\"\(number(clip.size.height))\"/></clipPath>"
+            body += clipPath
+        }
+        let inkGroupStart = layout.inkClip != nil ? "<g clip-path=\"url(#floe-ink-clip)\">" : ""
+        let inkGroupEnd = layout.inkClip != nil ? "</g>" : ""
+        var inkBody = ""
+        for stroke in scopedStrokes where stroke.points.count > 1 {
             let points = stroke.points
                 .filter { CanvasExchangeGeometry.isUsableCoordinate($0.x) && CanvasExchangeGeometry.isUsableCoordinate($0.y) }
                 .map { "\(number($0.x)),\(number($0.y))" }
                 .joined(separator: " ")
             guard !points.isEmpty else { continue }
             let strokeColor = stroke.isEraser ? background : color(stroke.color, fallback: "text")
-            body += "<polyline points=\"\(points)\" fill=\"none\" stroke=\"\(strokeColor)\" stroke-width=\"\(number(stroke.width))\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>"
+            inkBody += "<polyline points=\"\(points)\" fill=\"none\" stroke=\"\(strokeColor)\" stroke-width=\"\(number(stroke.width))\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>"
         }
-        if layout.page.strokes.contains(where: { $0.isEraser }) {
+        if scopedStrokes.contains(where: { $0.isEraser }) {
             issues.append(.init("svg.eraserApproximated", "eraser strokes are repainted with the background color in SVG (no compositing); editable strokes remain in the native archive", contentClass: "stroke", severity: .preserved))
         }
 
         // Page-native PKDrawing ink.
-        if let data = CanvasExchangePencilSupport.drawingData(of: layout.page) {
+        if let data = CanvasScopedInk.pencilData(CanvasExchangePencilSupport.drawingData(of: layout.page), intersecting: layout.inkClip) {
             do {
                 if let (image, rect) = try DiagramNativeInk.image(data) {
                     let png = try CanvasNativeExporter.encodePNG(image)
-                    body += "<image x=\"\(number(rect.x))\" y=\"\(number(rect.y))\" width=\"\(number(rect.width))\" height=\"\(number(rect.height))\" xlink:href=\"data:image/png;base64,\(png.base64EncodedString())\"/>"
+                    inkBody += "<image x=\"\(number(rect.x))\" y=\"\(number(rect.y))\" width=\"\(number(rect.width))\" height=\"\(number(rect.height))\" xlink:href=\"data:image/png;base64,\(png.base64EncodedString())\"/>"
                     issues.append(.init("svg.inkRasterized", "SVG embeds PencilKit strokes as a bounded image; editable ink remains in the native archive", contentClass: "pencil", severity: .preserved))
                 }
             } catch {
                 issues.append(.init("svg.ink.unavailable", "PencilKit ink could not be rasterized: \(error)", contentClass: "pencil", severity: .unavailable))
             }
         }
+        body += inkGroupStart + inkBody + inkGroupEnd
 
         let title = escape(snapshot.name)
         return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"\(number(layout.bounds.maxX - layout.bounds.minX))\" height=\"\(number(layout.bounds.maxY - layout.bounds.minY))\" viewBox=\"\(number(layout.bounds.minX)) \(number(layout.bounds.minY)) \(number(layout.bounds.maxX - layout.bounds.minX)) \(number(layout.bounds.maxY - layout.bounds.minY))\"><title>\(title)</title>\(body)</svg>"

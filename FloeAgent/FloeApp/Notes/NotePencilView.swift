@@ -44,6 +44,13 @@ struct NotePencilView: UIViewRepresentable {
     var inkShapeRequest: NoteInkShapeRequest? = nil
     var onInkShapeCapture: (NoteInkShapeRequest, Result<NoteInkShapeCapture, NoteInkShapeError>) -> Void = { _, _ in }
     var elementImages: [UUID: Data] = [:]
+    /// Optional owning document ID for scoping cross-page source focus.
+    var documentID: UUID? = nil
+    /// Cross-page reference focus and tap-to-open. Tapping a cited element's
+    /// badge/area opens its exact target page/topic without disturbing ink.
+    var sourceFocus: NotesSession.NoteSourceFocus? = nil
+    var onSourceFocusApplied: (UUID) -> Void = { _ in }
+    var onOpenSource: ((NoteSourceReference, String?) -> Void)? = nil
     // The anchor is normalized to the visible viewport, independent of paper zoom.
     var onPencilAction: (UIPencilPreferredAction, CGPoint) -> Void = { _, _ in }
 
@@ -102,6 +109,12 @@ struct NotePencilView: UIViewRepresentable {
         selection.isEnabled = regionSelection
         canvas.addGestureRecognizer(selection)
         context.coordinator.regionGesture = selection
+        let linkTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.openReferenceAtTap(_:)))
+        linkTap.cancelsTouchesInView = false
+        linkTap.delaysTouchesBegan = false
+        linkTap.isEnabled = !fingerDrawing
+        canvas.addGestureRecognizer(linkTap)
+        context.coordinator.linkTapGesture = linkTap
         return canvas
     }
     func updateUIView(_ canvas: PKCanvasView, context: Context) {
@@ -109,6 +122,7 @@ struct NotePencilView: UIViewRepresentable {
         coordinator.parent = self
         Coordinator.updatePage(canvas, pageID: page.id)
         coordinator.regionGesture?.isEnabled = regionSelection
+        coordinator.linkTapGesture?.isEnabled = !fingerDrawing
         if canvas.drawingGestureRecognizer.isEnabled == regionSelection {
             canvas.drawingGestureRecognizer.isEnabled = !regionSelection
         }
@@ -213,6 +227,19 @@ struct NotePencilView: UIViewRepresentable {
                 coordinator?.parent.onFocusApplied(requestID)
             }
         }
+        if let sourceFocus, documentID == nil || sourceFocus.documentID == documentID,
+           sourceFocus.pageID == page.id, coordinator.handledSourceFocus != sourceFocus.requestID {
+            coordinator.handledSourceFocus = sourceFocus.requestID
+            let rect = sourceFocus.region.map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
+            if let rect {
+                coordinator.showHighlight(rect, zoom: canvas.zoomScale)
+                (canvas as? NotesPKCanvasView)?.applySearchFocus(pageRect: rect)
+            }
+            let requestID = sourceFocus.requestID
+            DispatchQueue.main.async { [weak coordinator] in
+                coordinator?.parent.onSourceFocusApplied(requestID)
+            }
+        }
     }
     static func dismantleUIView(_ canvas: PKCanvasView, coordinator: Coordinator) {
         coordinator.flushPendingDrawing()
@@ -226,6 +253,26 @@ struct NotePencilView: UIViewRepresentable {
         }
         private static var mounted: [ObjectIdentifier: MountedCanvas] = [:]
         private var backgroundObserver: NSObjectProtocol?
+        var linkTapGesture: UITapGestureRecognizer?
+        var handledSourceFocus: UUID?
+
+        @objc func openReferenceAtTap(_ gesture: UITapGestureRecognizer) {
+            guard gesture.state == .ended, let canvas = gesture.view as? PKCanvasView,
+                  let onOpenSource = parent.onOpenSource else { return }
+            let point = gesture.location(in: canvas)
+            // PKCanvasView hosts the page backdrop in its content coordinate
+            // space (zoom is applied to the scroll view's content).
+            let pagePoint = CGPoint(x: point.x / canvas.zoomScale, y: point.y / canvas.zoomScale)
+            for element in parent.page.elements.reversed() {
+                guard let source = element.source else { continue }
+                let frame = CGRect(x: element.frame.x, y: element.frame.y,
+                                   width: element.frame.width, height: element.frame.height).insetBy(dx: -6, dy: -6)
+                guard frame.contains(pagePoint) else { continue }
+                let excerpt = element.textSourceID.flatMap { parent.textSources[$0.uuidString] } ?? element.text
+                onOpenSource(source, excerpt)
+                return
+            }
+        }
 
         static func register(_ canvas: PKCanvasView, pageID: UUID, coordinator: Coordinator) {
             coordinator.observeBackground()

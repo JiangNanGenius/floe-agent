@@ -21,7 +21,7 @@ public struct TodoItem: Sendable, Codable, Identifiable, Hashable {
     public let meetingID: MeetingID
     public var text: String
     /// Lowercased, whitespace-collapsed form used for dedup.
-    public let normalizedText: String
+    public private(set) var normalizedText: String
     public var status: TodoStatus
     public var origin: TodoOrigin
     /// True once the user has edited text/status; protects against overwrites.
@@ -44,10 +44,17 @@ public struct TodoItem: Sendable, Codable, Identifiable, Hashable {
     }
 
     public static func normalized(_ text: String) -> String {
-        text.lowercased()
-            .components(separatedBy: .whitespacesAndNewlines)
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
+        // Transcription often inserts spaces inside Chinese phrases. Preserve
+        // word boundaries elsewhere (e.g. “re sign” and “resign” must differ).
+        var key = ""
+        for word in text.lowercased().split(whereSeparator: { $0.isWhitespace }) {
+            if let last = key.unicodeScalars.last, let first = word.unicodeScalars.first,
+               !last.properties.isIdeographic || !first.properties.isIdeographic {
+                key.append(" ")
+            }
+            key.append(contentsOf: word)
+        }
+        return key
     }
 
     /// Engine/AI-side refresh. Cannot change text or status once the user
@@ -60,8 +67,22 @@ public struct TodoItem: Sendable, Codable, Identifiable, Hashable {
     }
 
     mutating func applyUserEdit(text newText: String?, status newStatus: TodoStatus?, at date: Date = Date()) {
-        if let newText { text = newText }
+        if let newText {
+            let trimmed = newText.trimmingCharacters(in: .whitespacesAndNewlines)
+            text = trimmed
+            normalizedText = TodoItem.normalized(trimmed)
+        }
         if let newStatus { status = newStatus }
+        userModified = true
+        updatedAt = date
+    }
+
+    /// Explicit user re-add of an already known to-do: keeps one identity,
+    /// attaches a real recording anchor when the row had none, and reopens a
+    /// previously dismissed item without creating a duplicate.
+    mutating func applyUserReadd(source newSource: SourceReference, at date: Date = Date()) {
+        if newSource != .none { source = newSource }
+        if status == .dismissed { status = .open }
         userModified = true
         updatedAt = date
     }

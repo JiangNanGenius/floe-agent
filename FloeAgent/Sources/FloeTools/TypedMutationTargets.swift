@@ -258,6 +258,13 @@ public enum TypedMutationContract {
         case "studio.workspaceVideo":
             guard ["create", "import", "edit", "undo", "redo"].contains(action) else { return [] }
             return [.init(argument: "projectID", role: .sourceWrite, whenAbsent: .required, storeKey: workspaceStudioStoreKey)]
+        case "document.pdf.annotateCopy", "document.pdf.fillFormCopy":
+            // Only an explicit workspace output has a predetermined target.
+            // Allocated sibling names and Space copies retain the ordinary review path.
+            guard arguments["projectID"] == nil,
+                  hasNonemptyString("inputPath", in: arguments),
+                  hasNonemptyString("outputPath", in: arguments) else { return [] }
+            return [.init(argument: "outputPath", role: .outputWrite, whenAbsent: .required)]
         case "document.pdf.edit":
             // inputPath is read-only; the verified new copy is outputPath.
             return [.init(argument: "outputPath", role: .outputWrite, whenAbsent: .required)]

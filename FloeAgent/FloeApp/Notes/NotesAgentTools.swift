@@ -1968,13 +1968,16 @@ struct NotesEditTool: AgentTool {
                 expectedSHA256: args.expectedSHA256, expectedRevision: expectedRevision,
                 title: title, requestID: requestID, authorizedConversationID: context.conversationID,
                 allowsWorkbookCellCreation: allowsCreation, workbookCellCreationIDs: creationFieldIDs)
-            return try Self.saved(value)
+            return try await Self.saved(before: draft, after: value, title: title, context: context)
         }
         try context.cancellation.throwIfCancelled()
+        // Planning applies operations to the draft so later edits can refer
+        // to earlier ones. History must retain the pre-edit document.
+        let before = draft
         let edits = try await Self.buildEdits(operations, in: &draft)
         let value = try await store.apply(.init(documentID: args.documentID, expectedRevision: expectedRevision,
                                               title: title, edits: edits, requestID: requestID), authorizedConversationID: context.conversationID)
-        return try Self.saved(value)
+        return try await Self.saved(before: before, after: value, title: title, context: context)
     }
 
     /// Commits the strokes/content VISIBLE in the live Office editor for this
@@ -2238,6 +2241,12 @@ struct NotesEditTool: AgentTool {
             await NotesProposalCenter.flush(store: store)
             return try Self.saved(receipt)
         }
+        let before: NoteDocument
+        if let snapshot = try await store.editingSnapshot(args.documentID, revision: proposal.baseRevision) {
+            before = snapshot
+        } else {
+            before = try await store.document(args.documentID)
+        }
         do {
             let value = try await NoteProposalService.apply(
                 proposalID: proposalID, grantID: grantID, requestID: requestID,
@@ -2251,7 +2260,7 @@ struct NotesEditTool: AgentTool {
             // next editor open / tool call finishes it).
             await NotesProposalCenter.flush(store: store)
             await MainActor.run { NotificationCenter.default.post(name: NotesProposalCenter.didChange, object: nil) }
-            return try Self.saved(value)
+            return try await Self.saved(before: before, after: value, title: proposal.title, context: context)
         } catch {
             // A stale acceptance persists its durable invalidation first.
             await NotesProposalCenter.flush(store: store)
@@ -2261,6 +2270,54 @@ struct NotesEditTool: AgentTool {
 
     private static func saved(_ value: NoteDocument) throws -> ToolExecutionOutput {
         try NotesReadTool.output(["documentID": value.id.uuidString, "revision": String(value.revision), "status": "saved", "undoable": "true"])
+    }
+
+    private struct SavedChangeReceipt: Encodable {
+        let kind: String
+        let target: String
+        let summary: String
+        let pageID: String?
+        let pageIndex: Int?
+        let elementID: String?
+        let nodeID: String?
+    }
+
+    private struct SavedEditReceipt: Encodable {
+        let documentID: String
+        let revision: String
+        let status: String
+        let undoable: String
+        let historyID: String?
+        let changedPageNumbers: [Int]?
+        let changes: [SavedChangeReceipt]?
+    }
+
+    /// Records the exact before/after snapshots in the durable Notes history
+    /// timeline and returns the precise modified pages/elements/topics so the
+    /// assistant can cite and navigate to its own edits truthfully.
+    private static func saved(before: NoteDocument, after: NoteDocument, title: String,
+                              context: ToolContext) async throws -> ToolExecutionOutput {
+        let changes = NotesChangeLocator.diff(before: before, after: after)
+        var historyID: String?
+        var pages: [Int]?
+        var receipts: [SavedChangeReceipt]?
+        if !changes.isEmpty {
+            let entry = try? await NotesAssistantHistoryStore.shared.record(
+                documentID: after.id, before: before, after: after, title: title,
+                author: .assistant, conversationID: context.conversationID, requestID: context.toolCallID)
+            historyID = entry?.id.uuidString
+            pages = Array(Set(changes.compactMap(\.pageIndex))).sorted()
+            receipts = changes.prefix(50).map { change in
+                SavedChangeReceipt(
+                    kind: change.kind.rawValue, target: change.target, summary: change.summary,
+                    pageID: change.pageID?.uuidString, pageIndex: change.pageIndex,
+                    elementID: change.elementID?.uuidString, nodeID: change.nodeID?.uuidString)
+            }
+        }
+        return try NotesReadTool.output(SavedEditReceipt(
+            documentID: after.id.uuidString, revision: String(after.revision),
+            status: "saved", undoable: "true", historyID: historyID,
+            changedPageNumbers: pages, changes: receipts))
     }
 
     /// Rewrites named Office fields and commits the verified package as a new
@@ -2718,6 +2775,8 @@ struct NotesAttachFileTool: AgentTool {
         try context.authorizeWorkspacePath(String(input.path.dropFirst(guardrail.rootURL.path.count + 1)))
         var attachment = try await NoteFileImporter.attachment(input, replacing: args.replaceAttachmentID, store: store)
         attachment.caption = args.caption ?? ""
+        let verified = try await NotesAttachmentIntegrity.verifiedResourceURL(attachment.resourceID, role: attachment.fileName, store: store)
+        let verifiedDigest = try await NotesAttachmentIntegrity.digest(ofFileAt: verified)
         guard args.useAsCover != true || attachment.kind == .image else { throw NoteError.invalidOperation(FloeL10n.l("notes.notes_agent_tools.only_images_can_be_used_as")) }
         if let index = node.attachments?.firstIndex(where: { $0.id == attachment.id }) {
             let previous = node.attachments?[index]
@@ -2730,8 +2789,16 @@ struct NotesAttachFileTool: AgentTool {
         if args.useAsCover == true { node.imageResourceID = attachment.resourceID }
         node.isAIGenerated = true
         try context.cancellation.throwIfCancelled()
-        let result = try await store.apply(.init(documentID: document.id, expectedRevision: args.expectedRevision, title: FloeL10n.l("notes.notes_agent_tools.agent_adds_attachment"), edits: [.upsertNode(node)], requestID: receiptID), authorizedConversationID: context.conversationID)
-        return try NotesReadTool.output(["documentID": result.id.uuidString, "revision": String(result.revision), "attachmentID": attachment.id.uuidString, "status": "saved"])
+        let title = FloeL10n.l("notes.notes_agent_tools.agent_adds_attachment")
+        let result = try await store.apply(.init(documentID: document.id, expectedRevision: args.expectedRevision, title: title, edits: [.upsertNode(node)], requestID: receiptID), authorizedConversationID: context.conversationID)
+        _ = try? await NotesAssistantHistoryStore.shared.record(
+            documentID: document.id, before: document, after: result, title: title,
+            author: .assistant, conversationID: context.conversationID, requestID: context.toolCallID)
+        return try NotesReadTool.output([
+            "documentID": result.id.uuidString, "revision": String(result.revision),
+            "attachmentID": attachment.id.uuidString, "status": "saved",
+            "verifiedSHA256": verifiedDigest.sha256, "verifiedBytes": String(verifiedDigest.byteCount)
+        ])
     }
 }
 /// Stages one resource of an already-granted document into the task's
@@ -2771,19 +2838,26 @@ struct NotesStageAttachmentTool: AgentTool {
         try context.authorizeWorkspacePath(relative)
         let guardrail = WorkspacePathGuard(rootURL: root)
         let destination = try guardrail.resolve(relative)
-        let source = try await store.resourceURL(args.resourceID)
-        let size = (try? source.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+        let source = try await NotesAttachmentIntegrity.verifiedResourceURL(args.resourceID, store: store)
+        let verified = try await NotesAttachmentIntegrity.digest(ofFileAt: source)
+        let size = Int(verified.byteCount)
         guard size <= Self.maximumStagedBytes else { throw NoteError.invalidOperation(FloeL10n.l("notes.notes_agent_tools.the_attachment_exceeds_the_512_mb")) }
         try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
         if FileManager.default.fileExists(atPath: destination.path) {
             try FileManager.default.removeItem(at: destination)
         }
         try FileManager.default.copyItem(at: source, to: destination)
+        let copied = try await NotesAttachmentIntegrity.digest(ofFileAt: destination)
+        guard copied.sha256 == verified.sha256, copied.byteCount == verified.byteCount else {
+            try? FileManager.default.removeItem(at: destination)
+            throw NoteError.resourceUnavailable
+        }
         return try NotesReadTool.output([
             "documentID": document.id.uuidString,
             "resourceID": args.resourceID.uuidString,
             "path": relative,
             "bytes": String(size),
+            "verifiedSHA256": copied.sha256,
             "status": "staged"
         ])
     }

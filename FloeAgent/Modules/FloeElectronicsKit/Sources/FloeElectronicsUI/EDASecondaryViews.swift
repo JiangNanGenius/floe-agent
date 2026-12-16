@@ -74,6 +74,7 @@ public struct EDAOutputsView:View {
     @State private var generationID:UUID?
     @State private var generationTask:Task<Void,Never>?
     @State private var generating=false
+    @State private var showingReview=false
     @State private var surfaceLayers=Set(EDAGerberTechnicalLayer.maskPasteSilk.map(\.rawValue))
     @State private var assemblyLayers=Set(EDAGerberTechnicalLayer.assemblyOutlines.map(\.rawValue))
     public init(session:EDWorkbenchSession,onExportPreview:((EDAExchangeFile,UInt64)->Void)?=nil){self.session=session;self.onExportPreview=onExportPreview}
@@ -81,6 +82,8 @@ public struct EDAOutputsView:View {
         Section{
             Picker("PCB",selection:$boardID){ForEach(session.project.boards){Text($0.name).tag(Optional($0.id))}}
             Picker(edText("装配变体","Assembly variant"),selection:$variant){ForEach(session.project.variants,id:\.self){Text($0).tag($0)}}
+            Button{showingReview=true}label:{Label(edText("BOM 与生产包复核…","BOM & production package review…"),systemImage:"checklist").frame(maxWidth:.infinity,minHeight:44)}
+                .accessibilityIdentifier("electronics.outputs.productionReview")
         }
         Section(edText("工程与网络","Project and connectivity")){outputButtons([.project,.netlist])}
         Section(edText("制造与装配","Fabrication and assembly")){
@@ -107,6 +110,14 @@ public struct EDAOutputsView:View {
         if !limitations.isEmpty{Section{DisclosureGroup(edText("导出范围与说明","Export scope and details")){ForEach(limitations,id:\.self){Text($0).font(.caption)}}}}
     }.onAppear{boardID=boardID ?? session.project.boards.first?.id;variant=session.project.variants.contains(variant) ? variant:(session.project.variants.contains("Default") ? "Default":session.project.variants.first ?? "")}
     .onDisappear{generationTask?.cancel();generationID=nil;generating=false}
+    .sheet(isPresented:$showingReview){
+        NavigationStack{
+            EDAProductionReviewView(session:session,boardID:boardID,variant:variant)
+                .navigationTitle(edText("生产与 BOM 复核","Production & BOM review"))
+                .edInlineNavigationTitle()
+                .toolbar{ToolbarItem(placement:.confirmationAction){Button(edText("完成","Done")){showingReview=false}}}
+        }
+    }
     .fileExporter(isPresented:$exporting,document:EDAExportDocument(data:selected?.data ?? Data()),contentType:.data,defaultFilename:selected?.name ?? "Project.floeeda"){result in if case .failure(let error)=result{session.report(error,operation:"export")}}}
     // Matches the App's existing EngineeringPreviewKind.gerber extensions;
     // a component-only host keeps the original export action by default.
@@ -189,23 +200,58 @@ public struct EDAOutputsView:View {
         default:edText("这项设计信息尚不支持导出。","This design data is not supported for export yet.")}}
 }
 
+public enum EDABoard3DProbeDestination:Sendable,Equatable{case schematic,board}
+
 public struct EDABoard3DView:View {
     let project:EDAProject
     let boardID:UUID?
     let modelLoader:(any EDBoard3DModelLoading)?
+    let selectedFootprintIDs:Set<UUID>
+    let onSelect:((UUID?)->Void)?
+    let onCrossProbe:((UUID,EDABoard3DProbeDestination)->Void)?
     @State private var renderer: EDBoard3DRenderer
     @State private var presentationOwnerID = UUID()
     @State private var reloadID = UUID()
-    public init(project:EDAProject,boardID:UUID?=nil,renderer:EDBoard3DRenderer?=nil,modelLoader:(any EDBoard3DModelLoading)?=nil){
+    public init(project:EDAProject,boardID:UUID?=nil,renderer:EDBoard3DRenderer?=nil,modelLoader:(any EDBoard3DModelLoading)?=nil,
+                selectedFootprintIDs:Set<UUID>=[],onSelect:((UUID?)->Void)?=nil,
+                onCrossProbe:((UUID,EDABoard3DProbeDestination)->Void)?=nil){
         self.project=project;self.boardID=boardID;self.modelLoader=modelLoader
+        self.selectedFootprintIDs=selectedFootprintIDs;self.onSelect=onSelect;self.onCrossProbe=onCrossProbe
         _renderer = State(initialValue: renderer ?? EDBoard3DRenderer())
     }
     private struct LoadKey:Hashable { let project:UUID; let revision:UInt64; let board:UUID?; let reload:UUID }
     private var loadKey:LoadKey { .init(project:project.id,revision:project.revision,board:boardID,reload:reloadID) }
+    private var board:EDABoard?{project.boards.first(where:{$0.id==boardID}) ?? project.boards.first}
+    private var selectedFootprint:EDAFootprint?{
+        guard selectedFootprintIDs.count==1,let id=selectedFootprintIDs.first else{return nil}
+        return board?.footprints.first(where:{$0.id==id})
+    }
     public var body:some View{
         VStack(spacing:0){
-            SceneView(scene:renderer.scene,options:[.allowsCameraControl,.autoenablesDefaultLighting])
-                .accessibilityIdentifier("electronics.board3d.scene")
+            EDBoard3DSceneView(scene:renderer.scene,onTap:{ point,view in
+                guard let onSelect else{return}
+                let hits=view.hitTest(point,options:[SCNHitTestOption.searchMode:SCNHitTestSearchMode.all.rawValue])
+                let hit=hits.lazy.compactMap{EDBoard3DRenderer.footprintID(from:$0.node)}.first
+                onSelect(hit)
+            })
+            .accessibilityIdentifier("electronics.board3d.scene")
+            if let footprint=selectedFootprint {
+                HStack(spacing:8){
+                    VStack(alignment:.leading,spacing:2){
+                        Text((footprint.reference.isEmpty ? edText("封装","Footprint") : footprint.reference)+(footprint.value.isEmpty ? "" : " · "+footprint.value))
+                            .font(.subheadline.weight(.semibold)).lineLimit(1)
+                        Text(project.footprints.first(where:{$0.id==footprint.definitionID})?.name ?? "")
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer(minLength:4)
+                    if let onCrossProbe {
+                        Button{onCrossProbe(footprint.id,.board)}label:{Label(edText("在 PCB 中定位","Locate on PCB"),systemImage:"square.grid.3x3").frame(minHeight:44)}
+                            .accessibilityIdentifier("electronics.board3d.locatePCB")
+                        Button{onCrossProbe(footprint.id,.schematic)}label:{Label(edText("在原理图中定位","Locate on schematic"),systemImage:"square.on.circle").frame(minHeight:44)}
+                            .accessibilityIdentifier("electronics.board3d.locateSchematic")
+                    }
+                }.padding(.horizontal,10).padding(.vertical,4).background(.bar)
+            }
             VStack(alignment:.leading,spacing:4){
                 if renderer.state == .loading { ProgressView().controlSize(.small) }
                 Text(renderer.state == .ready ? renderer.status : (renderer.state == .idle ? edText("三维显示实际板形、开孔与厚度。","3D shows the actual board outline, holes and thickness.") : renderer.state.text))
@@ -222,10 +268,71 @@ public struct EDABoard3DView:View {
                 }
             }.frame(maxWidth:.infinity,alignment:.leading).padding(8)
         }
-        .task(id:loadKey){ await renderer.load(project:project,boardID:boardID,loader:modelLoader,ownerID:presentationOwnerID) }
+        .task(id:loadKey){
+            await renderer.load(project:project,boardID:boardID,loader:modelLoader,ownerID:presentationOwnerID)
+            renderer.select(footprintIDs:selectedFootprintIDs)
+        }
+        .onChange(of:selectedFootprintIDs){_,ids in renderer.select(footprintIDs:ids)}
+        .onChange(of:renderer.renderedModelCount){_,_ in renderer.select(footprintIDs:selectedFootprintIDs)}
         .onDisappear{
             let owner = presentationOwnerID
             Task { await renderer.stopAndJoin(ownerID:owner) }
         }
     }
 }
+
+/// Thin native SCNView host so tap hit-testing selects the actual component
+/// node while keeping SceneKit camera control gestures intact.
+private extension View{
+    @ViewBuilder func edInlineNavigationTitle()->some View{
+#if canImport(UIKit)
+        navigationBarTitleDisplayMode(.inline)
+#else
+        self
+#endif
+    }
+}
+
+@MainActor private protocol EDBoard3DHitTesting{
+    func hitTest(_ point:CGPoint,options:[SCNHitTestOption:Any]?)->[SCNHitTestResult]
+}
+private typealias EDBoard3DTapHandler = @MainActor (CGPoint, any EDBoard3DHitTesting) -> Void
+private struct EDBoard3DSceneView{
+    let scene:SCNScene
+    let onTap:EDBoard3DTapHandler
+}
+#if canImport(UIKit)
+extension SCNView:EDBoard3DHitTesting{}
+extension EDBoard3DSceneView:UIViewRepresentable{
+    func makeUIView(context:Context)->SCNView{
+        let view=SCNView();view.scene=scene;view.allowsCameraControl=true;view.autoenablesDefaultLighting=true
+        let tap=UITapGestureRecognizer(target:context.coordinator,action:#selector(Coordinator.tapped(_:)))
+        view.addGestureRecognizer(tap);context.coordinator.view=view;return view
+    }
+    func updateUIView(_ view:SCNView,context:Context){if view.scene!==scene{view.scene=scene};context.coordinator.onTap=onTap}
+    func makeCoordinator()->Coordinator{Coordinator(onTap:onTap)}
+    @MainActor final class Coordinator:NSObject{
+        var onTap:EDBoard3DTapHandler
+        weak var view:SCNView?
+        init(onTap:@escaping EDBoard3DTapHandler){self.onTap=onTap}
+        @objc func tapped(_ gesture:UITapGestureRecognizer){guard let view else{return};onTap(gesture.location(in:view),view)}
+    }
+}
+#elseif canImport(AppKit)
+extension SCNView:EDBoard3DHitTesting{}
+extension EDBoard3DSceneView:NSViewRepresentable{
+    func makeNSView(context:Context)->SCNView{
+        let view=SCNView();view.scene=scene;view.allowsCameraControl=true;view.autoenablesDefaultLighting=true
+        let click=NSClickGestureRecognizer(target:context.coordinator,action:#selector(Coordinator.clicked(_:)))
+        view.addGestureRecognizer(click);context.coordinator.view=view;return view
+    }
+    func updateNSView(_ view:SCNView,context:Context){if view.scene!==scene{view.scene=scene};context.coordinator.onTap=onTap}
+    func makeCoordinator()->Coordinator{Coordinator(onTap:onTap)}
+    @MainActor final class Coordinator:NSObject{
+        var onTap:EDBoard3DTapHandler
+        weak var view:SCNView?
+        init(onTap:@escaping EDBoard3DTapHandler){self.onTap=onTap}
+        @objc func clicked(_ gesture:NSClickGestureRecognizer){guard let view else{return};onTap(gesture.location(in:view),view)}
+    }
+}
+#endif

@@ -103,6 +103,7 @@ final class WorkspaceCenter: ObservableObject {
     /// Settings browsing owns its own security scopes and never rebinds the
     /// active conversation's legacy tool root or process-wide mount registry.
     private let publishesSharedState: Bool
+    var studioSessions: [String: StudioProjectSession] = [:]
     private let networkRegistry: NetworkWorkspaceMountRegistry
 
     /// File service for the current workspace root, built on open.
@@ -491,6 +492,8 @@ final class WorkspaceCenter: ObservableObject {
         guard generation == openGeneration else { url.stopAccessingSecurityScopedResource(); return }
 
         // Stop accessing the previously opened root before switching.
+        await flushStudioSessions()
+        guard generation == openGeneration else { url.stopAccessingSecurityScopedResource(); return }
         closeCurrentWorkspace(invalidatePendingOpen: false)
 
         currentRootURL = url
@@ -532,6 +535,8 @@ final class WorkspaceCenter: ObservableObject {
         networkWorkspaceMounts = []
         currentRootUsesSecurityScope = false
         currentRootURL = nil
+        for session in studioSessions.values { session.retire() }
+        studioSessions.removeAll()
         fileService = nil
         currentWorkspace = nil
         recentFiles = []
@@ -801,6 +806,8 @@ final class WorkspaceCenter: ObservableObject {
         let root = support.appendingPathComponent("FloeAgent", isDirectory: true)
             .appendingPathComponent(relative, isDirectory: true)
         if isOpen(record), currentRootURL?.standardizedFileURL == root.standardizedFileURL { return }
+        await flushStudioSessions()
+        guard generation == openGeneration else { throw CancellationError() }
         closeCurrentWorkspace(invalidatePendingOpen: false)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         currentRootURL = root
@@ -923,7 +930,17 @@ final class WorkspaceCenter: ObservableObject {
         guard let service = fileService else {
             throw FloeError.validationFailed("No workspace is open")
         }
+        let scope = try WorkspaceFileActionScope(center: self)
+        let targets = studioSessions.filter { $0.key == relativePath || $0.key.hasPrefix(relativePath + "/") }
+        guard targets.values.allSatisfy({ !$0.busy && !$0.presenting && $0.state == .saved }) else {
+            throw WorkspaceFileDeletionError.closeFirst
+        }
         try service.delete(relativePath, recursive: recursive, expectedMetadata: expectedMetadata, expectedResolvedURL: expectedResolvedURL)
+        for (path, session) in targets {
+            session.retire()
+            studioSessions.removeValue(forKey: path)
+        }
+        WorkspaceProfessionalProject.forget(relativePath, scope: scope)
     }
 
     /// Moves (or renames) a file or directory.
@@ -931,7 +948,19 @@ final class WorkspaceCenter: ObservableObject {
         guard let service = fileService else {
             throw FloeError.validationFailed("No workspace is open")
         }
+        let scope = try WorkspaceFileActionScope(center: self)
+        let affected = studioSessions.filter { $0.key == from || $0.key.hasPrefix(from + "/") }
+        guard !affected.values.contains(where: { $0.busy }), !studioSessions.keys.contains(where: { $0 == to || $0.hasPrefix(to + "/") }) else {
+            throw PersonalFileActionError.busy
+        }
         try service.move(from, to: to)
+        WorkspaceProfessionalProject.moved(from: from, to: to, scope: scope)
+        for (old, session) in affected {
+            let new = to + old.dropFirst(from.count)
+            studioSessions.removeValue(forKey: old)
+            session.project.relocate(to: new)
+            studioSessions[new] = session
+        }
     }
 
     /// Copies a file or directory.
@@ -939,7 +968,9 @@ final class WorkspaceCenter: ObservableObject {
         guard let service = fileService else {
             throw FloeError.validationFailed("No workspace is open")
         }
+        let scope = try WorkspaceFileActionScope(center: self)
         try service.copy(from, to: to)
+        WorkspaceProfessionalProject.forget(to, scope: scope)
     }
 
     // MARK: - Imported, mounted, and cloud folders
@@ -1646,6 +1677,96 @@ struct ExternalWorkspaceAccessError: Error, LocalizedError, Sendable {
     let path: String
 
     var errorDescription: String? {FloeL10n.l("workspace.workspace_center.cannot_re_open_the_external_workspace", path, path)
+    }
+}
+#endif
+
+#if canImport(SwiftUI) && canImport(UIKit)
+/// An opaque server revision, scoped to one specific mount or host link.
+/// Never use a local marker file, a weak ETag or an SMB timestamp as write authority.
+struct StudioRemoteFile: Sendable {
+    let mountID: UUID
+    let data: Data
+    let digest: String
+    let version: String?
+    static func strongVersion(_ tag: String?) -> String? {
+        guard let tag, tag.first == "\"", tag.last == "\"", tag.utf8.count > 2,
+              tag.utf8.dropFirst().dropLast().allSatisfy({ $0 == 33 || (35...126).contains($0) }) else { return nil }
+        return tag
+    }
+}
+enum StudioSyncError: Error, LocalizedError {
+    case copyRequired, conflict, offline
+    var errorDescription: String? {
+        switch self {
+        case .copyRequired: IDELanguageRunText.t("此位置无法安全写回。可导入空间副本，原件保持不变。", "This location doesn’t support verified updates. Import a copy into Space to keep the original intact.")
+        case .conflict: IDELanguageRunText.t("原文件已更改。你的修改已保留在空间。", "The original changed. Your edits are in Space.")
+        case .offline: IDELanguageRunText.t("尚未确认远端保存，请重新连接后重试。", "Remote save unconfirmed. Reconnect and retry.")
+        }
+    }
+}
+extension WorkspaceCenter {
+    func studioRead(_ path: String, scope: WorkspaceFileActionScope) async throws -> StudioRemoteFile {
+        try scope.validate(self)
+        guard !path.contains("\\"), path.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { throw WorkspaceFileDeletionError.external }
+        if let link = cloudRoute(for: path) {
+            struct Response: Decodable { let data_base64: String; let sha256: String; let supports_replace: Bool? }
+            let result = try await environment.cloudWorkspaceService.request(hostID: link.link.hostID, port: link.link.daemonPort, method: "GET", endpoint: "v1/files/read", queryPath: link.remotePath)
+            try scope.validate(self)
+            guard cloudRoute(for: path)?.link == link.link, result.count < 15 << 20,
+                  let response = try? JSONDecoder().decode(Response.self, from: result),
+                  let data = Data(base64Encoded: response.data_base64), data.count <= 10 << 20,
+                  previewHash(data) == response.sha256 else { throw StudioSyncError.conflict }
+            return StudioRemoteFile(mountID: link.link.id, data: data, digest: response.sha256,
+                                    version: response.supports_replace == true ? response.sha256 : nil)
+        }
+        guard let route = try await networkRegistry.route(rootURL: scope.root, virtualPath: path) else { throw WorkspaceFileDeletionError.external }
+        let before = try await route.adapter.metadataForCopy(path: route.relativePath)
+        guard !before.isDirectory, before.byteCount > 0, before.byteCount <= 32 << 20 else { throw CocoaError(.fileReadTooLarge) }
+        let data = try await route.adapter.read(path: route.relativePath, offset: 0, limit: Int(before.byteCount) + 1)
+        let after = try await route.adapter.metadataForCopy(path: route.relativePath)
+        try scope.validate(self)
+        guard networkWorkspaceMount(for: path) == route.mount, data.count == before.byteCount,
+              after.entityTag == before.entityTag, after.byteCount == before.byteCount,
+              after.modifiedAt == before.modifiedAt else { throw StudioSyncError.conflict }
+        let tag = !route.mount.readOnly && route.mount.transport == .webDAV ? StudioRemoteFile.strongVersion(before.entityTag) : nil
+        return StudioRemoteFile(mountID: route.mount.id, data: data, digest: previewHash(data), version: tag)
+    }
+
+    func studioReplace(_ path: String, scope: WorkspaceFileActionScope, previous: StudioRemoteFile, data: Data) async throws -> StudioRemoteFile {
+        try scope.validate(self)
+        guard let version = previous.version else { throw StudioSyncError.copyRequired }
+        let digest = previewHash(data)
+        let fresh = try await studioRead(path, scope: scope)
+        try scope.validate(self)
+        guard fresh.mountID == previous.mountID else { throw StudioSyncError.conflict }
+        if fresh.digest == digest { return fresh }
+        guard fresh.version == version, fresh.digest == previous.digest else { throw StudioSyncError.conflict }
+        if let link = cloudRoute(for: path), link.link.id == previous.mountID {
+            guard data.count <= 10 << 20 else { throw CocoaError(.fileWriteOutOfSpace) }
+            do {
+                _ = try await environment.cloudWorkspaceService.request(hostID: link.link.hostID, port: link.link.daemonPort,
+                    method: "POST", endpoint: "v1/files/replace", body: ["path":link.remotePath,"expected_sha256":version,"data_base64":data.base64EncodedString()])
+            } catch {
+                try Task.checkCancellation()
+                let latest = try await studioRead(path, scope: scope)
+                guard latest.mountID == previous.mountID else { throw StudioSyncError.conflict }
+                if latest.digest == digest { return latest }
+                guard latest.version == version, latest.digest == previous.digest else { throw StudioSyncError.conflict }
+                throw error
+            }
+        } else {
+            guard let route = try await networkRegistry.route(rootURL: scope.root, virtualPath: path),
+                  route.mount.id == previous.mountID, !route.mount.readOnly, route.mount.transport == .webDAV,
+                  StudioRemoteFile.strongVersion(version) != nil else { throw StudioSyncError.copyRequired }
+            try scope.validate(self)
+            guard data.count <= 32 << 20 else { throw CocoaError(.fileWriteOutOfSpace) }
+            do { _ = try await route.adapter.write(path: route.relativePath, data: data, expectedEntityTag: version) }
+            catch let error as NetworkWorkspaceError where error.code == .conflict { throw StudioSyncError.conflict }
+        }
+        let verified = try await studioRead(path, scope: scope)
+        guard verified.mountID == previous.mountID, verified.digest == digest else { throw StudioSyncError.conflict }
+        return verified
     }
 }
 #endif

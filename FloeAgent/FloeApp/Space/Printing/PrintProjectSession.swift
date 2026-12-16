@@ -15,6 +15,27 @@ struct PrintPlateDocument: Codable, Sendable, Identifiable {
     var resultAsset: String?
     var resultFingerprint: String?
     var resultLayerCount: Int?
+    /// Quantities and timing measured from the verified slice bytes.
+    var resultFilamentMM: Double? = nil
+    var resultMotionSeconds: Double? = nil
+    var resultHasUnknownFeed: Bool? = nil
+    var resultEstimatedSeconds: Double? = nil
+    var resultSlicedAt: Date? = nil
+    /// Optional per-plate settings override; nil follows the project settings.
+    var settings: PrintSettingsFile? = nil
+
+    mutating func clearResult() {
+        resultAsset = nil; resultFingerprint = nil; resultLayerCount = nil
+        resultFilamentMM = nil; resultMotionSeconds = nil; resultHasUnknownFeed = nil
+        resultEstimatedSeconds = nil; resultSlicedAt = nil
+    }
+
+    mutating func recordResult(asset: String, fingerprint: String, metrics: PrintSliceMetrics, slicedAt: Date = Date()) {
+        resultAsset = asset; resultFingerprint = fingerprint; resultLayerCount = metrics.layerCount
+        resultFilamentMM = metrics.filamentMM; resultMotionSeconds = metrics.motionSeconds
+        resultHasUnknownFeed = metrics.hasUnknownFeed; resultEstimatedSeconds = metrics.estimatedSeconds
+        resultSlicedAt = slicedAt
+    }
 }
 struct PrintObjectDocument: Codable, Sendable, Identifiable {
     var id = UUID()
@@ -95,6 +116,12 @@ struct PrintProjectDocument: Codable, Sendable {
     var machine: PrintMachineConfiguration?
     var plates: [PrintPlateDocument]?
     var objects: [PrintObjectDocument]?
+    /// User-saved reusable templates, persisted with the project (max 16).
+    var presetTemplates: [PrintPresetTemplate]? = nil
+
+    mutating func clearTopLevelResult() {
+        resultAsset = nil; resultFingerprint = nil; resultLayerCount = nil
+    }
 }
 
 nonisolated enum PrintMeshEdit: Sendable {
@@ -107,6 +134,7 @@ nonisolated enum PrintMeshEdit: Sendable {
 struct PrintProjectEdit: Codable, Sendable {
     enum Action: String, Codable, Sendable {
         case addPlate, selectPlate, removePlate, addCube, duplicateObject, removeObject, moveObject, transform, arrange, renameObject, settings, assignTool
+        case arrangeAll, applyTemplate, clearPlateSettings, saveTemplate, deleteTemplate
     }
     var action: Action
     var objectID: UUID?
@@ -120,24 +148,33 @@ struct PrintProjectEdit: Codable, Sendable {
     var processSettings: [String: Double]?
     var machine: PrintMachineConfiguration?
     var toolID: Int?
+    /// Cross-plate packing: permit creating plates up to the 32-plate ceiling.
+    var allowNewPlates: Bool?
+    /// Batch template target; nil or empty applies to project settings.
+    var plateIDs: [UUID]?
+    var template: PrintPresetTemplate?
+    var templateID: UUID?
 }
 
-nonisolated struct PrintSettingsFile: Codable, Equatable, Sendable {
-    var preset: PrintPreset
-    var layerHeight: Double
-    var processSettings: [String: Double]
-    var machine: PrintMachineConfiguration
+/// One actionable failure bound to the plate and (when identifiable) objects.
+nonisolated struct PrintLocatedFailure: Identifiable, Sendable, Equatable {
+    let id = UUID()
+    let plateID: UUID
+    let objectIDs: [UUID]
+    let message: String
+    let revision: UInt64
+}
 
-    func validated() throws -> Self {
-        try machine.validate()
-        guard preset.layerHeightRange.contains(layerHeight) else { throw PrintError.invalidSetting("layer height") }
-        var value = self
-        value.processSettings = try PrintInput.validatedOverrides(processSettings, preset: preset)
-        if let embedded = value.processSettings.removeValue(forKey: preset == .genericMarlinPLA ? "sliceHeight" : "slaSlice"),
-           embedded != layerHeight { throw PrintError.invalidSetting("layer height") }
-        value.processSettings = PrintProjectSession.resolvedProcessSettings(value.processSettings, preset: preset)
-        return value
-    }
+/// Lightweight sidebar/review summary refreshed after committed edits and slices.
+nonisolated struct PrintPlateSummary: Sendable, Equatable {
+    let plateID: UUID
+    let objectCount: Int
+    let errorCount: Int
+    let warningCount: Int
+    let resultIsCurrent: Bool
+    let layerCount: Int?
+    let estimatedSeconds: Double?
+    let filamentMM: Double?
 }
 
 struct PrintObjectCheck: Identifiable, Sendable {
@@ -200,7 +237,13 @@ actor PrintProjectDisk {
         for name in assets { try validateAssetName(name) }
         try document.machine?.validate()
         try document.sourceSnapshot?.validate()
-        guard (document.plates?.count ?? 1) <= 32, (document.objects?.count ?? 1) <= 200 else { throw PrintError.sizeLimit }
+        guard (document.plates?.count ?? 1) <= 32, (document.objects?.count ?? 1) <= 200,
+              (document.presetTemplates?.count ?? 0) <= 16 else { throw PrintError.sizeLimit }
+        if let templates = document.presetTemplates {
+            guard Set(templates.map(\.id)).count == templates.count else { throw PersonalContentError.invalidProject }
+            for template in templates { _ = try template.validated() }
+        }
+        for plate in document.plates ?? [] { _ = try plate.settings?.validated() }
         return document
     }
     private func validateAssetName(_ name: String) throws {
@@ -219,7 +262,7 @@ actor PrintProjectDisk {
     }
     func commit(_ proposed: PrintProjectDocument, expectedRevision: UInt64,
                 asset: Data? = nil, fileExtension: String = "mesh",
-                plateResult: (id: UUID, fingerprint: String, layers: Int)? = nil) throws -> PrintProjectDocument {
+                plateResult: (id: UUID, fingerprint: String, metrics: PrintSliceMetrics)? = nil) throws -> PrintProjectDocument {
         try locked {
             let current = try load()
             guard current.projectID == proposed.projectID, current.revision == expectedRevision,
@@ -230,17 +273,19 @@ actor PrintProjectDisk {
                 if fileExtension == "mesh" { next.meshAsset = name }
                 else {
                     let id = plateResult?.id ?? next.plateID
-                    let fingerprint = plateResult?.fingerprint ?? next.resultFingerprint
-                    let layers = plateResult?.layers ?? next.resultLayerCount
                     if let index = next.plates?.firstIndex(where: { $0.id == id }) {
-                        next.plates?[index].resultAsset = name
-                        next.plates?[index].resultFingerprint = fingerprint
-                        next.plates?[index].resultLayerCount = layers
+                        if let plateResult {
+                            next.plates?[index].recordResult(asset: name, fingerprint: plateResult.fingerprint, metrics: plateResult.metrics)
+                        } else {
+                            next.plates?[index].resultAsset = name
+                        }
                     } else if plateResult != nil { throw PrintError.staleResult }
                     if next.plateID == id {
                         next.resultAsset = name
-                        next.resultFingerprint = fingerprint
-                        next.resultLayerCount = layers
+                        if let plateResult {
+                            next.resultFingerprint = plateResult.fingerprint
+                            next.resultLayerCount = plateResult.metrics.layerCount
+                        }
                     }
                 }
             }
@@ -350,16 +395,94 @@ actor PrintProjectDisk {
             var check = next
             check.plateID = plate.id
             _ = try self.mesh(check)
-            next.plates?[index].resultAsset = nil
-            next.plates?[index].resultFingerprint = nil
-            next.plates?[index].resultLayerCount = nil
+            next.plates?[index].clearResult()
         }
         if changedPlates.contains(next.plateID) {
-            next.resultAsset = nil
-            next.resultFingerprint = nil
-            next.resultLayerCount = nil
+            next.clearTopLevelResult()
         }
         return next
+    }
+
+    /// Cross-plate packing stores only translated meshes and reuses existing
+    /// plates (preferring a matching tool) before appending new plates.
+    func arrangeAcrossPlates(objects: [PrintObjectDocument], plates: [PrintPlateDocument],
+                             machine: PrintMachineConfiguration, allowNewPlates: Bool)
+    throws -> (objects: [PrintObjectDocument], plates: [PrintPlateDocument], changed: Set<UUID>) {
+        guard !objects.isEmpty else { throw PrintError.invalidMesh }
+        var cache: [String: PrintMesh] = [:]
+        var coordinateCount = 0
+        var inputs: [PrintLayoutObject] = []
+        inputs.reserveCapacity(objects.count)
+        for object in objects {
+            try Task.checkCancellation()
+            let mesh: PrintMesh
+            if let cached = cache[object.meshAsset] { mesh = cached }
+            else {
+                mesh = try meshAsset(object.meshAsset)
+                coordinateCount += mesh.positions.count
+                guard coordinateCount <= 9_000_000 else { throw PrintError.sizeLimit }
+                cache[object.meshAsset] = mesh
+            }
+            inputs.append(.init(id: object.id, name: object.name, toolID: object.toolID, mesh: mesh))
+        }
+        let origins = Dictionary(grouping: objects, by: \.plateID).mapValues { Set($0.map(\.id)) }
+        let plan = try PrintCrossPlateLayout.plan(objects: inputs, on: machine,
+                                                  existingPlates: plates.count, allowNewPlates: allowNewPlates)
+        var nextObjects = objects
+        var nextPlates = plates
+        var usedPlateIDs = Set<UUID>()
+        var reserved: [Int: UUID] = [:]
+        // Reserve original destinations for every tool before filling spare
+        // plates. An overflow bin must not steal a later tool's plate preset.
+        for (index, assignment) in plan.plates.enumerated() {
+            if let plate = plates.first(where: {
+                !usedPlateIDs.contains($0.id) && origins[$0.id]?.isDisjoint(with: assignment.objectIDs) == false
+            }) {
+                reserved[index] = plate.id
+                usedPlateIDs.insert(plate.id)
+            }
+        }
+        var changed = Set<UUID>()
+        for (index, assignment) in plan.plates.enumerated() {
+            let target = reserved[index] ?? plates.first { !usedPlateIDs.contains($0.id) }?.id
+            let plateID: UUID
+            if let target {
+                plateID = target
+            } else {
+                let created = PrintPlateDocument(name: IDELanguageRunText.t("盘", "Plate") + " \(nextPlates.count + 1)")
+                nextPlates.append(created)
+                plateID = created.id
+            }
+            usedPlateIDs.insert(plateID)
+            for objectID in assignment.objectIDs {
+                guard let index = nextObjects.firstIndex(where: { $0.id == objectID }),
+                      let mesh = plan.meshes[objectID] else { throw PrintError.invalidMesh }
+                let previousPlate = nextObjects[index].plateID
+                let asset = try storeMesh(mesh)
+                if previousPlate != plateID || nextObjects[index].meshAsset != asset {
+                    changed.insert(previousPlate); changed.insert(plateID)
+                }
+                nextObjects[index].plateID = plateID
+                nextObjects[index].meshAsset = asset
+            }
+        }
+        return (nextObjects, nextPlates, changed)
+    }
+
+    /// Verifies geometry for every object on a plate without throwing on the
+    /// first damaged mesh, so one broken asset cannot hide other failures.
+    func validity(plateID: UUID, objects: [PrintObjectDocument], machine: PrintMachineConfiguration) -> PrintPlateValidity {
+        var cache: [String: PrintMeshCheck?] = [:]
+        let inputs = objects.map { object -> PrintObjectGeometryInput in
+            let check: PrintMeshCheck?
+            if let cached = cache[object.meshAsset] { check = cached }
+            else {
+                check = try? PrintMeshCheck.inspect(meshAsset(object.meshAsset))
+                cache[object.meshAsset] = check
+            }
+            return .init(id: object.id, name: object.name, toolID: object.toolID, check: check)
+        }
+        return PrintGeometryValidator.evaluate(plateID: plateID, objects: inputs, machine: machine)
     }
     func mesh(_ document: PrintProjectDocument) throws -> PrintMesh {
         if let objects = document.objects {
@@ -461,8 +584,19 @@ actor PrintProjectDisk {
         let populated = Set((document.objects ?? []).map(\.plateID))
         return plates.filter { populated.contains($0.id) }
     }
+    var currentPlate: PrintPlateDocument? { plates.first { $0.id == document.plateID } }
+    var currentPlateHasOverride: Bool { currentPlate?.settings != nil }
+    var projectSettings: PrintSettingsFile {
+        PrintSettingsFile(preset: document.preset, layerHeight: document.layerHeight,
+                          processSettings: Self.resolvedProcessSettings(document.processSettings, preset: document.preset),
+                          machine: document.machine ?? .generic(for: document.preset))
+    }
+    func effectiveSettings(for plate: PrintPlateDocument, usingDraft: Bool = false) -> PrintSettingsFile {
+        if let override = plate.settings { return override }
+        return usingDraft && plate.id == document.plateID ? draftSettings : projectSettings
+    }
     var plateMachine: PrintMachineConfiguration {
-        var configured = document.machine ?? .generic(for: document.preset)
+        var configured = currentPlate.flatMap { $0.settings?.machine } ?? document.machine ?? .generic(for: document.preset)
         if let tool = objects.first?.toolID { configured.selectedTool = tool }
         return configured
     }
@@ -476,6 +610,10 @@ actor PrintProjectDisk {
     private var storedResult: URL?
     var result: URL? { retired || cadSourceNeedsUpdate ? nil : storedResult }
     private(set) var resultMatchesConfiguration = false
+    /// Manifest references a slice asset whose bytes are missing or corrupt.
+    private(set) var resultAssetDamaged = false
+    private(set) var plateSummaries: [UUID: PrintPlateSummary] = [:]
+    private(set) var locatedFailures: [PrintLocatedFailure] = []
     var diagnostic: String?
     private(set) var isEditing = false
     private var undoDocuments: [PrintProjectDocument] = []
@@ -486,7 +624,10 @@ actor PrintProjectDisk {
     var objects: [PrintObjectDocument] { (document.objects ?? []).filter { $0.plateID == document.plateID } }
     var selectedObject: PrintObjectDocument? { objects.first { $0.id == selectedObjectID } ?? objects.first }
     var hasUnsavedSettings: Bool { preset != document.preset || layerHeight != document.layerHeight || processSettings != Self.resolvedProcessSettings(document.processSettings, preset: document.preset) || machine != (document.machine ?? .generic(for: document.preset)) }
-    var resultIsCurrent: Bool { !isEditing && !isBusy && result != nil && !hasUnsavedSettings && resultMatchesConfiguration }
+    private var selectedSliceMatches: Bool {
+        result != nil && !resultAssetDamaged && (!hasUnsavedSettings || currentPlateHasOverride) && resultMatchesConfiguration
+    }
+    var resultIsCurrent: Bool { !isEditing && !isBusy && selectedSliceMatches }
     private var operation: Task<Void, Never>?
     private var identity: PrintRequestIdentity?
     private var lastError: (any Error)?
@@ -532,15 +673,53 @@ actor PrintProjectDisk {
         resultMatchesConfiguration = false
         let activeMesh = objects.isEmpty ? nil : try await disk.mesh(document)
         triangleCount = activeMesh?.triangleCount ?? 0
-        storedResult = try await disk.resultURL(document); completed = storedResult != nil
-        if storedResult != nil, let fingerprint = document.resultFingerprint, let activeMesh,
-           Set(objects.map(\.toolID)).count == 1 {
+        do {
+            storedResult = try await disk.resultURL(document)
+            resultAssetDamaged = document.resultAsset != nil && storedResult == nil
+        } catch {
+            if Task.isCancelled { throw error }
+            // A missing/corrupt historical slice must not lock users out of
+            // their geometry; export and delivery stay disabled until re-sliced.
+            storedResult = nil; resultAssetDamaged = document.resultAsset != nil
+        }
+        completed = storedResult != nil
+        if let current = currentPlate {
+            let settings = effectiveSettings(for: current)
             var job = document
-            job.machine = plateMachine
-            let input = try? await disk.slicingInput(job, verifiedMesh: activeMesh)
-            resultMatchesConfiguration = input?.fingerprint == fingerprint
+            job.preset = settings.preset; job.layerHeight = settings.layerHeight
+            job.processSettings = settings.processSettings; job.machine = plateMachine
+            if storedResult != nil, let fingerprint = document.resultFingerprint, let activeMesh,
+               Set(objects.map(\.toolID)).count == 1 {
+                let input = try? await disk.slicingInput(job, verifiedMesh: activeMesh)
+                resultMatchesConfiguration = input?.fingerprint == fingerprint
+            }
         }
         if !objects.contains(where: { $0.id == selectedObjectID }) { selectedObjectID = objects.first?.id }
+        var summaries: [UUID: PrintPlateSummary] = [:]
+        for plate in plates {
+            let plateObjects = (document.objects ?? []).filter { $0.plateID == plate.id }
+            let settings = effectiveSettings(for: plate)
+            var machine = settings.machine
+            if let tool = plateObjects.first?.toolID { machine.selectedTool = tool }
+            let validity = await disk.validity(plateID: plate.id, objects: plateObjects, machine: machine)
+            // Refresh runs inside the edit/slice operation. Cache the verified
+            // match, never the transient busy flag that gates export.
+            var current = plate.id == document.plateID && selectedSliceMatches
+            if plate.id != document.plateID, !hasUnsavedSettings || plate.settings != nil,
+               plate.resultAsset != nil, let fingerprint = plate.resultFingerprint,
+               !plateObjects.isEmpty, Set(plateObjects.map(\.toolID)).count == 1,
+               (try? await disk.resultURL(.init(projectID: id, plateID: plate.id, resultAsset: plate.resultAsset))) != nil {
+                var job = document
+                job.plateID = plate.id; job.preset = settings.preset; job.layerHeight = settings.layerHeight
+                job.processSettings = settings.processSettings; job.machine = machine
+                if let input = try? await disk.slicingInput(job) { current = input.fingerprint == fingerprint }
+            }
+            summaries[plate.id] = PrintPlateSummary(plateID: plate.id, objectCount: plateObjects.count,
+                errorCount: validity.errors.count, warningCount: validity.warnings.count, resultIsCurrent: current,
+                layerCount: plate.resultLayerCount, estimatedSeconds: plate.resultEstimatedSeconds,
+                filamentMM: plate.resultFilamentMM)
+        }
+        plateSummaries = summaries
     }
     private func remember(_ previous: PrintProjectDocument) {
         undoDocuments.append(previous)
@@ -613,10 +792,15 @@ actor PrintProjectDisk {
         } catch { diagnostic = error.localizedDescription }
     }
     private func invalidate(_ value: inout PrintProjectDocument, plateID: UUID?) {
-        for index in (value.plates ?? []).indices where plateID == nil || value.plates?[index].id == plateID {
-            value.plates?[index].resultFingerprint = nil
+        for index in (value.plates ?? []).indices {
+            let plate = value.plates?[index]
+            // Project-wide settings govern only plates without an override.
+            let affected = plateID.map { $0 == plate?.id } ?? (plate?.settings == nil)
+            if affected { value.plates?[index].clearResult() }
         }
-        if plateID == nil || value.plateID == plateID { value.resultFingerprint = nil }
+        if plateID.map({ $0 == value.plateID }) ?? (value.plates?.first(where: { $0.id == value.plateID })?.settings == nil) {
+            value.clearTopLevelResult()
+        }
     }
     private func applyingDraft() throws -> PrintProjectDocument {
         var next = document
@@ -660,7 +844,8 @@ actor PrintProjectDisk {
             // Object edits also save the current draft. Reject an invalid layer
             // before writing meshes or changing the selection, but allow a
             // settings edit to correct it in the same transaction.
-            if edits.first?.action != .settings, !next.preset.layerHeightRange.contains(next.layerHeight) {
+            if edits.first?.action != .settings, edits.first?.action != .applyTemplate,
+               !next.preset.layerHeightRange.contains(next.layerHeight) {
                 throw PrintError.invalidSetting("layer height")
             }
             invalidate(&next, plateID: nil)
@@ -701,12 +886,82 @@ actor PrintProjectDisk {
             case .arrange:
                 guard var objects = next.objects else { throw PrintError.invalidMesh }
                 let indices = objects.indices.filter { objects[$0].plateID == next.plateID }
+                guard !indices.isEmpty else { throw PrintError.invalidMesh }
                 let assets = indices.map { objects[$0].meshAsset }
-                let arranged = try await disk.arrange(assets, on: next.machine ?? .generic(for: next.preset))
-                try Task.checkCancellation()
-                for (index, asset) in zip(indices, arranged) { objects[index].meshAsset = asset }
+                let configured = next.plates?.first(where: { $0.id == next.plateID })?.settings?.machine
+                    ?? next.machine ?? .generic(for: next.preset)
+                do {
+                    let arranged = try await disk.arrange(assets, on: configured)
+                    try Task.checkCancellation()
+                    for (index, asset) in zip(indices, arranged) { objects[index].meshAsset = asset }
+                } catch {
+                    locatedFailures = await locateArrangeFailure(error, objects: indices.map { objects[$0] },
+                                                                 plateID: next.plateID, machine: configured)
+                    throw error
+                }
                 next.objects = objects
                 invalidate(&next, plateID: next.plateID)
+            case .arrangeAll:
+                guard let objects = next.objects, !objects.isEmpty else { throw PrintError.invalidMesh }
+                let configured = next.plates?.first(where: { $0.id == next.plateID })?.settings?.machine
+                    ?? next.machine ?? .generic(for: next.preset)
+                do {
+                    let packed = try await disk.arrangeAcrossPlates(objects: objects, plates: next.plates ?? [],
+                        machine: configured, allowNewPlates: edit.allowNewPlates ?? true)
+                    next.objects = packed.objects; next.plates = packed.plates
+                    for plateID in packed.changed { invalidate(&next, plateID: plateID) }
+                } catch {
+                    locatedFailures = await locateArrangeFailure(error, objects: objects,
+                                                                 plateID: next.plateID, machine: configured)
+                    throw error
+                }
+            case .applyTemplate:
+                guard let template = try edit.template?.validated() else { throw PrintError.invalidSetting("template") }
+                let tools = Set(template.settings.machine.tools.map(\.id))
+                if let requested = edit.plateIDs, !requested.isEmpty {
+                    let targets = Set(requested)
+                    guard let plates = next.plates, !plates.isEmpty,
+                          targets.allSatisfy({ id in plates.contains(where: { $0.id == id }) }) else {
+                        throw PrintError.invalidSetting("plate")
+                    }
+                    let affected = (next.objects ?? []).filter { targets.contains($0.plateID) }
+                    guard affected.allSatisfy({ tools.contains($0.toolID) }) else {
+                        throw PrintError.invalidSetting(IDELanguageRunText.t("新配置缺少已分配的工具，请先调整模型的工具。", "Reassign objects before applying a profile that omits their tools."))
+                    }
+                    for index in (next.plates ?? []).indices where targets.contains(next.plates?[index].id ?? UUID()) {
+                        next.plates?[index].settings = template.settings
+                        if let id = next.plates?[index].id { invalidate(&next, plateID: id) }
+                    }
+                } else {
+                    guard (next.objects ?? []).allSatisfy({ tools.contains($0.toolID) }) else {
+                        throw PrintError.invalidSetting(IDELanguageRunText.t("新配置缺少已分配的工具，请先调整模型的工具。", "Reassign objects before applying a profile that omits their tools."))
+                    }
+                    next.preset = template.settings.preset; next.layerHeight = template.settings.layerHeight
+                    next.processSettings = template.settings.processSettings; next.machine = template.settings.machine
+                    for index in (next.plates ?? []).indices { next.plates?[index].settings = nil }
+                    invalidate(&next, plateID: nil)
+                }
+            case .clearPlateSettings:
+                let targets = Set(edit.plateIDs ?? [next.plateID])
+                for index in (next.plates ?? []).indices where targets.contains(next.plates?[index].id ?? UUID()) {
+                    if next.plates?[index].settings != nil {
+                        next.plates?[index].settings = nil
+                        if let id = next.plates?[index].id { invalidate(&next, plateID: id) }
+                    }
+                }
+            case .saveTemplate:
+                guard let template = try edit.template?.validated(), template.builtInKey == nil else {
+                    throw PrintError.invalidSetting("template")
+                }
+                var templates = next.presetTemplates ?? []
+                guard templates.count < 16 || templates.contains(where: { $0.id == template.id }) else { throw PrintError.sizeLimit }
+                if let index = templates.firstIndex(where: { $0.id == template.id }) { templates[index] = template }
+                else { templates.append(template) }
+                guard try JSONEncoder().encode(templates).count <= 128 * 1_024 else { throw PrintError.sizeLimit }
+                next.presetTemplates = templates
+            case .deleteTemplate:
+                guard let templateID = edit.templateID else { throw PrintError.invalidSetting("template") }
+                next.presetTemplates?.removeAll { $0.id == templateID && $0.builtInKey == nil }
             default:
                 guard let objectID = edit.objectID ?? selection,
                       let index = next.objects?.firstIndex(where: { $0.id == objectID }), let object = next.objects?[index] else { throw PrintError.invalidSetting("object") }
@@ -750,6 +1005,7 @@ actor PrintProjectDisk {
         selectedObjectID = selection
         preset = document.preset; layerHeight = document.layerHeight; processSettings = Self.resolvedProcessSettings(document.processSettings, preset: document.preset); machine = document.machine ?? .generic(for: preset)
         try await refresh(); diagnostic = nil
+        if edits.contains(where: { $0.action != .selectPlate }) { locatedFailures = [] }
     }
     func discardUnsavedSettings() {
         preset = document.preset
@@ -803,21 +1059,78 @@ actor PrintProjectDisk {
     /// Display, persistence and slicing share one resolved set of defaults.
     /// Missing keys must not fall through to a different engine preset.
     nonisolated static func resolvedProcessSettings(_ saved: [String: Double]?, preset: PrintPreset) -> [String: Double] {
-        let defaults: [String: Double]
-        switch preset {
-        case .genericMarlinPLA:
-            defaults = ["sliceFillSparse": 0.15, "sliceShells": 2, "sliceTopLayers": 4, "sliceBottomLayers": 4,
-                        "outputFeedrate": 45, "sliceSupportEnable": 0, "sliceSupportDensity": 0.15, "sliceSupportAngle": 45]
-        case .genericCTBV3:
-            defaults = ["slaLayerOn": 2.5, "slaBaseOn": 25, "slaShell": 0,
-                        "slaSupportEnable": 0, "slaSupportDensity": 0.15, "slaSupportSize": 0.4, "slaSupportLayers": 5]
-        }
-        // Known Build 322 aliases migrate without dropping unknown settings.
-        // Invalid/ambiguous values remain visible and fail the ordinary
-        // validation path instead of silently changing the print.
-        let normalized = (try? PrintInput.validatedOverrides(saved ?? [:], preset: preset)) ?? saved ?? [:]
-        return defaults.merging(normalized) { _, explicit in explicit }
+        PrintSettingsFile.resolvedProcessSettings(saved, preset: preset)
     }
+
+    func arrangeAcrossPlates(allowNewPlates: Bool = true) async {
+        await perform(.init(action: .arrangeAll, allowNewPlates: allowNewPlates))
+    }
+    func applyTemplate(_ template: PrintPresetTemplate, to plateIDs: [UUID]? = nil, expectedRevision: UInt64) async throws {
+        try await apply([.init(action: .applyTemplate, plateIDs: plateIDs, template: template)], expectedRevision: expectedRevision)
+    }
+    func saveTemplate(_ template: PrintPresetTemplate, expectedRevision: UInt64) async throws {
+        try await apply([.init(action: .saveTemplate, template: template)], expectedRevision: expectedRevision)
+    }
+    func deleteTemplate(id: UUID, expectedRevision: UInt64) async throws {
+        try await apply([.init(action: .deleteTemplate, templateID: id)], expectedRevision: expectedRevision)
+    }
+    func clearPlateSettings(_ plateIDs: [UUID], expectedRevision: UInt64) async throws {
+        try await apply([.init(action: .clearPlateSettings, plateIDs: plateIDs)], expectedRevision: expectedRevision)
+    }
+    func clearLocatedFailures() { locatedFailures = [] }
+    /// Selects the failing plate and object so the user lands directly on the
+    /// geometry that blocked slicing or packing.
+    func focusOnFailure(_ failure: PrintLocatedFailure) async {
+        guard !isBusy, !isEditing, !retired else { return }
+        if failure.plateID != document.plateID {
+            do { try await apply([.init(action: .selectPlate, plateID: failure.plateID)], expectedRevision: document.revision) }
+            catch { diagnostic = error.localizedDescription; return }
+        }
+        if let objectID = failure.objectIDs.first(where: { id in objects.contains(where: { $0.id == id }) }) {
+            selectedObjectID = objectID
+        }
+    }
+
+    private func locateArrangeFailure(_ error: any Error, objects: [PrintObjectDocument],
+                                      plateID: UUID, machine: PrintMachineConfiguration) async -> [PrintLocatedFailure] {
+        let message = error.localizedDescription
+        if let failure = error as? PrintLayoutFailure {
+            let byID = Dictionary(uniqueKeysWithValues: objects.map { ($0.id, $0.plateID) })
+            return failure.objectIDs.map {
+                PrintLocatedFailure(plateID: byID[$0] ?? plateID, objectIDs: [$0], message: message, revision: document.revision)
+            }
+        }
+        let validity = await disk.validity(plateID: plateID, objects: objects, machine: machine)
+        let outside = validity.errors.filter { $0.kind == .outsideBed || $0.kind == .belowBed }.flatMap(\.objectIDs)
+        let ids = outside.isEmpty ? objects.map(\.id) : outside
+        return ids.map { PrintLocatedFailure(plateID: plateID, objectIDs: [$0], message: message, revision: document.revision) }
+    }
+
+    private func locateSliceFailures(for error: any Error, on plate: PrintPlateDocument,
+                                     projectDraft: PrintSettingsFile) async -> [PrintLocatedFailure] {
+        let plateObjects = (document.objects ?? []).filter { $0.plateID == plate.id }
+        let settings = (try? (plate.settings ?? projectDraft).validated()) ?? projectDraft
+        var machine = settings.machine
+        if let tool = plateObjects.first?.toolID { machine.selectedTool = tool }
+        let validity = await disk.validity(plateID: plate.id, objects: plateObjects, machine: machine)
+        let message = error.localizedDescription
+        if let failure = error as? PrintLayoutFailure {
+            return failure.objectIDs.map { PrintLocatedFailure(plateID: plate.id, objectIDs: [$0], message: message, revision: document.revision) }
+        }
+        let kinds: Set<PrintGeometryIssueKind>
+        switch error as? PrintError {
+        case .outsideBed: kinds = [.outsideBed, .belowBed]
+        case .invalidMesh: kinds = [.unreadableMesh, .openEdges, .nonManifoldEdges, .inconsistentEdges]
+        case .invalidSetting: kinds = [.mixedTools]
+        default: kinds = []
+        }
+        let matched = validity.issues.filter { kinds.contains($0.kind) && !$0.objectIDs.isEmpty }
+        if !matched.isEmpty {
+            return matched.map { PrintLocatedFailure(plateID: plate.id, objectIDs: $0.objectIDs, message: message, revision: document.revision) }
+        }
+        return [PrintLocatedFailure(plateID: plate.id, objectIDs: plateObjects.map(\.id), message: message, revision: document.revision)]
+    }
+
     func slice(allPlates: Bool = false) {
         guard !retired, !isBusy, !isEditing else { return }
         guard !cadSourceNeedsUpdate else {
@@ -829,6 +1142,7 @@ actor PrintProjectDisk {
         let queue = active + (allPlates ? populatedPlates.filter { $0.id != document.plateID } : [])
         guard !queue.isEmpty else { return }
         isBusy = true; isCancelling = false; diagnostic = nil; lastError = nil; completed = false
+        locatedFailures = []
         progress = 0; finishedPlates = 0; plateProgress = ""; progressTitle = ""
         let draft = draftSettings
         operation = Task { [self] in
@@ -837,12 +1151,19 @@ actor PrintProjectDisk {
                 if finishedPlates == queue.count && completed { completedSliceRevision = document.revision }
             }
             do {
-                let settings = try draft.validated()
+                let projectDraft = try draft.validated()
                 for (offset, plate) in queue.enumerated() {
                     try Task.checkCancellation()
                     plateProgress = "\(offset + 1)/\(queue.count) · \(plate.name)"
                     progressTitle = IDELanguageRunText.t("正在检查模型", "Checking models")
-                    try await slicePlate(plate, settings: settings, offset: offset, count: queue.count)
+                    do {
+                        try await slicePlate(plate, projectDraft: projectDraft, offset: offset, count: queue.count)
+                    } catch {
+                        if !Task.isCancelled, (error as? PrintError) != .cancelled {
+                            locatedFailures = await locateSliceFailures(for: error, on: plate, projectDraft: projectDraft)
+                        }
+                        throw error
+                    }
                     finishedPlates += 1
                     progress = Double(finishedPlates) / Double(queue.count)
                 }
@@ -857,12 +1178,13 @@ actor PrintProjectDisk {
 
     /// Keep the editor on its selected plate. Each result is committed independently so
     /// a failure or cancellation cannot discard a previously completed plate.
-    private func slicePlate(_ plate: PrintPlateDocument, settings: PrintSettingsFile, offset: Int, count: Int) async throws {
+    private func slicePlate(_ plate: PrintPlateDocument, projectDraft: PrintSettingsFile, offset: Int, count: Int) async throws {
         guard !cadSourceNeedsUpdate else { throw CADPrintAttachmentError.stale }
         let assigned = Set((document.objects ?? []).filter { $0.plateID == plate.id }.map(\.toolID))
         guard assigned.count == 1, let tool = assigned.first else {
             throw PrintError.invalidSetting(IDELanguageRunText.t("请将不同工具的模型分盘切片。", "Move objects that use different tools to separate plates."))
         }
+        let settings = try (plate.settings ?? projectDraft).validated()
         var configured = settings.machine
         configured.selectedTool = tool
         var job = document
@@ -872,10 +1194,13 @@ actor PrintProjectDisk {
         try Task.checkCancellation()
         let isSelected = plate.id == document.plateID
         if offset == 0 {
-            if !isSelected { job.plateID = document.plateID; job.machine = settings.machine }
-            document = try await disk.commit(job, expectedRevision: job.revision)
+            // Save the project draft without overwriting it with a plate override.
+            var saved = document
+            saved.preset = projectDraft.preset; saved.layerHeight = projectDraft.layerHeight
+            saved.processSettings = projectDraft.processSettings; saved.machine = projectDraft.machine
+            document = try await disk.commit(saved, expectedRevision: document.revision)
             discardUnsavedSettings()
-            resultMatchesConfiguration = isSelected && result != nil && document.resultFingerprint == input.fingerprint
+            resultMatchesConfiguration = isSelected && plate.settings == nil && result != nil && document.resultFingerprint == input.fingerprint
         }
         try Task.checkCancellation()
         guard !cadSourceNeedsUpdate else { throw CADPrintAttachmentError.stale }
@@ -895,15 +1220,24 @@ actor PrintProjectDisk {
         guard !cadSourceNeedsUpdate else { throw CADPrintAttachmentError.stale }
         guard identity == artifact.identity, document.revision == request.identity.revision,
               artifact.inputFingerprint == input.fingerprint else { throw PrintError.staleResult }
+        progressTitle = IDELanguageRunText.t("正在统计用量与工时", "Measuring material and time")
+        let data = artifact.data, format = artifact.format
+        let metrics = try await Task.detached(priority: .userInitiated) {
+            try PrintSliceMetrics.measure(data: data, format: format)
+        }.value
+        try Task.checkCancellation()
+        guard !cadSourceNeedsUpdate, document.revision == request.identity.revision else { throw PrintError.staleResult }
         progressTitle = IDELanguageRunText.t("正在保存", "Saving")
         document = try await disk.commit(document, expectedRevision: document.revision, asset: artifact.data,
             fileExtension: artifact.format == .gcode ? "gcode" : "ctb",
-            plateResult: (plate.id, artifact.inputFingerprint, artifact.layerCount))
+            plateResult: (plate.id, artifact.inputFingerprint, metrics))
         if isSelected {
             resultMatchesConfiguration = false
             storedResult = try await disk.resultURL(document)
+            resultAssetDamaged = false
             completed = storedResult != nil; resultMatchesConfiguration = completed
         }
+        try await refresh()
         guard !cadSourceNeedsUpdate else { throw CADPrintAttachmentError.stale }
     }
 

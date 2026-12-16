@@ -349,6 +349,7 @@ nonisolated struct PersonalLibraryTrashRestoreResult: Sendable {
             } else {
                 receipt = try await library.permanentlyDelete(plan)
             }
+            for record in plan.members { StudioProjectHistory.purge(record.id) }
             // Workspace bookkeeping follows the actual committed purge. A
             // failed or cancelled delete must never lose its workspace row.
             if let environment {
@@ -586,7 +587,20 @@ nonisolated struct PersonalLibraryTrashRestoreResult: Sendable {
                 _ = try await copyEditablePrint(frozen, from: disk, to: printRoot, newID: id)
             }
         }
-        if let frozen, try await disk.load().revision != frozen.revision { throw PersonalFileActionError.changed }
+        // A new plate can appear while copying a model that started with
+        // no print manifest. Check absence as well as ownership and revision.
+        if let frozen {
+            let latest = try await disk.load()
+            guard latest.projectID == frozen.projectID, latest.revision == frozen.revision else {
+                throw PersonalFileActionError.changed
+            }
+        } else if try await disk.hasManifest() {
+            throw PersonalFileActionError.changed
+        }
+        if record.kind == .cad3D || record.kind == .cad2D {
+            let current = await FloeCADDocument.storedIdentity(at: source.appendingPathComponent("Document.floecad"))
+            guard current?.contentSHA256 == revision else { throw PersonalFileActionError.changed }
+        }
         try writeCopyReceipt(directory: destination, source: record, newID: id, revision: revision)
     }
 
@@ -788,10 +802,12 @@ nonisolated struct PersonalLibraryTrashRestoreResult: Sendable {
                     guard bytes <= PersonalLibraryFileIO.maximumBytes, try await disk.storeMesh(mesh) == asset else { throw PrintError.invalidMesh }
                 }
             }
-            if rebase && frozen.cadAttached == true {
+            if frozen.cadAttached == true {
                 provenance.sourceDocumentID = "cad:" + newID.uuidString
                 provenance.sourceOwnerID = newID.uuidString
                 provenance.sourceLocator = "CAD/" + newID.uuidString
+                provenance.workspaceID = nil
+                provenance.conversationID = nil
                 next.sourceSnapshot = provenance
             }
         }

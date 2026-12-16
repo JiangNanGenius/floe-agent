@@ -109,6 +109,13 @@ public struct LaTeXHostHooks:Sendable {
         return nativeEngine
     }
     public func cachedCapabilities(environmentID:String)->[LaTeXEngineCapability] {capabilities["native"] ?? []}
+    public func preflight(project:LaTeXHostProject,expectedRevision:Int64?,configuration:LaTeXBuildConfiguration) async throws -> LaTeXPreflightReport? {
+        let manifest=try await project.store.manifest()
+        if let expectedRevision,manifest.revision != expectedRevision {throw LaTeXError.revisionConflict(expected:expectedRevision,actual:manifest.revision)}
+        let inputs=try await project.store.textFiles()
+        let caps=await nativeEngine.capabilities()
+        return LaTeXDependencyPreflight.evaluate(manifest:manifest,textFiles:inputs.files,capabilities:caps,offline:configuration.offline)
+    }
     public func prepareDocument(project:LaTeXHostProject,expectedRevision:Int64?,configuration:LaTeXBuildConfiguration,context:ToolContext,binding:RuntimeAuthorityBinding?) async throws -> (any LaTeXEngineRunning)? {
         let preparationKey=project.store.root.standardizedFileURL.path
         guard preparingProjects.insert(preparationKey).inserted else {throw LaTeXError.unavailable("This project is already preparing typesetting. Wait for it or stop its current operation.")}
@@ -125,6 +132,12 @@ public struct LaTeXHostHooks:Sendable {
         if !effective.offline {try await hooks.authorizeInstallation(context)}
         try await verify(context)
         guard try await project.store.manifest()==manifest else {throw LaTeXError.changedFile(manifest.mainFile)}
+        // Fail fast on missing project files, unsupported backends or offline
+        // gaps before invoking the native compiler or downloading resources.
+        let inputs=try await project.store.textFiles()
+        let preflight=LaTeXDependencyPreflight.evaluate(manifest:manifest,textFiles:inputs.files,
+            capabilities:await nativeEngine.capabilities(),offline:effective.offline,networkAllowed:networkAllowed)
+        if let blocking=preflight.validationError() {throw blocking}
         let snapshot=try await project.store.snapshot(expectedRevision:manifest.revision)
         let directory=project.store.root.appendingPathComponent("Preparation/"+UUID().uuidString,isDirectory:true)
         try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)

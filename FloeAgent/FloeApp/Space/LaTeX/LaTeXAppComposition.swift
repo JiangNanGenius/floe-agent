@@ -319,6 +319,20 @@ import FloeLaTeXHostAdapter
     private func publish(_ file:URL,project:LaTeXHostProject,context:ToolContext) async throws -> ToolExecutionOutput {
         let manifest=try await project.store.manifest(),value=try await authorizeOriginal(manifest.id,context:context,editing:false)
         guard project.store.root.standardizedFileURL==value.root.standardizedFileURL else {throw PersonalContentError.changedDocument}
+        if file.pathExtension.lowercased() == "pdf" {
+            // A PDF may only leave the app when its build revision, archived
+            // manifest fingerprint and exact on-disk path match this revision.
+            let host=try await self.host()
+            let history=try await host.builds.history(store:project.store)
+            var verified=false
+            for record in history where record.succeeded && record.revision == manifest.revision {
+                if let url=try? await host.builds.verifiedPDFURL(for:record,store:project.store,expectedRevision:manifest.revision),
+                   url == file.standardizedFileURL.resolvingSymlinksInPath() {
+                    verified=true;break
+                }
+            }
+            guard verified else {throw PersonalContentError.changedDocument}
+        }
         let published=try await StudioResultPublication.publish(file:file,projectRoot:value.root,action:"latex-"+file.pathExtension,context:context) {
             _ = try await self.authorizeOriginal(manifest.id,context:context,editing:false)
             guard try await project.store.manifest().id==manifest.id else {throw PersonalContentError.changedDocument}

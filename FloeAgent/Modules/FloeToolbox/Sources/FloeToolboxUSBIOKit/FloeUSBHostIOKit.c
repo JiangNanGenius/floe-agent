@@ -4,6 +4,8 @@
 #include <IOKit/IOKitLib.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <string.h>
+#include <stdlib.h>
+#include <IOKit/IOKitKeys.h>
 
 // This is host IOKit only. It is deliberately separate from the wire C source
 // that is also compiled inside DriverKit. No canImport or simulator exclusion.
@@ -75,18 +77,63 @@ done:
     if (status) memset(output, 0, sizeof(*output));
     return status;
 }
+static CFMutableDictionaryRef driver_matching(void) {
+    CFMutableDictionaryRef matching = IOServiceMatching("IOUserService");
+    if (!matching) return NULL;
+    CFMutableDictionaryRef properties = CFDictionaryCreateMutable(kCFAllocatorDefault, 0,
+        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    if (!properties) { CFRelease(matching); return NULL; }
+    CFDictionarySetValue(properties, CFSTR("IOUserClass"), CFSTR("FloeUSBSerialDriver"));
+    CFDictionarySetValue(properties, CFSTR("IOUserServerName"), CFSTR("org.floeagent.ios.FloeUSBSerialDriver"));
+    CFDictionarySetValue(matching, CFSTR("IOPropertyMatch"), properties); CFRelease(properties);
+    return matching;
+}
+struct FloeUSBObserver {
+    IONotificationPortRef port;
+    io_iterator_t events[2];
+    FloeUSBNotify notify;
+    void *context;
+};
+static void driver_changed(void *ref, io_iterator_t iterator) {
+    io_object_t object;
+    while ((object = IOIteratorNext(iterator))) IOObjectRelease(object);
+    FloeUSBObserverRef observer = ref;
+    if (observer) observer->notify(observer->context);
+}
+void floe_usb_stop_observing(FloeUSBObserverRef observer) {
+    if (!observer) return;
+    for (int i = 0; i < 2; ++i)
+        if (observer->events[i]) IOObjectRelease(observer->events[i]);
+    if (observer->port) IONotificationPortDestroy(observer->port);
+    free(observer);
+}
+FloeUSBObserverRef floe_usb_observe(dispatch_queue_t queue, FloeUSBNotify notify, void *context) {
+    if (!queue || !notify || !context) return NULL;
+    FloeUSBObserverRef observer = calloc(1, sizeof(*observer));
+    if (!observer) return NULL;
+    observer->notify = notify;
+    observer->context = context;
+    observer->port = IONotificationPortCreate(kIOMainPortDefault);
+    if (!observer->port) { free(observer); return NULL; }
+    const char *names[] = { kIOMatchedNotification, kIOTerminatedNotification };
+    for (int i = 0; i < 2; ++i) {
+        CFMutableDictionaryRef matching = driver_matching();
+        if (!matching || IOServiceAddMatchingNotification(observer->port, names[i], matching,
+            driver_changed, observer, &observer->events[i]) != KERN_SUCCESS || !observer->events[i]) {
+            floe_usb_stop_observing(observer);
+            return NULL;
+        }
+        driver_changed(NULL, observer->events[i]); // drain initial set to arm the iterator
+    }
+    IONotificationPortSetDispatchQueue(observer->port, queue);
+    return observer;
+}
 int32_t floe_usb_host_discover(FloeUSBRegistryIdentity *devices, size_t capacity, size_t *count) {
     if (count) *count = 0;
     if (!devices || !count || !capacity || capacity > FLOE_USB_HOST_MAX_DEVICES) return FLOE_USB_HOST_INVALID_ARGUMENT;
     memset(devices, 0, sizeof(*devices) * capacity);
-    CFMutableDictionaryRef matching = IOServiceMatching("IOUserService");
+    CFMutableDictionaryRef matching = driver_matching();
     if (!matching) return FLOE_USB_HOST_IDENTITY_UNAVAILABLE;
-    CFMutableDictionaryRef properties = CFDictionaryCreateMutable(kCFAllocatorDefault, 0,
-        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-    if (!properties) { CFRelease(matching); return FLOE_USB_HOST_IDENTITY_UNAVAILABLE; }
-    CFDictionarySetValue(properties, CFSTR("IOUserClass"), CFSTR("FloeUSBSerialDriver"));
-    CFDictionarySetValue(properties, CFSTR("IOUserServerName"), CFSTR("org.floeagent.ios.FloeUSBSerialDriver"));
-    CFDictionarySetValue(matching, CFSTR("IOPropertyMatch"), properties); CFRelease(properties);
     io_iterator_t iterator = 0;
     kern_return_t found = IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iterator); // consumes matching
     if (found != KERN_SUCCESS) { if (iterator) IOObjectRelease(iterator); return result(found); }

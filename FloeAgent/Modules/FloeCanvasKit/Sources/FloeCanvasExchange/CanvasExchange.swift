@@ -179,31 +179,44 @@ public enum CanvasExchange {
                 issues: result.issues
             )
         case .pdf:
+            let scopedPage = try Self.requiredScopedPageID(snapshot: snapshot, options: options)
             let pdfOptions = CanvasNativeExporter.PDFOptions(
                 scope: options.scope,
                 regionPresentation: options.regionPresentation,
                 appearance: options.appearance,
                 assetResolver: options.assetResolver,
-                pageIDs: options.pageID.map { [$0] }
+                pageIDs: scopedPage.map { [$0] }
             )
             return try await CanvasNativeExporter.pdf(snapshot: snapshot, options: pdfOptions)
         case .svg:
+            let scopedPage = try Self.requiredScopedPageID(snapshot: snapshot, options: options)
             let svgOptions = CanvasSVGExporter.Options(
                 scope: options.scope,
                 regionPresentation: options.regionPresentation,
                 appearance: options.appearance,
                 assetResolver: options.assetResolver
             )
-            return try await CanvasSVGExporter.svg(snapshot: snapshot, pageID: options.pageID, options: svgOptions)
+            return try await CanvasSVGExporter.svg(snapshot: snapshot, pageID: scopedPage, options: svgOptions)
         case .png:
+            let scopedPage = try Self.requiredScopedPageID(snapshot: snapshot, options: options)
             let rasterOptions = CanvasNativeExporter.RasterOptions(
                 scope: options.scope,
                 regionPresentation: options.regionPresentation,
                 appearance: options.appearance,
                 assetResolver: options.assetResolver
             )
-            return try await CanvasNativeExporter.png(snapshot: snapshot, pageID: options.pageID, options: rasterOptions)
+            return try await CanvasNativeExporter.png(snapshot: snapshot, pageID: scopedPage, options: rasterOptions)
         }
+    }
+
+    /// Region/selection/scene scopes are meaningless without the exact page
+    /// they were captured on; never widen a missing pageID to every page.
+    private static func requiredScopedPageID(snapshot: CanvasSnapshot, options: CanvasExportOptions) throws -> UUID? {
+        if case .wholePage = options.scope { return options.pageID }
+        guard let pageID = options.pageID, snapshot.pages.contains(where: { $0.id == pageID }) else {
+            throw CanvasExchangeError.invalid("a valid pageID is required for region, selection and scene exports")
+        }
+        return pageID
     }
 
     /// Writes every output file with a staged, fsynced, same-directory

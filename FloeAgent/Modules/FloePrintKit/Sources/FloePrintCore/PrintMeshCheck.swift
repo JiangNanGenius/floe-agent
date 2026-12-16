@@ -7,8 +7,17 @@ import simd
 public struct PrintMeshCheck: Sendable {
     public let minimum, maximum: SIMD3<Double>
     public let degenerateFaces, duplicateFaces, boundaryEdges, nonManifoldEdges, inconsistentEdges: Int
+    public let triangleCount: Int
     public var removableFaces: Int { degenerateFaces + duplicateFaces }
     public var isClosedAndConsistent: Bool { boundaryEdges + nonManifoldEdges + inconsistentEdges == 0 }
+
+    public init(minimum: SIMD3<Double>, maximum: SIMD3<Double>, degenerateFaces: Int, duplicateFaces: Int,
+                boundaryEdges: Int, nonManifoldEdges: Int, inconsistentEdges: Int, triangleCount: Int = 0) {
+        self.minimum = minimum; self.maximum = maximum
+        self.degenerateFaces = degenerateFaces; self.duplicateFaces = duplicateFaces
+        self.boundaryEdges = boundaryEdges; self.nonManifoldEdges = nonManifoldEdges
+        self.inconsistentEdges = inconsistentEdges; self.triangleCount = triangleCount
+    }
 
     public func fits(_ machine: PrintMachineConfiguration) -> Bool {
         minimum.x >= -machine.bedWidth/2 && maximum.x <= machine.bedWidth/2 &&
@@ -75,7 +84,8 @@ public struct PrintMeshCheck: Sendable {
             i = j
         }
         let result = Self(minimum: low, maximum: high, degenerateFaces: degenerate, duplicateFaces: duplicates,
-                          boundaryEdges: boundary, nonManifoldEdges: nonManifold, inconsistentEdges: inconsistent)
+                          boundaryEdges: boundary, nonManifoldEdges: nonManifold, inconsistentEdges: inconsistent,
+                          triangleCount: mesh.triangleCount)
         return (result, try repair && result.removableFaces > 0 ? PrintMesh(positions: clean) : nil)
     }
 }

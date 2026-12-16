@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import jsts from '@turf/jsts';
 import { clone, t, finite, uid, required } from '../../FloeHeavyEditorSupport/Web/runtime.js';
-import { turf, proj4, getLayer, getFeature, editable, featureCollection, vectorLayer, analysisLayer, inGeographic, layerField, field, transformGeometry, rasterLayer, gridLocation, gridSample, defineCRS, selectedFeatures, validateGeometry, propertyName, projectedBounds, transformPosition } from './model.js';
+import { turf, proj4, getLayer, getFeature, editable, featureCollection, vectorLayer, analysisLayer, inGeographic, inferFields, layerField, field, transformGeometry, rasterLayer, gridLocation, gridSample, defineCRS, selectedFeatures, validateGeometry, propertyName, projectedBounds, transformPosition } from './model.js';
 const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
 const check=signal=>{if(signal?.aborted)throw new Error(t('已取消。','Cancelled.'));};
 function selectedGeographic(e,layer){const ids=new Set((e.selection?.layer===layer.id?e.selection.features:[]).map(String));const fc=inGeographic(layer);return featureCollection(fc.features.filter(f=>f.geometry&&(!ids.size||ids.has(String(f.id)))));}
@@ -132,6 +132,53 @@ export function registerAnalysis(e) {
   add('vector.mergeLines',t('连接线段','Merge connected lines'),[layerField()],a=>{const layer=getLayer(e,a.layer,'vector'),lines=[];for(const f of selectedGeographic(e,layer).features)turf.flattenEach(f,g=>{if(g.geometry.type==='LineString')lines.push(g.geometry.coordinates);});return analysisLayer(e,layer.name+' merged',{type:'Feature',properties:{},geometry:{type:'MultiLineString',coordinates:mergeLineCoordinates(lines)}});});
   add('vector.spatialJoin',t('空间连接与汇总','Spatial join & aggregate'),[layerField(),targetField(),field('predicate',t('关系','Relation'),'select',{options:['intersects','within','nearest'],default:'intersects'}),field('field',t('汇总字段','Aggregate field'))],a=>{const layer=getLayer(e,a.layer,'vector'),other=getLayer(e,a.target,'vector'),targets=inGeographic(other).features;const result=inGeographic(layer).features.map(f=>{let matches=targets.filter(g=>a.predicate==='within'?turf.booleanWithin(g,f):turf.booleanIntersects(g,f));if(a.predicate==='nearest'&&targets.length)matches=[targets.reduce((best,g)=>turf.distance(turf.centroid(f),turf.centroid(g))<turf.distance(turf.centroid(f),turf.centroid(best))?g:best)];const values=matches.map(g=>Number(g.properties[a.field])).filter(Number.isFinite);return {...f,properties:{...f.properties,join_count:matches.length,join_sum:values.reduce((s,v)=>s+v,0),join_mean:values.length?values.reduce((s,v)=>s+v,0)/values.length:null,nearest_id:matches[0]?.id??null}};});return analysisLayer(e,layer.name+' joined',featureCollection(result));});
   add('query.spatial',t('按空间关系选择','Select by location'),[layerField(),targetField(),field('predicate',t('关系','Relation'),'select',{options:['intersects','within','contains','disjoint'],default:'intersects'})],a=>{const layer=getLayer(e,a.layer,'vector'),targets=inGeographic(getLayer(e,a.target,'vector')).features.filter(f=>f.geometry),matches=inGeographic(layer).features.filter(f=>f.geometry&&(a.predicate==='disjoint'?targets.every(g=>turf.booleanDisjoint(f,g)):targets.some(g=>({intersects:()=>turf.booleanIntersects(f,g),within:()=>turf.booleanWithin(f,g),contains:()=>turf.booleanContains(f,g)})[a.predicate]())));return matches.map(f=>({id:f.id,...f.properties}));},t('查询','Query'),'read');
+  const spatialFilterFields=()=>[layerField(),targetField(),
+    field('predicate',t('空间关系','Spatial relation'),'select',{options:['intersects','within','contains','disjoint'],default:'intersects'}),
+    field('features',t('限定要素编号（可留空）','Restrict to feature IDs (optional)'),'json'),
+    field('selectedOnly',t('仅限当前选区','Current selection only'),'checkbox',{default:false}),
+    field('field',t('属性字段（可留空）','Attribute field (optional)'),'text'),
+    field('operator',t('属性关系','Attribute operator'),'select',{options:['equals','contains','greater','less','notEqual','isNull'],default:'equals'}),
+    field('value',t('属性值','Attribute value'),'text')];
+  const matchSpatialFilter=a=>{
+    const layer=getLayer(e,a.layer,'vector'),other=getLayer(e,a.target,'vector');
+    if(layer.id===other.id)throw new Error(t('请选择另一个图层作为空间参照。','Choose a different layer as the spatial reference.'));
+    const predicate=String(a.predicate??'intersects');
+    if(!['intersects','within','contains','disjoint'].includes(predicate))throw new Error(t('不支持的空间关系。','Unsupported spatial relation.'));
+    const targets=inGeographic(other).features.filter(f=>f.geometry);
+    if(!targets.length)throw new Error(t('参照图层没有可用于筛选的几何要素。','The reference layer has no geometry to filter against.'));
+    const explicit=Array.isArray(a.features)&&a.features.length>0;
+    const ids=explicit?new Set(a.features.map(String)):a.selectedOnly===true?new Set((e.selection?.layer===layer.id?e.selection.features:[]).map(String)):null;
+    if(explicit){const available=new Set(layer.data.features.map(f=>String(f.id)));for(const id of ids)if(!available.has(id))throw new Error(t('部分要素编号不在源图层中。','Some feature IDs are missing from the source layer.'));}
+    let attributeTest=null;
+    if(a.field!==undefined&&String(a.field).trim()!==''){
+      const name=propertyName(a.field),operator=String(a.operator??'equals');
+      if(!['equals','contains','greater','less','notEqual','isNull'].includes(operator))throw new Error(t('不支持的查询关系。','Unsupported query operator.'));
+      const fields=inferFields(layer.data.features,layer.fields);
+      if(!fields.some(f=>f.name===name)&&!layer.data.features.some(f=>Object.hasOwn(f.properties,name)))throw new Error(t('源图层里没有这个字段。','The source layer has no such field.'));
+      if(operator!=='isNull'&&(a.value===undefined||a.value===null))throw new Error(t('请提供一个查询值。','Provide a value for this operator.'));
+      const number=operator==='greater'||operator==='less'?Number(a.value):null;
+      if(number!==null&&(a.value===''||!Number.isFinite(number)))throw new Error(t('这个关系需要数字值。','This operator requires a numeric value.'));
+      const text=String(a.value??'');
+      const compare={equals:v=>v!=null&&String(v)===text,contains:v=>v!=null&&String(v).includes(text),greater:v=>v!=null&&Number.isFinite(Number(v))&&Number(v)>number,less:v=>v!=null&&Number.isFinite(Number(v))&&Number(v)<number,notEqual:v=>String(v??'')!==text,isNull:v=>v==null}[operator];
+      attributeTest=f=>compare(f.properties[name]);
+    }
+    const matches=inGeographic(layer).features.filter(f=>f.geometry&&(!ids||ids.has(String(f.id)))&&(!attributeTest||attributeTest(f))&&(
+      predicate==='disjoint'?targets.every(g=>turf.booleanDisjoint(f,g)):targets.some(g=>({intersects:()=>turf.booleanIntersects(f,g),within:()=>turf.booleanWithin(f,g),contains:()=>turf.booleanContains(f,g)})[predicate]())
+    ));
+    const byID=new Map(layer.data.features.map(f=>[String(f.id),f]));
+    return {layer,matches:matches.map(f=>byID.get(String(f.id))).filter(Boolean)};
+  };
+  add('query.spatialFilter',t('空间与属性筛选预览','Spatial & attribute filter preview'),spatialFilterFields(),a=>{
+    const {matches}=matchSpatialFilter(a);
+    return {count:matches.length,featureIDs:matches.map(f=>f.id),rows:matches.slice(0,200).map(f=>({id:f.id,...f.properties})),truncated:matches.length>200};
+  },t('查询','Query'),'read');
+  add('vector.spatialFilter',t('生成空间筛选图层','Create spatial filter layer'),[...spatialFilterFields(),field('name',t('结果图层名称','Output layer name'),'text')],a=>{
+    const {layer,matches}=matchSpatialFilter(a);
+    if(!matches.length)throw new Error(t('没有符合筛选条件的要素。','No features match this filter.'));
+    const result=analysisLayer(e,a.name?String(a.name):layer.name+' '+t('筛选','filtered'),featureCollection(matches.map(f=>clone(f))),layer.crs);
+    const created=e.state.layers.find(l=>l.id===result.layerID);if(created)created.fields=clone(layer.fields);
+    return {...result,sourceLayerID:layer.id};
+  });
   add('query.nearest',t('最近要素／距离','Nearest features / distances'),[layerField(),targetField()],a=>{const source=inGeographic(getLayer(e,a.layer,'vector')),target=inGeographic(getLayer(e,a.target,'vector')).features.filter(f=>f.geometry);if(!target.length)throw new Error('Reference layer is empty');return source.features.map(f=>{if(!f.geometry)return {id:f.id,nearest:null,meters:null};let nearest,distance=Infinity;for(const g of target){const meters=geometryDistanceMeters(f,g);if(meters<distance){nearest=g;distance=meters;}}return {id:f.id,nearest:nearest?.id??null,meters:distance};});},t('查询','Query'),'read');
   add('network.route',t('最短路径／成本路径','Shortest / least-cost route'),[layerField(),field('startX',t('起点经度','Start longitude'),'number',{default:151.15}),field('startY',t('起点纬度','Start latitude'),'number',{default:-33.885}),field('endX',t('终点经度','End longitude'),'number',{default:151.18}),field('endY',t('终点纬度','End latitude'),'number',{default:-33.87}),field('cost',t('成本倍率字段','Cost-factor field'))],a=>{const layer=getLayer(e,a.layer,'vector'),route=shortestPath(inGeographic(layer),[a.startX,a.startY],[a.endX,a.endY],a.cost);return analysisLayer(e,t('路线','Route'),route);});
   const rasterFields=[layerField()];

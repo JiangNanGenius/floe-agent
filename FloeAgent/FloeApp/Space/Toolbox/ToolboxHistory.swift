@@ -87,9 +87,10 @@ nonisolated struct ToolboxHistoryConfiguration: Codable, Equatable, Sendable {
                     value.bluetooth = endpoint
                 }
             case .usb:
-                guard (try? setup.usbSettings()) != nil else { return nil }
-                value.usbBaud = setup.usbBaud; value.usbDataBits = setup.usbDataBits
-                value.usbStopBits = setup.usbStopBits; value.usbParity = setup.usbParity
+                guard let settings = try? setup.usbSettings() else { return nil }
+                value.usbBaud = setup.usbBaud.trimmingCharacters(in: .whitespacesAndNewlines)
+                value.usbDataBits = settings.dataBits
+                value.usbStopBits = settings.stopBits; value.usbParity = settings.parity.rawValue
             }
         default: return nil
         }
@@ -129,7 +130,7 @@ nonisolated struct ToolboxHistoryConfiguration: Codable, Equatable, Sendable {
         if tool == .serialAssistant {
             let transport = serial.connection.rawValue.uppercased()
             if serial.connection == .usb {
-                let parity = usbParity == 0 ? "N" : usbParity == 1 ? "O" : "E"
+                let parity = switch usbParity { case 0: "N"; case 1: "O"; case 2: "E"; case 3: "M"; case 4: "S"; default: "?" }
                 return "USB · \(usbBaud) · \(usbDataBits)\(parity)\(usbStopBits)"
             }
             if serial.connection == .bluetooth { return "Bluetooth · \(serial.protocolType.rawValue)" }

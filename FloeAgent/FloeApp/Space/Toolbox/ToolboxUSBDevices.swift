@@ -8,7 +8,7 @@ import FloeToolboxUSB
 nonisolated enum ToolboxUSBFailure: Error, LocalizedError, Equatable, Sendable {
     case notIncluded, unconfigured, invalidPackage(String)
     case chooseDevice, changedDevice, unreadableDevice, limit, unsupported
-    case invalidSettings, busy, closed, invalidReply, system(Int32), failed
+    case invalidSettings, busy, closed, permissionDenied, invalidReply, system(Int32), failed
     var errorDescription: String? {
         switch self {
         case .notIncluded: IDELanguageRunText.t("此版本未包含 USB 驱动。", "This version does not include a USB driver.")
@@ -21,7 +21,8 @@ nonisolated enum ToolboxUSBFailure: Error, LocalizedError, Equatable, Sendable {
         case .unsupported: IDELanguageRunText.t("当前系统或设备不支持此 USB 连接。", "This USB connection is not supported by the system or device.")
         case .invalidSettings: IDELanguageRunText.t("请检查波特率和串口设置。", "Check the baud rate and serial settings.")
         case .busy: IDELanguageRunText.t("USB 设备正在使用，请先断开其他连接。", "The USB device is busy. Close the other connection first.")
-        case .closed: IDELanguageRunText.t("USB 连接已结束，请重新连接。", "The USB connection ended. Reconnect to continue.")
+        case .closed: IDELanguageRunText.t("USB 设备已断开，请重新连接。", "The USB device was disconnected. Reconnect to continue.")
+        case .permissionDenied: IDELanguageRunText.t("未获得 USB 设备权限，请在系统设置中允许此驱动后重试。", "USB device access was not permitted. Allow the driver in system Settings, then try again.")
         case .invalidReply: IDELanguageRunText.t("USB 驱动返回的数据无法验证。", "The USB driver reply could not be verified.")
         case .system: IDELanguageRunText.t("系统返回了 USB 错误，请查看详情。", "The system returned a USB error. See details.")
         case .failed: IDELanguageRunText.t("USB 连接未完成，请重试。", "The USB connection did not complete. Try again.")
@@ -33,6 +34,7 @@ nonisolated enum ToolboxUSBFailure: Error, LocalizedError, Equatable, Sendable {
         case .unconfigured: "Driver package: unconfigured"
         case .invalidPackage(let reason): String(reason.prefix(512))
         case .system(let code): "IOKit: 0x" + String(UInt32(bitPattern: code), radix: 16, uppercase: true)
+        case .permissionDenied: "IOKit: 0xE00002E2 (kIOReturnNotPermitted)"
         default: nil
         }
     }
@@ -47,27 +49,44 @@ nonisolated enum ToolboxUSBFailure: Error, LocalizedError, Equatable, Sendable {
             case .staleSelection: .changedDevice
             case .limit: .limit
             case .unsupported: .unsupported
-            case .io(let code): .system(code)
+            case .io(let code): fromIOKit(code)
             }
         }
         if let value = error as? USBClientError {
             return switch value {
             case .unavailable: .unsupported
             case .invalidPacket: .invalidReply
-            case .detached: .changedDevice
+            case .detached: .closed
             case .busy: .busy
             case .limit: .limit
-            case .io(let code): .system(code)
+            case .io(let code): fromIOKit(code)
             }
         }
         if let value = error as? ToolboxError, case .unsupported = value { return .unsupported }
         return .failed // Never display arbitrary error text or captured bytes.
+    }
+    /// Public IOReturn.h iokit_common_err values; unknown codes stay visible in Details.
+    private static func fromIOKit(_ code: Int32) -> Self {
+        let bits = UInt32(bitPattern: code)
+        if bits == 0xe00002e2 { return .permissionDenied } // kIOReturnNotPermitted
+        if bits >> 16 == 0xe000 {
+            return switch bits & 0xffff {
+            case 0x2c5, 0x2d5: .busy // kIOReturnExclusiveAccess, kIOReturnBusy
+            case 0x2c0, 0x2d7, 0x2d9, 0x2eb: .closed // NoDevice, Offline, NotAttached, Aborted
+            default: .system(code)
+            }
+        }
+        return .system(code)
     }
 }
 
 nonisolated protocol ToolboxUSBSource: Sendable {
     func discover() async throws -> USBRegistryDiscovery
     func connect(selection: USBRegistrySelection, settings: USBSerialSettings) async throws -> USBSerialConnection
+    func hotplugEvents() -> AsyncStream<Void>
+}
+extension ToolboxUSBSource {
+    func hotplugEvents() -> AsyncStream<Void> { AsyncStream { $0.finish() } }
 }
 nonisolated struct NativeToolboxUSBSource: ToolboxUSBSource {
     let host: USBRegistryHost
@@ -75,6 +94,7 @@ nonisolated struct NativeToolboxUSBSource: ToolboxUSBSource {
     func connect(selection: USBRegistrySelection, settings: USBSerialSettings) async throws -> USBSerialConnection {
         try await host.connect(selection: selection, settings: settings)
     }
+    func hotplugEvents() -> AsyncStream<Void> { host.hotplugEvents() }
 }
 
 /// RAM-only native selection. Nothing here is decoded from tool arguments,
@@ -112,6 +132,9 @@ nonisolated struct ToolboxUSBOpenRequest: Sendable {
     @Published private(set) var selectedID: UInt64?
     private var source: (any ToolboxUSBSource)?
     private var operation: Task<Void, Never>?
+    private var hotplugTask: Task<Void, Never>?
+    private var hotplugDebounce: Task<Void, Never>?
+    private var hotplugPending = false
     private var generation = UUID()
     private let inspect: @MainActor () -> USBDriverPackageInspection
     private let makeSource: @MainActor (USBDriverPackageInspection) throws -> any ToolboxUSBSource
@@ -124,6 +147,7 @@ nonisolated struct ToolboxUSBOpenRequest: Sendable {
         self.inspect = inspect; self.makeSource = makeSource
         reset()
     }
+    deinit { hotplugTask?.cancel(); hotplugDebounce?.cancel() }
     var devices: [USBRegistryDevice] { if case .result(let result) = state { result.devices } else { [] } }
     var selectedDevice: USBRegistryDevice? { devices.first { $0.id == selectedID } }
     var searching: Bool { if case .searching = state { true } else { false } }
@@ -149,9 +173,13 @@ nonisolated struct ToolboxUSBOpenRequest: Sendable {
 
     func reset() {
         generation = UUID(); operation?.cancel(); operation = nil
+        hotplugDebounce?.cancel(); hotplugDebounce = nil; hotplugPending = false
+        hotplugTask?.cancel(); hotplugTask = nil
         source = nil; selectedID = nil
         do {
-            source = try makeSource(configuredPackage()); state = .ready
+            let created = try makeSource(configuredPackage())
+            source = created; state = .ready
+            startHotplug(created)
         } catch { state = .failed(.from(error)) }
     }
     @discardableResult func refresh() -> Task<Void, Never> {
@@ -170,8 +198,59 @@ nonisolated struct ToolboxUSBOpenRequest: Sendable {
             }
             guard let self, self.generation == stamp else { return }
             self.operation = nil
+            if self.hotplugPending { self.scheduleHotplugScan() }
         }
         operation = task; return task
+    }
+    /// First presentation of the USB form discovers attached devices once;
+    /// later view reconstructions keep the existing selection and host.
+    func scanIfNeeded() {
+        guard source != nil, operation == nil, case .ready = state else { return }
+        refresh()
+    }
+    private func startHotplug(_ source: any ToolboxUSBSource) {
+        hotplugTask = Task { [weak self] in
+            for await _ in source.hotplugEvents() {
+                guard !Task.isCancelled, let self else { return }
+                self.scheduleHotplugScan()
+            }
+        }
+    }
+    /// Coalesces the burst of per-interface notifications from multi-port
+    /// adapters, then re-runs exact discovery on the same native host.
+    private func scheduleHotplugScan() {
+        hotplugPending = true
+        hotplugDebounce?.cancel()
+        hotplugDebounce = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled, let self else { return }
+            self.hotplugDebounce = nil
+            self.scanFromHotplug()
+        }
+    }
+    private func scanFromHotplug() {
+        guard let source, operation == nil else { return }
+        hotplugPending = false
+        let stamp = generation
+        state = .searching
+        let task = Task { [weak self] in
+            do {
+                let result = try await source.discover()
+                guard let self, self.generation == stamp, !Task.isCancelled else { return }
+                self.operation = nil
+                if let selected = self.selectedID, !result.devices.contains(where: { $0.id == selected }) {
+                    // Unplugging the chosen device fences any pending open request.
+                    self.generation = UUID(); self.selectedID = nil
+                }
+                self.state = .result(result)
+                if self.hotplugPending { self.scheduleHotplugScan() }
+            } catch {
+                guard let self, self.generation == stamp, !Task.isCancelled else { return }
+                self.operation = nil
+                self.state = .failed(.from(error))
+            }
+        }
+        operation = task
     }
     func select(_ id: UInt64?) {
         guard !searching else { return }

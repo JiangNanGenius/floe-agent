@@ -14,6 +14,9 @@ app=apps[0]; info=plistlib.loads((app/'Info.plist').read_bytes())
 assert info['CFBundleIdentifier']=='org.floeagent.ios'
 assert info['CFBundleVersion'].isdigit()
 assert info['DTSDKName'].startswith('iphoneos')
+sys.dont_write_bytecode = True
+from verify_driver_transport import SYMBOLS, bind_symbols, inspect_app, inspect_archive
+driver = inspect_app(app)
 boot_sources = root / 'FloeAgent/FloeApp/Resources/ResidentFastBoot'
 if (boot_sources / 'artifact-pin.json').is_file():
     sys.dont_write_bytecode = True
@@ -51,6 +54,17 @@ if stub.exists():
 symbols=stage/'symbols';symbols.mkdir()
 for dsym in products.glob('*.dSYM'):
  subprocess.run(['ditto',str(dsym),str(symbols/dsym.name)],check=True)
+if driver:
+    if not (symbols / SYMBOLS).exists():
+        # A separate DriverKit target builds under Release-driverkit. An
+        # embedding post-build phase can instead stage its dSYM beside the app.
+        driver_symbols = products.parent / 'Release-driverkit' / SYMBOLS
+        if not driver_symbols.is_dir() or driver_symbols.is_symlink():
+            raise ValueError('Missing DriverKit symbols for the embedded extension')
+        subprocess.run(['ditto', str(driver_symbols), str(symbols / SYMBOLS)], check=True)
+    if inspect_app(normalized) != driver:
+        raise ValueError('Normalization changed the DriverKit payload')
+    driver = bind_symbols(driver, symbols)
 ds=symbols/(app.name+'.dSYM')
 strip_report = json.loads(subprocess.check_output([
     sys.executable, '-B', str(root/'FloeAgent/scripts/strip_device_main.py'),
@@ -58,6 +72,8 @@ strip_report = json.loads(subprocess.check_output([
 ], text=True))
 source=args.source
 p={'source_sha':source,'version':info['CFBundleShortVersionString'],'build':info['CFBundleVersion'],'xcode_build':info['DTXcodeBuild'],'sdk':info['DTSDKName'],'app_uuid':strip_report['uuid'],'dsym_uuid':strip_report['dsym_uuid'],'qualification':args.qualification,'main_executable_strip':strip_report}
+if driver:
+    p['usb_serial_driver'] = driver
 (stage/'provenance.json').write_text(json.dumps(p,indent=2)+'\n')
 subprocess.run(['ditto','-c','-k','.',str(out/'local-device.zip')],cwd=stage,check=True)
 h=hashlib.sha256()
@@ -69,3 +85,10 @@ print(json.dumps(p,indent=2))
 
 with zipfile.ZipFile(out/"local-device.zip") as archive:
  assert archive.testzip() is None
+ if driver:
+    archived = inspect_archive(archive)
+    if not archived or bind_symbols(archived, symbols) != driver:
+        raise ValueError('Archived DriverKit payload differs from staged transport')
+    dwarf = 'symbols/' + SYMBOLS + '/Contents/Resources/DWARF/FloeUSBSerialDriver'
+    if hashlib.sha256(archive.read(dwarf)).hexdigest() != driver['dsym_sha256']:
+        raise ValueError('Archived DriverKit debug symbols differ from staged transport')

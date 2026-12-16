@@ -1,0 +1,587 @@
+// SPDX-License-Identifier: MPL-2.0
+#if canImport(UIKit) && targetEnvironment(simulator)
+import Foundation
+import XCTest
+import FloeCAD
+import FloeElectronicsCore
+import FloeElectronicsUI
+import FloeManufacturingCore
+import FloeManufacturingUI
+import FloePersistence
+import FloePrintCore
+import FloeTools
+@testable import FloeApp
+
+/// Opt-in model -> registered tool -> portable IDE file tests. The loopback
+/// bridge owns provider authentication. No saved provider, chat or personal
+/// context is read. These are tool conversations, not UI or device tests.
+@MainActor final class Studio19ModelTests: XCTestCase {
+    func testCAD() async throws { try await StudioModelTrial(.cad).run() }
+    func testSlicing() async throws { try await StudioModelTrial(.slicing).run() }
+    func testCAM() async throws { try await StudioModelTrial(.cam).run() }
+    func testPCB() async throws { try await StudioModelTrial(.pcb).run() }
+}
+
+private final class StudioNoRedirect: NSObject, URLSessionTaskDelegate {
+    nonisolated func urlSession(_ session: URLSession, task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+@MainActor private final class StudioModelTrial {
+    typealias Object = [String: Any]
+    enum Lane: String {
+        case cad, slicing, cam, pcb
+        var steps: [String] {
+            switch self {
+            case .cad, .pcb: ["read", "edit", "read"]
+            case .slicing: ["inspect", "print.inspect", "print.edit", "print.slice", "print.inspect"]
+            case .cam: ["inspect", "configure", "inspect", "calculate", "inspect", "exportToolpath", "inspect"]
+            }
+        }
+        var names: Set<String> {
+            switch self {
+            case .cad, .pcb: ["studio.read", "studio.edit"]
+            case .slicing, .cam: ["studio.machining"]
+            }
+        }
+        var goal: String {
+            switch self {
+            case .cad:
+                "Read the saved rectangular sketch, extrude it 4 mm at its centre [0,0], then read back the saved solid. Use operationsJSON encoding one object with op feature.extrude and args {sketchID, seedPoint, distance}."
+            case .pcb:
+                "Read the board. Move the existing via to x=22 and y=12 mm, retaining its ID and every other field. Use operationsJSON encoding a one-element array of {op: native.put, kind: via, boardID, value: complete via}. Read back and confirm its position."
+            case .slicing:
+                "Inspect CAD to get revision. Inspect its attached print project, set the layer height to 0.25 mm via editsJSON encoding an array of one {action: settings, layerHeight: number}. Slice locally using the NEW printRevision. Inspect the result again. Report layer count. Do not send it."
+            case .cam:
+                "Inspect the saved CAM calculation. Rename only face-01 to Review face using configure and the returned complete study as studyJSON. Inspect the changed draft, calculate locally, then inspect and export the current toolpath as local JSON. Inspect again to confirm the operation name and ID. Never send to a machine."
+            }
+        }
+    }
+
+    enum Failure: Error {
+        case configuration, malformedReply, http(Int), missingTool, invalidPage, fixture
+        case unexpectedCall(step: String), missingEvidence, readback, output, transfer
+    }
+
+    let lane: Lane
+    let via = EDAVia(netID: "A", position: .init(20, 10), maskLayers: [])
+    let runID = UUID()
+    let endpoint: URL
+    let nonce: String
+    let model: String
+    private var revision = ""
+    private var printRevision = ""
+    private var outputHash = ""
+    private var sketchID = ""
+    private var boardID = ""
+    private var reviewedFingerprint = ""
+    private var expectedStudy: Data?
+    private var configured = false
+    private var recalculated = false
+    private var evidence = ""
+    private var ownedCAD: [FloeCADDocument] = []
+
+    init(_ lane: Lane) throws {
+        self.lane = lane
+        let env = ProcessInfo.processInfo.environment
+        guard env["FLOE_STUDIO19_LIVE"] == "1" else { throw XCTSkip("Opt in to the local Studio 1.9 model bridge") }
+        guard let nonce = env["FLOE_STUDIO19_NONCE"], !nonce.isEmpty, nonce.utf8.count <= 256,
+              nonce.utf8.allSatisfy({ (33...126).contains($0) }),
+              let port = UInt16(env["FLOE_STUDIO19_PORT"] ?? "49319"), port > 1023,
+              let endpoint = URL(string: "http://127.0.0.1:\(port)/v1/chat/completions") else {
+            throw Failure.configuration
+        }
+        self.nonce = nonce
+        self.endpoint = endpoint
+        self.model = env["FLOE_STUDIO19_MODEL"] ?? "deepseek-v4-flash"
+    }
+
+    func run() async throws {
+        let app = FloeAgentApp.liveEnvironment
+        try await app.ensureDurableAutomationReady()
+        let center = WorkspaceCenter(environment: app, publishesSharedState: false)
+        let service = PersonalContentService.shared
+        let library = try await service.library()
+        let host = UUID(), now = Date()
+        let title = "Studio QA " + lane.rawValue + "-" + String(host.uuidString.prefix(8))
+        var conversations = [host], records: [PersonalContentRecord] = []
+        var ownedFiles: [(WorkspaceFileActionScope, String)] = []
+        func cleanup() async {
+            center.closeCurrentWorkspace()
+            for document in ownedCAD where !document.isClosed { document.close() }
+            ownedCAD.removeAll()
+            for id in conversations.reversed() {
+                do {
+                    try await app.conversationStore.deleteConversation(id: id)
+                    if id != host {
+                        try RunOutputCleanupQueue.removeOwnedSnapshots(for: .init(conversationID: id, runIDs: [runID]))
+                    }
+                } catch { XCTFail("Could not remove a synthetic Studio trial conversation") }
+            }
+            for record in records {
+                do {
+                    let directory = try await library.resolve(record.id).url
+                    if record.kind == .electronics {
+                        try await ElectronicsProjectSession.prepareForFileAction(id: record.id, directory: directory)
+                    } else {
+                        try PersonalCADSessions.prepareForLibraryMove(id: record.id, directory: directory)
+                    }
+                    _ = try await library.softDelete(library.resolve(record.id).record)
+                } catch { XCTFail("Could not close a synthetic Studio original") }
+            }
+            for (scope, path) in ownedFiles {
+                WorkspaceProfessionalProject.forget(path, scope: scope)
+                let file = scope.root.appendingPathComponent(path)
+                guard FileManager.default.fileExists(atPath: file.path) else { continue }
+                do { try FileManager.default.removeItem(at: file) }
+                catch { XCTFail("Could not remove a synthetic IDE file") }
+            }
+        }
+        try await app.conversationStore.saveConversation(.init(id: host, title: title, createdAt: now, updatedAt: now))
+        do {
+            _ = try await SQLiteWorkspaceStore(database: app.database).ensureWorkspace(conversationID: host, title: title)
+            try await app.conversationStore.setArchived(id: host, archived: true)
+            try await center.openTaskWorkspace(conversationID: host)
+            let scope = try WorkspaceFileActionScope(center: center)
+            let record = try await service.create(kind: lane == .pcb ? .electronics : .cad3D, title: title)
+            records.append(record)
+            let directory = try await library.resolve(record.id).url
+            try await seed(record.id, directory)
+            let path = try await WorkspaceProfessionalProject.create(record, name: title, parent: "", scope: scope, center: center)
+            let source = scope.root.appendingPathComponent(path)
+            ownedFiles.append((scope, path))
+            let before = try Data(contentsOf: source)
+            let project = try await WorkspaceProfessionalProject.open(path, center: center, scope: scope)
+            guard project.record.id == record.id else { throw Failure.fixture }
+            let assistant = try await app.studioCoordinator.assistant(for: project.record)
+            conversations.append(assistant)
+            try await app.runStore.saveRun(.init(id: runID, conversationID: assistant, state: "executing",
+                                                 goal: lane.goal, startedAt: Date()))
+            var context = ToolContext(runID: runID, toolCallID: nil, allowedToolNames: lane.names,
+                                      cancellation: CancellationToken(), conversationID: assistant)
+            context.frozenEffectiveCatalogNames = lane.names
+            try await converse(record.id, context)
+            try await project.save(center: center)
+            let saved = try Data(contentsOf: source)
+            guard saved != before else { throw Failure.transfer }
+            try await verifySavedOutput(directory)
+            if lane == .pcb {
+                try checkBoard(EDAExchange.decodeProject(saved))
+            }
+            let name = UUID().uuidString + "." + source.pathExtension
+            try center.copy(from: path, to: name)
+            ownedFiles.append((scope, name))
+            let copy = try await WorkspaceProfessionalProject.open(name, center: center, scope: scope)
+            guard copy.record.id != record.id, copy.record.kind == record.kind else { throw Failure.transfer }
+            records.append(copy.record)
+            try await service.verify(copy.record)
+            let restored = try await library.resolve(copy.record.id).url
+            try await verifyCopy(copy.record.id, restored)
+            guard try Data(contentsOf: source) == saved else { throw Failure.transfer }
+            print("Studio19 live \(lane.rawValue): \(lane.steps.joined(separator: " -> ")); saved file and independent import verified")
+        } catch {
+            await cleanup()
+            throw error
+        }
+        await cleanup()
+    }
+
+    private func seed(_ id: UUID, _ directory: URL) async throws {
+        if lane == .pcb {
+            let session = try await ElectronicsProjectSession.open(id: id, directory: directory)
+            let store = try EDAProjectStore(root: directory.appendingPathComponent("Electronics"), projectID: id, readOnly: true)
+            let original = try await store.load().project
+            guard let board = original.boards.first else { throw Failure.fixture }
+            boardID = board.id.uuidString
+            try await session.workbench.apply([.putVia(board: board.id, via)], expectedRevision: original.revision)
+            await session.awaitPublication()
+            return
+        }
+        let doc = try await PersonalCADSessions.open(id: id, directory: directory)
+        ownedCAD.append(doc)
+        let sketch = doc.execute(["op": "sketch.create", "args": ["name": "Base plate"]])
+        guard sketch.isOK, let key = try object(sketch.payload)["sketchID"] as? String else { throw Failure.fixture }
+        sketchID = key
+        let rect: Object = ["kind": "rect", "min": [-4, -3], "max": [4, 3]]
+        let add: Object = ["sketchID": key, "entities": [rect]]
+        guard doc.execute(["op": "sketch.addEntities", "args": add]).isOK else { throw Failure.fixture }
+        if lane != .cad {
+            let args: Object = ["sketchID": key, "seedPoint": [0, 0], "distance": 4]
+            guard doc.execute(["op": "feature.extrude", "args": args]).isOK else { throw Failure.fixture }
+        }
+        guard (await doc.save()).succeeded else { throw Failure.fixture }
+        if lane == .slicing {
+            _ = try await CADPrintAttachment.open(document: doc, id: id, directory: directory.appendingPathComponent("Printing"))
+        } else if lane == .cam {
+            let cam = try await ManufacturingSessions.openCAD(document: doc,
+                directory: directory.appendingPathComponent("Manufacturing"), ownerID: id)
+            var study = try cam.study.applyingMachineSetup(.init(kind: .milling3Axis, coordinateFrame: .init(originMM: [0,0,4])))
+            let tool = ManufacturingCAM.Tool(id: "mill", name: "End mill", diameterMM: 2, cuttingLengthMM: 8)
+            var face = ManufacturingCAM.Operation(id: "face-01", name: "Face", strategy: "face", toolID: tool.id)
+            face.frame.originMM = [0,0,4]
+            face.minUVMM = [-4,-3]
+            face.maxUVMM = [4,3]
+            face.depthMM = 0.5
+            face.stepDownMM = 0.5
+            face.stepOverMM = 1
+            study.cam?.tools = [tool]
+            study.cam?.operations = [face]
+            try cam.replaceStudy(study, expectedFingerprint: cam.study.fingerprint())
+            let result = try await cam.calculateAndWait()
+            guard result.result.paths.contains(where: { $0.operationID == face.id && !$0.points.isEmpty }) else {
+                throw Failure.fixture
+            }
+        }
+    }
+
+    // Preserve the actual tool descriptors and argument strings. Only the
+    // wire names change, since function names cannot contain dots.
+    private func converse(_ id: UUID, _ context: ToolContext) async throws {
+        var tools: [Object] = []
+        var registry: [String: AnyAgentTool] = [:]
+        for name in lane.names.sorted() {
+            guard let runner = ToolRunnerRegistry.shared.runner(named: name), runner.isAvailable(),
+                  runner.descriptor.name == name else { throw Failure.missingTool }
+            let wire = name.replacingOccurrences(of: ".", with: "_")
+            let schema = try object(Data(runner.descriptor.parametersJSON.utf8))
+            let function: Object = ["name": wire, "description": runner.descriptor.toolDescription, "parameters": schema]
+            tools.append(["type": "function", "function": function])
+            registry[wire] = runner
+        }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.urlCredentialStorage = nil
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.connectionProxyDictionary = ["HTTPEnable": 0, "HTTPSEnable": 0, "SOCKSEnable": 0,
+                                                    "ProxyAutoConfigEnable": 0, "ProxyAutoDiscoveryEnable": 0]
+        configuration.timeoutIntervalForRequest = 120
+        configuration.timeoutIntervalForResource = 180
+        let session = URLSession(configuration: configuration, delegate: StudioNoRedirect(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let instruction = """
+        Work only on projectID \(id.uuidString). Use the registered tools, one call per turn in this order:
+        \(lane.steps.joined(separator: " then ")). For studio_machining these are action names. Use only projectID
+        and the required fields. The host assembles and summarizes all pages. Copy exact revision strings from
+        the results into expectedRevision. For print actions, expectedRevision remains the CAD revision.
+        Never invent IDs, grant permissions or use paths. After the last read give a short answer reporting
+        the actual result and the exact verificationCode returned by that read.
+        """
+        var messages: [Object] = [["role": "system", "content": instruction], ["role": "user", "content": lane.goal]]
+        for index in 0...lane.steps.count {
+            let body: Object = ["model": model, "messages": messages, "tools": tools, "tool_choice": "auto", "stream": false]
+            var request = URLRequest(url: endpoint)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue(nonce, forHTTPHeaderField: "X-Studio-Nonce")
+            request.httpBody = try json(body)
+            let (bytes, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse, http.url == endpoint, bytes.count <= 512 * 1024 else {
+                throw Failure.malformedReply
+            }
+            guard http.statusCode == 200 else { throw Failure.http(http.statusCode) }
+            let reply = try object(bytes)
+            guard let choice = (reply["choices"] as? [Object])?.first, let message = choice["message"] as? Object,
+                  message["role"] as? String == "assistant" else { throw Failure.malformedReply }
+            let calls = message["tool_calls"] as? [Object] ?? []
+            if index == lane.steps.count {
+                guard calls.isEmpty, choice["finish_reason"] as? String == "stop",
+                      !evidence.isEmpty, let answer = message["content"] as? String, answer.contains(evidence) else {
+                    throw Failure.missingEvidence
+                }
+                return
+            }
+            let step = lane.steps[index]
+            guard calls.count == 1, let call = calls.first, call["type"] as? String == "function",
+                  let callID = call["id"] as? String, !callID.isEmpty,
+                  let function = call["function"] as? Object, let wire = function["name"] as? String,
+                  let runner = registry[wire], let arguments = function["arguments"] as? String,
+                  arguments.utf8.count < 16384 else { throw Failure.unexpectedCall(step: step) }
+            let raw = Data(arguments.utf8)
+            let args = try object(raw)
+            try validate(args, runner.descriptor.name, step, id)
+            let last = index == lane.steps.count - 1
+            var observation = try await perform(step, runner, raw, args, context, last: last)
+            if last {
+                evidence = String(StudioToolOutput.hash(try json(observation)).prefix(12))
+                observation["verificationCode"] = evidence
+            }
+            var assistant: Object = ["role": "assistant", "content": message["content"] as? String ?? "", "tool_calls": calls]
+            if let reasoning = message["reasoning_content"] as? String { assistant["reasoning_content"] = reasoning }
+            messages.append(assistant)
+            messages.append(["role": "tool", "tool_call_id": callID, "content": String(decoding: try json(observation), as: UTF8.self)])
+            print("Studio19 live \(lane.rawValue) verified \(step)")
+        }
+    }
+
+    // This host-side grant is narrower than the registered schema. Only the
+    // expected edit to this fresh fixture at a revision read by the model is
+    // eligible. Never accept unrelated commands, extra operations or paths.
+    private func validate(_ args: Object, _ name: String, _ step: String, _ id: UUID) throws {
+        let invalid = Failure.unexpectedCall(step: step)
+        let expected = step == "read" || step == "edit" ? "studio." + step : "studio.machining"
+        guard name == expected, args["projectID"] as? String == id.uuidString else { throw invalid }
+        var allowed: Set<String> = ["projectID"]
+        if name == "studio.machining" {
+            guard args["action"] as? String == step else { throw invalid }
+            allowed.insert("action")
+        }
+        if ["read", "inspect", "print.inspect"].contains(step) {
+            allowed.formUnion(["offset", "limit"])
+            guard (args["offset"] as? Int ?? 0) == 0, (args["limit"] as? Int ?? 12000) >= 512 else { throw invalid }
+        } else {
+            allowed.insert("expectedRevision")
+            guard !revision.isEmpty, args["expectedRevision"] as? String == revision else { throw invalid }
+            if step.hasPrefix("print.") {
+                allowed.insert("printRevision")
+                guard !printRevision.isEmpty, args["printRevision"] as? String == printRevision else { throw invalid }
+            }
+            if step == "configure" {
+                allowed.insert("studyJSON")
+                guard let raw = args["studyJSON"] as? String, let expectedStudy,
+                      try json(object(Data(raw.utf8))) == expectedStudy else { throw invalid }
+            }
+            if step == "edit" || step == "print.edit" {
+                let key = step == "edit" ? "operationsJSON" : "editsJSON"
+                allowed.insert(key)
+                guard let text = args[key] as? String else { throw invalid }
+                let operation = try JSONSerialization.jsonObject(with: Data(text.utf8))
+                let required: Any
+                switch lane {
+                case .cad:
+                    let payload: Object = ["sketchID": sketchID, "seedPoint": [0,0], "distance": 4]
+                    required = ["op": "feature.extrude", "args": payload] as Object
+                case .pcb:
+                    var target = via
+                    target.position = .init(22, 12)
+                    let value = try object(JSONEncoder().encode(target))
+                    required = [["op": "native.put", "kind": "via", "boardID": boardID, "value": value] as Object]
+                case .slicing:
+                    required = [["action": "settings", "layerHeight": 0.25] as Object]
+                case .cam: throw invalid
+                }
+                guard try json(required) == json(operation) else { throw invalid }
+            }
+        }
+        guard Set(args.keys).isSubset(of: allowed) else { throw invalid }
+    }
+
+    private func perform(_ step: String, _ runner: AnyAgentTool, _ raw: Data, _ args: Object,
+                         _ initial: ToolContext, last: Bool) async throws -> Object {
+        let reading = ["read", "inspect", "print.inspect"].contains(step)
+        var request = raw, arguments = args, text = "", token = "", digest = ""
+        let printing = step == "print.inspect"
+        for _ in 0..<128 {
+            try Task.checkCancellation()
+            var context = initial
+            context.toolCallID = UUID().uuidString
+            context.executionToolName = runner.descriptor.name
+            if !reading { context.approvalGrantID = UUID() }
+            try runner.validateArguments(request)
+            let output = try await runner.execute(argumentsJSON: request, context: context)
+            let page = try object(Data((output.capturedOutput ?? output.summary).utf8))
+            if step == "edit" {
+                guard let changed = page["revision"] as? String, changed != revision else { throw Failure.readback }
+                return ["revision": changed]
+            }
+            if step == "print.edit" {
+                guard let changed = page["printRevision"] as? String, changed != printRevision,
+                      page["needsUpdate"] as? Bool == false else { throw Failure.readback }
+                printRevision = changed
+                return ["printRevision": changed, "needsUpdate": false]
+            }
+            if !reading {
+                guard output.outputFiles.count == 1, let file = output.outputFiles.first, file.runID == runID,
+                      file.sha256 == page["sha256"] as? String, file.byteCount > 0,
+                      case .verified = RunOutputSnapshotStore.verify(file) else { throw Failure.output }
+                if step == "configure" { configured = true }
+                if step == "calculate" { recalculated = true }
+                outputHash = file.sha256
+                return ["sha256": file.sha256, "bytes": file.byteCount, "action": step]
+            }
+            guard let current = page[printing ? "printRevision" : "revision"] as? String,
+                  !current.isEmpty, token.isEmpty || current == token,
+                  let part = page[printing ? "stateJSON" : "contentJSON"] as? String else { throw Failure.invalidPage }
+            token = current
+            if printing {
+                guard page["needsUpdate"] as? Bool == false else { throw Failure.invalidPage }
+            } else {
+                guard let hash = page["contentSHA256"] as? String, digest.isEmpty || hash == digest else {
+                    throw Failure.invalidPage
+                }
+                digest = hash
+            }
+            text += part
+            if let next = page["nextOffset"] as? Int {
+                guard next > (arguments["offset"] as? Int ?? 0), next == text.count else { throw Failure.invalidPage }
+                arguments["offset"] = next
+                request = try json(arguments)
+            } else {
+                let data = Data(text.utf8)
+                guard printing || StudioToolOutput.hash(data) == digest else { throw Failure.invalidPage }
+                return try projectObservation(try object(data), token, printing: printing, last: last)
+            }
+        }
+        throw Failure.invalidPage
+    }
+
+    // Project a small allowlist of actual read results. Never forward the raw
+    // Studio envelope, workspace paths, user settings or publication records.
+    private func projectObservation(_ state: Object, _ token: String, printing: Bool, last: Bool) throws -> Object {
+        if printing {
+            guard let height = state["layerHeight"] as? Double,
+                  (state["geometry"] as? Object)?["complete"] as? Bool == true,
+                  let current = state["resultIsCurrent"] as? Bool else { throw Failure.readback }
+            let layers = state["resultLayerCount"] as? Int ?? 0
+            if last {
+                guard height == 0.25, current, layers > 0, !outputHash.isEmpty else { throw Failure.readback }
+            } else {
+                guard !current, height != 0.25 else { throw Failure.fixture }
+            }
+            printRevision = token
+            return ["printRevision": token, "layerHeight": height, "resultLayerCount": layers,
+                    "resultIsCurrent": current, "needsUpdate": false]
+        }
+        let previous = revision
+        revision = token
+        if lane == .pcb {
+            let project = try JSONDecoder().decode(EDAProject.self, from: json(state))
+            guard let board = project.boards.first, board.id.uuidString == boardID,
+                  let actual = board.vias.first, board.vias.count == 1 else { throw Failure.readback }
+            if last {
+                guard token != previous else { throw Failure.readback }
+                try checkBoard(project)
+            } else if actual != via { throw Failure.fixture }
+            return ["revision": token, "boardID": boardID, "via": try object(JSONEncoder().encode(actual))]
+        }
+        guard let native = state["nativeCAD"] as? Object, native["hasUnsavedChanges"] as? Bool == false,
+              let bodies = state["bodies"] as? [Object] else { throw Failure.readback }
+        if lane == .cad {
+            if last {
+                guard token != previous, bodies.count == 1, bodies.first?["brep"] as? Bool == true else {
+                    throw Failure.readback
+                }
+            } else {
+                guard bodies.isEmpty, let sketches = native["sketches"] as? [Object],
+                      sketches.contains(where: { $0["id"] as? String == sketchID }) else { throw Failure.fixture }
+            }
+            return ["revision": token, "sketchID": sketchID, "solidCount": bodies.count]
+        }
+        guard bodies.count == 1, bodies.first?["brep"] as? Bool == true else { throw Failure.fixture }
+        if lane == .slicing { return ["revision": token, "solidCount": bodies.count] }
+        guard let machining = state["machining"] as? Object,
+              let saved = machining["hasSavedResult"] as? Bool,
+              machining["needsUpdate"] as? Bool == false, let fingerprint = machining["fingerprint"] as? String,
+              let study = machining["study"] as? Object else { throw Failure.readback }
+        var setup = try JSONDecoder().decode(ManufacturingStudy.self, from: json(study))
+        guard let operation = setup.cam?.operations.first, operation.id == "face-01" else { throw Failure.fixture }
+        var observed: Object = ["revision": token, "hasSavedResult": saved, "needsUpdate": false,
+                                 "operationID": operation.id, "name": operation.name, "studyFingerprint": fingerprint,
+                                 "toolID": operation.toolID]
+        if !configured {
+            guard saved, operation.name == "Face" else { throw Failure.fixture }
+            observed["study"] = study
+            setup.cam?.operations[0].name = "Review face"
+            expectedStudy = try json(object(setup.encoded()))
+        } else {
+            guard operation.name == "Review face", try json(study) == expectedStudy else { throw Failure.readback }
+            if !recalculated {
+                guard token != previous, fingerprint != reviewedFingerprint else { throw Failure.readback }
+            } else {
+                guard saved, token == previous, fingerprint == reviewedFingerprint else { throw Failure.readback }
+            }
+        }
+        if last {
+            guard configured, recalculated, !outputHash.isEmpty else { throw Failure.readback }
+        }
+        reviewedFingerprint = fingerprint
+        return observed
+    }
+
+    private func checkBoard(_ project: EDAProject) throws {
+        var target = via
+        target.position = .init(22, 12)
+        guard let board = project.boards.first, board.id.uuidString == boardID, board.vias == [target] else {
+            throw Failure.readback
+        }
+    }
+
+    private func verifySavedOutput(_ directory: URL) async throws {
+        switch lane {
+        case .cad, .pcb: break
+        case .slicing:
+            let disk = PrintProjectDisk(root: directory.appendingPathComponent("Printing"))
+            let saved = try await disk.load()
+            guard saved.layerHeight == 0.25, (saved.resultLayerCount ?? 0) > 0,
+                  let file = try await disk.resultURL(saved) else { throw Failure.output }
+            let bytes = try Data(contentsOf: file)
+            guard StudioToolOutput.hash(bytes) == outputHash, String(decoding: bytes, as: UTF8.self).contains("G1 ") else {
+                throw Failure.output
+            }
+        case .cam:
+            let folder = directory.appendingPathComponent("Manufacturing")
+            let (study, artifact) = try ManufacturingArchive.open(folder.appendingPathComponent("latest.floemanufacturing"))
+            let bytes = try Data(contentsOf: folder.appendingPathComponent("toolpath.json"))
+            guard StudioToolOutput.hash(bytes) == outputHash, try study.fingerprint() == reviewedFingerprint,
+                  artifact.inputSHA256 == reviewedFingerprint, try ManufacturingArchive.toolpath(artifact.result) == bytes,
+                  artifact.result.paths.contains(where: { $0.operationID == "face-01" && !$0.points.isEmpty }) else {
+                throw Failure.output
+            }
+            _ = try JSONSerialization.jsonObject(with: bytes)
+        }
+    }
+
+    private func verifyCopy(_ id: UUID, _ directory: URL) async throws {
+        if lane == .pcb {
+            let store = try EDAProjectStore(root: directory.appendingPathComponent("Electronics"), projectID: id, readOnly: true)
+            let project = try await store.load().project
+            guard project.id == id else { throw Failure.transfer }
+            try checkBoard(project)
+            return
+        }
+        let doc = try await PersonalCADSessions.open(id: id, directory: directory)
+        ownedCAD.append(doc)
+        guard !doc.hasUnsavedChanges, let bodies = try object(doc.snapshotJSON())["bodies"] as? [Object],
+              bodies.count == 1, bodies.first?["brep"] as? Bool == true,
+              case .success(let bytes, _, let coverage) = doc.nativePrintGeometrySnapshot(
+                expectedRevision: doc.revision, expectedChangeCount: doc.exchangeChangeCount,
+                expectedContentSHA256: doc.contentSHA256),
+              coverage.includedCount == 1, coverage.excludedCount == 0 else { throw Failure.transfer }
+        let mesh = try PrintMesh(binarySTL: bytes)
+        let sizes = (0..<3).map { axis -> Float in
+            let values = stride(from: axis, to: mesh.positions.count, by: 3).map { mesh.positions[$0] }
+            return (values.max() ?? 0) - (values.min() ?? 0)
+        }
+        guard sizes.sorted() == [4,6,8] else { throw Failure.transfer }
+        if lane == .slicing {
+            // A new owner keeps settings and geometry but must slice again.
+            let disk = PrintProjectDisk(root: directory.appendingPathComponent("Printing"))
+            let print = try await disk.load()
+            guard print.layerHeight == 0.25, print.sourceSnapshot?.sourceOwnerID == id.uuidString,
+                  print.resultAsset == nil, try await disk.mesh(print).triangleCount == mesh.triangleCount else {
+                throw Failure.transfer
+            }
+        }
+        if lane == .cam {
+            let cam = try ManufacturingSessions.readExistingCAD(document: doc,
+                directory: directory.appendingPathComponent("Manufacturing"), ownerID: id)
+            guard cam?.study.source.documentID == "cad:" + id.uuidString.lowercased(),
+                  cam?.study.cam?.operations.first?.id == "face-01",
+                  cam?.study.cam?.operations.first?.name == "Review face" else { throw Failure.transfer }
+        }
+    }
+
+    private func object(_ data: Data) throws -> Object {
+        guard let value = try JSONSerialization.jsonObject(with: data) as? Object else { throw Failure.malformedReply }
+        return value
+    }
+    private func json(_ value: Any) throws -> Data {
+        guard JSONSerialization.isValidJSONObject(value) else { throw Failure.malformedReply }
+        return try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
+    }
+}
+#endif

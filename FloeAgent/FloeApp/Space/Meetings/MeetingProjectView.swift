@@ -17,7 +17,6 @@ struct MeetingProjectView: View {
     @State private var importing = false
     @State private var recordings = false
     @State private var settings = false
-    @State private var todo = ""
     @FocusState private var todoFocused: Bool
     @State private var quickNote = ""
     @FocusState private var noteFocused: Bool
@@ -143,10 +142,16 @@ struct MeetingProjectView: View {
                     }.font(.callout).padding(.horizontal, 12)
                 }
                 if let file = session.export {
-                    HStack {
+                    HStack(spacing: 8) {
                         ShareLink(item: file) { Label(t("分享导出文件", "Share exported file"), systemImage: "square.and.arrow.up") }
                         if let index = session.exportSourceIndex, index != file {
                             ShareLink(item: index) { Text(t("来源与时间索引", "Source and time index")) }
+                        }
+                        Spacer(minLength: 0)
+                        if let verified = session.exportVerification {
+                            Label(t("已验证 \(verified.itemCount) 项", "Verified \(verified.itemCount) items"), systemImage: "checkmark.seal")
+                                .font(.caption).foregroundStyle(.secondary)
+                                .accessibilityIdentifier("meeting.export.verified")
                         }
                     }.font(.callout).padding(8)
                 }
@@ -345,16 +350,20 @@ struct MeetingProjectView: View {
     }
     private var exportMenu: some View {
         Menu(t("导出会议", "Export meeting"), systemImage: "square.and.arrow.up") {
-            Button(t("Word 文字纪要", "Word text minutes")) { session.startDocumentExport(.word) }
-            Button(t("PDF 文字纪要", "PDF text minutes")) { session.startDocumentExport(.pdf) }
-            Button(t("笔记 PDF（含手写）", "Notes PDF with handwriting")) { session.startDocumentExport(.notebookPDF) }
-            Button(t("来源与时间索引", "Source and time index")) { session.startDocumentExport(.sources) }
+            Button(MeetingDocumentFormat.word.title) { session.startDocumentExport(.word) }
+            Button(MeetingDocumentFormat.pdf.title) { session.startDocumentExport(.pdf) }
+            Button(MeetingDocumentFormat.notebookPDF.title) { session.startDocumentExport(.notebookPDF) }
             Divider()
+            Button(MeetingDocumentFormat.minutesMarkdown.title) { session.startDocumentExport(.minutesMarkdown) }
+            Button(MeetingDocumentFormat.minutesText.title) { session.startDocumentExport(.minutesText) }
             Menu(t("逐字稿与字幕", "Transcript and captions")) {
-                ForEach(MeetingExportFormat.allCases, id: \.self) { format in
-                    Button(format == .markdown ? "Markdown" : format.rawValue.uppercased()) { Task { await session.exportTranscript(format) } }
-                }
+                Button(MeetingDocumentFormat.transcriptMarkdown.title) { session.startDocumentExport(.transcriptMarkdown) }
+                Button(MeetingDocumentFormat.transcriptText.title) { session.startDocumentExport(.transcriptText) }
+                Button(MeetingDocumentFormat.captionsSRT.title) { session.startDocumentExport(.captionsSRT) }
+                Button(MeetingDocumentFormat.captionsVTT.title) { session.startDocumentExport(.captionsVTT) }
             }
+            Button(MeetingDocumentFormat.sources.title) { session.startDocumentExport(.sources) }
+            Divider()
             Button(t("整理成手记副本", "Save a compiled note")) { Task { await session.saveAsNote() } }
         }.disabled(session.isExportingDocument)
     }
@@ -483,23 +492,7 @@ struct MeetingProjectView: View {
                         Button(t("插入笔记", "Insert in notes"), systemImage: "text.badge.plus") { insert(summary.text, ai: true) }
                     }; Divider()
                 }
-                Text(t("结论与待办", "Decisions and to-dos")).font(.headline)
-                ForEach(session.decisions) { Text($0.text).textSelection(.enabled) }
-                ForEach(session.todos) { item in
-                    HStack {
-                        Toggle(item.text, isOn: Binding(get: { item.status == .done }, set: { value in Task { await session.setDone(item, done: value) } }))
-                        Button(t("跟进", "Follow up"), systemImage: "bell.badge") { followupTodo = item }
-                            .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
-                            .disabled(item.status != .open)
-                    }
-                }
-                HStack {
-                    TextField(t("添加待办", "Add to-do"), text: $todo, axis: .vertical)
-                        .focused($todoFocused)
-                    Button(t("添加", "Add"), systemImage: "plus.circle") {
-                        let text = todo; Task { if await session.addTodo(text), todo == text { todo = "" } }
-                    }.labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44).disabled(todo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
+                MeetingTodoSection(session: session, followupTodo: $followupTodo, inputFocus: $todoFocused)
                 Divider()
                 Text(t("会议速记", "Meeting notes")).font(.headline)
                 if session.notes.isEmpty {

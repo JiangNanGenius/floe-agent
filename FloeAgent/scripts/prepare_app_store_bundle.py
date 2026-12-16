@@ -495,6 +495,12 @@ def normalize(app, report_path, *, addon_hashes=ADDONS, rebuilt_frameworks=None)
 
     # Validate all metadata and native resource locations before making changes.
     executables = set()
+    # DriverKit has its own deployment platform and minimum version. Only the
+    # reviewed extension may sit outside the iOS executable inventory below.
+    from verify_driver_transport import NAME as DRIVER, inspect_app
+    driver = inspect_app(app)
+    if driver:
+        executables.add(app / driver["path"] / DRIVER)
     ssh_plist = None
     ssh_info = None
     bundle_infos = []
@@ -586,12 +592,18 @@ def normalize(app, report_path, *, addon_hashes=ADDONS, rebuilt_frameworks=None)
         p.write_bytes(plistlib.dumps(info))
     for p in removals:
         p.unlink()
+    if driver:
+        bundle = app / driver["path"]
+        info = bundle / "Info.plist"
+        bundle_infos.append((info, plistlib.loads(info.read_bytes()), bundle / DRIVER))
     privacy_report = verify_embedded_privacy_manifests(app, bundle_infos)
     report = {"policy": "build156-app-store-bundle-v2", "removed_non_ios_addons": [str(p.relative_to(app)) for p in removals],
               "libssh2": ssh_change, "dash_frameworks": [entry for _, _, entry in dash_updates],
               "deployment_checks": deployment_checks, "validated_bundle_executables": len(executables),
               "rebuilt_privacy_frameworks": rebuilt_report,
               "privacy_manifests": privacy_report}
+    if driver:
+        report["usb_serial_driver"] = driver
     Path(report_path).write_text(json.dumps(report, indent=2) + "\n")
     return report
 

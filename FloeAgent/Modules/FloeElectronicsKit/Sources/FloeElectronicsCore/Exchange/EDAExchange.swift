@@ -19,13 +19,32 @@ public struct EDAExchangeBundle:Sendable {
     public let limitations:[String]
 }
 public enum EDAExchange {
+    /// Backward-compatible v1 envelope: `assets` is omitted entirely when no
+    /// verified model bytes are embedded, so legacy exports keep exact bytes.
     private struct Envelope:Codable {
         let format:String
         let version:Int
         let project:EDAProject
+        let assets:[EDAProjectAsset]?
+        init(format:String,version:Int,project:EDAProject,assets:[EDAProjectAsset]?=nil){
+            self.format=format;self.version=version;self.project=project;self.assets=assets
+        }
+        private enum CodingKeys:String,CodingKey{case format,version,project,assets}
+        func encode(to encoder:Encoder)throws{
+            var values=encoder.container(keyedBy:CodingKeys.self)
+            try values.encode(format,forKey:.format)
+            try values.encode(version,forKey:.version)
+            try values.encode(project,forKey:.project)
+            if let assets,!assets.isEmpty{try values.encode(assets,forKey:.assets)}
+        }
     }
     public static func decodeProject(_ data:Data) throws -> EDAProject {
-        guard data.count<=64*1024*1024 else{throw EDAError.invalid("project byte limit")}
+        try decodeEnvelope(data).project
+    }
+    /// Decodes a native v1 project plus any verified embedded 3D assets.
+    /// Legacy v1 files without `assets` decode with an empty asset list.
+    public static func decodeEnvelope(_ data:Data) throws -> (project:EDAProject,assets:[EDAProjectAsset]) {
+        guard data.count<=EDAPortableAssets.maximumEnvelopeBytes else{throw EDAError.invalid("project byte limit")}
         let value=try JSONDecoder().decode(Envelope.self,from:data)
         guard value.format=="org.floe.electronics.project",value.version==1 else{throw EDAError.unsupported("project format")}
         try EDAValidation.validate(value.project)
@@ -34,7 +53,18 @@ public enum EDAExchange {
         let raw=try JSONSerialization.jsonObject(with:data)
         let canonical=try JSONSerialization.jsonObject(with:JSONEncoder().encode(value))
         try knownFields(raw,canonical:canonical,path:"$")
-        return value.project
+        let assets=try EDAPortableAssets.validate(value.assets ?? [])
+        if assets.isEmpty {
+            guard data.count<=64*1024*1024 else{throw EDAError.invalid("project byte limit")}
+            return (value.project,[])
+        }
+        let references=EDAPortableAssets.allReferences(in:value.project)
+        for asset in assets {
+            guard references.contains(where:{ asset.matches($0) }) else {
+                throw EDAError.invalid("portable asset is not referenced by this project")
+            }
+        }
+        return (value.project,assets)
     }
     private static func knownFields(_ input:Any,canonical:Any,path:String) throws {
         if let input=input as? [String:Any],let encoded=canonical as? [String:Any] {
@@ -48,7 +78,8 @@ public enum EDAExchange {
         }
     }
     public static func export(_ project:EDAProject,format:EDAExportFormat,boardID:UUID?=nil,
-                              variant:String="Default",gerberLayers:[String]?=nil,cancelled:@Sendable ()->Bool={false}) throws -> EDAExchangeBundle {
+                               variant:String="Default",gerberLayers:[String]?=nil,assets:[EDAProjectAsset]?=nil,
+                               cancelled:@Sendable ()->Bool={false}) throws -> EDAExchangeBundle {
         if format == .gerberTechnical {return try EDAManufacturing.technical(project,boardID:boardID,layers:gerberLayers,cancelled:cancelled)}
         guard gerberLayers == nil else{throw EDAError.invalid("gerberLayers requires gerberTechnical")}
         if format == .gerber || format == .excellon {
@@ -63,7 +94,18 @@ public enum EDAExchange {
         switch format {
         case .gerber, .excellon, .gerberTechnical: throw EDAError.invalid("manufacturing dispatch")
         case .project:
-            files=[.init(name:"Project.floeeda",mimeType:"application/json",data:try encoder.encode(Envelope(format:"org.floe.electronics.project",version:1,project:project)))]
+            let verified=try assets.map{try EDAPortableAssets.validate($0)}
+            if let verified,!verified.isEmpty{
+                let references=EDAPortableAssets.allReferences(in:project)
+                for asset in verified where !references.contains(where:{asset.matches($0)}){
+                    throw EDAError.invalid("portable asset is not referenced by this project")
+                }
+            }
+            let data=try encoder.encode(Envelope(format:"org.floe.electronics.project",version:1,project:project,assets:verified))
+            guard data.count<=(verified?.isEmpty == false ? EDAPortableAssets.maximumEnvelopeBytes : 64*1024*1024) else {
+                throw EDAError.invalid("project byte limit")
+            }
+            files=[.init(name:"Project.floeeda",mimeType:"application/json",data:data)]
         case .netlist:
             files=[.init(name:"Netlist.json",mimeType:"application/json",data:try encoder.encode(EDAConnectivity.derive(project,cancelled:cancelled)))]
         case .bom:

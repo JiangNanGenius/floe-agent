@@ -523,6 +523,46 @@ public nonisolated struct CADNamedVersionRestoreResult: Codable, Sendable, Equat
     }
 }
 
+/// Read-only pre-restore impact summary and reference verification shown in
+/// the Versions workbench before the user confirms a restore.
+public nonisolated struct CADVersionRestorePreview: Sendable, Equatable {
+    public var version: CADNamedVersionSummary
+    /// Version → current committed document comparison.
+    public var comparison: CADNamedVersionComparison
+    /// Assembly references and 2D dimension associations inside the version.
+    public var targetReferences: CADWorkbenchReferenceReport
+    /// Assembly references and 2D dimension associations in the live document.
+    public var currentReferences: CADWorkbenchReferenceReport
+    public var alreadyCurrent: Bool
+    public var geometryChangeCount: Int
+    public var parameterChangeCount: Int
+    public var featureChangeCount: Int
+    public var drawingChangeCount: Int
+    public var assemblyChangeCount: Int
+    public var summaryText: String
+
+    public init(version: CADNamedVersionSummary,
+                comparison: CADNamedVersionComparison,
+                targetReferences: CADWorkbenchReferenceReport,
+                currentReferences: CADWorkbenchReferenceReport,
+                alreadyCurrent: Bool,
+                geometryChangeCount: Int, parameterChangeCount: Int,
+                featureChangeCount: Int, drawingChangeCount: Int,
+                assemblyChangeCount: Int, summaryText: String) {
+        self.version = version
+        self.comparison = comparison
+        self.targetReferences = targetReferences
+        self.currentReferences = currentReferences
+        self.alreadyCurrent = alreadyCurrent
+        self.geometryChangeCount = geometryChangeCount
+        self.parameterChangeCount = parameterChangeCount
+        self.featureChangeCount = featureChangeCount
+        self.drawingChangeCount = drawingChangeCount
+        self.assemblyChangeCount = assemblyChangeCount
+        self.summaryText = summaryText
+    }
+}
+
 #if DEBUG
 /// Deterministic test seams for the restore admission/cancellation boundary.
 /// They never replace the store, session fence, CAS or production checks.

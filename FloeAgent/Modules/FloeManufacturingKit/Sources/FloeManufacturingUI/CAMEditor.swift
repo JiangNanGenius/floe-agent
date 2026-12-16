@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 import FloeManufacturingCore
 
 struct CAMEditor: View {
+    var model:ManufacturingModel? = nil
     let directory:URL
     let apply:(ManufacturingStudy)->Void
     @Environment(\.dismiss) private var dismiss
@@ -16,20 +17,51 @@ struct CAMEditor: View {
     @State private var problem = ""
     @State private var parameters:ParameterOwner?
     @State private var confirmingRemoval = false
+    @State private var selecting = false
+    @State private var selectedIDs = Set<String>()
+    @State private var reviewRoute:ReviewRoute?
     private enum Route:Hashable { case tool(String),operation(String) }
     private struct ParameterOwner:Identifiable { let id = UUID(); let scope:ManufacturingParameterScope }
-    init(study:ManufacturingStudy,directory:URL,apply:@escaping(ManufacturingStudy)->Void) {
+    private enum ReviewRoute:Identifiable {
+        case review,batch,templates(String?),saveTemplate(String)
+        var id:String {
+            switch self {
+            case .review: "review"
+            case .batch: "batch"
+            case .templates(let id): "templates:" + (id ?? "append")
+            case .saveTemplate(let id): "save:" + id
+            }
+        }
+    }
+    init(model:ManufacturingModel? = nil,study:ManufacturingStudy,directory:URL,apply:@escaping(ManufacturingStudy)->Void) {
         var value = study
         if value.cam == nil { value.cam = .init(tools:[.researchExample()],operations:[]) }
-        _draft = State(initialValue:value); self.directory = directory; self.apply = apply
+        _draft = State(initialValue:value); self.model = model; self.directory = directory; self.apply = apply
     }
     private var usesCAD: Bool { draft.source.documentID.hasPrefix("cad:") }
+    private var requiresSourceUpdate: Bool { model?.requiresSourceUpdate == true }
+    private var differsFromSaved: Bool {
+        guard let saved = model?.lastSavedStudy else { return true }
+        return (try? saved.fingerprint()) != (try? draft.fingerprint())
+    }
     var body:some View {
         NavigationStack {
             List {
                 Section {
                     LabeledContent(L("已启用工序","Enabled operations")) {
                         Text("\(draft.cam?.enabledOperations.count ?? 0) / \(draft.cam?.operations.count ?? 0)").monospacedDigit()
+                    }
+                    if requiresSourceUpdate {
+                        Label(L("需要同步 CAD 模型。可先调整工序，回加工首页同步后再生成刀路。","CAD update required. Edit operations now, then update the model in Machining before generating."),systemImage:"exclamationmark.triangle")
+                            .font(.footnote).foregroundStyle(.orange)
+                    } else if let model, differsFromSaved {
+                        Button { reviewRoute = .review } label: {
+                            Label(model.lastSavedStudy == nil
+                                  ? L("尚未保存结果，点按核对工序与几何。","No saved result yet. Tap to review operations and geometry.")
+                                  : L("工序已更改，原刀路已失效。点按查看差异与几何检查。","Operations changed; old toolpaths are stale. Tap to review differences and geometry."),
+                                  systemImage:"checklist")
+                                .font(.footnote)
+                        }.accessibilityIdentifier("cam.reviewBanner")
                     }
                     if draft.cam?.tools.isEmpty == true {
                         Label(L("先添加刀具，再添加工序并核对尺寸。","Add a tool first, then add an operation and check its dimensions."),systemImage:"wrench.and.screwdriver")
@@ -38,7 +70,7 @@ struct CAMEditor: View {
                         Label(L("添加工序后，点按工序设置刀具与尺寸。", "Add an operation, then tap it to set the tool and dimensions."), systemImage:"list.number")
                             .font(.footnote).foregroundStyle(.secondary)
                     } else {
-                        Text(L("工序按顺序加工剩余材料。向右轻扫可启用、停用或复制。","Operations use the remaining stock in order. Swipe right to enable, disable or duplicate.")).font(.caption).foregroundStyle(.secondary)
+                        Text(L("工序按顺序加工剩余材料。向右轻扫可启用、停用、复制或存为模板。","Operations use the remaining stock in order. Swipe right to enable, disable, duplicate or save as a template.")).font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 Section(L("刀具库","Tool library")) {
@@ -56,42 +88,90 @@ struct CAMEditor: View {
                         }
                     } label: { Label(L("添加刀具","Add tool"),systemImage:"plus") }.disabled((draft.cam?.tools.count ?? 0) >= 8).accessibilityIdentifier("cam.addTool")
                 }
-                Section(L("执行顺序","Operation order")) {
+                Section {
                     ForEach(Array((draft.cam?.operations ?? []).enumerated()), id: \.element.id) { offset, op in
-                        NavigationLink(value:Route.operation(op.id)) {
+                        if selecting {
                             HStack {
-                                Text((offset + 1).formatted()).font(.subheadline.weight(.semibold)).monospacedDigit()
-                                    .frame(minWidth: 30, minHeight: 30)
-                                    .foregroundStyle(op.enabled ? Color.accentColor : .secondary)
-                                    .background((op.enabled ? Color.accentColor : .secondary).opacity(0.12), in: Circle())
-                                VStack(alignment:.leading,spacing:4) {
-                                    Text(op.name).strikethrough(!op.enabled)
-                                    if !op.enabled {
-                                        Text(L("已停用", "Disabled")).font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    Text(strategyName(op.strategy)+" · "+(draft.cam?.tools.first { $0.id == op.toolID }?.name ?? L("未选择刀具","No tool"))).font(.caption).foregroundStyle(.secondary)
-                                    if op.enabled, let message = op.setupHint(tools: draft.cam?.tools ?? [], hasMesh: draft.cam?.partMesh != nil) {
-                                        Label(message, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
-                                    }
-                                }
+                                Button { toggleSelection(op.id) } label: {
+                                    HStack {
+                                        Image(systemName: selectedIDs.contains(op.id) ? "checkmark.circle.fill" : "circle")
+                                            .foregroundStyle(selectedIDs.contains(op.id) ? Color.accentColor : .secondary)
+                                        operationLabel(offset:offset,op:op)
+                                    }.contentShape(.rect)
+                                }.buttonStyle(.plain).accessibilityIdentifier("cam.select."+op.id)
+                                Spacer(minLength:4)
+                                Button { moveOperation(op.id,by:-1) } label: { Image(systemName:"chevron.up").frame(width:36,height:36) }
+                                    .buttonStyle(.borderless).disabled(offset == 0).accessibilityLabel(L("上移","Move up"))
+                                Button { moveOperation(op.id,by:1) } label: { Image(systemName:"chevron.down").frame(width:36,height:36) }
+                                    .buttonStyle(.borderless).disabled(offset == (draft.cam?.operations.count ?? 0) - 1).accessibilityLabel(L("下移","Move down"))
                             }
-                        }.accessibilityIdentifier("cam.operation."+op.id)
-                        .swipeActions(edge:.leading, allowsFullSwipe:false) {
-                            Button(op.enabled ? L("停用", "Disable") : L("启用", "Enable")) {
-                                if let index = draft.cam?.operations.firstIndex(where: { $0.id == op.id }) {
-                                    draft.cam?.operations[index].enabled.toggle()
+                        } else {
+                            NavigationLink(value:Route.operation(op.id)) { operationLabel(offset:offset,op:op) }
+                                .accessibilityIdentifier("cam.operation."+op.id)
+                                .swipeActions(edge:.leading, allowsFullSwipe:false) {
+                                    Button(op.enabled ? L("停用", "Disable") : L("启用", "Enable")) {
+                                        if let index = draft.cam?.operations.firstIndex(where: { $0.id == op.id }) {
+                                            draft.cam?.operations[index].enabled.toggle()
+                                        }
+                                    }.tint(.indigo)
+                                    Button(L("复制","Duplicate")) { duplicate(op) }.tint(.teal)
+                                        .disabled((draft.cam?.operations.count ?? 0) >= 12)
+                                    Button(L("存模板","Template")) { reviewRoute = .saveTemplate(op.id) }.tint(.blue)
                                 }
-                            }.tint(.indigo)
-                            Button(L("复制","Duplicate")) { duplicate(op) }.tint(.teal)
-                                .disabled((draft.cam?.operations.count ?? 0) >= 12)
+                                .swipeActions(edge:.trailing, allowsFullSwipe:false) {
+                                    Button(L("上移","Move up")) { moveOperation(op.id,by:-1) }.disabled(offset == 0).tint(.gray)
+                                    Button(L("下移","Move down")) { moveOperation(op.id,by:1) }.disabled(offset == (draft.cam?.operations.count ?? 0) - 1).tint(.gray)
+                                }
                         }
                     }.onMove { from,to in draft.cam?.operations.move(fromOffsets:from,toOffset:to) }
-                    .onDelete { indices in draft.cam?.operations.remove(atOffsets:indices) }
-                    Menu {
-                        ForEach(["face","pocket","contour","drill","surfaceRaster","swarf"],id:\.self) { strategy in
-                            Button(strategyName(strategy)) { addOperation(strategy) }
+                    .onDelete { indices in
+                        let removed = indices.map { draft.cam!.operations[$0].id }
+                        draft.cam?.operations.remove(atOffsets:indices)
+                        selectedIDs.subtract(removed)
+                    }
+                    if selecting {
+                        HStack {
+                            Button(L("全选","Select all")) { selectedIDs = Set(draft.cam?.operations.map(\.id) ?? []) }.font(.footnote)
+                            Button(L("全不选","Select none")) { selectedIDs.removeAll() }.font(.footnote).disabled(selectedIDs.isEmpty)
+                            Spacer()
+                            Button(L("批量修改（\(selectedIDs.count)）","Batch edit (\(selectedIDs.count))")) { reviewRoute = .batch }
+                                .font(.footnote.weight(.semibold)).disabled(selectedIDs.isEmpty).accessibilityIdentifier("cam.batchEdit")
+                        }.frame(minHeight:36)
+                    } else {
+                        HStack {
+                            Menu {
+                                ForEach(["face","pocket","contour","drill","surfaceRaster","swarf"],id:\.self) { strategy in
+                                    Button(strategyName(strategy)) { addOperation(strategy) }
+                                }
+                            } label: { Label(L("添加工序","Add operation"),systemImage:"plus") }
+                                .disabled((draft.cam?.operations.count ?? 0) >= 12 || (draft.cam?.tools.isEmpty ?? true)).accessibilityIdentifier("cam.addOperation")
+                            Spacer()
+                            Button { reviewRoute = .templates(nil) } label: { Label(L("从模板添加","Add from template"),systemImage:"square.on.square") }
+                                .font(.footnote).disabled((draft.cam?.tools.isEmpty ?? true) || (draft.cam?.operations.count ?? 0) >= 12)
+                                .accessibilityIdentifier("cam.addFromTemplate")
+                        }.frame(minHeight:36)
+                    }
+                } header: {
+                    HStack {
+                        Text(L("执行顺序","Operation order"))
+                        Spacer()
+                        if !(draft.cam?.operations.isEmpty ?? true) {
+                            Button(selecting ? L("完成选择","Done selecting") : L("选择","Select")) {
+                                selecting.toggle(); if !selecting { selectedIDs.removeAll() }
+                            }.font(.footnote).accessibilityIdentifier("cam.selectToggle")
                         }
-                    } label: { Label(L("添加工序","Add operation"),systemImage:"plus") }.disabled((draft.cam?.operations.count ?? 0) >= 12 || (draft.cam?.tools.isEmpty ?? true)).accessibilityIdentifier("cam.addOperation")
+                    }
+                }
+                if selecting, selectedIDs.count == 1, let id = selectedIDs.first,
+                   let op = draft.cam?.operations.first(where:{ $0.id == id }) {
+                    Section {
+                        Button { reviewRoute = .saveTemplate(id) } label: {
+                            Label(L("将“\(op.name)”存为模板","Save “\(op.name)” as template"),systemImage:"square.and.arrow.down")
+                        }.accessibilityIdentifier("cam.saveSelectedTemplate")
+                        Button { reviewRoute = .templates(id) } label: {
+                            Label(L("用模板替换“\(op.name)”","Replace “\(op.name)” from template"),systemImage:"arrow.triangle.2.circlepath")
+                        }.accessibilityIdentifier("cam.replaceFromTemplate")
+                    }
                 }
                 Section(L("曲面参考模型","Surface reference model")) {
                     if let mesh = draft.cam?.partMesh {
@@ -160,7 +240,11 @@ struct CAMEditor: View {
             }
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) { Button(L("取消","Cancel")) { dismiss() } }
-                ToolbarItem(placement:.primaryAction) { EditButton().disabled(readingMesh).accessibilityIdentifier("cam.reorder") }
+                ToolbarItem(placement:.topBarLeading) {
+                    Button { reviewRoute = .review } label: { Label(L("差异复核","Review diff"),systemImage:"checklist") }
+                        .accessibilityIdentifier("cam.openReview")
+                }
+                ToolbarItem(placement:.primaryAction) { EditButton().disabled(readingMesh || selecting).accessibilityIdentifier("cam.reorder") }
                 ToolbarItem(placement:.confirmationAction) { Button(L("应用","Apply")) {
                     do {
                         var edited = draft
@@ -192,7 +276,64 @@ struct CAMEditor: View {
             .sheet(item:$parameters) { owner in
                 ParameterEditor(study:draft,directory:directory,scope:owner.scope) { draft = $0 }
             }
+            .sheet(item:$reviewRoute) { route in
+                switch route {
+                case .review:
+                    if let model {
+                        CAMReviewView(model:model,draft:draft)
+                    } else {
+                        CAMReviewView(study:draft,baseline:nil,artifact:nil,sourceNeedsUpdate:false) { format in
+                            let report = try CAMReviewReport.build(study:draft,baseline:nil,artifact:nil,sourceNeedsUpdate:false)
+                            let data = format == .json ? try report.encoded() : Data(report.markdown(zh:prefersChinese()).utf8)
+                            let url = directory.appendingPathComponent("cam-review-report."+format.fileExtension)
+                            try ManufacturingArchive.writeVerified(data,to:url,limit:ManufacturingArchive.draftByteLimit)
+                            return url
+                        }
+                    }
+                case .batch:
+                    CAMBatchEditSheet(study:draft,selectedIDs:selectedIDs) { edit in
+                        do {
+                            let result = try edit.apply(to:draft,operationIDs:selectedIDs)
+                            draft = result.study
+                            problem = result.skipped.isEmpty ? "" : L("已更新 \(result.changedOperationIDs.count) 道工序；未记录主轴转速的工序跳过了转速设置。","Updated \(result.changedOperationIDs.count) operations; spindle RPM was skipped where not recorded.")
+                        } catch { problem = error.localizedDescription }
+                    }
+                case .templates(let replacing):
+                    CAMTemplateLibrarySheet(directory:directory,model:model,study:draft,replacingOperationID:replacing) { edited in
+                        draft = edited; problem = ""
+                    }
+                case .saveTemplate(let id):
+                    if let op = draft.cam?.operations.first(where:{ $0.id == id }) {
+                        CAMSaveTemplateSheet(directory:directory,model:model,operation:op,tool:draft.cam?.tools.first { $0.id == op.toolID }) { _ in }
+                    }
+                }
+            }
         }.presentationDetents([.large])
+    }
+    private func operationLabel(offset:Int,op:ManufacturingCAM.Operation) -> some View {
+        HStack {
+            Text((offset + 1).formatted()).font(.subheadline.weight(.semibold)).monospacedDigit()
+                .frame(minWidth: 30, minHeight: 30)
+                .foregroundStyle(op.enabled ? Color.accentColor : .secondary)
+                .background((op.enabled ? Color.accentColor : .secondary).opacity(0.12), in: Circle())
+            VStack(alignment:.leading,spacing:4) {
+                Text(op.name).strikethrough(!op.enabled).foregroundStyle(.primary)
+                if !op.enabled {
+                    Text(L("已停用", "Disabled")).font(.caption).foregroundStyle(.secondary)
+                }
+                Text(strategyName(op.strategy)+" · "+(draft.cam?.tools.first { $0.id == op.toolID }?.name ?? L("未选择刀具","No tool"))).font(.caption).foregroundStyle(.secondary)
+                if op.enabled, let message = op.setupHint(tools: draft.cam?.tools ?? [], hasMesh: draft.cam?.partMesh != nil) {
+                    Label(message, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+                }
+            }
+        }
+    }
+    private func toggleSelection(_ id:String) {
+        if selectedIDs.contains(id) { selectedIDs.remove(id) } else { selectedIDs.insert(id) }
+    }
+    private func moveOperation(_ id:String,by offset:Int) {
+        do { draft = try CAMSequenceEdit.moving(draft,operationID:id,by:offset) }
+        catch { problem = error.localizedDescription }
     }
     private func toolBinding(_ item:ManufacturingCAM.Tool) -> Binding<ManufacturingCAM.Tool> {
         Binding(get: { draft.cam?.tools.first { $0.id == item.id } ?? item }, set: { value in

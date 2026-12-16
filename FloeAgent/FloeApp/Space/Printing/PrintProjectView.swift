@@ -15,6 +15,7 @@ struct PrintProjectView: View {
     @State private var stage: Stage = .prepare
     @State private var inspector: Inspector = .process
     @State private var showingMachine = false
+    @State private var showingMultiPlateReview = false
     @State private var showingInspector = true
     @State private var showingAssistant = false
     @State private var showingIssue = false
@@ -124,6 +125,25 @@ struct PrintProjectView: View {
         .onChange(of: session.preset) { _, _ in focusedSetting = nil }
         .sheet(isPresented: $showingMachine) { PrintMachineEditor(session: session) }
         .sheet(isPresented: $showingChecks) { PrintPlateChecks(session: session) }
+        .sheet(isPresented: $showingMultiPlateReview) {
+            PrintMultiPlateReview(session: session, onSelectPlate: { plateID in
+                Task {
+                    await session.perform(.init(action: .selectPlate, plateID: plateID))
+                    showingMultiPlateReview = false; stage = .prepare
+                }
+            }, onLocate: { plateID, objectID in
+                Task {
+                    if let failure = session.locatedFailures.first(where: { $0.plateID == plateID && (objectID == nil || $0.objectIDs.contains(objectID!)) }) {
+                        await session.focusOnFailure(failure)
+                    } else {
+                        await session.perform(.init(action: .selectPlate, plateID: plateID))
+                        if let objectID { session.selectedObjectID = objectID }
+                    }
+                    showingMultiPlateReview = false; stage = .prepare
+                    inspector = .model; showingInspector = true; showSettingsRequest += 1
+                }
+            })
+        }
         .sheet(item: $incomingProfile) { review in
             PrintProfileConfirmation(session: session, review: review)
         }
@@ -222,6 +242,9 @@ struct PrintProjectView: View {
                 .accessibilityLabel(text("快捷调整", "Quick adjustments"))
             Menu {
                 checkButton
+                Button(text("多盘复核与排版", "Multi-plate review & layout"), systemImage: "square.stack.3d.up") {
+                    focusedSetting = nil; showingMultiPlateReview = true
+                }.disabled(disabled).accessibilityIdentifier("printing.multiPlateReview")
                 Button(text("切片所有非空盘", "Slice all populated plates"), systemImage: "square.stack.3d.up") {
                     focusedSetting = nil; stage = .prepare; session.slice(allPlates: true)
                 }.disabled(disabled || session.cadSourceNeedsUpdate || session.populatedPlates.count < 2 || invalidLayer)
@@ -333,7 +356,19 @@ struct PrintProjectView: View {
                 }.padding(.horizontal, 8)
                 }
             }.frame(maxHeight: .infinity)
-            Label(text("毫米", "Millimetres"), systemImage: "ruler").font(.caption).foregroundStyle(.secondary).padding(12)
+            Button { showingMultiPlateReview = true } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "checklist")
+                    Text(text("多盘复核", "Review all plates")).font(.caption.weight(.medium))
+                    Spacer(minLength: 0)
+                    let errors = session.plateSummaries.values.reduce(0) { $0 + $1.errorCount }
+                    if errors > 0 {
+                        Text("\(errors)").font(.caption2.bold()).foregroundStyle(.white)
+                            .padding(.horizontal, 6).padding(.vertical, 2).background(.red, in: Capsule())
+                    }
+                }.padding(.horizontal, 12).frame(minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain).disabled(disabled).accessibilityIdentifier("printing.sidebar.multiPlateReview")
+            Label(text("毫米", "Millimetres"), systemImage: "ruler").font(.caption).foregroundStyle(.secondary).padding(.horizontal, 12).padding(.bottom, 8)
         }.frame(maxHeight: .infinity, alignment: .top).background(Color(uiColor: .secondarySystemBackground))
     }
     private var addPlateButton: some View {
@@ -345,17 +380,38 @@ struct PrintProjectView: View {
             Button(text("添加 20 mm 立方体", "Add 20 mm cube"), systemImage: "cube") { Task { await session.addCube() } }
         } label: { Image(systemName: "plus").frame(width: 44, height: 44) }.disabled(disabled).accessibilityIdentifier("printing.addObject")
     }
+    private func plateSubtitle(_ plate: PrintPlateDocument) -> String {
+        let summary = session.plateSummaries[plate.id]
+        let count = summary?.objectCount ?? (session.document.objects ?? []).filter { $0.plateID == plate.id }.count
+        var parts = [text("模型", "Objects") + " \(count)"]
+        if let summary, summary.errorCount > 0 {
+            parts.append(text("阻断问题", "Issues") + " \(summary.errorCount)")
+        } else if let summary, summary.resultIsCurrent, let layers = summary.layerCount {
+            parts.append("\(layers) " + text("层", "layers"))
+            if let seconds = summary.estimatedSeconds {
+                parts.append(Duration.seconds(seconds).formatted(.time(pattern: .hourMinute)))
+            }
+        } else if let summary, summary.warningCount > 0 {
+            parts.append(text("提醒", "Warnings") + " \(summary.warningCount)")
+        }
+        return parts.joined(separator: " · ")
+    }
     private func plateButton(_ plate: PrintPlateDocument, compact: Bool) -> some View {
-        Button { Task { await session.perform(.init(action: .selectPlate, plateID: plate.id)) } } label: {
+        let summary = session.plateSummaries[plate.id]
+        let hasIssue = (summary?.errorCount ?? 0) > 0
+        return Button { Task { await session.perform(.init(action: .selectPlate, plateID: plate.id)) } } label: {
             HStack(spacing: 9) {
-                Image(systemName: "square.3.layers.3d").font(compact ? .body : .title2).foregroundStyle(.secondary)
+                Image(systemName: "square.3.layers.3d").font(compact ? .body : .title2).foregroundStyle(hasIssue ? Color.red : Color.secondary)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(plate.name).font(.subheadline.weight(.medium)).lineLimit(1).truncationMode(.middle)
-                    if !compact { Text(text("模型", "Objects") + " \((session.document.objects ?? []).filter { $0.plateID == plate.id }.count)").font(.caption).foregroundStyle(.secondary) }
+                    if !compact { Text(plateSubtitle(plate)).font(.caption).foregroundStyle(hasIssue ? Color.red : Color.secondary).lineLimit(1) }
                 }
                 if !compact { Spacer(minLength: 0) }
-                if plate.resultAsset != nil {
-                    Image(systemName: "doc.text").foregroundStyle(.secondary)
+                if hasIssue {
+                    Image(systemName: "exclamationmark.octagon.fill").foregroundStyle(.red)
+                        .accessibilityLabel(text("有阻断问题", "Has blocking issues"))
+                } else if plate.resultAsset != nil {
+                    Image(systemName: "doc.text").foregroundStyle(summary?.resultIsCurrent == true ? Color.green : Color.secondary)
                         .accessibilityLabel(text("有切片记录", "Has slice history"))
                 }
             }.padding(.horizontal, 10).frame(minHeight: compact ? 44 : 62)
@@ -368,6 +424,10 @@ struct PrintProjectView: View {
             HStack(spacing: 4) {
                 ForEach(session.plates) { plate in plateButton(plate, compact: true) }
                 addPlateButton
+                Button { showingMultiPlateReview = true } label: {
+                    Image(systemName: "checklist").frame(width: 44, height: 44)
+                }.disabled(disabled).accessibilityLabel(text("多盘复核", "Multi-plate review"))
+                    .accessibilityIdentifier("printing.compact.multiPlateReview")
                 Divider().frame(height: 24)
                 Menu {
                     ForEach(session.objects) { object in Button(object.name) { session.selectedObjectID = object.id; revealInspector(.model) } }
@@ -380,7 +440,9 @@ struct PrintProjectView: View {
         VStack(spacing: 0) {
             Group {
                 if stage == .prepare {
-                    PrintMeshPreview(disk: session.disk, document: session.document, machine: session.machine, selectedObjectID: session.selectedObject?.id, reset: viewReset) { id in session.selectedObjectID = id }
+                    PrintMeshPreview(disk: session.disk, document: session.document, machine: session.plateMachine, selectedObjectID: session.selectedObject?.id,
+                                     issueObjectIDs: Set(session.locatedFailures.filter { $0.plateID == session.document.plateID }.flatMap(\.objectIDs)),
+                                     reset: viewReset) { id in session.selectedObjectID = id }
                 } else if stage == .preview, session.resultIsCurrent, let result = session.result {
                     PrintResultPreview(url: result, machine: session.plateMachine)
                 } else if stage == .export { exportPanel }
@@ -635,6 +697,20 @@ struct PrintProjectView: View {
                     focusedSetting = text("层高", "Layer height") + " · mm"
                 } label: { Label(layerHint, systemImage: "exclamationmark.triangle").lineLimit(2) }
                     .font(.caption).foregroundStyle(.orange).frame(minHeight: 44)
+            } else if !session.locatedFailures.isEmpty {
+                Button {
+                    if let first = session.locatedFailures.first {
+                        Task {
+                            await session.focusOnFailure(first)
+                            stage = .prepare; inspector = .model; showingInspector = true; showSettingsRequest += 1
+                        }
+                    }
+                } label: {
+                    Label(text("定位失败模型", "Locate failed object") + " (\(session.locatedFailures.count))", systemImage: "scope").frame(minHeight: 44)
+                }.font(.caption).foregroundStyle(.red).accessibilityIdentifier("printing.locateFailure")
+                Button { showingMultiPlateReview = true } label: {
+                    Image(systemName: "list.bullet.rectangle").frame(width: 36, height: 44)
+                }.accessibilityLabel(text("打开多盘复核", "Open multi-plate review"))
             } else if session.diagnostic != nil {
                 Button { showingIssue = true } label: {
                     Label(text("查看问题", "Review issue"), systemImage: "exclamationmark.triangle").frame(minHeight: 44)

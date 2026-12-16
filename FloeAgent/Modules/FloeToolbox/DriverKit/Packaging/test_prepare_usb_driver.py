@@ -81,6 +81,28 @@ class USBDriverPackagingTests(unittest.TestCase):
         self.assertFalse(host_deps[1]["link"])
         self.assertTrue(host_deps[1]["codeSign"])
 
+    def test_static_inputs_match_the_reviewed_port_table(self):
+        folder = Path(__file__).resolve().parent
+        subprocess.run([sys.executable, "-B", folder / "build_usb_driver.py", "--check"], check=True)
+        rows = packaging.read_matches(folder / "matches.common.json")
+        expected = set()
+        for vendor, products in packaging.KNOWN_PAIRS.items():
+            for product in products:
+                count = {0x6010: 2, 0x6011: 4, 0xEA70: 2, 0xEA71: 4}.get(product, 1)
+                for port in range(count):
+                    expected.add((vendor, product, 1, port, 255, 255, 255) if vendor == 0x0403
+                                 else (vendor, product, 1, port, 255, 0, 0))
+                    if vendor == 0x1A86:
+                        expected.add((vendor, product, 1, port, 255, 1, 2))
+        fields = ("idVendor", "idProduct", "bConfigurationValue", "bInterfaceNumber",
+                  "bInterfaceClass", "bInterfaceSubClass", "bInterfaceProtocol")
+        self.assertEqual({tuple(row[k] for k in fields) for row in rows}, expected)
+        self.assertEqual(len(rows), 21)
+        self.assertEqual(packaging.MINIMUM_DRIVERKIT, "25.0")
+        driver = plistlib.loads((folder / "Driver.entitlements").read_bytes())
+        self.assertEqual(driver, {"com.apple.developer.driverkit": True,
+            "com.apple.developer.driverkit.transport.usb": [{"idVendor": v} for v in sorted(packaging.KNOWN_PAIRS)]})
+
     def test_unknown_pairs_missing_interfaces_wildcards_booleans_duplicates_and_limits_fail(self):
         invalid = []
         for key, value in [("idVendor", "*"), ("idVendor", True), ("idVendor", 0xFFFF),

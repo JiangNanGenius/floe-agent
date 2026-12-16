@@ -806,7 +806,7 @@ jobs:
           python3 scripts/test_remote_task_cancel.py
           python3 scripts/test_remote_shell.py
           test -z "$(find Sources/FloeExecution/Resources/RemoteAgent -name '*.pyc' -print -quit)"
-          scripts/package_remote_agent.sh release-assets 1.4.3
+          scripts/package_remote_agent.sh release-assets
 
       - name: Build unsigned device application
         run: |
@@ -2336,6 +2336,9 @@ jobs:
           fi
           test "$(shasum -a 256 "$RUNNER_TEMP/local-input/local-device.zip" | cut -d ' ' -f1)" = "$EXPECTED_TRANSPORT_SHA256"
           ditto -x -k "$RUNNER_TEMP/local-input/local-device.zip" "$RUNNER_TEMP/FloeUnsignedPayload"
+          if test -f FloeAgent/scripts/verify_driver_transport.py; then
+            python3 -B FloeAgent/scripts/verify_driver_transport.py --transport "$RUNNER_TEMP/FloeUnsignedPayload"
+          fi
           python3 - <<'CHECK'
           import json, os, pathlib, plistlib
           root = pathlib.Path(os.environ['RUNNER_TEMP']) / 'FloeUnsignedPayload'

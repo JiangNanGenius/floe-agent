@@ -44,7 +44,7 @@ nonisolated struct PrinterDestination: Codable, Sendable, Identifiable, Equatabl
     }
 }
 
-nonisolated struct PrinterReceipt: Codable, Identifiable, Sendable {
+nonisolated struct PrinterReceipt: Codable, Identifiable, Sendable, Equatable {
     enum Phase: String, Codable, Sendable {
         case sending, absent, notSent, uncertain, received, printing, paused, finished, failed, cancelled, other, unknown
         var terminal: Bool { self == .absent || self == .notSent || self == .finished || self == .failed || self == .cancelled }
@@ -62,6 +62,67 @@ nonisolated struct PrinterReceipt: Codable, Identifiable, Sendable {
     var lastUpdate: Date?
     var observedRunning = false
     var filename: String { "Floe-" + id.uuidString.lowercased() + ".gcode" }
+}
+
+/// One read-only snapshot of the job currently selected on a printer.
+nonisolated struct PrinterLiveStatus: Sendable, Equatable {
+    let filename: String?
+    let state: String
+    let fraction: Double?
+}
+
+nonisolated struct PrintPlateDeliverySummary: Sendable, Equatable {
+    let plateID: UUID
+    let latest: PrinterReceipt?
+    let latestMatchesCurrentSlice: Bool
+    let activeCount: Int
+    let totalCount: Int
+}
+
+/// Pure receipt recovery and per-plate matching, independent of UIKit,
+/// Keychain or network access. Interrupted uploads are never treated as
+/// delivered, and matching a plate never authorizes sending or starting a job.
+nonisolated enum PrintDeliveryRecovery {
+    static func restoredJobs(_ jobs: [PrinterReceipt]) -> [PrinterReceipt] {
+        jobs.map { job in
+            guard job.phase == .sending else { return job }
+            var copy = job; copy.phase = .uncertain; return copy
+        }
+    }
+
+    static func summarize(plateID: UUID, plateResultAsset: String?, receipts: [PrinterReceipt]) -> PrintPlateDeliverySummary {
+        let mine = receipts.filter { $0.plate == plateID }.sorted { $0.created > $1.created }
+        let digest = plateResultAsset.flatMap { $0.split(separator: ".").first }.map(String.init)
+        let latest = mine.first
+        let matches = latest != nil && digest != nil && latest?.digest == digest
+        return PrintPlateDeliverySummary(plateID: plateID, latest: latest, latestMatchesCurrentSlice: matches,
+                                         activeCount: mine.filter { !$0.phase.terminal }.count, totalCount: mine.count)
+    }
+
+    /// Applies one shared printer snapshot to one receipt. Only an exact
+    /// filename match may adopt the snapshot's state, progress or completion;
+    /// other plates never inherit another file's finished state or fraction.
+    static func reconcile(_ job: PrinterReceipt, with live: PrinterLiveStatus,
+                          kind: PrinterDestination.Kind, at date: Date = Date()) -> PrinterReceipt {
+        var result = job
+        result.lastUpdate = date
+        result.fraction = nil
+        guard live.filename == job.filename else {
+            result.phase = job.observedRunning ? .unknown : ((live.filename ?? "").isEmpty ? .received : .other)
+            return result
+        }
+        result.fraction = live.fraction.flatMap { $0.isFinite && (0...1).contains($0) ? $0 : nil }
+        switch live.state.lowercased() {
+        case "printing", "starting", "resuming", "finishing": result.phase = .printing; result.observedRunning = true
+        case "paused", "pausing": result.phase = .paused; result.observedRunning = true
+        case "complete", "completed": result.phase = .finished
+        case "error", "failed": result.phase = .failed
+        case "cancelled", "canceled": result.phase = .cancelled
+        case "operational" where kind == .octoPrint && job.observedRunning && result.fraction == 1: result.phase = .finished
+        default: result.phase = job.observedRunning ? .unknown : .received
+        }
+        return result
+    }
 }
 
 private nonisolated final class PrinterRequest: NSObject, URLSessionDataDelegate, @unchecked Sendable {
@@ -233,52 +294,46 @@ nonisolated struct PrinterTransport: Sendable {
         try append("\r\n--\(boundary)--\r\n")
     }
 
-    func status(_ job: PrinterReceipt) async throws -> PrinterReceipt {
-        guard printer.id == job.printer else { throw PrinterIssue.stale }
-        if job.phase.terminal { return job }
-        var result = job
-        result.lastUpdate = Date()
+    /// Fetches the printer's currently selected job once. Callers tracking
+    /// several plates on one printer share this snapshot across all of them.
+    func liveStatus() async throws -> PrinterLiveStatus {
+        switch printer.kind {
+        case .moonraker:
+            let reply = try await request("/printer/objects/query?print_stats&virtual_sdcard")
+            guard let root = reply["result"] as? Object, let status = root["status"] as? Object,
+                  let stats = status["print_stats"] as? Object, let state = stats["state"] as? String else { throw PrinterIssue.malformed }
+            return PrinterLiveStatus(filename: stats["filename"] as? String, state: state,
+                                     fraction: (status["virtual_sdcard"] as? Object)?["progress"] as? Double)
+        case .octoPrint:
+            let reply = try await request("/api/job")
+            guard let state = reply["state"] as? String else { throw PrinterIssue.malformed }
+            let file = (reply["job"] as? Object)?["file"] as? Object
+            let name = file?["origin"] as? String == "local" ? file?["path"] as? String : nil
+            return PrinterLiveStatus(filename: name, state: state,
+                                     fraction: ((reply["progress"] as? Object)?["completion"] as? Double).map { $0 / 100 })
+        }
+    }
+
+    /// Reconciles one receipt against an already fetched snapshot, verifying
+    /// this receipt's own remote file size without re-querying the live job.
+    func reconcile(_ job: PrinterReceipt, with live: PrinterLiveStatus) async throws -> PrinterReceipt {
+        guard printer.id == job.printer, !job.phase.terminal else { throw PrinterIssue.stale }
         do {
             guard try await remoteSize(job) == job.byteCount else { throw PrinterIssue.conflict }
         } catch PrinterIssue.notFound where !job.observedRunning {
             // A missing status endpoint or a lost connection cannot confirm absence.
             try await check()
-            result.phase = .absent
-            result.fraction = nil
+            var result = job
+            result.lastUpdate = Date(); result.phase = .absent; result.fraction = nil
             return result
         }
-        let name: String?, state: String, fraction: Double?
-        switch printer.kind {
-        case .moonraker:
-            let reply = try await request("/printer/objects/query?print_stats&virtual_sdcard")
-            guard let root = reply["result"] as? Object, let status = root["status"] as? Object,
-                  let stats = status["print_stats"] as? Object, let value = stats["state"] as? String else { throw PrinterIssue.malformed }
-            state = value
-            name = stats["filename"] as? String
-            fraction = (status["virtual_sdcard"] as? Object)?["progress"] as? Double
-        case .octoPrint:
-            let reply = try await request("/api/job")
-            guard let value = reply["state"] as? String else { throw PrinterIssue.malformed }
-            state = value
-            let file = (reply["job"] as? Object)?["file"] as? Object
-            name = file?["origin"] as? String == "local" ? file?["path"] as? String : nil
-            fraction = ((reply["progress"] as? Object)?["completion"] as? Double).map { $0 / 100 }
-        }
-        result.fraction = nil
-        guard name == job.filename else {
-            result.phase = job.observedRunning ? .unknown : ((name ?? "").isEmpty ? .received : .other)
-            return result
-        }
-        result.fraction = fraction.flatMap { $0.isFinite && (0...1).contains($0) ? $0 : nil }
-        switch state.lowercased() {
-        case "printing", "starting", "resuming", "finishing": result.phase = .printing; result.observedRunning = true
-        case "paused", "pausing": result.phase = .paused; result.observedRunning = true
-        case "complete", "completed": result.phase = .finished
-        case "error", "failed": result.phase = .failed
-        case "cancelled", "canceled": result.phase = .cancelled
-        case "operational" where printer.kind == .octoPrint && job.observedRunning && result.fraction == 1: result.phase = .finished
-        default: result.phase = job.observedRunning ? .unknown : .received
-        }
-        return result
+        return PrintDeliveryRecovery.reconcile(job, with: live, kind: printer.kind)
+    }
+
+    func status(_ job: PrinterReceipt) async throws -> PrinterReceipt {
+        guard printer.id == job.printer else { throw PrinterIssue.stale }
+        if job.phase.terminal { return job }
+        let live = try await liveStatus()
+        return try await reconcile(job, with: live)
     }
 }

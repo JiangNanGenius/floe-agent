@@ -6,11 +6,12 @@ import { gisNativeSnapshot, registerGISUI } from './native.js';
 import { createGIS, normalizeGIS, registerModelCommands, field } from './model.js';
 import { registerFormats } from './formats.js';
 import { registerAnalysis } from './analysis.js';
+import { registerThematic } from './thematic.js';
 import { GISView, registerViewCommands, makeMapSVG, paperSize } from './view.js';
 import { installGISReadOnlyRenderPolicy } from './readonly.js';
 let view;
 export const engine=new EditorEngine({kind:'gis',title:t('地理信息','GIS'),create:createGIS,normalize:normalizeGIS,nativeSnapshot:gisNativeSnapshot,nativeChromeChanged:async e=>{if(view)await view.render();},render:async e=>{view??=new GISView(e);const hint=e.gisRenderHint;e.gisRenderHint=null;if(e.nativeChrome&&['selection','canvas','table'].includes(hint)){if(hint==='selection')view.refreshSelection();return;}await view.render();}});
-registerModelCommands(engine);registerFormats(engine);registerAnalysis(engine);registerViewCommands(engine);registerGISUI(engine,()=>view);
+registerModelCommands(engine);registerFormats(engine);registerAnalysis(engine);registerThematic(engine);registerViewCommands(engine);registerGISUI(engine,()=>view);
 // Pure reads (access=read, sideEffecting!=true) must not rebuild the map or
 // let captureView replace the requested viewport/liveView. Explicit selection,
 // bookmark navigation and gis.ui.* stay side-effecting and still redraw.

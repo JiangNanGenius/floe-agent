@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: MPL-2.0
+import XCTest
+import UIKit
+
+@MainActor
+final class Studio19GameUITests: XCTestCase {
+    func testGameAssistantAndNestedIDEFromExplorer() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN", "-ui-testing",
+                               "-ui-testing-ipad", "--ui-test-skip-onboarding", "--ui-test-batch-fixture", "--ui-test-ide-fixture"]
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        defer { app.terminate() }
+        func tap(_ element: XCUIElement, timeout: TimeInterval = 20) {
+            XCTAssertTrue(element.waitForExistence(timeout: timeout), "Missing \(element)")
+            element.tap()
+        }
+        tap(app.buttons["sidebar.settings"])
+        let section = app.staticTexts["settings.section.files"].firstMatch
+        for _ in 0..<8 {
+            if section.exists && section.isHittable { break }
+            let anchor = app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH %@", "settings.section."))
+                .allElementsBoundByIndex.first(where: { $0.isHittable })
+            (anchor ?? app).swipeUp()
+        }
+        tap(section)
+        tap(app.buttons["settings.files.manage"])
+        let workspace = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "files.workspace.", "批量选择测试"
+        )).firstMatch
+        if !workspace.exists {
+            let search = app.searchFields["搜索工作区或聊天"]
+            tap(search)
+            search.typeText("批量选择测试\n")
+        }
+        tap(workspace)
+        tap(app.staticTexts["IDE验收.txt"].firstMatch)
+        tap(app.buttons["file.preview.openIDE"])
+        XCTAssertTrue(app.textViews["workspace.ide.nativeEditor"].waitForExistence(timeout: 30))
+        tap(app.buttons["workspace.ide.newProject"])
+        tap(app.descendants(matching: .any).matching(identifier: "studio.project.kind").firstMatch)
+        let option = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "游戏")).firstMatch
+        tap(option)
+        let name = "Game-" + UUID().uuidString.prefix(7)
+        let field = app.textFields["studio.project.name"]
+        tap(field)
+        field.typeText(name)
+        tap(app.buttons["studio.project.add"])
+        tap(app.buttons["game.overview.ide"])
+        tap(app.buttons["workspace.ide.close"].firstMatch)
+        tap(app.buttons["game.overview.aiModify"])
+        let assistant = app.descendants(matching: .any).matching(identifier: "studio.assistant.content").firstMatch
+        XCTAssertTrue(assistant.waitForExistence(timeout: 25))
+        tap(app.buttons["studio.assistant.close"])
+        tap(app.buttons["game.project.done"])
+        XCTAssertTrue(app.buttons["studio.project.open"].waitForExistence(timeout: 30))
+        tap(app.buttons["workspace.ide.tab.close"].firstMatch)
+        tap(app.buttons["fileTree.row." + name + ".floework"])
+        XCTAssertTrue(app.buttons["game.overview.ide"].waitForExistence(timeout: 30))
+        tap(app.buttons["game.project.done"])
+        tap(app.buttons["studio.project.assistant"])
+        XCTAssertTrue(assistant.waitForExistence(timeout: 25))
+        tap(app.buttons["studio.assistant.close"])
+        tap(app.buttons["game.project.done"])
+    }
+}

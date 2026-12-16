@@ -68,8 +68,19 @@ public struct LaTeXDiagnostic: Codable, Hashable, Sendable, Identifiable {
     public var message: String
     public var path: String?
     public var line: Int?
-    public init(severity: Severity, message: String, path: String? = nil, line: Int? = nil) {
-        id=UUID();self.severity=severity;self.message=message;self.path=path;self.line=line
+    public var column: Int?
+    public init(severity: Severity, message: String, path: String? = nil, line: Int? = nil, column: Int? = nil) {
+        id=UUID();self.severity=severity;self.message=message;self.path=path;self.line=line;self.column=column
+    }
+    private enum CodingKeys: String, CodingKey { case id, severity, message, path, line, column }
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        severity = try values.decode(Severity.self, forKey: .severity)
+        message = try values.decode(String.self, forKey: .message)
+        path = try values.decodeIfPresent(String.self, forKey: .path)
+        line = try values.decodeIfPresent(Int.self, forKey: .line)
+        column = try values.decodeIfPresent(Int.self, forKey: .column)
     }
 }
 public struct LaTeXBuildRecord: Codable, Sendable, Identifiable {

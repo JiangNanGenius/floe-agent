@@ -285,14 +285,15 @@ struct FontDesignEditorView: View {
     @EnvironmentObject private var environment: AppEnvironment
     @Bindable var session: FontDesignSession
     @State private var showsOutputs = false
+    @State private var showsGlyphCoverage = false
     var body: some View {
         VStack(spacing: 0) {
             FontEditorView(controller: session.controller, onClose: { session.close() }).disabled(session.isBusy)
             Divider()
             VStack(alignment: .leading, spacing: 8) {
                 ViewThatFits(in: .horizontal) {
-                    HStack { familyField; formatPicker; installButton; refreshButton; outputButton }
-                    VStack(alignment: .leading) { familyField; HStack { formatPicker; installButton; refreshButton; Spacer(); outputButton } }
+                    HStack { familyField; formatPicker; installButton; glyphCoverageButton; refreshButton; outputButton }
+                    VStack(alignment: .leading) { familyField; HStack { formatPicker; installButton; glyphCoverageButton; refreshButton; Spacer(); outputButton } }
                 }
                 HStack {
                     if session.isBusy { ProgressView().controlSize(.small) }
@@ -309,6 +310,7 @@ struct FontDesignEditorView: View {
                 }
             }
             .sheet(item: $session.assistantRoute, onDismiss: { session.refreshOriginal() }) { route in FontDesignAssistantView(conversationID: route.id) }
+            .sheet(isPresented: $showsGlyphCoverage) { FontGlyphCoverageView(session: session) }
             .sheet(isPresented: $showsOutputs) {
                 NavigationStack {
                     List {
@@ -342,6 +344,12 @@ struct FontDesignEditorView: View {
         Button(FontDesignText.t("编译并安装编辑版本", "Compile & install edited version")) { session.compileAndInstall() }
             .buttonStyle(.borderedProminent).disabled(session.isBusy || session.controller.isWorking || !session.controller.isReady)
             .accessibilityIdentifier("fontDesign.compileInstall")
+    }
+    private var glyphCoverageButton: some View {
+        Button { showsGlyphCoverage = true } label: { Image(systemName: "text.magnifyingglass") }
+            .disabled(session.isBusy || session.controller.isWorking || !session.controller.isReady)
+            .accessibilityLabel(FontDesignText.t("字形批量检查与缺字预览", "Bulk glyph check & missing preview"))
+            .accessibilityIdentifier("fontDesign.glyphCoverage")
     }
     private var refreshButton: some View {
         Button { session.refreshOriginal() } label: { Image(systemName: "arrow.clockwise") }

@@ -31,6 +31,11 @@ struct FileTreeView: View {
     @State private var newFolderParent = ""
     @State private var newFolderName = ""
     @State private var showingProfessional = false
+    @State private var studioAssistantPath: String?
+    @State private var studioDetails = false
+    private var studioAssistantBinding: Binding<Bool> {
+        Binding(get: { studioAssistantPath != nil }, set: { if !$0 { studioAssistantPath = nil } })
+    }
     @State private var studioParent = ""
     @State private var showingNewCAD = false
     @State private var newCADParent = ""
@@ -69,6 +74,12 @@ struct FileTreeView: View {
 
     var body: some View {
         fileTreeWithDestructiveAlerts
+            .sheet(isPresented: studioAssistantBinding) {
+                if let path = studioAssistantPath, let format = ProfessionalFormat(path: path) {
+                    WorkspaceProfessionalView(path: path, format: format, center: workspaceContext,
+                                              autoOpen: !studioDetails, requestAssistant: !studioDetails, showProjectDetails: studioDetails)
+                }
+            }
             .sheet(isPresented: $showingProfessional) {
                 WorkspaceProfessionalComposer(center: workspaceContext, parent: studioParent) { path in
                     Task { await viewModel.loadRoot(); onSelectFile(path) }
@@ -305,7 +316,7 @@ struct FileTreeView: View {
                     .foregroundStyle(selection.contains(node.relativePath) ? Color.accentColor : .secondary)
             }
             FileTreeRow(
-                node: node,
+                node: node, scope: scope,
                 depth: depth,
                 isExpanded: viewModel.expandedDirectoryPaths.contains(node.relativePath)
             ) {
@@ -314,6 +325,9 @@ struct FileTreeView: View {
                 } else if node.isBrowsableDirectory {
                     Task { await viewModel.toggleDirectory(node) }
                 } else { onSelectFile(node.relativePath) }
+            }
+            if let session = workspaceContext.studioSessions[node.relativePath] {
+                StudioFileWarning(session: session)
             }
             Menu { rowMenu(for: node, scope: scope) } label: {
                 Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(.rect)
@@ -333,6 +347,39 @@ struct FileTreeView: View {
             Text(IDELanguageRunText.t("此处暂不支持移动或删除。", "Moving or deleting is not available here yet."))
         } else {
         if !deletionOnly {
+        if let format = ProfessionalFormat(path: node.relativePath), !node.isBrowsableDirectory {
+            Button(IDELanguageRunText.t("打开编辑器", "Open Editor"), systemImage: "square.and.pencil") {
+                onSelectFile(node.relativePath)
+            }
+            if format != .building {
+                Button(IDELanguageRunText.t("打开作品助手", "Open Assistant"), systemImage: "sparkles") {
+                    studioDetails = false
+                    studioAssistantPath = node.relativePath
+                }
+                Button(IDELanguageRunText.t("版本、资源与导出", "Versions, Resources & Export"), systemImage: "doc.badge.clock") {
+                    studioDetails = true
+                    studioAssistantPath = node.relativePath
+                }
+                if let scope, !workspaceContext.isNetworkWorkspacePath(node.relativePath),
+                   !workspaceContext.isCloudWorkspacePath(node.relativePath) {
+                    Button(IDELanguageRunText.t("复制工程", "Duplicate Project"), systemImage: "plus.square.on.square") {
+                        Task {
+                            do {
+                                if let session = workspaceContext.studioSessions[node.relativePath] {
+                                    await session.flush()
+                                    guard session.state == .saved else { throw StudioSyncError.conflict }
+                                }
+                                try scope.validate(workspaceContext)
+                                let stem = (node.relativePath as NSString).deletingPathExtension
+                                let copy = stem + "-" + UUID().uuidString.prefix(6) + "." + format.rawValue
+                                try workspaceContext.copy(from: node.relativePath, to: copy)
+                                await viewModel.loadRoot()
+                            } catch { operationError = error.localizedDescription }
+                        }
+                    }
+                }
+            }
+        }
         if node.isBrowsableDirectory {
             professionalButton(parent: node.relativePath)
             Button {
@@ -715,6 +762,7 @@ struct FileTreeView: View {
 /// selects it.
 private struct FileTreeRow: View {
     let node: FileTreeNode
+    let scope: WorkspaceFileActionScope?
     let depth: Int
     let isExpanded: Bool
     let onTap: () -> Void
@@ -730,10 +778,14 @@ private struct FileTreeRow: View {
                 } else {
                     Color.clear.frame(width: 12, height: 1)
                 }
-                Image(systemName: ProfessionalFormat(path: node.name)?.kind?.systemImage ?? (node.isWorkspaceVideoPackage ? "film" : node.isCADDocumentPackage ? "cube.transparent" : node.isDirectory
-                    ? (isExpanded ? "folder.fill" : "folder")
-                    : "doc.text"))
-                    .foregroundStyle(node.isDirectory ? FloeTheme.primary : Color.secondary)
+                if let format = ProfessionalFormat(path: node.name) {
+                    StudioFileBadge(path: node.relativePath, scope: scope, format: format)
+                } else {
+                    Image(systemName: node.isWorkspaceVideoPackage ? "film" : node.isCADDocumentPackage ? "cube.transparent" : node.isDirectory
+                        ? (isExpanded ? "folder.fill" : "folder")
+                        : "doc.text")
+                        .foregroundStyle(node.isDirectory ? FloeTheme.primary : Color.secondary)
+                }
                 Text(node.name)
                     .font(FloeTheme.Typography.body)
                     .lineLimit(1)

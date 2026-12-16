@@ -231,6 +231,15 @@ public struct CanvasStrings: Sendable {
         case pdfPageRangeCaption
         case contentTruncated
         case editorProjectMissing
+        // Cross-page locator & assets
+        case searchOtherPages
+        case sidebarAssets
+        case assetPagesCount
+        case assetConflict
+        case assetUnresolved
+        case assetKindMedia, assetKindPDF, assetKindFormula, assetKindInk, assetKindFlow
+        case locateInCanvas
+        case toolbarExportScoped
     }
 
     private struct KeyTable: Sendable {
@@ -408,6 +417,18 @@ public struct CanvasStrings: Sendable {
             .pdfPageRangeCaption: "Pages %d–%d",
             .contentTruncated: "More…",
             .editorProjectMissing: "Project unavailable",
+            .searchOtherPages: "Regions, Scenes & Other Pages",
+            .sidebarAssets: "Assets",
+            .assetPagesCount: "%d page(s)",
+            .assetConflict: "Conflicting asset metadata across pages",
+            .assetUnresolved: "Asset bytes unavailable",
+            .assetKindMedia: "Media",
+            .assetKindPDF: "PDF",
+            .assetKindFormula: "Formula preview",
+            .assetKindInk: "Ink data",
+            .assetKindFlow: "Flow value",
+            .locateInCanvas: "Locate on canvas",
+            .toolbarExportScoped: "Export Region or Selection…",
         ])
         static let simplifiedChinese = KeyTable(values: [
             .canvasTitleUntitled: "未命名画布",
@@ -582,6 +603,18 @@ public struct CanvasStrings: Sendable {
             .pdfPageRangeCaption: "第 %d–%d 页",
             .contentTruncated: "更多…",
             .editorProjectMissing: "项目不可用",
+            .searchOtherPages: "区域、场景与其他页面",
+            .sidebarAssets: "资源",
+            .assetPagesCount: "%d 个页面",
+            .assetConflict: "跨页资产信息不一致",
+            .assetUnresolved: "资产内容不可用",
+            .assetKindMedia: "媒体",
+            .assetKindPDF: "PDF 文档",
+            .assetKindFormula: "公式预览",
+            .assetKindInk: "笔迹数据",
+            .assetKindFlow: "流程值",
+            .locateInCanvas: "在画布中定位",
+            .toolbarExportScoped: "导出区域或选区…",
         ])
     }
 }

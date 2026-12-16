@@ -2127,6 +2127,7 @@ final class AppEnvironment: ObservableObject {
         registerCanvasAgentTools(environment: self)
         MediaV2ProviderAdapter.install(environment: self)
         registerStudioAgentTools(environment: self)
+        registerStudioPDFTools(environment: self)
         registerChemistryAgentTools(environment: self)
         registerChemistryEnvironmentTool(environment: self)
         registerCreativeCanvasAgentTools(environment: self)

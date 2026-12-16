@@ -17,7 +17,7 @@ import subprocess
 DRIVER_ID = "org.floeagent.ios.FloeUSBSerialDriver"
 SERVICE = "FloeUSBSerialDriver"
 USER_CLIENT = "FloeUSBSerialUserClient"
-MINIMUM_DRIVERKIT = "27.0"  # The existing object-qualified baseline, not iOS 26 proof.
+MINIMUM_DRIVERKIT = "25.0"  # SDK 27.2. Inspect the linked DriverKit load command, not the host version.
 WIRE_VERSION = 1
 
 # Candidate VID/PIDs already in USBSerialChipPlans.candidate. These are not

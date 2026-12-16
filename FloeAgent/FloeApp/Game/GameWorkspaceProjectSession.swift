@@ -25,7 +25,12 @@ final class GameWorkspaceProjectSession {
     let revisions: GameWorkspaceRevisionTracker
     let support: URL
     let selection: GameProjectSelectionCoordinator
-    private(set) var project: GameStoredProject
+    private(set) var project: GameStoredProject {
+        didSet {
+            guard project.revision != oldValue.revision, case .space(let id) = project.owner else { return }
+            NotificationCenter.default.post(name: Notification.Name("FloeStudioWorkCommitted"), object: id)
+        }
+    }
     private(set) var selectionSnapshot: GameProjectSelectionSnapshot? {
         didSet { if selectionSnapshot != nil { recognitionIssue = nil } }
     }

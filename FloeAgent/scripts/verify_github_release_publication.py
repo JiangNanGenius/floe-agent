@@ -225,6 +225,7 @@ def audit_staged_ipa(staged_dir: Path, expect: dict) -> dict:
     device_binary = verify_device_executable(staged_ipa, local_plist,
                                              local_fields['appRoot'])
     return {'sha256': local_fields['sha256'], 'bytes': local_fields['bytes'],
+            **({'usbSerialDriver': local_fields['usbSerialDriver']} if 'usbSerialDriver' in local_fields else {}),
             'appRoot': local_fields['appRoot'],
             'minimumOSVersion': local_plist.get('MinimumOSVersion'),
             'deviceBinary': device_binary}

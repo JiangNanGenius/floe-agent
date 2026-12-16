@@ -172,6 +172,21 @@ actor DeviceFontStore {
         return FontDesignManagedSource(record: try inspect(url: url), data: data)
     }
 
+    /// Verified read-only bytes for glyph coverage checks. Re-hashes the
+    /// managed file so a damaged font never produces a misleading coverage
+    /// report or reaches CoreText unchecked.
+    func fontData(id: String) throws -> (record: ManagedFontRecord, data: Data) {
+        guard id.count == 64, id.allSatisfy({ $0.isHexDigit }),
+              let url = fontFiles().first(where: { $0.deletingPathExtension().lastPathComponent == id }) else { throw DeviceFontError.notFound }
+        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard values.isRegularFile == true, values.isSymbolicLink != true,
+              let size = values.fileSize, size <= Self.maximumFontBytes,
+              url.resolvingSymlinksInPath().deletingLastPathComponent() == rootURL.standardizedFileURL.resolvingSymlinksInPath() else { throw DeviceFontError.invalidFont }
+        let data = try Data(contentsOf: url, options: [.mappedIfSafe])
+        guard data.count <= Self.maximumFontBytes, FloeDigest.sha256Hex(data) == id else { throw DeviceFontError.invalidFont }
+        return (try inspect(url: url), data)
+    }
+
     /// Installs a separately named design version. Name conflicts, including
     /// system/bundled fonts, are rejected; this never replaces another URL.
     func importDesignedFont(from sourceURL: URL) throws -> ManagedFontRecord {

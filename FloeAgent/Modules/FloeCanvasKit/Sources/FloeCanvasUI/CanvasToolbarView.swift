@@ -246,6 +246,13 @@ public struct CanvasToolbarView: View {
                 arrange(.vertical)
             }
             .disabled(store.selection.count < 2)
+            if let presentScopedExport = store.services.presentScopedExport {
+                Divider()
+                Button(strings[.toolbarExportScoped]) {
+                    presentScopedExport(store)
+                }
+                .accessibilityIdentifier("floe.canvas.toolbar.exportScoped")
+            }
         } label: {
             Label(strings[.toolbarArrange], systemImage: "rectangle.3.group")
         }

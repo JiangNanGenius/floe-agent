@@ -11,6 +11,7 @@ struct BiologyEditorSurface: View {
     var onAssistant: (() -> Void)?
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var showingSearch = false
+    @State private var showingOrganization = false
     private var assistantPresenter: (@MainActor (BiologyAIContext) async throws -> Void)? {
         guard let action = onAssistant else { return nil }
         return { context in
@@ -63,17 +64,25 @@ struct BiologyEditorSurface: View {
             }
         }
         .toolbar {
-            if horizontalSizeClass != .compact {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { showingSearch = true } label: {
-                        Image(systemName: "magnifyingglass").frame(minWidth: 44, minHeight: 44)
+            ToolbarItem(placement: .topBarTrailing) {
+                HStack(spacing: 4) {
+                    if horizontalSizeClass != .compact {
+                        Button { showingSearch = true } label: {
+                            Image(systemName: "magnifyingglass").frame(minWidth: 44, minHeight: 44)
+                        }
+                        .accessibilityLabel(IDELanguageRunText.t("搜索资料", "Search reference"))
+                        .accessibilityIdentifier("biology.referenceSearch.open")
                     }
-                    .accessibilityLabel(IDELanguageRunText.t("搜索资料", "Search reference"))
-                    .accessibilityIdentifier("biology.referenceSearch.open")
+                    Button { showingOrganization = true } label: {
+                        Image(systemName: "folder.badge.gearshape").frame(minWidth: 44, minHeight: 44)
+                    }
+                    .accessibilityLabel(IDELanguageRunText.t("文件、注释与溯源", "Files, annotations & provenance"))
+                    .accessibilityIdentifier("biology.organization.open")
                 }
             }
         }
         .sheet(isPresented: $showingSearch) { BiologyReferenceSearchSheet(session: session) }
+        .sheet(isPresented: $showingOrganization) { BiologyFilesAndProvenanceSheet(session: session) }
         .accessibilityIdentifier("biology.personalEditor")
         .task { await session.prepareExecutionLocation() }
     }

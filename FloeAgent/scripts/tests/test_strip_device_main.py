@@ -80,7 +80,7 @@ class DeviceMainStripTests(unittest.TestCase):
         repo = self.root / "repo"
         scripts = repo / "FloeAgent/scripts"
         scripts.mkdir(parents=True)
-        for name in ("package_local_device", "strip_device_main", "prepare_app_store_bundle",
+        for name in ("package_local_device", "verify_driver_transport", "strip_device_main", "prepare_app_store_bundle",
                      "normalize_simulator_runpaths", "verify_github_release_publication", "verify_direct_unsigned_artifact"):
             shutil.copyfile(SCRIPTS / (name + ".py"), scripts / (name + ".py"))
         (repo / "Local/Artifacts").mkdir(parents=True, exist_ok=True)

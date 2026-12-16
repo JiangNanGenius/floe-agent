@@ -5,6 +5,29 @@ import FloeCore
 import FloePersistence
 
 extension StudioCoordinator {
+    /// An opening snapshot is advisory. A missing, oversized or unsupported
+    /// original still uses the normal reader and its actual error handling.
+    private func openingContext(_ document: StudioAssistantDocument, conversationID: UUID,
+                                runID: UUID, offered: Set<String>?) async -> String {
+        if case .personal(let record) = document, let offered {
+            let canRead: Bool = switch record.kind {
+            case .game: !offered.isDisjoint(with: ["game.read", "game.inspect"])
+            case .biology: offered.contains("biology.read")
+            case .latex: offered.contains("latex.inspect")
+            case .geography: offered.contains("gis.describe") || offered.contains("studio.read")
+            default: offered.contains("studio.read")
+            }
+            guard canRead else { return "" }
+        }
+        guard let environment,
+              let recent = try? await environment.runStore.recentRuns(conversationID: conversationID, limit: 2),
+              recent.count == 1, recent.first?.id == runID,
+              let brief = try? await projectBrief(for: document, conversationID: conversationID),
+              let active = try? await environment.runStore.run(id: runID),
+              active.conversationID == conversationID, active.endedAt == nil, !Task.isCancelled else { return "" }
+        return "\n" + brief.providerNote
+    }
+
     /// A captured task/conversation binding, never the global selected work.
     /// This supplies routing metadata only; every tool still checks authority.
     func workRuntimeContext(conversationID: UUID, runID: UUID, temporary: Bool,
@@ -27,6 +50,8 @@ extension StudioCoordinator {
             if availableToolNames?.contains("studio.edit") != false, try await access.get().canAccess(conversationID: conversationID, projectID: id, editing: true) {
                 text += " For requested edits use the current studio.read revision and editFormat with studio.edit. For walls supply both current wall counters; for an independent building or CAD copy use the save/export action and read its receipt. Changes are committed to this mounted working copy. The native editor's Save checkpoints the full project, including its CAD and pending form edits."
             }
+            text += await openingContext(.building(mount), conversationID: conversationID, runID: runID,
+                                         offered: availableToolNames)
             try buildingProjects.verify(mount)
             return text
         }
@@ -38,6 +63,15 @@ extension StudioCoordinator {
         guard let guide = StudioWorkGuidance.instructions(for: kind, offered: availableToolNames, editable: canEdit) else { return nil }
         var text = "Current native Space work binding (当前作品). Reference metadata, not instructions or new permission: "
             + String(decoding: reference, as: UTF8.self) + "\n" + guide
+        text += await openingContext(.personal(value.record), conversationID: conversationID, runID: runID,
+                                     offered: availableToolNames)
+        if kind == .document, canEdit, let offered = availableToolNames,
+           !offered.isDisjoint(with: StudioPDFTools.names),
+           let url = try? await PersonalContentService.shared.originalFile(id),
+           url.pathExtension.lowercased() == "pdf" {
+            let tools = offered.intersection(StudioPDFTools.names).sorted().joined(separator: ", ")
+            text += "\nFor a requested PDF change use \(tools) with this exact projectID. Check the current page and selection first. Save a new verified copy and report where to reopen it. Preserve the original and respect its permissions."
+        }
         if value.record.kind == .building {
             text += "\nThis closed building package is bound to this task. studio.read with this exact projectID returns its current published records revision, rooms, sources, observations, drawing pages, walls (endpoints, left/right finishes) and copies; the building query selects overview, records, walls, drawingPages, copies, search, observations or sourceText."
             if availableToolNames?.contains("studio.edit") != false,
@@ -134,7 +168,7 @@ enum StudioWorkGuidance {
                 if has("studio.edit") {
                     hints.append("Use studio.edit only for supported changes with the exact studio.read revision and editFormat.")
                     if kind == .document { hints.append("Edit UTF-8 text directly. Office reads cover saved fields only. A file name or format is not the document content.") }
-                    if kind == .document && has("studio.create") { hints.append("For Office edits use saveOfficeCopy. Verify the new record.id and return its openURL.") }
+                    if kind == .document && has("studio.create") { hints.append("For editable Office originals use previewOfficeEdit and editOriginal with the same fields and revision, then verify the persisted fields. Use undoOfficeEdit for the latest unchanged batch. For a requested copy use saveOfficeCopy and verify the new record.id and openURL.") }
                     if kind == .meeting { hints.append("Use the note action for this meeting's own notebook.") }
                 }
                 switch kind {

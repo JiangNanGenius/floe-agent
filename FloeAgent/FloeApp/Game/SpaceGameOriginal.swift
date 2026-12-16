@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #if canImport(UIKit)
 import Foundation
+import Darwin
 import FloeGameCore
 
 /// The library resolves the containing directory and record first. This small
@@ -54,6 +55,54 @@ struct SpaceGameOriginal: Codable, Equatable, Sendable {
             guard values.isDirectory == true, values.isSymbolicLink != true else { throw PersonalContentError.invalidProject }
         }
         return paths
+    }
+
+    /// A live mount may advance HEAD while adopting a workspace version. Only
+    /// portable content, not that local version, should dirty the outer file.
+    static func portableRevision(id: UUID, directory: URL) async throws -> String {
+        let project = try await read(id: id, directory: directory).project
+        struct Contents: Encodable {
+            let engine: String?
+            let directories: [String]
+            let files: [GameProjectFile]
+        }
+        let contents = Contents(engine: project.engine?.rawValue,
+            directories: project.directories.map(\.value).sorted(),
+            files: project.files.sorted { $0.path.value < $1.path.value })
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return previewHash(try encoder.encode(contents))
+    }
+
+    /// Called only in the Library's unpublished import directory. The live IDE
+    /// owns Files, while the standalone repository writes only immutable history.
+    static func restorePortableFiles(from source: URL, id: UUID, paths: Location,
+                                     expectedRevision: String) async throws {
+        guard try !FileManager.default.contentsOfDirectory(atPath: source.path).isEmpty else { return }
+        let repository = try FileGameProjectRepository(directory: paths.history)
+        let project = try await repository.importContents(from: source, into: id,
+            owner: .space(recordID: id), expectedRevision: expectedRevision)
+        try await materializeUnattachedProject(project, paths: paths, repository: repository)
+    }
+
+    /// Also recover 429 imports that have never been mounted. Once attached,
+    /// deleting every file in the IDE is a valid change and must stay deleted.
+    static func materializeUnattachedProject(_ project: GameStoredProject, paths: Location,
+                                              repository: FileGameProjectRepository) async throws {
+        guard project.workspaceRevision == nil, !project.files.isEmpty || !project.directories.isEmpty else { return }
+        let repositoryDirectory = await repository.directory
+        guard project.owner == .space(recordID: project.projectID),
+              repositoryDirectory.path == paths.history.standardizedFileURL.resolvingSymlinksInPath().path else {
+            throw PersonalContentError.invalidProject
+        }
+        guard try FileManager.default.contentsOfDirectory(atPath: paths.files.path).isEmpty else { return }
+        let staged = paths.files.deletingLastPathComponent().appendingPathComponent(".restore-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: staged) }
+        _ = try await repository.export(project.projectID, owner: project.owner,
+                                         expectedRevision: project.revision, to: staged)
+        try Task.checkCancellation()
+        // Directory-over-directory rename cannot replace a non-empty tree.
+        guard rename(staged.path, paths.files.path) == 0 else { throw PersonalContentError.changedDocument }
     }
 
     static func read(id: UUID, directory: URL) async throws -> (paths: Location, project: GameStoredProject) {

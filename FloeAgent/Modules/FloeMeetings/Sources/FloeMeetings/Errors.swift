@@ -21,6 +21,7 @@ public enum MeetingError: Error, Hashable, Sendable, LocalizedError {
     case noteNotFound(NoteEntryID)
     case markerNotFound(TimeMarkerID)
     case todoNotFound(TodoItemID)
+    case invalidTodoText
     case decisionNotFound(DecisionID)
     case noActiveCapture
     case captureAlreadyActive(CaptureSessionID)
@@ -49,6 +50,8 @@ public enum MeetingError: Error, Hashable, Sendable, LocalizedError {
             return MeetingStrings.text("Marker not found.", "找不到标记。")
         case .todoNotFound:
             return MeetingStrings.text("To-do not found.", "找不到待办。")
+        case .invalidTodoText:
+            return MeetingStrings.text("Enter a to-do between 1 and 128,000 bytes.", "请输入不超过 128,000 字节的待办内容。")
         case .decisionNotFound:
             return MeetingStrings.text("Decision not found.", "找不到结论。")
         case .noActiveCapture:

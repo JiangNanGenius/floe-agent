@@ -52,7 +52,7 @@ private struct USBPackageFixture {
     #expect(manifest.matches.first?.productID == 0xEA60)
     #expect(manifest.matches.first?.configurationValue == 1)
     #expect(manifest.matches.first?.interfaceNumber == 0)
-    #expect(manifest.minimumDriverKitVersion == "27.0")
+    #expect(manifest.minimumDriverKitVersion == "25.0")
 }
 
 @Test func emptyDriverReviewManifestDoesNotAdvertiseADevice() throws {

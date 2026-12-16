@@ -17,8 +17,10 @@ struct MeetingTranscriptPanel<LiveStatus: View>: View {
     @State private var following = MeetingTranscriptFollowState()
     @State private var userScrolling = false
     @State private var nearLiveEnd = true
+    @State private var activeStopVisible = false
     @State private var attributionNote: String?
     private let liveEndID = "meeting.transcript.liveEnd"
+    private func bubbleAnchor(_ id: UUID) -> String { "meeting.transcript.anchor.\(id.uuidString)" }
     private func t(_ zh: String, _ en: String) -> String { IDELanguageRunText.t(zh, en) }
     private var isLive: Bool { session.isRecording || session.liveTranscription?.isWorking == true }
     /// Concise, actionable state shown once when the selected engine cannot
@@ -73,6 +75,17 @@ struct MeetingTranscriptPanel<LiveStatus: View>: View {
                     .accessibilityIdentifier("meeting.transcript.liveBadge")
             }
             Spacer(minLength: 4)
+            if !session.playbackStops.isEmpty, !session.isRecording {
+                Button {
+                    session.playTranscriptFromStart()
+                } label: {
+                    Image(systemName: session.activePlaybackStop != nil && session.isPlaybackPlaying ? "pause.fill" : "play.fill")
+                        .frame(width: 44, height: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(session.activePlaybackStop != nil && session.isPlaybackPlaying ? t("暂停逐字稿回放", "Pause transcript playback") : t("播放逐字稿", "Play transcript"))
+                .accessibilityIdentifier("meeting.transcript.playAll")
+            }
             Menu {
                 Toggle(t("双语", "Bilingual"), isOn: $bilingual)
                 Button(t("翻译未处理的段落", "Translate new segments"), systemImage: "character.bubble") {
@@ -117,7 +130,12 @@ struct MeetingTranscriptPanel<LiveStatus: View>: View {
                             .accessibilityIdentifier("meeting.transcript.speakerNote")
                     }
                     if bubbles.isEmpty, liveDraft == nil, !liveDraftIsPending { emptyState }
-                    ForEach(bubbles) { bubble in bubbleView(bubble) }
+                    ForEach(bubbles) { bubble in
+                        bubbleView(bubble)
+                            .id(bubbleAnchor(bubble.id))
+                            .onAppear { if isActiveBubble(bubble) { activeStopVisible = true } }
+                            .onDisappear { if isActiveBubble(bubble) { activeStopVisible = false } }
+                    }
                     if let liveDraft { draftCard(liveDraft) }
                     else if liveDraftIsPending { draftPendingCard }
                     Color.clear.frame(height: 1).id(liveEndID)
@@ -139,17 +157,36 @@ struct MeetingTranscriptPanel<LiveStatus: View>: View {
                 if userScrolling { following.userScrolled(nearLiveEnd: near) }
             }
             .overlay(alignment: .bottomTrailing) {
-                if !following.followsLive, !bubbles.isEmpty || liveDraft != nil || liveDraftIsPending {
-                    Button {
-                        following.returnToLive()
-                        proxy.scrollTo(liveEndID, anchor: .bottom)
-                    } label: {
-                        Label(isLiveTranscription ? t("回到实时", "Return to live") : t("回到最新", "Jump to latest"), systemImage: "arrow.down")
-                            .font(.callout.weight(.medium)).padding(.horizontal, 12).frame(minHeight: 44)
+                VStack(alignment: .trailing, spacing: 8) {
+                    if let active = session.activePlaybackStop, !activeStopVisible,
+                       let bubble = bubbles.first(where: { $0.fragments.contains { $0.id == active.segmentID.rawValue } }) {
+                        Button {
+                            following.returnToLive()
+                            withAnimation { proxy.scrollTo(bubbleAnchor(bubble.id), anchor: .center) }
+                        } label: {
+                            Label(t("回到播放位置", "Jump to playback"), systemImage: "waveform")
+                                .font(.callout.weight(.medium)).padding(.horizontal, 12).frame(minHeight: 44)
+                        }
+                        .buttonStyle(.borderedProminent).clipShape(Capsule())
+                        .accessibilityIdentifier("meeting.transcript.returnToPlayback")
                     }
-                    .buttonStyle(.borderedProminent).clipShape(Capsule()).padding(12)
-                    .accessibilityIdentifier("meeting.transcript.returnToLive")
-                }
+                    if !following.followsLive, !bubbles.isEmpty || liveDraft != nil || liveDraftIsPending {
+                        Button {
+                            following.returnToLive()
+                            proxy.scrollTo(liveEndID, anchor: .bottom)
+                        } label: {
+                            Label(isLiveTranscription ? t("回到实时", "Return to live") : t("回到最新", "Jump to latest"), systemImage: "arrow.down")
+                                .font(.callout.weight(.medium)).padding(.horizontal, 12).frame(minHeight: 44)
+                        }
+                        .buttonStyle(.borderedProminent).clipShape(Capsule())
+                        .accessibilityIdentifier("meeting.transcript.returnToLive")
+                    }
+                }.padding(12)
+            }
+            .onChange(of: session.activeTranscriptSegmentID) { _, segmentID in
+                guard let segmentID, !userScrolling,
+                      let bubble = bubbles.first(where: { $0.fragments.contains { $0.id == segmentID.rawValue } }) else { return }
+                withAnimation { proxy.scrollTo(bubbleAnchor(bubble.id), anchor: .center) }
             }
             // A final row changes the readable transcript. A live partial is a
             // single draft card updated in place, so it never scrolls or
@@ -259,17 +296,23 @@ struct MeetingTranscriptPanel<LiveStatus: View>: View {
         }
     }
 
+    private func isActiveBubble(_ bubble: MeetingTranscriptBubble) -> Bool {
+        guard let active = session.activeTranscriptSegmentID?.rawValue else { return false }
+        return bubble.fragments.contains { $0.id == active }
+    }
+
     private func bubbleView(_ bubble: MeetingTranscriptBubble) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let active = isActiveBubble(bubble)
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 speakerLabel(bubble)
                 Spacer(minLength: 4)
                 if let range = bubble.playbackRange {
                     Button { session.playTranscriptBubble(bubble) } label: {
-                        Label("\(time(range.start))–\(time(range.end))", systemImage: "play.fill")
+                        Label("\(time(range.start))–\(time(range.end))", systemImage: active && session.isPlaybackPlaying ? "speaker.wave.2.fill" : "play.fill")
                             .font(.caption.monospacedDigit()).frame(minHeight: 44)
                     }
-                    .buttonStyle(.plain).foregroundStyle(.secondary)
+                    .buttonStyle(.plain).foregroundStyle(active ? Color.accentColor : Color.secondary)
                     .disabled(session.isRecording)
                     .accessibilityLabel(t("回听这一段", "Play this passage"))
                     .accessibilityValue("\(time(range.start))–\(time(range.end))")
@@ -282,16 +325,55 @@ struct MeetingTranscriptPanel<LiveStatus: View>: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             if bilingual { translations(bubble) }
+            if active, let stop = session.activePlaybackStop {
+                segmentTransport(stop)
+            }
         }
         .padding(.leading, 12)
+        .padding(.trailing, 8)
         .padding(.vertical, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .background(active ? Color.accentColor.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 10))
         .overlay(alignment: .leading) {
-            Capsule().fill(Color.secondary.opacity(0.18)).frame(width: 2)
+            Capsule().fill(active ? Color.accentColor : Color.secondary.opacity(0.18)).frame(width: active ? 3 : 2)
         }
         .contextMenu { sourceActions(bubble) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("meeting.transcript.bubble.\(bubble.id.uuidString)")
+    }
+
+    /// Inline previous / play-pause / next controls for the active segment.
+    /// Playback always stops at the end of the current original segment.
+    private func segmentTransport(_ stop: MeetingPlaybackStop) -> some View {
+        HStack(spacing: 4) {
+            Button { session.stepTranscript(.previous, from: stop.segmentID) } label: {
+                Image(systemName: "backward.end.fill").frame(width: 44, height: 44)
+            }
+            .disabled(!session.canStepTranscript(.previous))
+            .accessibilityLabel(t("上一段", "Previous segment"))
+            .accessibilityIdentifier("meeting.transcript.previous")
+
+            Button { session.togglePlayStop(stop) } label: {
+                Image(systemName: session.isPlaybackPlaying ? "pause.fill" : "play.fill").frame(width: 44, height: 44)
+            }
+            .accessibilityLabel(session.isPlaybackPlaying ? t("暂停", "Pause") : t("继续", "Resume"))
+            .accessibilityIdentifier("meeting.transcript.toggle")
+
+            Button { session.stepTranscript(.next, from: stop.segmentID) } label: {
+                Image(systemName: "forward.end.fill").frame(width: 44, height: 44)
+            }
+            .disabled(!session.canStepTranscript(.next))
+            .accessibilityLabel(t("下一段", "Next segment"))
+            .accessibilityIdentifier("meeting.transcript.next")
+
+            Spacer(minLength: 4)
+            Text("\(time(session.playbackPosition(in: stop))) / \(time(stop.end))")
+                .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                .accessibilityIdentifier("meeting.transcript.segmentTime")
+        }
+        .buttonStyle(.borderless)
+        .font(.callout)
+        .foregroundStyle(.primary)
     }
 
     @ViewBuilder private func speakerLabel(_ bubble: MeetingTranscriptBubble) -> some View {

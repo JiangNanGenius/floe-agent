@@ -433,6 +433,7 @@ final class GameWorkspaceRegistry {
             defer { if !retainedUse { libraryUse.release() } }
             let history = try FileGameProjectRepository(directory: paths.history)
             let storedProject = try await history.open(record.id, owner: .space(recordID: record.id))
+            try await SpaceGameOriginal.materializeUnattachedProject(storedProject, paths: paths, repository: history)
             let workspaceRecord = try await self.ensureOwnedWorkspace(
                 projectID: record.id, title: record.title, rootURL: paths.files)
             let center = WorkspaceCenter(environment: environment, publishesSharedState: false)

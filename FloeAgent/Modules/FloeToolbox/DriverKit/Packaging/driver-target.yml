@@ -1,0 +1,46 @@
+# Include with relativePaths: false from FloeAgent/project.yml.
+# The consuming project supplies its version, build number and signing settings.
+targets:
+  FloeUSBSerialDriver:
+    type: driver-extension
+    platform: macOS # XcodeGen platform placeholder. SDK and ABI are DriverKit.
+    sources:
+      - path: Modules/FloeToolbox/DriverKit/FloeUSBSerialDriver.iig
+        buildPhase: sources
+      - path: Modules/FloeToolbox/DriverKit/FloeUSBSerialUserClient.iig
+        buildPhase: sources
+      - path: Modules/FloeToolbox/DriverKit/FloeUSBSerialDriver.cpp
+        buildPhase: sources
+      - path: Modules/FloeToolbox/DriverKit/USBSerialBackend.cpp
+        buildPhase: sources
+      - path: Modules/FloeToolbox/Sources/FloeToolboxUSBWire/FloeUSBWire.c
+        buildPhase: sources
+      - path: Modules/FloeToolbox/DriverKit/Packaging/en.lproj
+        buildPhase: resources
+      - path: Modules/FloeToolbox/DriverKit/Packaging/zh-Hans.lproj
+        buildPhase: resources
+    settings:
+      base:
+        SDKROOT: driverkit
+        SUPPORTED_PLATFORMS: driverkit
+        ARCHS: arm64
+        DRIVERKIT_DEPLOYMENT_TARGET: "25.0"
+        MACOSX_DEPLOYMENT_TARGET: ""
+        PRODUCT_NAME: FloeUSBSerialDriver
+        PRODUCT_BUNDLE_IDENTIFIER: org.floeagent.ios.FloeUSBSerialDriver
+        INFOPLIST_FILE: Modules/FloeToolbox/DriverKit/Packaging/Driver-Info.plist
+        CODE_SIGN_ENTITLEMENTS: Modules/FloeToolbox/DriverKit/Packaging/Driver.entitlements
+        SKIP_INSTALL: YES
+        GENERATE_INFOPLIST_FILE: NO
+        CLANG_CXX_LANGUAGE_STANDARD: gnu++20
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - '"$(IIG_HEADERS_DIR)"'
+          - '"$(SRCROOT)/Modules/FloeToolbox/DriverKit"'
+          - '"$(SRCROOT)/Modules/FloeToolbox/Sources/FloeToolboxUSBWire/include"'
+        SYSTEM_FRAMEWORK_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SDKROOT)/System/DriverKit/System/Library/Frameworks"
+    dependencies:
+      - sdk: System/DriverKit/System/Library/Frameworks/DriverKit.framework
+      - sdk: System/DriverKit/System/Library/Frameworks/USBDriverKit.framework

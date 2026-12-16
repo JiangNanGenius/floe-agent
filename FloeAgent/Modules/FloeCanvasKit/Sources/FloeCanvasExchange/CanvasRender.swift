@@ -28,6 +28,8 @@ public enum CanvasPageRenderer {
         public var connections: [CanvasConnectionSnapshot]
         public var regions: [CanvasRegionRecord]
         public var bounds: (minX: Double, minY: Double, maxX: Double, maxY: Double)
+        /// World-space clip for freehand/PencilKit ink on scoped exports.
+        public var inkClip: CanvasGeometry.Frame? = nil
     }
 
     public static func layout(
@@ -38,6 +40,7 @@ public enum CanvasPageRenderer {
     ) throws -> Layout {
         let placements: [Placement]
         var regions = page.regions
+        var inkClip: CanvasGeometry.Frame? = nil
         switch scope {
         case .wholePage:
             placements = page.nodes.map { node in
@@ -48,19 +51,26 @@ public enum CanvasPageRenderer {
             }
         case .region(let regionID):
             guard let region = page.regions.first(where: { $0.id == regionID }) else {
-                throw CanvasExchangeError.invalid("region \(regionID) not found")
+                throw CanvasExchangeError.invalid("region \(regionID) not found on page \"\(page.name)\"")
             }
             regions = [region]
+            inkClip = region.frame
             placements = page.nodes
                 .filter { nodeContainsInRegion($0, region: region) }
                 .map { Placement(node: $0, regionFrame: region.frame, collapsedChip: false) }
         case .scene(let sceneID):
             guard let scene = page.scenes.first(where: { $0.id == sceneID }) else {
-                throw CanvasExchangeError.invalid("scene \(sceneID) not found")
+                throw CanvasExchangeError.invalid("scene \(sceneID) not found on page \"\(page.name)\"")
             }
             let sceneRegions = page.regions.filter { scene.focusedRegionIDs.contains($0.id) }
+            guard sceneRegions.count == Set(scene.focusedRegionIDs).count else {
+                throw CanvasExchangeError.invalid("scene \(sceneID) references a missing region")
+            }
             regions = sceneRegions
             let focused = Set(scene.focusedNodeIDs)
+            guard focused.isSubset(of: Set(page.nodes.map(\.id))) else {
+                throw CanvasExchangeError.invalid("scene \(sceneID) references a missing node")
+            }
             placements = page.nodes
                 .filter { node in
                     focused.contains(node.id)
@@ -70,28 +80,45 @@ public enum CanvasPageRenderer {
                     let region = sceneRegions.first(where: { nodeContainsInRegion(node, region: $0) })
                     return Placement(node: node, regionFrame: region?.frame, collapsedChip: region?.isCollapsed == true && regionPresentation == .chip)
                 }
+            inkClip = unionFrame(placements.map(\.node.frame) + sceneRegions.map(\.frame))
         case .selection(let ids):
+            guard !ids.isEmpty, ids.isSubset(of: Set(page.nodes.map(\.id))) else {
+                throw CanvasExchangeError.invalid("selection references missing nodes or is empty on page \"\(page.name)\"")
+            }
             placements = page.nodes.filter { ids.contains($0.id) }.map { Placement(node: $0, regionFrame: nil, collapsedChip: false) }
-            regions = page.regions.filter { region in placements.contains(where: { nodeContainsInRegion($0.node, region: region) }) }
+            regions = []
+            inkClip = unionFrame(placements.map(\.node.frame))
         }
         let connections = page.connections.filter { connection in
             placements.contains(where: { $0.node.id == connection.sourceNodeID })
                 && placements.contains(where: { $0.node.id == connection.destinationNodeID })
         }
-        let bounds = try contentBounds(page: page, placements: placements, connections: connections, regions: regions)
-        return Layout(page: page, placements: placements, connections: connections, regions: regions, bounds: bounds)
+        let bounds = try contentBounds(page: page, placements: placements, connections: connections, regions: regions, inkClip: inkClip)
+        return Layout(page: page, placements: placements, connections: connections, regions: regions, bounds: bounds, inkClip: inkClip)
     }
 
     public static func nodeContainsInRegion(_ node: CanvasNodeSnapshot, region: CanvasRegionRecord) -> Bool {
-        node.frame.center.x > region.frame.minX && node.frame.center.x < region.frame.maxX
-            && node.frame.center.y > region.frame.minY && node.frame.center.y < region.frame.maxY
+        let center = node.frame.center
+        return center.x >= region.frame.minX && center.x <= region.frame.maxX
+            && center.y >= region.frame.minY && center.y <= region.frame.maxY
+    }
+
+    private static func unionFrame(_ frames: [CanvasGeometry.Frame]) -> CanvasGeometry.Frame? {
+        guard let first = frames.first else { return nil }
+        return frames.dropFirst().reduce(first) { partial, next in
+            let minX = min(partial.minX, next.minX), minY = min(partial.minY, next.minY)
+            let maxX = max(partial.maxX, next.maxX), maxY = max(partial.maxY, next.maxY)
+            return CanvasGeometry.Frame(center: .init(x: (minX + maxX) / 2, y: (minY + maxY) / 2),
+                                        size: .init(width: maxX - minX, height: maxY - minY))
+        }
     }
 
     public static func contentBounds(
         page: CanvasPageSnapshot,
         placements: [Placement],
         connections: [CanvasConnectionSnapshot],
-        regions: [CanvasRegionRecord]
+        regions: [CanvasRegionRecord],
+        inkClip: CanvasGeometry.Frame? = nil
     ) throws -> (minX: Double, minY: Double, maxX: Double, maxY: Double) {
         var minX = Double.greatestFiniteMagnitude, minY = Double.greatestFiniteMagnitude
         var maxX = -Double.greatestFiniteMagnitude, maxY = -Double.greatestFiniteMagnitude
@@ -108,17 +135,22 @@ public enum CanvasPageRenderer {
         for region in regions {
             extend((region.frame.minX, region.frame.minY, region.frame.maxX, region.frame.maxY))
         }
-        for stroke in page.strokes {
+        for stroke in CanvasScopedInk.strokes(page.strokes, intersecting: inkClip) {
             guard let first = stroke.points.first else { continue }
             var xs = [first.x], ys = [first.y]
             for point in stroke.points {
                 guard CanvasExchangeGeometry.isUsableCoordinate(point.x), CanvasExchangeGeometry.isUsableCoordinate(point.y) else { continue }
                 xs.append(point.x); ys.append(point.y)
             }
-            guard let minXS = xs.min(), let maxXS = xs.max(), let minYS = ys.min(), let maxYS = ys.max() else { continue }
+            guard var minXS = xs.min(), var maxXS = xs.max(), var minYS = ys.min(), var maxYS = ys.max() else { continue }
+            if let inkClip {
+                minXS = max(minXS, inkClip.minX); maxXS = min(maxXS, inkClip.maxX)
+                minYS = max(minYS, inkClip.minY); maxYS = min(maxYS, inkClip.maxY)
+            }
+            guard maxXS >= minXS, maxYS >= minYS else { continue }
             extend((minXS - stroke.width, minYS - stroke.width, maxXS + stroke.width, maxYS + stroke.width))
         }
-        if let ink = try CanvasExchangePencilSupport.inkBounds(of: page) {
+        if let ink = try CanvasScopedInk.pencilBounds(page.pencilDrawingData, intersecting: inkClip) {
             extend(ink)
         }
         for connection in connections {

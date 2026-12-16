@@ -115,19 +115,77 @@ import FloeDiagramExchange
         }
     }
     func alignSelection(vertical: Bool = false, distribute: Bool = false) {
+        if distribute { distributeSelection(vertical ? .vertical : .horizontal) }
+        else { alignSelection(vertical ? .top : .left) }
+    }
+    func alignSelection(_ alignment: DiagramSelectionArranger.Alignment) {
         let p = pageID, ids = selection
-        perform(distribute ? DL("均匀分布", "Distribute") : DL("对齐", "Align")) { doc in
-            guard let page = doc.page(p), ids.count > 1 else { return [] }
-            let layout = try DiagramLayoutEngine.layout(page)
-            let nodes = page.elements.filter { ids.contains($0.id) && layout.frames[$0.id] != nil }.sorted { (vertical ? layout.frames[$0.id]!.y : layout.frames[$0.id]!.x) < (vertical ? layout.frames[$1.id]!.y : layout.frames[$1.id]!.x) }
-            guard let first = nodes.first.flatMap({ layout.frames[$0.id] }), let last = nodes.last.flatMap({ layout.frames[$0.id] }) else { return [] }
-            return nodes.enumerated().map { position, old in
-                var node = old, f = layout.frames[old.id]!
-                let start = vertical ? first.y : first.x, end = vertical ? last.y : last.x
-                let value = distribute ? start+(end-start)*Double(position)/Double(max(1, nodes.count-1)) : start
-                if vertical { f.y = value } else { f.x = value }; node.frame = f
-                return .upsertElement(pageID: p, element: node)
+        guard !ids.isEmpty else { return }
+        perform(DL("对齐", "Align")) { doc in
+            guard let page = doc.page(p) else { return [] }
+            return try DiagramSelectionArranger.align(alignment, page: page, selection: ids).edits(on: page)
+        }
+    }
+    func distributeSelection(_ axis: DiagramSelectionArranger.Axis, spacing: Double? = nil) {
+        let p = pageID, ids = selection
+        guard ids.count > 1 else { return }
+        perform(DL("均匀分布", "Distribute")) { doc in
+            guard let page = doc.page(p) else { return [] }
+            return try DiagramSelectionArranger.distribute(axis, page: page, selection: ids, spacing: spacing).edits(on: page)
+        }
+    }
+    func tidySelection(spacing: Double = 32) {
+        let p = pageID, ids = selection
+        guard ids.count > 1 else { return }
+        perform(DL("整理网格", "Tidy grid")) { doc in
+            guard let page = doc.page(p) else { return [] }
+            return try DiagramSelectionArranger.tidyGrid(page: page, selection: ids, spacing: spacing).edits(on: page)
+        }
+    }
+    /// Audits links, attachments, task/summary references and connection endpoints
+    /// against the actual asset store bytes, then publishes a revision-bound report.
+    func checkAttachments() async {
+        guard !isClosed, !isCheckingAttachments else { return }
+        let snapshot = document
+        isCheckingAttachments = true
+        defer { isCheckingAttachments = false }
+        let referenced = Set(snapshot.pages.flatMap(\.elements).flatMap { $0.content.compactMap(\.assetID) })
+        var available = Set<UUID>()
+        for asset in snapshot.assets where referenced.contains(asset.id) {
+            if (try? await assets.data(for: asset)) != nil { available.insert(asset.id) }
+        }
+        guard !isClosed, document.revision == snapshot.revision else { return }
+        let frames = (try? DiagramLayoutEngine.layout(snapshot.page(pageID) ?? page).frames) ?? [:]
+        let found = DiagramAttachmentChecker.check(document: snapshot, availableAssetIDs: available, frames: frames)
+        guard !isClosed, document.revision == snapshot.revision else { return }
+        attachmentIssues = found; attachmentRevision = snapshot.revision
+    }
+    func repairAttachmentIssues(_ issues: [DiagramAttachmentIssue]) {
+        let expected = document.revision
+        perform(DL("修复链接与附件", "Repair links & attachments")) { doc in
+            guard doc.revision == expected else { throw DiagramError.conflict(expected: expected, actual: doc.revision) }
+            return DiagramAttachmentChecker.repairEdits(for: issues, in: doc)
+        }
+        Task { await waitForIdle(); if failedBatch == nil { await checkAttachments() } }
+    }
+    /// Switches to the issue's page, expands folded ancestors and centers the target.
+    func revealAttachmentIssue(_ issue: DiagramAttachmentIssue) async {
+        if issue.pageID != pageID {
+            selectPage(issue.pageID)
+            await waitForIdle()
+        }
+        guard !isClosed, document.page(issue.pageID) != nil else { return }
+        if let elementID = issue.elementID {
+            if let node = document.element(elementID), DiagramPageIndex(page).visibleAncestor(of: elementID) != elementID || node.parentID != nil {
+                reveal(elementID)
+            } else {
+                selection = [elementID]; selectedEdge = nil; centerRequest = elementID
             }
+            showInspector = true
+        } else if let connectionID = issue.connectionID,
+                  let edge = document.page(issue.pageID)?.connections.first(where: { $0.id == connectionID }) {
+            selection = []; selectedEdge = .connection(connectionID); showInspector = true
+            centerRequest = document.page(issue.pageID)?.elements.first(where: { $0.id == edge.from })?.id
         }
     }
     func connect(_ from: UUID, to: UUID, source: DiagramAnchorSide = .automatic, target: DiagramAnchorSide = .automatic) {

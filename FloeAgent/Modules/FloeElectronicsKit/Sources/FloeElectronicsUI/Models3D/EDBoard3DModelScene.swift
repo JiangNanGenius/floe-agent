@@ -118,11 +118,15 @@ public final class EDBoard3DModelCancellation: @unchecked Sendable {
     public private(set) var sceneGeometryBytes = 0
     public private(set) var uniqueSceneGeometryCount = 0
     public private(set) var failureDetail: String?
+    public private(set) var selectedFootprintIDs = Set<UUID>()
 
     private let boardRoot = SCNNode()
     private let modelRoot = SCNNode()
     private let camera = SCNNode()
     private let keyLight = SCNNode()
+    @ObservationIgnored private var placementNodes: [UUID: SCNNode] = [:]
+    @ObservationIgnored private var selectionMarkers: [UUID: SCNNode] = [:]
+    @ObservationIgnored private var savedMaterials: [UUID: [SCNMaterial?]] = [:]
     @ObservationIgnored private var work: Task<Void, Never>?
     @ObservationIgnored private var activeTokens: [EDBoard3DModelCancellation] = []
     @ObservationIgnored private var generation = UUID()
@@ -257,8 +261,76 @@ public final class EDBoard3DModelCancellation: @unchecked Sendable {
         geometryCache = [:]; sceneGeometryCache = [:]; loadedKeys = []; skippedKeys = []
         modelRoot.childNodes.forEach { $0.removeFromParentNode() }
         boardRoot.childNodes.forEach { $0.removeFromParentNode() }
+        placementNodes = [:]; selectionMarkers = [:]; savedMaterials = [:]
         retainedBytes = 0; sceneGeometryBytes = 0; uniqueSceneGeometryCount = 0
         renderedModelCount = 0; skippedModelCount = 0
+    }
+
+    /// Read-only 3D selection highlight shared with schematic/PCB cross-probe.
+    /// Shared prototype geometries are shallow-copied before changing their
+    /// material, so unselected placements of the same part stay unchanged.
+    public func select(footprintIDs: Set<UUID>) {
+        guard footprintIDs != selectedFootprintIDs else { return }
+        let previous = selectedFootprintIDs
+        selectedFootprintIDs = footprintIDs
+        for id in previous.subtracting(footprintIDs) { clearHighlight(id) }
+        for id in footprintIDs { applyHighlight(id) }
+    }
+
+    public static func footprintID(from node: SCNNode?) -> UUID? {
+        var current = node
+        while let value = current {
+            if let name = value.name, name.hasPrefix("electronics.3d.model.") {
+                return UUID(uuidString: String(name.dropFirst("electronics.3d.model.".count)))
+            }
+            current = value.parent
+        }
+        return nil
+    }
+
+    private func applyHighlight(_ id: UUID) {
+        guard let node = placementNodes[id], selectionMarkers[id] == nil else { return }
+        savedMaterials[id] = node.childNodes.map { $0.geometry?.firstMaterial }
+        let highlight = platformColor(red: 1, green: 0.58, blue: 0.12, alpha: 1)
+        for child in node.childNodes {
+            guard let geometry = child.geometry else { continue }
+            let material = (geometry.firstMaterial?.copy() as? SCNMaterial) ?? SCNMaterial()
+            material.selfIllumination.contents = highlight
+            child.geometry = geometry.copy() as? SCNGeometry
+            child.geometry?.firstMaterial = material
+        }
+        let (lo, hi) = node.boundingBox
+        let box = SCNBox(width: CGFloat(max(0.8, hi.x - lo.x + 0.8)),
+                         height: CGFloat(max(0.8, hi.y - lo.y + 0.8)),
+                         length: CGFloat(max(0.6, hi.z - lo.z + 0.8)), chamferRadius: 0.12)
+        let material = SCNMaterial()
+        material.diffuse.contents = platformColor(red: 1, green: 0.58, blue: 0.12, alpha: 0.14)
+        material.selfIllumination.contents = platformColor(red: 1, green: 0.58, blue: 0.12, alpha: 0.45)
+        material.transparency = 0.4
+        material.isDoubleSided = true
+        box.materials = [material]
+        let marker = SCNNode(geometry: box)
+        marker.name = "electronics.3d.selectionMarker"
+        marker.position = SCNVector3((lo.x + hi.x) / 2, (lo.y + hi.y) / 2, (lo.z + hi.z) / 2)
+        node.addChildNode(marker)
+        selectionMarkers[id] = marker
+    }
+
+    private func clearHighlight(_ id: UUID) {
+        selectionMarkers.removeValue(forKey: id)?.removeFromParentNode()
+        if let materials = savedMaterials.removeValue(forKey: id), let node = placementNodes[id] {
+            for (index, child) in node.childNodes.enumerated() where index < materials.count {
+                child.geometry?.firstMaterial = materials[index]
+            }
+        }
+    }
+
+    private func platformColor(red: CGFloat, green: CGFloat, blue: CGFloat, alpha: CGFloat) -> Any {
+#if canImport(UIKit)
+        UIColor(red: red, green: green, blue: blue, alpha: alpha)
+#elseif canImport(AppKit)
+        NSColor(srgbRed: red, green: green, blue: blue, alpha: alpha)
+#endif
     }
 
     private func loadModels(_ models: [(key: String, reference: EDAFootprintModelReference)],
@@ -374,6 +446,8 @@ public final class EDBoard3DModelCancellation: @unchecked Sendable {
             root.addChildNode(node)
         }
         modelRoot.addChildNode(root)
+        placementNodes[placement.footprint.id] = root
+        if selectedFootprintIDs.contains(placement.footprint.id) { applyHighlight(placement.footprint.id) }
     }
 
     private struct Admission: Sendable {

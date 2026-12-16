@@ -1,14 +1,63 @@
 // SPDX-License-Identifier: MPL-2.0
 #if canImport(UIKit)
 import Foundation
+import CoreGraphics
 import FloeCore
 import FloeDocuments
 import FloeMeetings
 import FloeNotes
 import FloeTools
 
-enum MeetingDocumentFormat: String, Sendable {
+/// Single export surface for both the meeting UI and the bound assistant.
+/// Every format is written into a private `.partial` staging folder, re-opened
+/// and verified from disk, hashed, indexed and only then atomically published.
+enum MeetingDocumentFormat: String, Sendable, CaseIterable {
     case word, pdf, notebookPDF, sources
+    case minutesMarkdown, minutesText
+    case transcriptMarkdown, transcriptText, captionsSRT, captionsVTT
+
+    /// Full documents bind the saved personal notebook; transcript/caption
+    /// exports and the standalone source index never require opening a notebook.
+    var requiresNotebook: Bool {
+        switch self {
+        case .word, .pdf, .notebookPDF, .minutesMarkdown, .minutesText: true
+        case .sources, .transcriptMarkdown, .transcriptText, .captionsSRT, .captionsVTT: false
+        }
+    }
+
+    var transcriptFormat: MeetingExportFormat? {
+        switch self {
+        case .transcriptMarkdown: .markdown
+        case .transcriptText: .txt
+        case .captionsSRT: .srt
+        case .captionsVTT: .vtt
+        default: nil
+        }
+    }
+
+    static func transcript(_ format: MeetingExportFormat) -> MeetingDocumentFormat {
+        switch format {
+        case .markdown: .transcriptMarkdown
+        case .txt: .transcriptText
+        case .srt: .captionsSRT
+        case .vtt: .captionsVTT
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .word: IDELanguageRunText.t("Word 文字纪要", "Word minutes")
+        case .pdf: IDELanguageRunText.t("PDF 文字纪要", "PDF minutes")
+        case .notebookPDF: IDELanguageRunText.t("笔记 PDF（含手写）", "Notes PDF with handwriting")
+        case .sources: IDELanguageRunText.t("来源与时间索引", "Source and time index")
+        case .minutesMarkdown: IDELanguageRunText.t("完整会议纪要（Markdown）", "Full meeting notes (Markdown)")
+        case .minutesText: IDELanguageRunText.t("完整会议纪要（纯文本）", "Full meeting notes (plain text)")
+        case .transcriptMarkdown: "Markdown"
+        case .transcriptText: IDELanguageRunText.t("逐字稿（TXT）", "Transcript (TXT)")
+        case .captionsSRT: "SRT"
+        case .captionsVTT: "WebVTT"
+        }
+    }
 }
 
 struct MeetingSourceIndex: Codable, Sendable {
@@ -34,8 +83,8 @@ struct MeetingSourceIndex: Codable, Sendable {
     let title: String
     let capturedAt: Date
     let selectedTemplate: String
-    let personalNoteID: UUID
-    let personalNoteRevision: Int
+    let personalNoteID: UUID?
+    let personalNoteRevision: Int?
     let media: [Media]
     let segments: [Segment]
     let notes: [Anchor]
@@ -44,13 +93,17 @@ struct MeetingSourceIndex: Codable, Sendable {
     let summaries: [Summary]
     var exportedFileName: String?
     var exportedSHA256: String?
+    var exportedByteCount: Int?
+    var verification: MeetingExportVerification?
 }
 
 private struct MeetingDocumentSnapshot: Sendable {
     let title: String
     let paragraphs: [String]
+    let minutesInput: MeetingMinutesInput
+    let transcriptCueCount: Int
     var index: MeetingSourceIndex
-    let notebook: NoteDocument
+    let notebook: NoteDocument?
 }
 
 extension MeetingProjectSession {
@@ -93,23 +146,33 @@ extension MeetingProjectSession {
     }
     typealias CheckedMeetingNote = @MainActor @Sendable () async throws -> NoteDocument
 
-    private func documentSnapshot(checkedNote: CheckedMeetingNote?) async throws -> MeetingDocumentSnapshot {
-        let saved: NoteDocument
+    private func documentSnapshot(checkedNote: CheckedMeetingNote?, includeNotebook: Bool) async throws -> MeetingDocumentSnapshot {
+        let saved: NoteDocument?
         if let checkedNote {
             saved = try await checkedNote()
-        } else {
+        } else if includeNotebook {
             await loadNotebook()
             guard let document = notebook.document, notebook.pendingWrites == 0,
                   !notebook.unsavedDocumentIDs.contains(document.id) else { throw NoteError.conflict }
             let store = try await NotesRepository.shared.store()
-            saved = try await store.document(document.id)
+            let stored = try await store.document(document.id)
             guard notebook.pendingWrites == 0, !notebook.unsavedDocumentIDs.contains(document.id),
-                  notebook.document?.id == saved.id, notebook.document?.revision == saved.revision,
-                  saved.deletedAt == nil else { throw NoteError.conflict }
+                  notebook.document?.id == stored.id, notebook.document?.revision == stored.revision,
+                  stored.deletedAt == nil else { throw NoteError.conflict }
+            saved = stored
+        } else {
+            saved = nil
         }
-        _ = try MeetingExport.cues(segments: transcript)
+        let cues = try MeetingExport.cues(segments: transcript)
         let capturedAt = Date()
         func t(_ zh: String, _ en: String) -> String { IDELanguageRunText.t(zh, en) }
+        let personalText: String?
+        if let saved {
+            let text = NoteTextContent.reading(saved).text
+            personalText = text.isEmpty ? nil : text
+        } else {
+            personalText = nil
+        }
         var paragraphs = [meeting.createdAt.formatted(date: .abbreviated, time: .shortened),
             t("当前纪要模板：", "Selected minutes template: ") + minutesTemplate.title]
         func section(_ title: String, _ values: [String]) {
@@ -117,7 +180,7 @@ extension MeetingProjectSession {
             paragraphs += ["", title]
             paragraphs += values.flatMap { $0.components(separatedBy: .newlines) }
         }
-        section(t("个人笔记（文字）", "Personal notes (text)"), [NoteTextContent.reading(saved).text].filter { !$0.isEmpty })
+        if let personalText { section(t("个人笔记（文字）", "Personal notes (text)"), [personalText]) }
         section(t("会议笔记", "Meeting notes"), notes.map { $0.body + (sourceDescription($0.source).map { " [\($0)]" } ?? "") })
         section(t("AI 纪要", "AI minutes"), summaries.map { $0.createdAt.formatted(date: .abbreviated, time: .shortened) + "\n" + $0.text })
         section(t("累计结论", "Decisions"), decisions.map { $0.text + (sourceDescription($0.source).map { " [\($0)]" } ?? "") })
@@ -149,7 +212,7 @@ extension MeetingProjectSession {
         let history = sourceReferences.values.filter { !visibleIDs.contains($0.id) }
         indexedSegments.append(contentsOf: history.sorted { $0.id.description < $1.id.description })
         let index = MeetingSourceIndex(schemaVersion: 1, meetingID: id, title: meeting.title, capturedAt: capturedAt,
-            selectedTemplate: minutesTemplate.rawValue, personalNoteID: saved.id, personalNoteRevision: saved.revision,
+            selectedTemplate: minutesTemplate.rawValue, personalNoteID: saved?.id, personalNoteRevision: saved?.revision,
             media: media, segments: indexedSegments.map { .init(segmentID: $0.id.rawValue,
                 originalSessionID: originalCaptureSession(for: $0.sessionID).rawValue, start: $0.range.start,
                 end: $0.range.end, speaker: speakerLabel($0.speakerID), text: $0.text) },
@@ -159,7 +222,25 @@ extension MeetingProjectSession {
             summaries: summaries.map { .init(id: $0.id.rawValue, createdAt: $0.createdAt,
                 window: $0.window, segmentIDs: intelligence.summarySourceIDs?[$0.id.rawValue],
                 sourceStatus: intelligence.summarySourceIDs?[$0.id.rawValue] == nil ? "notRecorded" : "recorded") })
-        return MeetingDocumentSnapshot(title: meeting.title, paragraphs: paragraphs, index: index, notebook: saved)
+        var sourceLabels: [SourceReference: String] = [:]
+        for source in notes.map(\.source) + decisions.map(\.source) + todos.map(\.source) {
+            if let label = sourceDescription(source) { sourceLabels[source] = label }
+        }
+        let minutesInput = MeetingMinutesInput(
+            title: meeting.title, segments: transcript, speakers: speakers,
+            notes: notes, todos: todos, decisions: decisions, summaries: summaries,
+            personalNotes: personalText ?? "",
+            headings: .init(
+                personalNotes: t("个人笔记", "Personal notes"),
+                summary: t("AI 纪要", "AI minutes"),
+                decisions: t("结论", "Decisions"),
+                todos: t("跟进事项", "Follow-ups"),
+                notes: t("会议速记", "Meeting notes"),
+                transcript: t("逐字稿", "Transcript")),
+            sourceLabels: sourceLabels)
+        return MeetingDocumentSnapshot(title: meeting.title, paragraphs: paragraphs,
+                                        minutesInput: minutesInput, transcriptCueCount: cues.count,
+                                        index: index, notebook: saved)
     }
     func startDocumentExport(_ format: MeetingDocumentFormat) {
         guard documentExportTask == nil, !isStoppingForFileAction else { return }
@@ -176,6 +257,12 @@ extension MeetingProjectSession {
         return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
     }
 
+    /// Backward-compatible transcript/caption entry routed through the same
+    /// staged, verified export pipeline as full meeting documents.
+    func exportTranscript(_ format: MeetingExportFormat) async {
+        _ = try? await exportDocumentAndWait(.transcript(format))
+    }
+
     private func beginDocumentExport(_ format: MeetingDocumentFormat, checkedNote: CheckedMeetingNote?) -> Task<URL, Error> {
         let cancellation = CancellationToken()
         documentExportCancellation = cancellation
@@ -183,17 +270,18 @@ extension MeetingProjectSession {
         let task = Task { @MainActor [self] in
             defer { documentExportTask = nil; documentExportCancellation = nil; isExportingDocument = false }
             do {
-                if checkedNote == nil, format == .word || format == .pdf {
+                if checkedNote == nil, format.requiresNotebook {
                     while !isRecording, intelligence.automaticSummary,
                           drainingCaptureSession != nil || liveTranscription?.isWorking == true || rollingSummaryTask != nil {
                         try await Task.sleep(for: .milliseconds(100))
                     }
                 }
                 try Task.checkCancellation()
-                let snapshot = try await documentSnapshot(checkedNote: checkedNote)
+                let snapshot = try await documentSnapshot(checkedNote: checkedNote, includeNotebook: format.requiresNotebook)
                 let result = try await writeDocument(snapshot, format: format, cancellation: cancellation, checkedNote: checkedNote)
                 try Task.checkCancellation(); try cancellation.throwIfCancelled()
                 export = result.file; exportSourceIndex = result.index
+                exportVerification = result.verification
                 return result.file
             } catch {
                 if !(error is CancellationError), checkedNote == nil { diagnostic = error.localizedDescription }
@@ -210,8 +298,50 @@ extension MeetingProjectSession {
         cancelDocumentExport()
         _ = try? await task?.value
     }
+
+    /// Re-opens the exact bytes written to staging and proves they match the
+    /// requested format before any file becomes visible in `Exports`.
+    private func verifyStagedOutput(_ output: URL, format: MeetingDocumentFormat,
+                                    snapshot: MeetingDocumentSnapshot) throws -> MeetingExportVerification {
+        let data = try Data(contentsOf: output, options: [.mappedIfSafe])
+        let cueCount = snapshot.transcriptCueCount
+        switch format {
+        case .word:
+            let verified = try MeetingExportVerifier.verifyDOCX(data: data)
+            return MeetingExportVerification(byteCount: verified.byteCount, sha256: verified.sha256,
+                                             itemCount: snapshot.paragraphs.count, method: verified.method)
+        case .pdf, .notebookPDF:
+            let verified = try MeetingExportVerifier.verifyPDF(data: data)
+            guard let document = CGPDFDocument(output as CFURL), document.numberOfPages > 0 else {
+                throw MeetingExportError.verificationFailed("pdfReopenFailed")
+            }
+            return MeetingExportVerification(byteCount: verified.byteCount, sha256: verified.sha256,
+                                             itemCount: document.numberOfPages, method: "pdf-reopen-verified")
+        case .minutesMarkdown:
+            return try MeetingExportVerifier.verify(data: data, format: .markdown, expectedCues: cueCount)
+        case .minutesText:
+            return try MeetingExportVerifier.verify(data: data, format: .txt, expectedCues: cueCount)
+        case .transcriptMarkdown:
+            return try MeetingExportVerifier.verify(data: data, format: .markdown, expectedCues: cueCount)
+        case .transcriptText:
+            return try MeetingExportVerifier.verify(data: data, format: .txt, expectedCues: cueCount)
+        case .captionsSRT:
+            return try MeetingExportVerifier.verify(data: data, format: .srt, expectedCues: cueCount)
+        case .captionsVTT:
+            return try MeetingExportVerifier.verify(data: data, format: .vtt, expectedCues: cueCount)
+        case .sources:
+            let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
+            let decoded = try decoder.decode(MeetingSourceIndex.self, from: data)
+            guard decoded.meetingID == snapshot.index.meetingID else {
+                throw MeetingExportError.verificationFailed("sourceIndexMismatch")
+            }
+            return MeetingExportVerification(byteCount: data.count, sha256: MeetingExportVerifier.sha256Hex(data),
+                                             itemCount: decoded.segments.count, method: "json-readback")
+        }
+    }
+
     private func writeDocument(_ snapshot: MeetingDocumentSnapshot, format: MeetingDocumentFormat,
-                               cancellation: CancellationToken, checkedNote: CheckedMeetingNote?) async throws -> (file: URL, index: URL) {
+                               cancellation: CancellationToken, checkedNote: CheckedMeetingNote?) async throws -> (file: URL, index: URL, verification: MeetingExportVerification?) {
         let parent = root.appendingPathComponent("Exports", isDirectory: true)
         let name = "meeting-" + UUID().uuidString.lowercased()
         let staging = parent.appendingPathComponent("." + name + ".partial", isDirectory: true)
@@ -248,33 +378,58 @@ extension MeetingProjectSession {
                     #endif
                 }
             case .notebookPDF:
+                guard let notebook = snapshot.notebook else { throw NoteError.conflict }
                 let store = try await NotesRepository.shared.store()
-                let artifact = try await NotesExport.pdf(document: snapshot.notebook, store: store) { _, _ in }
+                let artifact = try await NotesExport.pdf(document: notebook, store: store) { _, _ in }
                 defer { artifact.lease?.release() }
                 try cancellation.throwIfCancelled()
                 output = staging.appendingPathComponent(stem + "-notes").appendingPathExtension("pdf")
                 try FileManager.default.copyItem(at: artifact.url, to: output)
-            case .sources: output = staging.appendingPathComponent(stem + ".sources.json")
+            case .minutesMarkdown, .minutesText:
+                let minutesFormat: MeetingExportFormat = format == .minutesMarkdown ? .markdown : .txt
+                let data = try MeetingExport.minutesData(input: snapshot.minutesInput, format: minutesFormat)
+                output = staging.appendingPathComponent(stem + "-minutes").appendingPathExtension(minutesFormat.fileExtension)
+                try data.write(to: output, options: .atomic)
+            case .transcriptMarkdown, .transcriptText:
+                guard let transcriptFormat = format.transcriptFormat else { throw PersonalContentError.invalidProject }
+                let data = try MeetingExport.documentData(segments: transcript, speakers: speakers, title: snapshot.title, format: transcriptFormat)
+                output = staging.appendingPathComponent(stem).appendingPathExtension(transcriptFormat.fileExtension)
+                try data.write(to: output, options: .atomic)
+            case .captionsSRT, .captionsVTT:
+                guard let captionFormat = format.transcriptFormat else { throw PersonalContentError.invalidProject }
+                let data = try MeetingExport.captionData(cues: MeetingExport.cues(segments: transcript), format: captionFormat)
+                output = staging.appendingPathComponent(stem).appendingPathExtension(captionFormat.fileExtension)
+                try data.write(to: output, options: .atomic)
+            case .sources:
+                output = staging.appendingPathComponent(stem + ".sources.json")
             }
             try Task.checkCancellation(); try cancellation.throwIfCancelled()
             if format != .sources {
                 let values = try output.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
                 guard values.isRegularFile == true, let bytes = values.fileSize, bytes > 0, bytes <= 64 * 1_024 * 1_024 else { throw PersonalContentError.invalidProject }
+                let verification = try verifyStagedOutput(output, format: format, snapshot: snapshot)
                 index.exportedFileName = output.lastPathComponent
-                index.exportedSHA256 = try FloeDigest.sha256Hex(ofFileAt: output)
+                index.exportedSHA256 = verification.sha256
+                index.exportedByteCount = verification.byteCount
+                index.verification = verification
             }
             let indexURL = format == .sources ? output : staging.appendingPathComponent(stem + ".sources.json")
             let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601; encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             let data = try encoder.encode(index)
             guard data.count <= 16 * 1_024 * 1_024 else { throw PersonalContentError.invalidProject }
             try data.write(to: indexURL, options: .atomic)
+            if format == .sources {
+                index.verification = try verifyStagedOutput(indexURL, format: .sources, snapshot: snapshot)
+                let verifiedData = try encoder.encode(index)
+                try verifiedData.write(to: indexURL, options: .atomic)
+            }
             if let checkedNote {
-                guard try await checkedNote() == snapshot.notebook else { throw PersonalContentError.changedDocument }
+                guard let expected = snapshot.notebook, try await checkedNote() == expected else { throw PersonalContentError.changedDocument }
             }
             try Task.checkCancellation(); try cancellation.throwIfCancelled()
             guard FileManager.default.fileExists(atPath: root.appendingPathComponent("meeting.sqlite").path) else { throw PersonalContentError.missingDocument }
             try FileManager.default.moveItem(at: staging, to: final)
-            return (final.appendingPathComponent(output.lastPathComponent), final.appendingPathComponent(indexURL.lastPathComponent))
+            return (final.appendingPathComponent(output.lastPathComponent), final.appendingPathComponent(indexURL.lastPathComponent), index.verification)
         } catch {
             #if canImport(FloeOfficeNative)
             if await OfficeAutomaticExecutionGate.shared.isQuarantined { throw error }

@@ -127,6 +127,10 @@ public final class CanvasEditorStore: ObservableObject {
 
     @Published public var searchQuery = ""
     @Published public private(set) var searchResults: [CanvasSearchResult] = []
+    /// Matches on pages other than `selectedPageID` (plus regions/groups/scenes).
+    @Published public internal(set) var crossPageSearchResults: [CanvasProjectSearchHit] = []
+    /// Deduplicated typed asset references across every page of this snapshot.
+    @Published public internal(set) var assetUsages: [CanvasAssetUsage] = []
 
     // MARK: Undo availability (queried from the repository, never local)
 
@@ -287,6 +291,7 @@ public final class CanvasEditorStore: ObservableObject {
         } else {
             activeFlowGraphID = page.flowGraphs.first?.id
         }
+        assetUsages = CanvasAssetIndex.usages(in: snapshot)
         updateSearchResults()
     }
 
@@ -751,18 +756,77 @@ public final class CanvasEditorStore: ObservableObject {
 
     private func updateSearchResults() {
         searchResults = CanvasSearch.search(searchQuery, in: page)
+        crossPageSearchResults = CanvasObjectLocator.search(searchQuery, in: snapshot, limit: 120)
+            .filter { hit in
+                if hit.pageID != selectedPageID { return true }
+                if hit.kind != .node { return true }
+                return !searchResults.contains(where: { $0.node.id == hit.objectID })
+            }
     }
 
     /// Focuses the board on one search result.
     public func focusSearchResult(_ result: CanvasSearchResult) {
         select(result.node.id)
-        let frame = CanvasLayoutGeometry.rect(from: result.node.frame)
-        let center = DiagramPoint(x: frame.center.x, y: frame.center.y)
+        centerOn(frame: result.node.frame, minimumScale: 0.75)
+    }
+
+    /// Navigates to a cross-page object/region/group/scene/page hit. Pure view
+    /// navigation: never creates a document revision or undo unit.
+    public func focusProjectHit(_ hit: CanvasProjectSearchHit) async {
+        if hit.pageID != selectedPageID { await selectPage(hit.pageID) }
+        guard selectedPageID == hit.pageID else { return }
+        switch hit.kind {
+        case .node:
+            guard let node = page.nodes.first(where: { $0.id == hit.objectID }) else { return }
+            select(node.id)
+            centerOn(frame: node.frame, minimumScale: 0.75)
+        case .region:
+            guard let location = CanvasObjectLocator.locate(regionID: hit.objectID, in: snapshot) else { return }
+            select(Set(location.nodeIDs))
+            fitToFrame(location.region.frame)
+        case .group:
+            guard let location = CanvasObjectLocator.locate(groupID: hit.objectID, in: snapshot) else { return }
+            let ids = Set(location.group.memberNodeIDs)
+            select(ids)
+            let frames = page.nodes.filter { ids.contains($0.id) }.map(\.frame)
+            if let first = frames.first {
+                let union = frames.dropFirst().reduce(first) { partial, next in
+                    let minX = min(partial.minX, next.minX), minY = min(partial.minY, next.minY)
+                    let maxX = max(partial.maxX, next.maxX), maxY = max(partial.maxY, next.maxY)
+                    return CanvasGeometry.Frame(center: .init(x: (minX + maxX) / 2, y: (minY + maxY) / 2),
+                                                size: .init(width: maxX - minX, height: maxY - minY))
+                }
+                fitToFrame(union)
+            }
+        case .scene:
+            jumpToScene(hit.objectID)
+        case .page:
+            fitToContent()
+        }
+    }
+
+    /// Jumps to the first node referencing the given asset on any page.
+    public func focusAssetUsage(_ usage: CanvasAssetUsage) async {
+        guard let reference = usage.references.first(where: { $0.nodeID != nil }),
+              let nodeID = reference.nodeID else { return }
+        await focusProjectHit(.init(kind: .node, pageID: reference.pageID, pageIndex: reference.pageIndex,
+                                    pageName: reference.pageName, objectID: nodeID,
+                                    title: "", excerpt: "", nodeIDs: [nodeID]))
+    }
+
+    private func centerOn(frame: CanvasGeometry.Frame, minimumScale: Double) {
+        let rect = CanvasLayoutGeometry.rect(from: frame)
+        let center = DiagramPoint(x: rect.center.x, y: rect.center.y)
         if let next = try? CanvasViewportTransform(
-            center: center, scale: max(viewport.scale, 0.75),
+            center: center, scale: max(viewport.scale, minimumScale),
             viewSize: viewport.viewSize) {
             setViewport(next)
         }
+    }
+
+    private func fitToFrame(_ frame: CanvasGeometry.Frame) {
+        let rect = CanvasLayoutGeometry.rect(from: frame)
+        if let fitted = viewport.fitting(rect, padding: 48) { setViewport(fitted) }
     }
 
     // MARK: Page switching

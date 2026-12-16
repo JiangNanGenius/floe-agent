@@ -180,6 +180,9 @@ jobs:
         echo "$SCREENSHARE_PROVISIONING_PROFILE" | base64 --decode > "$RUNNER_TEMP/FloeScreenShare.mobileprovision"
         APP_PATH="$(find "$RUNNER_TEMP/FloeSignedPayload/Payload" -maxdepth 1 -type d -name '*.app' -print -quit)"
         test -n "$APP_PATH"
+        if test -f scripts/verify_driver_transport.py; then
+          python3 -B scripts/verify_driver_transport.py --transport "$RUNNER_TEMP/FloeSignedPayload"
+        fi
         python3 scripts/ensure_apns_profile.py \
           --profile "$RUNNER_TEMP/Floe.mobileprovision" --app "$APP_PATH" \
           --source-root . --report "$RUNNER_TEMP/apns-signing-profile.json"
@@ -282,6 +285,9 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent Payload "$RUNNER_TEMP/TestFlightExport/FloeAgent.ipa"
         )
         unzip -t "$RUNNER_TEMP/TestFlightExport/FloeAgent.ipa"
+        if test -f scripts/verify_driver_transport.py; then
+          python3 -B scripts/verify_driver_transport.py --signed-ipa "$RUNNER_TEMP/TestFlightExport/FloeAgent.ipa" --transport "$RUNNER_TEMP/FloeSignedPayload"
+        fi
         python3 scripts/audit_native_runtime_free.py --ipa "$RUNNER_TEMP/TestFlightExport/FloeAgent.ipa"
         xcrun altool --validate-app \
           --file "$RUNNER_TEMP/TestFlightExport/FloeAgent.ipa" \

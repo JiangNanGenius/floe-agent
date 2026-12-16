@@ -314,6 +314,14 @@ targets:
       properties:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        FloeUSBSerialDriverEmbedded: true
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+          UISceneConfigurations:
+            CPTemplateApplicationSceneSessionRoleApplication:
+              - UISceneConfigurationName: Floe Voice
+                UISceneClassName: CPTemplateApplicationScene
+                UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).FloeCarPlaySceneDelegate
         FloeMacBridgeDownloadURL: https://www.floe-agent.com/bridge
         CFBundleURLTypes:
           - CFBundleURLName: org.floeagent.ios.routes
@@ -450,6 +458,8 @@ targets:
       path: FloeApp/Entitlements/Floe.entitlements
       properties:
         aps-environment: $(FLOE_APNS_ENVIRONMENT)
+        com.apple.developer.carplay-voice-based-conversation: true
+        com.apple.developer.driverkit.communicates-with-drivers: true
         com.apple.developer.networking.wifi-info: true
         com.apple.developer.icloud-container-identifiers:
           - iCloud.org.floeagent.ios
@@ -765,6 +775,12 @@ targets:
         embed: true
         link: false
     postBuildScripts:
+      - name: Embed iPad USB serial driver
+        script: |
+          if [ "$PLATFORM_NAME" = iphoneos ]; then
+            /usr/bin/python3 -B "$SRCROOT/scripts/embed_usb_driver.py"
+          fi
+        basedOnDependencyAnalysis: false
       - name: Embed verified native Office host
         script: /usr/bin/python3 -B "${SRCROOT}/scripts/embed_office_host.py"
         basedOnDependencyAnalysis: false
@@ -812,8 +828,8 @@ targets:
         # Xcode's debug dylib moves those callbacks out of that image.
         ENABLE_DEBUG_DYLIB: NO
         SWIFT_STRICT_CONCURRENCY: complete
-        MARKETING_VERSION: "1.8.108"
-        CURRENT_PROJECT_VERSION: "429"
+        MARKETING_VERSION: "1.9.2"
+        CURRENT_PROJECT_VERSION: "430"
         FLOE_GITHUB_OAUTH_CLIENT_ID: "Ov23litEyLPjXVLEDzWW"
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGN_ENTITLEMENTS: FloeApp/Entitlements/Floe.entitlements
@@ -896,8 +912,8 @@ targets:
         PRODUCT_MODULE_NAME: FloeScreenShare
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "6.0"
-        MARKETING_VERSION: "1.8.108"
-        CURRENT_PROJECT_VERSION: "429"
+        MARKETING_VERSION: "1.9.2"
+        CURRENT_PROJECT_VERSION: "430"
         GENERATE_INFOPLIST_FILE: NO
         ENABLE_USER_SCRIPT_SANDBOXING: YES
       configs:
@@ -947,8 +963,8 @@ targets:
         PRODUCT_MODULE_NAME: FloeShare
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "6.0"
-        MARKETING_VERSION: "1.8.108"
-        CURRENT_PROJECT_VERSION: "429"
+        MARKETING_VERSION: "1.9.2"
+        CURRENT_PROJECT_VERSION: "430"
         GENERATE_INFOPLIST_FILE: NO
         ENABLE_USER_SCRIPT_SANDBOXING: YES
       configs:
@@ -991,8 +1007,8 @@ targets:
         PRODUCT_MODULE_NAME: FloeWidgets
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "6.0"
-        MARKETING_VERSION: "1.8.108"
-        CURRENT_PROJECT_VERSION: "429"
+        MARKETING_VERSION: "1.9.2"
+        CURRENT_PROJECT_VERSION: "430"
         GENERATE_INFOPLIST_FILE: NO
         ENABLE_USER_SCRIPT_SANDBOXING: YES
       configs:
@@ -1044,8 +1060,8 @@ targets:
         PRODUCT_MODULE_NAME: FloeFileProvider
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "6.0"
-        MARKETING_VERSION: "1.8.108"
-        CURRENT_PROJECT_VERSION: "429"
+        MARKETING_VERSION: "1.9.2"
+        CURRENT_PROJECT_VERSION: "430"
         GENERATE_INFOPLIST_FILE: NO
         ENABLE_USER_SCRIPT_SANDBOXING: YES
       configs:
@@ -1129,6 +1145,32 @@ targets:
       - path: Modules/FloeElectronicsKit/Tests/FloeElectronicsCoreTests/Remote/ElectronicsRemoteInstallTests.swift
       - path: Modules/FloeElectronicsKit/Tests/FloeElectronicsUITests/EDWorkbenchLayoutTests.swift
       - path: Tests/FloeAppTests/WorkspaceProfessionalProjectTests.swift
+      - path: Tests/FloeAppTests/Studio19SerialTests.swift
+      - path: Tests/FloeAppTests/Studio19NotesTests.swift
+      - path: Tests/FloeAppTests/Studio19CanvasTests.swift
+      - path: Tests/FloeAppTests/Studio19NativeAssistantTests.swift
+      - path: Tests/FloeAppTests/Studio19ScienceTests.swift
+      - path: Tests/FloeAppTests/Studio19PDFTests.swift
+      - path: Tests/FloeAppTests/Studio19CreativeTests.swift
+      - path: Tests/FloeAppTests/Studio19CanvasAssistantTests.swift
+      - path: Tests/FloeAppTests/Studio19OfficeTests.swift
+      - path: Tests/FloeAppTests/Studio19CanvasTidyTests.swift
+      - path: Tests/FloeAppTests/Studio19CanvasNavigationTests.swift
+      - path: Tests/FloeAppTests/Studio19CanvasExportTests.swift
+      - path: Tests/FloeAppTests/Studio19CADTests.swift
+      - path: Tests/FloeAppTests/Studio19AssistantBriefTests.swift
+      - path: Tests/FloeAppTests/Studio19ArchiveTests.swift
+      - path: Tests/FloeAppTests/Studio19NetworkTests.swift
+      - path: Tests/FloeAppTests/Studio19ModelTests.swift
+      - path: Tests/FloeAppTests/Studio19SpecialistTests.swift
+      - path: Tests/FloeAppTests/Studio19PCBTests.swift
+      - path: Tests/FloeAppTests/Studio19SessionTests.swift
+      - path: Tests/FloeAppTests/Studio19PrintTests.swift
+      - path: Tests/FloeAppTests/Studio19CarPlayTests.swift
+      - path: Tests/FloeAppTests/Studio19GameTests.swift
+      - path: Tests/FloeAppTests/Studio19CAMTests.swift
+      - path: Tests/FloeAppTests/Studio19CADPersistenceTests.swift
+      - path: Tests/FloeAppTests/Studio19AssistantTests.swift
       - path: Modules/FloeElectronicsKit/Tests/FloeElectronicsUITests/Models3D/EDBoard3DModelSceneTests.swift
       - path: Modules/FloeElectronicsKit/Tests/FloeElectronicsUITests/Models3D/EDBoard3DOwnershipTests.swift
       - path: Modules/FloeElectronicsKit/Tests/FloeElectronicsUITests/Remote/EDRemoteLibraryControllerTests.swift

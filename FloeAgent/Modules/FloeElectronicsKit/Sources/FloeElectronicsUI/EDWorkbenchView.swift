@@ -168,6 +168,7 @@ public struct EDWorkbenchView: View {
     @State private var crossProbeTask: Task<Void, Never>?
     @State private var locatingComponent = false
     @State private var showingBackAnnotation = false
+    @State private var showingProductionReview = false
 
     public init(session: EDWorkbenchSession, onAssistant: (() -> Void)? = nil,
                 onExportPreview: ((EDAExchangeFile, UInt64) -> Void)? = nil, onLibraryUpdates: (() -> Void)? = nil,
@@ -345,6 +346,16 @@ public struct EDWorkbenchView: View {
         .sheet(isPresented: $showingBackAnnotation) {
             if let board = currentBoard { EDBackAnnotationSheet(session: session, boardID: board.id) }
         }
+        .sheet(isPresented: $showingProductionReview) {
+            if let board = currentBoard {
+                NavigationStack {
+                    EDAProductionReviewView(session: session, boardID: board.id)
+                        .navigationTitle(edText("生产与 BOM 复核", "Production & BOM review"))
+                        .edInlineNavigationTitle()
+                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button(edText("完成", "Done")) { showingProductionReview = false } } }
+                }
+            }
+        }
         .alert(edText("无法定位", "Cannot locate component"), isPresented: $showCrossProbeMessage) {
             Button(edText("好", "OK"), role: .cancel) { }
         } message: { Text(crossProbeMessage) }
@@ -409,8 +420,19 @@ public struct EDWorkbenchView: View {
         case .outputs:
             EDAOutputsView(session: session, onExportPreview: onExportPreview)
         case .threeD:
-            EDABoard3DView(project: session.project, boardID: currentBoard?.id,
-                          renderer: session.board3DRenderer, modelLoader: session.board3DModelLoader)
+            let board = currentBoard
+            let boardSelection: Set<UUID> = {
+                guard let board, session.selection.context == .board(boardID: board.id) else { return [] }
+                return session.selection.objectIDs.filter { id in board.footprints.contains(where: { $0.id == id }) }
+            }()
+            EDABoard3DView(project: session.project, boardID: board?.id,
+                          renderer: session.board3DRenderer, modelLoader: session.board3DModelLoader,
+                          selectedFootprintIDs: boardSelection,
+                          onSelect: { id in
+                              guard let board else { return }
+                              session.selection = .init(context: .board(boardID: board.id), objectIDs: id.map { [$0] } ?? [])
+                          },
+                          onCrossProbe: { id, destination in probeFrom3D(id, destination: destination) })
         default:
             VStack(spacing: 0) {
                 editorHeader
@@ -577,6 +599,8 @@ public struct EDWorkbenchView: View {
                 Button(edText("从原理图更新 PCB", "Update PCB from schematic"), systemImage: "arrow.triangle.2.circlepath") { updateBoard() }
                 Button(edText("重填铜区", "Refill copper zones"), systemImage: "square.dashed.inset.filled") { refillBoard() }
                     .disabled(session.busy || session.isFilling)
+                Button(edText("BOM 与生产包复核…", "BOM & production review…"), systemImage: "checklist") { showingProductionReview = true }
+                    .accessibilityIdentifier("electronics.board.productionReview")
             }
             if tab == .schematic || tab == .board {
                 Button(edText("从 PCB 更新原理图", "Update schematic from PCB"), systemImage: "arrow.triangle.2.circlepath") {
@@ -728,6 +752,22 @@ public struct EDWorkbenchView: View {
             let request = try session.makeCrossProbeRequest()
             if request.resolution.targets.count == 1 { locate(request) }
             else { crossProbeRequest = request }
+        } catch { crossProbeFailed(error) }
+    }
+    private func probeFrom3D(_ footprintID: UUID, destination: EDABoard3DProbeDestination) {
+        guard let board = currentBoard else { return }
+        session.selection = .init(context: .board(boardID: board.id), objectIDs: [footprintID])
+        do {
+            let request = try session.makeCrossProbeRequest()
+            let targets = request.resolution.targets.filter { target in
+                switch (destination, target.context) {
+                case (.schematic, .schematic), (.board, .board): true
+                default: false
+                }
+            }
+            if targets.count == 1 { locate(request, targetID: targets[0].id) }
+            else if !targets.isEmpty { crossProbeRequest = request }
+            else { crossProbeFailed(EDACrossProbeError.noCounterpart) }
         } catch { crossProbeFailed(error) }
     }
     private func locate(_ request: EDACrossProbeRequest, targetID: String? = nil) {

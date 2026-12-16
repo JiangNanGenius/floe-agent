@@ -146,13 +146,13 @@ export class GISView {
   }
   async layout(generation){const surface=this.surface,svg=await makeMapSVG(this.e);if(generation===this.generation){surface.innerHTML=svg;surface.style.overflow='auto';}}
 }
-export function layoutExtent(e,width,height){
-  const projection=defineCRS(e.state.crs),view=e.liveView??e.state.view,center=transformPosition(view.center??[0,20],'EPSG:4326',projection),frameWidth=width-100,frameHeight=height-150;
+export function layoutExtent(e,width,height,viewOverride=null,layoutOverride=null){
+  const projection=defineCRS(e.state.crs),view=viewOverride??e.liveView??e.state.view,layout=layoutOverride??e.state.layout,center=transformPosition(view.center??[0,20],'EPSG:4326',projection),frameWidth=width-100,frameHeight=height-150;
   let extent;if(view.extent?.length===4&&view.extent.every(Number.isFinite))extent=projectedBounds(view.extent,view.extentCRS??'EPSG:3857',projection);
   else{const resolution=2*WEB_HALF/(256*2**(view.zoom??2)),web=transformPosition(view.center??[0,20],'EPSG:4326','EPSG:3857');extent=projectedBounds([web[0]-resolution*frameWidth/2,web[1]-resolution*frameHeight/2,web[0]+resolution*frameWidth/2,web[1]+resolution*frameHeight/2],'EPSG:3857',projection);}
   let cx=(extent[0]+extent[2])/2,cy=(extent[1]+extent[3])/2,dx=extent[2]-extent[0],dy=extent[3]-extent[1];
   if(!(dx>0&&dy>0))throw new Error('Choose a nonempty map extent');
-  if(e.state.layout?.scaleDenominator>0){const page=paperSize(e.state.layout),probe=Math.max(dx/10000,projection==='EPSG:4326'?.00001:1),a=transformPosition([cx,cy],projection,'EPSG:4326'),b=transformPosition([cx+probe,cy],projection,'EPSG:4326'),metersPerUnit=turf.distance(a,b,{units:'meters'})/probe;if(!(metersPerUnit>0))throw new Error('Unable to calculate scale at this position');dx=e.state.layout.scaleDenominator*(page[0]*frameWidth/width/1000)/metersPerUnit;dy=dx*frameHeight/frameWidth;}
+  if(layout?.scaleDenominator>0){const page=paperSize(layout),probe=Math.max(dx/10000,projection==='EPSG:4326'?.00001:1),a=transformPosition([cx,cy],projection,'EPSG:4326'),b=transformPosition([cx+probe,cy],projection,'EPSG:4326'),metersPerUnit=turf.distance(a,b,{units:'meters'})/probe;if(!(metersPerUnit>0))throw new Error('Unable to calculate scale at this position');dx=layout.scaleDenominator*(page[0]*frameWidth/width/1000)/metersPerUnit;dy=dx*frameHeight/frameWidth;}
   else if(dx/dy>frameWidth/frameHeight)dy=dx*frameHeight/frameWidth;else dx=dy*frameWidth/frameHeight;
   return {projection,extent:[cx-dx/2,cy-dy/2,cx+dx/2,cy+dy/2]};
 }
@@ -186,9 +186,9 @@ async function drawStackSVG(stack,{projection,extent,point,left,top,w,h,zoom,sel
   }
   return content;
 }
-export async function makeMapSVG(e,{width,height,layers=null}={}) {
-  const page=paperSize(e.state.layout);width=Math.round(width??page[0]*96/25.4);height=Math.round(height??page[1]*96/25.4);if(!Number.isFinite(width)||!Number.isFinite(height)||width<200||height<200||width*height>16_777_216)throw new Error('Choose a map size from 200 pixels and up to 16.7 million pixels');
-  const layout=e.state.layout??{},{projection,extent}=layoutExtent(e,width,height),left=50,top=80,w=width-100,h=height-150,cx=(extent[0]+extent[2])/2,world=projection==='EPSG:3857'?WEB_HALF*2:projection==='EPSG:4326'?360:null;
+export async function makeMapSVG(e,{width,height,layers=null,view=null,layout:layoutOverride=null}={}) {
+  const layout=layoutOverride??e.state.layout??{},page=paperSize(layout);width=Math.round(width??page[0]*96/25.4);height=Math.round(height??page[1]*96/25.4);if(!Number.isFinite(width)||!Number.isFinite(height)||width<200||height<200||width*height>16_777_216)throw new Error('Choose a map size from 200 pixels and up to 16.7 million pixels');
+  const {projection,extent}=layoutExtent(e,width,height,view,layout),left=50,top=80,w=width-100,h=height-150,cx=(extent[0]+extent[2])/2,world=projection==='EPSG:3857'?WEB_HALF*2:projection==='EPSG:4326'?360:null;
   // An explicit stack renders exactly those layers; the default stack is the
   // project's visible layers in draw order.
   const stack=(Array.isArray(layers)?layers:e.state.layers).filter(layer=>Array.isArray(layers)||layer.visible);

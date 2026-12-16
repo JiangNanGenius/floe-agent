@@ -662,7 +662,9 @@ final class VoiceConversationCoordinator: ObservableObject, VoiceConversationSpe
 
     /// Ends the session entirely (close / navigation). Cancels any owned
     /// round, tears the stack down and hands the summary to the app layer.
-    func end() {
+    func end() { end(releaseAudioImmediately: false) }
+
+    func end(releaseAudioImmediately: Bool) {
         userQuestionID = nil
         userQuestionReply = nil
         guard state != .idle else { return }
@@ -676,8 +678,10 @@ final class VoiceConversationCoordinator: ObservableObject, VoiceConversationSpe
         observationTasks = []
         state = .ending
         report("ending")
-        Task { [weak self] in
-            guard let self else { return }
+        // The car scene can drop its last reference on disconnection.
+        // Release the microphone before awaiting provider cancellation.
+        if releaseAudioImmediately { teardownStack() }
+        Task { [self] in
             if let r = self.round {
                 await self.finishRound(token: r.token, reason: .sessionEnded, drained: false)
             }

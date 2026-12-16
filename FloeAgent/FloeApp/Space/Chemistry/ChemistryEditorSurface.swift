@@ -12,6 +12,7 @@ struct ChemistryEditorSurface: View {
     @State private var showingEnvironment = false
     @State private var preparationObjectID: UUID?
     @State private var showingSearch = false
+    @State private var showingArchiveComparison = false
     @State private var showingRename = false
     @State private var renameDraft = ""
     private var projectTitle: String {
@@ -51,6 +52,9 @@ struct ChemistryEditorSurface: View {
                     Button(IDELanguageRunText.t("搜索资料", "Search reference"), systemImage: "magnifyingglass") {
                         showingSearch = true
                     }.accessibilityIdentifier("chemistry.referenceSearch.open")
+                    Button(IDELanguageRunText.t("归档对比", "Archive comparison"), systemImage: "clock.arrow.2.circlepath") {
+                        showingArchiveComparison = true
+                    }.accessibilityIdentifier("chemistry.archiveComparison.open")
                     Button(IDELanguageRunText.t("重命名工程", "Rename project"), systemImage: "pencil") {
                         renameDraft = projectTitle; showingRename = true
                     }.accessibilityIdentifier("chemistry.rename.open")
@@ -79,6 +83,7 @@ struct ChemistryEditorSurface: View {
             Task { await session.editor.refreshCapabilities(); await session.refreshFromHost() }
         }) { ChemistryEnvironmentPanel(session: session, preparingObjectID: preparationObjectID) }
         .sheet(isPresented: $showingSearch) { ChemistryReferenceSearchSheet(session: session) }
+        .sheet(isPresented: $showingArchiveComparison) { ChemistryArchiveComparisonSheet(session: session) }
         .alert(IDELanguageRunText.t("重命名工程", "Rename project"), isPresented: $showingRename) {
             TextField(IDELanguageRunText.t("名称", "Name"), text: $renameDraft)
                 .accessibilityIdentifier("chemistry.rename.field")

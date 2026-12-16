@@ -52,6 +52,8 @@ export function normalizeGIS(state) {
     if(layer.style.width!==undefined)layer.style.width=Math.max(0,layer.style.width);
     if(layer.style.radius!==undefined)layer.style.radius=Math.max(1,layer.style.radius);
     for(const key of ['color','fill'])if(layer.style[key]!==undefined&&!/^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(layer.style[key]))throw new Error('Invalid style color');
+    if(layer.style.colors!==undefined){if(!Array.isArray(layer.style.colors)||layer.style.colors.length>16||!layer.style.colors.every(c=>typeof c==='string'&&/^#[0-9a-f]{6}$/i.test(c)))throw new Error('Invalid style colors');}
+    if(layer.style.method!==undefined&&!['equal','quantile'].includes(layer.style.method))throw new Error('Invalid classification method');
     if(layer.kind==='vector'){
       if(!Array.isArray(layer.data?.features))throw new Error('Invalid vector layer');
       layer.data=featureCollection(layer.data.features.map(normalizeFeature));deduplicateIDs(layer.data.features);layer.fields=inferFields(layer.data.features,layer.fields);
@@ -185,7 +187,7 @@ export function sampleGIS() {
   const width=48,height=48,grid=Array.from({length:width*height},(_,i)=>80+60*Math.sin((i%width)/9)*Math.cos(Math.floor(i/width)/11)+Math.floor(i/width));
   state.layers.push(rasterLayer(t('高程','Elevation'),grid,width,height,[151.145,-33.905,151.215,-33.865]));return state;
 }
-const optionText={single:['单色','Single symbol'],categorical:['分类','Categories'],graduated:['分级','Graduated'],set:['设置','Set'],insert:['插入','Insert'],delete:['删除','Delete'],add:['添加','Add'],rename:['重命名','Rename'],convert:['转换类型','Convert type'],string:['文本','Text'],number:['数字','Number'],boolean:['是／否','Boolean'],json:['JSON','JSON'],area:['面积','Area'],length:['长度','Length'],centroidX:['中心经度','Center longitude'],centroidY:['中心纬度','Center latitude'],subtract:['减去','Subtract'],multiply:['乘以','Multiply'],divide:['除以','Divide'],equals:['等于','Equals'],contains:['包含','Contains'],greater:['大于','Greater than'],less:['小于','Less than'],notEqual:['不等于','Does not equal'],isNull:['空值','Is null'],intersects:['相交','Intersects'],within:['在内部','Within'],disjoint:['不相交','Disjoint'],nearest:['最近邻','Nearest'],bilinear:['双线性','Bilinear'],equal:['等间隔','Equal interval'],quantile:['分位数','Quantile'],threshold:['阈值','Threshold'],bufferZero:['修复面边界','Repair polygon boundaries'],unkink:['拆分自交面','Split self-intersections'],clean:['清理重复节点','Clean duplicate vertices'],terrain:['地形','Terrain'],gray:['灰度','Grayscale'],classes:['分类','Classes'],rgb:['RGB','RGB'],landscape:['横向','Landscape'],portrait:['纵向','Portrait'],Point:['点','Point'],MultiPoint:['多点','MultiPoint'],LineString:['线','LineString'],MultiLineString:['多线','MultiLineString'],Polygon:['面','Polygon'],MultiPolygon:['多面','MultiPolygon']};
+const optionText={single:['单色','Single symbol'],categorical:['分类','Categories'],graduated:['分级','Graduated'],set:['设置','Set'],insert:['插入','Insert'],delete:['删除','Delete'],add:['添加','Add'],rename:['重命名','Rename'],convert:['转换类型','Convert type'],string:['文本','Text'],number:['数字','Number'],boolean:['是／否','Boolean'],json:['JSON','JSON'],area:['面积','Area'],length:['长度','Length'],centroidX:['中心经度','Center longitude'],centroidY:['中心纬度','Center latitude'],subtract:['减去','Subtract'],multiply:['乘以','Multiply'],divide:['除以','Divide'],equals:['等于','Equals'],contains:['包含','Contains'],greater:['大于','Greater than'],less:['小于','Less than'],notEqual:['不等于','Does not equal'],isNull:['空值','Is null'],intersects:['相交','Intersects'],within:['在内部','Within'],disjoint:['不相交','Disjoint'],nearest:['最近邻','Nearest'],bilinear:['双线性','Bilinear'],equal:['等间隔','Equal interval'],quantile:['分位数','Quantile'],threshold:['阈值','Threshold'],bufferZero:['修复面边界','Repair polygon boundaries'],unkink:['拆分自交面','Split self-intersections'],clean:['清理重复节点','Clean duplicate vertices'],terrain:['地形','Terrain'],gray:['灰度','Grayscale'],classes:['分类','Classes'],rgb:['RGB','RGB'],landscape:['横向','Landscape'],portrait:['纵向','Portrait'],keep:['保持不变','Keep unchanged'],show:['显示','Show'],hide:['隐藏','Hide'],lock:['锁定','Lock'],unlock:['解锁','Unlock'],both:['地图与数据','Map and data'],svg:['专题地图 SVG','Thematic map SVG'],geojson:['专题数据 GeoJSON','Thematic GeoJSON'],Point:['点','Point'],MultiPoint:['多点','MultiPoint'],LineString:['线','LineString'],MultiLineString:['多线','MultiLineString'],Polygon:['面','Polygon'],MultiPolygon:['多面','MultiPolygon']};
 export const field=(key,label,type='text',extra={})=>({...{key,label,type,...extra},...(Array.isArray(extra.options)?{options:extra.options.map(o=>typeof o==='string'&&optionText[o]?{value:o,label:t(...optionText[o])}:o)}:{})});
 export const layerField=(key='layer',label=t('图层','Layer'))=>field(key,label,'select',{options:layerOptions,default:selectedLayer});
 function changeVertex(geometry,args){
@@ -214,6 +216,106 @@ export function registerModelCommands(e) {
   add('layer.create',t('新建矢量图层','New vector layer'),[field('name',t('名称','Name'),'text',{default:t('新图层','New layer')}),field('crs',t('坐标系','CRS'),'text',{default:e=>e.state.crs})],a=>{const layer=vectorLayer(a.name,[],defineCRS(a.crs||e.state.crs));e.state.layers.push(layer);e.selection={layer:layer.id,features:[]};return {layerID:layer.id};});
   add('layer.properties',t('图层属性与分组','Layer properties & group'),[layerField(),field('name',t('名称','Name')),field('group',t('分组','Group')),field('opacity',t('不透明度','Opacity'),'number',{default:1,min:0,max:1}),field('visible',t('显示','Visible'),'checkbox',{default:true}),field('locked',t('锁定','Locked'),'checkbox')],a=>{const l=getLayer(e,a.layer);if(a.name)l.name=String(a.name);if('group'in a)l.group=String(a.group);if('opacity'in a)l.opacity=Math.max(0,Math.min(1,finite(a.opacity,1)));if('visible'in a)l.visible=Boolean(a.visible);if('locked'in a)l.locked=Boolean(a.locked);});
   add('group.properties',t('修改图层组','Edit layer group'),[field('group',t('组名','Group name')),field('name',t('新组名','New group name')),field('visible',t('显示组','Show group'),'checkbox',{default:true}),field('locked',t('锁定组','Lock group'),'checkbox')],a=>{let count=0;for(const layer of e.state.layers.filter(l=>l.group===a.group)){if('name'in a)layer.group=a.name||a.group;if('visible'in a)layer.visible=Boolean(a.visible);if('locked'in a)layer.locked=Boolean(a.locked);count++;}return {count};});
+  add('layer.batchUpdate',t('批量图层属性','Batch layer properties'),[
+    field('layers',t('图层编号列表','Layer IDs'),'json'),
+    field('visible',t('显示','Visibility'),'select',{options:['keep','show','hide'],default:'keep'}),
+    field('locked',t('锁定','Lock state'),'select',{options:['keep','lock','unlock'],default:'keep'}),
+    field('opacity',t('不透明度（-1 保持不变）','Opacity (-1 keeps current)'),'number',{default:-1,min:-1,max:1}),
+    field('setGroup',t('修改分组','Change group'),'checkbox',{default:false}),
+    field('group',t('分组','Group'),'text'),
+    field('styleMode',t('矢量渲染','Vector rendering'),'select',{options:['keep','single','categorical','graduated'],default:'keep'}),
+    field('method',t('分级方法','Classification method'),'select',{options:['keep','equal','quantile'],default:'keep'}),
+    field('field',t('分类字段','Class field'),'text'),
+    field('label',t('标签字段','Label field'),'text'),
+    field('color',t('线／点颜色','Line / point color'),'color'),
+    field('fill',t('填充颜色','Fill color'),'color'),
+    field('fillOpacity',t('填充不透明度（-1 保持不变）','Fill opacity (-1 keeps current)'),'number',{default:-1,min:-1,max:1}),
+    field('width',t('线宽（-1 保持不变）','Line width (-1 keeps current)'),'number',{default:-1,min:-1}),
+    field('radius',t('点大小（-1 保持不变）','Point size (-1 keeps current)'),'number',{default:-1,min:-1}),
+    field('classes',t('级数（-1 保持不变）','Classes (-1 keeps current)'),'number',{default:-1,min:-1,max:16}),
+    field('colors',t('专题色带（#hex 列表，可留空）','Thematic ramp (#hex list, optional)'),'json')
+  ],a=>{
+    const ids=Array.isArray(a.layers)?[...new Set(a.layers.map(String))]:[];
+    if(!ids.length||ids.length>256)throw new Error(t('请选择 1 至 256 个图层。','Choose 1 to 256 layers.'));
+    const targets=ids.map(id=>getLayer(e,id));
+    const visible=['keep','show','hide'].includes(a.visible)?a.visible:'keep',locked=['lock','unlock'].includes(a.locked)?a.locked:'keep';
+    const opacity=a.opacity===undefined||a.opacity===null||a.opacity===''?-1:Number(a.opacity);
+    if(!Number.isFinite(opacity)||opacity < -1||opacity>1)throw new Error(t('不透明度需在 0 到 1 之间，或用 -1 保持不变。','Opacity must be between 0 and 1, or -1 to keep unchanged.'));
+    const fillOpacity=a.fillOpacity===undefined||a.fillOpacity===null||a.fillOpacity===''?-1:Number(a.fillOpacity);
+    if(!Number.isFinite(fillOpacity)||fillOpacity < -1||fillOpacity>1)throw new Error(t('填充不透明度需在 0 到 1 之间，或用 -1 保持不变。','Fill opacity must be between 0 and 1, or -1 to keep unchanged.'));
+    const mode=a.styleMode&&a.styleMode!=='keep'?a.styleMode:null,method=a.method&&a.method!=='keep'?a.method:null;
+    if(mode&&!['single','categorical','graduated'].includes(mode))throw new Error('Invalid rendering mode');
+    if(method&&!['equal','quantile'].includes(method))throw new Error('Invalid classification method');
+    const numericStyle={};
+    for(const [key,min,max] of [['width',0,1000],['radius',1,200],['classes',2,16]]){
+      const raw=a[key]===undefined||a[key]===null||a[key]===''?-1:Number(a[key]);
+      if(!Number.isFinite(raw)||raw < -1||(raw>=0&&(raw<min||raw>max)))throw new Error(t('样式数值超出有效范围。','A style value is outside its valid range.'));
+      if(raw>=0)numericStyle[key]=key==='classes'?Math.trunc(raw):raw;
+    }
+    for(const key of ['color','fill'])if(a[key]&&!/^#[0-9a-f]{6}$/i.test(String(a[key])))throw new Error(t('颜色需为 #RRGGBB 格式。','Colors must use #RRGGBB format.'));
+    if(a.colors!==undefined&&a.colors!==null&&a.colors!==''){
+      if(!Array.isArray(a.colors)||a.colors.length<2||a.colors.length>16||!a.colors.every(c=>typeof c==='string'&&/^#[0-9a-f]{6}$/i.test(c)))throw new Error(t('专题色带需包含 2 至 16 个 #RRGGBB 颜色。','A thematic ramp needs 2 to 16 #RRGGBB colors.'));
+    }
+    const classField=a.field?propertyName(a.field):'',labelField=a.label?propertyName(a.label):'';
+    const styleRequested=Boolean(mode||method||classField||labelField||a.color||a.fill||Object.keys(numericStyle).length||a.colors?.length);
+    // Validate every target before mutating any of them: a rejected batch is atomic.
+    for(const layer of targets){
+      if(styleRequested){
+        if(layer.kind!=='vector')throw new Error(t('统一样式仅支持矢量图层。','Shared styling supports vector layers only.'));
+        if(layer.locked&&locked!=='unlock')editable(layer);
+        const fields=inferFields(layer.data.features,layer.fields),names=fields.map(f=>f.name),wanted=mode??layer.style?.mode??'single',wantedField=classField||(wanted==='single'?'':layer.style?.field)||'';
+        if(wantedField&&!names.includes(wantedField))throw new Error(t('图层缺少字段：','Layer is missing field: ')+wantedField);
+        if(labelField&&!names.includes(labelField))throw new Error(t('图层缺少标签字段：','Layer is missing label field: ')+labelField);
+        if(wanted==='graduated'&&wantedField&&fields.find(f=>f.name===wantedField)?.type!=='number')throw new Error(t('分级渲染需要数值字段：','Graduated rendering requires a numeric field: ')+wantedField);
+      }
+    }
+    for(const layer of targets){
+      if(visible!=='keep')layer.visible=visible==='show';
+      if(locked!=='keep')layer.locked=locked==='lock';
+      if(opacity>=0)layer.opacity=opacity;
+      if(a.setGroup===true)layer.group=String(a.group??'');
+      if(layer.kind==='vector'&&styleRequested){
+        const next={...layer.style};
+        if(mode)next.mode=mode;
+        if(method)next.method=method;
+        if(classField)next.field=classField;
+        if(labelField)next.label=labelField;
+        if(a.color)next.color=String(a.color);
+        if(a.fill)next.fill=String(a.fill);
+        if(fillOpacity>=0)next.fillOpacity=fillOpacity;
+        Object.assign(next,numericStyle);
+        if(a.colors?.length)next.colors=a.colors.map(c=>String(c).toLowerCase());
+        layer.style=next;
+      }
+    }
+    return {count:targets.length,layerIDs:ids};
+  });
+  add('attribute.batchSet',t('批量修改要素属性','Batch edit feature attributes'),[
+    layerField(),
+    field('features',t('要素编号列表（留空用当前选区）','Feature IDs (empty uses selection)'),'json'),
+    field('field',t('字段','Field')),
+    field('type',t('类型（可留空）','Type (optional)'),'select',{options:['','string','number','boolean','json'],default:''}),
+    field('value',t('值','Value'),'textarea'),
+    field('onlyMissing',t('仅填充空值','Only fill empty values'),'checkbox',{default:false}),
+    field('all',t('全部要素','All features'),'checkbox',{default:false})
+  ],a=>{
+    const layer=editable(getLayer(e,a.layer,'vector')),name=propertyName(a.field);
+    const explicit=Array.isArray(a.features)&&a.features.length>0,ids=new Set((a.all===true?layer.data.features.map(f=>f.id):explicit?a.features:(e.selection?.layer===layer.id?e.selection.features:[])).map(String));
+    const targets=layer.data.features.filter(f=>ids.has(String(f.id)));
+    if(!targets.length)throw new Error(t('请先选择要修改的要素。','Select features to update first.'));
+    if(explicit&&targets.length!==ids.size)throw new Error(t('部分要素编号不在当前图层中。','Some feature IDs are not in this layer.'));
+    const type=a.type||layer.fields.find(f=>f.name===name)?.type||'string';
+    if(!['string','number','boolean','json'].includes(type))throw new Error('Invalid field type');
+    // Coerce once before touching any feature so invalid input changes nothing.
+    const converted=a.value===null?null:attributeValue(a.value,type);
+    let count=0;
+    for(const feature of targets){
+      if(a.onlyMissing===true&&feature.properties[name]!==null&&feature.properties[name]!==undefined&&feature.properties[name]!=='')continue;
+      feature.properties[name]=converted===null?null:clone(converted);count++;
+    }
+    layer.fields=inferFields(layer.data.features,layer.fields);
+    return {count,field:name,type};
+  });
   add('layer.move',t('调整图层顺序','Move layer'),[layerField(),field('index',t('位置（从0起）','Position (from 0)'),'number',{default:0})],a=>{const l=getLayer(e,a.layer),index=e.state.layers.indexOf(l);e.state.layers.splice(index,1);e.state.layers.splice(Math.max(0,Math.min(e.state.layers.length,Math.trunc(finite(a.index)))),0,l);});
   add('layer.delete',t('删除图层','Delete layer'),[layerField()],a=>{const layer=editable(getLayer(e,a.layer));e.state.layers=e.state.layers.filter(l=>l.id!==layer.id);e.selection={layer:null,features:[]};});
   add('layer.reproject',t('图层重投影','Reproject layer'),[layerField(),field('crs',t('目标坐标系','Target CRS'),'text',{default:'EPSG:3857'}),field('definition',t('自定义定义','Custom definition'),'textarea')],a=>{const layer=editable(getLayer(e,a.layer,'vector')),crs=defineCRS(a.crs,a.definition);if(a.definition)e.state.definitions[crs]=a.definition;for(const f of layer.data.features)f.geometry=transformGeometry(f.geometry,layer.crs,crs);layer.crs=crs;return {features:layer.data.features.length,crs};});

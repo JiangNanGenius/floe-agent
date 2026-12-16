@@ -19,6 +19,8 @@ struct StudioOfficePage: Encodable, Sendable {
     let sheets: [Sheet]
     let savedOnly = true
     let partial: Bool
+    /// Whether a structured original-edit snapshot is available to undo.
+    var canUndoOriginal: Bool = false
 
     private struct VisibleSheet {
         let rows: Set<Int>
@@ -151,20 +153,23 @@ extension PersonalOfficeFormat {
 /// The existing native session remains responsible for permissions, protected
 /// documents, working copies, CAS save, recovery, undo and bounded engine close.
 /// This owner only binds that session to the actual personal original/root.
-@MainActor final class PersonalOfficeDocument {
+@MainActor final class PersonalOfficeDocument: ObservableObject {
     private static var sessions: [UUID: PersonalOfficeDocument] = [:]
     let record: PersonalContentRecord
     let directory: URL
     let url: URL
     let session = OfficeFileSession()
     private let contentService: PersonalContentService
-    private let openedDigest: String
+    private var openedDigest: String
     private var started = false
     private var mounted = false
     private var closed = false
     private var ownershipGeneration = UUID()
     private var openTask: Task<Void, Never>?
     private var closeTask: Task<Bool, Never>?
+    @Published private(set) var pendingEditPreview: StudioOfficeEditPreview?
+    @Published private(set) var lastEditReceipt: StudioOfficeEditReceipt?
+    @Published private(set) var editInProgress = false
 
     private init(record: PersonalContentRecord, directory: URL, url: URL, contentService: PersonalContentService) throws {
         self.record = record; self.directory = directory; self.url = url; self.contentService = contentService
@@ -192,6 +197,216 @@ extension PersonalOfficeFormat {
         guard sessions[projectID] == nil else { throw PersonalFileActionError.closeFirst }
     }
 
+    /// The live owner for an open document, if one exists. Never creates one.
+    static func existing(projectID: UUID) -> PersonalOfficeDocument? {
+        guard let owner = sessions[projectID], !owner.closed, owner.closeTask == nil else { return nil }
+        return owner
+    }
+
+    func clearPendingEditPreview() {
+        pendingEditPreview = nil
+    }
+
+    private func requireActiveOwner() throws {
+        guard !closed, closeTask == nil, Self.sessions[record.id] === self else {
+            throw PersonalContentError.changedDocument
+        }
+    }
+
+    private enum EditorCommitMode {
+        case liveEditable
+        case readOnlyPreview
+        case diskOnly
+    }
+
+    /// Classifies the mounted session before an assistant original edit. A busy
+    /// or dirty editor is refused so an assistant commit can never be silently
+    /// overwritten by a later manual save.
+    private func editorCommitMode() async throws -> EditorCommitMode {
+        if session.hasUncommittedChanges { throw PersonalFileActionError.busy }
+        switch session.phase {
+        case .loading, .insertingAttachment, .readingAttachments, .saving, .closing:
+            throw PersonalFileActionError.busy
+        case .ready:
+            if session.commandReady, !session.readOnly { return .liveEditable }
+            guard !(await session.hasLocalEditsToProtect()), !(await session.hasActivePenContact()) else {
+                throw FloeError.validationFailed(IDELanguageRunText.t(
+                    "编辑器有未保存的修改，请先保存或放弃后再让助手修改原件。",
+                    "The editor has unsaved changes. Save or discard them before the assistant edits the original."))
+            }
+            return .readOnlyPreview
+        case .idle, .failed:
+            return .diskOnly
+        }
+    }
+
+    private func originalDidCommit() async {
+        guard !closed, let digest = try? FloeDigest.sha256Hex(ofFileAt: url) else { return }
+        openedDigest = digest
+        try? await contentService.library().markChanged(record.id)
+        NotificationCenter.default.post(name: .floeStudioDocumentDidChange, object: record.id)
+    }
+
+    /// Read-only diff preview of visible-field original updates. Publishes the
+    /// preview to the mounted editor and changes nothing on disk.
+    @discardableResult
+    func previewOriginalEdit(updates: [String: String], expectedRevision: String,
+                             check: @escaping @MainActor () throws -> Void) async throws -> StudioOfficeEditPreview {
+        try requireActiveOwner()
+        try check()
+        let mode = try await editorCommitMode()
+        if mode == .liveEditable {
+            let live = try await session.liveEngineStatus()
+            guard live.sha256.lowercased() == expectedRevision.lowercased() else {
+                throw OfficeDocumentError.revisionConflict
+            }
+        }
+        let id = record.id, file = url
+        let preview = try await Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            guard try FloeDigest.sha256Hex(ofFileAt: file).lowercased() == expectedRevision.lowercased() else {
+                throw OfficeDocumentError.revisionConflict
+            }
+            return try StudioOfficeFieldDiff.make(projectID: id, file: file, updates: updates)
+        }.value
+        try requireActiveOwner()
+        try check()
+        pendingEditPreview = preview
+        return preview
+    }
+
+    /// Commits visible-field updates to the original through the mounted
+    /// editable engine when ready, or through the coordinated CAS transaction
+    /// otherwise, then publishes the diff receipt and change notification.
+    @discardableResult
+    func applyOriginalEdit(updates: [String: String], expectedRevision: String,
+                           batchID: String? = nil,
+                           check: @escaping @MainActor () throws -> Void) async throws -> StudioOfficeEditReceipt {
+        try requireActiveOwner()
+        guard !editInProgress else { throw PersonalFileActionError.busy }
+        editInProgress = true
+        defer { editInProgress = false }
+        let mode = try await editorCommitMode()
+        try check()
+        let receipt: StudioOfficeEditReceipt
+        if mode == .liveEditable {
+            let id = record.id, file = url
+            let preview = try await Task.detached(priority: .userInitiated) {
+                try StudioOfficeFieldDiff.make(projectID: id, file: file, updates: updates)
+            }.value
+            guard preview.baseRevision.lowercased() == expectedRevision.lowercased() else {
+                throw OfficeDocumentError.revisionConflict
+            }
+            let result = try await session.applyStructuredFieldUpdates(
+                updates, projectID: record.id, projectDirectory: directory,
+                expectedSHA256: expectedRevision, batchID: batchID)
+            let nextUndo = StudioOfficeHistoryStore.latestActive(projectDirectory: directory)?.id
+            receipt = StudioOfficeEditReceipt(
+                projectID: record.id, action: "editOriginal",
+                baseRevision: result.baseSHA256, revision: result.sha256,
+                changes: preview.changes, undoBatchID: nextUndo, canUndo: true,
+                needsRecalculation: preview.needsRecalculation,
+                verifiedFields: result.verifiedFields,
+                openURL: "floe://work/" + record.id.uuidString.lowercased())
+        } else {
+            let id = record.id, root = directory, file = url
+            let batch = (batchID ?? UUID().uuidString).lowercased()
+            receipt = try await Task.detached(priority: .userInitiated) {
+                try StudioOfficeOriginalTransaction.apply(
+                    projectID: id, projectDirectory: root, originalURL: file,
+                    updates: updates, expectedRevision: expectedRevision, batchID: batch) {
+                    try Task.checkCancellation()
+                }
+            }.value
+            openedDigest = receipt.revision
+            if mode == .readOnlyPreview {
+                try? await session.replaceWithExternalVersion(url: url, readOnly: true)
+            }
+        }
+        try requireActiveOwner()
+        openedDigest = receipt.revision
+        pendingEditPreview = nil
+        lastEditReceipt = receipt
+        try await contentService.library().markChanged(record.id)
+        NotificationCenter.default.post(name: .floeStudioDocumentDidChange, object: record.id)
+        return receipt
+    }
+
+    /// Reverts an assistant original edit with an exact CAS guard. Uses the
+    /// mounted engine's batch revert when armed, otherwise restores the
+    /// journaled pre-edit snapshot through the coordinated transaction.
+    @discardableResult
+    func undoOriginalEdit(expectedRevision: String, batchID: String? = nil,
+                          check: @escaping @MainActor () throws -> Void) async throws -> StudioOfficeEditReceipt {
+        try requireActiveOwner()
+        guard !editInProgress else { throw PersonalFileActionError.busy }
+        editInProgress = true
+        defer { editInProgress = false }
+        let mode = try await editorCommitMode()
+        try check()
+        let requestedRecord: StudioOfficeHistoryRecord?
+        if let batchID {
+            requestedRecord = StudioOfficeHistoryStore.records(projectDirectory: directory).first { $0.id == batchID.lowercased() }
+        } else {
+            requestedRecord = StudioOfficeHistoryStore.latestActive(projectDirectory: directory, committedRevision: expectedRevision)
+        }
+        let receipt: StudioOfficeEditReceipt
+        if mode == .liveEditable, let target = requestedRecord,
+           session.canRevertLastEngineBatch || session.engineBatchID == target.id
+                || OfficeCommittedBatchJournal.shared.entry(batchID: target.id) != nil {
+            let id = record.id, root = directory, file = url
+            let changes = try await Task.detached(priority: .userInitiated) { () -> [StudioOfficeFieldChange] in
+                let snapshot = try StudioOfficeHistoryStore.verifiedSnapshot(projectDirectory: root, record: target)
+                let currentPage = try StudioOfficePage.inspect(file)
+                let restoredPage = try StudioOfficePage.inspect(snapshot)
+                let currentValues = Dictionary(uniqueKeysWithValues: currentPage.fields.map { ($0.id, $0.text) })
+                let restoredValues = Dictionary(uniqueKeysWithValues: restoredPage.fields.map { ($0.id, $0) })
+                return Set(currentValues.keys).union(restoredValues.keys).sorted().compactMap { key -> StudioOfficeFieldChange? in
+                    let before = currentValues[key] ?? ""
+                    let after = restoredValues[key]?.text ?? ""
+                    guard before != after else { return nil }
+                    return .init(fieldID: key, section: restoredValues[key]?.section ?? "",
+                                 label: restoredValues[key]?.label ?? key,
+                                 before: before, after: after, isNewCell: currentValues[key] == nil)
+                }
+            }.value
+            guard await session.revertLastEngineBatch(expectedSHA256: expectedRevision) else {
+                throw FloeError.validationFailed(session.error ?? IDELanguageRunText.t(
+                    "未能撤销该修改，原件保持不变。",
+                    "The edit could not be reverted; the original is unchanged."))
+            }
+            try StudioOfficeHistoryStore.markUndone(projectDirectory: directory, batchID: target.id)
+            let nextUndo = StudioOfficeHistoryStore.latestActive(projectDirectory: directory)
+            receipt = StudioOfficeEditReceipt(
+                projectID: id, action: "undoOfficeEdit",
+                baseRevision: expectedRevision.lowercased(), revision: target.baseRevision,
+                changes: changes,
+                undoBatchID: nextUndo?.id, canUndo: nextUndo != nil,
+                needsRecalculation: target.fileExtension == "xlsx",
+                verifiedFields: changes.count,
+                openURL: "floe://work/" + id.uuidString.lowercased())
+        } else {
+            let id = record.id, root = directory, file = url
+            receipt = try await Task.detached(priority: .userInitiated) {
+                try StudioOfficeOriginalTransaction.undo(
+                    projectID: id, projectDirectory: root, originalURL: file,
+                    batchID: batchID, expectedRevision: expectedRevision) {
+                    try Task.checkCancellation()
+                }
+            }.value
+            openedDigest = receipt.revision
+            if mode == .readOnlyPreview {
+                try? await session.replaceWithExternalVersion(url: url, readOnly: true)
+            }
+        }
+        try requireActiveOwner()
+        openedDigest = receipt.revision
+        lastEditReceipt = receipt
+        try await contentService.library().markChanged(record.id)
+        NotificationCenter.default.post(name: .floeStudioDocumentDidChange, object: record.id)
+        return receipt
+    }
+
     /// Opening belongs to this document, not the lifetime of a SwiftUI task.
     /// A temporary cover can cancel its view task without cancelling the open.
     @discardableResult
@@ -200,6 +415,9 @@ extension PersonalOfficeFormat {
         mounted = true
         guard !started else { return true }
         started = true
+        session.onCommitted = { [weak self] in
+            Task { @MainActor [weak self] in await self?.originalDidCommit() }
+        }
         let generation = ownershipGeneration
         let task = Task { @MainActor in
             await self.openOwned(environment: environment, generation: generation)
@@ -302,7 +520,7 @@ extension PersonalOfficeFormat {
 /// Composed inside PersonalContentEditor's existing navigation stack. The Office
 /// host owns Back/save/exit; an outer unguarded Done button must not bypass it.
 struct PersonalOfficeDocumentView: View {
-    let document: PersonalOfficeDocument
+    @ObservedObject var document: PersonalOfficeDocument
     let onClose: () -> Void
     let onAssistant: () -> Void
     let presentationIsActive: Bool
@@ -337,6 +555,9 @@ struct PersonalOfficeDocumentView: View {
                 // the pre-mount idle outcome asks the original-file loader.
                 if visible, presentationIsActive, document.session.phase == .idle { onRetryOpen() }
             })
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            StudioOfficeEditReviewBar(document: document)
+        }
         // Give the document its own group instead of propagating this virtual
         // identifier onto native editor controls and their readiness state.
         .accessibilityElement(children: .contain)
@@ -354,6 +575,97 @@ struct PersonalOfficeDocumentView: View {
             // The parent remains presented while an internal sheet/cover is
             // visible. Only a real departure closes this document owner.
             if !presentationIsActive { Task { await document.unmount() } }
+        }
+    }
+}
+
+/// Compact diff preview / undo bar for structured original edits on this exact
+/// mounted document. Never covers the editor's own proposal review banner.
+private struct StudioOfficeEditReviewBar: View {
+    @ObservedObject var document: PersonalOfficeDocument
+    @State private var undoing = false
+    @State private var failure: String?
+
+    var body: some View {
+        if let preview = document.pendingEditPreview {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Label(preview.summary, systemImage: "doc.text.magnifyingglass")
+                        .font(.callout.weight(.medium))
+                    Spacer(minLength: 8)
+                    Button(IDELanguageRunText.t("完成", "Done")) { document.clearPendingEditPreview() }
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("office.original.diffDone")
+                }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(preview.changes.prefix(50)) { change in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(change.section) · \(change.label)")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                if !change.isNewCell, !change.before.isEmpty {
+                                    Text(change.before).font(.callout).strikethrough()
+                                        .foregroundStyle(.secondary).lineLimit(3)
+                                }
+                                Text(change.after.isEmpty ? IDELanguageRunText.t("（清空）", "(empty)") : change.after)
+                                    .font(.callout).lineLimit(4)
+                            }
+                        }
+                        if preview.changes.count > 50 {
+                            Text(IDELanguageRunText.t("另有 \(preview.changes.count - 50) 处修改",
+                                                      "+\(preview.changes.count - 50) more changes"))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .frame(maxHeight: 180)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.bar)
+            .accessibilityIdentifier("office.original.diffPreview")
+        } else if let receipt = document.lastEditReceipt {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Label(receipt.action == "undoOfficeEdit"
+                          ? IDELanguageRunText.t("已撤销修改", "Edit reverted")
+                          : IDELanguageRunText.t("已修改 \(receipt.changes.count) 个字段",
+                                                 "Updated \(receipt.changes.count) field(s)"),
+                          systemImage: receipt.action == "undoOfficeEdit" ? "arrow.uturn.backward" : "checkmark.circle")
+                        .font(.callout)
+                    Spacer(minLength: 8)
+                    if receipt.canUndo {
+                        Button(IDELanguageRunText.t("撤销", "Undo"), systemImage: "arrow.uturn.backward") {
+                            Task { await undo(receipt) }
+                        }
+                        .disabled(undoing || document.editInProgress)
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("office.original.undo")
+                    }
+                }
+                if receipt.needsRecalculation {
+                    Text(IDELanguageRunText.t("表格包含公式，打开表格后可在编辑器中重新计算。",
+                                              "This workbook has formulas; recalculate in the editor to refresh cached results."))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if let failure { Text(failure).font(.caption).foregroundStyle(.secondary) }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.bar)
+            .accessibilityIdentifier("office.original.editReceipt")
+        }
+    }
+
+    private func undo(_ receipt: StudioOfficeEditReceipt) async {
+        guard !undoing else { return }
+        undoing = true
+        failure = nil
+        defer { undoing = false }
+        do {
+            _ = try await document.undoOriginalEdit(expectedRevision: receipt.revision, batchID: receipt.undoBatchID) {}
+        } catch {
+            failure = error.localizedDescription
         }
     }
 }

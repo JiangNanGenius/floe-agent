@@ -2142,7 +2142,7 @@ var FloeBundledEditor = (() => {
           return codePoint >= ZERO && codePoint <= 57;
         }, isSurrogateCodePoint = function(codePoint) {
           return codePoint >= 55296 && codePoint <= 57343;
-        }, isHex = function(codePoint) {
+        }, isHex2 = function(codePoint) {
           return isDigit(codePoint) || codePoint >= A5 && codePoint <= F2 || codePoint >= a3 && codePoint <= f3;
         }, isLowerCaseLetter = function(codePoint) {
           return codePoint >= a3 && codePoint <= z2;
@@ -2347,7 +2347,7 @@ var FloeBundledEditor = (() => {
                 case u10:
                 case U2:
                   var u1 = this.peekCodePoint(0), u22 = this.peekCodePoint(1);
-                  return u1 === PLUS_SIGN && (isHex(u22) || u22 === QUESTION_MARK) && (this.consumeCodePoint(), this.consumeUnicodeRangeToken()), this.reconsumeCodePoint(codePoint), this.consumeIdentLikeToken();
+                  return u1 === PLUS_SIGN && (isHex2(u22) || u22 === QUESTION_MARK) && (this.consumeCodePoint(), this.consumeUnicodeRangeToken()), this.reconsumeCodePoint(codePoint), this.consumeIdentLikeToken();
                 case VERTICAL_LINE:
                   if (this.peekCodePoint(0) === EQUALS_SIGN)
                     return this.consumeCodePoint(), DASH_MATCH_TOKEN;
@@ -2370,7 +2370,7 @@ var FloeBundledEditor = (() => {
             }, Tokenizer2.prototype.peekCodePoint = function(delta) {
               return delta >= this._value.length ? -1 : this._value[delta];
             }, Tokenizer2.prototype.consumeUnicodeRangeToken = function() {
-              for (var digits = [], codePoint = this.consumeCodePoint(); isHex(codePoint) && digits.length < 6; )
+              for (var digits = [], codePoint = this.consumeCodePoint(); isHex2(codePoint) && digits.length < 6; )
                 digits.push(codePoint), codePoint = this.consumeCodePoint();
               for (var questionMarks = !1; codePoint === QUESTION_MARK && digits.length < 6; )
                 digits.push(codePoint), codePoint = this.consumeCodePoint(), questionMarks = !0;
@@ -2383,9 +2383,9 @@ var FloeBundledEditor = (() => {
                 return { type: 30, start: start_1, end };
               }
               var start2 = parseInt(fromCodePoint$1.apply(void 0, digits), 16);
-              if (this.peekCodePoint(0) === HYPHEN_MINUS && isHex(this.peekCodePoint(1))) {
+              if (this.peekCodePoint(0) === HYPHEN_MINUS && isHex2(this.peekCodePoint(1))) {
                 this.consumeCodePoint(), codePoint = this.consumeCodePoint();
-                for (var endDigits = []; isHex(codePoint) && endDigits.length < 6; )
+                for (var endDigits = []; isHex2(codePoint) && endDigits.length < 6; )
                   endDigits.push(codePoint), codePoint = this.consumeCodePoint();
                 var end = parseInt(fromCodePoint$1.apply(void 0, endDigits), 16);
                 return { type: 30, start: start2, end };
@@ -2473,8 +2473,8 @@ var FloeBundledEditor = (() => {
               return c1 === PERCENTAGE_SIGN ? (this.consumeCodePoint(), { type: 16, number, flags }) : { type: 17, number, flags };
             }, Tokenizer2.prototype.consumeEscapedCodePoint = function() {
               var codePoint = this.consumeCodePoint();
-              if (isHex(codePoint)) {
-                for (var hex = fromCodePoint$1(codePoint); isHex(this.peekCodePoint(0)) && hex.length < 6; )
+              if (isHex2(codePoint)) {
+                for (var hex = fromCodePoint$1(codePoint); isHex2(this.peekCodePoint(0)) && hex.length < 6; )
                   hex += fromCodePoint$1(this.consumeCodePoint());
                 isWhiteSpace(this.peekCodePoint(0)) && this.consumeCodePoint();
                 var hexCodePoint = parseInt(hex, 16);
@@ -45466,6 +45466,9 @@ northing meters` + mgrsString;
       for (let key2 of ["width", "radius", "classes", "band", "min", "max", "fillOpacity"]) layer.style[key2] !== void 0 && layer.style[key2] !== null && (layer.style[key2] = numeric(layer.style[key2], key2));
       /^#[0-9a-f]{8}$/i.test(layer.style.fill) && (layer.style.fillOpacity ??= parseInt(layer.style.fill.slice(7, 9), 16) / 255, layer.style.fill = layer.style.fill.slice(0, 7)), layer.style.fillOpacity !== void 0 && (layer.style.fillOpacity = Math.max(0, Math.min(1, layer.style.fillOpacity))), layer.style.width !== void 0 && (layer.style.width = Math.max(0, layer.style.width)), layer.style.radius !== void 0 && (layer.style.radius = Math.max(1, layer.style.radius));
       for (let key2 of ["color", "fill"]) if (layer.style[key2] !== void 0 && !/^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(layer.style[key2])) throw new Error("Invalid style color");
+      if (layer.style.colors !== void 0 && (!Array.isArray(layer.style.colors) || layer.style.colors.length > 16 || !layer.style.colors.every((c5) => typeof c5 == "string" && /^#[0-9a-f]{6}$/i.test(c5))))
+        throw new Error("Invalid style colors");
+      if (layer.style.method !== void 0 && !["equal", "quantile"].includes(layer.style.method)) throw new Error("Invalid classification method");
       if (layer.kind === "vector") {
         if (!Array.isArray(layer.data?.features)) throw new Error("Invalid vector layer");
         layer.data = featureCollection2(layer.data.features.map(normalizeFeature)), deduplicateIDs(layer.data.features), layer.fields = inferFields(layer.data.features, layer.fields);
@@ -45666,7 +45669,7 @@ northing meters` + mgrsString;
     let width = 48, height = 48, grid = Array.from({ length: width * height }, (_3, i4) => 80 + 60 * Math.sin(i4 % width / 9) * Math.cos(Math.floor(i4 / width) / 11) + Math.floor(i4 / width));
     return state.layers.push(rasterLayer(t3("\u9AD8\u7A0B", "Elevation"), grid, width, height, [151.145, -33.905, 151.215, -33.865])), state;
   }
-  var optionText = { single: ["\u5355\u8272", "Single symbol"], categorical: ["\u5206\u7C7B", "Categories"], graduated: ["\u5206\u7EA7", "Graduated"], set: ["\u8BBE\u7F6E", "Set"], insert: ["\u63D2\u5165", "Insert"], delete: ["\u5220\u9664", "Delete"], add: ["\u6DFB\u52A0", "Add"], rename: ["\u91CD\u547D\u540D", "Rename"], convert: ["\u8F6C\u6362\u7C7B\u578B", "Convert type"], string: ["\u6587\u672C", "Text"], number: ["\u6570\u5B57", "Number"], boolean: ["\u662F\uFF0F\u5426", "Boolean"], json: ["JSON", "JSON"], area: ["\u9762\u79EF", "Area"], length: ["\u957F\u5EA6", "Length"], centroidX: ["\u4E2D\u5FC3\u7ECF\u5EA6", "Center longitude"], centroidY: ["\u4E2D\u5FC3\u7EAC\u5EA6", "Center latitude"], subtract: ["\u51CF\u53BB", "Subtract"], multiply: ["\u4E58\u4EE5", "Multiply"], divide: ["\u9664\u4EE5", "Divide"], equals: ["\u7B49\u4E8E", "Equals"], contains: ["\u5305\u542B", "Contains"], greater: ["\u5927\u4E8E", "Greater than"], less: ["\u5C0F\u4E8E", "Less than"], notEqual: ["\u4E0D\u7B49\u4E8E", "Does not equal"], isNull: ["\u7A7A\u503C", "Is null"], intersects: ["\u76F8\u4EA4", "Intersects"], within: ["\u5728\u5185\u90E8", "Within"], disjoint: ["\u4E0D\u76F8\u4EA4", "Disjoint"], nearest: ["\u6700\u8FD1\u90BB", "Nearest"], bilinear: ["\u53CC\u7EBF\u6027", "Bilinear"], equal: ["\u7B49\u95F4\u9694", "Equal interval"], quantile: ["\u5206\u4F4D\u6570", "Quantile"], threshold: ["\u9608\u503C", "Threshold"], bufferZero: ["\u4FEE\u590D\u9762\u8FB9\u754C", "Repair polygon boundaries"], unkink: ["\u62C6\u5206\u81EA\u4EA4\u9762", "Split self-intersections"], clean: ["\u6E05\u7406\u91CD\u590D\u8282\u70B9", "Clean duplicate vertices"], terrain: ["\u5730\u5F62", "Terrain"], gray: ["\u7070\u5EA6", "Grayscale"], classes: ["\u5206\u7C7B", "Classes"], rgb: ["RGB", "RGB"], landscape: ["\u6A2A\u5411", "Landscape"], portrait: ["\u7EB5\u5411", "Portrait"], Point: ["\u70B9", "Point"], MultiPoint: ["\u591A\u70B9", "MultiPoint"], LineString: ["\u7EBF", "LineString"], MultiLineString: ["\u591A\u7EBF", "MultiLineString"], Polygon: ["\u9762", "Polygon"], MultiPolygon: ["\u591A\u9762", "MultiPolygon"] }, field = (key2, label, type = "text", extra = {}) => ({ key: key2, label, type, ...extra, ...Array.isArray(extra.options) ? { options: extra.options.map((o3) => typeof o3 == "string" && optionText[o3] ? { value: o3, label: t3(...optionText[o3]) } : o3) } : {} }), layerField = (key2 = "layer", label = t3("\u56FE\u5C42", "Layer")) => field(key2, label, "select", { options: layerOptions, default: selectedLayer });
+  var optionText = { single: ["\u5355\u8272", "Single symbol"], categorical: ["\u5206\u7C7B", "Categories"], graduated: ["\u5206\u7EA7", "Graduated"], set: ["\u8BBE\u7F6E", "Set"], insert: ["\u63D2\u5165", "Insert"], delete: ["\u5220\u9664", "Delete"], add: ["\u6DFB\u52A0", "Add"], rename: ["\u91CD\u547D\u540D", "Rename"], convert: ["\u8F6C\u6362\u7C7B\u578B", "Convert type"], string: ["\u6587\u672C", "Text"], number: ["\u6570\u5B57", "Number"], boolean: ["\u662F\uFF0F\u5426", "Boolean"], json: ["JSON", "JSON"], area: ["\u9762\u79EF", "Area"], length: ["\u957F\u5EA6", "Length"], centroidX: ["\u4E2D\u5FC3\u7ECF\u5EA6", "Center longitude"], centroidY: ["\u4E2D\u5FC3\u7EAC\u5EA6", "Center latitude"], subtract: ["\u51CF\u53BB", "Subtract"], multiply: ["\u4E58\u4EE5", "Multiply"], divide: ["\u9664\u4EE5", "Divide"], equals: ["\u7B49\u4E8E", "Equals"], contains: ["\u5305\u542B", "Contains"], greater: ["\u5927\u4E8E", "Greater than"], less: ["\u5C0F\u4E8E", "Less than"], notEqual: ["\u4E0D\u7B49\u4E8E", "Does not equal"], isNull: ["\u7A7A\u503C", "Is null"], intersects: ["\u76F8\u4EA4", "Intersects"], within: ["\u5728\u5185\u90E8", "Within"], disjoint: ["\u4E0D\u76F8\u4EA4", "Disjoint"], nearest: ["\u6700\u8FD1\u90BB", "Nearest"], bilinear: ["\u53CC\u7EBF\u6027", "Bilinear"], equal: ["\u7B49\u95F4\u9694", "Equal interval"], quantile: ["\u5206\u4F4D\u6570", "Quantile"], threshold: ["\u9608\u503C", "Threshold"], bufferZero: ["\u4FEE\u590D\u9762\u8FB9\u754C", "Repair polygon boundaries"], unkink: ["\u62C6\u5206\u81EA\u4EA4\u9762", "Split self-intersections"], clean: ["\u6E05\u7406\u91CD\u590D\u8282\u70B9", "Clean duplicate vertices"], terrain: ["\u5730\u5F62", "Terrain"], gray: ["\u7070\u5EA6", "Grayscale"], classes: ["\u5206\u7C7B", "Classes"], rgb: ["RGB", "RGB"], landscape: ["\u6A2A\u5411", "Landscape"], portrait: ["\u7EB5\u5411", "Portrait"], keep: ["\u4FDD\u6301\u4E0D\u53D8", "Keep unchanged"], show: ["\u663E\u793A", "Show"], hide: ["\u9690\u85CF", "Hide"], lock: ["\u9501\u5B9A", "Lock"], unlock: ["\u89E3\u9501", "Unlock"], both: ["\u5730\u56FE\u4E0E\u6570\u636E", "Map and data"], svg: ["\u4E13\u9898\u5730\u56FE SVG", "Thematic map SVG"], geojson: ["\u4E13\u9898\u6570\u636E GeoJSON", "Thematic GeoJSON"], Point: ["\u70B9", "Point"], MultiPoint: ["\u591A\u70B9", "MultiPoint"], LineString: ["\u7EBF", "LineString"], MultiLineString: ["\u591A\u7EBF", "MultiLineString"], Polygon: ["\u9762", "Polygon"], MultiPolygon: ["\u591A\u9762", "MultiPolygon"] }, field = (key2, label, type = "text", extra = {}) => ({ key: key2, label, type, ...extra, ...Array.isArray(extra.options) ? { options: extra.options.map((o3) => typeof o3 == "string" && optionText[o3] ? { value: o3, label: t3(...optionText[o3]) } : o3) } : {} }), layerField = (key2 = "layer", label = t3("\u56FE\u5C42", "Layer")) => field(key2, label, "select", { options: layerOptions, default: selectedLayer });
   function changeVertex(geometry, args) {
     let copy = clone2(geometry), parts = String(args.path ?? "").split("/"), target = copy;
     for (; parts[0]?.startsWith("g"); ) {
@@ -45738,6 +45741,77 @@ northing meters` + mgrsString;
       for (let layer of e2.state.layers.filter((l4) => l4.group === a3.group))
         "name" in a3 && (layer.group = a3.name || a3.group), "visible" in a3 && (layer.visible = !!a3.visible), "locked" in a3 && (layer.locked = !!a3.locked), count++;
       return { count };
+    }), add5("layer.batchUpdate", t3("\u6279\u91CF\u56FE\u5C42\u5C5E\u6027", "Batch layer properties"), [
+      field("layers", t3("\u56FE\u5C42\u7F16\u53F7\u5217\u8868", "Layer IDs"), "json"),
+      field("visible", t3("\u663E\u793A", "Visibility"), "select", { options: ["keep", "show", "hide"], default: "keep" }),
+      field("locked", t3("\u9501\u5B9A", "Lock state"), "select", { options: ["keep", "lock", "unlock"], default: "keep" }),
+      field("opacity", t3("\u4E0D\u900F\u660E\u5EA6\uFF08-1 \u4FDD\u6301\u4E0D\u53D8\uFF09", "Opacity (-1 keeps current)"), "number", { default: -1, min: -1, max: 1 }),
+      field("setGroup", t3("\u4FEE\u6539\u5206\u7EC4", "Change group"), "checkbox", { default: !1 }),
+      field("group", t3("\u5206\u7EC4", "Group"), "text"),
+      field("styleMode", t3("\u77E2\u91CF\u6E32\u67D3", "Vector rendering"), "select", { options: ["keep", "single", "categorical", "graduated"], default: "keep" }),
+      field("method", t3("\u5206\u7EA7\u65B9\u6CD5", "Classification method"), "select", { options: ["keep", "equal", "quantile"], default: "keep" }),
+      field("field", t3("\u5206\u7C7B\u5B57\u6BB5", "Class field"), "text"),
+      field("label", t3("\u6807\u7B7E\u5B57\u6BB5", "Label field"), "text"),
+      field("color", t3("\u7EBF\uFF0F\u70B9\u989C\u8272", "Line / point color"), "color"),
+      field("fill", t3("\u586B\u5145\u989C\u8272", "Fill color"), "color"),
+      field("fillOpacity", t3("\u586B\u5145\u4E0D\u900F\u660E\u5EA6\uFF08-1 \u4FDD\u6301\u4E0D\u53D8\uFF09", "Fill opacity (-1 keeps current)"), "number", { default: -1, min: -1, max: 1 }),
+      field("width", t3("\u7EBF\u5BBD\uFF08-1 \u4FDD\u6301\u4E0D\u53D8\uFF09", "Line width (-1 keeps current)"), "number", { default: -1, min: -1 }),
+      field("radius", t3("\u70B9\u5927\u5C0F\uFF08-1 \u4FDD\u6301\u4E0D\u53D8\uFF09", "Point size (-1 keeps current)"), "number", { default: -1, min: -1 }),
+      field("classes", t3("\u7EA7\u6570\uFF08-1 \u4FDD\u6301\u4E0D\u53D8\uFF09", "Classes (-1 keeps current)"), "number", { default: -1, min: -1, max: 16 }),
+      field("colors", t3("\u4E13\u9898\u8272\u5E26\uFF08#hex \u5217\u8868\uFF0C\u53EF\u7559\u7A7A\uFF09", "Thematic ramp (#hex list, optional)"), "json")
+    ], (a3) => {
+      let ids = Array.isArray(a3.layers) ? [...new Set(a3.layers.map(String))] : [];
+      if (!ids.length || ids.length > 256) throw new Error(t3("\u8BF7\u9009\u62E9 1 \u81F3 256 \u4E2A\u56FE\u5C42\u3002", "Choose 1 to 256 layers."));
+      let targets = ids.map((id) => getLayer(e2, id)), visible = ["keep", "show", "hide"].includes(a3.visible) ? a3.visible : "keep", locked = ["lock", "unlock"].includes(a3.locked) ? a3.locked : "keep", opacity = a3.opacity === void 0 || a3.opacity === null || a3.opacity === "" ? -1 : Number(a3.opacity);
+      if (!Number.isFinite(opacity) || opacity < -1 || opacity > 1) throw new Error(t3("\u4E0D\u900F\u660E\u5EA6\u9700\u5728 0 \u5230 1 \u4E4B\u95F4\uFF0C\u6216\u7528 -1 \u4FDD\u6301\u4E0D\u53D8\u3002", "Opacity must be between 0 and 1, or -1 to keep unchanged."));
+      let fillOpacity = a3.fillOpacity === void 0 || a3.fillOpacity === null || a3.fillOpacity === "" ? -1 : Number(a3.fillOpacity);
+      if (!Number.isFinite(fillOpacity) || fillOpacity < -1 || fillOpacity > 1) throw new Error(t3("\u586B\u5145\u4E0D\u900F\u660E\u5EA6\u9700\u5728 0 \u5230 1 \u4E4B\u95F4\uFF0C\u6216\u7528 -1 \u4FDD\u6301\u4E0D\u53D8\u3002", "Fill opacity must be between 0 and 1, or -1 to keep unchanged."));
+      let mode2 = a3.styleMode && a3.styleMode !== "keep" ? a3.styleMode : null, method = a3.method && a3.method !== "keep" ? a3.method : null;
+      if (mode2 && !["single", "categorical", "graduated"].includes(mode2)) throw new Error("Invalid rendering mode");
+      if (method && !["equal", "quantile"].includes(method)) throw new Error("Invalid classification method");
+      let numericStyle = {};
+      for (let [key2, min, max2] of [["width", 0, 1e3], ["radius", 1, 200], ["classes", 2, 16]]) {
+        let raw = a3[key2] === void 0 || a3[key2] === null || a3[key2] === "" ? -1 : Number(a3[key2]);
+        if (!Number.isFinite(raw) || raw < -1 || raw >= 0 && (raw < min || raw > max2)) throw new Error(t3("\u6837\u5F0F\u6570\u503C\u8D85\u51FA\u6709\u6548\u8303\u56F4\u3002", "A style value is outside its valid range."));
+        raw >= 0 && (numericStyle[key2] = key2 === "classes" ? Math.trunc(raw) : raw);
+      }
+      for (let key2 of ["color", "fill"]) if (a3[key2] && !/^#[0-9a-f]{6}$/i.test(String(a3[key2]))) throw new Error(t3("\u989C\u8272\u9700\u4E3A #RRGGBB \u683C\u5F0F\u3002", "Colors must use #RRGGBB format."));
+      if (a3.colors !== void 0 && a3.colors !== null && a3.colors !== "" && (!Array.isArray(a3.colors) || a3.colors.length < 2 || a3.colors.length > 16 || !a3.colors.every((c5) => typeof c5 == "string" && /^#[0-9a-f]{6}$/i.test(c5))))
+        throw new Error(t3("\u4E13\u9898\u8272\u5E26\u9700\u5305\u542B 2 \u81F3 16 \u4E2A #RRGGBB \u989C\u8272\u3002", "A thematic ramp needs 2 to 16 #RRGGBB colors."));
+      let classField = a3.field ? propertyName(a3.field) : "", labelField = a3.label ? propertyName(a3.label) : "", styleRequested = !!(mode2 || method || classField || labelField || a3.color || a3.fill || Object.keys(numericStyle).length || a3.colors?.length);
+      for (let layer of targets)
+        if (styleRequested) {
+          if (layer.kind !== "vector") throw new Error(t3("\u7EDF\u4E00\u6837\u5F0F\u4EC5\u652F\u6301\u77E2\u91CF\u56FE\u5C42\u3002", "Shared styling supports vector layers only."));
+          layer.locked && locked !== "unlock" && editable(layer);
+          let fields = inferFields(layer.data.features, layer.fields), names38 = fields.map((f3) => f3.name), wanted = mode2 ?? layer.style?.mode ?? "single", wantedField = classField || (wanted === "single" ? "" : layer.style?.field) || "";
+          if (wantedField && !names38.includes(wantedField)) throw new Error(t3("\u56FE\u5C42\u7F3A\u5C11\u5B57\u6BB5\uFF1A", "Layer is missing field: ") + wantedField);
+          if (labelField && !names38.includes(labelField)) throw new Error(t3("\u56FE\u5C42\u7F3A\u5C11\u6807\u7B7E\u5B57\u6BB5\uFF1A", "Layer is missing label field: ") + labelField);
+          if (wanted === "graduated" && wantedField && fields.find((f3) => f3.name === wantedField)?.type !== "number") throw new Error(t3("\u5206\u7EA7\u6E32\u67D3\u9700\u8981\u6570\u503C\u5B57\u6BB5\uFF1A", "Graduated rendering requires a numeric field: ") + wantedField);
+        }
+      for (let layer of targets)
+        if (visible !== "keep" && (layer.visible = visible === "show"), locked !== "keep" && (layer.locked = locked === "lock"), opacity >= 0 && (layer.opacity = opacity), a3.setGroup === !0 && (layer.group = String(a3.group ?? "")), layer.kind === "vector" && styleRequested) {
+          let next3 = { ...layer.style };
+          mode2 && (next3.mode = mode2), method && (next3.method = method), classField && (next3.field = classField), labelField && (next3.label = labelField), a3.color && (next3.color = String(a3.color)), a3.fill && (next3.fill = String(a3.fill)), fillOpacity >= 0 && (next3.fillOpacity = fillOpacity), Object.assign(next3, numericStyle), a3.colors?.length && (next3.colors = a3.colors.map((c5) => String(c5).toLowerCase())), layer.style = next3;
+        }
+      return { count: targets.length, layerIDs: ids };
+    }), add5("attribute.batchSet", t3("\u6279\u91CF\u4FEE\u6539\u8981\u7D20\u5C5E\u6027", "Batch edit feature attributes"), [
+      layerField(),
+      field("features", t3("\u8981\u7D20\u7F16\u53F7\u5217\u8868\uFF08\u7559\u7A7A\u7528\u5F53\u524D\u9009\u533A\uFF09", "Feature IDs (empty uses selection)"), "json"),
+      field("field", t3("\u5B57\u6BB5", "Field")),
+      field("type", t3("\u7C7B\u578B\uFF08\u53EF\u7559\u7A7A\uFF09", "Type (optional)"), "select", { options: ["", "string", "number", "boolean", "json"], default: "" }),
+      field("value", t3("\u503C", "Value"), "textarea"),
+      field("onlyMissing", t3("\u4EC5\u586B\u5145\u7A7A\u503C", "Only fill empty values"), "checkbox", { default: !1 }),
+      field("all", t3("\u5168\u90E8\u8981\u7D20", "All features"), "checkbox", { default: !1 })
+    ], (a3) => {
+      let layer = editable(getLayer(e2, a3.layer, "vector")), name = propertyName(a3.field), explicit = Array.isArray(a3.features) && a3.features.length > 0, ids = new Set((a3.all === !0 ? layer.data.features.map((f3) => f3.id) : explicit ? a3.features : e2.selection?.layer === layer.id ? e2.selection.features : []).map(String)), targets = layer.data.features.filter((f3) => ids.has(String(f3.id)));
+      if (!targets.length) throw new Error(t3("\u8BF7\u5148\u9009\u62E9\u8981\u4FEE\u6539\u7684\u8981\u7D20\u3002", "Select features to update first."));
+      if (explicit && targets.length !== ids.size) throw new Error(t3("\u90E8\u5206\u8981\u7D20\u7F16\u53F7\u4E0D\u5728\u5F53\u524D\u56FE\u5C42\u4E2D\u3002", "Some feature IDs are not in this layer."));
+      let type = a3.type || layer.fields.find((f3) => f3.name === name)?.type || "string";
+      if (!["string", "number", "boolean", "json"].includes(type)) throw new Error("Invalid field type");
+      let converted = a3.value === null ? null : attributeValue(a3.value, type), count = 0;
+      for (let feature2 of targets)
+        a3.onlyMissing === !0 && feature2.properties[name] !== null && feature2.properties[name] !== void 0 && feature2.properties[name] !== "" || (feature2.properties[name] = converted === null ? null : clone2(converted), count++);
+      return layer.fields = inferFields(layer.data.features, layer.fields), { count, field: name, type };
     }), add5("layer.move", t3("\u8C03\u6574\u56FE\u5C42\u987A\u5E8F", "Move layer"), [layerField(), field("index", t3("\u4F4D\u7F6E\uFF08\u4ECE0\u8D77\uFF09", "Position (from 0)"), "number", { default: 0 })], (a3) => {
       let l4 = getLayer(e2, a3.layer), index2 = e2.state.layers.indexOf(l4);
       e2.state.layers.splice(index2, 1), e2.state.layers.splice(Math.max(0, Math.min(e2.state.layers.length, Math.trunc(finite(a3.index)))), 0, l4);
@@ -45849,19 +45923,53 @@ northing meters` + mgrsString;
   }
 
   // FloeAgent/Modules/FloeGISKit/Web/symbology.js
-  var palette = ["#2379b5", "#de7d2e", "#3b9b70", "#b25aa1", "#b3a52e", "#4b4eb3", "#bf5353", "#55a5a3"], numeric2 = (value) => value != null && value !== "" && Number.isFinite(Number(value));
+  var palette = ["#2379b5", "#de7d2e", "#3b9b70", "#b25aa1", "#b3a52e", "#4b4eb3", "#bf5353", "#55a5a3"], numeric2 = (value) => value != null && value !== "" && Number.isFinite(Number(value)), validHex = (value) => typeof value == "string" && /^#[0-9a-f]{6}$/i.test(value);
+  function rampColors(stops, count) {
+    let colors = (Array.isArray(stops) ? stops : []).filter(validHex);
+    if (!colors.length) return Array.from({ length: count }, (_3, i4) => palette[Math.round((count <= 1 ? 0 : i4 / (count - 1)) * (palette.length - 1))]);
+    if (colors.length === 1) return Array.from({ length: count }, () => colors[0]);
+    let rgb = colors.map((hex) => [1, 3, 5].map((i4) => parseInt(hex.slice(i4, i4 + 2), 16)));
+    return Array.from({ length: count }, (_3, i4) => {
+      let position = (count <= 1 ? 0 : i4 / (count - 1)) * (rgb.length - 1), index2 = Math.min(rgb.length - 2, Math.floor(position)), t4 = position - index2;
+      return "#" + rgb[index2].map((v5, c5) => Math.round(v5 + (rgb[index2 + 1][c5] - v5) * t4).toString(16).padStart(2, "0")).join("");
+    });
+  }
+  function graduatedBreaks(values2, classes, method = "equal") {
+    let sorted = values2.filter(numeric2).map(Number).sort((a3, b3) => a3 - b3);
+    if (!sorted.length) return [];
+    let min = sorted[0], max2 = sorted.at(-1), count = Math.max(2, Math.min(16, Math.trunc(Number(classes) || 5)));
+    if (method === "quantile") {
+      let breaks = Array.from({ length: count + 1 }, (_3, i4) => i4 === 0 ? min : i4 === count ? max2 : sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * i4 / count))]);
+      for (let i4 = 1; i4 < breaks.length; i4++) breaks[i4] < breaks[i4 - 1] && (breaks[i4] = breaks[i4 - 1]);
+      return breaks;
+    }
+    return Array.from({ length: count + 1 }, (_3, i4) => i4 === 0 ? min : i4 === count ? max2 : min + (max2 - min) * i4 / count);
+  }
+  function graduatedIndex(value, breaks) {
+    let n2 = breaks.length - 1, number = Number(value);
+    if (!(n2 > 0) || !Number.isFinite(number)) return -1;
+    if (number >= breaks[n2]) return n2 - 1;
+    if (number <= breaks[0]) return 0;
+    let low = 0, high = n2;
+    for (; low < high; ) {
+      let mid = low + high >> 1;
+      number < breaks[mid + 1] ? high = mid : low = mid + 1;
+    }
+    return Math.min(n2 - 1, low);
+  }
   function vectorColor(layer, properties = {}) {
     let style = layer.style ?? {}, value = properties[style.field];
     if (style.mode === "categorical") {
       let hash2 = 0;
       for (let c5 of String(value ?? "")) hash2 = hash2 * 31 + c5.charCodeAt(0) >>> 0;
-      return palette[hash2 % palette.length];
+      let stops = Array.isArray(style.colors) && style.colors.length && style.colors.every(validHex) ? style.colors : palette;
+      return stops[hash2 % stops.length];
     }
     if (style.mode === "graduated") {
       let values2 = layer.data.features.map((f3) => f3.properties[style.field]).filter(numeric2).map(Number);
       if (!values2.length || !numeric2(value)) return "#89939d";
-      let min = Math.min(...values2), max2 = Math.max(...values2), classes = Math.max(2, Math.min(16, Number(style.classes) || 5)), index2 = Math.min(classes - 1, Math.max(0, Math.floor((Number(value) - min) / (max2 - min || 1) * classes)));
-      return palette[Math.round(index2 / (classes - 1) * (palette.length - 1))];
+      let breaks = graduatedBreaks(values2, style.classes, style.method), index2 = graduatedIndex(value, breaks);
+      return Array.isArray(style.colors) && style.colors.length >= 2 && style.colors.every(validHex) ? rampColors(style.colors, breaks.length - 1)[Math.max(0, index2)] : palette[Math.round(Math.max(0, index2) / (breaks.length - 2) * (palette.length - 1))];
     }
     return /^#[0-9a-f]{6}$/i.test(style.color) ? style.color : "#2879c7";
   }
@@ -45878,10 +45986,10 @@ northing meters` + mgrsString;
     if (style.mode === "graduated") {
       let values2 = layer.data.features.map((f3) => f3.properties[style.field]).filter(numeric2).map(Number);
       if (!values2.length) return [];
-      let min = Math.min(...values2), max2 = Math.max(...values2), classes = Math.max(2, Math.min(16, Number(style.classes) || 5));
-      return Array.from({ length: classes }, (_3, i4) => {
-        let low = min + (max2 - min) * i4 / classes, high = min + (max2 - min) * (i4 + 1) / classes;
-        return { label: `${Number(low.toPrecision(5))} \u2013 ${Number(high.toPrecision(5))}`, color: vectorColor(layer, { [style.field]: (low + high) / 2 }) };
+      let breaks = graduatedBreaks(values2, style.classes, style.method), colors = Array.isArray(style.colors) && style.colors.length >= 2 && style.colors.every(validHex) ? rampColors(style.colors, breaks.length - 1) : null;
+      return Array.from({ length: breaks.length - 1 }, (_3, i4) => {
+        let low = breaks[i4], high = breaks[i4 + 1];
+        return { label: `${Number(low.toPrecision(5))} \u2013 ${Number(high.toPrecision(5))}`, color: colors ? colors[i4] : vectorColor(layer, { [style.field]: (low + high) / 2 }) };
       });
     }
     return [{ label: layer.name, color: vectorColor(layer) }];
@@ -45928,9 +46036,9 @@ northing meters` + mgrsString;
   var pick = (source, keys) => Object.fromEntries(keys.filter((key2) => Object.hasOwn(source ?? {}, key2)).map((key2) => [key2, clone2(source[key2])]));
   function styleSnapshot(style = {}) {
     let result = {};
-    for (let key2 of ["color", "fill", "mode", "field", "label", "palette"]) typeof style[key2] == "string" && (result[key2] = style[key2]);
+    for (let key2 of ["color", "fill", "mode", "field", "label", "palette", "method"]) typeof style[key2] == "string" && (result[key2] = style[key2]);
     for (let key2 of ["width", "radius", "classes", "fillOpacity", "band", "min", "max"]) (typeof style[key2] == "number" && Number.isFinite(style[key2]) || ["min", "max"].includes(key2) && style[key2] === null) && (result[key2] = style[key2]);
-    return result;
+    return Array.isArray(style.colors) && (result.colors = style.colors.filter((c5) => typeof c5 == "string").slice(0, 16)), result;
   }
   function gisTable(e2) {
     let ui = gisUI(e2), layer = e2.state.layers.find((l4) => l4.id === e2.selection?.layer && l4.kind === "vector");
@@ -62843,7 +62951,51 @@ NODATA_value ${layer.nodata}
     }), add5("query.spatial", t3("\u6309\u7A7A\u95F4\u5173\u7CFB\u9009\u62E9", "Select by location"), [layerField(), targetField(), field("predicate", t3("\u5173\u7CFB", "Relation"), "select", { options: ["intersects", "within", "contains", "disjoint"], default: "intersects" })], (a3) => {
       let layer = getLayer(e2, a3.layer, "vector"), targets = inGeographic(getLayer(e2, a3.target, "vector")).features.filter((f3) => f3.geometry);
       return inGeographic(layer).features.filter((f3) => f3.geometry && (a3.predicate === "disjoint" ? targets.every((g2) => turf.booleanDisjoint(f3, g2)) : targets.some((g2) => ({ intersects: () => turf.booleanIntersects(f3, g2), within: () => turf.booleanWithin(f3, g2), contains: () => turf.booleanContains(f3, g2) })[a3.predicate]()))).map((f3) => ({ id: f3.id, ...f3.properties }));
-    }, t3("\u67E5\u8BE2", "Query"), "read"), add5("query.nearest", t3("\u6700\u8FD1\u8981\u7D20\uFF0F\u8DDD\u79BB", "Nearest features / distances"), [layerField(), targetField()], (a3) => {
+    }, t3("\u67E5\u8BE2", "Query"), "read");
+    let spatialFilterFields = () => [
+      layerField(),
+      targetField(),
+      field("predicate", t3("\u7A7A\u95F4\u5173\u7CFB", "Spatial relation"), "select", { options: ["intersects", "within", "contains", "disjoint"], default: "intersects" }),
+      field("features", t3("\u9650\u5B9A\u8981\u7D20\u7F16\u53F7\uFF08\u53EF\u7559\u7A7A\uFF09", "Restrict to feature IDs (optional)"), "json"),
+      field("selectedOnly", t3("\u4EC5\u9650\u5F53\u524D\u9009\u533A", "Current selection only"), "checkbox", { default: !1 }),
+      field("field", t3("\u5C5E\u6027\u5B57\u6BB5\uFF08\u53EF\u7559\u7A7A\uFF09", "Attribute field (optional)"), "text"),
+      field("operator", t3("\u5C5E\u6027\u5173\u7CFB", "Attribute operator"), "select", { options: ["equals", "contains", "greater", "less", "notEqual", "isNull"], default: "equals" }),
+      field("value", t3("\u5C5E\u6027\u503C", "Attribute value"), "text")
+    ], matchSpatialFilter = (a3) => {
+      let layer = getLayer(e2, a3.layer, "vector"), other = getLayer(e2, a3.target, "vector");
+      if (layer.id === other.id) throw new Error(t3("\u8BF7\u9009\u62E9\u53E6\u4E00\u4E2A\u56FE\u5C42\u4F5C\u4E3A\u7A7A\u95F4\u53C2\u7167\u3002", "Choose a different layer as the spatial reference."));
+      let predicate = String(a3.predicate ?? "intersects");
+      if (!["intersects", "within", "contains", "disjoint"].includes(predicate)) throw new Error(t3("\u4E0D\u652F\u6301\u7684\u7A7A\u95F4\u5173\u7CFB\u3002", "Unsupported spatial relation."));
+      let targets = inGeographic(other).features.filter((f3) => f3.geometry);
+      if (!targets.length) throw new Error(t3("\u53C2\u7167\u56FE\u5C42\u6CA1\u6709\u53EF\u7528\u4E8E\u7B5B\u9009\u7684\u51E0\u4F55\u8981\u7D20\u3002", "The reference layer has no geometry to filter against."));
+      let explicit = Array.isArray(a3.features) && a3.features.length > 0, ids = explicit ? new Set(a3.features.map(String)) : a3.selectedOnly === !0 ? new Set((e2.selection?.layer === layer.id ? e2.selection.features : []).map(String)) : null;
+      if (explicit) {
+        let available = new Set(layer.data.features.map((f3) => String(f3.id)));
+        for (let id of ids) if (!available.has(id)) throw new Error(t3("\u90E8\u5206\u8981\u7D20\u7F16\u53F7\u4E0D\u5728\u6E90\u56FE\u5C42\u4E2D\u3002", "Some feature IDs are missing from the source layer."));
+      }
+      let attributeTest = null;
+      if (a3.field !== void 0 && String(a3.field).trim() !== "") {
+        let name = propertyName(a3.field), operator = String(a3.operator ?? "equals");
+        if (!["equals", "contains", "greater", "less", "notEqual", "isNull"].includes(operator)) throw new Error(t3("\u4E0D\u652F\u6301\u7684\u67E5\u8BE2\u5173\u7CFB\u3002", "Unsupported query operator."));
+        if (!inferFields(layer.data.features, layer.fields).some((f3) => f3.name === name) && !layer.data.features.some((f3) => Object.hasOwn(f3.properties, name))) throw new Error(t3("\u6E90\u56FE\u5C42\u91CC\u6CA1\u6709\u8FD9\u4E2A\u5B57\u6BB5\u3002", "The source layer has no such field."));
+        if (operator !== "isNull" && (a3.value === void 0 || a3.value === null)) throw new Error(t3("\u8BF7\u63D0\u4F9B\u4E00\u4E2A\u67E5\u8BE2\u503C\u3002", "Provide a value for this operator."));
+        let number = operator === "greater" || operator === "less" ? Number(a3.value) : null;
+        if (number !== null && (a3.value === "" || !Number.isFinite(number))) throw new Error(t3("\u8FD9\u4E2A\u5173\u7CFB\u9700\u8981\u6570\u5B57\u503C\u3002", "This operator requires a numeric value."));
+        let text3 = String(a3.value ?? ""), compare2 = { equals: (v5) => v5 != null && String(v5) === text3, contains: (v5) => v5 != null && String(v5).includes(text3), greater: (v5) => v5 != null && Number.isFinite(Number(v5)) && Number(v5) > number, less: (v5) => v5 != null && Number.isFinite(Number(v5)) && Number(v5) < number, notEqual: (v5) => String(v5 ?? "") !== text3, isNull: (v5) => v5 == null }[operator];
+        attributeTest = (f3) => compare2(f3.properties[name]);
+      }
+      let matches = inGeographic(layer).features.filter((f3) => f3.geometry && (!ids || ids.has(String(f3.id))) && (!attributeTest || attributeTest(f3)) && (predicate === "disjoint" ? targets.every((g2) => turf.booleanDisjoint(f3, g2)) : targets.some((g2) => ({ intersects: () => turf.booleanIntersects(f3, g2), within: () => turf.booleanWithin(f3, g2), contains: () => turf.booleanContains(f3, g2) })[predicate]()))), byID = new Map(layer.data.features.map((f3) => [String(f3.id), f3]));
+      return { layer, matches: matches.map((f3) => byID.get(String(f3.id))).filter(Boolean) };
+    };
+    add5("query.spatialFilter", t3("\u7A7A\u95F4\u4E0E\u5C5E\u6027\u7B5B\u9009\u9884\u89C8", "Spatial & attribute filter preview"), spatialFilterFields(), (a3) => {
+      let { matches } = matchSpatialFilter(a3);
+      return { count: matches.length, featureIDs: matches.map((f3) => f3.id), rows: matches.slice(0, 200).map((f3) => ({ id: f3.id, ...f3.properties })), truncated: matches.length > 200 };
+    }, t3("\u67E5\u8BE2", "Query"), "read"), add5("vector.spatialFilter", t3("\u751F\u6210\u7A7A\u95F4\u7B5B\u9009\u56FE\u5C42", "Create spatial filter layer"), [...spatialFilterFields(), field("name", t3("\u7ED3\u679C\u56FE\u5C42\u540D\u79F0", "Output layer name"), "text")], (a3) => {
+      let { layer, matches } = matchSpatialFilter(a3);
+      if (!matches.length) throw new Error(t3("\u6CA1\u6709\u7B26\u5408\u7B5B\u9009\u6761\u4EF6\u7684\u8981\u7D20\u3002", "No features match this filter."));
+      let result = analysisLayer(e2, a3.name ? String(a3.name) : layer.name + " " + t3("\u7B5B\u9009", "filtered"), featureCollection2(matches.map((f3) => clone2(f3))), layer.crs), created = e2.state.layers.find((l4) => l4.id === result.layerID);
+      return created && (created.fields = clone2(layer.fields)), { ...result, sourceLayerID: layer.id };
+    }), add5("query.nearest", t3("\u6700\u8FD1\u8981\u7D20\uFF0F\u8DDD\u79BB", "Nearest features / distances"), [layerField(), targetField()], (a3) => {
       let source = inGeographic(getLayer(e2, a3.layer, "vector")), target = inGeographic(getLayer(e2, a3.target, "vector")).features.filter((f3) => f3.geometry);
       if (!target.length) throw new Error("Reference layer is empty");
       return source.features.map((f3) => {
@@ -107611,8 +107763,8 @@ void main() {
       generation === this.generation && (surface.innerHTML = svg2, surface.style.overflow = "auto");
     }
   };
-  function layoutExtent(e2, width, height) {
-    let projection2 = defineCRS(e2.state.crs), view2 = e2.liveView ?? e2.state.view, center2 = transformPosition(view2.center ?? [0, 20], "EPSG:4326", projection2), frameWidth = width - 100, frameHeight = height - 150, extent;
+  function layoutExtent(e2, width, height, viewOverride = null, layoutOverride = null) {
+    let projection2 = defineCRS(e2.state.crs), view2 = viewOverride ?? e2.liveView ?? e2.state.view, layout = layoutOverride ?? e2.state.layout, center2 = transformPosition(view2.center ?? [0, 20], "EPSG:4326", projection2), frameWidth = width - 100, frameHeight = height - 150, extent;
     if (view2.extent?.length === 4 && view2.extent.every(Number.isFinite)) extent = projectedBounds(view2.extent, view2.extentCRS ?? "EPSG:3857", projection2);
     else {
       let resolution = 2 * WEB_HALF / (256 * 2 ** (view2.zoom ?? 2)), web = transformPosition(view2.center ?? [0, 20], "EPSG:4326", "EPSG:3857");
@@ -107620,10 +107772,10 @@ void main() {
     }
     let cx = (extent[0] + extent[2]) / 2, cy = (extent[1] + extent[3]) / 2, dx = extent[2] - extent[0], dy = extent[3] - extent[1];
     if (!(dx > 0 && dy > 0)) throw new Error("Choose a nonempty map extent");
-    if (e2.state.layout?.scaleDenominator > 0) {
-      let page = paperSize(e2.state.layout), probe = Math.max(dx / 1e4, projection2 === "EPSG:4326" ? 1e-5 : 1), a3 = transformPosition([cx, cy], projection2, "EPSG:4326"), b3 = transformPosition([cx + probe, cy], projection2, "EPSG:4326"), metersPerUnit = turf.distance(a3, b3, { units: "meters" }) / probe;
+    if (layout?.scaleDenominator > 0) {
+      let page = paperSize(layout), probe = Math.max(dx / 1e4, projection2 === "EPSG:4326" ? 1e-5 : 1), a3 = transformPosition([cx, cy], projection2, "EPSG:4326"), b3 = transformPosition([cx + probe, cy], projection2, "EPSG:4326"), metersPerUnit = turf.distance(a3, b3, { units: "meters" }) / probe;
       if (!(metersPerUnit > 0)) throw new Error("Unable to calculate scale at this position");
-      dx = e2.state.layout.scaleDenominator * (page[0] * frameWidth / width / 1e3) / metersPerUnit, dy = dx * frameHeight / frameWidth;
+      dx = layout.scaleDenominator * (page[0] * frameWidth / width / 1e3) / metersPerUnit, dy = dx * frameHeight / frameWidth;
     } else dx / dy > frameWidth / frameHeight ? dy = dx * frameHeight / frameWidth : dx = dy * frameWidth / frameHeight;
     return { projection: projection2, extent: [cx - dx / 2, cy - dy / 2, cx + dx / 2, cy + dy / 2] };
   }
@@ -107695,10 +107847,10 @@ void main() {
     }
     return content;
   }
-  async function makeMapSVG(e2, { width, height, layers = null } = {}) {
-    let page = paperSize(e2.state.layout);
+  async function makeMapSVG(e2, { width, height, layers = null, view: view2 = null, layout: layoutOverride = null } = {}) {
+    let layout = layoutOverride ?? e2.state.layout ?? {}, page = paperSize(layout);
     if (width = Math.round(width ?? page[0] * 96 / 25.4), height = Math.round(height ?? page[1] * 96 / 25.4), !Number.isFinite(width) || !Number.isFinite(height) || width < 200 || height < 200 || width * height > 16777216) throw new Error("Choose a map size from 200 pixels and up to 16.7 million pixels");
-    let layout = e2.state.layout ?? {}, { projection: projection2, extent } = layoutExtent(e2, width, height), left = 50, top = 80, w3 = width - 100, h3 = height - 150, cx = (extent[0] + extent[2]) / 2, world = projection2 === "EPSG:3857" ? WEB_HALF * 2 : projection2 === "EPSG:4326" ? 360 : null, stack = (Array.isArray(layers) ? layers : e2.state.layers).filter((layer) => Array.isArray(layers) || layer.visible), point2 = (c5) => {
+    let { projection: projection2, extent } = layoutExtent(e2, width, height, view2, layout), left = 50, top = 80, w3 = width - 100, h3 = height - 150, cx = (extent[0] + extent[2]) / 2, world = projection2 === "EPSG:3857" ? WEB_HALF * 2 : projection2 === "EPSG:4326" ? 360 : null, stack = (Array.isArray(layers) ? layers : e2.state.layers).filter((layer) => Array.isArray(layers) || layer.visible), point2 = (c5) => {
       let p5 = c5.slice(0, 2);
       if (world) {
         for (; p5[0] - cx > world / 2; ) p5[0] -= world;
@@ -107802,6 +107954,157 @@ void main() {
     });
   }
 
+  // FloeAgent/Modules/FloeGISKit/Web/thematic.js
+  var numeric3 = (value) => value != null && value !== "" && Number.isFinite(Number(value)), isHex = (value) => typeof value == "string" && /^#[0-9a-f]{6}$/i.test(value), shortNumber = (value) => Number(Number(value).toPrecision(5));
+  function computeThematic(layer, options = {}) {
+    if (layer.kind !== "vector") throw new Error(t3("\u4E13\u9898\u8F93\u51FA\u9700\u8981\u77E2\u91CF\u56FE\u5C42\u3002", "Thematic output requires a vector layer."));
+    let name = propertyName(options.field), mode2 = options.mode === "categorical" ? "categorical" : "graduated", method = options.method === "quantile" ? "quantile" : "equal", features = layer.data.features;
+    if (!features.length) throw new Error(t3("\u56FE\u5C42\u91CC\u6CA1\u6709\u8981\u7D20\u3002", "This layer has no features."));
+    let custom = Array.isArray(options.colors) ? options.colors : [];
+    if (custom.length && (!custom.every(isHex) || custom.length < 2 || custom.length > 16)) throw new Error(t3("\u4E13\u9898\u8272\u5E26\u9700\u5305\u542B 2 \u81F3 16 \u4E2A #RRGGBB \u989C\u8272\u3002", "A thematic ramp needs 2 to 16 #RRGGBB colors."));
+    if (mode2 === "categorical") {
+      let counts = /* @__PURE__ */ new Map();
+      for (let f3 of features) {
+        let key2 = String(f3.properties[name] ?? "");
+        counts.set(key2, (counts.get(key2) ?? 0) + 1);
+      }
+      let keys = [...counts.keys()].sort((a3, b3) => counts.get(b3) - counts.get(a3) || a3.localeCompare(b3, void 0, { numeric: !0 }));
+      if (keys.length > 64) throw new Error(t3("\u5206\u7C7B\u8D85\u8FC7 64 \u9879\uFF0C\u8BF7\u6539\u7528\u6570\u503C\u5206\u7EA7\u6216\u5148\u7B5B\u9009\u3002", "More than 64 categories; use graduated classes or filter first."));
+      let colors2 = custom.length ? keys.map((_3, i4) => custom[i4 % custom.length]) : keys.map((_3, i4) => palette[i4 % palette.length]), classes2 = keys.map((value, index2) => ({ index: index2, value, label: value || "\u2205", color: colors2[index2], count: counts.get(value) }));
+      return { field: name, mode: mode2, method, total: features.length, classified: features.length, missing: 0, classes: classes2, min: null, max: null, mean: null };
+    }
+    let values2 = features.map((f3) => f3.properties[name]).filter(numeric3).map(Number);
+    if (!values2.length) throw new Error(t3("\u8BE5\u5B57\u6BB5\u6CA1\u6709\u53EF\u7528\u4E8E\u5206\u7EA7\u7684\u6570\u503C\u3002", "This field has no numeric values to classify."));
+    let breaks = graduatedBreaks(values2, options.classes, method), count = breaks.length - 1, colors = custom.length ? rampColors(custom, count) : rampColors(null, count), tallies = Array(count).fill(0);
+    for (let value of values2) tallies[graduatedIndex(value, breaks)]++;
+    let classes = Array.from({ length: count }, (_3, i4) => ({
+      index: i4,
+      min: breaks[i4],
+      max: breaks[i4 + 1],
+      label: `${shortNumber(breaks[i4])} \u2013 ${shortNumber(breaks[i4 + 1])}`,
+      color: colors[i4],
+      count: tallies[i4]
+    })), min = Math.min(...values2), max2 = Math.max(...values2);
+    return {
+      field: name,
+      mode: mode2,
+      method,
+      total: features.length,
+      classified: values2.length,
+      missing: features.length - values2.length,
+      classes,
+      min,
+      max: max2,
+      mean: values2.reduce((a3, b3) => a3 + b3, 0) / values2.length
+    };
+  }
+  function thematicStyle(spec) {
+    return { mode: spec.mode, field: spec.field, method: spec.method, classes: Math.max(2, spec.classes.length), colors: spec.classes.map((c5) => c5.color) };
+  }
+  function thematicFeatureClass(feature2, spec) {
+    let raw = feature2.properties[spec.field];
+    if (spec.mode === "categorical") {
+      let value = String(raw ?? "");
+      return spec.classes.find((c5) => c5.value === value) ?? null;
+    }
+    if (!numeric3(raw)) return null;
+    let breaks = spec.classes.map((c5) => c5.min).concat([spec.classes.at(-1).max]), index2 = graduatedIndex(raw, breaks);
+    return index2 >= 0 ? spec.classes[index2] : null;
+  }
+  function layerBoundsView(layer, projection2) {
+    let located = layer.data.features.filter((f3) => f3.geometry);
+    if (!located.length) throw new Error(t3("\u56FE\u5C42\u6CA1\u6709\u53EF\u5B9A\u4F4D\u7684\u51E0\u4F55\u8981\u7D20\u3002", "This layer has no located geometry."));
+    let minX = 1 / 0, minY = 1 / 0, maxX = -1 / 0, maxY = -1 / 0, include = (position) => {
+      let p5 = transformPosition(position, "EPSG:4326", projection2);
+      if (!p5.every(Number.isFinite)) throw new Error(t3("\u56FE\u5C42\u5750\u6807\u8D85\u51FA\u6709\u6548\u8303\u56F4\u3002", "The layer has invalid coordinates."));
+      minX = Math.min(minX, p5[0]), minY = Math.min(minY, p5[1]), maxX = Math.max(maxX, p5[0]), maxY = Math.max(maxY, p5[1]);
+    }, visit = (coordinates2) => {
+      if (Array.isArray(coordinates2)) {
+        if (typeof coordinates2[0] == "number") {
+          include(coordinates2);
+          return;
+        }
+        for (let child of coordinates2) visit(child);
+      }
+    };
+    for (let f3 of located) {
+      let geographic = transformGeometry(f3.geometry, layer.crs, "EPSG:4326");
+      if (geographic.type === "GeometryCollection") for (let g2 of geographic.geometries) visit(g2.coordinates);
+      else visit(geographic.coordinates);
+    }
+    if (!Number.isFinite(minX) || !Number.isFinite(minY)) throw new Error(t3("\u65E0\u6CD5\u8BA1\u7B97\u56FE\u5C42\u8303\u56F4\u3002", "Unable to calculate the layer extent."));
+    let padX = Math.max((maxX - minX) * 0.08, projection2 === "EPSG:4326" ? 1e-5 : 10), padY = Math.max((maxY - minY) * 0.08, projection2 === "EPSG:4326" ? 1e-5 : 10), x02 = minX - padX, x12 = maxX + padX, y02 = minY - padY, y12 = maxY + padY;
+    return { center: transformPosition([(x02 + x12) / 2, (y02 + y12) / 2], projection2, "EPSG:4326"), zoom: 2, extent: [x02, y02, x12, y12], extentCRS: projection2 };
+  }
+  function registerThematic(e2) {
+    let fields = [
+      layerField(),
+      field("field", t3("\u4E13\u9898\u5B57\u6BB5", "Thematic field"), "text"),
+      field("mode", t3("\u4E13\u9898\u7C7B\u578B", "Thematic type"), "select", { options: ["graduated", "categorical"], default: "graduated" }),
+      field("method", t3("\u5206\u7EA7\u65B9\u6CD5", "Classification method"), "select", { options: ["equal", "quantile"], default: "equal" }),
+      field("classes", t3("\u7EA7\u6570", "Classes"), "number", { default: 5, min: 2, max: 16 }),
+      field("colors", t3("\u8272\u5E26\uFF08#hex \u5217\u8868\uFF0C\u53EF\u7559\u7A7A\uFF09", "Ramp (#hex list, optional)"), "json"),
+      field("label", t3("\u6807\u7B7E\u5B57\u6BB5\uFF08\u53EF\u9009\uFF09", "Label field (optional)"), "text")
+    ];
+    e2.register({ id: "thematic.preview", title: t3("\u4E13\u9898\u5206\u7C7B\u9884\u89C8", "Thematic class preview"), group: t3("\u4E13\u9898\u8F93\u51FA", "Thematic output"), access: "read", fields }, (a3) => {
+      let layer = getLayer(e2, a3.layer, "vector");
+      return computeThematic(layer, a3);
+    }), e2.register({ id: "thematic.apply", title: t3("\u5E94\u7528\u4E13\u9898\u6837\u5F0F", "Apply thematic style"), group: t3("\u4E13\u9898\u8F93\u51FA", "Thematic output"), access: "edit", fields: [...fields, field("label", t3("\u6807\u7B7E\u5B57\u6BB5", "Label field"), "text")] }, (a3) => {
+      let layer = editable(getLayer(e2, a3.layer, "vector")), spec = computeThematic(layer, a3);
+      return layer.style = { ...layer.style, ...thematicStyle(spec), label: a3.label ? propertyName(a3.label) : layer.style?.label ?? "" }, { layerID: layer.id, field: spec.field, mode: spec.mode, classCount: spec.classes.length };
+    }), e2.register({ id: "thematic.export", title: t3("\u5BFC\u51FA\u4E13\u9898\u6210\u679C", "Export thematic output"), group: t3("\u4E13\u9898\u8F93\u51FA", "Thematic output"), access: "exportFile", fields: [
+      ...fields,
+      field("format", t3("\u8F93\u51FA\u683C\u5F0F", "Output format"), "select", { options: ["both", "svg", "geojson"], default: "both" }),
+      field("title", t3("\u4E13\u9898\u56FE\u6807\u9898", "Map title"), "text"),
+      field("paper", t3("\u7EB8\u5F20", "Paper"), "select", { options: ["A4", "A3", "Letter"], default: "A4" }),
+      field("orientation", t3("\u65B9\u5411", "Orientation"), "select", { options: ["landscape", "portrait"], default: "landscape" }),
+      field("extentMode", t3("\u5730\u56FE\u8303\u56F4", "Map extent"), "select", { options: ["layer", "view"], default: "layer" }),
+      field("width", t3("\u5BBD\u5EA6\uFF08\u50CF\u7D20\uFF09", "Width (pixels)"), "number", { default: 1400, min: 200, max: 6e3 }),
+      field("height", t3("\u9AD8\u5EA6\uFF08\u50CF\u7D20\uFF09", "Height (pixels)"), "number", { default: 1e3, min: 200, max: 6e3 })
+    ] }, async (a3, signal) => {
+      if (signal?.aborted) throw new Error(t3("\u5DF2\u53D6\u6D88\u3002", "Cancelled."));
+      let layer = getLayer(e2, a3.layer, "vector"), spec = computeThematic(layer, a3), format2 = ["both", "svg", "geojson"].includes(a3.format) ? a3.format : "both", paper = ["A4", "A3", "Letter"].includes(a3.paper) ? a3.paper : "A4", orientation = a3.orientation === "portrait" ? "portrait" : "landscape", width = Math.max(200, Math.min(6e3, Math.trunc(finite(a3.width, 1400)))), height = Math.max(200, Math.min(6e3, Math.trunc(finite(a3.height, 1e3))));
+      if (width * height > 16777216) throw new Error(t3("\u8F93\u51FA\u5C3A\u5BF8\u8FC7\u5927\u3002", "The output size is too large."));
+      let stem = String(a3.name ?? `${e2.state.title}-${spec.field}`).replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").slice(0, 120) || "thematic", style = thematicStyle(spec), artifacts = [], files = [], svg2 = null;
+      if (format2 === "both" || format2 === "svg") {
+        let themed = clone2(layer);
+        themed.style = { ...themed.style, ...style, label: a3.label ? propertyName(a3.label) : themed.style?.label ?? "" };
+        let layout = { ...e2.state.layout ?? {}, title: String(a3.title ?? `${e2.state.title} \xB7 ${spec.field}`), paper, orientation, scaleDenominator: 0, legend: !0, north: !0, scale: !0 }, size = paperSize(layout), w3 = Math.round(size[0] * 96 / 25.4), h3 = Math.round(size[1] * 96 / 25.4), projection2 = e2.state.crs, view2 = a3.extentMode === "view" ? null : layerBoundsView(layer, projection2);
+        svg2 = await makeMapSVG(e2, { width: w3, height: h3, layers: [themed], view: view2, layout });
+        let item = artifact(stem + ".svg", "image/svg+xml", svg2);
+        artifacts.push(item), files.push({ name: item.name, mediaType: item.mediaType });
+      }
+      if (format2 === "both" || format2 === "geojson") {
+        let exported = await exportGIS(e2, { layer: layer.id, format: "geojson", name: stem }, signal), raw = JSON.parse(new TextDecoder().decode(from64(exported.artifacts[0].base64)));
+        for (let feature2 of raw.features) {
+          let entry = thematicFeatureClass(feature2, spec);
+          feature2.properties._theme_class = entry?.index ?? null, feature2.properties._theme_label = entry?.label ?? null, feature2.properties._theme_color = entry?.color ?? null;
+        }
+        let data = artifact(stem + ".geojson", "application/geo+json", JSON.stringify(raw)), manifest = {
+          format: "org.floe.gis.thematic",
+          version: 1,
+          title: String(a3.title ?? `${e2.state.title} \xB7 ${spec.field}`),
+          projectTitle: e2.state.title,
+          layer: { id: layer.id, name: layer.name, crs: layer.crs },
+          outputCRS: "EPSG:4326",
+          field: spec.field,
+          mode: spec.mode,
+          method: spec.method,
+          total: spec.total,
+          classified: spec.classified,
+          missing: spec.missing,
+          min: spec.min,
+          max: spec.max,
+          mean: spec.mean,
+          classes: spec.classes,
+          files
+        }, sidecar = artifact(stem + "-legend.json", "application/json", JSON.stringify(manifest, null, 2));
+        artifacts.push(data, sidecar);
+      }
+      return { layerID: layer.id, field: spec.field, mode: spec.mode, classified: spec.classified, missing: spec.missing, classCount: spec.classes.length, artifacts };
+    });
+  }
+
   // FloeAgent/Modules/FloeGISKit/Web/readonly.js
   function installGISReadOnlyRenderPolicy(engine2) {
     let execute = engine2.execute.bind(engine2), render2 = engine2.render.bind(engine2);
@@ -107834,6 +108137,7 @@ void main() {
   registerModelCommands(engine);
   registerFormats(engine);
   registerAnalysis(engine);
+  registerThematic(engine);
   registerViewCommands(engine);
   registerGISUI(engine, () => view);
   installGISReadOnlyRenderPolicy(engine);

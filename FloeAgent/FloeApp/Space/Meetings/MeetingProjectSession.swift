@@ -72,6 +72,7 @@ import FloeTools
     var diagnostic: String?
     var export: URL?
     var exportSourceIndex: URL?
+    var exportVerification: MeetingExportVerification?
     var isExportingDocument = false
     var documentExportTask: Task<URL, Error>?
     var documentExportCancellation: CancellationToken?
@@ -82,8 +83,16 @@ import FloeTools
     private(set) var preparingRecordingID: UUID?
     private(set) var playbackErrors: [UUID: String] = [:]
     private(set) var measuredRecordingDurations: [UUID: Double] = [:]
-    private var playbackTimeline: MeetingPlaybackTimeline?
+    /// Live transcript audio-navigation state, observed from the session's own
+    /// `AVPlayer`. Never starts a second player or guesses word timings.
+    private(set) var playbackTime: Double = 0
+    private(set) var isPlaybackPlaying = false
+    var activeTranscriptSegmentID: TranscriptSegmentID?
+    @ObservationIgnored private var playbackTimeline: MeetingPlaybackTimeline?
     @ObservationIgnored private var playbackPreparation: Task<Void, Never>?
+    @ObservationIgnored private var playbackTimeObserver: Any?
+    @ObservationIgnored private var playbackEndObserver: NSObjectProtocol?
+    @ObservationIgnored private var playbackRateObservation: NSKeyValueObservation?
     private var playbackIntent = UUID()
     private var pausedRecordingID: UUID? {
         let paused = recordingTakes.filter { $0.state == .paused }
@@ -560,6 +569,8 @@ import FloeTools
                 self.playbackTimeline = prepared.timeline
                 self.measuredRecordingDurations[material.id] = prepared.timeline.duration
                 self.player = player; self.playingSession = first; self.playingRecordingID = material.id
+                self.installPlaybackObservers(on: player)
+                self.updateActiveTranscriptStop()
                 player.play()
             } catch is CancellationError { }
             catch {
@@ -586,14 +597,168 @@ import FloeTools
             if !playbackHeld { try audio.acquirePlayback(); playbackHeld = true }
             let player = AVPlayer(url: file)
             self.player = player; playingSession = source.id; playingRecordingID = nil
+            installPlaybackObservers(on: player)
+            updateActiveTranscriptStop()
             player.play()
         } catch { diagnostic = error.localizedDescription }
     }
     func stopPlayback() {
         playbackIntent = UUID(); playbackPreparation?.cancel(); playbackPreparation = nil
         preparingRecordingID = nil; playbackTimeline = nil
+        removePlaybackObservers()
         player?.pause(); player = nil; playingSession = nil; playingRecordingID = nil
+        playbackTime = 0; isPlaybackPlaying = false; activeTranscriptSegmentID = nil
         if playbackHeld { playbackHeld = false; audio.releasePlayback() }
+    }
+
+    // MARK: - Transcript audio navigation
+
+    /// Ordered playable stops on the original recordings, with analysis chunk
+    /// sessions mapped back to their original take.
+    var playbackStops: [MeetingPlaybackStop] {
+        let materials = recordingMaterials
+        // recordingMaterials lists newest first; transcript navigation follows
+        // the meeting's chronological recording order.
+        let order = materials.reversed().flatMap { $0.parts.map(\.id) }
+        let playable = Set(materials.filter(\.canPlay).flatMap(\.parts).map(\.id))
+        return MeetingAudioNavigation.stops(
+            segments: transcript,
+            originalSession: { self.originalCaptureSession(for: $0) },
+            sessionOrder: order,
+            isPlayableSession: { playable.contains($0) })
+    }
+
+    var activePlaybackStop: MeetingPlaybackStop? {
+        guard let activeTranscriptSegmentID else { return nil }
+        return playbackStops.first { $0.segmentID == activeTranscriptSegmentID }
+    }
+
+    func canStepTranscript(_ direction: MeetingAudioNavigationDirection) -> Bool {
+        MeetingAudioNavigation.canStep(in: playbackStops, from: activeTranscriptSegmentID, direction: direction)
+    }
+
+    /// Playhead mapped into `stop`'s original recording coordinates, even when
+    /// a multi-part composition is playing.
+    func playbackPosition(in stop: MeetingPlaybackStop) -> Double {
+        guard let timeline = playbackTimeline, let session = playingSession,
+              session != stop.originalSessionID,
+              let globalStart = timeline.time(session: stop.originalSessionID, localTime: stop.start) else {
+            return min(stop.end, max(stop.start, playbackTime))
+        }
+        return min(stop.end, max(stop.start, stop.start + (playbackTime - globalStart)))
+    }
+
+    /// Plays exactly one verified segment and pauses at its end.
+    func playStop(_ stop: MeetingPlaybackStop) {
+        guard let recording = recordings.first(where: { $0.id == stop.originalSessionID }) else { return }
+        activeTranscriptSegmentID = stop.segmentID
+        playbackTime = stop.start
+        play(recording, at: stop.start, until: stop.end)
+    }
+
+    func playSegment(_ segment: TranscriptSegment) {
+        guard let stop = playbackStops.first(where: { $0.segmentID == segment.id }) else {
+            play(segment); return
+        }
+        playStop(stop)
+    }
+
+    func togglePlayStop(_ stop: MeetingPlaybackStop) {
+        if activeTranscriptSegmentID == stop.segmentID, let player {
+            if isPlaybackPlaying { player.pause() } else { player.play() }
+            return
+        }
+        playStop(stop)
+    }
+
+    /// Steps to the previous/next verified segment and plays it to its end.
+    @discardableResult
+    func stepTranscript(_ direction: MeetingAudioNavigationDirection, from segmentID: TranscriptSegmentID? = nil) -> MeetingPlaybackStop? {
+        let origin = segmentID ?? activeTranscriptSegmentID
+        guard let next = MeetingAudioNavigation.adjacentStop(in: playbackStops, from: origin, direction: direction) else { return nil }
+        playStop(next)
+        return next
+    }
+
+    /// Starts transcript playback from the first verified segment (or resumes
+    /// the paused segment if one is already selected).
+    func playTranscriptFromStart() {
+        if let active = activePlaybackStop, player != nil {
+            togglePlayStop(active)
+        } else if let first = playbackStops.first {
+            playStop(first)
+        }
+    }
+
+    func togglePlayback() {
+        guard let player else { return }
+        if isPlaybackPlaying { player.pause() } else { player.play() }
+    }
+
+    private func installPlaybackObservers(on player: AVPlayer) {
+        removePlaybackObservers()
+        playbackTime = max(0, player.currentTime().seconds)
+        isPlaybackPlaying = player.timeControlStatus != .paused
+        playbackTimeObserver = player.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: 0.15, preferredTimescale: 600), queue: .main
+        ) { [weak self, weak player] time in
+            Task { @MainActor in
+                guard let self, let player, self.player === player else { return }
+                let seconds = time.seconds
+                if seconds.isFinite, seconds >= 0 { self.playbackTime = seconds }
+                self.updateActiveTranscriptStop()
+            }
+        }
+        playbackRateObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self, weak player] observed, _ in
+            Task { @MainActor in
+                guard let self, let player, self.player === player else { return }
+                self.isPlaybackPlaying = observed.timeControlStatus != .paused
+            }
+        }
+        if let item = player.currentItem {
+            playbackEndObserver = NotificationCenter.default.addObserver(
+                forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
+            ) { [weak self, weak player] _ in
+                Task { @MainActor in
+                    guard let self, let player, self.player === player else { return }
+                    self.isPlaybackPlaying = false
+                    self.updateActiveTranscriptStop()
+                }
+            }
+        }
+    }
+
+    private func removePlaybackObservers() {
+        if let playbackTimeObserver, let player { player.removeTimeObserver(playbackTimeObserver) }
+        playbackTimeObserver = nil
+        if let playbackEndObserver { NotificationCenter.default.removeObserver(playbackEndObserver) }
+        playbackEndObserver = nil
+        playbackRateObservation?.invalidate(); playbackRateObservation = nil
+    }
+
+    private func updateActiveTranscriptStop() {
+        guard let session = playingSession else { activeTranscriptSegmentID = nil; return }
+        let original = originalCaptureSession(for: session)
+        let localTime: Double
+        if let timeline = playbackTimeline {
+            localTime = timeline.capture(at: playbackTime)?.time ?? playbackTime
+        } else {
+            localTime = playbackTime
+        }
+        let stops = playbackStops
+        if let exact = MeetingAudioNavigation.activeStop(in: stops, session: original, at: localTime) {
+            activeTranscriptSegmentID = exact.segmentID
+        } else if let timeline = playbackTimeline {
+            // Timeline positions in multi-part recordings map to each part's
+            // own original capture session so the highlight follows the part.
+            let match = stops.first { stop in
+                guard let partTime = timeline.time(session: stop.originalSessionID, localTime: stop.start) else { return false }
+                return playbackTime >= partTime && playbackTime < partTime + stop.range.duration
+            }
+            activeTranscriptSegmentID = match?.segmentID
+        } else {
+            activeTranscriptSegmentID = nil
+        }
     }
     func stopPlaybackAndWait() async {
         let preparation = playbackPreparation
@@ -618,11 +783,13 @@ import FloeTools
     func play(_ segment: TranscriptSegment) {
         let source = originalCaptureSession(for: segment.sessionID)
         guard let session = recordings.first(where: { $0.id == source }) else { return }
-        play(session, at: segment.range.start)
+        activeTranscriptSegmentID = segment.id
+        play(session, at: segment.range.start, until: segment.range.end)
     }
     func play(_ source: SourceReference) {
         if case .segment(let id) = source {
             guard let segment = sourceSegment(id) else { return }
+            activeTranscriptSegmentID = id
             play(.recording(session: segment.sessionID, range: segment.range))
             return
         }
@@ -774,12 +941,28 @@ import FloeTools
         } catch { diagnostic = error.localizedDescription; return false }
     }
     func addTodo(_ text: String) async -> Bool {
-        do { _ = try await service.addTodo(meeting: MeetingID(id), text: text, origin: .user); await refresh(); savedToNotes = false; return true }
-        catch { diagnostic = error.localizedDescription; return false }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.utf8.count <= 128_000 else { return false }
+        let source = await currentSource()
+        do {
+            _ = try await service.addTodo(meeting: MeetingID(id), text: trimmed, source: source, origin: .user)
+            await refresh(); savedToNotes = false; return true
+        } catch { diagnostic = error.localizedDescription; return false }
+    }
+    func updateTodo(_ item: TodoItem, text: String) async -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.utf8.count <= 128_000 else { return false }
+        do {
+            _ = try await service.updateTodo(item.id, meeting: MeetingID(id), text: trimmed)
+            await refresh(); savedToNotes = false; return true
+        } catch { diagnostic = error.localizedDescription; return false }
+    }
+    func setTodoStatus(_ item: TodoItem, status: TodoStatus) async {
+        do { _ = try await service.updateTodo(item.id, meeting: MeetingID(id), status: status); await refresh(); savedToNotes = false }
+        catch { diagnostic = error.localizedDescription }
     }
     func setDone(_ item: TodoItem, done: Bool) async {
-        do { _ = try await service.updateTodo(item.id, meeting: MeetingID(id), status: done ? .done : .open); await refresh() }
-        catch { diagnostic = error.localizedDescription }
+        await setTodoStatus(item, status: done ? .done : .open)
     }
     func addMarker() async {
         do {
@@ -846,21 +1029,6 @@ import FloeTools
                 return .degraded(note: IDELanguageRunText.t("本地说话人识别尚未准备，可在会议设置中下载。录音与文字不受影响。", "Local speaker recognition is not ready. Download it in meeting settings. Audio and text are unaffected."))
             }
         }
-    }
-    func exportTranscript(_ format: MeetingExportFormat) async {
-        do {
-            let data: Data
-            if format == .srt || format == .vtt {
-                data = try MeetingExport.captionData(cues: MeetingExport.cues(segments: transcript), format: format)
-            } else {
-                data = try MeetingExport.documentData(segments: transcript, speakers: speakers, title: meeting.title, format: format)
-            }
-            let directory = root.appendingPathComponent("Exports")
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let file = directory.appendingPathComponent("meeting-" + UUID().uuidString + "." + (format == .markdown ? "md" : format.rawValue))
-            try data.write(to: file, options: .atomic)
-            export = file; exportSourceIndex = nil
-        } catch { diagnostic = error.localizedDescription }
     }
     func saveAsNote() async {
         do {

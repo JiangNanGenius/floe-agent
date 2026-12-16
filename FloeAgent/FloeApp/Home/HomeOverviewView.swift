@@ -426,8 +426,14 @@ struct HomeOverviewView: View {
                 .id(managementFilter)
         }
         .fullScreenCover(item: $openingFileTask, onDismiss: { Task { await load() } }) { record in
-            PersonalContentEditor(record: record, opensAssistantOnLoad: true)
-                .environmentObject(viewModel.environment)
+            Group {
+                if record.kind == .game {
+                    GameProjectSpaceScreen(record: record, opensAssistantOnLoad: true)
+                } else {
+                    PersonalContentEditor(record: record, opensAssistantOnLoad: true)
+                }
+            }
+            .environmentObject(viewModel.environment)
         }
         .fullScreenCover(item: $openingCanvasTask, onDismiss: { Task { await load() } }) { request in
             WorkspaceCanvasView(canvasID: request.id, name: request.title, workspace: request.workspace,

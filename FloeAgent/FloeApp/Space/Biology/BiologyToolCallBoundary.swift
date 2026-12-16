@@ -98,6 +98,14 @@ import FloeBiologyEngine
                 return .object(entry)
             })
             index["truncatedAssets"] = .bool(project.assets.count > 128)
+            let files = BiologyOrganizationEngine.fileEntries(in: project)
+            let annotations = BiologyOrganizationEngine.annotationEntries(in: project)
+            index["organization"] = .object([
+                "fileBackedAssets": .number(Double(files.filter(\.isFileBacked).count)),
+                "derivedAssets": .number(Double(files.filter { $0.origin == "derived" }.count)),
+                "sequenceAnnotations": .number(Double(annotations.count)),
+                "savedSelections": .number(Double(files.filter(\.hasSavedSelection).count))
+            ])
         }
         fields["referenceIndex"] = .object(index)
         let encoded = try BiologyCoding.encode(BiologyJSON.object(fields))

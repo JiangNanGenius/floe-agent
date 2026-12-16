@@ -149,6 +149,7 @@ final class VoiceConversationLiveStack: VoiceConversationStack, @unchecked Senda
 
     // Transcription backend (existing seams only)
     private let language: VoiceRecognitionLanguage
+    private let carPlay: Bool
     private let backendLock = NSLock()
     private var backend: (any SpeechTranscribing)?
     private var backendFeed: Task<Void, Never>?
@@ -205,7 +206,8 @@ final class VoiceConversationLiveStack: VoiceConversationStack, @unchecked Senda
         graphLock.withLock { playerFormat?.sampleRate ?? 48_000 }
     }
 
-    init(language: VoiceRecognitionLanguage = .automatic) {
+    init(language: VoiceRecognitionLanguage = .automatic, carPlay: Bool = false) {
+        self.carPlay = carPlay
         self.language = language
         (levels, levelContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
         (playedLevels, playedLevelContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -226,13 +228,21 @@ final class VoiceConversationLiveStack: VoiceConversationStack, @unchecked Senda
         #if targetEnvironment(simulator)
         throw .noAudioInput
         #else
-        FloeAudioSessionOwnership.claim(stackID)
+        let prior = FloeAudioSessionOwnership.claim(stackID)
+        if carPlay && prior != 0 {
+            // A previous holder might release after our claim. In that case
+            // it deferred deactivation to us, now the last holder.
+            FloeAudioSessionOwnership.releaseAndDeactivateLast(stackID) {
+                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            }
+            throw .interrupted
+        }
         let session = AVAudioSession.sharedInstance()
         do {
             try session.setCategory(
                 .playAndRecord,
                 mode: .voiceChat,
-                options: [.defaultToSpeaker, .allowBluetoothA2DP]
+                options: carPlay ? [] : [.defaultToSpeaker, .allowBluetoothA2DP]
             )
         } catch {
             Self.logGraphFailure(.sessionCategory, error)
@@ -247,6 +257,10 @@ final class VoiceConversationLiveStack: VoiceConversationStack, @unchecked Senda
             throw .noAudioInput
         }
         graphLock.withLock { sessionActivated = true }
+        if carPlay && !session.currentRoute.outputs.contains(where: { $0.portType == .carAudio }) {
+            rollbackActivation()
+            throw .routeLost
+        }
 
         do {
             try bringUpGraph()
@@ -1374,7 +1388,9 @@ final class VoiceConversationLiveStack: VoiceConversationStack, @unchecked Senda
             guard let self else { return }
             guard let raw = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? NSNumber)?.uintValue,
                   let reason = AVAudioSession.RouteChangeReason(rawValue: raw),
-                  Self.interruptsForRouteChange(reason) else { return }
+                  Self.interruptsForRouteChange(reason) ||
+                    (self.carPlay && !AVAudioSession.sharedInstance().currentRoute.outputs.contains(where: { $0.portType == .carAudio }))
+            else { return }
             // No silent rerouting after unplug — report the LOSS; the
             // coordinator pauses and cancels output instead of switching.
             self.systemEventContinuation.yield(.routeLost)
@@ -1524,13 +1540,14 @@ extension VoiceConversationCoordinator {
     static func live(
         driving: any VoiceConversationTurnDriving,
         language: VoiceRecognitionLanguage = .automatic,
+        carPlay: Bool = false,
         diagnostics: (any VoiceConversationDiagnostics)? = FloeVoiceConversationDiagnostics(),
         speechNormalizer: (@Sendable (String) -> String)? = nil,
         supportsStreamingSpeech: @escaping @Sendable () -> Bool = { false }
     ) -> VoiceConversationCoordinator {
         VoiceConversationCoordinator(
             authorization: SystemSpeechAuthorizationProvider(),
-            makeStack: { VoiceConversationLiveStack(language: language) },
+            makeStack: { VoiceConversationLiveStack(language: language, carPlay: carPlay) },
             driving: driving,
             clock: VoiceConversationSystemScheduler(),
             diagnostics: diagnostics,

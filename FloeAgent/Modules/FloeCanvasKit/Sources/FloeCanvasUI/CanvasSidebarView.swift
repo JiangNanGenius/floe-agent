@@ -1,6 +1,7 @@
 #if canImport(UIKit)
 import SwiftUI
 import FloeCanvasCore
+import FloeCanvasIntegration
 
 /// Pages + named scene sidebar. Search/focus lives here for the large
 /// samples (ICH12); scenes save views, never duplicates.
@@ -19,7 +20,12 @@ public struct CanvasSidebarView: View {
             searchField
             ScrollViewReader { proxy in
               List {
-                if !store.searchQuery.isEmpty { searchResultsSection }
+                if !store.searchQuery.isEmpty {
+                    searchResultsSection
+                    crossPageResultsSection
+                } else {
+                    assetsSection
+                }
                 if !store.page.scenes.isEmpty {
                     Section(strings[.toolbarScene]) {
                         ForEach(store.page.scenes.sorted(by: { $0.order < $1.order })) { scene in
@@ -98,6 +104,91 @@ public struct CanvasSidebarView: View {
                 }
             }
             .id("canvasSearchResults")
+        }
+    }
+
+    @ViewBuilder private var crossPageResultsSection: some View {
+        if !store.crossPageSearchResults.isEmpty {
+            Section(strings[.searchOtherPages]) {
+                ForEach(store.crossPageSearchResults) { hit in
+                    Button {
+                        searchFocused = false
+                        Task { await store.focusProjectHit(hit) }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Image(systemName: icon(for: hit.kind)).font(.caption).foregroundStyle(.secondary)
+                                Text(hit.title.isEmpty ? hit.pageName : hit.title).lineLimit(1)
+                                Spacer(minLength: 4)
+                                Text(hit.pageName).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            if !hit.excerpt.isEmpty, hit.excerpt != hit.title {
+                                Text(hit.excerpt).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("floe.canvas.sidebar.crossPage.\(hit.kind)-\(hit.objectID.uuidString)")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var assetsSection: some View {
+        if !store.assetUsages.isEmpty {
+            Section(strings[.sidebarAssets]) {
+                ForEach(store.assetUsages.prefix(80)) { usage in
+                    Button {
+                        Task { await store.focusAssetUsage(usage) }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: usage.hasConflictingLocators ? "exclamationmark.triangle.fill" : "paperclip")
+                                .foregroundStyle(usage.hasConflictingLocators ? Color.orange : Color.secondary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(assetTitle(usage)).font(.callout).lineLimit(1)
+                                Text(roleSummary(usage) + " · " + strings.formatted(.assetPagesCount, usage.pageIDs.count))
+                                    .font(.caption2).foregroundStyle(.secondary)
+                                if usage.hasConflictingLocators {
+                                    Text(strings[.assetConflict]).font(.caption2).foregroundStyle(.orange)
+                                }
+                            }
+                            Spacer(minLength: 0)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("floe.canvas.sidebar.asset.\(usage.assetID.uuidString)")
+                }
+            }
+        }
+    }
+
+    private func assetTitle(_ usage: CanvasAssetUsage) -> String {
+        let locator = usage.preferredLocator
+        if let path = locator.relativePath, !path.isEmpty { return (path as NSString).lastPathComponent }
+        if let host = locator.sourceURL?.host, !host.isEmpty { return host }
+        return usage.assetID.uuidString.prefix(8).lowercased()
+    }
+
+    private func roleSummary(_ usage: CanvasAssetUsage) -> String {
+        var seen = Set<CanvasAssetRole>()
+        return usage.references.compactMap { ref -> String? in
+            guard seen.insert(ref.role).inserted else { return nil }
+            switch ref.role {
+            case .media: return strings[.assetKindMedia]
+            case .pdfDocument: return strings[.assetKindPDF]
+            case .formulaPreview: return strings[.assetKindFormula]
+            case .nodeInk: return strings[.assetKindInk]
+            case .flowValue: return strings[.assetKindFlow]
+            }
+        }.joined(separator: " / ")
+    }
+
+    private func icon(for kind: CanvasProjectSearchHit.Kind) -> String {
+        switch kind {
+        case .node: return "square.text.square"
+        case .region: return "rectangle.dashed"
+        case .group: return "rectangle.3.group"
+        case .scene: return "viewfinder"
+        case .page: return "doc"
         }
     }
 

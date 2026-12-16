@@ -13,6 +13,7 @@
 //
 
 import Foundation
+import simd
 
 nonisolated struct CADNamedVersionComparisonBuilder {
     /// Page size for the default/visible summary. The caller can request a
@@ -107,17 +108,17 @@ nonisolated struct CADNamedVersionComparisonBuilder {
                                         into collector: inout Collector) {
         if a.manifest.name != b.manifest.name {
             collector.add(section: "metadata", change: "modified", identifier: "name",
-                          name: "Document name",
+                          name: CADStudioText.text("文档名称", "Document name"),
                           detail: "\(display(a.manifest.name)) → \(display(b.manifest.name))")
         }
         if a.manifest.unit != b.manifest.unit {
             collector.add(section: "metadata", change: "modified", identifier: "unit",
-                          name: "Unit",
+                          name: CADStudioText.text("单位", "Unit"),
                           detail: "\(display(a.manifest.unit)) → \(display(b.manifest.unit))")
         }
         if a.manifest.tolerance != b.manifest.tolerance {
             collector.add(section: "metadata", change: "modified", identifier: "tolerance",
-                          name: "Tolerance",
+                          name: CADStudioText.text("公差", "Tolerance"),
                           detail: "\(number(a.manifest.tolerance)) → \(number(b.manifest.tolerance))")
         }
     }
@@ -131,54 +132,84 @@ nonisolated struct CADNamedVersionComparisonBuilder {
         let right = Dictionary(uniqueKeysWithValues: b.document.bodies.map { ($0.bodyID, $0) })
         for id in Set(left.keys).subtracting(right.keys).sorted(by: uuidOrder) {
             guard let body = left[id] else { continue }
+            let brepNote = body.brepBlob == nil ? ""
+                : CADStudioText.text("，含 B-rep", ", B-rep present")
             collector.add(section: "geometry", change: "removed", identifier: id.uuidString,
                           name: body.name,
-                          detail: "Body removed (mesh \(shortDigest(body.meshSHA256))\(body.brepBlob == nil ? "" : ", B-rep present")).")
+                          detail: CADStudioText.format(
+                              "主体已移除（网格 %@%@）。",
+                              "Body removed (mesh %@%@).",
+                              shortDigest(body.meshSHA256), brepNote))
         }
         for id in Set(right.keys).subtracting(left.keys).sorted(by: uuidOrder) {
             guard let body = right[id] else { continue }
+            let brepNote = body.brepBlob == nil ? ""
+                : CADStudioText.text("，含 B-rep", ", B-rep present")
             collector.add(section: "geometry", change: "added", identifier: id.uuidString,
                           name: body.name,
-                          detail: "Body added (mesh \(shortDigest(body.meshSHA256))\(body.brepBlob == nil ? "" : ", B-rep present")).")
+                          detail: CADStudioText.format(
+                              "已添加主体（网格 %@%@）。",
+                              "Body added (mesh %@%@).",
+                              shortDigest(body.meshSHA256), brepNote))
         }
         for id in Set(left.keys).intersection(right.keys).sorted(by: uuidOrder) {
             guard let before = left[id], let after = right[id] else { continue }
             var changes: [String] = []
             var parameterChanges: [String] = []
             if before.name != after.name {
-                changes.append("name \(display(before.name)) → \(display(after.name))")
+                changes.append(CADStudioText.format(
+                    "名称 %@ → %@", "name %@ → %@",
+                    display(before.name), display(after.name)))
             }
             if before.isHidden != after.isHidden {
-                changes.append("visibility \(before.isHidden ? "hidden" : "visible") → \(after.isHidden ? "hidden" : "visible")")
+                changes.append(CADStudioText.format(
+                    "可见性 %@ → %@", "visibility %@ → %@",
+                    before.isHidden ? CADStudioText.text("隐藏", "hidden") : CADStudioText.text("可见", "visible"),
+                    after.isHidden ? CADStudioText.text("隐藏", "hidden") : CADStudioText.text("可见", "visible")))
             }
             if valuesDiffer(before.transform, after.transform, Transform3D.self) {
-                changes.append("transform")
+                changes.append(CADStudioText.text("位置/方向变换", "transform"))
                 parameterChanges += jsonDifferences(before.transform, after.transform,
                                                     prefix: "transform", limit: 4)
             }
             if valuesDiffer(before.primitive, after.primitive, PrimitiveSpec.self) {
-                changes.append("primitive parameters")
+                changes.append(CADStudioText.text("基本体参数", "primitive parameters"))
                 parameterChanges += jsonDifferences(before.primitive, after.primitive,
                                                     prefix: "primitive", limit: 4)
             }
             let beforeMesh = digest(before.meshBlob, declared: before.meshSHA256, blobs: a.blobs)
             let afterMesh = digest(after.meshBlob, declared: after.meshSHA256, blobs: b.blobs)
             if beforeMesh != afterMesh {
-                changes.append("mesh bytes \(shortDigest(beforeMesh)) → \(shortDigest(afterMesh))")
+                changes.append(CADStudioText.format(
+                    "网格 %@ → %@", "mesh %@ → %@",
+                    shortDigest(beforeMesh), shortDigest(afterMesh)))
+                if let metrics = meshMetricsDelta(
+                    before.meshBlob.flatMap { a.blobs[$0] },
+                    after.meshBlob.flatMap { b.blobs[$0] }) {
+                    changes.append(metrics)
+                }
             }
             let beforeBrep = digest(before.brepBlob, declared: before.brepSHA256, blobs: a.blobs)
             let afterBrep = digest(after.brepBlob, declared: after.brepSHA256, blobs: b.blobs)
             if beforeBrep != afterBrep {
-                changes.append("B-rep bytes \(shortDigest(beforeBrep)) → \(shortDigest(afterBrep))")
+                if before.brepBlob == nil {
+                    changes.append(CADStudioText.text("已添加精确 B-rep", "B-rep added"))
+                } else if after.brepBlob == nil {
+                    changes.append(CADStudioText.text("精确 B-rep 已移除", "B-rep removed"))
+                } else {
+                    changes.append(CADStudioText.format(
+                        "B-rep %@ → %@", "B-rep %@ → %@",
+                        shortDigest(beforeBrep), shortDigest(afterBrep)))
+                }
             }
             if valuesDiffer(before.material, after.material, BodyMaterialSpec.self) {
-                changes.append("material")
+                changes.append(CADStudioText.text("外观材质", "material"))
                 parameterChanges += jsonDifferences(before.material, after.material,
                                                     prefix: "material", limit: 5)
             }
             if valuesDiffer(before.faceMaterials, after.faceMaterials,
                             [CADFaceMaterialBinding].self) {
-                changes.append("face materials")
+                changes.append(CADStudioText.text("面材质", "face materials"))
                 parameterChanges += jsonDifferences(before.faceMaterials, after.faceMaterials,
                                                     prefix: "faceMaterials", limit: 4)
             }
@@ -187,6 +218,36 @@ nonisolated struct CADNamedVersionComparisonBuilder {
             collector.add(section: "geometry", change: "modified",
                           identifier: id.uuidString, name: after.name, detail: detail)
         }
+    }
+
+    /// Real mesh topology/bounds delta decoded from the verified checkpoint
+    /// blobs — never inferred from the preview image or digest alone.
+    private static func meshMetricsDelta(_ before: Data?, _ after: Data?) -> String? {
+        let oldMesh = before.flatMap { try? MeshBlob.decode($0) }
+        let newMesh = after.flatMap { try? MeshBlob.decode($0) }
+        guard let oldMesh, let newMesh else { return nil }
+        var parts: [String] = []
+        if oldMesh.positions.count != newMesh.positions.count
+            || oldMesh.triangleCount != newMesh.triangleCount {
+            parts.append(CADStudioText.format(
+                "顶点 %d → %d，三角形 %d → %d",
+                "vertices %d → %d, triangles %d → %d",
+                oldMesh.positions.count, newMesh.positions.count,
+                oldMesh.triangleCount, newMesh.triangleCount))
+        }
+        let oldBox = oldMesh.localAABB
+        let oldSize = oldBox.max - oldBox.min
+        let newBox = newMesh.localAABB
+        let newSize = newBox.max - newBox.min
+        func sizeText(_ s: SIMD3<Float>) -> String {
+            String(format: "%.3g × %.3g × %.3g mm", Double(s.x), Double(s.y), Double(s.z))
+        }
+        if simd_length(oldSize - newSize) > 1e-4 {
+            parts.append(CADStudioText.format(
+                "包围盒 %@ → %@", "bounds %@ → %@",
+                sizeText(oldSize), sizeText(newSize)))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: "; ")
     }
 
     // MARK: - Inline records
@@ -199,11 +260,17 @@ nonisolated struct CADNamedVersionComparisonBuilder {
         let right = Dictionary(uniqueKeysWithValues: after.map { ($0.blobID, $0) })
         for id in Set(left.keys).subtracting(right.keys).sorted(by: uuidOrder) {
             collector.add(section: section, change: "removed", identifier: id.uuidString,
-                          name: inlineName(section, id), detail: "Stored \(section) record removed.")
+                          name: inlineName(section, id),
+                          detail: CADStudioText.format(
+                              "已移除 %@ 记录。", "Stored %@ record removed.",
+                              Self.inlineKindName(section)))
         }
         for id in Set(right.keys).subtracting(left.keys).sorted(by: uuidOrder) {
             collector.add(section: section, change: "added", identifier: id.uuidString,
-                          name: inlineName(section, id), detail: "Stored \(section) record added.")
+                          name: inlineName(section, id),
+                          detail: CADStudioText.format(
+                              "已添加 %@ 记录。", "Stored %@ record added.",
+                              Self.inlineKindName(section)))
         }
         for id in Set(left.keys).intersection(right.keys).sorted(by: uuidOrder) {
             guard let a = left[id], let b = right[id], a.data != b.data || a.sha256 != b.sha256 else { continue }
@@ -226,16 +293,72 @@ nonisolated struct CADNamedVersionComparisonBuilder {
             default:
                 break
             }
-            var detail = "Stored bytes changed (\(shortDigest(a.sha256)) → \(shortDigest(b.sha256)))."
-            if section == "sketches" {
-                if let old = try? JSONDecoder().decode(Sketch.self, from: a.data),
-                   let new = try? JSONDecoder().decode(Sketch.self, from: b.data) {
-                    detail += " Entities \(old.entities.count) → \(new.entities.count); constraints \(old.constraints.count) → \(new.constraints.count)."
-                }
+            var detail = CADStudioText.format(
+                "存储字节已更改（%@ → %@）。",
+                "Stored bytes changed (%@ → %@).",
+                shortDigest(a.sha256), shortDigest(b.sha256))
+            if section == "sketches",
+               let old = try? JSONDecoder().decode(Sketch.self, from: a.data),
+               let new = try? JSONDecoder().decode(Sketch.self, from: b.data) {
+                detail = sketchChanges(old, new)
             }
             collector.add(section: section, change: "modified", identifier: id.uuidString,
                           name: inlineName(section, id), detail: detail)
         }
+    }
+
+    private static func sketchChanges(_ old: Sketch, _ new: Sketch) -> String {
+        var changes: [String] = []
+        if old.name != new.name {
+            changes.append(CADStudioText.format(
+                "名称 %@ → %@", "name %@ → %@", display(old.name), display(new.name)))
+        }
+        if old.isHidden != new.isHidden {
+            changes.append(CADStudioText.format(
+                "可见性 %@ → %@", "visibility %@ → %@",
+                old.isHidden ? CADStudioText.text("隐藏", "hidden") : CADStudioText.text("可见", "visible"),
+                new.isHidden ? CADStudioText.text("隐藏", "hidden") : CADStudioText.text("可见", "visible")))
+        }
+        if old.entities.count != new.entities.count {
+            changes.append(CADStudioText.format(
+                "图元 %d → %d", "entities %d → %d", old.entities.count, new.entities.count))
+        }
+        if old.constructionEntityIDs.count != new.constructionEntityIDs.count {
+            changes.append(CADStudioText.format(
+                "构造线 %d → %d", "construction %d → %d",
+                old.constructionEntityIDs.count, new.constructionEntityIDs.count))
+        }
+        if old.constraints.count != new.constraints.count {
+            changes.append(CADStudioText.format(
+                "约束 %d → %d", "constraints %d → %d", old.constraints.count, new.constraints.count))
+        }
+        if old.dimensions.count != new.dimensions.count {
+            changes.append(CADStudioText.format(
+                "驱动尺寸 %d → %d", "dimensions %d → %d", old.dimensions.count, new.dimensions.count))
+        }
+        let oldDims = Dictionary(old.dimensions.map { ($0.id, $0) },
+                                 uniquingKeysWith: { first, _ in first })
+        var valueChanges: [String] = []
+        for dim in new.dimensions {
+            guard let before = oldDims[dim.id] else { continue }
+            if before.value != dim.value || before.formula != dim.formula {
+                let unit = dim.kind == .angle ? "°" : "mm"
+                let scale = dim.kind == .angle ? 180 / Double.pi : 1
+                valueChanges.append(CADStudioText.format(
+                    "尺寸 %@: %.4g → %.4g %@",
+                    "dimension %@: %.4g → %.4g %@",
+                    dim.kind.rawValue, before.value * scale, dim.value * scale, unit))
+            }
+        }
+        if !valueChanges.isEmpty {
+            changes.append(contentsOf: valueChanges.prefix(4))
+        }
+        if changes.isEmpty {
+            changes.append(CADStudioText.text(
+                "草图几何、关联或依附平面已更改。",
+                "Sketch geometry, associations or support plane changed."))
+        }
+        return changes.joined(separator: "; ")
     }
 
     private static func compareImages(_ a: CADNamedVersionState,
@@ -277,27 +400,36 @@ nonisolated struct CADNamedVersionComparisonBuilder {
         for id in Set(left.keys).subtracting(right.keys).sorted(by: uuidOrder) {
             guard let feature = left[id] else { continue }
             collector.add(section: "features", change: "removed", identifier: id.uuidString,
-                          name: feature.name, detail: "Feature removed from history.")
+                          name: feature.name,
+                          detail: CADStudioText.text("特征已从历史记录中移除。",
+                                                     "Feature removed from history."))
         }
         for id in Set(right.keys).subtracting(left.keys).sorted(by: uuidOrder) {
             guard let feature = right[id] else { continue }
             collector.add(section: "features", change: "added", identifier: id.uuidString,
-                          name: feature.name, detail: "Feature added to history.")
+                          name: feature.name,
+                          detail: CADStudioText.text("已添加特征到历史记录。",
+                                                     "Feature added to history."))
         }
         for id in Set(left.keys).intersection(right.keys).sorted(by: uuidOrder) {
             guard let x = left[id], let y = right[id] else { continue }
             var featureChanges: [String] = []
             if x.name != y.name {
-                featureChanges.append("name \(display(x.name)) → \(display(y.name))")
+                featureChanges.append(CADStudioText.format(
+                    "名称 %@ → %@", "name %@ → %@", display(x.name), display(y.name)))
             }
             if x.suppressed != y.suppressed {
-                featureChanges.append("suppressed \(x.suppressed) → \(y.suppressed)")
+                featureChanges.append(CADStudioText.format(
+                    "抑制 %@ → %@", "suppressed %@ → %@",
+                    x.suppressed ? CADStudioText.text("是", "true") : CADStudioText.text("否", "false"),
+                    y.suppressed ? CADStudioText.text("是", "true") : CADStudioText.text("否", "false")))
             }
             if x.orderIndex != y.orderIndex {
-                featureChanges.append("history position \(x.orderIndex) → \(y.orderIndex)")
+                featureChanges.append(CADStudioText.format(
+                    "历史位置 %d → %d", "history position %d → %d", x.orderIndex, y.orderIndex))
             }
             if x.outputBodyIDs != y.outputBodyIDs {
-                featureChanges.append("output body ids")
+                featureChanges.append(CADStudioText.text("输出主体标识已更改", "output body ids"))
             }
             if !featureChanges.isEmpty {
                 collector.add(section: "features", change: "modified",
@@ -316,8 +448,11 @@ nonisolated struct CADNamedVersionComparisonBuilder {
         }
         if a.document.rollbackIndex != b.document.rollbackIndex {
             collector.add(section: "features", change: "modified", identifier: "rollback",
-                          name: "History rollback",
-                          detail: "Active feature count \(number(a.document.rollbackIndex)) → \(number(b.document.rollbackIndex)).")
+                          name: CADStudioText.text("历史回滚", "History rollback"),
+                          detail: CADStudioText.format(
+                              "生效特征数 %@ → %@。",
+                              "Active feature count %@ → %@.",
+                              number(a.document.rollbackIndex), number(b.document.rollbackIndex)))
         }
     }
 
@@ -331,22 +466,34 @@ nonisolated struct CADNamedVersionComparisonBuilder {
         for id in Set(left.keys).subtracting(right.keys).sorted(by: uuidOrder) {
             guard let variable = left[id] else { continue }
             collector.add(section: "variables", change: "removed", identifier: id.uuidString,
-                          name: variable.name, detail: "Variable removed.")
+                          name: variable.name,
+                          detail: CADStudioText.text("变量已移除。", "Variable removed."))
         }
         for id in Set(right.keys).subtracting(left.keys).sorted(by: uuidOrder) {
             guard let variable = right[id] else { continue }
             collector.add(section: "variables", change: "added", identifier: id.uuidString,
                           name: variable.name,
-                          detail: "Variable added with expression \(display(variable.expression)).")
+                          detail: CADStudioText.format(
+                              "已添加变量，表达式为 %@。",
+                              "Variable added with expression %@.",
+                              display(variable.expression)))
         }
         for id in Set(left.keys).intersection(right.keys).sorted(by: uuidOrder) {
             guard let x = left[id], let y = right[id] else { continue }
             var changes: [String] = []
-            if x.name != y.name { changes.append("name \(display(x.name)) → \(display(y.name))") }
-            if x.expression != y.expression {
-                changes.append("expression \(display(x.expression)) → \(display(y.expression))")
+            if x.name != y.name {
+                changes.append(CADStudioText.format(
+                    "名称 %@ → %@", "name %@ → %@", display(x.name), display(y.name)))
             }
-            if x.value != y.value { changes.append("value \(number(x.value)) → \(number(y.value))") }
+            if x.expression != y.expression {
+                changes.append(CADStudioText.format(
+                    "表达式 %@ → %@", "expression %@ → %@",
+                    display(x.expression), display(y.expression)))
+            }
+            if x.value != y.value {
+                changes.append(CADStudioText.format(
+                    "数值 %@ → %@", "value %@ → %@", number(x.value), number(y.value)))
+            }
             guard !changes.isEmpty else { continue }
             collector.add(section: "variables", change: "modified", identifier: id.uuidString,
                           name: y.name, detail: changes.joined(separator: "; "))
@@ -416,31 +563,43 @@ nonisolated struct CADNamedVersionComparisonBuilder {
             guard let occurrence = left[id] else { continue }
             collector.add(section: "assembly", change: "removed", identifier: id.uuidString,
                           name: occurrence.pathNames.joined(separator: " / "),
-                          detail: "Placed occurrence removed.")
+                          detail: CADStudioText.text("已移除装配实例。",
+                                                     "Placed occurrence removed."))
         }
         for id in Set(right.keys).subtracting(left.keys).sorted(by: uuidOrder) {
             guard let occurrence = right[id] else { continue }
             collector.add(section: "assembly", change: "added", identifier: id.uuidString,
                           name: occurrence.pathNames.joined(separator: " / "),
-                          detail: "Placed occurrence added.")
+                          detail: CADStudioText.text("已添加装配实例。",
+                                                     "Placed occurrence added."))
         }
         for id in Set(left.keys).intersection(right.keys).sorted(by: uuidOrder) {
             guard let x = left[id], let y = right[id] else { continue }
             var changes: [String] = []
             if x.worldTransform != y.worldTransform {
-                changes.append("placement position \(number(x.worldTransform.position.x)),\(number(x.worldTransform.position.y)),\(number(x.worldTransform.position.z)) → \(number(y.worldTransform.position.x)),\(number(y.worldTransform.position.y)),\(number(y.worldTransform.position.z))")
+                changes.append(CADStudioText.format(
+                    "放置位置 (%@, %@, %@) → (%@, %@, %@)",
+                    "placement position (%@, %@, %@) → (%@, %@, %@)",
+                    number(x.worldTransform.position.x), number(x.worldTransform.position.y),
+                    number(x.worldTransform.position.z), number(y.worldTransform.position.x),
+                    number(y.worldTransform.position.y), number(y.worldTransform.position.z)))
             }
             if x.isVisible != y.isVisible {
-                changes.append("visibility \(x.isVisible ? "visible" : "hidden") → \(y.isVisible ? "visible" : "hidden")")
+                changes.append(CADStudioText.format(
+                    "可见性 %@ → %@", "visibility %@ → %@",
+                    x.isVisible ? CADStudioText.text("可见", "visible") : CADStudioText.text("隐藏", "hidden"),
+                    y.isVisible ? CADStudioText.text("可见", "visible") : CADStudioText.text("隐藏", "hidden")))
             }
             if x.effectiveBodyID != y.effectiveBodyID {
-                changes.append("source body changed")
+                changes.append(CADStudioText.text("源主体已更改", "source body changed"))
             }
             if x.sourceReferenceID != y.sourceReferenceID {
-                changes.append("external reference changed")
+                changes.append(CADStudioText.text("外部参考已更改", "external reference changed"))
             }
             if x.instance.name != y.instance.name {
-                changes.append("name \(display(x.instance.name)) → \(display(y.instance.name))")
+                changes.append(CADStudioText.format(
+                    "名称 %@ → %@", "name %@ → %@",
+                    display(x.instance.name), display(y.instance.name)))
             }
             guard !changes.isEmpty else { continue }
             collector.add(section: "assembly", change: "modified", identifier: id.uuidString,
@@ -461,8 +620,10 @@ nonisolated struct CADNamedVersionComparisonBuilder {
             let rightOrder = assemblyB.constraints.map(\.id.uuidString)
             if Set(leftOrder) == Set(rightOrder), leftOrder != rightOrder {
                 collector.add(section: "assembly", change: "modified", identifier: "constraint-order",
-                              name: "Constraints",
-                              detail: "Constraint order changed; values are unchanged.")
+                              name: CADStudioText.text("约束", "Constraints"),
+                              detail: CADStudioText.text(
+                                  "约束顺序已更改；数值不变。",
+                                  "Constraint order changed; values are unchanged."))
             }
         }
     }
@@ -482,11 +643,15 @@ nonisolated struct CADNamedVersionComparisonBuilder {
         })
         for id in Set(left.keys).subtracting(right.keys).sorted(by: uuidOrder) {
             collector.add(section: "assembly", change: "removed", identifier: id.uuidString,
-                          name: "Constraint", detail: "Assembly constraint removed.")
+                          name: CADStudioText.text("约束", "Constraint"),
+                          detail: CADStudioText.text("装配约束已移除。",
+                                                     "Assembly constraint removed."))
         }
         for id in Set(right.keys).subtracting(left.keys).sorted(by: uuidOrder) {
             collector.add(section: "assembly", change: "added", identifier: id.uuidString,
-                          name: "Constraint", detail: "Assembly constraint added.")
+                          name: CADStudioText.text("约束", "Constraint"),
+                          detail: CADStudioText.text("已添加装配约束。",
+                                                     "Assembly constraint added."))
         }
         for id in Set(left.keys).intersection(right.keys).sorted(by: uuidOrder) {
             guard let x = left[id], let y = right[id] else { continue }
@@ -548,13 +713,17 @@ nonisolated struct CADNamedVersionComparisonBuilder {
         for id in Set(left.keys).subtracting(right.keys).sorted(by: uuidOrder) {
             guard let page = left[id] else { continue }
             collector.add(section: "drawings", change: "removed", identifier: id.uuidString,
-                          name: page.name, detail: "Drawing page removed.")
+                          name: page.name,
+                          detail: CADStudioText.text("图纸页已移除。", "Drawing page removed."))
         }
         for id in Set(right.keys).subtracting(left.keys).sorted(by: uuidOrder) {
             guard let page = right[id] else { continue }
             collector.add(section: "drawings", change: "added", identifier: id.uuidString,
                           name: page.name,
-                          detail: "Drawing page added with \(page.sheetViews?.count ?? 1) view(s).")
+                          detail: CADStudioText.format(
+                              "已添加图纸页（%d 个视图）。",
+                              "Drawing page added with %d view(s).",
+                              page.sheetViews?.count ?? 1))
         }
         for id in Set(left.keys).intersection(right.keys).sorted(by: uuidOrder) {
             guard let x = left[id], let y = right[id], x != y else { continue }
@@ -563,7 +732,8 @@ nonisolated struct CADNamedVersionComparisonBuilder {
             collector.add(section: "drawings", change: "modified", identifier: id.uuidString,
                           name: y.name,
                           detail: differences.isEmpty
-                              ? "Drawing page values changed."
+                              ? CADStudioText.text("图纸页数值已更改。",
+                                                   "Drawing page values changed.")
                               : differences.joined(separator: "; "))
         }
     }
@@ -845,11 +1015,21 @@ nonisolated struct CADNamedVersionComparisonBuilder {
 
     private static func inlineName(_ section: String, _ id: UUID) -> String {
         switch section {
-        case "sketches": return "Sketch \(id.uuidString.prefix(8))"
-        case "planes": return "Plane \(id.uuidString.prefix(8))"
-        case "axes": return "Axis \(id.uuidString.prefix(8))"
-        case "symbols": return "Symbol \(id.uuidString.prefix(8))"
+        case "sketches": return "\(CADStudioText.text("草图", "Sketch")) \(id.uuidString.prefix(8))"
+        case "planes": return "\(CADStudioText.text("基准面", "Plane")) \(id.uuidString.prefix(8))"
+        case "axes": return "\(CADStudioText.text("基准轴", "Axis")) \(id.uuidString.prefix(8))"
+        case "symbols": return "\(CADStudioText.text("符号", "Symbol")) \(id.uuidString.prefix(8))"
         default: return id.uuidString
+        }
+    }
+
+    private static func inlineKindName(_ section: String) -> String {
+        switch section {
+        case "sketches": return CADStudioText.text("草图", "sketch")
+        case "planes": return CADStudioText.text("基准面", "plane")
+        case "axes": return CADStudioText.text("基准轴", "axis")
+        case "symbols": return CADStudioText.text("符号", "symbol")
+        default: return section
         }
     }
 

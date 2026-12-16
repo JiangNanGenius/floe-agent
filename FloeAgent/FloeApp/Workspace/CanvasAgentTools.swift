@@ -345,10 +345,21 @@ actor CanvasToolCoordinator {
     }
 
     func apply(runID: UUID, patch: CanvasPatch) async throws -> CanvasOperationResult {
+        let origin = ToolProgressOrigin.current
         let current = try await project(for: runID)
         guard current.id == patch.canvasID else {
             throw FloeError.validationFailed("The run cannot modify a different canvas")
         }
+        guard current.revision == patch.expectedRevision else {
+            throw CanvasProjectFileWriter.revisionConflict(expected: patch.expectedRevision, current: current.revision)
+        }
+        guard current.documents.contains(where: { $0.id == patch.documentID }) else {
+            throw FloeError.validationFailed("Canvas page no longer exists")
+        }
+        guard (1...100).contains(patch.operations.count) else {
+            throw FloeError.validationFailed("Canvas patch must contain 1...100 operations")
+        }
+        try rejectParallelLegacySceneMutations(patch.operations, in: current)
         // Legacy compatibility (T2/T6 contract): a `create` op with
         // `nodeKind: scene3D` must NOT materialize a legacy scene payload.
         // It is routed to the unified native 3D creation (one canvas-owned
@@ -361,6 +372,7 @@ actor CanvasToolCoordinator {
             $0.kind == .create && $0.nodeKind == .scene3D
         }
         var sanitized = patch
+        var anchor = current
         var createdNodeIDs: [UUID] = []
         if !legacyCreates.isEmpty {
             sanitized.operations = patch.operations.filter {
@@ -371,11 +383,18 @@ actor CanvasToolCoordinator {
                     canvasID: patch.canvasID,
                     documentID: patch.documentID,
                     position: op.position ?? CanvasPoint(x: 120, y: 120))
+                let live = try await project(for: runID)
+                // A routed creation can only advance our own anchor by one.
+                // Never rebase subsequent edits onto a concurrent user's changes.
+                guard live.id == current.id, anchor.revision < Int64.max, live.revision == anchor.revision + 1,
+                      live.documents.first(where: { $0.id == patch.documentID })?.nodes.contains(where: { $0.id == created }) == true else {
+                    throw CanvasProjectFileWriter.revisionConflict(expected: anchor.revision, current: live.revision)
+                }
+                anchor = live
                 createdNodeIDs.append(created)
                 // The caller's text becomes the node's display name through
                 // the SAME patch primitives (descriptor-only update).
                 if let text = op.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    let live = try await project(for: runID)
                     let rename = CanvasPatch(
                         canvasID: patch.canvasID, documentID: patch.documentID,
                         expectedRevision: live.revision,
@@ -384,35 +403,35 @@ actor CanvasToolCoordinator {
                     let (renamed, renameResult) = try CanvasCommandService.applying(rename, to: live)
                     try persistUndoSnapshot(live, token: renameResult.undoToken)
                     try await repository.save(renamed, expectedRevision: live.revision)
+                    anchor = renamed
                 }
             }
         }
-        try rejectParallelLegacySceneMutations(sanitized.operations, in: current)
-
         guard !sanitized.operations.isEmpty else {
             // Only routed creations: report the real revision the unified
             // creation already committed; no empty patch is ever applied.
-            let published = try await project(for: runID)
-            return CanvasOperationResult(
+            let result = CanvasOperationResult(
                 canvasID: patch.canvasID,
                 documentID: patch.documentID,
                 previousRevision: current.revision,
-                revision: published.revision,
+                revision: anchor.revision,
                 changedNodeIDs: createdNodeIDs,
                 changedConnectionIDs: [])
+            await CanvasAssistantChanges.publish(.init(result: result, before: current, origin: origin))
+            return result
         }
-        // Routed creations advanced the revision: re-anchor the remaining ops
-        // to the live project instead of the stale request revision.
-        let anchor = try await project(for: runID)
+        // Only the routed operations above may advance the caller's revision.
         sanitized.expectedRevision = anchor.revision
         let (updated, result) = try CanvasCommandService.applying(sanitized, to: anchor)
         try persistUndoSnapshot(anchor, token: result.undoToken)
         try await repository.save(updated, expectedRevision: anchor.revision)
         await notify(canvasID: current.id)
-        guard !createdNodeIDs.isEmpty else { return result }
         var merged = result
-        merged.changedNodeIDs = Array(Set(result.changedNodeIDs).union(createdNodeIDs))
-            .sorted { $0.uuidString < $1.uuidString }
+        if !createdNodeIDs.isEmpty {
+            merged.changedNodeIDs = Array(Set(result.changedNodeIDs).union(createdNodeIDs))
+                .sorted { $0.uuidString < $1.uuidString }
+        }
+        await CanvasAssistantChanges.publish(.init(result: merged, before: current, origin: origin))
         return merged
     }
 
@@ -787,6 +806,7 @@ actor CanvasToolCoordinator {
         phase: String,
         operations: [CanvasPatchOperation]
     ) async throws -> CanvasOperationResult {
+        let origin = ToolProgressOrigin.current
         for commitIndex in 0..<Self.generationCommitAttemptLimit {
             let current = try await project(for: runID)
             guard current.id == canvasID else {
@@ -806,6 +826,7 @@ actor CanvasToolCoordinator {
             do {
                 try await repository.save(updated, expectedRevision: current.revision)
                 await notify(canvasID: canvasID)
+                await CanvasAssistantChanges.publish(.init(result: result, before: current, origin: origin))
                 logger.info(
                     "canvasGenerationCommitted attempt=\(generationAttemptID) phase=\(phase) revision=\(result.revision) rebaseCount=\(commitIndex)"
                 )
