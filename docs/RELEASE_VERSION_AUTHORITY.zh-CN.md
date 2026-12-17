@@ -1,9 +1,11 @@
-<!-- docs-updated: 2026-12-16 -->
+<!-- docs-updated: 2026-12-17 -->
 # iOS 发布版本依据
 
 本文是 iOS／iPadOS 下一版版本选择的唯一维护入口；各渠道实际交付状态见[当前状态](CURRENT_STATUS.md)与[逐版交付记录](releases/README.md)。Android 版本独立管理。
 
-**最近已核验的 iOS 内部构建为 1.9.4（432）。** 标签 `v1.9.4` 冻结于 `647c4c266ea774491de8221f6552ff711a3275a5`。2026-12-16 19:37 UTC 已确认 Floe QA 可安装，publictest1 已送审（`WAITING_FOR_BETA_REVIEW`）。GitHub Release 和在线 Feather 已核验。[432 交付记录](releases/builds/FLOE_1.9.4_BUILD432_DELIVERY.md)
+**最近已核验的 iOS 内部构建为 1.9.5（433）。** 标签 `v1.9.5` 冻结于 `85c42ea396c2981c801ba20b6f549d4ccc8ec518`。2026-12-17 02:35 UTC 已确认 Floe QA 可安装，publictest1 等待 Apple 外测审核（`WAITING_FOR_BETA_REVIEW`）。GitHub Release 和在线 Feather 已核验。[433 交付记录](releases/builds/FLOE_1.9.5_BUILD433_DELIVERY.md)
+
+1.9.4（432）已交付。 标签 `v1.9.4` 冻结于 `647c4c266ea774491de8221f6552ff711a3275a5`。2026-12-16 19:37 UTC 已确认 Floe QA 可安装，publictest1 已送审（`WAITING_FOR_BETA_REVIEW`）。GitHub Release 和在线 Feather 已核验。[432 交付记录](releases/builds/FLOE_1.9.4_BUILD432_DELIVERY.md)
 
 1.9.2（430）和 1.9.3（431）分别因对应源码说明和 DriverKit 目录名校验未通过而由 432 接续，均未上传 Apple。
 
