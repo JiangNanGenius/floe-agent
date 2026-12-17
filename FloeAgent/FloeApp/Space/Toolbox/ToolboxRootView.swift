@@ -462,10 +462,9 @@ private struct ToolboxConnectionPage: View {
                 } else if tool == .serialAssistant, setup.serial.connection == .usb {
                     if ToolboxConnection.includesUSBSerialDriver {
                         ToolboxUSBSetupView(devices: usbDevices, setup: $setup,
-                            busy: center.connecting.contains(tool), showValidation: attemptedConnection,
+                            busy: center.connecting.contains(tool),
                             find: center.refreshUSBDevices)
-                        inputError(.usb)
-                    } else { usbUnavailableFallback }
+                    }
                 } else {
                     TextField([ToolboxTool.http, .webSocket].contains(tool) ? "URL" : IDELanguageRunText.t("地址或主机名", "Address or hostname"), text: $setup.address)
                         .textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("toolbox.address")
@@ -502,14 +501,15 @@ private struct ToolboxConnectionPage: View {
                         }
                         center.connect(tool, setup: value); setup.password = ""
                     } catch { center.reportUSBFailure(error) }
-                }.disabled(center.connecting.contains(tool) || (tool == .serialAssistant && setup.serial.connection == .usb && (!ToolboxConnection.includesUSBSerialDriver || !usbDevices.canConnect)))
+                }.disabled(center.connecting.contains(tool) || (tool == .serialAssistant && setup.serial.connection == .usb && (!ToolboxConnection.includesUSBSerialDriver || !usbDevices.canConnect || usbDevices.configurationIssue(setup) != nil)))
                     .accessibilityIdentifier("toolbox.connect")
                 if center.connecting.contains(tool) {
                     HStack { ProgressView(); Button(IDELanguageRunText.t("取消", "Cancel")) { Task { await center.disconnect(tool) } } }
                 }
             }
             ToolboxHistorySection(tool: tool, history: center.history, busy: center.connecting.contains(tool)) { configuration in
-                guard let restored = configuration.connectionSetup() else { return }
+                guard let restored = configuration.connectionSetup(),
+                      restored.serial.connection != .usb || ToolboxConnection.includesUSBSerialDriver else { return }
                 cancelBluetoothScan()
                 setup = restored; attemptedConnection = false
                 selectedPeripheral = restored.bluetooth?.peripheralID; manualBluetooth = false
@@ -517,6 +517,7 @@ private struct ToolboxConnectionPage: View {
                 writeUUID = restored.bluetooth?.writeCharacteristicUUID ?? ""; notifyUUID = restored.bluetooth?.notifyCharacteristicUUID ?? ""
                 center.clearBluetoothChannels()
                 center.resetUSBDevices()
+                if restored.serial.connection == .usb { usbDevices.scanIfNeeded() }
             }
         }
         .onChange(of: setup.serial.connection) { _, value in
@@ -525,19 +526,6 @@ private struct ToolboxConnectionPage: View {
             if value != .bluetooth { cancelBluetoothScan(); center.clearBluetoothChannels() }
         }
         .onDisappear { cancelBluetoothScan() }
-    }
-    private var usbUnavailableFallback: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label(IDELanguageRunText.t("此设备或版本不支持 USB 串口，请改用网络或蓝牙连接。",
-                "USB serial is not supported on this device or build. Use a network or Bluetooth connection instead."),
-                systemImage: "cable.connector.slash")
-                .font(.callout).foregroundStyle(.secondary)
-                .accessibilityIdentifier("toolbox.usb.unsupported")
-            HStack {
-                Button("TCP") { setup.serial.connection = .tcp }
-                Button(IDELanguageRunText.t("蓝牙", "Bluetooth")) { setup.serial.connection = .bluetooth }
-            }.buttonStyle(.bordered).accessibilityIdentifier("toolbox.usb.fallback")
-        }
     }
     private var connectionInput: ToolboxConnectionSetup {
         var value = setup

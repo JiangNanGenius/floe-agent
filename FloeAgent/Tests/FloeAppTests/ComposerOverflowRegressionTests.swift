@@ -54,6 +54,19 @@ import FloeCore
 @Suite("FloeApp.ComposerOverflow")
 @MainActor
 struct ComposerOverflowRegressionTests {
+    @Test func compactComposerControlsSizeToTheirLabel() {
+        func chip(_ title: String) -> CGSize {
+            let content = FloeThreadComposerChip(title: Text(verbatim: title), systemImage: "cpu", maximumWidth: 160)
+                .environment(\.dynamicTypeSize, .large)
+            return UIHostingController(rootView: content).sizeThatFits(in: CGSize(width: 610, height: 100))
+        }
+        let short = chip("k3.1-pro")
+        #expect(short.width >= 44 && short.width < 130)
+        #expect(short.height >= 44)
+        let long = chip(String(repeating: "model", count: 30))
+        #expect(long.width > short.width && long.width <= 181)
+    }
+
 
     private static let cjkDraft =
         String(repeating: "这是一段用于验证软换行与溢出判定的中文草稿。", count: 8)

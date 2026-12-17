@@ -104,6 +104,9 @@ import FloeToolboxWorkbenches
                         guard let self, self.generations[tool] == generation else { return }
                         self.reportUSBFailure(failure)
                         self.disconnectNow(tool)
+                        // A transport failure returns to the USB form. Re-arm
+                        // discovery here even if SwiftUI reuses the existing view.
+                        self.usbDevices.scanIfNeeded()
                     }, onBluetoothFailure: { [weak self] error in
                         guard let self, self.generations[tool] == generation else { return }
                         self.disconnectNow(tool)

@@ -329,11 +329,17 @@ struct FloeThreadComposerChip: View {
         .foregroundStyle(tint)
         .lineLimit(1)
         .truncationMode(.tail)
+        // In a horizontal menu the cap must not become a reserved column.
         .frame(maxWidth: maximumWidth, alignment: .leading)
+        .fixedSize(horizontal: true, vertical: false)
         .accessibilityLabel(betaBadge ? Text("\(title) \(Text("localmodels.beta_badge"))") : title)
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
         .background(FloeTheme.groupedSurface, in: Capsule())
+        #if os(iOS)
+        .frame(minWidth: 44, minHeight: 44)
+        .contentShape(Rectangle())
+        #endif
     }
 }
 

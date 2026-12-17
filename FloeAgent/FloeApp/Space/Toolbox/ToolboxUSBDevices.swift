@@ -23,7 +23,7 @@ nonisolated enum ToolboxUSBFailure: Error, LocalizedError, Equatable, Sendable {
         case .busy: IDELanguageRunText.t("USB 设备正在使用，请先断开其他连接。", "The USB device is busy. Close the other connection first.")
         case .closed: IDELanguageRunText.t("USB 设备已断开，请重新连接。", "The USB device was disconnected. Reconnect to continue.")
         case .permissionDenied: IDELanguageRunText.t("未获得 USB 设备权限，请在系统设置中允许此驱动后重试。", "USB device access was not permitted. Allow the driver in system Settings, then try again.")
-        case .invalidReply: IDELanguageRunText.t("USB 驱动返回的数据无法验证。", "The USB driver reply could not be verified.")
+        case .invalidReply: IDELanguageRunText.t("USB 设备响应异常，请重新连接。", "Unexpected USB response. Reconnect the device.")
         case .system: IDELanguageRunText.t("系统返回了 USB 错误，请查看详情。", "The system returned a USB error. See details.")
         case .failed: IDELanguageRunText.t("USB 连接未完成，请重试。", "The USB connection did not complete. Try again.")
         }
@@ -140,7 +140,8 @@ nonisolated struct ToolboxUSBOpenRequest: Sendable {
     private let makeSource: @MainActor (USBDriverPackageInspection) throws -> any ToolboxUSBSource
 
     init(inspect: @escaping @MainActor () -> USBDriverPackageInspection = {
-        USBDriverPackage.inspect(in: Bundle.main.bundleURL)
+        guard USBDriverPackage.isPlatformSupported else { return .notIncluded }
+        return USBDriverPackage.inspect(in: Bundle.main.bundleURL)
     }, makeSource: @escaping @MainActor (USBDriverPackageInspection) throws -> any ToolboxUSBSource = {
         NativeToolboxUSBSource(host: try USBRegistryHost(package: $0))
     }) {
@@ -153,6 +154,24 @@ nonisolated struct ToolboxUSBOpenRequest: Sendable {
     var searching: Bool { if case .searching = state { true } else { false } }
     var canDiscover: Bool { source != nil && !searching }
     var canConnect: Bool { selectedDevice != nil && !searching }
+
+    func configurationIssue(_ setup: ToolboxConnectionSetup) -> String? {
+        guard let settings = try? setup.usbSettings() else {
+            return ToolboxConnectionInputIssue.invalidUSBSettings.errorDescription
+        }
+        guard let device = selectedDevice,
+              let family = USBSerialChipPlans.candidate(vendor: device.vendorID, product: device.productID,
+                  interfaceClass: device.interfaceClass, subclass: device.interfaceSubclass),
+              family == .ftdi || family == .ch34x else { return nil }
+        if family == .ftdi && settings.dataBits < 7 {
+            return IDELanguageRunText.t("FTDI 请选择 7 或 8 位数据位。", "Choose 7 or 8 data bits for FTDI.")
+        }
+        guard (try? USBSerialChipPlans.configuration(family: family, settings: settings,
+            interface: device.interfaceNumber, ftdiPortIndexed: [0x6010, 0x6011, 0x6014].contains(device.productID))) != nil else {
+            return IDELanguageRunText.t("此设备不支持该波特率，请选择其他波特率。", "Choose a different baud rate for this adapter.")
+        }
+        return nil
+    }
 
     private func configuredPackage() throws -> USBDriverPackageInspection {
         let package = inspect()
@@ -179,28 +198,13 @@ nonisolated struct ToolboxUSBOpenRequest: Sendable {
         do {
             let created = try makeSource(configuredPackage())
             source = created; state = .ready
-            startHotplug(created)
         } catch { state = .failed(.from(error)) }
     }
     @discardableResult func refresh() -> Task<Void, Never> {
         reset()
         guard let source else { return Task {} }
-        let stamp = generation
-        state = .searching
-        let task = Task { [weak self] in
-            do {
-                let result = try await source.discover()
-                guard let self, self.generation == stamp, !Task.isCancelled else { return }
-                self.state = .result(result)
-            } catch {
-                guard let self, self.generation == stamp, !Task.isCancelled else { return }
-                self.state = .failed(.from(error))
-            }
-            guard let self, self.generation == stamp else { return }
-            self.operation = nil
-            if self.hotplugPending { self.scheduleHotplugScan() }
-        }
-        operation = task; return task
+        startHotplug(source)
+        return scan(source)
     }
     /// First presentation of the USB form discovers attached devices once;
     /// later view reconstructions keep the existing selection and host.
@@ -209,8 +213,11 @@ nonisolated struct ToolboxUSBOpenRequest: Sendable {
         refresh()
     }
     private func startHotplug(_ source: any ToolboxUSBSource) {
+        // Subscribe before the first enumeration so a fast unplug/replug
+        // cannot land between the snapshot and registration.
+        let events = source.hotplugEvents()
         hotplugTask = Task { [weak self] in
-            for await _ in source.hotplugEvents() {
+            for await _ in events {
                 guard !Task.isCancelled, let self else { return }
                 self.scheduleHotplugScan()
             }
@@ -230,27 +237,34 @@ nonisolated struct ToolboxUSBOpenRequest: Sendable {
     }
     private func scanFromHotplug() {
         guard let source, operation == nil else { return }
+        scan(source)
+    }
+    @discardableResult private func scan(_ source: any ToolboxUSBSource) -> Task<Void, Never> {
         hotplugPending = false
         let stamp = generation
+        let previous = selectedDevice
         state = .searching
         let task = Task { [weak self] in
             do {
                 let result = try await source.discover()
                 guard let self, self.generation == stamp, !Task.isCancelled else { return }
-                self.operation = nil
-                if let selected = self.selectedID, !result.devices.contains(where: { $0.id == selected }) {
-                    // Unplugging the chosen device fences any pending open request.
-                    self.generation = UUID(); self.selectedID = nil
+                if let previous, !result.devices.contains(previous) {
+                    self.generation = UUID()
+                    self.selectedID = nil
                 }
                 self.state = .result(result)
-                if self.hotplugPending { self.scheduleHotplugScan() }
             } catch {
                 guard let self, self.generation == stamp, !Task.isCancelled else { return }
-                self.operation = nil
+                self.generation = UUID()
+                self.selectedID = nil
                 self.state = .failed(.from(error))
             }
+            guard let self else { return }
+            self.operation = nil
+            if self.hotplugPending { self.scheduleHotplugScan() }
         }
         operation = task
+        return task
     }
     func select(_ id: UInt64?) {
         guard !searching else { return }
@@ -265,7 +279,7 @@ nonisolated struct ToolboxUSBOpenRequest: Sendable {
         let ordinal = (devices.firstIndex(where: { $0.id == device.id }) ?? 0) + 1
         return .init(source: source, selection: selection, generation: stamp, device: device, settings: settings,
             title: IDELanguageRunText.t("USB 串口 ", "USB serial device ") + String(ordinal),
-            isCurrent: { [weak self] in self?.generation == stamp && self?.selectedID == device.id })
+            isCurrent: { [weak self] in self?.generation == stamp && self?.selectedDevice == device })
     }
 }
 #endif

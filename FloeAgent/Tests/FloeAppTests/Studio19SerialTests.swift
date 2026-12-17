@@ -36,6 +36,12 @@ private actor Studio19WireDevice: USBUserClientChannel {
     private var shortNextWrite = false
     private var corruptNextReply = false
     private var writeStatus: Int32?
+    private var deviceVersion: UInt16 = 0x0100
+    private var hxStatus: Int32 = 0
+    func setProlificVersion(_ version: UInt16, probeStatus: Int32) {
+        deviceVersion = version
+        hxStatus = probeStatus
+    }
 
     init(vendor: UInt16 = 0x10c4, product: UInt16 = 0xea60, interfaceNumber: UInt8 = 0,
          controlInterface: UInt8 = 0, interfaceClass: UInt8 = 255, interfaceSubclass: UInt8 = 0,
@@ -76,7 +82,7 @@ private actor Studio19WireDevice: USBUserClientChannel {
             status = Int32(bitPattern: 0xe00002c0)
         } else if request.operation == FLOE_USB_OP_INFO {
             var info = FloeUSBDeviceInfo()
-            info.vendor = vendor; info.product = product; info.usbVersion = 0x0200; info.deviceVersion = 0x0100
+            info.vendor = vendor; info.product = product; info.usbVersion = 0x0200; info.deviceVersion = deviceVersion
             info.deviceClass = 0; info.controlPacketSize = 64
             info.interfaceNumber = interfaceNumber; info.interfaceClass = interfaceClass
             info.interfaceSubclass = interfaceSubclass; info.controlInterface = controlInterface
@@ -86,7 +92,9 @@ private actor Studio19WireDevice: USBUserClientChannel {
             controls.append(try .init(requestType: request.requestType, request: request.request,
                 value: request.value, index: request.index, payload: body,
                 expectedReadBytes: UInt16(request.capacity)))
-            if request.requestType & 0x80 != 0 {
+            if request.requestType == 0xc0, request.request == 1, request.value == 0x8080, hxStatus != 0 {
+                status = hxStatus
+            } else if request.requestType & 0x80 != 0 {
                 payload = Data(repeating: 0, count: Int(request.capacity)); actual = request.capacity
             } else { actual = request.payloadSize }
         } else if request.operation == FLOE_USB_OP_WRITE {
@@ -203,6 +211,65 @@ private func studio19Wait(_ condition: @MainActor @escaping () async -> Bool) as
 
 @Suite("Studio 1.9 USB serial assistant", .serialized, .timeLimit(.minutes(2)))
 @MainActor struct Studio19SerialTests {
+    @Test func driverKitRequiresAnMSeriesIPad() {
+        for id in ["iPad13,4", "iPad13,17", "iPad14,6", "iPad14,11", "iPad15,3",
+                   "iPad16,3", "iPad16,6", "iPad16,11", "iPad17,4"] {
+            #expect(USBDriverPackage.supportsDriverKit(machine: id))
+        }
+        for id in ["iPhone18,2", "iPad13,2", "iPad13,18", "iPad14,1", "iPad15,7",
+                   "iPad16,2", "iPad19,2", "iPad17,99", "iPad16,3 ", "arm64", "Mac16,1", ""] {
+            #expect(!USBDriverPackage.supportsDriverKit(machine: id))
+        }
+    }
+
+    @Test func prolificProbeDistinguishesStallFromInterruptedConnection() async throws {
+        for version: UInt16 in [0x0300, 0x0500] {
+            for status: UInt32 in [0, 0xe0005000, 0xe00002d6, 0xe00002c0, 0xe00002e2] {
+                let device = Studio19WireDevice(vendor: 0x067b, product: 0x2303)
+                await device.setProlificVersion(version, probeStatus: Int32(bitPattern: status))
+                if status == 0 || status == 0xe0005000 {
+                    let connection = try await USBSerialClient.connect(channel: device, settings: USBSerialSettings())
+                    let controls = await device.controls
+                    #expect(controls.first?.value == 0x8080)
+                    #expect(controls.dropFirst().first?.request == (status == 0 ? 1 : 0x80))
+                    try await connection.send(Data([65, 66]))
+                    #expect(await device.writes == [Data([65, 66])])
+                    await connection.close()
+                } else {
+                    let expected: USBClientError = status == 0xe00002c0 ? .detached : .io(Int32(bitPattern: status))
+                    await #expect(throws: expected) {
+                        _ = try await USBSerialClient.connect(channel: device, settings: USBSerialSettings())
+                    }
+                    #expect(await device.controls.count == 1)
+                    #expect(await device.writes.isEmpty)
+                }
+                #expect(await device.closed)
+            }
+        }
+    }
+
+    @Test func usbSettingsRespectSelectedAdapterAndReset() async throws {
+        let backend = Studio19HotplugBackend()
+        try await backend.plug(service: 790, vendor: 0x0403, product: 0x6001,
+            interfaceClass: 255, subclass: 255, protocolID: 255)
+        let devices = try studio19USBDevices(backend: backend)
+        await devices.refresh().value
+        devices.select(790)
+        var setup = ToolboxConnectionSetup()
+        setup.serial.connection = .usb
+        #expect(devices.configurationIssue(setup) == nil)
+        setup.usbDataBits = 6
+        #expect(devices.configurationIssue(setup) != nil)
+        setup.usbDataBits = 8
+        setup.usbBaud = "50"
+        #expect(devices.configurationIssue(setup) != nil)
+        setup.usbBaud = "115200"
+        let pending = try devices.request(settings: setup.usbSettings())
+        devices.reset()
+        #expect(throws: ToolboxUSBFailure.changedDevice) { try pending.validate() }
+        #expect(await backend.opened.isEmpty)
+    }
+
     @Test func driverKit25PackageGateAndUnsupportedPlatformFallback() throws {
         #expect(USBDriverPackage.minimumDriverKitVersion == "25.0")
         #if targetEnvironment(simulator) || os(macOS)

@@ -1228,8 +1228,9 @@ struct ThreadComposerView: View {
 
     private var contextRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 10) {
+            HStack(spacing: 4) {
                 modelPicker
+                    .accessibilityIdentifier("composer.model")
                 if !temporary, let model = models.first(where: { $0.id == selectedModelID }),
                    model.providerID != ProviderProfile.onDeviceProviderID,
                    let provider = environment.conversationCenter.providers.first(where: { $0.id == model.providerID }),
@@ -1264,10 +1265,9 @@ struct ThreadComposerView: View {
                     }
                     .buttonStyle(.plain)
                 }
-                Spacer(minLength: 0)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2)
         }
     }
 
@@ -1295,13 +1295,14 @@ struct ThreadComposerView: View {
                     selectedModelID: selectedModelID, onSelect: chooseModel
                 ) {
                     composerChip(
-                        title: modelName,
+                        title: modelName.trimmingCharacters(in: .whitespacesAndNewlines),
                         systemImage: preparingLocalModelID == nil ? "cpu" : "hourglass",
                         betaBadge: selectedModelIsMLX
                     )
                 } extraActions: {
                     EmptyView()
                 }
+                .fixedSize(horizontal: true, vertical: false)
                 .disabled(preparingLocalModelID != nil)
             } else {
                 Label("composer.no_model", systemImage: "cpu")

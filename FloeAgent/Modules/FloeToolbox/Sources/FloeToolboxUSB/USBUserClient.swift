@@ -16,6 +16,7 @@ public struct USBDeviceInformation: Sendable {
     public let maximumPacketSize: UInt16
     public let family: USBSerialFamily?
     public let pl2303Revision: PL2303Revision?
+    fileprivate let needsProlificProbe: Bool
     public let generation: UInt64
     fileprivate init(_ info: FloeUSBDeviceInfo, generation: UInt64) {
         vendor = info.vendor; product = info.product; interfaceNumber = info.interfaceNumber
@@ -23,6 +24,8 @@ public struct USBDeviceInformation: Sendable {
         controlInterface = info.controlInterface; maximumPacketSize = info.maximumPacketSize; self.generation = generation
         if info.interfaceClass == 10, info.controlInterface != info.interfaceNumber { family = .cdcACM }
         else { family = USBSerialChipPlans.candidate(vendor:info.vendor,product:info.product,interfaceClass:info.interfaceClass,subclass:info.interfaceSubclass) }
+        needsProlificProbe = family == .pl2303 && info.deviceClass != 2 && info.controlPacketSize == 64
+            && info.usbVersion == 0x0200 && [0x0300, 0x0500].contains(info.deviceVersion)
         pl2303Revision = PL2303Revision.identify(deviceClass:info.deviceClass,controlPacketSize:info.controlPacketSize,usbVersion:info.usbVersion,deviceVersion:info.deviceVersion)
     }
 }
@@ -179,9 +182,25 @@ public enum USBSerialClient {
             let info = try await executor.information()
             try Task.checkCancellation()
             if let expectedIdentity, !expectedIdentity.matchesInformation(info) { throw USBRegistryError.staleSelection }
-            guard let family = info.family, family != .pl2303 || info.pl2303Revision != nil else { throw USBClientError.unavailable }
+            guard let family = info.family else { throw USBClientError.unavailable }
+            var revision = info.pl2303Revision
+            if info.needsProlificProbe {
+                // TA/TB and HXN share descriptors. Only an explicit USB STALL on
+                // the HX status read identifies HXN. Never guess on link failure.
+                let probe = try USBControlRequest(requestType: 0xc0, request: 1, value: 0x8080, expectedReadBytes: 1)
+                do {
+                    let status = try await executor.control(probe)
+                    guard status.count == 1 else { throw USBClientError.invalidPacket }
+                    revision = .taTB
+                } catch USBClientError.io(let code) where UInt32(bitPattern: code) == 0xe0005000 {
+                    // kUSBHostReturnPipeStalled (IOUSBHostFamilyDefinitions.h)
+                    revision = .hxn
+                }
+                try Task.checkCancellation()
+            }
+            guard family != .pl2303 || revision != nil else { throw USBClientError.unavailable }
             let connection = try USBSerialConnection(executor:executor,family:family,maximumPacketSize:Int(info.maximumPacketSize),
-                ftdiPortIndexed:family == .ftdi && [0x6010,0x6011,0x6014].contains(info.product),pl2303Revision:info.pl2303Revision)
+                ftdiPortIndexed:family == .ftdi && [0x6010,0x6011,0x6014].contains(info.product),pl2303Revision:revision)
             try await connection.configure(settings,interface:family == .cdcACM ? info.controlInterface : info.interfaceNumber)
             try Task.checkCancellation()
             return connection

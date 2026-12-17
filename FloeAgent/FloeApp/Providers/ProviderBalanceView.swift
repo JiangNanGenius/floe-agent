@@ -121,9 +121,13 @@ struct ComposerBalanceButton: View {
         let enabled = store.method(provider) != nil
         Button { showing = true } label: {
             HStack(spacing: 5) {
-                Image(systemName: "wallet.pass")
+                Image(systemName: "creditcard")
+                    .fixedSize()
                 if enabled, let amount = store.summary(provider, compact: true) {
                     Text(verbatim: amount).monospacedDigit().lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: 132, alignment: .leading)
+                        .privacySensitive()
                 }
             }
             .font(FloeTheme.Typography.metadata)
@@ -133,7 +137,7 @@ struct ComposerBalanceButton: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(.secondary)
-        .privacySensitive()
+        .fixedSize(horizontal: true, vertical: false)
         .accessibilityIdentifier("composer.balance")
         .accessibilityLabel(Text(bt("余额与额度", "Balances & limits") + " · " + (provider.displayName ?? provider.baseURL.host ?? "")))
         .accessibilityValue(Text(verbatim: store.summary(provider) ?? bt("设置查询", "Configure")))

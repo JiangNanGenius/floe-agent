@@ -39,15 +39,38 @@ public enum USBDriverPackage {
     public static let payloadRelativePath = "SystemExtensions/org.floeagent.ios.FloeUSBSerialDriver.dext"
     public static let minimumDriverKitVersion = "25.0"
 
-    /// Physical iPadOS hosts DriverKit USB extensions. Simulator, macOS and
-    /// Mac Catalyst keep the existing TCP/UDP/Bluetooth fallback instead.
-    public static var isPlatformSupported: Bool {
+    // DriverKit is optional for the app. A-series iPads share identifier
+    // generations with M-series devices, so never infer support from a lower bound.
+    // https://developer.apple.com/documentation/driverkit/creating-drivers-for-ipados
+    public static func supportsDriverKit(machine: String) -> Bool {
+        switch machine {
+        case "iPad13,4", "iPad13,5", "iPad13,6", "iPad13,7",
+             "iPad13,8", "iPad13,9", "iPad13,10", "iPad13,11",
+             "iPad13,16", "iPad13,17", // M1
+             "iPad14,3", "iPad14,4", "iPad14,5", "iPad14,6",
+             "iPad14,8", "iPad14,9", "iPad14,10", "iPad14,11", // M2
+             "iPad15,3", "iPad15,4", "iPad15,5", "iPad15,6", // M3
+             "iPad16,3", "iPad16,4", "iPad16,5", "iPad16,6",
+             "iPad16,8", "iPad16,9", "iPad16,10", "iPad16,11", // M4
+             "iPad17,1", "iPad17,2", "iPad17,3", "iPad17,4": // M5
+            return true
+        default: return false
+        }
+    }
+
+    public static let isPlatformSupported: Bool = {
         #if os(iOS) && !targetEnvironment(macCatalyst) && !targetEnvironment(simulator)
-        return true
+        guard !ProcessInfo.processInfo.isiOSAppOnMac else { return false }
+        var info = utsname()
+        guard uname(&info) == 0 else { return false }
+        let machine = withUnsafeBytes(of: &info.machine) {
+            String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
+        }
+        return supportsDriverKit(machine: machine)
         #else
         return false
         #endif
-    }
+    }()
 
     public static func inspect(in appBundleURL: URL) -> USBDriverPackageInspection {
         guard appBundleURL.isFileURL else { return .invalid("non-file App bundle") }

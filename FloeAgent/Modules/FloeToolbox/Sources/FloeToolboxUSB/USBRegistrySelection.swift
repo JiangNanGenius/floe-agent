@@ -115,6 +115,7 @@ public struct USBRegistryHost: Sendable {
             guard manifest.bundleIdentifier == USBDriverPackage.bundleIdentifier,
                   manifest.minimumDriverKitVersion == USBDriverPackage.minimumDriverKitVersion,
                   manifest.wireVersion == Int(FLOE_USB_VERSION) else { throw USBRegistryError.invalidPackage }
+            guard USBDriverPackage.isPlatformSupported else { throw USBRegistryError.unsupported }
             try self.init(matches: manifest.matches, backend: NativeUSBRegistryBackend())
         }
     }

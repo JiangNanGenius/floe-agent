@@ -133,11 +133,11 @@ nonisolated struct ToolboxConnectionSetup: Sendable {
     private var transport: (any SerialConnection)?
     private var usbObservations = Set<AnyCancellable>()
 
-    static var includesUSBSerialDriver: Bool {
+    static let includesUSBSerialDriver: Bool = {
         guard USBDriverPackage.isPlatformSupported else { return false }
         if case .bundledUnverified = USBDriverPackage.inspect(in: Bundle.main.bundleURL) { return true }
         return false
-    }
+    }()
 
     private init(tool: ToolboxTool, lease: SessionLease, journal: CaptureJournal, redactor: CaptureRedactor) {
         id = lease.ownerID; self.tool = tool; self.lease = lease; self.journal = journal; self.redactor = redactor
