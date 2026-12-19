@@ -231,6 +231,7 @@ import FloeElectronicsUI
                 ["op": "component.place", "sheetID": sheetID.uuidString, "symbolID": ic.id.uuidString,
                  "footprintID": dip.id.uuidString, "reference": "U1", "value": "LM358", "x": 60, "y": 20]
             ]
+            context.toolCallID = "place-components"
             _ = try await invoke("studio.edit", ["projectID": id.uuidString, "expectedRevision": "0", "operationsJSON": text(place)], context)
             _ = try await invoke("studio.run", ["projectID": id.uuidString, "action": "eda.forwardAnnotation",
                 "inputJSON": text(["expectedRevision": "1", "boardID": boardID.uuidString])], context)
@@ -241,6 +242,7 @@ import FloeElectronicsUI
             // Add an unfilled copper zone: production preflight must block it.
             let zone = EDACopperFill.newZone(netID: "", layer: "F.Cu",
                 outline: [.init(2, 2), .init(95, 2), .init(95, 75), .init(2, 75)])
+            context.toolCallID = "add-zone"
             _ = try await invoke("studio.edit", ["projectID": id.uuidString, "expectedRevision": "2",
                 "operationsJSON": text([["op": "native.put", "kind": "zone", "boardID": boardID.uuidString,
                                          "value": JSONSerialization.jsonObject(with: JSONEncoder().encode(zone))]])], context)
@@ -259,6 +261,19 @@ import FloeElectronicsUI
             #expect(blockedResult["canExportProductionPackage"] as? Bool == false)
             let blockers = try #require(blockedResult["blockers"] as? [[String: Any]])
             #expect(blockers.contains { $0["code"] as? String == "zone_fill_not_current" })
+            // Verify the exported file separately from the assistant's review response.
+            let csv = try #require(EDAExchange.export(saved.project, format: .bom).files.first)
+            let exportedBOM = FileManager.default.temporaryDirectory
+                .appendingPathComponent(UUID().uuidString + ".csv")
+            defer { try? FileManager.default.removeItem(at: exportedBOM) }
+            try csv.data.write(to: exportedBOM, options: .withoutOverwriting)
+            let rows = try String(contentsOf: exportedBOM, encoding: .utf8)
+                .replacingOccurrences(of: "\"", with: "")
+                .split(whereSeparator: { $0.isNewline })
+            #expect(rows.count == 4)
+            #expect(rows.contains { $0.hasPrefix("R1,10k,0603,") })
+            #expect(rows.contains { $0.hasPrefix("R2,10k,0603,") })
+            #expect(rows.contains { $0.hasPrefix("U1,LM358,DIP-8,") })
             let bomLines = try #require(blockedResult["bomLines"] as? [[String: Any]])
             #expect(bomLines.contains { ($0["references"] as? [String]) == ["R1", "R2"] && $0["quantity"] as? Int == 2 })
 

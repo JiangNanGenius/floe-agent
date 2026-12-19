@@ -20,6 +20,15 @@ public enum CanvasExchangeFormat: String, Codable, Sendable, CaseIterable {
         case .floecanvaslab, .excalidraw, .drawio, .pdf, .svg, .png: return rawValue
         }
     }
+
+    /// Only native rendered exports honor region, scene and selection scopes;
+    /// open interchange codecs and native archives carry the complete canvas.
+    public var supportsScopedExport: Bool {
+        switch self {
+        case .pdf, .svg, .png: return true
+        case .floecanvaslab, .jsonCanvas, .excalidraw, .drawio: return false
+        }
+    }
 }
 
 public struct CanvasImportOptions: Sendable {
@@ -138,6 +147,9 @@ public enum CanvasExchange {
     }
 
     public static func export(_ snapshot: CanvasSnapshot, format: CanvasExchangeFormat, options: CanvasExportOptions = CanvasExportOptions()) async throws -> CanvasExchangeOutput {
+        guard format.supportsScopedExport || options.scope == .wholePage else {
+            throw CanvasExchangeError.unsupported("\(format.rawValue) exports the whole canvas and does not support region, selection or scene scopes")
+        }
         switch format {
         case .jsonCanvas:
             let codecOptions = CanvasJSONCanvasCodec.ExportOptions(
@@ -210,11 +222,36 @@ public enum CanvasExchange {
     }
 
     /// Region/selection/scene scopes are meaningless without the exact page
-    /// they were captured on; never widen a missing pageID to every page.
+    /// and live target they were captured on; never widen a missing pageID,
+    /// an empty selection or deleted nodes to every page.
     private static func requiredScopedPageID(snapshot: CanvasSnapshot, options: CanvasExportOptions) throws -> UUID? {
-        if case .wholePage = options.scope { return options.pageID }
-        guard let pageID = options.pageID, snapshot.pages.contains(where: { $0.id == pageID }) else {
+        if case .wholePage = options.scope {
+            if let pageID = options.pageID, !snapshot.pages.contains(where: { $0.id == pageID }) {
+                throw CanvasExchangeError.invalid("page \(pageID) not found")
+            }
+            return options.pageID
+        }
+        guard let pageID = options.pageID, let page = snapshot.pages.first(where: { $0.id == pageID }) else {
             throw CanvasExchangeError.invalid("a valid pageID is required for region, selection and scene exports")
+        }
+        switch options.scope {
+        case .wholePage:
+            break
+        case .selection(let ids):
+            guard !ids.isEmpty else {
+                throw CanvasExchangeError.invalid("selection export requires at least one node on page \"\(page.name)\"")
+            }
+            guard ids.isSubset(of: Set(page.nodes.map(\.id))) else {
+                throw CanvasExchangeError.invalid("selection references missing nodes on page \"\(page.name)\"")
+            }
+        case .region(let regionID):
+            guard page.regions.contains(where: { $0.id == regionID }) else {
+                throw CanvasExchangeError.invalid("region \(regionID) not found on page \"\(page.name)\"")
+            }
+        case .scene(let sceneID):
+            guard page.scenes.contains(where: { $0.id == sceneID }) else {
+                throw CanvasExchangeError.invalid("scene \(sceneID) not found on page \"\(page.name)\"")
+            }
         }
         return pageID
     }

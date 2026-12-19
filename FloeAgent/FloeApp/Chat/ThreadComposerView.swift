@@ -20,6 +20,54 @@ import FloeAgentRuntime
 import FloeLocalModels
 import FloeNotes
 
+struct ComposerAccountControl: LayoutValueKey {
+    static let defaultValue = false
+}
+
+/// Pack complete controls at their intrinsic widths. The optional account
+/// control comes last so amount changes never move the model or mode menu.
+struct ComposerContextLayout: Layout {
+    nonisolated static func frames(_ sizes: [CGSize], width: CGFloat, accountIndex: Int? = nil) -> [CGRect] {
+        var x: CGFloat = 0, y: CGFloat = 0, bottom: CGFloat = 0
+        return sizes.enumerated().map { index, ideal in
+            var size = ideal
+            guard size.width > 0, size.height > 0 else { return .zero }
+            // Only the balance button has a complete icon-only representation.
+            if index == accountIndex && width - x >= 44 && x + size.width > width {
+                size.width = 44
+            }
+            if x > 0 && x + size.width > width {
+                y = bottom
+                x = 0
+            }
+            let rect = CGRect(origin: CGPoint(x: x, y: y), size: size)
+            x = rect.maxX + 4
+            bottom = max(bottom, rect.maxY)
+            return rect
+        }
+    }
+
+    private func measure(_ width: CGFloat, _ views: Subviews) -> [CGRect] {
+        Self.frames(views.map { view in
+            let ideal = view.sizeThatFits(.unspecified)
+            return ideal.width > width ? view.sizeThatFits(.init(width: width, height: nil)) : ideal
+        }, width: width, accountIndex: views.firstIndex { $0[ComposerAccountControl.self] })
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let rects = measure(proposal.width ?? .infinity, subviews)
+        return CGSize(width: rects.map(\.maxX).max() ?? 0, height: rects.map(\.maxY).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let rects = measure(bounds.width, subviews)
+        for (view, rect) in zip(subviews, rects) where !rect.isEmpty {
+            view.place(at: CGPoint(x: bounds.minX + rect.minX, y: bounds.minY + rect.minY),
+                       anchor: .topLeading, proposal: ProposedViewSize(rect.size))
+        }
+    }
+}
+
 /// How the next run should execute. Forward-looking selection surface;
 /// the runtime mapping lands with the workspace tasks (T04/T05).
 enum AgentExecutionMode: String, CaseIterable, Identifiable, Sendable {
@@ -1227,48 +1275,49 @@ struct ThreadComposerView: View {
     }
 
     private var contextRow: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
-                modelPicker
-                    .accessibilityIdentifier("composer.model")
-                if !temporary, let model = models.first(where: { $0.id == selectedModelID }),
-                   model.providerID != ProviderProfile.onDeviceProviderID,
-                   let provider = environment.conversationCenter.providers.first(where: { $0.id == model.providerID }),
-                   provider.isEnabled, provider.secretRef != nil {
-                    ComposerBalanceButton(provider: provider, center: environment.conversationCenter)
-                        .id(provider.id)
-                }
-                reasoningPicker
-                if !embedded, !temporary, agentMode != .chat {
-                    projectPicker
-                    targetPicker
-                }
-                if !documentAssistant, !temporary { modePicker }
-                // A temporary composer hides the mode picker: its sends are
-                // always the ordinary `.agent` turn under the immutable
-                // read-only ceiling, never plan/goal/chat-only.
-                if !documentAssistant, isRunning, let runningInputMode {
-                    FloeComposerRunningInputMenu(queue: Binding(
-                        get: { runningInputMode.wrappedValue == .queue },
-                        set: { runningInputMode.wrappedValue = $0 ? .queue : .steer }
-                    ), maximumWidth: embedded ? 200 : 280)
-                }
-                // Approval control stays visible for editor-assistant
-                // composers too: those tasks run real agent tools under the
-                // same saved task policy, and hiding the chip made the user's
-                // saved choice unreviewable from the editor. Only a temporary
-                // session (fixed read-only ceiling, no user policy) and the
-                // read-only chat mode hide it.
-                if !temporary, agentMode != .chat {
-                    Button { onPermissions() } label: {
-                        composerChip(title: approvalModeTitle, systemImage: "lock.shield")
-                    }
-                    .buttonStyle(.plain)
-                }
+        ComposerContextLayout {
+            modelPicker
+                .accessibilityIdentifier("composer.model")
+            reasoningPicker
+            if !embedded, !temporary, agentMode != .chat {
+                projectPicker
+                targetPicker
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 2)
+            if !documentAssistant, !temporary { modePicker }
+            // A temporary composer hides the mode picker: its sends are
+            // always the ordinary `.agent` turn under the immutable
+            // read-only ceiling, never plan/goal/chat-only.
+            if !documentAssistant, isRunning, let runningInputMode {
+                FloeComposerRunningInputMenu(queue: Binding(
+                    get: { runningInputMode.wrappedValue == .queue },
+                    set: { runningInputMode.wrappedValue = $0 ? .queue : .steer }
+                ), maximumWidth: embedded ? 200 : 280)
+            }
+            // Approval control stays visible for editor-assistant
+            // composers too: those tasks run real agent tools under the
+            // same saved task policy, and hiding the chip made the user's
+            // saved choice unreviewable from the editor. Only a temporary
+            // session (fixed read-only ceiling, no user policy) and the
+            // read-only chat mode hide it.
+            if !temporary, agentMode != .chat {
+                Button { onPermissions() } label: {
+                    composerChip(title: approvalModeTitle, systemImage: "lock.shield")
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("composer.permissions")
+            }
+            if !temporary, let model = models.first(where: { $0.id == selectedModelID }),
+               model.providerID != ProviderProfile.onDeviceProviderID,
+               let provider = environment.conversationCenter.providers.first(where: { $0.id == model.providerID }),
+               provider.isEnabled, provider.secretRef != nil {
+                ComposerBalanceButton(provider: provider, center: environment.conversationCenter)
+                    .id(provider.id)
+                    .layoutValue(key: ComposerAccountControl.self, value: true)
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 2)
     }
 
     private var approvalModeTitle: String {
@@ -1308,6 +1357,7 @@ struct ThreadComposerView: View {
                 Label("composer.no_model", systemImage: "cpu")
                     .font(FloeTheme.Typography.metadata)
                     .foregroundStyle(FloeTheme.pending)
+                    .frame(minHeight: FloeTheme.minimumTarget)
             }
         }
     }

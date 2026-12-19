@@ -8,6 +8,198 @@ import FloeCore
 import FloeModels
 import FloeTools
 
+// MARK: - Shared Studio-aware move coordination
+
+/// Implemented by the App's workspace coordinator so assistant `moveFile` and
+/// the IDE share one binding and live-session migration path. Declared in
+/// `FloeWorkspace` to keep the dependency direction App → Workspace.
+@MainActor
+public protocol WorkspaceMoveHandling: AnyObject {
+    /// Canonical root currently open in this handler, if any.
+    var workspaceMoveRoot: URL? { get }
+    /// True for the app's shared workspace center; used as a tie-breaker when
+    /// several windows have the same root open without an affected session.
+    var prefersSharedWorkspaceMoves: Bool { get }
+    /// Whether this handler owns live Studio sessions under `from`.
+    func hasStudioSessions(under from: String) -> Bool
+    /// Throws when a save is in flight or `to` collides with a live session.
+    func ensureStudioMoveAllowed(from: String, to: String) throws
+    /// Performs the guarded move plus durable binding and session migration.
+    func performWorkspaceMove(from: String, to: String) throws
+    /// Re-keys this handler's own live sessions after another handler moved.
+    func relocateStudioSessionsAfterMove(from: String, to: String)
+}
+
+/// Process-local registry connecting `workspace.moveFile` to live App/IDE
+/// centers and to durable Studio bindings when the owning workspace is closed.
+@MainActor
+public final class WorkspaceMoveBridge {
+    public static let shared = WorkspaceMoveBridge()
+
+    public typealias WorkspaceIDResolver = @MainActor (URL) async -> UUID?
+    public typealias BindingMoveCommitter = @MainActor (UUID, URL, String, String) -> Void
+
+    private struct Entry {
+        let id: UUID
+        weak var handler: (any WorkspaceMoveHandling)?
+        var order: UInt64
+    }
+
+    private var entries: [String: [Entry]] = [:]
+    private var sequence: UInt64 = 0
+    private var resolver: WorkspaceIDResolver?
+    private var committer: BindingMoveCommitter?
+
+    public init() {}
+
+    /// Installed by the App layer; resolves a closed workspace's identity and
+    /// commits its path-keyed bindings after the guarded move succeeds.
+    public func installAppHooks(
+        resolveWorkspaceID: @escaping WorkspaceIDResolver,
+        commitBindingMove: @escaping BindingMoveCommitter
+    ) {
+        resolver = resolveWorkspaceID
+        committer = commitBindingMove
+    }
+
+    public func register(_ handler: any WorkspaceMoveHandling, id: UUID, rootURL: URL) {
+        let key = Self.key(for: rootURL)
+        var list = entries[key] ?? []
+        list.removeAll { $0.id == id || $0.handler == nil }
+        sequence &+= 1
+        list.append(Entry(id: id, handler: handler, order: sequence))
+        entries[key] = list
+    }
+
+    public func unregister(id: UUID) {
+        for key in Array(entries.keys) {
+            entries[key]?.removeAll { $0.id == id || $0.handler == nil }
+            if entries[key]?.isEmpty == true { entries.removeValue(forKey: key) }
+        }
+    }
+
+    /// Checks every live center sharing this root so a move from the IDE or
+    /// the assistant never races a save in another window.
+    public func ensureMoveAllowed(rootURL: URL, from: String, to: String) throws {
+        for handler in liveHandlers(for: Self.key(for: rootURL)) {
+            try handler.ensureStudioMoveAllowed(from: from, to: to)
+        }
+    }
+
+    /// Re-keys sibling centers after one center committed the move.
+    public func notifyDidMove(rootURL: URL, from: String, to: String, source: any WorkspaceMoveHandling) {
+        for handler in liveHandlers(for: Self.key(for: rootURL)) where handler !== source {
+            handler.relocateStudioSessionsAfterMove(from: from, to: to)
+        }
+    }
+
+    /// Routes a local assistant move through the same coordinator as the IDE,
+    /// or migrates closed-workspace bindings around the guarded move. Returns
+    /// nil when no App handler/binding owns this root (pure headless use).
+    public func performMove(
+        from rawFrom: String,
+        to rawTo: String,
+        service: WorkspaceFileService,
+        cancellation: CancellationToken
+    ) async throws -> ToolExecutionOutput? {
+        try cancellation.throwIfCancelled()
+        try Task.checkCancellation()
+        let from = WorkspaceFileService.normalizedRelativePath(rawFrom)
+        let to = WorkspaceFileService.normalizedRelativePath(rawTo)
+        try WorkspaceFileService.validateStudioProjectMove(source: from, destination: to)
+        guard !from.isEmpty, !to.isEmpty else {
+            throw WorkspaceToolError.invalidArguments("The workspace root cannot be moved")
+        }
+        // Mounted folders never carry Studio bindings; keep their plain move.
+        guard from.split(separator: "/").first != "Mounts",
+              to.split(separator: "/").first != "Mounts" else { return nil }
+        let root = service.guardResolver.rootURL
+        let key = Self.key(for: root)
+        if let handler = selectHandler(for: key, from: from) {
+            return try performWithHandler(handler, service: service, from: from, to: to, cancellation: cancellation)
+        }
+        guard let workspaceID = await resolver?(root) else { return nil }
+        try cancellation.throwIfCancelled()
+        try Task.checkCancellation()
+        // A center may have opened this root while the store lookup awaited.
+        if let handler = selectHandler(for: key, from: from) {
+            return try performWithHandler(handler, service: service, from: from, to: to, cancellation: cancellation)
+        }
+        return try performClosedMove(
+            workspaceID: workspaceID, root: root, service: service,
+            from: from, to: to, cancellation: cancellation
+        )
+    }
+
+    /// Synchronous locked commit so Swift 6 never sees lock/unlock in an
+    /// asynchronous context; the store lookup above finishes before locking.
+    private func performClosedMove(
+        workspaceID: UUID,
+        root: URL,
+        service: WorkspaceFileService,
+        from: String,
+        to: String,
+        cancellation: CancellationToken
+    ) throws -> ToolExecutionOutput {
+        try WorkspaceMutationLocks.lock(for: root).withLock {
+            let target = try service.guardResolver.resolve(to)
+            let relativePath = service.receiptPath(to, resolved: target)
+            let sourcePath = service.receiptPath(from)
+            try service.move(from, to: to, cancellation: cancellation)
+            committer?(workspaceID, root, from, to)
+            let summary = "moved=\(from) -> \(to)" + WorkspaceFileChangeEvidence.paths(
+                relativePath, from: sourcePath, kind: Self.kind(of: target))
+            return WorkspaceToolSupport.output(summary)
+        }
+    }
+
+    private func performWithHandler(
+        _ handler: any WorkspaceMoveHandling,
+        service: WorkspaceFileService,
+        from: String,
+        to: String,
+        cancellation: CancellationToken
+    ) throws -> ToolExecutionOutput {
+        try cancellation.throwIfCancelled()
+        try Task.checkCancellation()
+        let sourcePath = service.receiptPath(from)
+        try handler.performWorkspaceMove(from: from, to: to)
+        let target = try? service.guardResolver.resolve(to)
+        let relativePath = target.flatMap { service.receiptPath(to, resolved: $0) }
+        let summary = "moved=\(from) -> \(to)" + WorkspaceFileChangeEvidence.paths(
+            relativePath, from: sourcePath, kind: target.flatMap { Self.kind(of: $0) })
+        return WorkspaceToolSupport.output(summary)
+    }
+
+    private func liveHandlers(for key: String) -> [any WorkspaceMoveHandling] {
+        var list = entries[key] ?? []
+        list.removeAll { $0.handler == nil }
+        entries[key] = list.isEmpty ? nil : list
+        return list.compactMap(\.handler).filter { Self.key(for: $0.workspaceMoveRoot) == key }
+    }
+
+    private func selectHandler(for key: String, from: String) -> (any WorkspaceMoveHandling)? {
+        let candidates = liveHandlers(for: key)
+        if let active = candidates.first(where: { $0.hasStudioSessions(under: from) }) { return active }
+        return candidates.first(where: { $0.prefersSharedWorkspaceMoves }) ?? candidates.last
+    }
+
+    private static func key(for url: URL?) -> String {
+        guard let url else { return "" }
+        return url.standardizedFileURL.resolvingSymlinksInPath().path
+    }
+
+    private static func kind(of url: URL) -> String? {
+        guard let type = try? FileManager.default.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType
+        else { return nil }
+        switch type {
+        case .typeRegular: return "file"
+        case .typeDirectory: return "directory"
+        default: return nil
+        }
+    }
+}
+
 // MARK: - workspace.moveFile
 
 /// Moves (or renames) a file or directory within the workspace.
@@ -26,7 +218,7 @@ public struct WorkspaceMoveFileTool: AgentTool {
 
     public static let name = "workspace.moveFile"
     public static let toolDescription =
-        "Move or rename a workspace file or directory. Both paths must stay inside the workspace; the destination must not already exist."
+        "Move or rename a workspace file or directory. Both paths must stay inside the workspace; the destination must not already exist. Keep the extension on Studio project files (.floework, .floeeda, .floegis, .floemap, .floebuilding)."
     public static let parametersJSON = #"""
     {
       "type": "object",
@@ -53,10 +245,12 @@ public struct WorkspaceMoveFileTool: AgentTool {
         if args.to.trimmingCharacters(in: .whitespaces).isEmpty {
             throw WorkspaceToolError.invalidArguments("to must not be empty")
         }
+        try WorkspaceFileService.validateStudioProjectMove(source: args.from, destination: args.to)
     }
 
     public func execute(_ args: Arguments, context: ToolContext) async throws -> ToolExecutionOutput {
         try context.cancellation.throwIfCancelled()
+        try Task.checkCancellation()
         try WorkspaceToolSupport.rejectHostScope(context.scope)
         if let scope = args.scope, scope != "local" {
             throw WorkspaceToolError.unsupportedScope(scope)
@@ -81,6 +275,11 @@ public struct WorkspaceMoveFileTool: AgentTool {
             throw NetworkWorkspaceError(code: .unsupported, stage: "move", retryable: false, safeDetail: "Moving between local and network storage is not supported; use copy then delete explicitly.")
         }
         let service = try environment.makeService(context: context)
+        if let coordinated = try await WorkspaceMoveBridge.shared.performMove(
+            from: args.from, to: args.to, service: service, cancellation: context.cancellation
+        ) {
+            return coordinated
+        }
         return try service.managedFileOutput("moved=\(args.from) -> \(args.to)", from: args.from, path: args.to) {
             try service.move(args.from, to: args.to, cancellation: context.cancellation)
         }

@@ -4447,6 +4447,9 @@ final class ConversationCenter: ObservableObject {
             // A stable host-derived target is frozen before any model call.
             // Creating or opening a project still requires the native binding
             // and filesystem identity checks in the workspace-video service.
+            if canonicalWorkspace?.kind == .project, canonicalWorkspace?.activeTarget == .local, toolAccess == .task {
+                serviceStorePaths[TypedMutationContract.studioDeliveryRootKey] = root.standardizedFileURL.resolvingSymlinksInPath().path
+            }
             let name = "Floe Studio " + String(workspaceID.uuidString.prefix(8))
             serviceStorePaths[TypedMutationContract.workspaceStudioStoreKey] = root.appendingPathComponent(name, isDirectory: true).path
         }

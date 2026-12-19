@@ -82,6 +82,7 @@ private struct StudioAssistantSession: View {
     @State private var showingArchive = false
     @Environment(\.studioSelectionSource) private var selectionSource
     @State private var selectionInput: ThreadComposerInput?
+    @State private var reviewInput: ThreadComposerInput?
     @State private var capturing = false
     @State private var locate: (@MainActor @Sendable () -> Bool)?
     @State private var referencePage: UIImage?
@@ -183,7 +184,8 @@ private struct StudioAssistantSession: View {
                 HStack {
                     quoteActions
                     Spacer()
-                    StudioBriefButton(document: document, conversationID: conversationID)
+                    StudioBriefButton(document: document, conversationID: conversationID,
+                                      canStageReview: canStageReview, onStageReview: stageReview)
                         .id(conversationID)
                         .disabled(restarting)
                     Menu {
@@ -211,9 +213,10 @@ private struct StudioAssistantSession: View {
             Group {
                 if let conversationID {
                     ThreadDetailView(conversationID: conversationID, center: environment.conversationCenter,
-                        composerInput: selectionInput ?? composerInput, embedded: true, documentAssistant: true,
+                        composerInput: selectionInput ?? reviewInput ?? composerInput, embedded: true, documentAssistant: true,
                         ownsNavigationTitle: false, onInputConsumed: { id in
                             if selectionInput?.id == id { selectionInput = nil }
+                            else if reviewInput?.id == id { reviewInput = nil }
                             else { onInputConsumed(id) }
                         })
                         .id(conversationID)
@@ -230,6 +233,18 @@ private struct StudioAssistantSession: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("studio.assistant.content")
     }
+    private var canStageReview: Bool {
+        !restarting && !capturing && selectionInput == nil && reviewInput == nil && composerInput == nil
+    }
+
+    /// Fills only this assistant's composer for explicit user review. An
+    /// existing draft is appended to by `ThreadDetailView`, never replaced,
+    /// and `sendImmediately` stays false so nothing is sent or authorized.
+    @MainActor private func stageReview(_ attention: StudioAssistantProjectBrief.Attention) {
+        guard canStageReview else { return }
+        reviewInput = ThreadComposerInput(text: attention.reviewRequest, attachments: [], sendImmediately: false)
+    }
+
     @MainActor private func restart(_ previous: UUID) async {
         guard !restarting else { return }
         restarting = true
@@ -239,6 +254,7 @@ private struct StudioAssistantSession: View {
             let next = try await environment.studioCoordinator.restartAssistant(for: document, expectedConversationID: previous)
             guard conversationID == previous else { return }
             selectionInput = nil
+            reviewInput = nil
             referencePage = nil
             locate = nil
             conversationID = next
@@ -262,6 +278,8 @@ private struct StudioAssistantSession: View {
 private struct StudioBriefButton: View {
     let document: StudioAssistantDocument
     let conversationID: UUID
+    let canStageReview: Bool
+    let onStageReview: (StudioAssistantProjectBrief.Attention) -> Void
     @EnvironmentObject private var environment: AppEnvironment
     @State private var opening: StudioAssistantProjectBrief?
     @State private var showing = false
@@ -308,9 +326,38 @@ private struct StudioBriefButton: View {
                                 }
                             }
                             if !current.attention.isEmpty {
-                                Section(IDELanguageRunText.t("需要关注", "Needs attention")) {
+                                Section {
                                     ForEach(current.attention, id: \.self) { item in
-                                        Label(item.title, systemImage: "exclamationmark.circle")
+                                        Button {
+                                            onStageReview(item)
+                                            showing = false
+                                        } label: {
+                                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                                Label(item.title, systemImage: "exclamationmark.circle")
+                                                    .foregroundStyle(.primary)
+                                                Spacer(minLength: 4)
+                                                Image(systemName: "text.badge.plus")
+                                                    .font(.callout)
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .disabled(!canStageReview)
+                                        .accessibilityHint(IDELanguageRunText.t("填入当前作品助手的输入框，确认后再发送",
+                                                                                "Fills the work assistant's composer for you to review and send"))
+                                        .accessibilityIdentifier("studio.assistant.brief.issue.\(item.rawValue)")
+                                    }
+                                } header: {
+                                    Text(IDELanguageRunText.t("需要关注", "Needs attention"))
+                                } footer: {
+                                    if !canStageReview {
+                                        Text(IDELanguageRunText.t("请先处理输入框中待确认的引用或请求。",
+                                                                  "Review the pending quote or request in the composer first."))
+                                    } else {
+                                        Text(IDELanguageRunText.t("点击问题可将复核请求填入当前作品助手输入框，不会自动发送。",
+                                                                  "Tap an issue to fill the work assistant's composer. Nothing is sent automatically."))
                                     }
                                 }
                             }

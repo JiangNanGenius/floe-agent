@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
 #if canImport(UIKit)
 import Foundation
+import UIKit
 import Combine
 import FloeTools
+import FloeModels
+import FloePersistence
 import FloeWorkspace
 import FloeDiagramCore
 import FloeDiagramIntegration
 import FloeDiagramExchange
 import FloeElectronicsCore
+import ZIPFoundation
 
 /// A file on disk is always self-contained. Local bindings only preserve editor continuity.
 nonisolated enum ProfessionalFormat: String, CaseIterable, Sendable {
@@ -136,21 +140,34 @@ extension PersonalContentService {
         let index = index(scope)
         var paths = Set(defaults.stringArray(forKey: index) ?? [])
         for old in paths.filter({ $0 == path || $0.hasPrefix(path + "/") }).union([path]) {
-            defaults.removeObject(forKey: storageKey(scope, path: old))
+            let key = storageKey(scope, path: old)
+            if let data = defaults.data(forKey: key),
+               let link = try? JSONDecoder().decode(Binding.self, from: data),
+               defaults.string(forKey: ownerKey(link.recordID)) == scope.workspaceID.uuidString {
+                defaults.removeObject(forKey: ownerKey(link.recordID))
+            }
+            defaults.removeObject(forKey: key)
+            defaults.removeObject(forKey: key + ".upload")
             paths.remove(old)
         }
         defaults.set(Array(paths), forKey: index)
     }
 
     static func moved(from: String, to: String, scope: WorkspaceFileActionScope) {
+        moved(from: from, to: to, workspaceID: scope.workspaceID)
+    }
+
+    /// Updates the device-local path index only. The file service already
+    /// committed the move under the original workspace's mutation lock.
+    static func moved(from: String, to: String, workspaceID: UUID) {
         let defaults = UserDefaults.standard
-        let index = index(scope)
+        let index = "workspace.studio.paths." + workspaceID.uuidString
         var paths = Set(defaults.stringArray(forKey: index) ?? [])
         let affected = paths.filter { $0 == from || $0.hasPrefix(from + "/") }.union([from])
         for old in affected {
             let new = to + old.dropFirst(from.count)
-            let source = storageKey(scope, path: old)
-            let target = storageKey(scope, path: new)
+            let source = storageKey(workspaceID, path: old)
+            let target = storageKey(workspaceID, path: new)
             guard source != target else { continue }
             let value = defaults.data(forKey: source)
             defaults.removeObject(forKey: source)
@@ -170,8 +187,36 @@ extension PersonalContentService {
 
     private static let limit = 64 << 20
     private static func storageKey(_ scope: WorkspaceFileActionScope, path: String) -> String {
-        "workspace.studio.v1." + scope.workspaceID.uuidString + "." + previewHash(Data(path.utf8))
+        storageKey(scope.workspaceID, path: path)
     }
+    private static func storageKey(_ workspaceID: UUID, path: String) -> String {
+        "workspace.studio.v1." + workspaceID.uuidString + "." + previewHash(Data(path.utf8))
+    }
+    // The reverse index is a hint only. Resolve the path through the original
+    // device-local binding on every use, including after a directory move.
+    private static func ownerKey(_ id: UUID) -> String { "workspace.studio.owner." + id.uuidString }
+    private static func rememberOwner(_ id: UUID, scope: WorkspaceFileActionScope) {
+        UserDefaults.standard.set(scope.workspaceID.uuidString, forKey: ownerKey(id))
+    }
+    struct Origin: Equatable {
+        let workspaceID: UUID
+        let path: String
+    }
+    static func origin(_ id: UUID) -> Origin? {
+        let defaults = UserDefaults.standard
+        guard let raw = defaults.string(forKey: ownerKey(id)), let workspace = UUID(uuidString: raw) else { return nil }
+        for path in defaults.stringArray(forKey: "workspace.studio.paths." + raw) ?? [] {
+            let key = storageKey(workspace, path: path)
+            if let data = defaults.data(forKey: key),
+               let link = try? JSONDecoder().decode(Binding.self, from: data), link.recordID == id {
+                return Origin(workspaceID: workspace, path: path)
+            }
+        }
+        return nil
+    }
+    private static var creating: Set<UUID> = []
+    private static var savingRecords: Set<UUID> = []
+
     static func previewRecord(_ scope: WorkspaceFileActionScope, path: String) async -> PersonalContentRecord? {
         guard let data = UserDefaults.standard.data(forKey: storageKey(scope, path: path)),
               let link = try? JSONDecoder().decode(Binding.self, from: data) else { return nil }
@@ -207,6 +252,11 @@ extension PersonalContentService {
 
     static func create(_ record: PersonalContentRecord, name: String, parent: String,
                        scope: WorkspaceFileActionScope, center: WorkspaceCenter, bindOriginal: Bool = true) async throws -> String {
+        if bindOriginal {
+            guard origin(record.id) == nil else { throw StudioDeliveryError.alreadyLinked }
+            guard creating.insert(record.id).inserted else { throw PersonalFileActionError.busy }
+        }
+        defer { if bindOriginal { creating.remove(record.id) } }
         let format = ProfessionalFormat.output(record.kind)
         let path = try destination(name: name, parent: parent, format: format)
         let key = storageKey(scope, path: path)
@@ -219,7 +269,11 @@ extension PersonalContentService {
             let result = try service.createBinaryFile(path, data: snapshot.data)
             binding = Binding(recordID: record.id, digest: result.sha256, revision: String(snapshot.revision), sourceID: record.id)
         }
-        if bindOriginal { try remember(binding, key: key); track(path, scope: scope) }
+        if bindOriginal {
+            try remember(binding, key: key)
+            track(path, scope: scope)
+            rememberOwner(record.id, scope: scope)
+        }
         return path
     }
 
@@ -257,7 +311,7 @@ extension PersonalContentService {
         guard !FileManager.default.fileExists(atPath: url.path) else { throw CocoaError(.fileWriteFileExists) }
     }
 
-    private static func bytes(_ request: WorkspaceFileDeletionRequest, limit: Int) async throws -> Data {
+    static func bytes(_ request: WorkspaceFileDeletionRequest, limit: Int) async throws -> Data {
         try await personalPreviewOffMain {
             try PersonalPreviewFile(root: request.scope.root, url: request.resolvedURL, maximumBytes: limit)
                 .data(expectedSHA256: request.metadata.sha256)
@@ -300,6 +354,7 @@ extension PersonalContentService {
            let existing = try? await library.resolve(binding.recordID).record,
            format.kind == nil || format.kind == existing.kind {
             try scope.validate(center)
+            if remote == nil && format != .building { rememberOwner(existing.id, scope: scope) }
             let previous = Self(record: existing, request: request, binding: binding, key: key, remote: remote)
             if !reloadOriginal || !previous.openedWithConflict {
                 // The previous writer may have been interrupted, or a bound
@@ -352,6 +407,7 @@ extension PersonalContentService {
         }
         try scope.validate(center)
         try remember(binding, key: key)
+        if remote == nil && format != .building { rememberOwner(record.id, scope: scope) }
         if remote != nil { UserDefaults.standard.removeObject(forKey: key + ".upload") }
         return Self(record: record, request: request, binding: binding, key: key, remote: remote)
     }
@@ -383,6 +439,7 @@ extension PersonalContentService {
     func snapshotCopy(center: WorkspaceCenter) async throws -> URL {
         let original = request
         try original.scope.validate(center)
+        let expected = try await revision()
         let folder = try PortableWorkArchive.staging()
         do {
             let file = folder.appendingPathComponent(original.name)
@@ -391,6 +448,9 @@ extension PersonalContentService {
             } else {
                 let data = try await PersonalContentService.shared.projectSnapshot(record).data
                 try await personalPreviewOffMain { try data.write(to: file, options: .withoutOverwriting) }
+            }
+            guard try await revision() == expected, original.relativePath == request.relativePath else {
+                throw PersonalContentError.changedDocument
             }
             try original.scope.validate(center)
             try Task.checkCancellation()
@@ -401,24 +461,138 @@ extension PersonalContentService {
         }
     }
 
+    /// Compare detached versions. Never install either version into the library.
+    nonisolated static func differences(original: Data, working: URL, kind: PersonalContentKind) throws -> [String] {
+        let limit = 32 << 20
+        let source = try PersonalPreviewFile(root: working.deletingLastPathComponent(), url: working, maximumBytes: limit)
+        guard original.count <= limit else { throw PersonalContentError.invalidProject }
+        let edited = try source.data()
+        if edited == original { return [] }
+        if kind == .electronics {
+            func parts(_ bytes: Data) throws -> [String: String] {
+                let project = try EDAExchange.decodeProject(bytes)
+                let footprints = Dictionary(project.footprints.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+                var entries: [String: String] = [:]
+                for part in project.components {
+                    guard entries[part.reference] == nil else { throw PersonalContentError.invalidProject }
+                    let footprint = part.footprintID.flatMap { footprints[$0] } ?? "–"
+                    entries[part.reference] = part.value + " · " + footprint
+                }
+                return entries
+            }
+            let old = try parts(original), new = try parts(edited)
+            return Set(old.keys).union(new.keys).sorted().compactMap { ref in
+                guard old[ref] != new[ref] else { return nil }
+                return String("\(ref)  \(old[ref] ?? "–") → \(new[ref] ?? "–")".prefix(140))
+            }
+        }
+        guard ProfessionalFormat.output(kind) == .portable else { return [] }
+        func contents(_ bytes: Data) throws -> [String: String] {
+            let archive = try Archive(data: bytes, accessMode: .read)
+            var names: [String: String] = [:]
+            var remaining = limit
+            for entry in archive where entry.type == .file && entry.path.hasPrefix("Content/") {
+                try Task.checkCancellation()
+                let name = String(entry.path.dropFirst("Content/".count))
+                guard names.count < 2048, names[name] == nil, name.utf8.count < 1024,
+                      entry.uncompressedSize <= UInt64(remaining) else { throw PersonalContentError.invalidProject }
+                var data = Data()
+                let checksum = try archive.extract(entry, bufferSize: 65536) { chunk in
+                    guard chunk.count <= remaining else { throw PersonalContentError.invalidProject }
+                    remaining -= chunk.count
+                    data.append(chunk)
+                }
+                guard checksum == entry.checksum, data.count == entry.uncompressedSize else {
+                    throw PersonalContentError.invalidProject
+                }
+                if kind == .document, data.count <= 256 * 1024,
+                   let text = String(data: data, encoding: .utf8), !text.contains("\0") {
+                    names[name] = "T" + text
+                } else {
+                    names[name] = "B" + previewHash(data)
+                }
+            }
+            return names
+        }
+        let old = try contents(original), new = try contents(edited)
+        var lines: [String] = []
+        for name in Set(old.keys).union(new.keys).sorted() where old[name] != new[name] {
+            let label = String(name.prefix(100))
+            if old[name] == nil { lines.append("+ " + label) }
+            else if new[name] == nil { lines.append("− " + label) }
+            else if kind == .document, let left = old[name], let right = new[name],
+                    left.hasPrefix("T"), right.hasPrefix("T"),
+                    ["txt","md","markdown","csv"].contains((name as NSString).pathExtension.lowercased()) {
+                let a = String(left.dropFirst()).components(separatedBy: "\n"), b = String(right.dropFirst()).components(separatedBy: "\n")
+                let first = zip(a,b).prefix(while: { $0 == $1 }).count
+                if first < a.count { lines.append("− \(first+1)  " + String(a[first].prefix(120))) }
+                if first < b.count { lines.append("+ \(first+1)  " + String(b[first].prefix(120))) }
+            } else { lines.append("∆ " + label) }
+        }
+        return lines
+    }
+
+    struct ModelCheck {
+        let message: String
+        let missing: [EDAFootprintModelReference]
+        let revision: String
+        let assets: [EDAProjectAsset]
+    }
+
+    func checkModels(center: WorkspaceCenter) async throws -> ModelCheck {
+        let base = request
+        try base.scope.validate(center)
+        let root = try await PersonalContentService.shared.library().resolve(record.id).url
+        let id = record.id
+        let current = try await personalPreviewOffMain { try ElectronicsSavedSnapshot(id: id, directory: root) }
+        let original: Data?
+        if let remote { original = remote.data }
+        else { original = try? await Self.bytes(base, limit: Self.limit) }
+        let envelope = original.flatMap { try? EDAExchange.decodeEnvelope($0) }
+        let assets = envelope?.assets ?? ElectronicsProjectSnapshot.embeddedAssetsFromOriginal(directory: root, projectID: id)
+        let report = await ElectronicsProjectSnapshot.inspect(project: current.project, embedded: assets)
+        let references = EDAPortableAssets.allReferences(in: current.project)
+        var missing: [EDAFootprintModelReference] = []
+        var lines = [IDELanguageRunText.t("当前设计 · 可用模型 \(report.availableCount) / \(report.referencedCount)",
+                                          "Current design · \(report.availableCount) of \(report.referencedCount) models available")]
+        if let envelope {
+            let originalCount = EDAPortableAssets.allReferences(in: envelope.project).count
+            lines.append(IDELanguageRunText.t("原文件 · 内含模型 \(envelope.assets.count) / \(originalCount)",
+                                               "Original file · \(envelope.assets.count) of \(originalCount) models embedded"))
+        } else {
+            lines.append(IDELanguageRunText.t("原文件已更改或无法读取", "The original changed or cannot be read"))
+        }
+        for (reference, item) in zip(references, report.assets) where ["missing", "unverified", "ambiguous"].contains(item.state) {
+            if item.state == "missing" { missing.append(reference) }
+            lines.append((item.usedBy.isEmpty ? "" : item.usedBy.joined(separator: ", ") + " · ") + item.fileName
+                         + (item.state == "missing" ? IDELanguageRunText.t(" · 缺失", " · Missing") : IDELanguageRunText.t(" · 请重新选择模型", " · Choose the model again")))
+        }
+        try current.validate()
+        try base.scope.validate(center)
+        guard request.relativePath == base.relativePath else { throw PersonalContentError.changedDocument }
+        return ModelCheck(message: lines.joined(separator: "\n"), missing: missing,
+                          revision: String(current.project.revision), assets: assets)
+    }
+
+    func repairModels(_ check: ModelCheck, center: WorkspaceCenter) async throws -> ModelCheck {
+        for reference in check.missing {
+            try Task.checkCancellation()
+            try request.scope.validate(center)
+            guard try await revision() == check.revision else { throw PersonalContentError.changedDocument }
+            try await ElectronicsProjectSnapshot.repair(reference: reference, embedded: check.assets)
+        }
+        return try await checkModels(center: center)
+    }
+
     func inspect(center: WorkspaceCenter) async throws -> String {
         try request.scope.validate(center)
         try await PersonalContentService.shared.verify(record)
-        if record.kind == .electronics {
-            let original: Data
-            if let remote { original = remote.data }
-            else { original = try await Self.bytes(request, limit: Self.limit) }
-            let envelope = try EDAExchange.decodeEnvelope(original)
-            let report = await ElectronicsProjectSnapshot.inspect(project: envelope.project, embedded: envelope.assets)
-            try request.scope.validate(center)
-            return IDELanguageRunText.t("三维模型 · 已嵌入 \(report.embeddedCount) / \(report.referencedCount)，缺少 \(report.missingCount)",
-                                        "3D models · \(report.embeddedCount) of \(report.referencedCount) embedded, \(report.missingCount) missing")
-        }
+        if record.kind == .electronics { return try await checkModels(center: center).message }
         let file = try await snapshotCopy(center: center)
         defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
         let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         guard size > 0 else { throw PersonalContentError.invalidProject }
-        return IDELanguageRunText.t("工程可读取，已核验导出 · ", "Project readable, export checked · ") + ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)
+        return IDELanguageRunText.t("工程大小 · ", "Project size · ") + ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)
     }
 
     func revision() async throws -> String {
@@ -446,12 +620,19 @@ extension PersonalContentService {
     }
 
     func save(center: WorkspaceCenter) async throws {
-        guard !saving else { throw PersonalFileActionError.busy }
         guard !openedWithConflict else { throw StudioSyncError.conflict }
+        guard !saving, Self.savingRecords.insert(record.id).inserted else { throw PersonalFileActionError.busy }
+        defer { Self.savingRecords.remove(record.id) }
         saving = true
         defer { saving = false }
         let path = request.relativePath, scope = request.scope
-        guard let format = ProfessionalFormat(path: path), format != .building else { return }
+        guard let format = ProfessionalFormat(path: path) else { throw PersonalContentError.invalidProject }
+        guard format != .building else { return }
+        if !isRemote {
+            guard Self.origin(record.id) == Origin(workspaceID: scope.workspaceID, path: path) else {
+                throw StudioSyncError.conflict
+            }
+        }
         try scope.validate(center)
         let current = try await PersonalContentService.shared.library().resolve(record.id).record
         guard current.kind == record.kind else { throw PersonalContentError.changedDocument }
@@ -516,9 +697,181 @@ extension PersonalContentService {
             request = after
         }
         try scope.validate(center)
+        guard path == request.relativePath else { throw StudioSyncError.conflict }
         try Self.remember(updated, key: key)
         binding = updated
         if isRemote { UserDefaults.standard.removeObject(forKey: key + ".upload") }
+    }
+}
+
+enum StudioDeliveryError: LocalizedError {
+    case alreadyLinked, unavailable
+    var errorDescription: String? {
+        switch self {
+        case .alreadyLinked: IDELanguageRunText.t("原件已加入项目。要在其他位置编辑，请另存副本。", "This work already has an original. Save a copy to edit it elsewhere.")
+        case .unavailable: IDELanguageRunText.t("原件暂时无法写入，修改已保留在空间。", "The original is unavailable. Your edits are in Space.")
+        }
+    }
+}
+
+extension WorkspaceProfessionalProject {
+    /// Background delivery must never import a replacement file into Space.
+    static func bound(_ id: UUID, origin: Origin, center: WorkspaceCenter) async throws -> WorkspaceProfessionalProject {
+        let scope = try WorkspaceFileActionScope(center: center)
+        guard scope.workspaceID == origin.workspaceID, Self.origin(id) == origin else { throw StudioSyncError.conflict }
+        _ = try service(center, scope: scope, path: origin.path)
+        let request = try await WorkspaceFileDeletion.prepare(path: origin.path, scope: scope, center: center)
+        let key = storageKey(scope, path: origin.path)
+        let record = try await PersonalContentService.shared.library().resolve(id).record
+        try scope.validate(center)
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let link = try? JSONDecoder().decode(Binding.self, from: data),
+              link.recordID == id, link.digest == request.metadata.sha256,
+              ProfessionalFormat(path: origin.path) == ProfessionalFormat.output(record.kind) else {
+            throw StudioSyncError.conflict
+        }
+        return Self(record: record, request: request, binding: link, key: key)
+    }
+}
+
+/// A work belongs to one editable original. Copies don't register as writers.
+/// This owner survives the editor and only reacquires an existing local binding.
+@MainActor final class StudioDelivery {
+    typealias Project = WorkspaceProfessionalProject
+    private weak var environment: AppEnvironment?
+    private var observations = Set<AnyCancellable>()
+    private var delays: [UUID: Task<Void, Never>] = [:]
+    private var writers: [UUID: Task<Outcome, Never>] = [:]
+    private let pendingKey = "workspace.studio.pendingLocal.v1"
+    enum Outcome: String, Codable {
+        case space, saved, pending, conflict
+        var title: String {
+            switch self {
+            case .space: IDELanguageRunText.t("已保存到空间", "Saved in Space")
+            case .saved: IDELanguageRunText.t("已写回工程", "Project saved")
+            case .pending: IDELanguageRunText.t("修改已保留，待写回工程", "Edits kept. Project sync pending.")
+            case .conflict: IDELanguageRunText.t("原件有变化，两个版本均已保留", "Original changed. Both versions kept.")
+            }
+        }
+    }
+    init(environment: AppEnvironment) {
+        self.environment = environment
+        for name in [Notification.Name.floeStudioDocumentDidChange, .init("FloeStudioWorkCommitted")] {
+            NotificationCenter.default.publisher(for: name).sink { @Sendable [weak self] note in
+                guard let id = note.object as? UUID else { return }
+                Task { @MainActor in self?.schedule(id) }
+            }.store(in: &observations)
+        }
+        NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
+            .sink { @Sendable [weak self] _ in Task { @MainActor in
+                guard let self else { return }
+                for id in Array(self.delays.keys) { _ = await self.flush(id) }
+            } }.store(in: &observations)
+    }
+
+    private var pending: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: pendingKey) ?? []) }
+        set { UserDefaults.standard.set(Array(newValue), forKey: pendingKey) }
+    }
+    func resume() {
+        for id in pending.compactMap(UUID.init(uuidString:)) { schedule(id) }
+    }
+    private func schedule(_ id: UUID) {
+        guard Project.origin(id) != nil else { pending.remove(id.uuidString); return }
+        pending.insert(id.uuidString)
+        delays[id]?.cancel()
+        delays[id] = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            _ = await self?.flush(id)
+        }
+    }
+
+    func flush(_ id: UUID) async -> Outcome {
+        delays.removeValue(forKey: id)?.cancel()
+        if let active = writers[id] {
+            _ = await active.value
+            // The original writer removes itself before it returns.
+            return await flush(id)
+        }
+        guard let origin = Project.origin(id) else { pending.remove(id.uuidString); return .space }
+        pending.insert(id.uuidString)
+        let writer = Task { @MainActor in
+            defer { self.writers[id] = nil }
+            let result = await self.write(id, origin: origin)
+            if self.delays[id] == nil && (result == .saved || result == .space) {
+                self.pending.remove(id.uuidString)
+            }
+            return result
+        }
+        writers[id] = writer
+        return await writer.value
+    }
+
+    private func write(_ id: UUID, origin: Project.Origin) async -> Outcome {
+        guard let environment else { return .pending }
+        do {
+            let store = SQLiteWorkspaceStore(database: environment.database)
+            guard let owner = try await store.workspace(id: origin.workspaceID),
+                  owner.kind == .project, owner.activeTarget == .local else { return .space }
+            let active = environment.workspaceCenter
+            if let session = StudioProjectSession.live(id: id),
+               session.center?.currentWorkspace?.id == owner.id,
+               session.project.request.relativePath == origin.path {
+                await session.flush()
+                guard session.center != nil else { throw StudioDeliveryError.unavailable }
+                switch session.state {
+                case .saved: return .saved
+                case .conflict: return .conflict
+                default: return .pending
+                }
+            }
+            let center = WorkspaceCenter(environment: environment, publishesSharedState: false)
+            let lease = try await active.acquireDocumentRootOnly(owner)
+            defer { lease.release() }
+            try center.configureStudioRoot(owner, lease: lease)
+            let project = try await Project.bound(id, origin: origin, center: center)
+            if try await project.revision() != project.binding.revision {
+                try await project.save(center: center)
+            }
+            return .saved
+        } catch StudioSyncError.conflict { return .conflict }
+        catch WorkspaceToolError.conflict { return .conflict }
+        catch { return .pending }
+    }
+
+    func saveCreated(_ record: PersonalContentRecord, conversationID: UUID, context: ToolContext) async -> Outcome {
+        if Project.origin(record.id) != nil { return await flush(record.id) }
+        guard case .local = context.scope, context.childExecution == nil, !context.temporaryReadOnly,
+              !context.publicWebOnly, context.approvalGrantID != nil, let environment,
+              let root = context.workspaceRootURL,
+              context.serviceStorePaths[TypedMutationContract.studioDeliveryRootKey] == root.standardizedFileURL.resolvingSymlinksInPath().path
+        else { return .space }
+        do {
+            let store = SQLiteWorkspaceStore(database: environment.database)
+            guard let owner = try await store.ownedWorkspace(conversationID: conversationID),
+                  owner.kind == .project, owner.activeTarget == .local else { return .space }
+            let lease = try await environment.workspaceCenter.acquireDocumentRootOnly(owner)
+            defer { lease.release() }
+            guard root.standardizedFileURL.resolvingSymlinksInPath() == lease.url.standardizedFileURL.resolvingSymlinksInPath()
+            else { return .space }
+            let center = WorkspaceCenter(environment: environment, publishesSharedState: false)
+            try center.configureStudioRoot(owner, lease: lease)
+            let scope = try WorkspaceFileActionScope(center: center)
+            let format = ProfessionalFormat.output(record.kind)
+            for n in 1...100 {
+                let name = n == 1 ? record.title : record.title + " (\(n))"
+                let path = try Project.destination(name: name, parent: "", format: format)
+                try context.authorizeWorkspacePath(path)
+                if FileManager.default.fileExists(atPath: scope.root.appendingPathComponent(path).path) { continue }
+                try Project.preflight(name: name, parent: "", format: format, scope: scope, center: center)
+                try context.cancellation.throwIfCancelled()
+                try Task.checkCancellation()
+                _ = try await Project.create(record, name: name, parent: "", scope: scope, center: center)
+                _ = try await Project.bound(record.id, origin: .init(workspaceID: owner.id, path: path), center: center)
+                return .saved
+            }
+        } catch { return Project.origin(record.id) == nil ? .space : .pending }
+        return .space
     }
 }
 #endif

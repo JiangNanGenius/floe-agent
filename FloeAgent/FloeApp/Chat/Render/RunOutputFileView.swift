@@ -94,19 +94,32 @@ enum RunOutputReceiptGate {
     }
 }
 
+#if canImport(UIKit)
+/// Pure availability gate for the "Add to Current Project" card action.
+/// Durable `.project` / local-target eligibility is re-resolved from SQLite
+/// when the action runs; temporary sessions and uncertain calls never expose it.
+enum RunOutputProjectImportPolicy {
+    static func isAvailable(allowsProjectImport: Bool, isTemporary: Bool, taskID: UUID?) -> Bool {
+        allowsProjectImport && !isTemporary && taskID != nil
+    }
+}
+#endif
+
 /// A compact list of verified run-owned files for one tool result. Rows are
 /// intentionally independent of `isExpanded`: the result stays reachable
 /// even when the tool's diagnostic evidence is collapsed.
 struct RunOutputFilesCard: View {
     let receipts: [RunOutputFile]
     let context: RunOutputReceiptContext
+    var allowsProjectImport: Bool = true
 
     var body: some View {
         let accepted = RunOutputReceiptGate.accepted(receipts, in: context)
         if !accepted.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(accepted) { receipt in
-                    RunOutputFileView(receipt: receipt, context: context)
+                    RunOutputFileView(receipt: receipt, context: context,
+                                      allowsProjectImport: allowsProjectImport)
                 }
             }
         }
@@ -128,9 +141,13 @@ extension EnvironmentValues {
 struct RunOutputFileView: View {
     let receipt: RunOutputFile
     let context: RunOutputReceiptContext
+    var allowsProjectImport: Bool = true
     /// Test seam only: production resolves the real artifact root.
     var artifactRoot: URL? = nil
     @Environment(\.runOutputArtifactRoot) private var hostArtifactRoot
+    #if canImport(UIKit)
+    @Environment(\.chatInlineContentScope) private var inlineScope
+    #endif
 
     @State private var state: VerificationState = .unverified
     @State private var pendingAction: PendingAction?
@@ -168,14 +185,31 @@ struct RunOutputFileView: View {
         case preview
         case systemPreview
         case share
+        #if canImport(UIKit)
+        case addToProject
+        #endif
     }
 
     private struct Presentation: Identifiable {
-        enum Kind { case preview, share, engineering, text }
+        enum Kind {
+            case preview, share, engineering, text
+            #if canImport(UIKit)
+            case addToProject
+            #endif
+        }
         let id = UUID()
         let url: URL
         let kind: Kind
     }
+
+    #if canImport(UIKit)
+    private var canAddToProject: Bool {
+        RunOutputProjectImportPolicy.isAvailable(
+            allowsProjectImport: allowsProjectImport,
+            isTemporary: inlineScope?.isTemporary ?? false,
+            taskID: context.conversationID ?? inlineScope?.conversationID ?? receipt.taskID)
+    }
+    #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -252,6 +286,10 @@ struct RunOutputFileView: View {
                     expectedSHA256: receipt.sha256,
                     includeSiblingResources: false,
                     startsSecurityScope: false))
+            case .addToProject:
+                RunOutputProjectImportSheet(
+                    receipt: receipt, context: context,
+                    verifiedURL: item.url, artifactRoot: artifactRoot ?? hostArtifactRoot)
             }
             #else
             VStack(spacing: 0) {
@@ -340,6 +378,22 @@ struct RunOutputFileView: View {
                     en: "Share \(receipt.displayName)",
                     zh: "分享 \(receipt.displayName)")))
                 .accessibilityIdentifier("chat.runOutput.share")
+                #if canImport(UIKit)
+                if canAddToProject {
+                    Button {
+                        activate(.addToProject)
+                    } label: {
+                        Image(systemName: "folder.badge.plus")
+                            .frame(width: 44, height: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text(ChatBilingualCatalog.localized(
+                        key: "chat.run_output_file_view.add_to_project",
+                        en: "Add \(receipt.displayName) to Current Project",
+                        zh: "将 \(receipt.displayName) 加入当前项目")))
+                    .accessibilityIdentifier("chat.runOutput.addToProject")
+                }
+                #endif
             }
             .font(.body)
             .foregroundStyle(FloeTheme.primary)
@@ -412,6 +466,10 @@ struct RunOutputFileView: View {
             presentation = Presentation(url: url, kind: .preview)
         case .share:
             presentation = Presentation(url: url, kind: .share)
+        #if canImport(UIKit)
+        case .addToProject:
+            presentation = Presentation(url: url, kind: .addToProject)
+        #endif
         }
     }
 
@@ -439,6 +497,306 @@ private struct RunOutputShareSheet: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+/// Destination confirmation and locate flow for adding one freshly verified
+/// output to the conversation's own local `.project` workspace. Environment
+/// objects are read lazily inside the sheet (same pattern as GitHubSourceSheet)
+/// so bare card hosts still render the row without App-level injection.
+private struct RunOutputProjectImportSheet: View {
+    let receipt: RunOutputFile
+    let context: RunOutputReceiptContext
+    let verifiedURL: URL
+    let artifactRoot: URL?
+
+    @EnvironmentObject private var environment: AppEnvironment
+    @EnvironmentObject private var router: AppRouter
+    @Environment(\.chatInlineContentScope) private var inlineScope
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var importer: WorkspaceProjectOutputImporter?
+    @State private var target: WorkspaceProjectImportTarget?
+    @State private var subdirectory = ""
+    @State private var fileName = ""
+    @State private var unavailable: WorkspaceProjectImportError?
+    @State private var errorMessage: String?
+    @State private var importedPath: String?
+    @State private var isLoading = true
+    @State private var isWorking = false
+    @State private var operationTask: Task<Void, Never>?
+
+    private var taskID: UUID? {
+        context.conversationID ?? inlineScope?.conversationID ?? receipt.taskID
+    }
+
+    private var trimmedName: String {
+        fileName.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var isNameValid: Bool {
+        guard let target else { return false }
+        return (try? WorkspaceProjectOutputImporter.validateDestination(
+            fileName: trimmedName, subdirectory: subdirectory, root: target.rootURL)) != nil
+    }
+
+    private var nameConflicts: Bool {
+        guard isNameValid, let importer, let target else { return false }
+        return importer.destinationExists(
+            fileName: trimmedName, subdirectory: subdirectory, target: target)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if isLoading {
+                    ProgressView(copy("loading", "Checking project…", "正在检查项目…"))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if let importedPath {
+                    addedView(importedPath)
+                } else if let target {
+                    destinationForm(target)
+                } else {
+                    ContentUnavailableView {
+                        Label(copy("unavailable.title", "Can't Add to Project", "无法加入项目"),
+                              systemImage: "folder.badge.questionmark")
+                    } description: {
+                        Text(Self.message(for: unavailable ?? .failed))
+                    } actions: {
+                        Button("action.done") { dismiss() }
+                            .frame(minHeight: FloeTheme.minimumTarget)
+                    }
+                }
+            }
+            .navigationTitle(copy("title", "Add to Current Project", "加入当前项目"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if importedPath == nil {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("action.cancel") {
+                            operationTask?.cancel()
+                            dismiss()
+                        }
+                        .disabled(isWorking)
+                        .frame(minHeight: FloeTheme.minimumTarget)
+                    }
+                }
+            }
+        }
+        .interactiveDismissDisabled(isWorking)
+        .task { await prepare() }
+        .onDisappear { operationTask?.cancel() }
+        .accessibilityIdentifier("chat.runOutput.addToProject.sheet")
+    }
+
+    private func destinationForm(_ target: WorkspaceProjectImportTarget) -> some View {
+        Form {
+            Section {
+                LabeledContent(copy("file", "File", "文件")) {
+                    Text(receipt.displayName).lineLimit(2).multilineTextAlignment(.trailing)
+                }
+                LabeledContent(copy("project", "Project", "项目")) {
+                    Text(target.projectName).lineLimit(2).multilineTextAlignment(.trailing)
+                }
+            }
+            Section {
+                Picker(copy("location", "Location", "保存位置"), selection: $subdirectory) {
+                    Text(copy("root", "Project Root", "项目根目录")).tag("")
+                    if let selected = target.selectedSubdirectory {
+                        Text(copy("selectedFolder", "Selected Folder: \(selected)", "所选子目录：\(selected)"))
+                            .tag(selected)
+                    }
+                }
+                .accessibilityIdentifier("chat.runOutput.addToProject.location")
+                TextField(copy("fileName", "File Name", "文件名"), text: $fileName)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .accessibilityIdentifier("chat.runOutput.addToProject.fileName")
+                if !isNameValid {
+                    Text(copy("invalidName", "Enter a valid file name.", "请输入有效的文件名。"))
+                        .font(.caption).foregroundStyle(.secondary)
+                } else if nameConflicts {
+                    Text(copy("conflict",
+                              "A file with this name already exists here. The original will be kept; choose another name.",
+                              "此位置已有同名文件，原文件不会被覆盖。请更换文件名。"))
+                        .font(.caption).foregroundStyle(FloeTheme.pending)
+                }
+                if let errorMessage {
+                    Label(errorMessage, systemImage: "exclamationmark.triangle")
+                        .font(.callout).foregroundStyle(FloeTheme.destructive)
+                }
+                Button {
+                    importFile()
+                } label: {
+                    HStack(spacing: 8) {
+                        if isWorking { ProgressView().controlSize(.small) }
+                        Text(copy("add", "Add", "添加")).font(.body.weight(.semibold))
+                    }
+                    .frame(maxWidth: .infinity, minHeight: FloeTheme.minimumTarget)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!isNameValid || nameConflicts || isWorking)
+                .accessibilityIdentifier("chat.runOutput.addToProject.confirm")
+            }
+        }
+    }
+
+    private func addedView(_ path: String) -> some View {
+        VStack(spacing: 16) {
+            Spacer(minLength: 8)
+            Label(copy("added", "Added to Current Project", "已加入当前项目"),
+                  systemImage: "checkmark.circle.fill")
+                .font(.headline).foregroundStyle(FloeTheme.success)
+            Text(path)
+                .font(.callout).foregroundStyle(.secondary)
+                .textSelection(.enabled).multilineTextAlignment(.center)
+            if let errorMessage {
+                Text(errorMessage).font(.caption).foregroundStyle(FloeTheme.destructive)
+            }
+            Button {
+                Task { await reveal(path) }
+            } label: {
+                Text(copy("showInFiles", "Show in Files", "在文件中查看"))
+                    .frame(maxWidth: .infinity, minHeight: FloeTheme.minimumTarget)
+            }
+            .buttonStyle(.borderedProminent)
+            .accessibilityIdentifier("chat.runOutput.addToProject.showInFiles")
+            Button("action.done") { dismiss() }
+                .frame(minHeight: FloeTheme.minimumTarget)
+            Spacer(minLength: 8)
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @MainActor
+    private func prepare() async {
+        isLoading = true
+        unavailable = nil
+        defer { isLoading = false }
+        guard inlineScope?.isTemporary != true else {
+            unavailable = .temporaryUnavailable
+            return
+        }
+        guard let taskID else {
+            unavailable = .unauthorized
+            return
+        }
+        let service = WorkspaceProjectOutputImporter(
+            environment: environment, workspaceCenter: environment.workspaceCenter,
+            artifactRoot: artifactRoot)
+        do {
+            let resolved = try await service.resolveTarget(
+                taskID: taskID, activeConversationID: router.selectedConversationID)
+            try Task.checkCancellation()
+            let initialFolder = resolved.selectedSubdirectory ?? ""
+            let initialName = service.suggestedFileName(
+                for: receipt, subdirectory: initialFolder, target: resolved)
+            importer = service
+            target = resolved
+            subdirectory = initialFolder
+            fileName = initialName
+        } catch is CancellationError {
+        } catch {
+            unavailable = WorkspaceProjectImportError.map(error)
+        }
+    }
+
+    private func importFile() {
+        guard let importer, let target, isNameValid, !nameConflicts, !isWorking else { return }
+        let name = trimmedName
+        let folder = subdirectory
+        isWorking = true
+        errorMessage = nil
+        operationTask = Task { @MainActor in
+            defer { isWorking = false }
+            do {
+                let outcome = try await importer.importOutput(
+                    receipt: receipt, context: context, fileName: name, subdirectory: folder,
+                    target: target, activeConversationID: router.selectedConversationID)
+                guard !Task.isCancelled else { return }
+                importedPath = outcome.importedPath
+            } catch is CancellationError {
+            } catch {
+                errorMessage = Self.message(for: WorkspaceProjectImportError.map(error))
+            }
+        }
+    }
+
+    @MainActor
+    private func reveal(_ path: String) async {
+        guard let target, router.selectedConversationID == target.conversationID else {
+            dismiss()
+            return
+        }
+        let center = environment.workspaceCenter
+        do {
+            try await center.openTaskWorkspace(conversationID: target.conversationID)
+            guard router.selectedConversationID == target.conversationID,
+                  center.currentWorkspace?.id == target.workspaceID else {
+                throw WorkspaceProjectImportError.unauthorized
+            }
+            var state = center.currentWorkspace?.inspectorState ?? InspectorState()
+            state.selectedRelativePath = path
+            state.isExpanded = true
+            await center.updateInspectorState(state)
+            router.showInspector(.workspaceFiles)
+            dismiss()
+        } catch {
+            errorMessage = copy("revealFailed",
+                                "The file was added, but the file list couldn't be opened.",
+                                "文件已添加，但无法打开文件列表。")
+        }
+    }
+
+    private func copy(_ suffix: String, _ en: String, _ zh: String) -> String {
+        ChatBilingualCatalog.localized(
+            key: "chat.run_output_file_view.add_to_project.\(suffix)", en: en, zh: zh)
+    }
+
+    private static func message(for error: WorkspaceProjectImportError) -> String {
+        func text(_ suffix: String, _ en: String, _ zh: String) -> String {
+            ChatBilingualCatalog.localized(
+                key: "chat.run_output_file_view.add_to_project.\(suffix)", en: en, zh: zh)
+        }
+        switch error {
+        case .temporaryUnavailable:
+            return text("error.temporary",
+                        "Files from temporary chats can't be added to a project.",
+                        "临时会话中的文件无法加入项目。")
+        case .noLocalProject:
+            return text("error.noProject",
+                        "This chat isn't linked to a local project. Choose a local project in the composer first.",
+                        "当前会话未关联本地项目。请先在输入框选择本地项目。")
+        case .unauthorized:
+            return text("error.unauthorized",
+                        "This file belongs to another task, or the current chat has changed.",
+                        "该文件属于其他任务，或当前会话已切换。")
+        case .invalidFileName:
+            return text("error.invalidName",
+                        "Enter a valid file name.",
+                        "请输入有效的文件名。")
+        case .invalidSubdirectory:
+            return text("error.invalidFolder",
+                        "That folder isn't a writable local project directory.",
+                        "所选目录不是可写的本地项目目录。")
+        case .destinationExists:
+            return text("error.exists",
+                        "A file with this name already exists. Nothing was overwritten.",
+                        "目标位置已存在同名文件，未覆盖原文件。")
+        case .snapshotUnavailable:
+            return text("error.changed",
+                        "The saved file is missing or has changed. Generate it again.",
+                        "已保存的文件缺失或已更改，请重新生成。")
+        case .emptyOrOversized:
+            return text("error.size",
+                        "This file is empty or exceeds the supported size.",
+                        "文件为空或超出支持的大小。")
+        case .failed:
+            return text("error.failed",
+                        "Couldn't add the file to the project. Try again.",
+                        "无法将文件加入项目，请重试。")
+        }
+    }
 }
 #endif
 #endif

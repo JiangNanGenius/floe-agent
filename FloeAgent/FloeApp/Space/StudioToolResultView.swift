@@ -3,33 +3,187 @@
 import Foundation
 import SwiftUI
 import FloeCore
+import FloeModels
+import FloePersistence
 
-/// A returned identifier can navigate to an original; it cannot execute a
-/// task or mint the assistant's document-access binding.
+/// Summary IDs are navigation hints. The task's native authority and the
+/// user's chosen workspace are both required before offering file actions.
 struct StudioToolResultView: View {
     let toolName: String
     let summary: String
-    private var result: (id: UUID, title: String?)? {
-        guard let bytes = summary.data(using: .utf8), bytes.count <= 100 * 1_024,
-              let object = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any] else { return nil }
-        let record = object["record"] as? [String: Any]
-        guard let raw = (object["projectID"] ?? record?["id"]) as? String,
-              raw.count == 36, let id = UUID(uuidString: raw) else { return nil }
-        return (id, object["title"] as? String ?? record?["title"] as? String)
+    var outputContext: RunOutputReceiptContext? = nil
+    @EnvironmentObject private var environment: AppEnvironment
+    @State private var work: PersonalContentRecord?
+    @State private var origin: WorkspaceProfessionalProject.Origin?
+    @State private var destinations: [WorkspaceRecord] = []
+    @State private var route: Route?
+    @State private var error: String?
+    @State private var busy = false
+    @State private var delivery: StudioDelivery.Outcome?
+    @State private var exported: URL?
+
+    private struct Route: Identifiable {
+        let id = UUID()
+        var work: PersonalContentRecord?
+        var center: WorkspaceCenter?
+        var path: String?
+        var file: URL?
     }
+    private struct Result: Decodable {
+        struct Record: Decodable { let id: UUID; let title: String? }
+        let record: Record?
+        let projectID: UUID?
+        let title: String?
+        let changeFocus: StudioChangeFocus?
+        let delivery: StudioDelivery.Outcome?
+        var id: UUID? { projectID ?? record?.id }
+    }
+    private var result: Result? {
+        guard summary.utf8.count <= 100 * 1024 else { return nil }
+        return try? JSONDecoder().decode(Result.self, from: Data(summary.utf8))
+    }
+    private func t(_ zh: String, _ en: String) -> String { IDELanguageRunText.t(zh, en) }
+
     var body: some View {
-        if let result {
-            HStack {
-                Label(result.title ?? IDELanguageRunText.t("作品", "Work"), systemImage: "doc")
-                    .lineLimit(1)
-                Spacer()
-                Link(destination: FloeAppEntryRoute.work(result.id).url) {
-                    Label(IDELanguageRunText.t("打开作品", "Open work"), systemImage: "arrow.up.forward.app")
+        if let result, let id = result.id {
+            VStack(alignment: .leading, spacing: 6) {
+                Label(work?.title ?? result.title ?? result.record?.title ?? t("作品", "Work"),
+                      systemImage: work?.kind.systemImage ?? "doc").lineLimit(2)
+                if let state = delivery ?? result.delivery {
+                    Text(state.title).font(.caption).foregroundStyle(.secondary)
                 }
-                .buttonStyle(.bordered)
-                .accessibilityIdentifier("studio.result.open")
+                if let focus = result.changeFocus { Text(focus.summaryText).font(.caption).lineLimit(3) }
+                HStack(spacing: 8) {
+                    if let work, work.kind != .meeting && work.kind != .game {
+                        Button(result.changeFocus == nil ? t("继续编辑", "Continue editing") : t("查看修改", "View changes")) {
+                            route = Route(work: work)
+                        }.accessibilityIdentifier("studio.result.open")
+                        if let origin {
+                            Button(t("打开工程", "Open project")) { open(origin) }
+                                .accessibilityIdentifier("studio.result.ide")
+                        }
+                        Menu {
+                            if origin == nil { destinationMenu(work, copy: false) }
+                            destinationMenu(work, copy: true)
+                            Button(t("导出工程", "Export project"), systemImage: "square.and.arrow.up") {
+                                perform { try await export(work) }
+                            }
+                        } label: {
+                            Label(t("更多操作", "More actions"), systemImage: "ellipsis.circle").labelStyle(.iconOnly)
+                                .frame(minWidth: 44, minHeight: 44)
+                        }.accessibilityIdentifier("studio.result.actions")
+                    } else {
+                        Link(destination: FloeAppEntryRoute.work(id).url) {
+                            Label(t("打开作品", "Open work"), systemImage: "arrow.up.forward.app")
+                        }.accessibilityIdentifier("studio.result.open")
+                    }
+                    if busy { ProgressView() }
+                }.buttonStyle(.bordered).disabled(busy)
+                if let error { Text(error).font(.caption).foregroundStyle(.secondary) }
             }
             .font(.subheadline)
+            .task(id: outputContext) { await load(id) }
+            .fullScreenCover(item: $route, onDismiss: {
+                if let exported { try? FileManager.default.removeItem(at: exported.deletingLastPathComponent()) }
+                exported = nil
+                Task { delivery = await environment.studioDelivery.flush(id); await load(id) }
+            }) { item in
+                if let center = item.center, let path = item.path {
+                    WorkspaceIDEView(initialRelativePath: path, center: center)
+                } else if let record = item.work {
+                    PersonalContentEditor(record: record, changeFocus: result.changeFocus)
+                        .interactiveDismissDisabled()
+                } else if let file = item.file {
+                    StudioProjectShare(url: file)
+                }
+            }
+        }
+    }
+
+    private func load(_ id: UUID) async {
+        work = nil
+        guard let context = outputContext, context.toolName == toolName,
+              let run = try? await environment.runStore.run(id: context.runID),
+              context.conversationID == nil || context.conversationID == run.conversationID,
+              (try? await environment.studioCoordinator.access.get().canAccess(
+                conversationID: run.conversationID, projectID: id, editing: true)) == true,
+              let record = try? await PersonalContentService.shared.library().resolve(id).record else { return }
+        let all = (try? await SQLiteWorkspaceStore(database: environment.database).workspaces()) ?? []
+        guard !Task.isCancelled else { return }
+        destinations = all.filter { $0.kind == .project && $0.activeTarget == .local }
+        origin = WorkspaceProfessionalProject.origin(id).flatMap { candidate in
+            destinations.contains { $0.id == candidate.workspaceID } ? candidate : nil
+        }
+        work = record
+    }
+
+    @ViewBuilder private func destinationMenu(_ work: PersonalContentRecord, copy: Bool) -> some View {
+        Menu(copy ? t("另存副本", "Save a copy") : t("加入项目", "Add to project")) {
+            if destinations.isEmpty {
+                Text(t("请先在项目菜单添加本地文件夹", "Add a local folder in Projects first"))
+            }
+            ForEach(destinations) { owner in
+                Button(owner.name) {
+                    perform {
+                        let center = try await workspace(owner.id)
+                        let scope = try WorkspaceFileActionScope(center: center)
+                        let record = try await PersonalContentService.shared.library().resolve(work.id).record
+                        let name = copy ? record.title + "-" + UUID().uuidString.prefix(6) : record.title
+                        let path = try await WorkspaceProfessionalProject.create(record, name: name, parent: "",
+                            scope: scope, center: center, bindOriginal: !copy)
+                        origin = WorkspaceProfessionalProject.origin(record.id)
+                        route = Route(center: center, path: path)
+                    }
+                }
+            }
+        }
+    }
+
+    private func perform(_ action: @escaping @MainActor () async throws -> Void) {
+        guard !busy else { return }
+        error = nil; busy = true
+        Task {
+            defer { busy = false }
+            do { try await action() }
+            catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private func workspace(_ id: UUID) async throws -> WorkspaceCenter {
+        let center = WorkspaceCenter(environment: environment, publishesSharedState: false)
+        try await center.openWorkspace(id: id)
+        guard center.currentWorkspace?.id == id, center.currentWorkspace?.kind == .project,
+              center.currentWorkspace?.activeTarget == .local else { throw StudioDeliveryError.unavailable }
+        return center
+    }
+
+    private func open(_ target: WorkspaceProfessionalProject.Origin) {
+        perform {
+            let center = try await workspace(target.workspaceID)
+            guard let work, let live = WorkspaceProfessionalProject.origin(work.id),
+                  live.workspaceID == target.workspaceID else { throw StudioDeliveryError.unavailable }
+            route = Route(center: center, path: live.path)
+        }
+    }
+
+    private func export(_ record: PersonalContentRecord) async throws {
+        let folder = try PortableWorkArchive.staging()
+        do {
+            let format = ProfessionalFormat.output(record.kind)
+            let name = try WorkspaceProfessionalProject.destination(name: record.title, parent: "", format: format)
+            let file = folder.appendingPathComponent(name)
+            if format == .portable {
+                _ = try await PortableWorkOriginal.export(record, sourceID: record.id, target: file)
+            } else {
+                let snapshot = try await PersonalContentService.shared.projectSnapshot(record)
+                try await personalPreviewOffMain { try snapshot.data.write(to: file, options: .withoutOverwriting) }
+            }
+            try Task.checkCancellation()
+            exported = file
+            route = Route(file: file)
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            throw error
         }
     }
     static func title(for name: String) -> String {

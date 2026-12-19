@@ -152,6 +152,13 @@ struct ToolCallCardView: View {
         return ToolCallDisclosurePolicy.isExpanded(status: status, manualChoice: choice)
     }
 
+    /// Only a completed, outcome-certain call may offer adding its sealed
+    /// output files to the current local project. Pending, failed and
+    /// uncertain calls never expose that write entry point.
+    var allowsOutputProjectImport: Bool {
+        ["ok", "completed", "succeeded"].contains(status) && !outcomeUnknown
+    }
+
     func toggleDetails() {
         guard hasDetail else { return }
         let expanded = !isExpanded
@@ -175,7 +182,7 @@ struct ToolCallCardView: View {
                 ToolboxMapResultCard(result: mapResult, conversationID: outputContext?.conversationID)
             }
             if name.hasPrefix("studio."), ["ok", "success", "succeeded"].contains(status), let resultSummary {
-                StudioToolResultView(toolName: name, summary: resultSummary)
+                StudioToolResultView(toolName: name, summary: resultSummary, outputContext: outputContext)
             }
             #endif
             if !imageArtifacts.isEmpty {
@@ -205,7 +212,8 @@ struct ToolCallCardView: View {
                 #endif
             }
             if let outputContext, !outputFiles.isEmpty {
-                RunOutputFilesCard(receipts: outputFiles, context: outputContext)
+                RunOutputFilesCard(receipts: outputFiles, context: outputContext,
+                                   allowsProjectImport: allowsOutputProjectImport)
             }
             if isExpanded {
                 Divider()

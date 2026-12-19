@@ -21,6 +21,9 @@ import CryptoKit
     private var activeSave: Task<Bool, Never>?
     private var editRevision = 0
     private var attachedToEditor = false
+    private var assistantUndo: AssistantEditCheckpoint?
+    private var assistantRedo: AssistantEditCheckpoint?
+    private var restoringAssistantEdit = false
     private nonisolated static let maximumBytes = 4 * 1_024 * 1_024
     private nonisolated static let maximumHistoryEntries = 50
     nonisolated static let textExtensions: Set<String> = ["md", "markdown", "txt", "json", "csv", "yaml", "yml"]
@@ -87,7 +90,7 @@ import CryptoKit
         }
         if let active = document.activeSave, !(await active.value) { throw PersonalContentError.changedDocument }
         try checkCancellation()
-        guard !document.isClosing, !document.isClosed, sessions[url] === document,
+        guard !document.isClosing, !document.isClosed, !document.restoringAssistantEdit, sessions[url] === document,
               document.activeSave == nil, digest(Data(document.text.utf8)) == expectedRevision else {
             throw PersonalContentError.changedDocument
         }
@@ -96,6 +99,11 @@ import CryptoKit
         guard next.utf8.count <= maximumBytes else { throw PersonalContentError.invalidProject }
         let diff = StudioTextDiff.preview(before: prior, after: next)
         if diff.isEmpty { return diff }
+        // Capture the exact live buffer before the edit. Disk history only
+        // holds the last saved bytes, which can predate unsaved manual typing.
+        let checkpoint = AssistantEditCheckpoint(
+            before: prior, after: next,
+            beforeRevision: digest(Data(prior.utf8)), afterRevision: digest(Data(next.utf8)), diff: diff)
         document.pending?.cancel()
         document.pending = nil
         document.text = next
@@ -104,15 +112,20 @@ import CryptoKit
         guard await document.save() else {
             // Restore the original live draft if the CAS failed. Never roll
             // back newer typing or an already committed original.
-            if stamp == document.editRevision, document.revision != digest(Data(next.utf8)) {
+            if stamp == document.editRevision, document.revision != checkpoint.afterRevision {
                 document.text = prior
                 document.editRevision += 1
             }
             throw PersonalContentError.changedDocument
         }
+        // Typing that arrived during the save owns the buffer now; never
+        // publish an undo receipt that could revert that newer input.
+        guard !document.isClosed, !document.isClosing, stamp == document.editRevision, document.text == next else { return diff }
+        document.assistantUndo = checkpoint
+        document.assistantRedo = nil
         document.lastEditReceipt = StudioTextEditReceipt(
             projectID: projectID, action: append ? "append" : "replace",
-            baseRevision: expectedRevision, revision: document.revision,
+            baseRevision: checkpoint.beforeRevision, revision: checkpoint.afterRevision,
             diff: diff, canUndo: true, outline: document.outline)
         return diff
     }
@@ -121,10 +134,88 @@ import CryptoKit
         guard !isClosed, !isClosing, !value.utf8.elementsEqual(text.utf8) else { return }
         text = value; editRevision += 1
         lastEditReceipt = nil
+        assistantUndo = nil
+        assistantRedo = nil
         pending?.cancel()
         pending = Task { [self] in
             do { try await Task.sleep(for: .milliseconds(700)); try Task.checkCancellation(); _ = await save() }
             catch {}
+        }
+    }
+
+    var canUndoAssistantEdit: Bool { assistantUndo != nil && !isClosed && !isClosing }
+    var canRedoAssistantEdit: Bool { assistantRedo != nil && !isClosed && !isClosing }
+
+    /// Undoes the latest assistant edit back to the exact live text that
+    /// preceded it (including manual edits still inside the autosave window).
+    @discardableResult
+    func undoAssistantEdit(expectedRevision: String) async throws -> StudioTextEditReceipt {
+        if let activeSave, !(await activeSave.value) { throw PersonalContentError.changedDocument }
+        guard !isClosed, !isClosing, !restoringAssistantEdit,
+              let checkpoint = assistantUndo, checkpoint.afterRevision == expectedRevision else {
+            throw AssistantEditSupersededError()
+        }
+        return try await restoreAssistantCheckpoint(checkpoint, undoing: true)
+    }
+
+    /// Redoes an undone assistant edit only while the live buffer still
+    /// matches the exact post-undo text.
+    @discardableResult
+    func redoAssistantEdit(expectedRevision: String) async throws -> StudioTextEditReceipt {
+        if let activeSave, !(await activeSave.value) { throw PersonalContentError.changedDocument }
+        guard !isClosed, !isClosing, !restoringAssistantEdit,
+              let checkpoint = assistantRedo, checkpoint.beforeRevision == expectedRevision else {
+            throw AssistantEditSupersededError()
+        }
+        return try await restoreAssistantCheckpoint(checkpoint, undoing: false)
+    }
+
+    private func restoreAssistantCheckpoint(_ checkpoint: AssistantEditCheckpoint, undoing: Bool) async throws -> StudioTextEditReceipt {
+        guard !isClosed, !isClosing, !restoringAssistantEdit else { throw PersonalContentError.changedDocument }
+        let source = undoing ? checkpoint.after : checkpoint.before
+        let target = undoing ? checkpoint.before : checkpoint.after
+        let sourceRevision = undoing ? checkpoint.afterRevision : checkpoint.beforeRevision
+        let targetRevision = undoing ? checkpoint.beforeRevision : checkpoint.afterRevision
+        guard text == source, Self.digest(Data(text.utf8)) == sourceRevision else {
+            throw AssistantEditSupersededError()
+        }
+        restoringAssistantEdit = true
+        defer { restoringAssistantEdit = false }
+        pending?.cancel(); pending = nil
+        text = target
+        editRevision += 1
+        let stamp = editRevision
+        guard await save() else {
+            if stamp == editRevision, revision != targetRevision {
+                text = source
+                editRevision += 1
+            }
+            throw PersonalContentError.changedDocument
+        }
+        let receipt = StudioTextEditReceipt(
+            projectID: projectID, action: undoing ? "undoAssistantEdit" : "redoAssistantEdit",
+            baseRevision: sourceRevision, revision: targetRevision,
+            diff: undoing ? StudioTextDiff.preview(before: checkpoint.after, after: checkpoint.before) : checkpoint.diff,
+            canUndo: !undoing, outline: outline)
+        guard !isClosed, !isClosing, stamp == editRevision, text == target else { return receipt }
+        assistantUndo = undoing ? nil : checkpoint
+        assistantRedo = undoing ? checkpoint : nil
+        lastEditReceipt = receipt
+        return receipt
+    }
+
+    private struct AssistantEditCheckpoint: Equatable, Sendable {
+        let before: String
+        let after: String
+        let beforeRevision: String
+        let afterRevision: String
+        let diff: StudioTextDiffPreview
+    }
+
+    private struct AssistantEditSupersededError: LocalizedError {
+        var errorDescription: String? {
+            IDELanguageRunText.t("助手修改后内容已继续编辑，已保留当前输入，未执行撤销或重做。",
+                                 "The text changed after the assistant edit. Current input was kept and nothing was undone or redone.")
         }
     }
     /// Old views retain a closed value but cannot write back to a moved root.
@@ -143,6 +234,9 @@ import CryptoKit
         if let activeSave, await activeSave.value == false { return false }
         guard await save() else { return false }
         isClosed = true
+        assistantUndo = nil
+        assistantRedo = nil
+        lastEditReceipt = nil
         if Self.sessions[url] === self { Self.sessions.removeValue(forKey: url) }
         return true
     }
@@ -302,10 +396,16 @@ import CryptoKit
 
     @discardableResult
     func restoreHistory(entryID: UUID? = nil, expectedRevision: String) async throws -> StudioTextEditReceipt {
-        guard !isClosed, !isClosing else { throw PersonalContentError.changedDocument }
+        guard !isClosed, !isClosing, !restoringAssistantEdit else { throw PersonalContentError.changedDocument }
         if let activeSave, !(await activeSave.value) { throw PersonalContentError.changedDocument }
+        // Undoing the latest assistant edit restores its exact pre-edit live
+        // buffer rather than the older on-disk snapshot.
+        if entryID == nil, let checkpoint = assistantUndo, checkpoint.afterRevision == expectedRevision,
+           text == checkpoint.after {
+            return try await restoreAssistantCheckpoint(checkpoint, undoing: true)
+        }
         pending?.cancel(); pending = nil
-        guard !isClosing, !isClosed, activeSave == nil,
+        guard !isClosing, !isClosed, activeSave == nil, !restoringAssistantEdit,
               Self.digest(Data(text.utf8)) == expectedRevision else { throw PersonalContentError.changedDocument }
         let file = url, live = text
         let found = try await Task.detached(priority: .userInitiated) { () -> (entry: StudioTextHistoryEntry, text: String)? in
@@ -335,7 +435,11 @@ import CryptoKit
             projectID: projectID, action: "restoreHistory",
             baseRevision: expectedRevision, revision: revision,
             diff: diff, canUndo: true, outline: outline)
-        lastEditReceipt = receipt
+        if stamp == editRevision, text == found.text {
+            assistantUndo = nil
+            assistantRedo = nil
+            lastEditReceipt = receipt
+        }
         return receipt
     }
 
@@ -362,6 +466,7 @@ struct PersonalTextDocumentView: View {
     @State private var showingLastDiff = false
     @State private var showingPendingDiff = false
     @State private var undoing = false
+    @State private var actionError: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -409,9 +514,11 @@ struct PersonalTextDocumentView: View {
             }
             if let receipt = document.lastEditReceipt {
                 HStack(spacing: 8) {
-                    Label(IDELanguageRunText.t("已更新 +\(receipt.diff.addedLines) / −\(receipt.diff.removedLines) 行",
-                                               "Updated +\(receipt.diff.addedLines) / −\(receipt.diff.removedLines) lines"),
-                          systemImage: "doc.text.magnifyingglass")
+                    Label(receipt.action == "undoAssistantEdit"
+                          ? IDELanguageRunText.t("已撤销助手修改", "Assistant edit undone")
+                          : IDELanguageRunText.t("已更新 +\(receipt.diff.addedLines) / −\(receipt.diff.removedLines) 行",
+                                                 "Updated +\(receipt.diff.addedLines) / −\(receipt.diff.removedLines) lines"),
+                          systemImage: receipt.action == "undoAssistantEdit" ? "arrow.uturn.backward" : "doc.text.magnifyingglass")
                         .font(.callout).lineLimit(1)
                     Spacer(minLength: 4)
                     Button(IDELanguageRunText.t("查看差异", "Review diff")) { showingLastDiff = true }
@@ -421,12 +528,31 @@ struct PersonalTextDocumentView: View {
                             Task {
                                 guard !undoing else { return }
                                 undoing = true; defer { undoing = false }
-                                _ = try? await document.restoreHistory(entryID: nil, expectedRevision: receipt.revision)
+                                do {
+                                    if receipt.action == "restoreHistory" {
+                                        _ = try await document.restoreHistory(entryID: nil, expectedRevision: receipt.revision)
+                                    } else {
+                                        _ = try await document.undoAssistantEdit(expectedRevision: receipt.revision)
+                                    }
+                                } catch { actionError = error.localizedDescription }
                             }
                         }
                         .disabled(undoing || document.saving)
                         .frame(minHeight: 44)
                         .accessibilityIdentifier("space.document.undoAssistant")
+                    }
+                    if document.canRedoAssistantEdit {
+                        Button(IDELanguageRunText.t("重做", "Redo"), systemImage: "arrow.uturn.forward") {
+                            Task {
+                                guard !undoing else { return }
+                                undoing = true; defer { undoing = false }
+                                do { _ = try await document.redoAssistantEdit(expectedRevision: receipt.revision) }
+                                catch { actionError = error.localizedDescription }
+                            }
+                        }
+                        .disabled(undoing || document.saving)
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("space.document.redoAssistant")
                     }
                 }
                 .padding(.horizontal, 12).background(.bar)
@@ -442,7 +568,12 @@ struct PersonalTextDocumentView: View {
             if let error = document.diagnostic {
                 DisclosureGroup(IDELanguageRunText.t("尚未保存，查看详情", "Not saved. View details")) { Text(error).font(.caption) }.padding()
             }
-        }.background(Color(uiColor: .systemBackground))
+        }
+        .background(Color(uiColor: .systemBackground))
+        .alert(IDELanguageRunText.t("无法撤销或重做", "Couldn’t undo or redo"),
+               isPresented: .init(get: { actionError != nil }, set: { if !$0 { actionError = nil } })) {
+            Button(IDELanguageRunText.t("好", "OK")) { actionError = nil }
+        } message: { Text(actionError ?? "") }
     }
 
     private var outlinePopover: some View {

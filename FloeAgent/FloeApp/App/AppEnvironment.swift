@@ -71,6 +71,7 @@ final class DurationAdvisoryRelay: @unchecked Sendable {
 /// tests and previews can substitute in-memory doubles.
 @MainActor
 final class AppEnvironment: ObservableObject {
+    lazy var studioDelivery = StudioDelivery(environment: self)
     lazy var studioCoordinator = StudioCoordinator(environment: self)
     /// One App-owned game workspace/execution registry shared by Space UI and
     /// its assistant tools. It creates no second file tree, IDE or Git layer.
@@ -3165,6 +3166,7 @@ final class AppEnvironment: ObservableObject {
             await configurationSync.setCredentialStore(credentialStore)
             await credentialVault.drainDeletionQueue()
             _ = await workspaceCenter.retryPendingLocalCleanup()
+            studioDelivery.resume()
             // Native, fixed-domain upgrade residue maintenance. This launches
             // a cancellable utility service task and does not block bootstrap.
             FloePlatformServices.shared.startAutomaticLinuxImageResidueCleanup()

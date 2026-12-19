@@ -34,12 +34,28 @@ private struct ElectronicsExportPreviewRoute: Identifiable {
     var phase: Phase
 }
 
+enum StudioElectronicsFocusResolution: Equatable {
+    case focus(EDAFocusRequest)
+    case deleted
+    case mismatch
+    case summaryOnly
+}
+
+private struct ElectronicsFocusNotice: Identifiable, Equatable {
+    let id = UUID()
+    var text: String
+    var isDeletion: Bool
+}
+
 /// The existing electronics session remains the only editing/saving owner.
 /// The outer personal editor continues to own its assistant and close flow.
 @MainActor struct ElectronicsEditorSurface: View {
     let session: ElectronicsProjectSession
+    var changeFocus: StudioChangeFocus? = nil
     @EnvironmentObject private var environment: AppEnvironment
     @State private var showingLibraryUpdates = false
+    @State private var focusNotice: ElectronicsFocusNotice?
+    @State private var appliedFocusID: String?
     private struct LibraryRoute: Identifiable {
         let controller: EDRemoteLibraryController
         var id: ObjectIdentifier { ObjectIdentifier(controller) }
@@ -74,10 +90,26 @@ private struct ElectronicsExportPreviewRoute: Identifiable {
                 .background(.yellow.opacity(0.12))
                 .accessibilityIdentifier("electronics.listingError")
             }
+            if let focusNotice {
+                focusBanner(focusNotice)
+            }
             EDWorkbenchView(session: session.workbench, onExportPreview: { file, revision in
                 requestPreview(file, revision: revision)
             }, onLibraryUpdates: { showingLibraryUpdates = true },
                onRemoteLibrary: { presentRemoteLibrary() })
+        }
+        .task(id: "\(session.id.uuidString):\(changeFocus?.id ?? "")") {
+            applyStudioFocus()
+        }
+        .onChange(of: session.workbench.revision) { _, _ in
+            // A later edit may delete the highlighted object. Update the hint
+            // without ever stealing the user's current viewport or selection.
+            guard let changeFocus, appliedFocusID == changeFocus.id, focusNotice?.isDeletion == false else { return }
+            if case .deleted = Self.resolveStudioFocus(changeFocus, projectID: session.id, in: session.workbench.project) {
+                focusNotice = ElectronicsFocusNotice(
+                    text: StudioChangeFocus.deletedRefreshText(chinese: IDELanguageRunText.isChinese),
+                    isDeletion: true)
+            }
         }
         .sheet(item: $libraryRoute) { route in
             EDRemoteLibrarySheet(controller: route.controller) { [source = session] reference in
@@ -104,6 +136,213 @@ private struct ElectronicsExportPreviewRoute: Identifiable {
                 .id(route.id)
                 .onDisappear { cancelPreview(ifGeneration: route.id) }
         }
+    }
+
+    @ViewBuilder private func focusBanner(_ notice: ElectronicsFocusNotice) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: notice.isDeletion ? "info.circle" : "scope")
+                .foregroundStyle(notice.isDeletion ? Color.secondary : Color.accentColor)
+            Text(notice.text).font(.caption).lineLimit(2)
+            Spacer(minLength: 4)
+            if notice.isDeletion {
+                Button(IDELanguageRunText.t("刷新", "Refresh")) { refreshFocus() }
+                    .font(.caption).buttonStyle(.borderless)
+                    .accessibilityIdentifier("electronics.changeFocus.refresh")
+            }
+            Button { focusNotice = nil } label: {
+                Image(systemName: "xmark").frame(width: 28, height: 28)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(IDELanguageRunText.t("关闭提示", "Dismiss"))
+        }
+        .padding(.horizontal, 10).padding(.vertical, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(notice.isDeletion ? Color.yellow.opacity(0.12) : Color.accentColor.opacity(0.10))
+        .accessibilityIdentifier("electronics.changeFocus.banner")
+    }
+
+    private func applyStudioFocus() {
+        appliedFocusID = changeFocus?.id
+        guard let changeFocus, changeFocus.matches(projectID: session.id),
+              !session.workbench.isClosed else { focusNotice = nil; return }
+        switch Self.resolveStudioFocus(changeFocus, projectID: session.id, in: session.workbench.project) {
+        case .focus(let request):
+            session.workbench.requestFocus(request)
+            focusNotice = ElectronicsFocusNotice(text: changeFocus.summaryText, isDeletion: false)
+        case .deleted:
+            focusNotice = ElectronicsFocusNotice(
+                text: StudioChangeFocus.deletedRefreshText(chinese: IDELanguageRunText.isChinese),
+                isDeletion: true)
+        case .summaryOnly:
+            focusNotice = ElectronicsFocusNotice(text: changeFocus.summaryText, isDeletion: false)
+        case .mismatch:
+            focusNotice = nil
+        }
+    }
+
+    private func refreshFocus() {
+        let workbench = session.workbench
+        Task { @MainActor in
+            if !workbench.isDirty, !workbench.isClosed {
+                try? await workbench.refresh(discardChanges: false)
+            }
+            guard !workbench.isClosed else { return }
+            applyStudioFocus()
+        }
+    }
+
+    /// Read-only live resolution. Exact placed IDs win; a logical component
+    /// rebind may only re-resolve on the same board/sheet, never to a stranger.
+    static func resolveStudioFocus(_ focus: StudioChangeFocus, projectID: UUID,
+                                   in project: EDAProject) -> StudioElectronicsFocusResolution {
+        guard focus.projectID == projectID, project.id == projectID else { return .mismatch }
+        guard !focus.targets.isEmpty else { return focus.deletedCount > 0 ? .deleted : .summaryOnly }
+        for target in focus.targets {
+            if let request = makeFocusRequest(for: target, in: project) { return .focus(request) }
+        }
+        return .deleted
+    }
+
+    private static func makeFocusRequest(for target: StudioChangeFocus.Target,
+                                         in project: EDAProject) -> EDAFocusRequest? {
+        func boardRequest(_ board: EDABoard, ids: Set<UUID>, bounds: EDAViewBounds?) -> EDAFocusRequest {
+            let box = bounds ?? viewBounds(points: [board.outline.first ?? .zero], minimumHalfExtent: 20)
+            return EDAFocusRequest(context: .board(boardID: board.id), positionMillimetres: box.center,
+                                   objectIDs: ids, fitBounds: box)
+        }
+        func sheetRequest(_ sheet: EDASheet, ids: Set<UUID>, bounds: EDAViewBounds?) -> EDAFocusRequest {
+            let points = sheet.symbols.compactMap(\.position) + sheet.wires.flatMap(\.points)
+                + sheet.labels.compactMap(\.position)
+            let box = bounds ?? viewBounds(points: points, minimumHalfExtent: 15)
+            return EDAFocusRequest(context: .schematic(sheetID: sheet.id), positionMillimetres: box.center,
+                                   objectIDs: ids, fitBounds: box)
+        }
+        func footprintBox(_ fp: EDAFootprint, in project: EDAProject) -> EDAViewBounds {
+            var points = [fp.position]
+            if let def = project.footprints.first(where: { $0.id == fp.definitionID }) {
+                for pad in def.pads {
+                    let center = fp.point(pad.position)
+                    points.append(center)
+                    points.append(fp.point(pad.position + EDAPoint(pad.size.x * 0.5, pad.size.y * 0.5)))
+                }
+            }
+            return viewBounds(points: points, minimumHalfExtent: 5)
+        }
+
+        switch target.role {
+        case .footprint:
+            if let board = project.boards.first(where: { $0.id == target.containerID }),
+               let fp = board.footprints.first(where: { $0.id == target.id }) {
+                return boardRequest(board, ids: [fp.id], bounds: footprintBox(fp, in: project))
+            }
+            if let componentID = target.componentID,
+               let board = project.boards.first(where: { $0.id == target.containerID }),
+               !board.footprints.isEmpty {
+                let matches = board.footprints.filter { $0.componentID == componentID }
+                if let first = matches.first {
+                    return boardRequest(board, ids: Set(matches.map(\.id)), bounds: footprintBox(first, in: project))
+                }
+            }
+            return nil
+        case .component:
+            let componentID = target.componentID ?? target.id
+            let boards = target.containerID.flatMap { id in project.boards.filter { $0.id == id } } ?? project.boards
+            for board in boards {
+                let matches = board.footprints.filter { $0.componentID == componentID }
+                if let first = matches.first {
+                    return boardRequest(board, ids: Set(matches.map(\.id)), bounds: footprintBox(first, in: project))
+                }
+            }
+            if let sheet = project.sheets.first(where: { $0.id == target.containerID }) {
+                let matches = sheet.symbols.filter { $0.componentID == componentID }
+                if let first = matches.first {
+                    return sheetRequest(sheet, ids: Set(matches.map(\.id)),
+                                        bounds: viewBounds(points: [first.position], minimumHalfExtent: 5))
+                }
+            }
+            return nil
+        case .pad:
+            guard let board = project.boards.first(where: { $0.id == target.containerID }) else { return nil }
+            let linked = Set(target.linkedIDs)
+            let matches = board.footprints.filter {
+                linked.contains($0.id) || ($0.componentID != nil && $0.componentID == target.componentID)
+            }
+            guard let first = matches.first else { return nil }
+            return boardRequest(board, ids: Set(matches.map(\.id)), bounds: footprintBox(first, in: project))
+        case .track:
+            guard let board = project.boards.first(where: { $0.id == target.containerID }),
+                  let item = board.tracks.first(where: { $0.id == target.id }) else { return nil }
+            return boardRequest(board, ids: [item.id],
+                                bounds: viewBounds(points: item.points, minimumHalfExtent: max(2, item.width)))
+        case .via:
+            guard let board = project.boards.first(where: { $0.id == target.containerID }),
+                  let item = board.vias.first(where: { $0.id == target.id }) else { return nil }
+            return boardRequest(board, ids: [item.id],
+                                bounds: viewBounds(points: [item.position], minimumHalfExtent: max(2, item.diameter)))
+        case .zone:
+            guard let board = project.boards.first(where: { $0.id == target.containerID }),
+                  let item = board.zones.first(where: { $0.id == target.id }) else { return nil }
+            return boardRequest(board, ids: [item.id], bounds: viewBounds(points: item.outline, minimumHalfExtent: 3))
+        case .keepout:
+            guard let board = project.boards.first(where: { $0.id == target.containerID }),
+                  let item = board.keepouts.first(where: { $0.id == target.id }) else { return nil }
+            return boardRequest(board, ids: [item.id], bounds: viewBounds(points: item.outline, minimumHalfExtent: 3))
+        case .hole:
+            guard let board = project.boards.first(where: { $0.id == target.containerID }),
+                  let item = board.holes.first(where: { $0.id == target.id }) else { return nil }
+            return boardRequest(board, ids: [item.id],
+                                bounds: viewBounds(points: [item.position], minimumHalfExtent: max(2, item.diameter)))
+        case .board:
+            guard let board = project.boards.first(where: { $0.id == target.id }) else { return nil }
+            return boardRequest(board, ids: [], bounds: viewBounds(points: board.outline, minimumHalfExtent: 10))
+        case .symbol, .pin:
+            guard let sheet = project.sheets.first(where: { $0.id == target.containerID }) else { return nil }
+            let direct = sheet.symbols.filter { $0.id == target.id || target.linkedIDs.contains($0.id) }
+            let matches = direct.isEmpty
+                ? sheet.symbols.filter { $0.componentID != nil && $0.componentID == target.componentID }
+                : direct
+            guard let first = matches.first else { return nil }
+            return sheetRequest(sheet, ids: Set(matches.map(\.id)),
+                                bounds: viewBounds(points: [first.position], minimumHalfExtent: 5))
+        case .wire:
+            guard let sheet = project.sheets.first(where: { $0.id == target.containerID }),
+                  let item = sheet.wires.first(where: { $0.id == target.id }) else { return nil }
+            return sheetRequest(sheet, ids: [item.id], bounds: viewBounds(points: item.points, minimumHalfExtent: 4))
+        case .bus:
+            guard let sheet = project.sheets.first(where: { $0.id == target.containerID }),
+                  let item = sheet.buses.first(where: { $0.id == target.id }) else { return nil }
+            return sheetRequest(sheet, ids: [item.id], bounds: viewBounds(points: item.points, minimumHalfExtent: 4))
+        case .label:
+            guard let sheet = project.sheets.first(where: { $0.id == target.containerID }),
+                  let item = sheet.labels.first(where: { $0.id == target.id }) else { return nil }
+            return sheetRequest(sheet, ids: [item.id], bounds: viewBounds(points: [item.position], minimumHalfExtent: 4))
+        case .junction:
+            guard let sheet = project.sheets.first(where: { $0.id == target.containerID }),
+                  let item = (sheet.junctions + sheet.noConnects).first(where: { $0.id == target.id }) else { return nil }
+            return sheetRequest(sheet, ids: [item.id], bounds: viewBounds(points: [item.position], minimumHalfExtent: 3))
+        case .sheet:
+            guard let sheet = project.sheets.first(where: { $0.id == target.id }) else { return nil }
+            return sheetRequest(sheet, ids: [], bounds: nil)
+        default:
+            return nil
+        }
+    }
+
+    private static func viewBounds(points: [EDAPoint], minimumHalfExtent: Double) -> EDAViewBounds {
+        let valid = points.filter(\.isValid)
+        guard let first = valid.first else {
+            return EDAViewBounds(min: EDAPoint(-minimumHalfExtent, -minimumHalfExtent),
+                                 max: EDAPoint(minimumHalfExtent, minimumHalfExtent))
+        }
+        var lo = first, hi = first
+        for point in valid.dropFirst() {
+            lo.x = min(lo.x, point.x); lo.y = min(lo.y, point.y)
+            hi.x = max(hi.x, point.x); hi.y = max(hi.y, point.y)
+        }
+        let center = EDAPoint((lo.x + hi.x) * 0.5, (lo.y + hi.y) * 0.5)
+        let half = EDAPoint(max(minimumHalfExtent, (hi.x - lo.x) * 0.5 + 1),
+                            max(minimumHalfExtent, (hi.y - lo.y) * 0.5 + 1))
+        return EDAViewBounds(min: center - half, max: center + half)
     }
 
     private func presentRemoteLibrary() {

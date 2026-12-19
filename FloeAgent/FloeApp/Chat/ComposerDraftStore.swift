@@ -50,8 +50,15 @@
 //   human content) so the slot stays retryable and no receipt ever proves
 //   something the disk does not hold.
 //
-// Storage is a single JSON document in Application Support. An unreadable
-// document is preserved beside the live file, never deleted. A future
+// Storage is a single JSON document in Application Support. Each draft key,
+// handoff receipt and landing proof decodes independently: one bad key or
+// invalid value is isolated without discarding the other conversations'
+// drafts. Original bytes are preserved beside the live file before any
+// recovery write may replace them — if no backup can be created, `fileURL`
+// is never overwritten. A failed READ is not treated as corruption: it stays
+// retryable (`retryPendingLoad`, also attempted before a flush) and blocks
+// overwriting until the read succeeds or the file is proven absent. A late
+// read merges under newer local input and explicit local deletions. A future
 // consolidation into FloePersistence would move the file, not the contract.
 
 #if canImport(UIKit)
@@ -672,6 +679,17 @@ final class ComposerDraftStore: ObservableObject {
     /// the notice cannot disappear on the first flush before anything new was
     /// actually persisted.
     private var pendingLoadFailure: String?
+    /// Why the on-disk baseline is not yet established. While non-nil, the
+    /// write pipeline MUST NOT overwrite `fileURL`: either its bytes were
+    /// never read (`unreadableRead`) or a corrupt original could not be
+    /// backed up (`unpreservedOriginal`).
+    private var pendingLoadRecovery: PendingLoadRecovery?
+    /// Slots written while the disk baseline was unresolved. Their local
+    /// edits are newer human input and win over a late-arriving disk read.
+    private var locallyWrittenDuringRecovery: Set<UUID> = []
+    /// Slots explicitly cleared while the disk baseline was unresolved. A
+    /// late-arriving disk read must never resurrect them.
+    private var locallyDeletedDuringRecovery: Set<UUID> = []
     /// Highest revision ever issued per conversation. `clear` removes the
     /// entry but keeps this floor, so a stale async writer holding an older
     /// revision is still rejected after the sequence would have restarted.
@@ -685,6 +703,8 @@ final class ComposerDraftStore: ObservableObject {
     private var textRevisions = ComposerDraftTextRevisions()
     private let fileURL: URL
     private let writeQueue: DispatchQueue
+    private let readDataOverride: (@Sendable (URL) throws -> Data)?
+    private let preserveFileOverride: (@Sendable (URL) -> URL?)?
     /// Monotonic revision of the in-memory snapshot, bumped by every
     /// mutation. Snapshots are submitted with it; an older snapshot that is
     /// still queued when a newer one arrives is skipped.
@@ -694,6 +714,20 @@ final class ComposerDraftStore: ObservableObject {
     private var pendingWrite: DispatchWorkItem?
     private var cancellables: [NSObjectProtocol] = []
 
+    /// An unresolved initial load. Neither case may overwrite `fileURL`
+    /// until the read is retried or the original bytes are safely preserved.
+    private enum PendingLoadRecovery: Equatable {
+        /// `fileURL` could not be read (transient I/O, data protection or
+        /// permission). Its bytes were never seen: never quarantine or
+        /// overwrite it; retry the read and merge instead.
+        case unreadableRead(message: String)
+        /// `fileURL` was read but held corrupt entries (or was wholly
+        /// undecodable), and moving/copying it aside failed. Recovered good
+        /// drafts stay editable in memory, but `fileURL` stays untouched
+        /// until a backup succeeds.
+        case unpreservedOriginal(message: String)
+    }
+
     convenience init() {
         let base = FileManager.default.urls(
             for: .applicationSupportDirectory, in: .userDomainMask
@@ -701,8 +735,15 @@ final class ComposerDraftStore: ObservableObject {
         self.init(fileURL: base.appendingPathComponent("drafts.json"))
     }
 
-    init(fileURL: URL, writeQueue: DispatchQueue? = nil) {
+    init(
+        fileURL: URL,
+        writeQueue: DispatchQueue? = nil,
+        readData: (@Sendable (URL) throws -> Data)? = nil,
+        preserveFile: (@Sendable (URL) -> URL?)? = nil
+    ) {
         self.fileURL = fileURL
+        self.readDataOverride = readData
+        self.preserveFileOverride = preserveFile
         // Deliberately no explicit QoS class: an item submitted from the main
         // actor runs at that thread's class. `flushAndWait` PARKS the main
         // thread while it waits for this queue, so a queue pinned to a lower
@@ -720,38 +761,121 @@ final class ComposerDraftStore: ObservableObject {
         var loadedHandoffs: [UUID: ShortcutHandoffReceipt] = [:]
         var loadedLandingProofs: [String: ImportedDraftProof] = [:]
         var loadFailure: String?
-        if FileManager.default.fileExists(atPath: fileURL.path) {
+        var recovery: PendingLoadRecovery?
+        var decodedBaseline: DecodedDraftDocument?
+        var scheduleRecoveredRewrite = false
+        let reader = readData ?? Self.readData(from:)
+        switch Self.readDiskDocument(at: fileURL, readData: reader) {
+        case .absent:
+            break
+        case .unreadable(let error):
+            // A READ failure is not evidence of corruption: never move the
+            // file aside or overwrite it. Keep it retryable instead.
+            let message = Self.readFailureMessage(error)
+            loadFailure = message
+            recovery = .unreadableRead(message: message)
+            FloeLogger(category: .app).error(
+                "composerDraftStoreReadFailed error=\(error.localizedDescription)"
+            )
+        case .read(let data):
             do {
-                let document = try Self.decodeDocument(Self.readData(from: fileURL))
-                loaded = document.drafts
-                loadedHandoffs = document.handoffs
-                loadedLandingProofs = document.landingProofs
+                let decoded = try Self.decodeDocument(data)
+                decodedBaseline = decoded
+                loaded = decoded.drafts
+                loadedHandoffs = decoded.handoffs
+                loadedLandingProofs = decoded.landingProofs
+                if decoded.hasCorruption {
+                    let recoveredAny = !loaded.isEmpty || !loadedHandoffs.isEmpty
+                        || !loadedLandingProofs.isEmpty
+                    switch Self.preserveOriginal(at: fileURL, preserve: preserveFile) {
+                    case .absent:
+                        loadFailure = FloeL10n.l(
+                            "chat.composer_draft_store.the_draft_file_could_not_be",
+                            FloeL10n.l("chat.composer_draft_store.not_kept"),
+                            decoded.corruptionDescription
+                        )
+                        scheduleRecoveredRewrite = recoveredAny
+                    case .preserved(let preserved):
+                        loadFailure = FloeL10n.l(
+                            "chat.composer_draft_store.the_draft_file_could_not_be",
+                            preserved.lastPathComponent,
+                            decoded.corruptionDescription
+                        )
+                        scheduleRecoveredRewrite = recoveredAny
+                    case .unavailable:
+                        // Backup impossible: keep recovered good drafts in
+                        // memory, but never overwrite the original on disk.
+                        let message = Self.unpreservedOriginalMessage(
+                            detail: decoded.corruptionDescription
+                        )
+                        loadFailure = message
+                        recovery = .unpreservedOriginal(message: message)
+                    }
+                    FloeLogger(category: .app).error(
+                        "composerDraftStoreEntriesIsolated recovered=\(loaded.count) skipped=\(decoded.skippedCount) blocked=\(recovery != nil)"
+                    )
+                }
             } catch {
-                // Never discard the user's unreadable input: keep a copy for
-                // recovery, start from an empty map and report the failure.
-                let preserved = Self.preserveCorruptFile(at: fileURL)
-                let preservedName = preserved?.lastPathComponent ?? FloeL10n.l("chat.composer_draft_store.not_kept")
-                loadFailure = FloeL10n.l("chat.composer_draft_store.the_draft_file_could_not_be", preservedName, error.localizedDescription)
+                // Wholly undecodable document: no entry could be isolated.
+                switch Self.preserveOriginal(at: fileURL, preserve: preserveFile) {
+                case .absent:
+                    loadFailure = FloeL10n.l(
+                        "chat.composer_draft_store.the_draft_file_could_not_be",
+                        FloeL10n.l("chat.composer_draft_store.not_kept"),
+                        error.localizedDescription
+                    )
+                case .preserved(let preserved):
+                    loadFailure = FloeL10n.l(
+                        "chat.composer_draft_store.the_draft_file_could_not_be",
+                        preserved.lastPathComponent,
+                        error.localizedDescription
+                    )
+                case .unavailable:
+                    let message = Self.unpreservedOriginalMessage(
+                        detail: error.localizedDescription
+                    )
+                    loadFailure = message
+                    recovery = .unpreservedOriginal(message: message)
+                }
                 FloeLogger(category: .app).error(
-                    "composerDraftStoreDecodeFailed preserved=\(preservedName) error=\(error.localizedDescription)"
+                    "composerDraftStoreDecodeFailed blocked=\(recovery != nil) error=\(error.localizedDescription)"
                 )
             }
         }
         self.entries = loaded
         self.handoffs = loadedHandoffs
         self.landingProofs = loadedLandingProofs
-        // A successfully loaded document IS the disk state: its receipts are
+        // A successfully read document IS the disk state: its receipts are
         // proven on disk (this is the crash-between-durable-write-and-ack
         // recovery path), and its draft map is the baseline the content-aware
-        // import proof reads. A missing file or a failed decode proves
-        // nothing, so the verified set stays empty and no claim can be
+        // import proof reads. A missing file proves nothing; a failed read or
+        // wholly undecodable file seeds nothing, so no claim can be
         // acknowledged until a future write lands.
-        if loadFailure == nil {
-            writer.seedPersisted(receipts: Set(loadedHandoffs.values), drafts: loaded)
+        if let decodedBaseline {
+            writer.seedPersisted(
+                receipts: Set(decodedBaseline.handoffs.values),
+                drafts: decodedBaseline.drafts
+            )
+        }
+        self.pendingLoadRecovery = recovery
+        switch recovery {
+        case .unreadableRead(let message):
+            writer.setWriteBlock(.unresolvedRead(message))
+        case .unpreservedOriginal(let message):
+            writer.setWriteBlock(.unpreservedOriginal(message))
+        case .none:
+            break
         }
         if let loadFailure {
             self.pendingLoadFailure = loadFailure
             self.lastWriteState = .failed(message: loadFailure)
+        }
+        if scheduleRecoveredRewrite {
+            // Persist the recovered good entries into a clean document so a
+            // relaunch restores them from `fileURL` (the original bytes are
+            // already safe in the preserved sidecar). The load notice stays
+            // visible until this snapshot is verified on disk.
+            markDirty()
         }
         // Flushing on lifecycle transitions keeps "switch task / background
         // / quit" lossless even when the debounce window has not elapsed.
@@ -820,6 +944,185 @@ final class ComposerDraftStore: ObservableObject {
         entry(for: conversationID)?.attachments ?? []
     }
 
+    // MARK: - Load recovery
+
+    /// True while a failed initial read or an unbacked-up corrupt original
+    /// still blocks overwriting the on-disk draft document.
+    var hasPendingLoadRecovery: Bool {
+        pendingLoadRecovery != nil
+    }
+
+    /// Retries a failed initial read, or backs up a corrupt original that
+    /// could not be preserved earlier. Also invoked automatically before a
+    /// snapshot flush. A late read merges UNDER newer local input and keeps
+    /// explicit local deletions deleted; `fileURL` is only writable once a
+    /// baseline is established or the original bytes are provably backed up.
+    /// Returns true when `fileURL` is safe to write.
+    @discardableResult
+    func retryPendingLoad() -> Bool {
+        guard let recovery = pendingLoadRecovery else { return true }
+        switch recovery {
+        case .unpreservedOriginal(let message):
+            switch Self.preserveOriginal(at: fileURL, preserve: preserveFileOverride) {
+            case .absent, .preserved:
+                pendingLoadRecovery = nil
+                writer.clearWriteBlockAndFailure()
+                if snapshotVersion == 0, !entries.isEmpty || !handoffs.isEmpty || !landingProofs.isEmpty {
+                    // Recovered good entries from a corrupt original still
+                    // need a clean rewrite now that the original is backed up.
+                    markDirty()
+                }
+                syncWriteState()
+                return true
+            case .unavailable:
+                pendingLoadFailure = message
+                writer.setWriteBlock(.unpreservedOriginal(message))
+                syncWriteState()
+                return false
+            }
+        case .unreadableRead:
+            switch Self.readDiskDocument(
+                at: fileURL,
+                readData: readDataOverride ?? Self.readData(from:)
+            ) {
+            case .unreadable(let error):
+                let message = Self.readFailureMessage(error)
+                pendingLoadFailure = message
+                pendingLoadRecovery = .unreadableRead(message: message)
+                writer.setWriteBlock(.unresolvedRead(message))
+                syncWriteState()
+                return false
+            case .absent:
+                pendingLoadRecovery = nil
+                writer.clearWriteBlockAndFailure()
+                pendingLoadFailure = nil
+                if !locallyWrittenDuringRecovery.isEmpty || !locallyDeletedDuringRecovery.isEmpty {
+                    markDirty()
+                }
+                syncWriteState()
+                return true
+            case .read(let data):
+                do {
+                    let decoded = try Self.decodeDocument(data)
+                    return mergeRecoveredDocument(decoded)
+                } catch {
+                    let preservedName: String
+                    switch Self.preserveOriginal(at: fileURL, preserve: preserveFileOverride) {
+                    case .absent:
+                        preservedName = FloeL10n.l("chat.composer_draft_store.not_kept")
+                    case .preserved(let url):
+                        preservedName = url.lastPathComponent
+                    case .unavailable:
+                        let message = Self.unpreservedOriginalMessage(
+                            detail: error.localizedDescription
+                        )
+                        pendingLoadFailure = message
+                        pendingLoadRecovery = .unpreservedOriginal(message: message)
+                        writer.setWriteBlock(.unpreservedOriginal(message))
+                        syncWriteState()
+                        return false
+                    }
+                    pendingLoadRecovery = nil
+                    writer.clearWriteBlockAndFailure()
+                    pendingLoadFailure = FloeL10n.l(
+                        "chat.composer_draft_store.the_draft_file_could_not_be",
+                        preservedName,
+                        error.localizedDescription
+                    )
+                    if !locallyWrittenDuringRecovery.isEmpty || !locallyDeletedDuringRecovery.isEmpty {
+                        markDirty()
+                    }
+                    syncWriteState()
+                    return true
+                }
+            }
+        }
+    }
+
+    /// Merges a successfully retried read into the live store, preserving
+    /// local writes and explicit local deletions made while the read failed.
+    private func mergeRecoveredDocument(_ decoded: DecodedDraftDocument) -> Bool {
+        var preservedName: String?
+        if decoded.hasCorruption {
+            switch Self.preserveOriginal(at: fileURL, preserve: preserveFileOverride) {
+            case .absent:
+                preservedName = FloeL10n.l("chat.composer_draft_store.not_kept")
+            case .preserved(let url):
+                preservedName = url.lastPathComponent
+            case .unavailable:
+                let message = Self.unpreservedOriginalMessage(
+                    detail: decoded.corruptionDescription
+                )
+                applyRecoveredEntries(decoded)
+                pendingLoadFailure = message
+                pendingLoadRecovery = .unpreservedOriginal(message: message)
+                writer.setWriteBlock(.unpreservedOriginal(message))
+                syncWriteState()
+                return false
+            }
+        }
+        let needsPersistence = applyRecoveredEntries(decoded)
+        pendingLoadRecovery = nil
+        writer.clearWriteBlockAndFailure()
+        pendingLoadFailure = decoded.hasCorruption
+            ? FloeL10n.l(
+                "chat.composer_draft_store.the_draft_file_could_not_be",
+                preservedName ?? FloeL10n.l("chat.composer_draft_store.not_kept"),
+                decoded.corruptionDescription
+            )
+            : nil
+        if needsPersistence { markDirty() }
+        syncWriteState()
+        return true
+    }
+
+    /// Applies a disk snapshot read after an unresolved load. Untouched slots
+    /// adopt the recovered disk entry; locally written slots keep their newer
+    /// input and raise `revisionFloor` above the disk revision; locally
+    /// deleted slots stay absent and keep a floor above the disk revision so
+    /// stale async writers are still rejected. Returns true when the merged
+    /// state differs from disk and needs to be persisted.
+    @discardableResult
+    private func applyRecoveredEntries(_ decoded: DecodedDraftDocument) -> Bool {
+        // The tracker mirrors what is ACTUALLY on disk right now (before any
+        // merged write lands), never unwritten local edits.
+        writer.seedPersisted(
+            receipts: Set(decoded.handoffs.values),
+            drafts: decoded.drafts
+        )
+        var needsPersistence = decoded.hasCorruption
+        for id in locallyDeletedDuringRecovery {
+            entries.removeValue(forKey: id)
+            if let diskEntry = decoded.drafts[id] {
+                revisionFloor[id] = max(revisionFloor[id] ?? 0, diskEntry.revision)
+                needsPersistence = true
+            }
+        }
+        for (id, diskEntry) in decoded.drafts where !locallyDeletedDuringRecovery.contains(id) {
+            revisionFloor[id] = max(revisionFloor[id] ?? 0, diskEntry.revision)
+            if temporaryExcludedIDs.contains(id) {
+                // Temporary chats never adopt a durable draft.
+                continue
+            }
+            if locallyWrittenDuringRecovery.contains(id) {
+                // New human input typed while the read was failing wins as a
+                // whole slot; keeping its local revision lets the live editor's
+                // next CAS match, while the raised floor keeps the next issued
+                // revision strictly above anything seen on disk.
+                needsPersistence = true
+            } else {
+                entries[id] = diskEntry
+            }
+        }
+        for (entryID, receipt) in decoded.handoffs where handoffs[entryID] == nil {
+            handoffs[entryID] = receipt
+        }
+        for (landingID, proof) in decoded.landingProofs where landingProofs[landingID] == nil {
+            landingProofs[landingID] = proof
+        }
+        return needsPersistence
+    }
+
     private func bucket(for conversationID: UUID) -> [UUID: Entry] {
         temporaryExcludedIDs.contains(conversationID) ? ephemeralEntries : entries
     }
@@ -864,6 +1167,10 @@ final class ComposerDraftStore: ObservableObject {
         temporaryExcludedIDs.remove(conversationID)
         ephemeralEntries.removeValue(forKey: conversationID)
         entries[conversationID] = migrated
+        if pendingLoadRecovery != nil {
+            locallyWrittenDuringRecovery.insert(conversationID)
+            locallyDeletedDuringRecovery.remove(conversationID)
+        }
         markDirty()
         return migrated
     }
@@ -925,6 +1232,10 @@ final class ComposerDraftStore: ObservableObject {
             entry.selectionLength = selection.length
         }
         setEntry(entry, for: conversationID)
+        if pendingLoadRecovery != nil {
+            locallyWrittenDuringRecovery.insert(conversationID)
+            locallyDeletedDuringRecovery.remove(conversationID)
+        }
         markDirty()
         return next
     }
@@ -954,7 +1265,20 @@ final class ComposerDraftStore: ObservableObject {
         if let ephemeral = ephemeralEntries.removeValue(forKey: conversationID) {
             removed = removed ?? ephemeral
         }
-        guard let removed else { return }
+        if pendingLoadRecovery != nil {
+            // Explicit deletion while the disk baseline is unresolved: record
+            // a tombstone even when the entry has not been read into memory,
+            // so a late recovery merge can never resurrect this draft.
+            locallyDeletedDuringRecovery.insert(conversationID)
+            locallyWrittenDuringRecovery.remove(conversationID)
+        }
+        guard let removed else {
+            if pendingLoadRecovery != nil {
+                textRevisions.advance(for: conversationID)
+                markDirty()
+            }
+            return
+        }
         revisionFloor[conversationID] = max(
             revisionFloor[conversationID] ?? 0, removed.revision
         )
@@ -1109,6 +1433,9 @@ final class ComposerDraftStore: ObservableObject {
         let current = bucket(for: conversationID)[conversationID]
         if current?.revision == commitRevision, current?.text == text {
             setEntry(previous, for: conversationID)
+            if previous == nil {
+                locallyWrittenDuringRecovery.remove(conversationID)
+            }
             // The rollback is itself a text change: the generation advances
             // so a token captured against the failed placement can never be
             // mistaken for the restored draft.
@@ -1208,6 +1535,7 @@ final class ComposerDraftStore: ObservableObject {
         let semaphore = DispatchSemaphore(value: 0)
         writeQueue.async { semaphore.signal() }
         let finished = semaphore.wait(timeout: .now() + timeout) == .success
+        clearResolvedLoadFailureIfPersisted()
         syncWriteState()
         return finished && writer.persistedVersion >= version && writer.lastFailure == nil
     }
@@ -1245,10 +1573,19 @@ final class ComposerDraftStore: ObservableObject {
     /// the draft text after acceptance, but the accepted placement itself is
     /// proven by the snapshot that had to land.
     private func submitSnapshot(requiringLanding: Bool = false) {
+        if pendingLoadRecovery != nil {
+            // Retry a failed initial read BEFORE capturing the snapshot so
+            // recovered entries merge under (never over) newer local edits
+            // and explicit local deletions.
+            _ = retryPendingLoad()
+        }
+        pendingWrite?.cancel()
+        pendingWrite = nil
         let version = snapshotVersion
         if version == submittedVersion,
            writer.persistedVersion >= version,
-           writer.lastFailure == nil {
+           writer.lastFailure == nil,
+           !writer.hasWriteBlock {
             return
         }
         submittedVersion = version
@@ -1257,6 +1594,7 @@ final class ComposerDraftStore: ObservableObject {
         let proofSnapshot = landingProofs
         let verifiedReceipts = Set(receiptSnapshot.values)
         let url = fileURL
+        let preserveFile = preserveFileOverride
         let writer = self.writer
         writer.begin(version: version, mustLand: requiringLanding)
         lastWriteState = .pending
@@ -1268,8 +1606,21 @@ final class ComposerDraftStore: ObservableObject {
                 Task { @MainActor [weak self] in self?.syncWriteState() }
                 return
             }
-            var wrote = false
             do {
+                switch writer.currentWriteBlock {
+                case .none:
+                    break
+                case .unresolvedRead(let message):
+                    // Never overwrite a file whose bytes we failed to read.
+                    throw DraftWriteBlockedError(message: message)
+                case .unpreservedOriginal(let message):
+                    // Never overwrite an unbacked-up original: a backup must
+                    // succeed first, even if the file itself is writable.
+                    guard Self.preserveOriginal(at: url, preserve: preserveFile).allowsOverwrite else {
+                        throw DraftWriteBlockedError(message: message)
+                    }
+                    writer.clearWriteBlockAfterPreservation()
+                }
                 try FileManager.default.createDirectory(
                     at: url.deletingLastPathComponent(),
                     withIntermediateDirectories: true
@@ -1289,22 +1640,31 @@ final class ComposerDraftStore: ObservableObject {
                     receipts: verifiedReceipts,
                     drafts: snapshot
                 )
-                wrote = true
             } catch {
                 writer.fail(version: version, message: error.localizedDescription)
             }
-            let succeeded = wrote
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                // One healthy snapshot clears a stale load failure.
-                if succeeded, writer.persistedVersion >= version {
-                    self.pendingLoadFailure = nil
-                }
+                self.clearResolvedLoadFailureIfPersisted()
                 self.syncWriteState()
                 if let failure = writer.lastFailure {
                     FloeLogger(category: .app).error("composerDraftPersistFailed error=\(failure)")
                 }
             }
+        }
+    }
+
+    /// One healthy snapshot verified on disk clears a stale load failure.
+    /// Called both from the serial writer's main-actor completion and
+    /// synchronously after `flushAndWait` wakes, because a parked main thread
+    /// resumes before the queued completion task can run.
+    private func clearResolvedLoadFailureIfPersisted() {
+        guard pendingLoadFailure != nil || pendingLoadRecovery != nil else { return }
+        guard writer.lastFailure == nil,
+              writer.persistedVersion >= submittedVersion else { return }
+        pendingLoadFailure = nil
+        if case .unpreservedOriginal = pendingLoadRecovery {
+            pendingLoadRecovery = nil
         }
     }
 
@@ -1325,6 +1685,196 @@ final class ComposerDraftStore: ObservableObject {
         try Data(contentsOf: url)
     }
 
+    private enum DiskReadResult {
+        case absent
+        case unreadable(Error)
+        case read(Data)
+    }
+
+    /// Reads the on-disk document while distinguishing a genuinely absent
+    /// file from a transient/unreadable read (data protection, permission,
+    /// I/O). Only a proven-missing path is `.absent`; every other read error
+    /// stays retryable and must never be quarantined or overwritten.
+    private nonisolated static func readDiskDocument(
+        at url: URL,
+        readData: (URL) throws -> Data
+    ) -> DiskReadResult {
+        do {
+            return .read(try readData(url))
+        } catch {
+            return isMissingFileError(error) ? .absent : .unreadable(error)
+        }
+    }
+
+    private nonisolated static func isMissingFileError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.domain == NSCocoaErrorDomain {
+            switch nsError.code {
+            case CocoaError.fileReadNoSuchFile.rawValue, CocoaError.fileNoSuchFile.rawValue:
+                return true
+            default:
+                break
+            }
+        }
+        if nsError.domain == NSPOSIXErrorDomain {
+            return nsError.code == POSIXError.ENOENT.rawValue
+                || nsError.code == POSIXError.ENOTDIR.rawValue
+        }
+        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError {
+            return isMissingFileError(underlying)
+        }
+        return false
+    }
+
+    // MARK: - Lenient per-entry document decoding
+
+    /// Dynamic coding key for per-key draft/ledger maps and entry fields.
+    private struct DraftCodingKey: CodingKey {
+        let stringValue: String
+        let intValue: Int?
+        init(_ string: String) {
+            self.stringValue = string
+            self.intValue = nil
+        }
+        init?(stringValue: String) { self.init(stringValue) }
+        init?(intValue: Int) { return nil }
+    }
+
+    /// Decodes a `[String: Value]` JSON object one key at a time via
+    /// `superDecoder(forKey:)`: a single invalid value throws only inside its
+    /// own sub-decoder, so sibling entries always survive.
+    private struct LossyDraftMap<Value: Decodable>: Decodable {
+        var values: [String: Value] = [:]
+        var failedKeys: [String] = []
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: DraftCodingKey.self)
+            for key in container.allKeys {
+                do {
+                    let nested = try container.superDecoder(forKey: key)
+                    values[key.stringValue] = try Value(from: nested)
+                } catch {
+                    failedKeys.append(key.stringValue)
+                }
+            }
+        }
+    }
+
+    /// Decodes one draft entry strictly; if only an optional caret field is
+    /// invalid, recovers the prompt/attachments/revision with a nil caret and
+    /// flags the repair so the original bytes are still backed up.
+    private struct LenientDraftEntry: Decodable {
+        let entry: Entry
+        let repairedSelection: Bool
+
+        init(from decoder: Decoder) throws {
+            if let strict = try? Entry(from: decoder) {
+                self.entry = strict
+                self.repairedSelection = false
+                return
+            }
+            let container = try decoder.container(keyedBy: DraftCodingKey.self)
+            let text = try container.decode(String.self, forKey: DraftCodingKey("text"))
+            let attachments = try container.decode(
+                [AttachmentRef].self, forKey: DraftCodingKey("attachments")
+            )
+            let revision = try container.decode(Int.self, forKey: DraftCodingKey("revision"))
+            let updatedAt = try container.decode(Date.self, forKey: DraftCodingKey("updatedAt"))
+            let rawLocation = try? container.decodeIfPresent(
+                Int.self, forKey: DraftCodingKey("selectionLocation")
+            )
+            let rawLength = try? container.decodeIfPresent(
+                Int.self, forKey: DraftCodingKey("selectionLength")
+            )
+            let location = rawLocation ?? nil
+            let length = rawLength ?? nil
+            let validLocation = location.flatMap { $0 >= 0 ? $0 : nil }
+            let validLength = length.flatMap { $0 >= 0 ? $0 : nil }
+            self.repairedSelection = validLocation != location || validLength != length
+            self.entry = Entry(
+                text: text,
+                attachments: attachments,
+                revision: revision,
+                updatedAt: updatedAt,
+                selectionLocation: validLocation,
+                selectionLength: validLength
+            )
+        }
+    }
+
+    /// Version 2 envelope. `drafts` must be a keyed map; a missing or invalid
+    /// `drafts` map falls through to the v1 probe (or fails wholly). Ledger
+    /// maps tolerate a missing/`null` value, and isolate a malformed ledger
+    /// without discarding valid drafts.
+    private struct RawDraftEnvelope: Decodable {
+        let drafts: LossyDraftMap<LenientDraftEntry>
+        let handoffs: LossyDraftMap<ShortcutHandoffReceipt>?
+        let landingProofs: LossyDraftMap<ImportedDraftProof>?
+        let handoffsCorrupt: Bool
+        let landingProofsCorrupt: Bool
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: DraftCodingKey.self)
+            self.drafts = try container.decode(
+                LossyDraftMap<LenientDraftEntry>.self, forKey: DraftCodingKey("drafts")
+            )
+            if container.contains(DraftCodingKey("handoffs")) {
+                do {
+                    self.handoffs = try container.decodeIfPresent(
+                        LossyDraftMap<ShortcutHandoffReceipt>.self,
+                        forKey: DraftCodingKey("handoffs")
+                    )
+                    self.handoffsCorrupt = false
+                } catch {
+                    self.handoffs = nil
+                    self.handoffsCorrupt = true
+                }
+            } else {
+                self.handoffs = nil
+                self.handoffsCorrupt = false
+            }
+            if container.contains(DraftCodingKey("landingProofs")) {
+                do {
+                    self.landingProofs = try container.decodeIfPresent(
+                        LossyDraftMap<ImportedDraftProof>.self,
+                        forKey: DraftCodingKey("landingProofs")
+                    )
+                    self.landingProofsCorrupt = false
+                } catch {
+                    self.landingProofs = nil
+                    self.landingProofsCorrupt = true
+                }
+            } else {
+                self.landingProofs = nil
+                self.landingProofsCorrupt = false
+            }
+        }
+    }
+
+    private struct DecodedDraftDocument {
+        var drafts: [UUID: Entry] = [:]
+        var handoffs: [UUID: ShortcutHandoffReceipt] = [:]
+        var landingProofs: [String: ImportedDraftProof] = [:]
+        var skippedCount = 0
+        var repairedCount = 0
+        var firstIssue: String?
+
+        var hasCorruption: Bool { skippedCount > 0 || repairedCount > 0 }
+
+        var corruptionDescription: String {
+            if let firstIssue { return firstIssue }
+            return FloeL10n.bilingual(
+                chinese: "已隔离 \(repairedCount) 个选区无效的草稿条目",
+                english: "\(repairedCount) draft entr\(repairedCount == 1 ? "y" : "ies") had an invalid selection and were recovered"
+            )
+        }
+
+        mutating func recordSkip(_ issue: String) {
+            skippedCount += 1
+            if firstIssue == nil { firstIssue = issue }
+        }
+    }
+
     /// The on-disk document. Version 2 wraps the draft map so a handoff
     /// receipt serializes atomically with the text it proves (and, for an
     /// external import landing, with the `ImportedDraftProof` delta that
@@ -1334,82 +1884,101 @@ final class ComposerDraftStore: ObservableObject {
     /// write leaves the recoverable bytes readable: each entry survives a
     /// process restart and the missing receipt/proof ledgers simply prove
     /// nothing, which is exactly the honest default.
+    ///
+    /// Every draft key, receipt and landing proof is validated independently:
+    /// a bad key or invalid value isolates ONLY that entry and reports
+    /// `hasCorruption`, so the caller preserves the original bytes before any
+    /// clean rewrite instead of losing every other conversation's draft.
+    /// Throws only when the root JSON is not a decodable draft document at
+    /// all (malformed JSON syntax or a non-object root).
     private typealias PersistedDocument = ComposerDraftDocument<ShortcutHandoffReceipt, ImportedDraftProof>
 
-    private nonisolated static func decodeDocument(
-        _ data: Data
-    ) throws -> (
-        drafts: [UUID: Entry],
-        handoffs: [UUID: ShortcutHandoffReceipt],
-        landingProofs: [String: ImportedDraftProof]
-    ) {
+    private nonisolated static func decodeDocument(_ data: Data) throws -> DecodedDraftDocument {
         let decoder = JSONDecoder()
-        if let document = try? decoder.decode(PersistedDocument.self, from: data) {
-            return (
-                try decodeDrafts(document.drafts),
-                try decodeHandoffs(document.handoffs),
-                try decodeLandingProofs(document.landingProofs ?? [:])
-            )
+        if let envelope = try? decoder.decode(RawDraftEnvelope.self, from: data) {
+            var result = DecodedDraftDocument()
+            collectDrafts(envelope.drafts, into: &result)
+            if let rawHandoffs = envelope.handoffs {
+                for (key, receipt) in rawHandoffs.values {
+                    guard let id = UUID(uuidString: key), receipt.entryID == id else {
+                        result.recordSkip(FloeL10n.bilingual(
+                            chinese: "交接回执 \(key) 的键与条目标识不一致，已单独隔离",
+                            english: "Handoff receipt \(key) has a mismatched key and entry id and was isolated"
+                        ))
+                        continue
+                    }
+                    result.handoffs[id] = receipt
+                }
+                for key in rawHandoffs.failedKeys {
+                    result.recordSkip(FloeL10n.bilingual(
+                        chinese: "交接回执 \(key) 的值无效，已单独隔离",
+                        english: "Handoff receipt \(key) has an invalid value and was isolated"
+                    ))
+                }
+            } else if envelope.handoffsCorrupt {
+                result.recordSkip(FloeL10n.bilingual(
+                    chinese: "草稿交接记录不是有效对象，已单独隔离",
+                    english: "The draft handoff ledger is not a valid object and was isolated"
+                ))
+            }
+            if let rawProofs = envelope.landingProofs {
+                for (key, proof) in rawProofs.values where key == proof.landingID {
+                    result.landingProofs[key] = proof
+                }
+                for (key, proof) in rawProofs.values where key != proof.landingID {
+                    result.recordSkip(FloeL10n.bilingual(
+                        chinese: "导入凭证 \(key) 与落地标识不一致，已单独隔离",
+                        english: "Import proof \(key) does not match its landing id and was isolated"
+                    ))
+                }
+                for key in rawProofs.failedKeys {
+                    result.recordSkip(FloeL10n.bilingual(
+                        chinese: "导入凭证 \(key) 的值无效，已单独隔离",
+                        english: "Import proof \(key) has an invalid value and was isolated"
+                    ))
+                }
+            } else if envelope.landingProofsCorrupt {
+                result.recordSkip(FloeL10n.bilingual(
+                    chinese: "草稿导入凭证不是有效对象，已单独隔离",
+                    english: "The draft import proof ledger is not a valid object and was isolated"
+                ))
+            }
+            return result
         }
         // v1: the whole root object is the draft map; no ledgers existed.
-        let raw = try decoder.decode([String: Entry].self, from: data)
-        return (try decodeDrafts(raw), [:], [:])
+        let raw = try decoder.decode(LossyDraftMap<LenientDraftEntry>.self, from: data)
+        var result = DecodedDraftDocument()
+        collectDrafts(raw, into: &result)
+        return result
     }
 
-    private nonisolated static func decodeDrafts(
-        _ raw: [String: Entry]
-    ) throws -> [UUID: Entry] {
-        var decoded: [UUID: Entry] = [:]
-        for (key, value) in raw {
+    private nonisolated static func collectDrafts(
+        _ raw: LossyDraftMap<LenientDraftEntry>,
+        into result: inout DecodedDraftDocument
+    ) {
+        for (key, wrapped) in raw.values {
             guard let id = UUID(uuidString: key) else {
-                throw DecodingError.dataCorrupted(
-                    DecodingError.Context(
-                        codingPath: [],
-                        debugDescription: FloeL10n.l("chat.composer_draft_store.the_draft_key_is_not_a", key)
-                    )
-                )
+                result.recordSkip(FloeL10n.l(
+                    "chat.composer_draft_store.the_draft_key_is_not_a", key
+                ))
+                continue
             }
-            decoded[id] = value
-        }
-        return decoded
-    }
-
-    private nonisolated static func decodeHandoffs(
-        _ raw: [String: ShortcutHandoffReceipt]
-    ) throws -> [UUID: ShortcutHandoffReceipt] {
-        var decoded: [UUID: ShortcutHandoffReceipt] = [:]
-        for (key, value) in raw {
-            guard let id = UUID(uuidString: key), value.entryID == id else {
-                throw DecodingError.dataCorrupted(
-                    DecodingError.Context(
-                        codingPath: [],
-                        debugDescription: FloeL10n.l("chat.composer_draft_store.the_draft_key_is_not_a", key)
-                    )
-                )
+            guard wrapped.entry.revision >= 0 else {
+                result.recordSkip(FloeL10n.bilingual(
+                    chinese: "草稿 \(key) 的修订号无效，已单独隔离",
+                    english: "Draft \(key) has an invalid revision and was isolated"
+                ))
+                continue
             }
-            decoded[id] = value
+            result.drafts[id] = wrapped.entry
+            if wrapped.repairedSelection { result.repairedCount += 1 }
         }
-        return decoded
-    }
-
-    private nonisolated static func decodeLandingProofs(
-        _ raw: [String: ImportedDraftProof]
-    ) throws -> [String: ImportedDraftProof] {
-        var decoded: [String: ImportedDraftProof] = [:]
-        for (key, value) in raw where key == value.landingID {
-            decoded[key] = value
+        for key in raw.failedKeys {
+            result.recordSkip(FloeL10n.bilingual(
+                chinese: "草稿条目 \(key) 的值无效，已单独隔离",
+                english: "Draft entry \(key) has an invalid value and was isolated"
+            ))
         }
-        guard decoded.count == raw.count else {
-            throw DecodingError.dataCorrupted(
-                DecodingError.Context(
-                    codingPath: [],
-                    debugDescription: FloeL10n.l(
-                        "chat.composer_draft_store.the_draft_key_is_not_a", "landing"
-                    )
-                )
-            )
-        }
-        return decoded
     }
 
     private nonisolated static func encodeDocument(
@@ -1462,6 +2031,62 @@ final class ComposerDraftStore: ObservableObject {
         }
     }
 
+    private enum OriginalPreservation: Equatable {
+        /// No file exists at `fileURL`: there is no original to overwrite.
+        case absent
+        /// The original bytes were moved or copied to this sidecar URL.
+        case preserved(URL)
+        /// A file still exists at `fileURL` and no backup could be created:
+        /// overwriting it is forbidden.
+        case unavailable
+
+        var allowsOverwrite: Bool { self != .unavailable }
+    }
+
+    /// Backs up the original bytes at `fileURL` BEFORE any recovery write may
+    /// replace them. `.unavailable` is returned ONLY while a file still
+    /// exists at `fileURL` and neither move nor copy succeeded.
+    private nonisolated static func preserveOriginal(
+        at url: URL,
+        preserve: ((URL) -> URL?)? = nil
+    ) -> OriginalPreservation {
+        let fileManager = FileManager.default
+        guard fileManager.fileExists(atPath: url.path) else { return .absent }
+        if let preserved = (preserve ?? Self.preserveCorruptFile)(url) {
+            return .preserved(preserved)
+        }
+        // A concurrent external delete between the check and the failed
+        // move/copy leaves no original at `url` to overwrite.
+        return fileManager.fileExists(atPath: url.path) ? .unavailable : .absent
+    }
+
+    private nonisolated static func readFailureMessage(_ error: Error) -> String {
+        let detail = error.localizedDescription
+        return FloeL10n.bilingual(
+            chinese: "暂时无法读取草稿（\(detail)）。原文件未被改动，将在重试读取成功后再保存。",
+            english: "Drafts could not be read yet (\(detail)). The original file is untouched and saving will retry after a successful read."
+        )
+    }
+
+    private nonisolated static func unpreservedOriginalMessage(detail: String) -> String {
+        FloeL10n.bilingual(
+            chinese: "已隔离无法读取的草稿（\(detail)），但原文件备份失败。为保护原始内容已暂停覆盖，备份成功前不会写入。",
+            english: "Unreadable drafts were isolated (\(detail)), but the original file could not be backed up. Overwriting is paused so the original stays untouched until a backup succeeds."
+        )
+    }
+
+    private struct DraftWriteBlockedError: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    /// Gate enforced on the serial write queue so no snapshot can overwrite
+    /// `fileURL` while its original bytes are unread or unbacked-up.
+    private enum DraftWriteBlock: Equatable {
+        case unresolvedRead(String)
+        case unpreservedOriginal(String)
+    }
+
     /// Lock-protected write bookkeeping shared between the main actor and the
     /// serial write queue. Also the single authority on what is PROVEN ON
     /// DISK: the receipt set AND the draft map of the most recent snapshot
@@ -1475,6 +2100,7 @@ final class ComposerDraftStore: ObservableObject {
         private var requested: UInt64 = 0
         private var persisted: UInt64 = 0
         private var failure: String?
+        private var writeBlock: DraftWriteBlock?
         private var landingObligations: Set<UInt64> = []
         private var landedReceipts: Set<ComposerDraftStore.ShortcutHandoffReceipt> = []
         private var landedDrafts: [UUID: Entry] = [:]
@@ -1483,6 +2109,42 @@ final class ComposerDraftStore: ObservableObject {
             lock.lock()
             requested = max(requested, version)
             if mustLand { landingObligations.insert(version) }
+            lock.unlock()
+        }
+
+        var hasWriteBlock: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return writeBlock != nil
+        }
+
+        var currentWriteBlock: DraftWriteBlock? {
+            lock.lock()
+            defer { lock.unlock() }
+            return writeBlock
+        }
+
+        func setWriteBlock(_ block: DraftWriteBlock?) {
+            lock.lock()
+            writeBlock = block
+            lock.unlock()
+        }
+
+        /// Clears the gate once the original is backed up on the serial queue
+        /// immediately before the recovery write.
+        func clearWriteBlockAfterPreservation() {
+            lock.lock()
+            if case .unpreservedOriginal = writeBlock { writeBlock = nil }
+            lock.unlock()
+        }
+
+        /// Called on the main actor when a retry resolves the pending load:
+        /// any earlier gate failure no longer describes the store, and a
+        /// healthy snapshot (if needed) is submitted right after.
+        func clearWriteBlockAndFailure() {
+            lock.lock()
+            writeBlock = nil
+            failure = nil
             lock.unlock()
         }
 

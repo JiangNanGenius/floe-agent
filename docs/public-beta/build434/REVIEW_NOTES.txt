@@ -1,0 +1,2 @@
+Floe Agent opens without a Floe account. In New Task, check the controls in landscape and in a narrow window. In Space, create or open a document, edit it and reopen it. Local editing does not require an AI provider. To try assistant edits, use a configured provider in a task that allows editing. Local projects are optional.
+CarPlay voice conversations require prior setup on iPhone, microphone access and a configured voice provider. While parked, use the voice controls to mute, interrupt or end a conversation. The app does not provide CarPlay navigation.

@@ -211,6 +211,99 @@ struct Studio19AssistantTests {
         }
     }
 
+    @Test func ordinaryChatToOriginalAndDuplicateEditReceipt() async throws {
+        let app = FloeAgentApp.liveEnvironment
+        try await app.ensureDurableAutomationReady()
+        let store = SQLiteWorkspaceStore(database: app.database)
+        let service = PersonalContentService.shared
+        let library = try await service.library()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("Original-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let owner = try await WorkspaceCenter.ensureWorkspaceRecord(forDirectory: root, name: "Local QA", store: store)
+        let conversation = UUID(), now = Date()
+        try await app.conversationStore.saveConversation(.init(id: conversation, title: "Work QA", createdAt: now, updatedAt: now))
+        try await store.assignConversation(workspaceID: owner.id, conversationID: conversation)
+        var records: [PersonalContentRecord] = []
+        let center = WorkspaceCenter(environment: app, publishesSharedState: false)
+        func cleanup() async {
+            if let scope = try? WorkspaceFileActionScope(center: center) {
+                for record in records {
+                    if let original = WorkspaceProfessionalProject.origin(record.id) {
+                        WorkspaceProfessionalProject.forget(original.path, scope: scope)
+                    }
+                }
+            }
+            center.closeCurrentWorkspace()
+            try? await app.conversationStore.deleteConversation(id: conversation)
+            try? await store.deleteWorkspace(id: owner.id)
+            for record in records {
+                StudioProjectHistory.purge(record.id)
+                _ = try? await library.softDelete(library.resolve(record.id).record)
+            }
+            try? FileManager.default.removeItem(at: root)
+        }
+        do {
+            var task = try await context(conversation)
+            task.workspaceRootURL = root
+            task.serviceStorePaths[TypedMutationContract.studioDeliveryRootKey] = root.standardizedFileURL.resolvingSymlinksInPath().path
+            let existing = root.appendingPathComponent("Report.floework")
+            try Data("existing".utf8).write(to: existing)
+            let created = try await call("studio.create", ["kind": "document", "title": "Report"], task, approved: true)
+            let record = try JSONDecoder().decode(PersonalContentRecord.self, from: JSONSerialization.data(withJSONObject: try #require(created["record"])))
+            records.append(record)
+            try #require(created["delivery"] as? String == "saved")
+            #expect(try Data(contentsOf: existing) == Data("existing".utf8))
+            let origin = try #require(WorkspaceProfessionalProject.origin(record.id))
+            #expect(origin.workspaceID == owner.id)
+            #expect(origin.path == "Report (2).floework")
+            try await center.openWorkspace(id: owner.id)
+            let scope = try WorkspaceFileActionScope(center: center)
+            let raw = try await WorkspaceProfessionalProject.open(origin.path, center: center, scope: scope)
+            try #require(raw.record.id == record.id)
+            let session = try center.attachStudio(raw)
+            session.begin()
+            let manual = "# 报告\n本月用电 120 kWh。\n"
+            let source = try await service.originalFile(record.id)
+            try Data(manual.utf8).write(to: source, options: .atomic)
+            await session.end()
+            try #require(session.state == .saved)
+            try center.move(from: origin.path, to: "Energy.floework")
+            center.closeCurrentWorkspace()
+            let before = try await read(record.id, task)
+            let addition = "日均用电 4 kWh。"
+            let operations = try json(["action": "append", "text": addition])
+            task.toolCallID = UUID().uuidString
+            task.executionToolName = "studio.edit"
+            task.approvalGrantID = UUID()
+            let arguments: Object = ["projectID": record.id.uuidString, "expectedRevision": before.revision, "operationsJSON": operations]
+            let runner = try #require(ToolRunnerRegistry.shared.runner(named: "studio.edit"))
+            let bytes = try JSONSerialization.data(withJSONObject: arguments)
+            for replay in [false, true] {
+                let output = try await runner.execute(argumentsJSON: bytes, context: task)
+                let receipt = try #require(JSONSerialization.jsonObject(with: Data(output.summary.utf8)) as? Object)
+                #expect(receipt["delivery"] as? String == "saved")
+                if replay { #expect(receipt["replayed"] as? Bool == true) }
+            }
+            #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent(origin.path).path))
+            let file = root.appendingPathComponent("Energy.floework")
+            let copy = try await PortableWorkOriginal.restore(file: file).0
+            records.append(copy)
+            #expect(copy.id != record.id)
+            let restored = try await service.originalFile(copy.id)
+            #expect(try String(contentsOf: restored, encoding: .utf8) == manual + addition)
+            try await center.openWorkspace(id: owner.id)
+            let recovered = try await WorkspaceProfessionalProject.open("Energy.floework", center: center, scope: scope)
+            #expect(recovered.record.id == record.id)
+            let external = Data("external".utf8)
+            try external.write(to: file, options: .atomic)
+            try Data("local".utf8).write(to: source, options: .atomic)
+            #expect(await app.studioDelivery.flush(record.id) == .conflict)
+            #expect(try Data(contentsOf: file) == external)
+            #expect(try String(contentsOf: source, encoding: .utf8) == "local")
+            await cleanup()
+        } catch { await cleanup(); throw error }
+    }
+
     @Test(arguments: [PersonalContentKind.diagram, .canvas, .document, .electronics, .cad2D, .cad3D,
                       .meeting, .music, .building, .image, .drawing, .video, .chemistry])
     func boundToolEditSurvivesFileOnlyTransfer(_ kind: PersonalContentKind) async throws {

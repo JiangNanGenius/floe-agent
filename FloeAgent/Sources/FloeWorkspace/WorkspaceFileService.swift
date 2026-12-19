@@ -653,6 +653,33 @@ public struct WorkspaceFileService: Sendable {
 
     // MARK: - Move / Delete
 
+    /// Native Studio project packages whose suffix selects their editor and
+    /// durable local binding. Renaming must never strip or swap this suffix.
+    public static let studioProjectExtensions: Set<String> = [
+        "floeeda", "floegis", "floemap", "floebuilding", "floework"
+    ]
+
+    /// Refuses moves that would detach a Studio project from its format (or
+    /// disguise an ordinary file/directory as a Studio package). Moving a
+    /// parent directory keeps every descendant's suffix intact and is allowed.
+    public static func validateStudioProjectMove(source: String, destination: String) throws {
+        let sourceExt = (normalizedRelativePath(source) as NSString).pathExtension.lowercased()
+        let destinationExt = (normalizedRelativePath(destination) as NSString).pathExtension.lowercased()
+        guard sourceExt != destinationExt else { return }
+        if studioProjectExtensions.contains(sourceExt) {
+            let ext = "." + sourceExt
+            throw WorkspaceToolError.invalidArguments(FloeL10n.isChinese
+                ? "移动或重命名工程时，请保留 \(ext) 扩展名，不要去掉或改成其他格式。"
+                : "Keep the \(ext) extension when moving or renaming a project; don’t remove or change its format.")
+        }
+        if studioProjectExtensions.contains(destinationExt) {
+            let ext = "." + destinationExt
+            throw WorkspaceToolError.invalidArguments(FloeL10n.isChinese
+                ? "不能将普通文件或文件夹重命名为 \(ext) 工程；请在工程中另存或导出。"
+                : "A plain file or folder can’t be renamed to a \(ext) project; save or export from a project instead.")
+        }
+    }
+
     /// Moves a file or directory. Both paths are resolved through the guard.
     public func move(
         _ from: String,
@@ -663,6 +690,7 @@ public struct WorkspaceFileService: Sendable {
         mutationLock.lock(); defer { mutationLock.unlock() }
 
         try cancellation?.throwIfCancelled()
+        try Self.validateStudioProjectMove(source: from, destination: to)
         let source = try guardResolver.resolve(from)
         try rejectWorkspaceRootMutation(source, operation: "move")
         try assertNotFrozen(source)
@@ -1023,7 +1051,7 @@ public struct WorkspaceFileService: Sendable {
         FloeDigest.sha256Hex(data)
     }
 
-    static func normalizedRelativePath(_ path: String) -> String {
+    public static func normalizedRelativePath(_ path: String) -> String {
         let trimmed = path.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty, trimmed != "." else { return "" }
         return (trimmed as NSString).standardizingPath

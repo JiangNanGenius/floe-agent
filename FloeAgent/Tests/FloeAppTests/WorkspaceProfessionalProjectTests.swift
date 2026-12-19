@@ -102,6 +102,8 @@ struct WorkspaceProfessionalProjectTests {
                     let text = Data("# 保存验证\n第一版 → 第二版".utf8)
                     try text.write(to: editorFile, options: .atomic)
                     try await session.save(center: center)
+                    let diff = try WorkspaceProfessionalProject.differences(original: original, working: external, kind: kind)
+                    #expect(diff.contains { $0.contains("保存验证") })
                     let transferred = try await PortableWorkOriginal.importSelection(external, folders: [])
                     records.append(transferred)
                     let movedFile = try await PersonalContentService.shared.originalFile(transferred.id)
@@ -121,6 +123,9 @@ struct WorkspaceProfessionalProjectTests {
                 edited.title = "Power board"
                 edited.revision += 1
                 _ = try await store.save(edited, expectedRevision: initial.project.revision, expectedDigest: initial.digest)
+                let live = try await session.checkModels(center: center)
+                #expect(live.revision == String(edited.revision))
+                #expect(live.revision != session.binding.revision)
                 try await session.save(center: center)
                 let actual = try EDAExchange.decodeProject(Data(contentsOf: external))
                 #expect(actual.id == record.id)

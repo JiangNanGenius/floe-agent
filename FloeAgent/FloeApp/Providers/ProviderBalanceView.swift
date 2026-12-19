@@ -120,24 +120,27 @@ struct ComposerBalanceButton: View {
     var body: some View {
         let enabled = store.method(provider) != nil
         Button { showing = true } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "creditcard")
-                    .fixedSize()
+            ViewThatFits(in: .horizontal) {
                 if enabled, let amount = store.summary(provider, compact: true) {
-                    Text(verbatim: amount).monospacedDigit().lineLimit(1)
-                        .truncationMode(.tail)
-                        .frame(maxWidth: 132, alignment: .leading)
-                        .privacySensitive()
+                    HStack(spacing: 5) {
+                        Image(systemName: "creditcard")
+                        Text(verbatim: amount).monospacedDigit().lineLimit(1)
+                            .privacySensitive()
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
                 }
+                Image(systemName: "creditcard")
             }
+            .frame(maxWidth: 104)
             .font(FloeTheme.Typography.metadata)
             .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(FloeTheme.groupedSurface, in: Capsule())
             .frame(minWidth: FloeTheme.minimumTarget, minHeight: FloeTheme.minimumTarget)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .foregroundStyle(.secondary)
-        .fixedSize(horizontal: true, vertical: false)
         .accessibilityIdentifier("composer.balance")
         .accessibilityLabel(Text(bt("余额与额度", "Balances & limits") + " · " + (provider.displayName ?? provider.baseURL.host ?? "")))
         .accessibilityValue(Text(verbatim: store.summary(provider) ?? bt("设置查询", "Configure")))

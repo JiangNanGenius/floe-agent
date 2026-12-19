@@ -54,6 +54,51 @@ import FloeCore
 @Suite("FloeApp.ComposerOverflow")
 @MainActor
 struct ComposerOverflowRegressionTests {
+    @Test func modelMenuAndPermissionsFitLandscapeLaunchpad() {
+        let provider = ProviderProfile(kind: .openAI, wireProtocol: .openAIChatCompletions,
+                                       baseURL: URL(string: "https://example.invalid/v1")!)
+        for title in ["k3.1-pro", String(repeating: "model-long-", count: 12)] {
+            let model = ModelProfile(providerID: provider.id, remoteModelID: "fixture", displayName: title,
+                                     limits: .init(contextTokens: 16384, maxOutputTokens: 2048), capabilities: [.text, .tools])
+            let controls = ComposerContextLayout {
+                ThreadComposerModelMenu(models: [model], providers: [provider], selectedModelID: model.id, onSelect: { _ in }) {
+                    FloeThreadComposerChip(title: Text(verbatim: title), systemImage: "cpu")
+                } extraActions: { EmptyView() }
+                .fixedSize(horizontal: true, vertical: false)
+                ForEach(["自动", "无项目", "本机", "智能体", "自动批准"], id: \.self) { label in
+                    Menu { Button("OK") {} } label: {
+                        FloeThreadComposerChip(title: Text(verbatim: label), systemImage: "folder")
+                    }
+                }
+                ComposerBalanceButton(provider: provider, center: FloeAgentApp.liveEnvironment.conversationCenter)
+            }.environment(\.dynamicTypeSize, .large).environment(\.colorScheme, .dark)
+            let host = UIHostingController(rootView: controls)
+            let size = host.sizeThatFits(in: CGSize(width: 592, height: 180))
+            #expect(size.width <= 592)
+            #expect(size.height <= 88)
+            if title == "k3.1-pro" { #expect(size.height == 44) }
+        }
+    }
+
+    @Test func contextRowFitsWholeMenusWithAndWithoutAccount() {
+        for width: CGFloat in [592, 470, 320, 280] {
+            for model: CGFloat in [88, 220] {
+                for account: CGFloat in [0, 44, 120] {
+                    let sizes = [model, 65, 78, 64, 79, 92, account].map { CGSize(width: $0, height: 44) }
+                    let frames = ComposerContextLayout.frames(sizes, width: width, accountIndex: 6).filter { !$0.isEmpty }
+                    #expect(frames[1].minX - frames[0].maxX == 4 || frames[1].minX == 0)
+                    #expect(frames.allSatisfy { $0.maxX <= width })
+                    #expect(frames.prefix(6).map(\.width) == sizes.prefix(6).map(\.width))
+                    if account > 0 { #expect(frames.last?.width == account || frames.last?.width == 44) }
+                    for (a, b) in zip(frames, frames.dropFirst()) {
+                        #expect(b.minY >= a.maxY || b.minX == a.maxX + 4)
+                    }
+                    if width == 592 && model == 88 { #expect(frames.last?.maxY == 44) }
+                }
+            }
+        }
+    }
+
     @Test func compactComposerControlsSizeToTheirLabel() {
         func chip(_ title: String) -> CGSize {
             let content = FloeThreadComposerChip(title: Text(verbatim: title), systemImage: "cpu", maximumWidth: 160)

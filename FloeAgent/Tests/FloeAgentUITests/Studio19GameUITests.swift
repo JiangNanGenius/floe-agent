@@ -5,10 +5,20 @@ import UIKit
 @MainActor
 final class Studio19GameUITests: XCTestCase {
     func testGameAssistantAndNestedIDEFromExplorer() throws {
+        try exerciseProject(kind: "游戏", name: "Game-" + UUID().uuidString.prefix(7))
+    }
+
+    func testDocumentManualEditAssistantAndReopenFromIDE() throws {
+        try exerciseProject(kind: "文件", name: "Energy-" + UUID().uuidString.prefix(7))
+    }
+
+    private func exerciseProject(kind: String, name: String) throws {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN", "-ui-testing",
                                "-ui-testing-ipad", "--ui-test-skip-onboarding", "--ui-test-batch-fixture", "--ui-test-ide-fixture"]
+        let previous = XCUIDevice.shared.orientation
+        defer { XCUIDevice.shared.orientation = previous }
         XCUIDevice.shared.orientation = .landscapeLeft
         app.launch()
         defer { app.terminate() }
@@ -40,13 +50,30 @@ final class Studio19GameUITests: XCTestCase {
         XCTAssertTrue(app.textViews["workspace.ide.nativeEditor"].waitForExistence(timeout: 30))
         tap(app.buttons["workspace.ide.newProject"])
         tap(app.descendants(matching: .any).matching(identifier: "studio.project.kind").firstMatch)
-        let option = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "游戏")).firstMatch
+        let option = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", kind)).firstMatch
         tap(option)
-        let name = "Game-" + UUID().uuidString.prefix(7)
         let field = app.textFields["studio.project.name"]
         tap(field)
         field.typeText(name)
         tap(app.buttons["studio.project.add"])
+        if kind == "文件" {
+            let editor = app.textViews["space.document.editor"]
+            let report = "Monthly energy use 120 kWh"
+            tap(editor)
+            editor.typeText(report)
+            tap(app.buttons["space.editor.done"])
+            XCTAssertTrue(app.buttons["studio.project.open"].waitForExistence(timeout: 30))
+            tap(app.buttons["workspace.ide.tab.close"].firstMatch)
+            tap(app.buttons["fileTree.row." + name + ".floework"])
+            XCTAssertTrue(editor.waitForExistence(timeout: 25))
+            XCTAssertTrue((editor.value as? String)?.contains(report) == true)
+            tap(app.buttons["space.editor.assistant"])
+            let assistant = app.descendants(matching: .any).matching(identifier: "studio.assistant.content").firstMatch
+            XCTAssertTrue(assistant.waitForExistence(timeout: 25))
+            tap(app.buttons["studio.assistant.close"])
+            tap(app.buttons["space.editor.done"])
+            return
+        }
         tap(app.buttons["game.overview.ide"])
         tap(app.buttons["workspace.ide.close"].firstMatch)
         tap(app.buttons["game.overview.aiModify"])

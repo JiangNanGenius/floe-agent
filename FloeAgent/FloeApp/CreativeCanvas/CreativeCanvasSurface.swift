@@ -213,6 +213,38 @@ struct CanvasModuleExportMenu<Legacy: View>: View {
         selection.intersection(Set(page.nodes.map(\.id)))
     }
 
+    /// A scoped export never widens a missing/deleted node to the whole page
+    /// or a surviving subset. Full-document interchange formats stay whole.
+    static func exportScope(for format: CanvasExchangeFormat, selection: Set<UUID>,
+                            on snapshot: CanvasSnapshot, pageID: UUID) throws -> CanvasExportScope {
+        guard let page = snapshot.pages.first(where: { $0.id == pageID }),
+              selection.isSubset(of: Set(page.nodes.map(\.id))) else {
+            throw CanvasSectionExport.Failure.changed
+        }
+        guard !selection.isEmpty, format.supportsScopedExport else { return .wholePage }
+        return .selection(selection)
+    }
+
+    /// Verifies the exact canvas, revision, page and selected node IDs before
+    /// rendering and again before presenting the share sheet.
+    static func validateExportSnapshot(_ snapshot: CanvasSnapshot, canvasID: UUID,
+                                       expectedRevision: Int64, pageID: UUID,
+                                       selection: Set<UUID>) throws {
+        guard snapshot.id == canvasID, snapshot.revision == expectedRevision,
+              let page = snapshot.pages.first(where: { $0.id == pageID }),
+              selection.isSubset(of: Set(page.nodes.map(\.id))) else {
+            throw CanvasSectionExport.Failure.changed
+        }
+    }
+
+    private func validateLiveExportState(page: UUID, selection: Set<UUID>, revision: Int64) throws {
+        guard !store.isMutating, store.canvasID == record.id, store.revision == revision,
+              store.selectedPageID == page, store.selection == selection,
+              selection == liveSelection else {
+            throw CanvasSectionExport.Failure.changed
+        }
+    }
+
     @MainActor private func session() async throws -> CanvasHostSession {
         if let providedSession { return providedSession }
         let location = try await PersonalContentService.shared.library().resolve(record.id)
@@ -342,27 +374,38 @@ struct CanvasModuleExportMenu<Legacy: View>: View {
             await store.refreshFromHost()
             let session = try await session()
             let snapshot = store.snapshot
+            guard session.record.id == record.id else { throw CanvasSectionExport.Failure.changed }
+            try Self.validateExportSnapshot(snapshot, canvasID: record.id, expectedRevision: snapshot.revision,
+                                            pageID: page, selection: selection)
+            try validateLiveExportState(page: page, selection: selection, revision: snapshot.revision)
             if format == .pdf || format == .png {
-                guard !store.isMutating, snapshot.id == record.id, session.record.id == record.id,
-                      store.selectedPageID == page, store.selection == selection,
-                      snapshot.pages.contains(where: { $0.id == page }), selection == liveSelection else {
-                    throw CanvasSectionExport.Failure.changed
-                }
                 sectionExport = .init(snapshot: snapshot, page: page, selection: selection,
                     format: format == .pdf ? .pdf : .png, session: session)
                 return
             }
+            let scope = try Self.exportScope(for: format, selection: selection, on: snapshot, pageID: page)
             let output = try await CanvasExchange.export(snapshot, format: format,
-                options: .init(pageID: store.selectedPageID, assetResolver: CanvasHostExchangeAssets(assets: session.assets),
-                    scope: liveSelection.isEmpty ? .wholePage : .selection(liveSelection)))
+                options: .init(pageID: page, assetResolver: CanvasHostExchangeAssets(assets: session.assets), scope: scope))
             let directory = session.root.appendingPathComponent("Exports/" + UUID().uuidString)
-            try CanvasExchange.save(output, to: directory)
-            let urls = output.files.map { directory.appendingPathComponent($0.name) }
-            guard !urls.isEmpty else { throw PersonalContentError.invalidProject }
-            if !output.issues.isEmpty {
-                diagnostic = output.issues.prefix(8).map(\.detail).joined(separator: "\n")
+            do {
+                try CanvasExchange.save(output, to: directory)
+                let urls = output.files.map { directory.appendingPathComponent($0.name) }
+                guard !urls.isEmpty else { throw PersonalContentError.invalidProject }
+                // Asset resolution and staging suspend; an assistant commit
+                // may have deleted a selected node in the meantime.
+                let latest = try await session.repository.load(canvasID: record.id)
+                try Self.validateExportSnapshot(latest, canvasID: record.id, expectedRevision: snapshot.revision,
+                                                pageID: page, selection: selection)
+                try validateLiveExportState(page: page, selection: selection, revision: snapshot.revision)
+                try Task.checkCancellation()
+                if !output.issues.isEmpty {
+                    diagnostic = output.issues.prefix(8).map(\.detail).joined(separator: "\n")
+                }
+                try CanvasHostShare.present(urls)
+            } catch {
+                try? FileManager.default.removeItem(at: directory)
+                throw error
             }
-            try CanvasHostShare.present(urls)
         } catch { diagnostic = error.localizedDescription }
     }
     @MainActor private func exportSnapshot() async {

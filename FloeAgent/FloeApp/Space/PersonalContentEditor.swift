@@ -14,10 +14,17 @@ import FloeCAD
 import FloeChemistryUI
 import FloeElectronicsUI
 
+private struct EditorFocusNotice: Identifiable, Equatable {
+    let id = UUID()
+    var text: String
+    var isDeletion: Bool
+}
+
 struct PersonalContentEditor: View {
     let record: PersonalContentRecord
     var opensAssistantOnLoad = false
     var opensPrintOnLoad = false
+    var changeFocus: StudioChangeFocus? = nil
     @State private var openedInitialPrint = false
     @State private var printAfterImport: UUID?
     @State private var programPreview = false
@@ -55,6 +62,8 @@ struct PersonalContentEditor: View {
     @State private var presentationGeneration = UUID()
     @State private var editorOwnsTextInput = false
     @State private var officeReopenInFlight = false
+    @State private var changeFocusNotice: EditorFocusNotice?
+    @State private var appliedInlineFocusID: String?
 
     private struct ChemistryNotesRequest: Identifiable {
         let id = UUID()
@@ -114,6 +123,7 @@ struct PersonalContentEditor: View {
             } else if let content, case .canvas(let store) = content {
                 // The original canvas owns its split navigation and close path.
                 CreativeCanvasSurface(record: record, store: store, onClose: { dismissAfterClosing() })
+                    .withChangeFocus(changeFocus)
             } else if let content, case .geography(let session, _) = content {
                 GISProjectEditorSurface(session: session, onClose: { Task { await finish() } },
                     onAssistant: { showingAssistant = true })
@@ -141,6 +151,14 @@ struct PersonalContentEditor: View {
             } else {
                 navigationContent
             }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if showsInlineFocusBanner, let changeFocusNotice {
+                inlineFocusBanner(changeFocusNotice)
+            }
+        }
+        .task(id: "\(record.id.uuidString):\(changeFocus?.id ?? "")") {
+            await applyInlineChangeFocus()
         }
         .task {
             let generation = presentationGeneration
@@ -209,6 +227,7 @@ struct PersonalContentEditor: View {
             printPreparation = nil; chemistryNotesRequest = nil; chemistryEpoch = UUID()
             cadImportRequest = nil; importedCADRecord = nil
             cadRecoveryPreview = nil; presentedCADRecovery = nil; recoveredCADRecord = nil
+            changeFocusNotice = nil; appliedInlineFocusID = nil
         }
         .sheet(item: $chemistryNotesRequest, onDismiss: { refreshEditor() }) { request in
             NotesChemistryReturnSheet(recordID: request.recordID, projectID: request.projectID, objectID: request.objectID)
@@ -272,7 +291,10 @@ struct PersonalContentEditor: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .floeStudioDocumentDidChange)) { notification in
-            if notification.object as? UUID == record.id { refreshEditor() }
+            if notification.object as? UUID == record.id {
+                refreshEditor()
+                Task { await revalidateInlineFocusIfNeeded() }
+            }
         }
     }
 
@@ -293,6 +315,7 @@ struct PersonalContentEditor: View {
                     switch content {
                     case .canvas(let store):
                         CreativeCanvasSurface(record: record, store: store, onClose: { dismissAfterClosing() })
+                            .withChangeFocus(changeFocus)
                     case .diagram(let model):
                         DiagramEditorView(model: model)
                     case .file(let url):
@@ -331,7 +354,7 @@ struct PersonalContentEditor: View {
                     case .latex(let session):
                         LaTeXEditorSurface(session:session)
                     case .electronics(let session):
-                        ElectronicsEditorSurface(session: session)
+                        ElectronicsEditorSurface(session: session, changeFocus: changeFocus)
                             .ignoresSafeArea(.keyboard, edges: canvasKeyboardEdges)
                             .editorLayoutObservation("electronics")
                             .background {
@@ -569,6 +592,8 @@ struct PersonalContentEditor: View {
                 throw PersonalContentError.invalidProject
             }
             try await library.markOpened(record.id)
+            guard isPresented, presentationGeneration == generation else { return }
+            await applyInlineChangeFocus()
         } catch {
             guard isPresented, presentationGeneration == generation else { return }
             if case nil = content { fileUsage?.release(); fileUsage = nil }
@@ -681,6 +706,162 @@ struct PersonalContentEditor: View {
             self.error = error.localizedDescription
         }
     }
+    private var showsInlineFocusBanner: Bool {
+        switch content {
+        case .canvas?, .electronics?: false
+        default: true
+        }
+    }
+
+    @ViewBuilder private func inlineFocusBanner(_ notice: EditorFocusNotice) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: notice.isDeletion ? "info.circle" : "scope")
+                .foregroundStyle(notice.isDeletion ? Color.secondary : Color.accentColor)
+            Text(notice.text).font(.caption).lineLimit(2)
+            Spacer(minLength: 4)
+            if notice.isDeletion {
+                Button(IDELanguageRunText.t("刷新", "Refresh")) {
+                    Task { await reloadFocusedSurface() }
+                }
+                .font(.caption).buttonStyle(.borderless)
+                .accessibilityIdentifier("space.editor.changeFocus.refresh")
+            }
+            Button { changeFocusNotice = nil } label: {
+                Image(systemName: "xmark").frame(width: 28, height: 28)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(IDELanguageRunText.t("关闭提示", "Dismiss"))
+        }
+        .padding(.horizontal, 12).padding(.vertical, 5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(notice.isDeletion ? Color.yellow.opacity(0.12) : Color.accentColor.opacity(0.10))
+        .accessibilityIdentifier("space.editor.changeFocus.banner")
+    }
+
+    @MainActor private func reloadFocusedSurface() async {
+        refreshEditor()
+        await applyInlineChangeFocus()
+    }
+
+    /// Applies a navigation hint only after re-checking the live editor model.
+    /// Deleted targets never fall back to a neighbor or move the playhead.
+    @MainActor private func applyInlineChangeFocus() async {
+        appliedInlineFocusID = changeFocus?.id
+        guard let changeFocus, changeFocus.matches(projectID: record.id), isPresented else {
+            changeFocusNotice = nil
+            return
+        }
+        let deletedText = StudioChangeFocus.deletedRefreshText(chinese: IDELanguageRunText.isChinese)
+        switch content {
+        case .media(let directory) where [.video, .image, .drawing].contains(record.kind):
+            do {
+                let session = try await PersonalMediaFactory.session(id: record.id, directory: directory)
+                try await session.reload()
+                guard !Task.isCancelled, isPresented, changeFocus.projectID == record.id else { return }
+                switch StudioMediaFocus.resolve(focus: changeFocus, projectID: record.id, in: session.document) {
+                case .clip(_, let clipID, let startSeconds):
+                    guard let hit = session.document.trackGraph.clip(id: clipID) else { return }
+                    session.select(hit.track, clip: hit.clip)
+                    if session.project.kind == .video { session.scrub(startSeconds) }
+                    changeFocusNotice = EditorFocusNotice(text: changeFocus.summaryText, isDeletion: false)
+                case .track(let trackID, let startSeconds):
+                    guard let track = session.document.trackGraph.track(trackID) else { return }
+                    session.select(track)
+                    if let startSeconds, session.project.kind == .video { session.scrub(startSeconds) }
+                    changeFocusNotice = EditorFocusNotice(text: changeFocus.summaryText, isDeletion: false)
+                case .layer(let layerID):
+                    guard let layer = session.document.layers.first(where: { $0.id == layerID }) else { return }
+                    session.select(layer)
+                    session.fitCanvas()
+                    changeFocusNotice = EditorFocusNotice(text: changeFocus.summaryText, isDeletion: false)
+                case .deleted:
+                    session.selectedClipID = nil
+                    session.selectedClipIDs = []
+                    changeFocusNotice = EditorFocusNotice(text: deletedText, isDeletion: true)
+                case .summaryOnly:
+                    changeFocusNotice = EditorFocusNotice(text: changeFocus.summaryText, isDeletion: false)
+                case .mismatch:
+                    changeFocusNotice = nil
+                }
+            } catch {
+                changeFocusNotice = EditorFocusNotice(text: error.localizedDescription, isDeletion: true)
+            }
+        case .diagram(let model):
+            await model.waitForIdle()
+            guard !Task.isCancelled, !model.isClosed else { return }
+            switch StudioDiagramFocus.resolve(focus: changeFocus, projectID: record.id, in: model.document) {
+            case .element(let pageID, let elementID):
+                if model.pageID != pageID { model.selectPage(pageID) }
+                model.select(elementID)
+                model.centerRequest = elementID
+                changeFocusNotice = EditorFocusNotice(text: changeFocus.summaryText, isDeletion: false)
+            case .page(let pageID):
+                model.selectPage(pageID)
+                changeFocusNotice = EditorFocusNotice(text: changeFocus.summaryText, isDeletion: false)
+            case .deleted:
+                model.selection = []
+                changeFocusNotice = EditorFocusNotice(text: deletedText, isDeletion: true)
+            case .summaryOnly:
+                changeFocusNotice = EditorFocusNotice(text: changeFocus.summaryText, isDeletion: false)
+            case .mismatch:
+                changeFocusNotice = nil
+            }
+        case .music(let session):
+            try? await session.reload()
+            guard !Task.isCancelled, !session.isMIDIRecording else { return }
+            switch StudioMusicFocus.resolve(focus: changeFocus, projectID: record.id, in: session.document) {
+            case .clip(let trackID, let clipID, let sampleOffset):
+                guard let clip = session.document.tracks.first(where: { $0.id == trackID })?.clips.first(where: { $0.id == clipID }) else { return }
+                session.selectClip(clip)
+                if let sampleOffset {
+                    session.seek(to: Double(sampleOffset) / Double(session.document.tempoMap.sampleRate))
+                }
+                changeFocusNotice = EditorFocusNotice(text: changeFocus.summaryText, isDeletion: false)
+            case .track(let trackID):
+                session.selectTrack(trackID)
+                changeFocusNotice = EditorFocusNotice(text: changeFocus.summaryText, isDeletion: false)
+            case .deleted:
+                changeFocusNotice = EditorFocusNotice(text: deletedText, isDeletion: true)
+            case .summaryOnly:
+                changeFocusNotice = EditorFocusNotice(text: changeFocus.summaryText, isDeletion: false)
+            case .mismatch:
+                changeFocusNotice = nil
+            }
+        case .canvas, .electronics:
+            changeFocusNotice = nil
+        default:
+            if changeFocus.targets.isEmpty, changeFocus.deletedCount > 0 {
+                changeFocusNotice = EditorFocusNotice(text: deletedText, isDeletion: true)
+            } else {
+                changeFocusNotice = EditorFocusNotice(text: changeFocus.summaryText, isDeletion: false)
+            }
+        }
+    }
+
+    @MainActor private func revalidateInlineFocusIfNeeded() async {
+        guard let changeFocus, appliedInlineFocusID == changeFocus.id,
+              changeFocusNotice?.isDeletion == false else { return }
+        let chinese = IDELanguageRunText.isChinese
+        let deleted = StudioChangeFocus.deletedRefreshText(chinese: chinese)
+        switch content {
+        case .media(let directory) where [.video, .image, .drawing].contains(record.kind):
+            let root = PersonalMediaFactory.mediaRoot(directory: directory)
+            guard let session = try? MediaV2Session.existingForAudioObservation(id: record.id, root: root) else { return }
+            if case .deleted = StudioMediaFocus.resolve(focus: changeFocus, projectID: record.id, in: session.document) {
+                changeFocusNotice = EditorFocusNotice(text: deleted, isDeletion: true)
+            }
+        case .diagram(let model):
+            if case .deleted = StudioDiagramFocus.resolve(focus: changeFocus, projectID: record.id, in: model.document) {
+                changeFocusNotice = EditorFocusNotice(text: deleted, isDeletion: true)
+            }
+        case .music(let session):
+            if case .deleted = StudioMusicFocus.resolve(focus: changeFocus, projectID: record.id, in: session.document) {
+                changeFocusNotice = EditorFocusNotice(text: deleted, isDeletion: true)
+            }
+        default: break
+        }
+    }
+
     @MainActor private func refreshEditor() {
         switch content {
         case .diagram(let model):

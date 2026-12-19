@@ -115,6 +115,9 @@ final class LocalTerminalOwner: Identifiable {
         token = CancellationToken()
         let openingToken = token
         sessionID = nil
+        // A brand-new shell never inherits bytes queued for an earlier session.
+        // (Joining a live or already-opening session returns above and keeps them.)
+        pendingInput.removeAll()
         output = Data()
         outputEnd = 0
         outputGeneration = UUID()
@@ -323,6 +326,10 @@ final class LocalTerminalOwner: Identifiable {
                 } else {
                     status = result.exitCode.map { String(format: String(localized: "terminal.status.exited_code"), Int64($0)) } ?? String(localized: "terminal.status.exited")
                 }
+                // Keystrokes accepted while this final blocking read was in
+                // flight belonged to the shell that just exited; never carry
+                // them into the next session opened on this owner.
+                pendingInput.removeAll()
                 self.sessionID = nil
             } else if result.bytesRead == 0 {
                 // Distinguishes a live shell that has not written anything
@@ -342,6 +349,7 @@ final class LocalTerminalOwner: Identifiable {
         } catch let error as LinuxGuestError {
             guard self.sessionID == sessionID else { return 0 }
             alive = false
+            pendingInput.removeAll()
             if case .imageNotQualified = error {
                 let failure = await residentImageFailure()
                 guard self.sessionID == sessionID else { return 0 }
@@ -353,6 +361,7 @@ final class LocalTerminalOwner: Identifiable {
         } catch {
             guard self.sessionID == sessionID else { return 0 }
             alive = false
+            pendingInput.removeAll()
             status = String(describing: error)
         }
         return 0

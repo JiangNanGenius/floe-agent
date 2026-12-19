@@ -3,6 +3,11 @@ import FloeToolboxCore
 import FloeToolboxRemoteFiles
 
 public enum TransferQueuePhase: String,Codable,Sendable { case queued,running,cancelling,completed,cancelled,conflict,failed,needsReview }
+public extension TransferQueuePhase {
+    /// Settled history with no active write, recovery decision or unresolved
+    /// conflict. Only these records may be evicted automatically at the cap.
+    var isEvictableHistory: Bool { self == .completed || self == .cancelled }
+}
 public struct RemoteTransferRequest: Codable,Equatable,Sendable {
     public let sourceMachine: MachineReference
     public let destinationMachine: MachineReference
@@ -42,6 +47,7 @@ public typealias TransferSessionResolver = @Sendable (UUID,RemoteTransferRequest
 /// A single, bounded queue owned by the host's job service. No credentials or remote
 /// connection body is persisted. Interrupted temporary machines require host resolution.
 public actor RemoteTransferQueue {
+    public static let maximumEntries = 128
     public nonisolated let ownerID: UUID
     private let repository: any TransferQueueRepository
     private let resolve: TransferSessionResolver
@@ -58,7 +64,7 @@ public actor RemoteTransferQueue {
         guard worker == nil, !saving, state.entries.isEmpty else { throw RemoteFileError.busy }
         saving = true; defer { saving = false; let waiting = storeWaiters; storeWaiters.removeAll(); waiting.forEach { $0.resume() } }
         guard var saved = try await repository.load(ownerID:ownerID) else { return }
-        guard saved.ownerID == ownerID, saved.entries.count <= 128, Set(saved.entries.map(\.id)).count == saved.entries.count else { throw RemoteFileError.malformedResponse }
+        guard saved.ownerID == ownerID, saved.entries.count <= Self.maximumEntries, Set(saved.entries.map(\.id)).count == saved.entries.count else { throw RemoteFileError.malformedResponse }
         for index in saved.entries.indices {
             _ = try saved.entries[index].request.source.validated(); _ = try saved.entries[index].request.destination.validated()
             if [.running,.cancelling].contains(saved.entries[index].phase) { saved.entries[index].phase = .needsReview }
@@ -70,15 +76,34 @@ public actor RemoteTransferQueue {
         guard !saving, !closed, state.revision < UInt64.max else { throw RemoteFileError.busy }
         saving = true; defer { saving = false; let waiting = storeWaiters; storeWaiters.removeAll(); waiting.forEach { $0.resume() } }
         let expected = state.revision; var next = candidate; next.revision = expected+1
-        guard next.ownerID == ownerID, next.entries.count <= 128 else { throw RemoteFileError.limit }
+        guard next.ownerID == ownerID, next.entries.count <= Self.maximumEntries else { throw RemoteFileError.limit }
         try await repository.save(next,expectedRevision:expected)
         guard !closed else { throw RemoteFileError.staleSession }; state = next
     }
+    /// Frees the oldest settled history entries so `next` can admit one more
+    /// request at the durable cap. Queued/running/cancelling, failed,
+    /// needsReview and conflict records are never evicted; when too few records
+    /// are evictable the enqueue fails before any mutation or repository write.
+    private func makeRoomForOneEntry(in next: inout TransferQueueState) throws {
+        let overflow = next.entries.count + 1 - Self.maximumEntries
+        guard overflow > 0 else { return }
+        let evictable = next.entries.reduce(into: 0) { count, entry in
+            if entry.phase.isEvictableHistory { count += 1 }
+        }
+        guard evictable >= overflow else { throw RemoteFileError.busy }
+        var remaining = overflow
+        next.entries.removeAll { entry in
+            guard remaining > 0, entry.phase.isEvictableHistory else { return false }
+            remaining -= 1
+            return true
+        }
+    }
     @discardableResult public func enqueue(_ request: RemoteTransferRequest) async throws -> UUID {
-        guard !closed, !saving, state.entries.count < 128 else { throw RemoteFileError.busy }
+        guard !closed, !saving, state.entries.count <= Self.maximumEntries else { throw RemoteFileError.busy }
         _ = try request.source.validated(); _ = try request.destination.validated()
         guard request.sourceMachine != request.destinationMachine || request.source != request.destination else { throw RemoteFileError.conflict }
         var next = state; let id = UUID()
+        try makeRoomForOneEntry(in: &next)
         next.entries.append(TransferQueueEntry(id:id,request:request,phase:.queued,transfer:nil,resumeCheckpoint:nil,attempt:UUID()))
         try await persist(next); kick(); return id
     }

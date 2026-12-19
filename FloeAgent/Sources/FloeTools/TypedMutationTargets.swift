@@ -168,6 +168,8 @@ public enum TypedMutationContract {
     /// it is a service container extent, never a fabricated record path.
     /// Existing internal authorization/index bookkeeping remains internalState.
     public static let nativeStudioLibraryStoreKey = "nativeStudioLibrary"
+    /// Frozen by the ordinary chat host only for an explicitly selected project.
+    public static let studioDeliveryRootKey = "nativeStudioDeliveryRoot"
     /// Host-selected workbench container inside the active task workspace.
     /// The model never supplies this path.
     public static let workspaceStudioStoreKey = "workspaceStudio"
@@ -669,6 +671,13 @@ public enum TypedMutationContract {
         }
 
         var targets: [TypedMutableTarget] = []
+        if toolName == "studio.create", let selected = serviceStorePaths[studioDeliveryRootKey] {
+            guard let root = workspaceRootURL?.standardizedFileURL.resolvingSymlinksInPath(),
+                  root.path != "/", selected == root.path else { return nil }
+            // Non-overwriting creation may choose a numbered leaf. Include the
+            // directory in review so repository policy sees the whole extent.
+            targets.append(.init(path: root.path, role: .outputWrite))
+        }
         for spec in specs {
             guard let resolved = resolveSpec(
                 spec,

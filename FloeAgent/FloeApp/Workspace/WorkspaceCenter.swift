@@ -104,6 +104,10 @@ final class WorkspaceCenter: ObservableObject {
     /// active conversation's legacy tool root or process-wide mount registry.
     private let publishesSharedState: Bool
     var studioSessions: [String: StudioProjectSession] = [:]
+    /// Fences in-flight Studio saves when their session retires or the
+    /// workspace closes, so a late commit cannot write into a replacement.
+    let studioWriteGate = StudioWriteGate()
+    let moveHandlerID = UUID()
     private let networkRegistry: NetworkWorkspaceMountRegistry
 
     /// File service for the current workspace root, built on open.
@@ -138,9 +142,20 @@ final class WorkspaceCenter: ObservableObject {
         self.networkRegistry = publishesSharedState ? .shared : NetworkWorkspaceMountRegistry()
         self.environment = environment
         self.store = SQLiteWorkspaceStore(database: environment.database)
+        let store = self.store
+        WorkspaceMoveBridge.shared.installAppHooks(
+            resolveWorkspaceID: { root in
+                await Self.workspaceID(forRoot: root, store: store)
+            },
+            commitBindingMove: { workspaceID, _, from, to in
+                WorkspaceProfessionalProject.moved(from: from, to: to, workspaceID: workspaceID)
+            }
+        )
     }
 
     deinit {
+        let handlerID = moveHandlerID
+        Task { @MainActor in WorkspaceMoveBridge.shared.unregister(id: handlerID) }
         // An isolated settings browser may be dismissed with a document still
         // open. Balance only its own scopes; the conversation owns registries.
         if !publishesSharedState {
@@ -479,32 +494,47 @@ final class WorkspaceCenter: ObservableObject {
         guard generation == openGeneration else { return }
         let url = try await resolveRoot(record)
         guard generation == openGeneration else { return }
-        guard url.startAccessingSecurityScopedResource() else {
+        // Explicitly selected local projects can live inside this app's own
+        // sandbox container, where security-scope start returns false. Only
+        // verified app-owned paths skip the external scope requirement.
+        let appOwned = Self.isAppOwnedWorkspacePath(Self.canonicalWorkspacePath(url))
+        let scoped = !appOwned && url.startAccessingSecurityScopedResource()
+        guard scoped || appOwned else {
             throw FloeError.validationFailed("Workspace folder is not accessible")
         }
         guard generation == openGeneration else {
-            url.stopAccessingSecurityScopedResource()
+            if scoped { url.stopAccessingSecurityScopedResource() }
             return
         }
 
         do { try await FloePlatformServices.shared.prepareWorkspaceEnvironment(root: url) }
-        catch { url.stopAccessingSecurityScopedResource(); throw error }
-        guard generation == openGeneration else { url.stopAccessingSecurityScopedResource(); return }
+        catch {
+            if scoped { url.stopAccessingSecurityScopedResource() }
+            throw error
+        }
+        guard generation == openGeneration else {
+            if scoped { url.stopAccessingSecurityScopedResource() }
+            return
+        }
 
         // Stop accessing the previously opened root before switching.
         await flushStudioSessions()
-        guard generation == openGeneration else { url.stopAccessingSecurityScopedResource(); return }
+        guard generation == openGeneration else {
+            if scoped { url.stopAccessingSecurityScopedResource() }
+            return
+        }
         closeCurrentWorkspace(invalidatePendingOpen: false)
 
         currentRootURL = url
-        currentRootUsesSecurityScope = true
+        currentRootUsesSecurityScope = scoped
         let mounts = try activateMounts(for: record, rootURL: url)
         await activateNetworkMounts(for: record, rootURL: url)
         guard generation == openGeneration else { return }
-        fileService = WorkspaceFileService(guard: WorkspacePathGuard(rootURL: url, mounts: mounts))
+        fileService = makeFileService(rootURL: url, mounts: mounts)
         var opened = record
         opened.lastOpenedAt = Date()
         currentWorkspace = opened
+        WorkspaceMoveBridge.shared.register(self, id: moveHandlerID, rootURL: url)
         if publishesSharedState { Self.sharedRootOverride = url }
 
         try await store.touchLastOpened(id: id)
@@ -521,6 +551,8 @@ final class WorkspaceCenter: ObservableObject {
 
     private func closeCurrentWorkspace(invalidatePendingOpen: Bool) {
         if invalidatePendingOpen { openGeneration &+= 1 }
+        WorkspaceMoveBridge.shared.unregister(id: moveHandlerID)
+        studioWriteGate.invalidateAll()
         if currentRootUsesSecurityScope, let url = currentRootURL {
             url.stopAccessingSecurityScopedResource()
         }
@@ -583,8 +615,9 @@ final class WorkspaceCenter: ObservableObject {
             scoped = false
         } else {
             root = try await resolveRoot(record)
-            scoped = root.startAccessingSecurityScopedResource()
-            guard scoped else { throw FloeError.unauthorized }
+            let appOwned = Self.isAppOwnedWorkspacePath(Self.canonicalWorkspacePath(root))
+            scoped = !appOwned && root.startAccessingSecurityScopedResource()
+            guard scoped || appOwned else { throw FloeError.unauthorized }
         }
         var directory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: root.path, isDirectory: &directory), directory.boolValue else {
@@ -722,7 +755,9 @@ final class WorkspaceCenter: ObservableObject {
         }
 
         let root = try await resolveRoot(record)
-        guard root.startAccessingSecurityScopedResource() else {
+        let appOwned = Self.isAppOwnedWorkspacePath(Self.canonicalWorkspacePath(root))
+        let scoped = !appOwned && root.startAccessingSecurityScopedResource()
+        guard scoped || appOwned else {
             throw FloeError.validationFailed("Workspace folder is not accessible")
         }
         recordTaskRootResolution(conversationID: conversationID, root: root)
@@ -732,7 +767,7 @@ final class WorkspaceCenter: ObservableObject {
             WorkspaceMountRegistry.shared.unregister(rootURL: root)
             Task { await NetworkWorkspaceMountRegistry.shared.unregister(rootURL: root) }
             activation.scopeURLs.forEach { $0.stopAccessingSecurityScopedResource() }
-            root.stopAccessingSecurityScopedResource()
+            if scoped { root.stopAccessingSecurityScopedResource() }
         })
     }
 
@@ -814,13 +849,79 @@ final class WorkspaceCenter: ObservableObject {
         let mounts = try activateMounts(for: record, rootURL: root)
         await activateNetworkMounts(for: record, rootURL: root)
         guard generation == openGeneration else { throw CancellationError() }
-        fileService = WorkspaceFileService(guard: WorkspacePathGuard(rootURL: root, mounts: mounts))
+        fileService = makeFileService(rootURL: root, mounts: mounts)
         currentWorkspace = record
+        WorkspaceMoveBridge.shared.register(self, id: moveHandlerID, rootURL: root)
         if publishesSharedState { Self.sharedRootOverride = root }
         await reloadRecentFiles()
         guard generation == openGeneration else { throw CancellationError() }
         await loadInstructions()
         actionError = nil
+    }
+
+    /// Root-only configuration for background Studio delivery. The caller
+    /// already holds `lease` and owns its security scope; this isolated center
+    /// never registers mounts/move handlers, touches `lastOpenedAt` or writes
+    /// shared tool-root state. External mounts stay absent, while cloud link
+    /// markers are loaded so Studio writes refuse cloud paths.
+    func configureStudioRoot(_ workspace: WorkspaceRecord, lease: TaskRootLease) throws {
+        guard !publishesSharedState, currentWorkspace == nil, currentRootURL == nil, fileService == nil else {
+            throw FloeError.validationFailed("Background studio root requires a fresh isolated workspace center")
+        }
+        let root = lease.url.standardizedFileURL.resolvingSymlinksInPath()
+        guard root.isFileURL, root.path.hasPrefix("/"), root.path != "/" else {
+            throw FloeError.validationFailed("Invalid studio workspace root")
+        }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: root.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+            throw FloeError.notFound("Workspace root")
+        }
+        if workspace.kind == .privateTask, let relative = workspace.internalRelativePath {
+            let support = try FileManager.default.url(
+                for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
+            let expected = support.appendingPathComponent("FloeAgent", isDirectory: true)
+                .appendingPathComponent(relative, isDirectory: true).standardizedFileURL.resolvingSymlinksInPath()
+            guard expected == root else { throw FloeError.unauthorized }
+        }
+        openGeneration &+= 1
+        currentRootUsesSecurityScope = false
+        currentRootURL = root
+        currentWorkspace = workspace
+        cloudWorkspaceLinks = loadCloudWorkspaceLinks(rootURL: root)
+        fileService = makeFileService(rootURL: root, mounts: [:])
+    }
+
+    private func makeFileService(rootURL: URL, mounts: [String: URL]) -> WorkspaceFileService {
+        WorkspaceFileService(
+            guard: WorkspacePathGuard(rootURL: rootURL, mounts: mounts),
+            mutationGuard: { [studioWriteGate] url in try studioWriteGate.assertWritable(url) }
+        )
+    }
+
+    /// Resolves which persisted workspace owns an already-canonical root so an
+    /// assistant move in a background task still migrates Studio bindings.
+    nonisolated private static func workspaceID(forRoot root: URL, store: SQLiteWorkspaceStore) async -> UUID? {
+        let canonical = canonicalWorkspacePath(root)
+        guard let records = try? await store.workspaces() else { return nil }
+        for record in records {
+            if record.kind == .privateTask {
+                guard let relative = record.internalRelativePath,
+                      let support = try? FileManager.default.url(
+                          for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
+                else { continue }
+                let candidate = support.appendingPathComponent("FloeAgent", isDirectory: true)
+                    .appendingPathComponent(relative, isDirectory: true)
+                if canonicalWorkspacePath(candidate) == canonical { return record.id }
+            } else {
+                var stale = false
+                guard let url = try? URL(
+                    resolvingBookmarkData: record.rootBookmark, options: [], relativeTo: nil,
+                    bookmarkDataIsStale: &stale
+                ) else { continue }
+                if canonicalWorkspacePath(url) == canonical { return record.id }
+            }
+        }
+        return nil
     }
 
     // MARK: - Inspector state
@@ -930,6 +1031,7 @@ final class WorkspaceCenter: ObservableObject {
         guard let service = fileService else {
             throw FloeError.validationFailed("No workspace is open")
         }
+        let relativePath = WorkspaceFileService.normalizedRelativePath(relativePath)
         let scope = try WorkspaceFileActionScope(center: self)
         let targets = studioSessions.filter { $0.key == relativePath || $0.key.hasPrefix(relativePath + "/") }
         guard targets.values.allSatisfy({ !$0.busy && !$0.presenting && $0.state == .saved }) else {
@@ -943,24 +1045,31 @@ final class WorkspaceCenter: ObservableObject {
         WorkspaceProfessionalProject.forget(relativePath, scope: scope)
     }
 
-    /// Moves (or renames) a file or directory.
+    /// Moves (or renames) a file or directory. Shared by the IDE file tree and
+    /// the assistant's `workspace.moveFile` bridge so durable Studio bindings
+    /// and every live session for this root relocate atomically on the MainActor.
     func move(from: String, to: String) throws {
         guard let service = fileService else {
             throw FloeError.validationFailed("No workspace is open")
         }
+        let from = WorkspaceFileService.normalizedRelativePath(from)
+        let to = WorkspaceFileService.normalizedRelativePath(to)
+        try WorkspaceFileService.validateStudioProjectMove(source: from, destination: to)
+        guard !isCloudWorkspacePath(from), !isCloudWorkspacePath(to),
+              !isNetworkWorkspacePath(from), !isNetworkWorkspacePath(to) else {
+            throw CocoaError(.featureUnsupported)
+        }
         let scope = try WorkspaceFileActionScope(center: self)
+        let root = service.guardResolver.rootURL
+        try WorkspaceMoveBridge.shared.ensureMoveAllowed(rootURL: root, from: from, to: to)
         let affected = studioSessions.filter { $0.key == from || $0.key.hasPrefix(from + "/") }
         guard !affected.values.contains(where: { $0.busy }), !studioSessions.keys.contains(where: { $0 == to || $0.hasPrefix(to + "/") }) else {
             throw PersonalFileActionError.busy
         }
         try service.move(from, to: to)
         WorkspaceProfessionalProject.moved(from: from, to: to, scope: scope)
-        for (old, session) in affected {
-            let new = to + old.dropFirst(from.count)
-            studioSessions.removeValue(forKey: old)
-            session.project.relocate(to: new)
-            studioSessions[new] = session
-        }
+        relocateStudioSessionsAfterMove(from: from, to: to)
+        WorkspaceMoveBridge.shared.notifyDidMove(rootURL: root, from: from, to: to, source: self)
     }
 
     /// Copies a file or directory.
@@ -1245,7 +1354,7 @@ final class WorkspaceCenter: ObservableObject {
         currentMountScopeURLs.forEach { $0.stopAccessingSecurityScopedResource() }
         currentMountScopeURLs = []
         let mounts = try activateMounts(for: workspace, rootURL: root)
-        fileService = WorkspaceFileService(guard: WorkspacePathGuard(rootURL: root, mounts: mounts))
+        fileService = makeFileService(rootURL: root, mounts: mounts)
     }
 
     /// Copies an entire selected folder into app-owned storage. This is the
@@ -1700,11 +1809,43 @@ enum StudioSyncError: Error, LocalizedError {
     var errorDescription: String? {
         switch self {
         case .copyRequired: IDELanguageRunText.t("此位置无法安全写回。可导入空间副本，原件保持不变。", "This location doesn’t support verified updates. Import a copy into Space to keep the original intact.")
-        case .conflict: IDELanguageRunText.t("原文件已更改。你的修改已保留在空间。", "The original changed. Your edits are in Space.")
-        case .offline: IDELanguageRunText.t("尚未确认远端保存，请重新连接后重试。", "Remote save unconfirmed. Reconnect and retry.")
+        case .conflict: IDELanguageRunText.t("原文件已更改。你的修改已保留在空间，可比较版本或另存副本。", "The original changed. Your edits are kept in Space; compare versions or save a copy.")
+        case .offline: IDELanguageRunText.t("尚未确认远端保存，修改已保留在空间。请检查网络连接后重试。", "Remote save isn’t confirmed yet. Your edits are kept in Space. Check your connection and retry.")
         }
     }
 }
+
+extension WorkspaceCenter: WorkspaceMoveHandling {
+    var workspaceMoveRoot: URL? { currentRootURL }
+    var prefersSharedWorkspaceMoves: Bool { publishesSharedState }
+
+    func hasStudioSessions(under from: String) -> Bool {
+        studioSessions.keys.contains { $0 == from || $0.hasPrefix(from + "/") }
+    }
+
+    func ensureStudioMoveAllowed(from: String, to: String) throws {
+        let affected = studioSessions.filter { $0.key == from || $0.key.hasPrefix(from + "/") }
+        guard !affected.values.contains(where: { $0.busy }),
+              !studioSessions.keys.contains(where: { $0 == to || $0.hasPrefix(to + "/") }) else {
+            throw PersonalFileActionError.busy
+        }
+    }
+
+    func performWorkspaceMove(from: String, to: String) throws {
+        try move(from: from, to: to)
+    }
+
+    func relocateStudioSessionsAfterMove(from: String, to: String) {
+        let affected = studioSessions.filter { $0.key == from || $0.key.hasPrefix(from + "/") }
+        for (old, session) in affected {
+            let new = to + old.dropFirst(from.count)
+            studioSessions.removeValue(forKey: old)
+            session.project.relocate(to: new)
+            studioSessions[new] = session
+        }
+    }
+}
+
 extension WorkspaceCenter {
     func studioRead(_ path: String, scope: WorkspaceFileActionScope) async throws -> StudioRemoteFile {
         try scope.validate(self)
@@ -1749,10 +1890,19 @@ extension WorkspaceCenter {
                     method: "POST", endpoint: "v1/files/replace", body: ["path":link.remotePath,"expected_sha256":version,"data_base64":data.base64EncodedString()])
             } catch {
                 try Task.checkCancellation()
-                let latest = try await studioRead(path, scope: scope)
-                guard latest.mountID == previous.mountID else { throw StudioSyncError.conflict }
-                if latest.digest == digest { return latest }
-                guard latest.version == version, latest.digest == previous.digest else { throw StudioSyncError.conflict }
+                if Task.isCancelled { throw CancellationError() }
+                if StudioSaveDiagnostics.isConflict(error) { throw StudioSyncError.conflict }
+                do {
+                    let latest = try await studioRead(path, scope: scope)
+                    guard latest.mountID == previous.mountID else { throw StudioSyncError.conflict }
+                    if latest.digest == digest { return latest }
+                    guard latest.version == version, latest.digest == previous.digest else { throw StudioSyncError.conflict }
+                } catch let conflict as StudioSyncError {
+                    throw conflict
+                } catch {
+                    if StudioSaveDiagnostics.isTransientRemote(error) { throw StudioSyncError.offline }
+                    throw error
+                }
                 throw error
             }
         } else {
@@ -1761,12 +1911,43 @@ extension WorkspaceCenter {
                   StudioRemoteFile.strongVersion(version) != nil else { throw StudioSyncError.copyRequired }
             try scope.validate(self)
             guard data.count <= 32 << 20 else { throw CocoaError(.fileWriteOutOfSpace) }
-            do { _ = try await route.adapter.write(path: route.relativePath, data: data, expectedEntityTag: version) }
-            catch let error as NetworkWorkspaceError where error.code == .conflict { throw StudioSyncError.conflict }
+            do {
+                _ = try await route.adapter.write(path: route.relativePath, data: data, expectedEntityTag: version)
+            } catch let error as NetworkWorkspaceError where error.code == .conflict {
+                throw StudioSyncError.conflict
+            } catch {
+                try Task.checkCancellation()
+                if Task.isCancelled { throw CancellationError() }
+                guard StudioSaveDiagnostics.isTransientRemote(error) else { throw error }
+                // A lost reply does not prove the PUT failed. Reconcile once
+                // by digest; if the server is still unreachable, surface
+                // offline so the pending upload reconciles on retry instead
+                // of unconditionally overwriting.
+                do {
+                    let latest = try await studioRead(path, scope: scope)
+                    guard latest.mountID == previous.mountID else { throw StudioSyncError.conflict }
+                    if latest.digest == digest { return latest }
+                    guard latest.version == version, latest.digest == previous.digest else { throw StudioSyncError.conflict }
+                } catch let conflict as StudioSyncError {
+                    throw conflict
+                } catch {
+                    throw StudioSyncError.offline
+                }
+                throw StudioSyncError.offline
+            }
         }
-        let verified = try await studioRead(path, scope: scope)
-        guard verified.mountID == previous.mountID, verified.digest == digest else { throw StudioSyncError.conflict }
-        return verified
+        do {
+            let verified = try await studioRead(path, scope: scope)
+            guard verified.mountID == previous.mountID, verified.digest == digest else { throw StudioSyncError.conflict }
+            return verified
+        } catch let error as StudioSyncError {
+            throw error
+        } catch {
+            try Task.checkCancellation()
+            if Task.isCancelled { throw CancellationError() }
+            if StudioSaveDiagnostics.isTransientRemote(error) { throw StudioSyncError.offline }
+            throw error
+        }
     }
 }
 #endif

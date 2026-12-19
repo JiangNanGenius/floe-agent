@@ -98,6 +98,45 @@ final class ComposerOverflowUITests: XCTestCase {
                       "The screenshot must paint both input rows; recognized: \(visible)")
     }
 
+    func testLandscapeHomeContextControls() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let previous = XCUIDevice.shared.orientation
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
+            "-ui-testing", "-ui-testing-ipad", "--ui-test-skip-onboarding",
+            "--ui-test-task-management-fixture", "--ui-test-home-composer", "--ui-test-model-layout",
+            "-floe.settings.appearance", "dark"]
+        app.launch()
+        defer { app.terminate(); XCUIDevice.shared.orientation = previous }
+        // Cold launch on the shared simulator can still be restoring workspaces.
+        let sidebar = app.descendants(matching: .any).matching(identifier: "sidebar.list").firstMatch
+        XCTAssertTrue(sidebar.waitForExistence(timeout: 60))
+        if !app.buttons["home.temporary.toggle"].waitForExistence(timeout: 2) {
+            let home = app.descendants(matching: .any).matching(identifier: "sidebar.workbench.new_task").firstMatch
+            for _ in 0..<10 where !home.isHittable { sidebar.swipeDown() }
+            XCTAssertTrue(home.waitForExistence(timeout: 10))
+            home.tap()
+        }
+        XCTAssertTrue(app.textViews["composer.input"].waitForExistence(timeout: 12))
+        let model = app.descendants(matching: .any).matching(identifier: "composer.model").firstMatch
+        let approval = app.buttons["composer.permissions"]
+        XCTAssertTrue(model.waitForExistence(timeout: 8))
+        XCTAssertTrue(approval.waitForExistence(timeout: 8))
+        XCTAssertTrue(approval.isHittable)
+        let effort = app.buttons["composer.reasoning_effort"]
+        XCTAssertTrue(effort.waitForExistence(timeout: 6))
+        XCTAssertTrue(effort.isHittable)
+        XCTAssertEqual(effort.frame.midY, model.frame.midY, accuracy: 4)
+        XCTAssertLessThanOrEqual(effort.frame.minX - model.frame.maxX, 12)
+        XCTAssertGreaterThanOrEqual(effort.frame.minX - model.frame.maxX, -1)
+        XCTAssertTrue(app.windows.firstMatch.frame.contains(approval.frame))
+        let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        image.name = "landscape-home-context"
+        image.lifetime = .keepAlways
+        add(image)
+    }
+
     func testSoftWrappedDraftExpandsWithoutLosingText() throws {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait

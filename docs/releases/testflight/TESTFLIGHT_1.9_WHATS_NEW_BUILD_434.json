@@ -1,0 +1,4 @@
+{
+  "en-US": "Create a document or PCB from a task with a local project selected. Continue editing in the IDE, rename the file, reopen it and export a copy. Check that the original and copy stay separate. In New Task, try changing models and resizing the window. Please include the last action and where the file was saved when reporting issues.",
+  "zh-Hans": "请在任务中选择本地项目，创建文档或电路工程，进入 IDE 继续编辑，改名后重新打开并导出副本。检查原件和副本是否独立。也请在新建任务中切换模型、调整窗口宽度，看看按钮是否完整显示。反馈问题时请注明最后一步操作和保存位置。"
+}

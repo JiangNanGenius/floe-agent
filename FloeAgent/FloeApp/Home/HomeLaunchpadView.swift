@@ -218,12 +218,26 @@ struct HomeLaunchpadView: View {
         return { openContinuousVoice() }
     }
 
+    #if DEBUG
+    // A display-only choice for geometry tests. Keep credentials and the
+    // actual model selection untouched on the shared simulator.
+    private static let layoutModel = ModelProfile(
+        providerID: UUID(), remoteModelID: "layout", displayName: "k3.1-pro",
+        limits: .init(contextTokens: 16384, maxOutputTokens: 2048), capabilities: [.text, .tools])
+    #endif
+
     private var taskComposer: some View {
-        ThreadComposerView(
+        #if DEBUG
+        let fixture = ComposerDraftStore.isHomeComposerUITestEnabled
+            && ProcessInfo.processInfo.arguments.contains("--ui-test-model-layout") ? Self.layoutModel : nil
+        #else
+        let fixture: ModelProfile? = nil
+        #endif
+        return ThreadComposerView(
             draft: $viewModel.draft,
-            selectedModelID: $viewModel.selectedModelID,
-            models: viewModel.availableModels,
-            modelName: viewModel.activeModelName,
+            selectedModelID: fixture.map { .constant($0.id) } ?? $viewModel.selectedModelID,
+            models: fixture.map { [$0] } ?? viewModel.availableModels,
+            modelName: fixture?.displayName ?? viewModel.activeModelName,
             providerConfigured: viewModel.hasConfiguredProvider,
             isRunning: false,
             canSend: viewModel.canSend,

@@ -15,7 +15,11 @@ struct WorkspaceProfessionalComposer: View {
     @State private var error: String?
     @State private var busy = false
     @State private var link = false
+    @State private var copy = false
 
+    private var supportsOriginal: Bool {
+        center.currentWorkspace?.kind == .project && center.currentWorkspace?.activeTarget == .local
+    }
     private var format: ProfessionalFormat { .output(link ? selected?.kind ?? kind : kind) }
     private var title: String { IDELanguageRunText.t("专业工程", "Professional Project") }
 
@@ -24,11 +28,11 @@ struct WorkspaceProfessionalComposer: View {
             Form {
                 Picker(title, selection: $link) {
                     Text(IDELanguageRunText.t("新建工程", "New Project")).tag(false)
-                    Text(IDELanguageRunText.t("从空间添加副本", "Copy from Space")).tag(true)
+                    Text(IDELanguageRunText.t("从空间添加", "From Space")).tag(true)
                 }.pickerStyle(.segmented)
                 if link {
                     if records.isEmpty {
-                        Text(IDELanguageRunText.t("空间里还没有可关联的作品。", "There are no works to copy in Space."))
+                        Text(IDELanguageRunText.t("空间里还没有作品。", "There are no works in Space."))
                     } else {
                         Picker(IDELanguageRunText.t("作品", "Work"), selection: $selected) {
                             Text(IDELanguageRunText.t("选择作品", "Choose a work")).tag(nil as PersonalContentRecord?)
@@ -37,6 +41,15 @@ struct WorkspaceProfessionalComposer: View {
                                     .tag(Optional(record))
                             }
                         }.pickerStyle(.navigationLink)
+                        if supportsOriginal {
+                            Picker(IDELanguageRunText.t("添加方式", "Add as"), selection: $copy) {
+                                Text(IDELanguageRunText.t("继续编辑原件", "Continue original")).tag(false)
+                                Text(IDELanguageRunText.t("独立副本", "Independent copy")).tag(true)
+                            }.pickerStyle(.segmented)
+                        }
+                        Text(copy ? IDELanguageRunText.t("副本单独编辑，保留原作品和助手。", "Changes to the copy stay separate from the original and its assistant.")
+                                  : IDELanguageRunText.t("在项目和空间中编辑同一份作品。", "Edit the same work in the project and in Space."))
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
                 } else {
                     Picker(IDELanguageRunText.t("编辑器", "Editor"), selection: $kind) {
@@ -74,6 +87,7 @@ struct WorkspaceProfessionalComposer: View {
             .task {
                 do {
                     scope = try WorkspaceFileActionScope(center: center)
+                    copy = !supportsOriginal
                     records = try await PersonalContentService.shared.library().records().filter { !$0.needsRecovery }
                 } catch { self.error = error.localizedDescription }
             }
@@ -86,6 +100,18 @@ struct WorkspaceProfessionalComposer: View {
         defer { busy = false }
         var created: PersonalContentRecord?
         do {
+            if link, !copy, let selected {
+                if let origin = WorkspaceProfessionalProject.origin(selected.id) {
+                    guard origin.workspaceID == scope.workspaceID else { throw StudioDeliveryError.alreadyLinked }
+                    _ = try await WorkspaceProfessionalProject.bound(selected.id, origin: origin, center: center)
+                    dismiss()
+                    onOpen(origin.path)
+                    return
+                }
+                guard center.currentWorkspace?.kind == .project, center.currentWorkspace?.activeTarget == .local else {
+                    throw StudioDeliveryError.unavailable
+                }
+            }
             try WorkspaceProfessionalProject.preflight(name: name, parent: parent, format: format, scope: scope, center: center)
             let record: PersonalContentRecord
             if link {
@@ -95,7 +121,7 @@ struct WorkspaceProfessionalComposer: View {
                 record = try await PersonalContentService.shared.create(kind: kind, title: name.trimmingCharacters(in: .whitespacesAndNewlines))
                 created = record
             }
-            let path = try await WorkspaceProfessionalProject.create(record, name: name, parent: parent, scope: scope, center: center, bindOriginal: !link)
+            let path = try await WorkspaceProfessionalProject.create(record, name: name, parent: parent, scope: scope, center: center, bindOriginal: !link || !copy)
             dismiss()
             onOpen(path)
         } catch {
@@ -119,6 +145,8 @@ struct WorkspaceProfessionalView: View {
     @State private var session: StudioProjectSession?
     @State private var importRequired = false
     @State private var receipt: String?
+    @State private var models: WorkspaceProfessionalProject.ModelCheck?
+    @State private var sharing = false
     @State private var history: [StudioProjectHistory.Version] = []
     @State private var export: URL?
     @State private var comparison: String?
@@ -168,12 +196,15 @@ struct WorkspaceProfessionalView: View {
                     Button(IDELanguageRunText.t("检查工程资源", "Check Project Resources")) {
                         Task { await inspect(project) }
                     }
-                    if let export {
-                        ShareLink(item: export) { Label(IDELanguageRunText.t("分享工程文件", "Share Project File"), systemImage: "square.and.arrow.up") }
-                    } else {
-                        Button(IDELanguageRunText.t("导出工程", "Export Project")) {
-                            Task { await prepareExport(project) }
+                    if let models, !models.missing.isEmpty {
+                        Button(IDELanguageRunText.t("修复缺失模型", "Repair missing models")) {
+                            Task { await inspect(project, repair: models) }
                         }
+                    }
+                    Button {
+                        Task { await prepareExport(project) }
+                    } label: {
+                        Label(IDELanguageRunText.t("导出工程", "Export Project"), systemImage: "square.and.arrow.up")
                     }
                     Button(IDELanguageRunText.t("将工作副本另存为新工程", "Save Working Copy as New Project")) {
                         Task { await saveCopy(project) }
@@ -200,7 +231,10 @@ struct WorkspaceProfessionalView: View {
             if showProjectDetails { await open(detailsOnly: true); return }
             if (autoOpen && format != .building) || requestAssistant { await open(withAssistant: requestAssistant) }
         }
-        .onDisappear { discardExport() }
+        .sheet(isPresented: $sharing, onDismiss: discardExport) {
+            if let export { StudioProjectShare(url: export) }
+        }
+        .onDisappear { if !sharing { discardExport() } }
         .alert(IDELanguageRunText.t("版本比较", "Compare Versions"), isPresented: Binding(
             get: { comparison != nil }, set: { if !$0 { comparison = nil } }
         )) {
@@ -245,14 +279,17 @@ struct WorkspaceProfessionalView: View {
             let request = project.request
             let remoteSize: Int64
             let remoteDigest: String
+            let originalBytes: Data?
             if project.isRemote {
                 let live = try await center.studioRead(request.relativePath, scope: request.scope)
                 remoteSize = Int64(live.data.count)
                 remoteDigest = live.digest
+                originalBytes = live.data
             } else {
                 let live = try await WorkspaceFileDeletion.prepare(path: request.relativePath, scope: request.scope, center: center)
                 remoteSize = live.metadata.size
                 remoteDigest = live.metadata.sha256
+                originalBytes = try? await WorkspaceProfessionalProject.bytes(live, limit: 32 << 20)
             }
             let local = try await project.snapshotCopy(center: center)
             defer { try? FileManager.default.removeItem(at: local.deletingLastPathComponent()) }
@@ -263,29 +300,52 @@ struct WorkspaceProfessionalView: View {
             let fileLine = IDELanguageRunText.t("原件", "Original") + " · \(original) · \(remoteDigest.prefix(10))"
             let editedLine = IDELanguageRunText.t("工作副本", "Working copy") + " · \(working) · \(localRevision.prefix(12))"
             let syncedLine = IDELanguageRunText.t("上次同步", "Last synced") + " · \(project.binding.digest.prefix(10))"
-            comparison = [fileLine, editedLine, syncedLine].joined(separator: "\n")
+            var lines = [fileLine, editedLine, syncedLine]
+            let kind = project.record.kind
+            if let originalBytes, let changes = try? await personalPreviewOffMain({
+                try WorkspaceProfessionalProject.differences(original: originalBytes, working: local, kind: kind)
+            }), !changes.isEmpty {
+                lines.insert(contentsOf: changes.prefix(8), at: 0)
+                if changes.count > 8 {
+                    lines.insert(IDELanguageRunText.t("另有 \(changes.count - 8) 项变化", "\(changes.count - 8) more changes"), at: 8)
+                }
+            } else if remoteDigest != project.binding.digest {
+                lines.insert(IDELanguageRunText.t("原件已更改，无法逐项比较。", "The original changed. Itemized comparison unavailable."), at: 0)
+            }
+            try request.scope.validate(center)
+            comparison = lines.joined(separator: "\n")
         } catch { failure = error.localizedDescription }
     }
 
-    private func inspect(_ project: WorkspaceProfessionalProject) async {
+    private func inspect(_ project: WorkspaceProfessionalProject, repair: WorkspaceProfessionalProject.ModelCheck? = nil) async {
         guard !busy else { return }
-        busy = true
+        busy = true; failure = nil; models = nil; receipt = nil
         defer { busy = false }
-        do { receipt = try await project.inspect(center: center) }
-        catch { failure = error.localizedDescription }
+        do {
+            if project.record.kind == .electronics {
+                if let repair { models = try await project.repairModels(repair, center: center) }
+                else { models = try await project.checkModels(center: center) }
+                receipt = models?.message
+            } else { receipt = try await project.inspect(center: center) }
+        } catch { failure = error.localizedDescription }
     }
 
     private func prepareExport(_ project: WorkspaceProfessionalProject) async {
         guard !busy else { return }
         busy = true
         defer { busy = false }
-        do { export = try await project.snapshotCopy(center: center) }
-        catch { failure = error.localizedDescription }
+        do {
+            failure = nil
+            discardExport()
+            export = try await project.snapshotCopy(center: center)
+            try Task.checkCancellation()
+            sharing = true
+        } catch { discardExport(); failure = error.localizedDescription }
     }
 
     private func open(withAssistant: Bool = false, detailsOnly: Bool = false, reloadOriginal: Bool = false) async {
         guard !busy, let scope else { return }
-        busy = true; failure = nil; receipt = nil; discardExport()
+        busy = true; failure = nil; receipt = nil; models = nil; discardExport()
         defer { busy = false }
         do {
             let result = try await WorkspaceProfessionalProject.open(path, center: center, scope: scope,
@@ -362,5 +422,12 @@ struct WorkspaceProfessionalView: View {
             failure = IDELanguageRunText.t("未写回工程，编辑内容保留在空间。", "File not updated. Your edits are in Space.") + "\n" + (session.detail ?? session.state.title)
         }
     }
+}
+struct StudioProjectShare: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    }
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 #endif

@@ -266,8 +266,9 @@ private final class StudioNoRedirect: NSObject, URLSessionTaskDelegate {
         let instruction = """
         Work only on projectID \(id.uuidString). Use the registered tools, one call per turn in this order:
         \(lane.steps.joined(separator: " then ")). For studio_machining these are action names. Use only projectID
-        and the required fields. The host assembles and summarizes all pages. Copy exact revision strings from
-        the results into expectedRevision. For print actions, expectedRevision remains the CAD revision.
+        and the required fields. The host assembles and summarizes all pages. Omit revision fields on reads.
+        For mutations copy the exact revision into expectedRevision. For print.edit and print.slice use
+        the CAD revision as expectedRevision and the latest print revision as printRevision.
         Never invent IDs, grant permissions or use paths. After the last read give a short answer reporting
         the actual result and the exact verificationCode returned by that read.
         """

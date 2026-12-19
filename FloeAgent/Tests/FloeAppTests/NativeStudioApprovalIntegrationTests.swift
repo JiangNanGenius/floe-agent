@@ -127,6 +127,16 @@ struct NativeStudioApprovalIntegrationTests {
         }
         let create = try proposal("studio.create",["kind":"diagram","title":"Native work","format":NSNull()],paths:paths,workspace:root)
         #expect(DeterministicLocalApprovalPolicy.isExempt(create))
+        var selected = paths
+        let target = root.standardizedFileURL.resolvingSymlinksInPath().path
+        selected[TypedMutationContract.studioDeliveryRootKey] = target
+        let args = ["kind":"document","title":"Local work"]
+        let local = try proposal("studio.create", args, paths:selected, workspace:root)
+        #expect(local.trustedContext?.mutableTargetPaths.contains(target) == true)
+        #expect(!DeterministicLocalApprovalPolicy.isExempt(local))
+        selected[TypedMutationContract.studioDeliveryRootKey] = target + "/unrelated"
+        #expect(TypedMutationContract.resolveMutableTargets(for:"studio.create", arguments:args,
+            workspaceRootURL:root, serviceStorePaths:selected) == nil)
         #expect(!DeterministicLocalApprovalPolicy.isExempt(try proposal("studio.create",["kind":"futureRemoteApp","title":"No"],paths:paths,workspace:root)))
     }
 

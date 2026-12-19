@@ -43,7 +43,6 @@ import FloeToolboxUI
     private var localScopeGranted = false
     private var localGeneration = UUID()
     private var remoteGeneration = UUID()
-    private var completedCount = 0
     var hasActiveTransfers: Bool { transfers.contains { [.queued, .running, .cancelling].contains($0.phase) } }
     private init(environment: AppEnvironment, terminal: ToolboxTerminalSession, ownerID: UUID, localRoot: URL,
                  sshHandle: @escaping @MainActor () -> SSHSessionHandle?) throws {
@@ -139,9 +138,16 @@ import FloeToolboxUI
     }
     private func refreshQueue() async {
         guard let queue else { return }
-        let state = await queue.snapshot(); guard active else { return }; transfers = state.entries
-        let completed = state.entries.filter { $0.phase == .completed }.count
-        if completed != completedCount { completedCount = completed; await refresh(local: true); await refresh(local: false) }
+        let state = await queue.snapshot(); guard active else { return }
+        // Detect completions by entry identity, not total count: at the 128-entry
+        // cap an old completed record may be evicted in the same step that a new
+        // transfer finishes, leaving the raw completed count unchanged.
+        let previousPhases = Dictionary(transfers.map { ($0.id, $0.phase) }, uniquingKeysWith: { _, latest in latest })
+        let hasNewCompletion = state.entries.contains { entry in
+            entry.phase == .completed && previousPhases[entry.id] != .completed
+        }
+        transfers = state.entries
+        if hasNewCompletion { await refresh(local: true); await refresh(local: false) }
     }
     func enqueue(_ paths: Set<RemoteFilePath>, uploading: Bool) async {
         guard active, let queue else { return }
@@ -154,6 +160,8 @@ import FloeToolboxUI
                     destinationMachine: uploading ? remoteMachine : localMachine, source: path, destination: target))
             }
             await refreshQueue(); failure = nil
+        } catch let error as RemoteFileError where error == .busy || error == .limit {
+            failure = IDELanguageRunText.t("传输队列已满或正在更新，请先处理未完成的传输或冲突。", "The transfer queue is full or updating. Resolve unfinished transfers or conflicts first.")
         } catch { failure = IDELanguageRunText.t("未能加入传输队列。当前支持文件传输；请检查目录和权限。", "Unable to queue the transfer. Select files and check the folders and permissions.") }
     }
     func cancel(_ entry: TransferQueueEntry) async {

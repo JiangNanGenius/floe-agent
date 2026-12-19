@@ -69,6 +69,11 @@ actor StudioDocumentAccess {
                     project_id TEXT PRIMARY KEY NOT NULL,
                     conversation_id TEXT UNIQUE NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS document_edit_receipts (
+                    operation_key TEXT PRIMARY KEY NOT NULL,
+                    project_id TEXT NOT NULL, payload_digest TEXT NOT NULL, revision TEXT
+                );
+                CREATE INDEX IF NOT EXISTS document_edit_receipts_owner ON document_edit_receipts(project_id);
                 CREATE TABLE IF NOT EXISTS document_creations (
                     operation_key TEXT PRIMARY KEY NOT NULL,
                     project_id TEXT NOT NULL,
@@ -237,6 +242,29 @@ actor StudioDocumentAccess {
 
     /// Reservations bind a native-created document to one exact approved call.
     /// A retry can reopen the same completed original after a process restart.
+    // Keep only the identity and committed revision, never document content.
+    func committedEdit(_ key: String, projectID: UUID, digest: String) throws -> String? {
+        try pool.read { db in
+            guard let row = try Row.fetchOne(db, sql: "SELECT * FROM document_edit_receipts WHERE operation_key=?",
+                                             arguments: [key]) else { return nil }
+            let owner: String = row["project_id"], stored: String = row["payload_digest"]
+            guard owner == projectID.uuidString, stored == digest else { throw PersonalContentError.changedDocument }
+            let revision: String? = row["revision"]
+            return revision ?? ""
+        }
+    }
+
+    func recordEdit(_ key: String, projectID: UUID, digest: String, revision: String?) throws {
+        try pool.write { db in
+            try db.execute(sql: """
+                INSERT INTO document_edit_receipts(operation_key,project_id,payload_digest,revision) VALUES (?,?,?,?)
+                ON CONFLICT(operation_key) DO UPDATE SET revision=excluded.revision
+                WHERE project_id=excluded.project_id AND payload_digest=excluded.payload_digest
+                """, arguments: [key, projectID.uuidString, digest, revision])
+            guard db.changesCount == 1 else { throw PersonalContentError.changedDocument }
+        }
+    }
+
     func reserveCreation(operationKey: String, digest: String) throws -> UUID {
         try pool.write { db in
             if let row = try Row.fetchOne(db, sql: "SELECT project_id,payload_digest FROM document_creations WHERE operation_key=?",
@@ -561,6 +589,7 @@ actor StudioDocumentAccess {
         try pool.write { db in
             for id in projectIDs {
                 try db.execute(sql: "DELETE FROM document_access WHERE project_id=?", arguments: [id.uuidString])
+                try db.execute(sql: "DELETE FROM document_edit_receipts WHERE project_id=?", arguments: [id.uuidString])
                 try db.execute(sql: "DELETE FROM document_creations WHERE project_id=?", arguments: [id.uuidString])
             }
         }
