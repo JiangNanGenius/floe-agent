@@ -1,4 +1,4 @@
-<!-- docs-updated: 2026-12-17 -->
+<!-- docs-updated: 2026-12-20 -->
 # 当前版本与验证状态 / Current release and verification status
 
 这是带核实日期的渠道快照。各渠道独立更新；源码版本、公开下载、Apple 审核与测试组可用性分别核对。 / This is a dated channel snapshot. Source versions, public downloads, Apple review and beta-group availability are separate states.
@@ -9,11 +9,11 @@
 
 | 平台 / Platform | 首次安装 / First install | 教程 / Tutorials |
 | --- | --- | --- |
-| iPhone / iPad | [1.9.5 · 433](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.9.5) · IPA 需自行签名 / Sign the IPA yourself | [中文](IOS_RECIPES.zh-CN.md) · [English](IOS_RECIPES.md) |
+| iPhone / iPad | [1.9.6 · 434](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.9.6) · IPA 需自行签名 / Sign the IPA yourself | [中文](IOS_RECIPES.zh-CN.md) · [English](IOS_RECIPES.md) |
 | Mac | [1.11.35 · DMG](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.35) · Apple silicon, macOS 15+ | [中文](MAC_GUIDE.zh-CN.md) · [English](MAC_GUIDE.md) |
 | Android | [1.0.32 · Full APK](https://github.com/JiangNanGenius/floe-agent/releases/tag/android/v1.0.32) · ARM64, Android 9+ | [中文](ANDROID_GUIDE.zh-CN.md) · [English](ANDROID_GUIDE.md) |
 
-2026-12-17 02:35 UTC 核实，1.9.5（433）已在 Floe QA 可安装，publictest1 已关联，等待 Apple 外测审核（`WAITING_FOR_BETA_REVIEW`）。已下载并核对 GitHub 和 Feather 的 IPA。 / Floe QA can install 1.9.5 (433). External beta review is pending. The downloaded IPA matches GitHub and the live Feather feed. [433 交付记录 / Delivery](releases/builds/FLOE_1.9.5_BUILD433_DELIVERY.md)
+2026-12-19 17:48 UTC 核实，1.9.6（434）已在 Floe QA 可安装，publictest1 等待 Apple 外测审核（`WAITING_FOR_BETA_REVIEW`）。实际下载的 IPA 与 GitHub 和 Feather 一致。 / Floe QA can install 1.9.6 (434). External beta review is pending. The downloaded IPA matches GitHub and the live Feather feed. [434 交付记录 / Delivery](releases/builds/FLOE_1.9.6_BUILD434_DELIVERY.md)
 
 ## 2026-12-13 TestFlight 快照（421） / TestFlight snapshot (421)
 
