@@ -115,11 +115,11 @@ public actor DeviceHistorySync {
     private static let maximumCursorBytes = 160
     private static let maximumRoutePlanPageBytes = 64 * 1_024
 
-    private struct Request: Codable {
+    struct Request: Codable {
         enum Operation: String, Codable {
             case offers, prepare, chunk, preparePage
             case prepareWorkspace, workspaceManifest, workspaceFile, confirmWorkspace
-            case attachmentFile, routePlanPage
+            case attachmentFile, routePlanPage, remoteControl
 
             var isWorkspace: Bool {
                 switch self {
@@ -144,6 +144,8 @@ public actor DeviceHistorySync {
         /// Baseline removals/renames the receiver converged locally.
         var removals: [String]? = nil
         var renames: [Rename]? = nil
+        /// Typed `DeviceRemoteControlRequest` bytes for `.remoteControl`.
+        var remotePayload: Data? = nil
     }
 
     struct Rename: Codable, Sendable, Equatable {
@@ -152,7 +154,7 @@ public actor DeviceHistorySync {
         var digest: String
     }
 
-    private struct Reply: Codable {
+    struct Reply: Codable {
         var version = 1
         var failure: String? = nil
         var offers: [DeviceHistoryOffer]? = nil
@@ -165,6 +167,10 @@ public actor DeviceHistorySync {
         var nextCursor: String? = nil
         var through: Int64? = nil
         var hasMore: Bool? = nil
+        /// Remote-control capability: `true` = granted to this peer, `false` =
+        /// supported but not granted, omitted = no host / older peer.
+        var remoteControl: Bool? = nil
+        var remotePayload: Data? = nil
     }
 
     private struct Archive: Sendable {
@@ -196,13 +202,17 @@ public actor DeviceHistorySync {
     private var listener: Task<Void, Never>?
     private var sessions: [UUID: FloeDeviceLinkConnection] = [:]
     private var stopped = false
+    let remoteControlBroker: DeviceRemoteControlBroker
 
     public init(link: FloeDeviceLink, shares: [String: Set<UUID>], source: DeviceHistorySource,
                 workspaceHost: DeviceWorkspaceSyncHost? = nil,
                 workspaceShares: [String: [UUID: String]] = [:],
                 versions: [String: [UUID: Int]] = [:],
                 workspaceProtocolVersion: Int = 2,
-                attachmentShares: [String: Set<UUID>]? = nil) {
+                attachmentShares: [String: Set<UUID>]? = nil,
+                remoteControlHost: DeviceRemoteControlHost? = nil,
+                remoteControlPeers: Set<String> = [],
+                remoteControlProtocolVersion: Int = DeviceRemoteControlLimits.protocolVersion) {
         self.link = link
         self.shares = shares
         self.source = source
@@ -211,6 +221,8 @@ public actor DeviceHistorySync {
         self.workspaceVersions = versions
         self.attachmentShares = attachmentShares
         self.workspaceProtocolVersion = workspaceProtocolVersion
+        self.remoteControlBroker = DeviceRemoteControlBroker(host: remoteControlHost, protocolVersion: remoteControlProtocolVersion)
+        self.remoteControlBroker.update(trustedPeers: remoteControlPeers)
     }
 
     public func start() {
@@ -235,7 +247,8 @@ public actor DeviceHistorySync {
 
     public func replaceShares(_ shares: [String: Set<UUID>], workspaces: [String: [UUID: String]] = [:],
                               versions: [String: [UUID: Int]] = [:],
-                              attachments: [String: Set<UUID>]? = nil) throws {
+                              attachments: [String: Set<UUID>]? = nil,
+                              remoteControls: Set<String>? = nil) throws {
         try link.replaceTrustedEndpointIDs(Set(shares.keys))
         self.shares = shares
         if workspaceShares != workspaces || workspaceVersions != versions || attachmentShares != attachments {
@@ -243,6 +256,9 @@ public actor DeviceHistorySync {
             workspaceShares = workspaces
             workspaceVersions = versions
             attachmentShares = attachments
+        }
+        if let remoteControls {
+            remoteControlBroker.update(trustedPeers: remoteControls)
         }
         for connection in sessions.values where shares[connection.peerEndpointID] == nil {
             try? connection.close()
@@ -255,6 +271,7 @@ public actor DeviceHistorySync {
 
     public func stop() async {
         stopped = true
+        remoteControlBroker.stop()
         listener?.cancel()
         listener = nil
         for connection in sessions.values { try? connection.close() }
@@ -457,14 +474,19 @@ public actor DeviceHistorySync {
         }
     }
 
+    enum DeviceRemotePeerCapability: Sendable, Equatable {
+        case legacy, disabled, enabled
+    }
+
     struct PeerCapabilities: Sendable {
         let offers: [DeviceHistoryOffer]
         let historyPages: Bool
         let attachmentTransfer: Bool
         var routePlans = false
+        var remoteControl: DeviceRemotePeerCapability = .legacy
     }
 
-    private static func fetchOffers(on connection: FloeDeviceLinkConnection) async throws -> PeerCapabilities {
+    static func fetchOffers(on connection: FloeDeviceLinkConnection) async throws -> PeerCapabilities {
         let reply = try await request(.init(operation: .offers), on: connection)
         guard let offers = reply.offers, offers.count <= maximumSharedTasks,
               Set(offers.map(\.id)).count == offers.count,
@@ -474,8 +496,14 @@ public actor DeviceHistorySync {
               reply.routePlans == nil || reply.routePlans == true else {
             throw DeviceHistorySyncError.invalidResponse
         }
+        let remoteControl: DeviceRemotePeerCapability = switch reply.remoteControl {
+        case .some(true): .enabled
+        case .some(false): .disabled
+        case .none: .legacy
+        }
         return PeerCapabilities(offers: offers, historyPages: reply.historyPages == true,
-                                attachmentTransfer: reply.attachmentTransfer == true, routePlans: reply.routePlans == true)
+                                attachmentTransfer: reply.attachmentTransfer == true, routePlans: reply.routePlans == true,
+                                remoteControl: remoteControl)
     }
 
     private static func validCursor(_ cursor: String?) -> Bool {
@@ -588,7 +616,16 @@ public actor DeviceHistorySync {
             }
             return (Reply(offers: safe, historyPages: source.exportPage == nil ? nil : true,
                           attachmentTransfer: source.attachment != nil ? true : nil,
-                          routePlans: source.routePlanPage != nil ? true : nil), nil)
+                          routePlans: source.routePlanPage != nil ? true : nil,
+                          remoteControl: remoteControlBroker.supportsRemoteControl
+                              ? remoteControlBroker.support(for: peer) == .enabled : nil), nil)
+        }
+        if request.operation == .remoteControl {
+            guard let payload = request.remotePayload, request.taskID == nil else {
+                throw DeviceHistorySyncError.invalidResponse
+            }
+            let data = try await remoteControlBroker.handle(peer: peer, payload: payload)
+            return (Reply(remotePayload: data), nil)
         }
         guard let taskID = request.taskID, allowed.contains(taskID) else { throw DeviceHistorySyncError.notShared }
         let archiveScope: String?
@@ -602,7 +639,7 @@ public actor DeviceHistorySync {
             archiveScope = nil
         }
         switch request.operation {
-        case .offers, .prepareWorkspace, .workspaceManifest, .workspaceFile, .confirmWorkspace, .attachmentFile:
+        case .offers, .prepareWorkspace, .workspaceManifest, .workspaceFile, .confirmWorkspace, .attachmentFile, .remoteControl:
             throw DeviceHistorySyncError.invalidResponse
         case .routePlanPage:
             guard let pageSource = source.routePlanPage else { throw DeviceHistorySyncError.unsupportedVersion }
@@ -749,7 +786,7 @@ public actor DeviceHistorySync {
                 Archive(taskID: taskID, data: data, workspaceScope: scope, workspaceRevision: revision))
     }
 
-    private static func request(_ request: Request, on connection: FloeDeviceLinkConnection) async throws -> Reply {
+    static func request(_ request: Request, on connection: FloeDeviceLinkConnection) async throws -> Reply {
         let data = try await connection.request(JSONEncoder().encode(request))
         let reply = try JSONDecoder().decode(Reply.self, from: data)
         guard reply.version == 1 else { throw DeviceHistorySyncError.unsupportedVersion }
@@ -757,5 +794,18 @@ public actor DeviceHistorySync {
             throw DeviceHistorySyncError(rawValue: failure) ?? .invalidResponse
         }
         return reply
+    }
+
+    static func sendRemote(_ request: DeviceRemoteControlRequest, on connection: FloeDeviceLinkConnection) async throws -> DeviceRemoteControlResponse {
+        let payload = try JSONEncoder().encode(request)
+        let reply = try await Self.request(.init(operation: .remoteControl, remotePayload: payload), on: connection)
+        guard let data = reply.remotePayload else { throw DeviceHistorySyncError.invalidResponse }
+        return try JSONDecoder().decode(DeviceRemoteControlResponse.self, from: data)
+    }
+
+    /// Opens an authenticated client connection for a `DeviceRemoteControlClient`.
+    func openRemoteControlConnection(to peer: FloeDeviceLinkAddress) async throws -> FloeDeviceLinkConnection {
+        guard !stopped else { throw DeviceHistorySyncError.disconnected }
+        return try await link.connect(to: peer)
     }
 }

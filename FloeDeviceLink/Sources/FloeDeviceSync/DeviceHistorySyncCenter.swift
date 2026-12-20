@@ -39,6 +39,11 @@ public struct DeviceHistoryPeer: Codable, Identifiable, Sendable, Equatable {
     /// after delete/rename propagation existed and opts into convergence.
     var workspaceSyncVersions: [UUID: Int]? = nil
     var attachmentConsents: Set<UUID>? = nil
+    /// Independent per-peer remote-control consent on the controlled Mac.
+    /// Absent or `false` keeps remote control off, including after re-pairing.
+    var remoteControlTrusted: Bool? = nil
+
+    public var trustsRemoteControl: Bool { remoteControlTrusted == true }
 
     public func sharesWorkspace(for conversationID: UUID) -> Bool {
         sharedConversations.contains(conversationID) && workspaceScopes?[conversationID] != nil
@@ -142,6 +147,11 @@ public final class DeviceHistorySyncCenter: ObservableObject {
     public var peers: [DeviceHistoryPeer] { settings.peers }
     public var supportsWorkspaceSync: Bool { workspaceHost != nil }
     public var supportsWorkspaceChanges: Bool { workspaceHost?.canPropagateWorkspaceChanges == true }
+    /// True only when a Mac host injected a remote-control handler. Without
+    /// it (for example on iPad), no "allow remote control" toggle is shown.
+    public var supportsRemoteControlHosting: Bool {
+        remoteControlHost != nil && remoteControlProtocolVersion >= 1
+    }
     /// A host that can export user-picked files outside the workspace uses
     /// a separate grant. An old copy-only workspace grant reads as off.
     public let requiresAttachmentConsent: Bool
@@ -156,8 +166,12 @@ public final class DeviceHistorySyncCenter: ObservableObject {
     private let attachmentRestore: DeviceAttachmentRestore?
     private let importRoutePlanPage: (@MainActor (UUID, Data) async throws -> Void)?
     private let didImport: @MainActor (UUID) async -> Void
+    private let remoteControlHost: DeviceRemoteControlHost?
+    private let remoteControlProtocolVersion: Int
     private var service: DeviceHistorySync?
     private var receiveTask: Task<Void, Never>?
+    private var remoteClients: [String: DeviceRemoteControlClient] = [:]
+    private var remoteClientTokens: [String: UUID] = [:]
     private var loadFailed = false
     private var running = false
     private var activationPending = false
@@ -173,6 +187,8 @@ public final class DeviceHistorySyncCenter: ObservableObject {
                 attachmentRestore: DeviceAttachmentRestore? = nil,
                 requiresAttachmentConsent: Bool = false,
                 importRoutePlanPage: (@MainActor (UUID, Data) async throws -> Void)? = nil,
+                remoteControlHost: DeviceRemoteControlHost? = nil,
+                remoteControlProtocolVersion: Int = DeviceRemoteControlLimits.protocolVersion,
                 didImport: @escaping @MainActor (UUID) async -> Void = { _ in }) {
         self.settingsURL = settingsURL
         self.identityStorage = identityStorage
@@ -184,6 +200,8 @@ public final class DeviceHistorySyncCenter: ObservableObject {
         self.attachmentRestore = attachmentRestore
         self.requiresAttachmentConsent = requiresAttachmentConsent
         self.importRoutePlanPage = importRoutePlanPage
+        self.remoteControlHost = remoteControlHost
+        self.remoteControlProtocolVersion = remoteControlProtocolVersion
         self.didImport = didImport
         do {
             let data = try Data(contentsOf: settingsURL)
@@ -214,6 +232,7 @@ public final class DeviceHistorySyncCenter: ObservableObject {
         activationPending = false
         revision += 1
         receiveTask?.cancel()
+        await closeRemoteClients()
         workspaceResult = nil
         let previous = service
         service = nil
@@ -285,8 +304,22 @@ public final class DeviceHistorySyncCenter: ObservableObject {
     }
 
     public func remove(_ peerID: String) async {
+        remoteClientTokens.removeValue(forKey: peerID)
+        if let client = remoteClients.removeValue(forKey: peerID) {
+            await client.close()
+        }
         var next = settings
         next.peers.removeAll { $0.id == peerID }
+        await update(next, rebind: false)
+    }
+
+    /// Persists this device's independent remote-control consent for a paired
+    /// peer. Requires an injected Mac host; never changes history or file shares.
+    public func setRemoteControl(_ peerID: String, enabled: Bool) async {
+        guard supportsRemoteControlHosting, !busy,
+              let index = settings.peers.firstIndex(where: { $0.id == peerID }) else { return }
+        var next = settings
+        next.peers[index].remoteControlTrusted = enabled ? true : nil
         await update(next, rebind: false)
     }
 
@@ -310,7 +343,7 @@ public final class DeviceHistorySyncCenter: ObservableObject {
         do {
             try save(next)
             try await service?.replaceShares(shares, workspaces: workspaceShares, versions: workspaceVersions,
-                                             attachments: attachmentShares)
+                                             attachments: attachmentShares, remoteControls: remoteControlPeers)
         } catch {
             status = .transferFailed
         }
@@ -343,7 +376,7 @@ public final class DeviceHistorySyncCenter: ObservableObject {
             next.peers[index].workspaceSyncVersions = versions
             try save(next)
             try await service?.replaceShares(shares, workspaces: workspaceShares, versions: workspaceVersions,
-                                             attachments: attachmentShares)
+                                             attachments: attachmentShares, remoteControls: remoteControlPeers)
             status = .ready
         } catch {
             status = Self.failureStatus(error)
@@ -670,6 +703,11 @@ public final class DeviceHistorySyncCenter: ObservableObject {
         }, uniquingKeysWith: { first, _ in first })
     }
 
+    private var remoteControlPeers: Set<String> {
+        guard supportsRemoteControlHosting else { return [] }
+        return Set(settings.peers.filter(\.trustsRemoteControl).map(\.id))
+    }
+
     /// Local convergence consent for a peer conversation: explicit v2
     /// (re)grant on both ends plus the existing workspace share.
     public func workspaceConvergence(for peerID: String, conversationID: UUID) -> DeviceWorkspaceConvergence {
@@ -686,7 +724,7 @@ public final class DeviceHistorySyncCenter: ObservableObject {
             try save(next)
             if !rebind, let service {
                 try await service.replaceShares(shares, workspaces: workspaceShares, versions: workspaceVersions,
-                                                attachments: attachmentShares)
+                                                attachments: attachmentShares, remoteControls: remoteControlPeers)
                 status = .ready
             } else {
                 try await restart()
@@ -717,6 +755,7 @@ public final class DeviceHistorySyncCenter: ObservableObject {
     private func restart() async throws {
         revision += 1
         let revision = revision
+        await closeRemoteClients()
         let previous = service
         service = nil
         pairingCode = nil
@@ -753,11 +792,140 @@ public final class DeviceHistorySyncCenter: ObservableObject {
         }
         let service = DeviceHistorySync(link: link, shares: shares, source: source, workspaceHost: workspaceHost,
                                         workspaceShares: workspaceShares, versions: workspaceVersions,
-                                        attachmentShares: attachmentShares)
+                                        attachmentShares: attachmentShares,
+                                        remoteControlHost: remoteControlHost,
+                                        remoteControlPeers: remoteControlPeers,
+                                        remoteControlProtocolVersion: remoteControlProtocolVersion)
         self.service = service
         await service.start()
         guard revision == self.revision else { return }
         status = .ready
         await refreshPairingCode()
+    }
+
+    // MARK: - Remote task control (independent of conversation/file shares)
+
+    private func closeRemoteClients() async {
+        let clients = remoteClients
+        remoteClients.removeAll()
+        remoteClientTokens.removeAll()
+        for client in clients.values { await client.close() }
+    }
+
+    private func currentService(for revision: Int) throws -> DeviceHistorySync {
+        guard enabled, running, self.revision == revision, let service else {
+            throw DeviceHistorySyncError.disconnected
+        }
+        return service
+    }
+
+    /// Returns the live remote-control client for a paired peer. Reconnects
+    /// after transport drops for read-only polls, and never replays mutations.
+    public func remoteControlClient(for peerID: String) throws -> DeviceRemoteControlClient {
+        guard enabled, running, let peer = peers.first(where: { $0.id == peerID }) else {
+            throw DeviceHistorySyncError.notShared
+        }
+        if let existing = remoteClients[peerID] { return existing }
+        let expectedRevision = revision
+        let token = UUID()
+        let client = DeviceRemoteControlClient(
+            peer: peer.address,
+            connect: { [weak self] in
+                guard let self else { throw DeviceHistorySyncError.disconnected }
+                let service = try await self.currentService(for: expectedRevision)
+                return try await service.openRemoteControlConnection(to: peer.address)
+            },
+            isStillPaired: { [weak self] in
+                guard let self else { return false }
+                return self.enabled && self.revision == expectedRevision
+                    && self.remoteClientTokens[peerID] == token
+                    && self.peers.contains(where: { $0.id == peerID })
+            })
+        remoteClientTokens[peerID] = token
+        remoteClients[peerID] = client
+        return client
+    }
+
+    public func remoteControlSupport(of peerID: String) async -> DeviceRemoteControlSupport {
+        guard let client = try? remoteControlClient(for: peerID) else { return .requiresHostAuthorization }
+        do {
+            return try await client.probe()
+        } catch DeviceHistorySyncError.notShared {
+            return .requiresHostAuthorization
+        } catch {
+            return .requiresPeerUpdate
+        }
+    }
+
+    /// Fetches all ordinary task pages from a trusted peer.
+    public func remoteTasks(from peerID: String) async throws -> [DeviceRemoteTaskSummary] {
+        let client = try remoteControlClient(for: peerID)
+        return try await client.listTasks()
+    }
+
+    /// Fetches one page of up to 200 ordinary tasks for incremental "Load More".
+    public func remoteTaskPage(from peerID: String, offset: Int = 0) async throws -> DeviceRemoteTaskPage {
+        let client = try remoteControlClient(for: peerID)
+        return try await client.listTaskPage(offset: offset)
+    }
+
+    public func remoteTaskDetail(_ taskID: UUID, from peerID: String) async throws -> DeviceRemoteTaskDetail {
+        let client = try remoteControlClient(for: peerID)
+        return try await client.taskDetail(taskID)
+    }
+
+    @discardableResult
+    public func resolveRemoteApproval(_ approval: DeviceRemoteApproval, decision: DeviceRemoteApprovalDecision,
+                                      operationID: UUID = UUID(), on peerID: String) async throws -> DeviceRemoteApprovalReceipt {
+        let decision = try decision.validated(for: approval)
+        let client = try remoteControlClient(for: peerID)
+        let response = try await client.perform(.resolveApproval(
+            operationID: operationID, conversationID: approval.conversationID,
+            runID: approval.runID, callID: approval.callID, decision: decision))
+        guard case .approval(let receipt) = response else { throw DeviceHistorySyncError.invalidResponse }
+        return receipt
+    }
+
+    @discardableResult
+    public func answerRemoteQuestion(_ question: DeviceRemoteQuestion, item: DeviceRemoteQuestionItem,
+                                     answer: DeviceRemoteQuestionAnswer, operationID: UUID = UUID(),
+                                     on peerID: String) async throws -> DeviceRemoteQuestionReceipt {
+        let answer = try item.validated(answer)
+        let client = try remoteControlClient(for: peerID)
+        let response = try await client.perform(.answerQuestion(
+            operationID: operationID, target: question.target(for: item), answer: answer))
+        guard case .question(let receipt) = response else { throw DeviceHistorySyncError.invalidResponse }
+        return receipt
+    }
+
+    @discardableResult
+    public func cancelRemoteQuestion(_ question: DeviceRemoteQuestion, operationID: UUID = UUID(),
+                                     on peerID: String) async throws -> DeviceRemoteQuestionReceipt {
+        let client = try remoteControlClient(for: peerID)
+        let response = try await client.perform(.cancelQuestion(
+            operationID: operationID, conversationID: question.conversationID,
+            runID: question.runID, requestID: question.requestID))
+        guard case .question(let receipt) = response else { throw DeviceHistorySyncError.invalidResponse }
+        return receipt
+    }
+
+    @discardableResult
+    public func steerRemoteTask(_ taskID: UUID, runID: UUID, text: String,
+                                operationID: UUID = UUID(), on peerID: String) async throws -> DeviceRemoteSteerReceipt {
+        let client = try remoteControlClient(for: peerID)
+        let response = try await client.perform(.steer(
+            operationID: operationID, conversationID: taskID, runID: runID, text: text))
+        guard case .steer(let receipt) = response else { throw DeviceHistorySyncError.invalidResponse }
+        return receipt
+    }
+
+    @discardableResult
+    public func stopRemoteTask(_ taskID: UUID, runID: UUID,
+                               operationID: UUID = UUID(), on peerID: String) async throws -> DeviceRemoteStopReceipt {
+        let client = try remoteControlClient(for: peerID)
+        let response = try await client.perform(.stop(
+            operationID: operationID, conversationID: taskID, runID: runID))
+        guard case .stop(let receipt) = response else { throw DeviceHistorySyncError.invalidResponse }
+        return receipt
     }
 }

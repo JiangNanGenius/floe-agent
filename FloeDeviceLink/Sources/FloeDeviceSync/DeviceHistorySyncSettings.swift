@@ -327,6 +327,31 @@ private struct DeviceHistoryPeerSettings: View {
                 }
             }
             Section {
+                if center.supportsRemoteControlHosting {
+                    Toggle(label("允许远程控制", "Allow Remote Control"), isOn: Binding(
+                        get: { center.peers.first(where: { $0.id == peerID })?.trustsRemoteControl == true },
+                        set: { enabled in Task { await center.setRemoteControl(peerID, enabled: enabled) } }))
+                        .disabled(center.busy)
+                        .accessibilityIdentifier("deviceHistorySync.remoteControl.\(peerID)")
+                }
+                NavigationLink {
+                    DeviceRemoteTasksView(center: center, peerID: peerID, title: title)
+                } label: {
+                    Label(label("远程任务", "Remote Tasks"), systemImage: "macwindow")
+                }
+                .accessibilityIdentifier("deviceHistorySync.remoteTasks.\(peerID)")
+            } header: {
+                Text(label("远程控制", "Remote Control"))
+            } footer: {
+                if center.supportsRemoteControlHosting {
+                    Text(label("开启后，这台已配对设备可查看你的全部普通任务、审批操作、回答问题、发送引导和停止任务，无需共享会话或文件。",
+                               "When on, this paired device can view all your ordinary tasks, approve actions, answer questions, send guidance, and stop tasks without conversation or file sharing."))
+                } else {
+                    Text(label("查看对方 Mac 的普通任务并实时操作。对方需开启远程控制授权。",
+                               "View and control ordinary tasks on the other Mac. The other device must allow remote control."))
+                }
+            }
+            Section {
                 Button(label("解除配对", "Unpair"), role: .destructive) { confirmsRemoval = true }
                     .disabled(center.busy)
             }
@@ -425,6 +450,10 @@ private func deviceHistoryStatusText(_ status: DeviceHistorySyncCenter.Status) -
     }
 }
 
-private func label(_ zh: String, _ en: String) -> String {
+func deviceSyncLabel(_ zh: String, _ en: String) -> String {
     Locale.preferredLanguages.first?.hasPrefix("zh") == true ? zh : en
+}
+
+private func label(_ zh: String, _ en: String) -> String {
+    deviceSyncLabel(zh, en)
 }

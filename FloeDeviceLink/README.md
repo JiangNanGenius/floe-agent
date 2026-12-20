@@ -23,6 +23,15 @@ Floe 的跨设备连接层。macOS 15+ 与 iOS 26+ 共用本目录的 Swift Pack
 
 配对设备可按会话另行授权共享工作区文件。文件分段读取并校验后写入会话的本机工作区，双方编辑的同一文件保留冲突副本。 [工作区同步协议](workspace-sync.md)
 
+### 实时远程控制（Mac 宿主 + iPad 入口）
+
+远程控制复用同一认证 Iroh 连接和 `version: 1` 外层信封，新增 `remoteControl` 操作与 `offers` 可选字段 `remoteControl`（`true` 已授权、`false` 支持但未授权、缺省为无宿主或旧端）。它与会话历史、工作区文件共享完全独立：不依赖 `sharedConversations`，开启远程控制也不会扩大历史或文件授权。
+
+- **Mac 接线**：创建 `DeviceHistorySyncCenter` 时传入 `remoteControlHost: DeviceRemoteControlHost { peerID, request in ... }`（`@MainActor @Sendable (String, DeviceRemoteControlRequest) async throws -> DeviceRemoteControlResponse`）。`peerID` 为 Iroh 认证的对端 Endpoint ID；任务归属、按 `operationID` 业务防重、审批 CAS、问题 CAS 和停止确认由 Mac 宿主处理。未注入 `remoteControlHost` 时不显示“允许远程控制”开关。
+- **持久授权与重验**：每个已配对 peer 的 `remoteControlTrusted` 默认关闭并随设置文件持久保存；解除配对或重新配对立即失效。每次请求在进入 `@MainActor` 宿主闭包前同步重验一次，宿主返回后再验一次，排队或执行期间撤权均返回 `notShared` 并丢弃结果。
+- **请求与分页**：`listTasks` 返回首页（最多 200 项，保持兼容）；`listPage(offset:)` 返回 `taskPage(DeviceRemoteTaskPage(offset,totalCount,hasMore,tasks))`，客户端 `listTasks()` 自动翻页拉取全部普通任务，也可用 `center.remoteTaskPage(from:offset:)` 单页“加载更多”。其余请求为 `taskDetail`、`resolveApproval`（`allow`/`deny` 及宿主提供的文件/工具记住范围）、`answerQuestion` / `cancelQuestion`（带 `requestID`、`questionID`、`expectedRevision`）、`steer` 和 `stop`。
+- **iPad 行为**：共用设置页设备详情中的“远程任务”每 1.5 秒轮询列表、每 1 秒轮询详情。断线后只重连补读，绝不自动重发变更命令；停止任务只有在宿主确认持久终态后才显示“已停止”。旧端或未授权对端分别提示更新对方 Floe 或在对方设备开启授权。
+
 ## 验证
 
 ```sh
