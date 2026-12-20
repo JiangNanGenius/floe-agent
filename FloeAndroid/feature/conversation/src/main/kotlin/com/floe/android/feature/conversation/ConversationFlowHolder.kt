@@ -963,7 +963,11 @@ class ConversationFlowHolder(
         // the run moved past the cut (or the selection/task changed).
         continuingAnswerRunId?.let { pendingRun ->
             val state = next.runs.firstOrNull { it.id == pendingRun }?.stateName
-            if (next.selectedRunId != pendingRun || state !in setOf("completed", "truncated")) {
+            // Live state can advance before the durable row refreshes. A
+            // rejected command also drops the host latch without changing that row.
+            if (next.selectedRunId != pendingRun || next.isRunning ||
+                !next.isContinuingAnswer || state !in setOf("completed", "truncated")
+            ) {
                 continuingAnswerRunId = null
                 isContinuingAnswer.value = false
             }

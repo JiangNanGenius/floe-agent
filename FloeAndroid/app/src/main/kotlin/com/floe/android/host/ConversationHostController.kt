@@ -4890,12 +4890,12 @@ class ConversationHostController internal constructor(
             onUnconfirmed = { releaseLatch() },
             onCompleted = {
                 if (!stillOwns()) return@dispatchRunStateControl
-                releaseLatch()
-                entry.builder.draftModelId?.let { entry.builder.noteRunModel(runId, it) }
+                // Keep the cut fenced until the accepted run has a new snapshot.
                 val generation = rearmRunStreamAfterRetry(entry, runId)
                 eventPumps.remove(runId)?.close()
                 refreshRunSnapshot(entry, runId, streamGeneration = generation) {
                     if (stillOwns() && currentRunStreamGeneration(session.conversationId, runId) == generation) {
+                        releaseLatch()
                         val after = runDurableWatermarks[streamKey(session.conversationId, runId)] ?: 0L
                         openRunEventStream(
                             entry.holder.session, entry, runId, generation, afterSequence = after)
