@@ -30,7 +30,7 @@
 | --- | --- | --- |
 | **Floe Agent · iOS / iPadOS** | [App Store 正式版](https://apps.apple.com/app/id6801209053) · [申请 TestFlight](https://www.floe-agent.com/?utm_source=github&utm_medium=referral&utm_campaign=beta_readme_zh#beta) · [GitHub IPA 版本](https://www.floe-agent.com/releases?platform=ios&utm_source=github&utm_medium=referral&utm_campaign=readme_zh) | iOS/iPadOS 26+。商店可用性以所在地区为准，内测以实际测试组为准；GitHub IPA 需要自行签名。 |
 | **Floe Agent · Android** | [下载 Full APK](https://www.floe-agent.com/releases?platform=android&utm_source=github&utm_medium=referral&utm_campaign=readme_zh) · [安装指南](docs/ANDROID_GUIDE.zh-CN.md) | Android 9+ ARM64，自行分发。测试版标记及安装要求以所选发布说明为准。 |
-| **Floe Agent · Mac** | [下载 Mac 版](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.39) | 支持 Apple 芯片和 macOS 15 或更新版本。现有 Floe Bridge 用户可选择「检查更新」直接升级。 |
+| **Floe Agent · Mac** | [下载 Mac 版](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.40) | 支持 Apple 芯片和 macOS 15 或更新版本。现有 Floe Bridge 用户可选择「检查更新」直接升级。 |
 
 App Store、TestFlight 和 GitHub 各自更新。请结合所选发布说明及[带日期的渠道状态](docs/CURRENT_STATUS.md)选择版本；GitHub 已发布不代表 Apple 渠道已经可用。
 
