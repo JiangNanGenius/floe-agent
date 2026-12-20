@@ -2,6 +2,17 @@
 <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
   <channel>
     <item>
+      <title>Floe Agent 1.11.40</title>
+      <pubDate>Sun, 20 Dec 2026 14:47:03 +0000</pubDate>
+      <link>https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.40</link>
+      <sparkle:version>70</sparkle:version>
+      <sparkle:shortVersionString>1.11.40</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+      <description>会话续写与余额、任务文件撤销和项目版本、受信设备远程任务控制。Remote task controls require a compatible iPad client.</description>
+      <enclosure url="https://github.com/JiangNanGenius/floe-agent/releases/download/floe-mac-v1.11.40/Floe-Agent-1.11.40.dmg" length="73054811" type="application/octet-stream" sparkle:edSignature="xPjQLXrEY8APeU0O64PQzjmSIn3tkPFzrwFhYgXuhMMLZvMVY34OmViVUkQn9AqSdqZeJI7u3jyw1dfgeiEMAQ==" />
+    </item>
+    <item>
       <title>Floe Agent 1.11.39</title>
       <pubDate>Tue, 15 Dec 2026 23:58:13 +0000</pubDate>
       <link>https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.39</link>
