@@ -12,6 +12,7 @@ import UniformTypeIdentifiers
 struct SpaceRootView: View {
     @Environment(\.phoneSidebarAction) private var openPhoneSidebar
     @EnvironmentObject private var environment: AppEnvironment
+    @EnvironmentObject private var router: AppRouter
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @SceneStorage("floe.windowSceneIdentity") private var sceneID = UUID().uuidString
     @State private var section: SpaceSection = .overview
@@ -31,6 +32,7 @@ struct SpaceRootView: View {
     @FocusState private var searchFocused: Bool
     @State private var opening: PersonalContentRecord?
     @State private var openingGame: PersonalContentRecord?
+    @State private var opensAssistantOnNextWork = false
     @State private var pendingCreatedGame: PersonalContentRecord?
     @State private var creatingGame = false
     @State private var pendingLibraryOpen: LibraryOpenRequest?
@@ -56,6 +58,16 @@ struct SpaceRootView: View {
     @State private var shareArtifact: PersonalShareArtifact?
     @State private var shareCleanup: PersonalShareArtifact?
     @State private var refreshGeneration = UUID()
+    @State private var showingResults = false
+    @State private var resultsProject: PersonalContentRecord?
+    @State private var pendingResultsOpen: PersonalContentRecord?
+    @State private var returnTaskRequest: SpaceReturnTaskRequest?
+    @State private var resolvingReturnTask = false
+    private struct SpaceReturnTaskRequest: Identifiable {
+        let record: PersonalContentRecord
+        let tasks: [SpaceTaskLink]
+        var id: UUID { record.id }
+    }
 
     private var isPhone: Bool { UIDevice.current.userInterfaceIdiom == .phone }
 
@@ -212,6 +224,38 @@ struct SpaceRootView: View {
         .sheet(isPresented: $showingRecentlyDeleted, onDismiss: { Task { await refresh() } }) {
             PersonalRecentlyDeletedView()
         }
+        .sheet(isPresented: $showingResults, onDismiss: finishResultsOpen) {
+            PersonalLibraryView(onOpenWork: { record in
+                showingResults = false
+                pendingResultsOpen = record
+            })
+            .environmentObject(environment)
+        }
+        .sheet(item: $resultsProject, onDismiss: finishResultsOpen) { record in
+            PersonalLibraryView(projectID: record.id, onOpenWork: { opened in
+                resultsProject = nil
+                pendingResultsOpen = opened
+            })
+            .environmentObject(environment)
+        }
+        .confirmationDialog(IDELanguageRunText.t("返回原任务", "Return to task"),
+            isPresented: Binding(get: { returnTaskRequest != nil }, set: { if !$0 { returnTaskRequest = nil } }),
+            titleVisibility: .visible, presenting: returnTaskRequest) { request in
+                ForEach(request.tasks) { link in
+                    Button(link.title) {
+                        returnTaskRequest = nil
+                        Task { await returnToTask(link, record: request.record) }
+                    }
+                }
+                Button(IDELanguageRunText.t("取消", "Cancel"), role: .cancel) { returnTaskRequest = nil }
+            } message: { request in
+                if request.tasks.isEmpty {
+                    Text(IDELanguageRunText.t("此工程暂未关联可用任务。打开作品助手后会显示在这里。",
+                                              "No task is linked yet. Open the work assistant to link one."))
+                } else {
+                    Text(request.record.title)
+                }
+            }
         .confirmationDialog(deletingToTrash ? IDELanguageRunText.t("移到回收站？", "Move to Trash?")
                             : IDELanguageRunText.t("永久删除？", "Delete permanently?"),
             isPresented: Binding(get: { deletion != nil }, set: { if !$0 { deletion = nil } }),
@@ -259,10 +303,13 @@ struct SpaceRootView: View {
             })
         }
         .fullScreenCover(item: $opening, onDismiss: finishPresentedWork) { record in
-            PersonalContentEditor(record: record)
+            PersonalContentEditor(record: record, opensAssistantOnLoad: opensAssistantOnNextWork)
         }
-        .fullScreenCover(item: $openingGame, onDismiss: { Task { await refresh() } }) { record in
-            GameProjectSpaceScreen(record: record)
+        .fullScreenCover(item: $openingGame, onDismiss: {
+            opensAssistantOnNextWork = false
+            Task { await refresh() }
+        }) { record in
+            GameProjectSpaceScreen(record: record, opensAssistantOnLoad: opensAssistantOnNextWork)
         }
         .sheet(isPresented: $creatingGame, onDismiss: {
             Task { await refresh() }
@@ -410,12 +457,49 @@ struct SpaceRootView: View {
         opening = request.record
     }
     private func finishPresentedWork() {
+        opensAssistantOnNextWork = false
         if opening == nil, let request = presentedLibraryOpen {
             presentedLibraryOpen = nil
             searchFocused = false; librarySearchPresented = false
             if request.section == section, request.folders == folders, query.isEmpty { query = request.query }
         }
         Task { await refresh() }
+    }
+
+    private func finishResultsOpen() {
+        if let record = pendingResultsOpen {
+            pendingResultsOpen = nil
+            presentWork(record)
+        }
+        Task { await refresh() }
+    }
+
+    @MainActor private func requestReturnToTask(_ record: PersonalContentRecord) async {
+        guard !resolvingReturnTask else { return }
+        resolvingReturnTask = true
+        defer { resolvingReturnTask = false }
+        let tasks = await SpaceResultBridge.authorizedTasks(for: record.id, environment: environment)
+        if tasks.count == 1, let link = tasks.first {
+            await returnToTask(link, record: record)
+        } else {
+            returnTaskRequest = SpaceReturnTaskRequest(record: record, tasks: tasks)
+        }
+    }
+
+    @MainActor private func returnToTask(_ link: SpaceTaskLink, record: PersonalContentRecord) async {
+        do {
+            try await SpaceResultBridge.requireAuthorized(link, projectID: record.id, environment: environment)
+            if link.isAssistant {
+                opensAssistantOnNextWork = true
+                presentWork(record)
+            } else {
+                // Dismiss any open editor/sheet state before switching to the
+                // originating chat so the destination is visible on iPhone too.
+                opening = nil; openingGame = nil
+                pendingLibraryOpen = nil; presentedLibraryOpen = nil
+                router.openConversation(link.conversationID)
+            }
+        } catch { notice = error.localizedDescription }
     }
 
     private var matchingRecords: [PersonalContentRecord] {
@@ -614,6 +698,10 @@ struct SpaceRootView: View {
                         ForEach(overviewGroups) { overviewGroupCard($0) }
                     }
                 }.accessibilityIdentifier("space.workbenches")
+                SpaceRecentProjectsSection(
+                    projects: SpaceResultsProjection.recentProjects(from: matchingRecords, limit: 8),
+                    onOpen: { presentWork($0) },
+                    onShowAll: { showingResults = true })
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Text(IDELanguageRunText.t("继续使用", "Continue working")).font(.title3.weight(.semibold))
@@ -843,6 +931,12 @@ struct SpaceRootView: View {
                 }
             } label: { Label(IDELanguageRunText.t("新建", "New"), systemImage: "plus") }
             .accessibilityIdentifier("space.new")
+            if !isPhone {
+                Button { showingResults = true } label: {
+                    Label(IDELanguageRunText.t("成果", "Results"), systemImage: "shippingbox")
+                }
+                .accessibilityIdentifier("space.results.open")
+            }
             Menu {
                 // Import lives here (not as a standalone arrow) and keeps the
                 // existing flow: one original copied into the current folder.
@@ -852,6 +946,9 @@ struct SpaceRootView: View {
                     .accessibilityIdentifier("space.import.latex")
                 Button(IDELanguageRunText.t("导入地理数据…", "Import geographic data…"), systemImage: "map") { importingGeography=true;importingLaTeX=false;importing=true }
                     .accessibilityIdentifier("space.import.geography")
+                Button(IDELanguageRunText.t("成果与最近工程…", "Results & recent projects…"), systemImage: "shippingbox") {
+                    showingResults = true
+                }.accessibilityIdentifier("space.results.open")
                 Button(IDELanguageRunText.t("回收站", "Trash"), systemImage: "trash") { showingRecentlyDeleted = true }
                     .accessibilityIdentifier("space.files.recentlyDeleted")
                 Divider()
@@ -962,6 +1059,14 @@ struct SpaceRootView: View {
                     selection.begin(with: .work(record))
                 }.disabled(busy).accessibilityIdentifier("space.files.select")
             }
+            if !StudioDeliveryArea.choices(record.kind).isEmpty {
+                Button(IDELanguageRunText.t("成果与交付", "Results & deliveries"), systemImage: "shippingbox") {
+                    resultsProject = record
+                }.disabled(busy).accessibilityIdentifier("space.files.results")
+            }
+            Button(IDELanguageRunText.t("返回原任务", "Return to task"), systemImage: "arrow.uturn.backward") {
+                Task { await requestReturnToTask(record) }
+            }.disabled(busy || resolvingReturnTask).accessibilityIdentifier("space.files.returnToTask")
             if record.kind == .printing || record.kind == .manufacturing {
                 Button(IDELanguageRunText.t("另存为 CAD 工程", "Save as CAD project"), systemImage: "cube") {
                     Task { await saveCADCopy(record) }

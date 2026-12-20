@@ -351,9 +351,8 @@ nonisolated struct PersonalLibraryTrashRestoreResult: Sendable {
             }
             for record in plan.members {
                 StudioProjectHistory.purge(record.id)
-                if !StudioDeliveryArea.choices(record.kind).isEmpty,
-                   let folder = try? StudioDeliveryBatch.root(record.id) {
-                    try? FileManager.default.removeItem(at: folder)
+                if !StudioDeliveryArea.choices(record.kind).isEmpty {
+                    try? StudioDeliveryBatch.purge(record.id)
                 }
             }
             // Workspace bookkeeping follows the actual committed purge. A

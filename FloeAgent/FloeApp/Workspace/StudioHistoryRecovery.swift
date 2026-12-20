@@ -10,6 +10,7 @@
 #if canImport(UIKit)
 import Foundation
 import CoreFoundation
+import CryptoKit
 import Combine
 import FloeTools
 import FloeModels
@@ -410,6 +411,18 @@ struct StudioComparisonRoute: Identifiable, Equatable {
 
 // MARK: - Detached conflict comparison
 
+/// Categorized comparison lines so delivery version review can present object
+/// parameters, assets/materials and machining/print operations separately.
+nonisolated struct StudioComparisonSection: Sendable, Equatable, Identifiable {
+    enum Category: String, Sendable, CaseIterable {
+        case parameters, assets, operations, files
+    }
+    let category: Category
+    var lines: [String]
+    var totalChanges: Int
+    var id: String { category.rawValue }
+}
+
 /// Honest comparison result: itemized changes where supported, plus explicit
 /// notes for sections or formats that cannot be compared field by field.
 nonisolated struct StudioConflictComparison: Sendable, Equatable {
@@ -422,6 +435,7 @@ nonisolated struct StudioConflictComparison: Sendable, Equatable {
     var lines: [String]
     var notes: [String]
     var totalChanges: Int
+    var sections: [StudioComparisonSection] = []
 
     var isItemized: Bool {
         if case .itemized = availability { return true }
@@ -472,7 +486,7 @@ nonisolated enum StudioConflictComparator {
             return compareGeography(original: original, edited: edited)
         case .cad2D, .cad3D, .printing, .manufacturing, .document, .image, .drawing, .video,
              .music, .canvas, .game, .latex, .chemistry, .biology, .meeting:
-            return comparePortableArchive(original: original, edited: edited, kind: kind)
+            return comparePortableArchive(original: original, edited: edited, kind: kind, limit: limit)
         default:
             return .unsupported(IDELanguageRunText.t("此工程类型暂不支持逐项比较。",
                                                      "Itemized comparison isn't supported for this project type yet."))
@@ -493,9 +507,12 @@ nonisolated enum StudioConflictComparator {
         }
         var lines: [String] = []
         var total = 0
-        func emit(_ line: String) {
+        var categorized: [StudioComparisonSection.Category: (lines: [String], total: Int)] = [:]
+        func emit(_ line: String, _ category: StudioComparisonSection.Category = .parameters) {
             total += 1
             if lines.count < maxSectionLines * 3 { lines.append(line) }
+            categorized[category, default: ([], 0)].total += 1
+            if categorized[category]!.lines.count < maxSectionLines * 3 { categorized[category]!.lines.append(line) }
         }
         let old = oldEnvelope.project, new = newEnvelope.project
         if old.title != new.title {
@@ -523,7 +540,7 @@ nonisolated enum StudioConflictComparator {
             let a = oldBoards[name], b = newBoards[name]
             if a == nil { emit("+ \(boardTitle) \(name)"); continue }
             if b == nil { emit("− \(boardTitle) \(name)"); continue }
-            compareBoard(a!, b!, emit: emit)
+            compareBoard(a!, b!) { emit($0, .parameters) }
         }
         // Schematic sheets, wires, labels
         let oldSheets = uniqueBy(old.sheets, key: \.name)
@@ -560,10 +577,10 @@ nonisolated enum StudioConflictComparator {
         for file in Set(oldAssets.keys).union(newAssets.keys).sorted() {
             let a = oldAssets[file], b = newAssets[file]
             let size = ByteCountFormatter.string(fromByteCount: Int64((b ?? a)?.byteCount ?? 0), countStyle: .file)
-            if a == nil { emit(IDELanguageRunText.t("+ 3D 模型 \(file)（\(size)）", "+ 3D model \(file) (\(size))")) }
-            else if b == nil { emit(IDELanguageRunText.t("− 3D 模型 \(file)", "− 3D model \(file)")) }
+            if a == nil { emit(IDELanguageRunText.t("+ 3D 模型 \(file)（\(size)）", "+ 3D model \(file) (\(size))"), .assets) }
+            else if b == nil { emit(IDELanguageRunText.t("− 3D 模型 \(file)", "− 3D model \(file)"), .assets) }
             else if a != b {
-                emit(IDELanguageRunText.t("∆ 3D 模型 \(file) 内容或许可信息已更改", "∆ 3D model \(file) content or license changed"))
+                emit(IDELanguageRunText.t("∆ 3D 模型 \(file) 内容或许可信息已更改", "∆ 3D model \(file) content or license changed"), .assets)
             }
         }
         var notes: [String] = []
@@ -571,7 +588,8 @@ nonisolated enum StudioConflictComparator {
             notes.append(IDELanguageRunText.t("仅显示前 \(lines.count) 项电路变化。",
                                               "Showing the first \(lines.count) circuit changes."))
         }
-        return StudioConflictComparison(availability: .itemized, lines: lines, notes: notes, totalChanges: total)
+        return StudioConflictComparison(availability: .itemized, lines: lines, notes: notes, totalChanges: total,
+                                        sections: makeSections(categorized))
     }
 
     private static var boardTitle: String { IDELanguageRunText.t("电路板", "Board") }
@@ -712,7 +730,13 @@ nonisolated enum StudioConflictComparator {
             return .unsupported(IDELanguageRunText.t("脑图文件无法解析，未逐项比较。", "The mind map couldn't be parsed for itemized comparison."))
         }
         var lines: [String] = [], total = 0
-        func emit(_ text: String) { total += 1; if lines.count < maxSectionLines { lines.append(text) } }
+        var categorized: [StudioComparisonSection.Category: (lines: [String], total: Int)] = [:]
+        func emit(_ text: String, _ category: StudioComparisonSection.Category = .parameters) {
+            total += 1
+            if lines.count < maxSectionLines { lines.append(text) }
+            categorized[category, default: ([], 0)].total += 1
+            if categorized[category]!.lines.count < maxSectionLines { categorized[category]!.lines.append(text) }
+        }
         let oldPages = uniqueBy(old.document.pages, key: \.title)
         let newPages = uniqueBy(new.document.pages, key: \.title)
         for title in Set(oldPages.keys).union(newPages.keys).sorted() {
@@ -745,12 +769,13 @@ nonisolated enum StudioConflictComparator {
         }
         compareAssetLists(old.document.assets.map { ($0.fileName, $0.byteCount, $0.sha256 ?? "") },
                           new.document.assets.map { ($0.fileName, $0.byteCount, $0.sha256 ?? "") },
-                          label: attachmentLabel, emit: emit)
+                          label: attachmentLabel) { emit($0, .assets) }
         var notes: [String] = []
         if total > lines.count {
             notes.append(IDELanguageRunText.t("仅显示前 \(lines.count) 项脑图变化。", "Showing the first \(lines.count) mind-map changes."))
         }
-        return StudioConflictComparison(availability: .itemized, lines: lines, notes: notes, totalChanges: total)
+        return StudioConflictComparison(availability: .itemized, lines: lines, notes: notes, totalChanges: total,
+                                        sections: makeSections(categorized))
     }
 
     private static var pageTitle: String { IDELanguageRunText.t("页面", "Page") }
@@ -804,30 +829,44 @@ nonisolated enum StudioConflictComparator {
     // MARK: Portable .floework archives (CAD, print, CAM, documents, media, games)
 
     private struct ArchiveEntry {
-        let data: Data
-        let isText: Bool
+        let size: Int
+        let sha256: String
+        /// Retained only for bounded structured documents (≤16 MiB) so large
+        /// geometry/material blobs are compared by streaming digest + size.
+        let data: Data?
         let text: String?
+        var isText: Bool { text != nil }
     }
 
-    private static func comparePortableArchive(original: Data, edited: Data, kind: PersonalContentKind) -> StudioConflictComparison {
+    private static func comparePortableArchive(original: Data, edited: Data, kind: PersonalContentKind,
+                                               limit: Int) -> StudioConflictComparison {
         let oldEntries: [String: ArchiveEntry], newEntries: [String: ArchiveEntry]
         do {
-            oldEntries = try readPortableEntries(original)
-            newEntries = try readPortableEntries(edited)
+            oldEntries = try readPortableEntries(original, limit: limit)
+            newEntries = try readPortableEntries(edited, limit: limit)
         } catch {
             return .unsupported(IDELanguageRunText.t("工程包无法安全读取或超过比较上限，未逐项比较。",
-                                                     "The project archive couldn't be read safely or exceeds the comparison limit."))
+                                                      "The project archive couldn't be read safely or exceeds the comparison limit."))
         }
         var lines: [String] = [], notes: [String] = [], total = 0
+        var categorized: [StudioComparisonSection.Category: (lines: [String], total: Int)] = [:]
         var binaryChanges = 0
-        func emit(_ text: String) {
+        func emit(_ text: String, _ category: StudioComparisonSection.Category = .files) {
             total += 1
             if lines.count < maxSectionLines * 2 { lines.append(text) }
+            categorized[category, default: ([], 0)].total += 1
+            if categorized[category]!.lines.count < maxSectionLines * 2 { categorized[category]!.lines.append(text) }
         }
         if kind == .cad2D || kind == .cad3D || kind == .printing || kind == .manufacturing {
             let path = "Document.floecad/document.json"
             if oldEntries[path] != nil || newEntries[path] != nil {
-                compareCAD(oldEntries[path]?.data, newEntries[path]?.data, emit: emit, notes: &notes)
+                if (oldEntries[path] != nil && oldEntries[path]?.data == nil)
+                    || (newEntries[path] != nil && newEntries[path]?.data == nil) {
+                    notes.append(IDELanguageRunText.t("CAD 文档元数据过大，未逐项比较参数。",
+                                                      "CAD metadata is too large; parameter comparison was skipped."))
+                } else {
+                    compareCAD(oldEntries[path]?.data, newEntries[path]?.data, emit: { emit($0, .parameters) }, notes: &notes)
+                }
             }
         }
         for name in Set(oldEntries.keys).union(newEntries.keys).sorted() {
@@ -838,34 +877,41 @@ nonisolated enum StudioConflictComparator {
             if name == "LibraryCopy.json" { continue }
             let a = oldEntries[name], b = newEntries[name]
             if name.hasPrefix("Document.floecad/blobs/") {
-                if a?.data != b?.data { binaryChanges += 1 }
+                if a?.sha256 != b?.sha256 {
+                    binaryChanges += 1
+                    emit("∆ \(String(name.prefix(90)))", .assets)
+                }
                 continue
             }
             if name == "Project.json" {
-                if a?.data != b?.data { compareArchiveHeader(a?.data, b?.data, emit: emit) }
+                if a?.sha256 != b?.sha256 { compareArchiveHeader(a?.data, b?.data) { emit($0, .files) } }
                 continue
             }
             if a == nil {
-                emit("+ \(String(name.prefix(100))) (\(ByteCountFormatter.string(fromByteCount: Int64(b!.data.count), countStyle: .file)))")
+                emit("+ \(String(name.prefix(100))) (\(ByteCountFormatter.string(fromByteCount: Int64(b!.size), countStyle: .file)))",
+                     b!.isText ? .files : .assets)
                 if !b!.isText { binaryChanges += 1 }
                 continue
             }
             if b == nil {
-                emit("− \(String(name.prefix(100)))")
+                emit("− \(String(name.prefix(100)))", a!.isText ? .files : .assets)
                 if !a!.isText { binaryChanges += 1 }
                 continue
             }
-            guard a!.data != b!.data else { continue }
-            if let left = a!.text, let right = b!.text, isLineDiffable(name) {
-                appendTextDiff(name: name, old: left, new: right, emit: emit)
-            } else if name == "Printing/manifest.json" || name.hasSuffix("/draft.json") {
-                if let left = a!.text, let right = b!.text {
-                    appendJSONSummary(name: name, old: left, new: right, emit: emit)
-                }
+            guard a!.sha256 != b!.sha256 else { continue }
+            if name == "Printing/print.json" || name == "Printing/manifest.json",
+               let left = a!.text, let right = b!.text {
+                comparePrint(name: name, old: left, new: right) { emit($0, .operations) }
+            } else if name == "Manufacturing/draft.json", let left = a!.text, let right = b!.text {
+                compareManufacturing(name: name, old: left, new: right) { emit($0, .operations) }
+            } else if let left = a!.text, let right = b!.text, isLineDiffable(name) {
+                let category: StudioComparisonSection.Category = name.hasSuffix("/draft.json") ? .operations : .files
+                appendTextDiff(name: name, old: left, new: right) { emit($0, category) }
             } else {
-                let oldSize = ByteCountFormatter.string(fromByteCount: Int64(a!.data.count), countStyle: .file)
-                let newSize = ByteCountFormatter.string(fromByteCount: Int64(b!.data.count), countStyle: .file)
-                emit("∆ \(String(name.prefix(90))) (\(oldSize) → \(newSize))")
+                let oldSize = ByteCountFormatter.string(fromByteCount: Int64(a!.size), countStyle: .file)
+                let newSize = ByteCountFormatter.string(fromByteCount: Int64(b!.size), countStyle: .file)
+                let category: StudioComparisonSection.Category = a!.isText && b!.isText ? .files : .assets
+                emit("∆ \(String(name.prefix(90))) (\(oldSize) → \(newSize))", category)
                 if !a!.isText || !b!.isText { binaryChanges += 1 }
             }
         }
@@ -877,14 +923,16 @@ nonisolated enum StudioConflictComparator {
         if total > lines.count {
             notes.append(IDELanguageRunText.t("仅显示前 \(lines.count) 项变化。", "Showing the first \(lines.count) changes."))
         }
-        return StudioConflictComparison(availability: .itemized, lines: lines, notes: notes, totalChanges: total)
+        return StudioConflictComparison(availability: .itemized, lines: lines, notes: notes, totalChanges: total,
+                                        sections: makeSections(categorized))
     }
 
-    private static func readPortableEntries(_ bytes: Data) throws -> [String: ArchiveEntry] {
+    private static func readPortableEntries(_ bytes: Data, limit: Int) throws -> [String: ArchiveEntry] {
         let archive = try Archive(data: bytes, accessMode: .read)
         var result: [String: ArchiveEntry] = [:]
-        var remaining = byteLimit * 2
+        var remaining = limit * 2
         var count = 0
+        let retainLimit = 16 << 20
         for entry in archive {
             try Task.checkCancellation()
             guard entry.type != .symlink else { throw PersonalContentError.invalidProject }
@@ -899,21 +947,31 @@ nonisolated enum StudioConflictComparator {
                   isRootHeader || components.first == "Content",
                   !path.contains("\\"), !path.contains(":"),
                   components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
-                  entry.uncompressedSize <= UInt64(isRootHeader ? 8192 : byteLimit),
+                  entry.uncompressedSize <= UInt64(isRootHeader ? 8192 : limit),
                   entry.uncompressedSize <= UInt64(remaining)
             else { throw PersonalContentError.invalidProject }
             let name = isRootHeader ? path : String(path.dropFirst("Content/".count))
             guard result[name] == nil else { throw PersonalContentError.invalidProject }
+            let retain = Int(entry.uncompressedSize) <= retainLimit
             var data = Data()
-            data.reserveCapacity(min(Int(entry.uncompressedSize), 1 << 20))
+            if retain { data.reserveCapacity(min(Int(entry.uncompressedSize), 1 << 20)) }
+            var hasher = SHA256()
+            var extracted = 0
             let checksum = try archive.extract(entry, bufferSize: 65536) { chunk in
+                try Task.checkCancellation()
                 guard chunk.count <= remaining else { throw PersonalContentError.invalidProject }
                 remaining -= chunk.count
-                data.append(chunk)
+                extracted += chunk.count
+                hasher.update(data: chunk)
+                if retain { data.append(chunk) }
             }
-            guard checksum == entry.checksum, data.count == entry.uncompressedSize else { throw PersonalContentError.invalidProject }
-            let text = decodedText(data)
-            result[name] = ArchiveEntry(data: data, isText: text != nil, text: text)
+            guard checksum == entry.checksum, extracted == Int(entry.uncompressedSize) else {
+                throw PersonalContentError.invalidProject
+            }
+            let text = retain ? decodedText(data) : nil
+            result[name] = ArchiveEntry(size: extracted,
+                                        sha256: hasher.finalize().map { String(format: "%02x", $0) }.joined(),
+                                        data: retain ? data : nil, text: text)
         }
         return result
     }
@@ -983,27 +1041,175 @@ nonisolated enum StudioConflictComparator {
         }
     }
 
-    private static func appendJSONSummary(name: String, old: String, new: String, emit: (String) -> Void) {
+    private static func makeSections(
+        _ categorized: [StudioComparisonSection.Category: (lines: [String], total: Int)]
+    ) -> [StudioComparisonSection] {
+        StudioComparisonSection.Category.allCases.compactMap { category in
+            guard let value = categorized[category], value.total > 0 else { return nil }
+            return StudioComparisonSection(category: category, lines: value.lines, totalChanges: value.total)
+        }
+    }
+
+    // MARK: Print layout / process and CAM tool / operation comparison
+
+    private static func jsonRows(_ value: Any?) -> [String: [String: Any]] {
+        guard let list = value as? [[String: Any]] else { return [:] }
+        var result: [String: [String: Any]] = [:]
+        for (index, row) in list.enumerated() {
+            let key = (row["id"] as? String) ?? (row["name"] as? String) ?? "#\(index)"
+            if result[key] == nil { result[key] = row }
+        }
+        return result
+    }
+
+    private static func scalarText(_ value: Any?) -> String {
+        guard let value, !(value is NSNull) else { return "–" }
+        if let number = value as? NSNumber {
+            if CFGetTypeID(number) == CFBooleanGetTypeID() { return number.boolValue ? "true" : "false" }
+            return trim(number.doubleValue)
+        }
+        if let text = value as? String { return String(text.prefix(60)) }
+        if let array = value as? [Any], array.count <= 8, array.allSatisfy({ $0 is NSNumber }) {
+            return "[" + array.compactMap { ($0 as? NSNumber).map { trim($0.doubleValue) } }.joined(separator: ", ") + "]"
+        }
+        return canonicalJSON(value).prefix(60).description
+    }
+
+    private static func comparePrint(name: String, old: String, new: String, emit: (String) -> Void) {
         guard let a = try? JSONSerialization.jsonObject(with: Data(old.utf8)) as? [String: Any],
               let b = try? JSONSerialization.jsonObject(with: Data(new.utf8)) as? [String: Any] else {
             emit("∆ \(String(name.prefix(90)))")
             return
         }
-        for key in ["layerHeight", "revision", "name"] {
-            if let x = a[key], let y = b[key], !isEqualJSON(x, y) {
-                emit("∆ \(name) · \(key): \(String(describing: x).prefix(40)) → \(String(describing: y).prefix(40))")
+        let label = IDELanguageRunText.t("打印", "Print")
+        for key in ["layerHeight", "preset", "cadAttached"] where !isEqualJSON(a[key] ?? NSNull(), b[key] ?? NSNull()) {
+            emit("∆ \(label) · \(key): \(scalarText(a[key])) → \(scalarText(b[key]))")
+        }
+        let oldSettings = a["processSettings"] as? [String: Any] ?? [:]
+        let newSettings = b["processSettings"] as? [String: Any] ?? [:]
+        for key in Set(oldSettings.keys).union(newSettings.keys).sorted()
+        where !isEqualJSON(oldSettings[key] ?? NSNull(), newSettings[key] ?? NSNull()) {
+            emit("∆ \(label) · \(key): \(scalarText(oldSettings[key])) → \(scalarText(newSettings[key]))")
+        }
+        if canonicalJSON(a["machine"]) != canonicalJSON(b["machine"]) {
+            emit(IDELanguageRunText.t("∆ 打印机或热床配置已更改", "∆ Printer or bed configuration changed"))
+        }
+        let oldPlates = jsonRows(a["plates"]), newPlates = jsonRows(b["plates"])
+        for (id, plate) in newPlates where oldPlates[id] == nil {
+            emit(IDELanguageRunText.t("+ 打印盘 \(plate["name"] as? String ?? id)",
+                                      "+ Print plate \(plate["name"] as? String ?? id)"))
+        }
+        for (id, plate) in oldPlates where newPlates[id] == nil {
+            emit(IDELanguageRunText.t("− 打印盘 \(plate["name"] as? String ?? id)",
+                                      "− Print plate \(plate["name"] as? String ?? id)"))
+        }
+        for (id, plate) in newPlates {
+            guard let prior = oldPlates[id] else { continue }
+            let plateName = plate["name"] as? String ?? prior["name"] as? String ?? id
+            if (prior["name"] as? String) != (plate["name"] as? String) {
+                emit(IDELanguageRunText.t("∆ 打印盘重命名：\(prior["name"] as? String ?? id) → \(plateName)",
+                                          "∆ Plate renamed: \(prior["name"] as? String ?? id) → \(plateName)"))
+            }
+            if canonicalJSON(prior["settings"]) != canonicalJSON(plate["settings"]) {
+                emit(IDELanguageRunText.t("∆ 打印盘 \(plateName) 工艺参数已更改", "∆ Plate \(plateName) process settings changed"))
             }
         }
-        if let x = a["plates"] as? [Any], let y = b["plates"] as? [Any], x.count != y.count {
-            emit(IDELanguageRunText.t("∆ 打印盘数量：\(x.count) → \(y.count)", "∆ Print plates: \(x.count) → \(y.count)"))
+        let oldObjects = jsonRows(a["objects"]), newObjects = jsonRows(b["objects"])
+        for (id, object) in newObjects where oldObjects[id] == nil {
+            let objectName = object["name"] as? String ?? id
+            emit(IDELanguageRunText.t("+ 打印对象 \(objectName)", "+ Print object \(objectName)"))
         }
-        if let x = a["objects"] as? [Any], let y = b["objects"] as? [Any], x.count != y.count {
-            emit(IDELanguageRunText.t("∆ 打印对象数量：\(x.count) → \(y.count)", "∆ Print objects: \(x.count) → \(y.count)"))
+        for (id, object) in oldObjects where newObjects[id] == nil {
+            let objectName = object["name"] as? String ?? id
+            emit(IDELanguageRunText.t("− 打印对象 \(objectName)", "− Print object \(objectName)"))
         }
-        if let x = a["cam"] as? [String: Any], let y = b["cam"] as? [String: Any] {
-            let ox = (x["operations"] as? [Any])?.count ?? 0, oy = (y["operations"] as? [Any])?.count ?? 0
-            if ox != oy {
-                emit(IDELanguageRunText.t("∆ 加工工序数量：\(ox) → \(oy)", "∆ Machining operations: \(ox) → \(oy)"))
+        for (id, object) in newObjects {
+            guard let prior = oldObjects[id] else { continue }
+            let objectName = object["name"] as? String ?? prior["name"] as? String ?? id
+            for key in ["name", "toolID", "plateID", "meshAsset"] where !isEqualJSON(prior[key] ?? NSNull(), object[key] ?? NSNull()) {
+                emit("∆ \(IDELanguageRunText.t("打印对象", "Object")) \(objectName) · \(key): \(scalarText(prior[key])) → \(scalarText(object[key]))")
+            }
+            if canonicalJSON(prior["cadPlacement"]) != canonicalJSON(object["cadPlacement"]) {
+                emit(IDELanguageRunText.t("∆ 打印对象 \(objectName) 位置/朝向/缩放已更改",
+                                          "∆ Print object \(objectName) placement/orientation/scale changed"))
+            }
+        }
+    }
+
+    private static func compareManufacturing(name: String, old: String, new: String, emit: (String) -> Void) {
+        guard let a = try? JSONSerialization.jsonObject(with: Data(old.utf8)) as? [String: Any],
+              let b = try? JSONSerialization.jsonObject(with: Data(new.utf8)) as? [String: Any] else {
+            emit("∆ \(String(name.prefix(90)))")
+            return
+        }
+        if (a["name"] as? String) != (b["name"] as? String) {
+            emit(IDELanguageRunText.t("∆ 加工任务名称：\(a["name"] as? String ?? "–") → \(b["name"] as? String ?? "–")",
+                                      "∆ Machining study: \(a["name"] as? String ?? "–") → \(b["name"] as? String ?? "–")"))
+        }
+        for key in ["stock", "turning", "milling", "machineSetup", "turningSetup", "acMotion", "parameters"] {
+            let left = a[key] as? [String: Any], right = b[key] as? [String: Any]
+            if canonicalJSON(left ?? [:]) == canonicalJSON(right ?? [:]) { continue }
+            var leftScalars: [String: String] = [:], rightScalars: [String: String] = [:]
+            if let left { collectScalars(left, path: "", depth: 0, into: &leftScalars) }
+            if let right { collectScalars(right, path: "", depth: 0, into: &rightScalars) }
+            var emitted = false
+            for field in Set(leftScalars.keys).union(rightScalars.keys).sorted() where leftScalars[field] != rightScalars[field] {
+                let title = key == "stock" ? IDELanguageRunText.t("毛坯", "Stock") : key
+                emit("∆ \(title) · \(field): \(leftScalars[field] ?? "–") → \(rightScalars[field] ?? "–")")
+                emitted = true
+            }
+            if !emitted {
+                emit(IDELanguageRunText.t("∆ 加工设置 \(key) 已更改", "∆ Machining setup \(key) changed"))
+            }
+        }
+        let oldCAM = a["cam"] as? [String: Any] ?? [:]
+        let newCAM = b["cam"] as? [String: Any] ?? [:]
+        let oldTools = jsonRows(oldCAM["tools"]), newTools = jsonRows(newCAM["tools"])
+        for (id, tool) in newTools where oldTools[id] == nil {
+            emit(IDELanguageRunText.t("+ 刀具 \(tool["name"] as? String ?? id)",
+                                      "+ Tool \(tool["name"] as? String ?? id)"))
+        }
+        for (id, tool) in oldTools where newTools[id] == nil {
+            emit(IDELanguageRunText.t("− 刀具 \(tool["name"] as? String ?? id)",
+                                      "− Tool \(tool["name"] as? String ?? id)"))
+        }
+        for (id, tool) in newTools {
+            guard let prior = oldTools[id] else { continue }
+            let toolName = tool["name"] as? String ?? prior["name"] as? String ?? id
+            for key in ["name", "kind", "diameterMM", "cuttingLengthMM", "tipAngleDegrees", "flutes"]
+            where !isEqualJSON(prior[key] ?? NSNull(), tool[key] ?? NSNull()) {
+                emit("∆ \(IDELanguageRunText.t("刀具", "Tool")) \(toolName) · \(key): \(scalarText(prior[key])) → \(scalarText(tool[key]))")
+            }
+        }
+        let oldOpsList = oldCAM["operations"] as? [[String: Any]] ?? []
+        let newOpsList = newCAM["operations"] as? [[String: Any]] ?? []
+        let oldOps = jsonRows(oldOpsList), newOps = jsonRows(newOpsList)
+        if oldOpsList.compactMap({ $0["id"] as? String }) != newOpsList.compactMap({ $0["id"] as? String }),
+           Set(oldOps.keys) == Set(newOps.keys), !oldOps.isEmpty {
+            emit(IDELanguageRunText.t("∆ 加工工序顺序已调整", "∆ Machining operation order changed"))
+        }
+        for (id, op) in newOps where oldOps[id] == nil {
+            let opName = op["name"] as? String ?? id
+            let strategy = op["strategy"] as? String ?? ""
+            emit(IDELanguageRunText.t("+ 工序 \(opName)\(strategy.isEmpty ? "" : " (\(strategy))")",
+                                      "+ Operation \(opName)\(strategy.isEmpty ? "" : " (\(strategy))")"))
+        }
+        for (id, op) in oldOps where newOps[id] == nil {
+            let opName = op["name"] as? String ?? id
+            emit(IDELanguageRunText.t("− 工序 \(opName)", "− Operation \(opName)"))
+        }
+        let processFields = ["name", "enabled", "strategy", "toolID", "depthMM", "stepDownMM", "stepOverMM",
+                             "wallStockMM", "floorStockMM", "breakThroughMM", "clearanceMM", "feedMMPerMinute",
+                             "plungeFeedMMPerMinute", "rapidMMPerMinute", "dwellSeconds", "cycle", "peckDepthMM",
+                             "climb", "springPasses", "frame", "minUVMM", "maxUVMM", "centerUVMM", "radiusMM"]
+        for (id, op) in newOps {
+            guard let prior = oldOps[id] else { continue }
+            let opName = op["name"] as? String ?? prior["name"] as? String ?? id
+            for key in processFields where !isEqualJSON(prior[key] ?? NSNull(), op[key] ?? NSNull()) {
+                emit("∆ \(IDELanguageRunText.t("工序", "Operation")) \(opName) · \(key): \(scalarText(prior[key])) → \(scalarText(op[key]))")
+            }
+            for key in ["contourUVMM", "holesUVMM", "cutting", "parameters"] where canonicalJSON(prior[key]) != canonicalJSON(op[key]) {
+                emit(IDELanguageRunText.t("∆ 工序 \(opName) · \(key) 已更改", "∆ Operation \(opName) · \(key) changed"))
             }
         }
     }

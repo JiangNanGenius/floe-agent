@@ -210,6 +210,9 @@ struct HomeLaunchpadView: View {
                 errorBar(error)
             }
             taskComposer
+                #if DEBUG
+                .frame(maxWidth: ComposerBalanceFixture.active ? 320 : .infinity)
+                #endif
         }
     }
 

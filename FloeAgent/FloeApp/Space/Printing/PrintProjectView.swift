@@ -5,9 +5,18 @@ import UIKit
 import FloePrintCore
 import UniformTypeIdentifiers
 
+private struct PrintFocusNotice: Equatable {
+    var text: String
+    var isDeletion: Bool
+    var isResolved: Bool = false
+}
+
 struct PrintProjectView: View {
     @Bindable var session: PrintProjectSession
+    var changeFocus: StudioChangeFocus? = nil
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var focusNotice: PrintFocusNotice?
+    @State private var appliedFocusID: String?
     @State private var importing = false
     @State private var showingChecks = false
     @State private var importingProfile = false
@@ -55,6 +64,7 @@ struct PrintProjectView: View {
         GeometryReader { geometry in
             VStack(spacing: 0) {
                 header
+                focusBannerInset
                 Divider()
                 commandBar
                 Divider()
@@ -188,8 +198,19 @@ struct PrintProjectView: View {
         } message: { Text(session.diagnostic ?? "") }
         .onAppear {
             // Reopening a verified plate should resume review, without a new slicing job.
-            if stage == .prepare, session.document.cadAttached == true, session.resultIsCurrent {
+            if stage == .prepare, session.document.cadAttached == true, session.resultIsCurrent, changeFocus == nil {
                 stage = .preview
+            }
+        }
+        .task(id: "\(session.id.uuidString):\(changeFocus?.id ?? "")") {
+            await applyDeliveryFocus()
+        }
+        .onChange(of: session.document.revision) { _, _ in
+            revalidateDeliveryFocus()
+        }
+        .onChange(of: session.isBusy) { _, busy in
+            if !busy, let changeFocus, appliedFocusID == changeFocus.id, focusNotice?.isResolved == false {
+                revalidateDeliveryFocus()
             }
         }
         .onChange(of: session.completedSliceRevision) { _, revision in
@@ -198,6 +219,113 @@ struct PrintProjectView: View {
         .onChange(of: session.document.plateID) { _, _ in stage = .prepare }
         .onChange(of: session.draftSettings) { _, _ in exportConfiguration = nil }
         .accessibilityIdentifier("printing.workbench")
+    }
+
+    @ViewBuilder private var focusBannerInset: some View {
+        if let notice = focusNotice {
+            focusBanner(notice)
+            Divider()
+        }
+    }
+
+    @ViewBuilder private func focusBanner(_ notice: PrintFocusNotice) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: notice.isResolved ? "checkmark.circle" : (notice.isDeletion ? "info.circle" : "scope"))
+                .foregroundStyle(notice.isResolved ? Color.green : (notice.isDeletion ? Color.secondary : Color.accentColor))
+            Text(notice.text).font(.caption).lineLimit(3)
+            Spacer(minLength: 4)
+            if notice.isDeletion {
+                Button(text("刷新", "Refresh")) {
+                    Task { await applyDeliveryFocus(force: true) }
+                }
+                .font(.caption).buttonStyle(.borderless)
+                .accessibilityIdentifier("printing.changeFocus.refresh")
+            }
+            Button { focusNotice = nil } label: {
+                Image(systemName: "xmark").frame(width: 28, height: 28)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(text("关闭提示", "Dismiss"))
+        }
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(notice.isResolved ? Color.green.opacity(0.10) : (notice.isDeletion ? Color.yellow.opacity(0.12) : Color.accentColor.opacity(0.10)))
+        .accessibilityIdentifier("printing.changeFocus.banner")
+    }
+
+    @MainActor private func applyDeliveryFocus(force: Bool = false) async {
+        guard let changeFocus, changeFocus.matches(projectID: session.id) else {
+            focusNotice = nil
+            return
+        }
+        if !force, appliedFocusID == changeFocus.id, focusNotice?.isResolved == true { return }
+        appliedFocusID = changeFocus.id
+        // An attached CAD print session may still be finishing its initial load.
+        for _ in 0..<20 where session.isBusy || session.isEditing {
+            try? await Task.sleep(for: .milliseconds(100))
+            if Task.isCancelled { return }
+        }
+        guard !session.isBusy, !session.isEditing else {
+            focusNotice = PrintFocusNotice(text: text("打印工作台正在处理，请稍后重试定位。", "The print workbench is busy. Try locating again shortly."), isDeletion: true)
+            return
+        }
+        switch StudioPrintFocus.resolve(focus: changeFocus, projectID: session.id, in: session.document) {
+        case .plate(let plateID, let objectIDs, let selected):
+            await session.locate(plateID: plateID, objectIDs: objectIDs, selected: selected)
+            guard !Task.isCancelled else { return }
+            stage = .prepare
+            if !objectIDs.isEmpty {
+                inspector = .model
+                showingInspector = true
+                showSettingsRequest += 1
+            }
+            focusNotice = PrintFocusNotice(text: changeFocus.summaryText, isDeletion: false)
+            revalidateDeliveryFocus()
+        case .project:
+            stage = .prepare
+            focusNotice = PrintFocusNotice(text: changeFocus.summaryText, isDeletion: false)
+        case .deleted:
+            session.clearLocatedFailures()
+            focusNotice = PrintFocusNotice(
+                text: StudioChangeFocus.deletedRefreshText(chinese: IDELanguageRunText.isChinese),
+                isDeletion: true)
+        case .mismatch:
+            focusNotice = nil
+        }
+    }
+
+    @MainActor private func revalidateDeliveryFocus() {
+        guard let changeFocus, appliedFocusID == changeFocus.id, focusNotice?.isDeletion == false else { return }
+        let resolution = StudioPrintFocus.resolve(focus: changeFocus, projectID: session.id, in: session.document)
+        if case .deleted = resolution {
+            focusNotice = PrintFocusNotice(
+                text: StudioChangeFocus.deletedRefreshText(chinese: IDELanguageRunText.isChinese),
+                isDeletion: true)
+            return
+        }
+        guard let hint = changeFocus.hint, !session.isBusy, !session.isEditing else { return }
+        let summaries = session.plateSummaries
+        let resolved: Bool
+        switch hint.code {
+        case "slice.unsliced", "slice.stale", "slice.damaged":
+            if case .plate(let plateID, _, _) = resolution {
+                resolved = summaries[plateID]?.resultIsCurrent == true && (summaries[plateID]?.errorCount ?? 0) == 0
+            } else {
+                resolved = session.outdatedPopulatedPlates.isEmpty && !summaries.isEmpty
+                    && summaries.values.allSatisfy { $0.resultIsCurrent && $0.errorCount == 0 }
+            }
+        case "outsideBed", "belowBed", "floating", "overlap", "mixedTools", "openEdges", "nonManifoldEdges", "inconsistentEdges", "removableFaces":
+            if case .plate(let plateID, _, _) = resolution {
+                resolved = (summaries[plateID]?.errorCount ?? 0) == 0
+            } else { resolved = false }
+        default:
+            resolved = false
+        }
+        if resolved {
+            focusNotice = PrintFocusNotice(
+                text: text("已复查：该问题已解决。", "Rechecked: this issue is resolved."),
+                isDeletion: false, isResolved: true)
+        }
     }
 
     private var header: some View {

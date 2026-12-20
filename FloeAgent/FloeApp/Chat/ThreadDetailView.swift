@@ -1086,6 +1086,11 @@ struct ThreadDetailView: View {
                 } == true
                     ? { viewModel.retry() }
                     : nil,
+                onContinueAnswer: viewModel.canContinueTruncatedAnswer
+                    && event.runID == viewModel.selectedRunID
+                    ? { viewModel.continueTruncatedAnswer() }
+                    : nil,
+                isContinuingAnswer: viewModel.isContinuing,
                 decisionSummary: decisionSummary(for: event),
                 childRun: childRun(for: event),
                 onOpenChild: { openChild($0) },
@@ -1118,7 +1123,14 @@ struct ThreadDetailView: View {
             )
 
         case .terminal(let event):
-            TerminalEventRow(event: event)
+            TerminalEventRow(
+                event: event,
+                onContinueAnswer: viewModel.canContinueTruncatedAnswer
+                    && event.runID == viewModel.selectedRunID
+                    ? { viewModel.continueTruncatedAnswer() }
+                    : nil,
+                isContinuingAnswer: viewModel.isContinuing
+            )
 
         case .missingFinalMessage:
             MissingFinalMessageRow()
@@ -1464,10 +1476,13 @@ struct ThreadDetailView: View {
                 Button {
                     viewModel.retry()
                 } label: {
-                    Label("chat.thread_detail_view.continue", systemImage: "play.fill")
+                    Label(viewModel.continueActionTitle,
+                          systemImage: viewModel.canContinueTruncatedAnswer ? "text.badge.plus" : "play.fill")
                 }
                 .frame(minWidth: FloeTheme.minimumTarget, minHeight: FloeTheme.minimumTarget)
-                .accessibilityLabel("action.retry")
+                .accessibilityLabel(viewModel.continueActionTitle)
+                .accessibilityIdentifier(viewModel.canContinueTruncatedAnswer
+                    ? "thread.toolbar.continue_answer" : "thread.toolbar.continue")
                 .disabled(viewModel.needsProvider || viewModel.isContinuing)
             }
         }
@@ -1685,8 +1700,9 @@ struct ThreadDetailView: View {
 
     private var continuationBar: some View {
         HStack(spacing: 10) {
-            Image(systemName: viewModel.selectedRun?.state == "failed"
-                  ? "exclamationmark.circle" : "pause.circle")
+            Image(systemName: viewModel.canContinueTruncatedAnswer
+                  ? "text.badge.plus"
+                  : (viewModel.selectedRun?.state == "failed" ? "exclamationmark.circle" : "pause.circle"))
                 .foregroundStyle(FloeTheme.pending)
             VStack(alignment: .leading, spacing: 2) {
                 Text(viewModel.continuationTitle)
@@ -1704,10 +1720,19 @@ struct ThreadDetailView: View {
             Button {
                 viewModel.retry()
             } label: {
-                Label("chat.thread_detail_view.continue", systemImage: "play.fill")
+                HStack(spacing: 6) {
+                    if viewModel.isContinuing {
+                        ProgressView().controlSize(.small)
+                    }
+                    Label(viewModel.continueActionTitle,
+                          systemImage: viewModel.canContinueTruncatedAnswer ? "text.badge.plus" : "play.fill")
+                }
             }
             .buttonStyle(.borderedProminent)
             .disabled(viewModel.needsProvider || viewModel.isContinuing)
+            .accessibilityLabel(viewModel.continueActionTitle)
+            .accessibilityIdentifier(viewModel.canContinueTruncatedAnswer
+                ? "thread.continue_answer" : "thread.continue")
         }
         .padding(.horizontal)
         .padding(.vertical, 8)

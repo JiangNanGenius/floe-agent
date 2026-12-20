@@ -77,9 +77,17 @@ enum ThreadTimelineMessageLocation {
 /// the stop reason resolves through RunStateLocalizer.
 struct TerminalEventRow: View {
     let event: RunEventRecord
+    /// Supplied only when this run's own durable terminal marker proves a
+    /// provider length-limit truncation that has not yet been continued.
+    var onContinueAnswer: (() -> Void)? = nil
+    var isContinuingAnswer: Bool = false
 
     private var state: String {
         ThreadEventPayload.decode(event.payloadJSON)["stopReason"] ?? "completed"
+    }
+
+    private var isLengthTruncated: Bool {
+        ConversationRunService.lengthLimitStopReasons.contains(state)
     }
 
     var body: some View {
@@ -91,13 +99,31 @@ struct TerminalEventRow: View {
             Text(RunStateLocalizer.terminalTitle(stopReason: state))
                 .font(FloeTheme.Typography.metadata)
                 .foregroundStyle(.secondary)
-            Spacer()
+            Spacer(minLength: 4)
+            if isLengthTruncated, let onContinueAnswer {
+                Button(action: onContinueAnswer) {
+                    HStack(spacing: 5) {
+                        if isContinuingAnswer {
+                            ProgressView().controlSize(.small)
+                        }
+                        Label(FloeL10n.bilingual(chinese: "继续回答", english: "Continue answer"),
+                              systemImage: "text.badge.plus")
+                            .font(FloeTheme.Typography.metadata.weight(.semibold))
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .tint(FloeTheme.primary)
+                .disabled(isContinuingAnswer)
+                .accessibilityLabel(FloeL10n.bilingual(chinese: "继续回答", english: "Continue answer"))
+                .accessibilityIdentifier("thread.terminal.continue_answer")
+            }
             Text(event.createdAt, style: .time)
                 .font(FloeTheme.Typography.metadata)
                 .foregroundStyle(.tertiary)
         }
         .padding(.vertical, 2)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("thread.terminal")
     }
 }

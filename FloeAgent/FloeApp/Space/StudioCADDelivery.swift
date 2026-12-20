@@ -163,20 +163,38 @@ import FloeManufacturingUI
 
     // MARK: - CAD read-only inspection
 
+    private static func target(_ kind: StudioDeliveryTarget.Kind, record: PersonalContentRecord,
+                               id: UUID? = nil, key: String? = nil, containerID: UUID? = nil,
+                               linkedIDs: [UUID] = [], label: String? = nil) -> StudioDeliveryTarget {
+        let surface: String
+        switch record.kind {
+        case .cad2D: surface = "cad2D"
+        case .electronics: surface = "electronics"
+        case .printing: surface = "printing"
+        default: surface = "cad3D"
+        }
+        return StudioDeliveryTarget(kind: kind, projectID: record.id, id: id, key: key,
+                                    containerID: containerID, linkedIDs: linkedIDs,
+                                    label: label, surface: surface)
+    }
+
     private static func inspectCAD(document: FloeCADDocument, record: PersonalContentRecord) async throws -> [StudioDeliveryFinding] {
         let area = "cad"
         if document.isClosed {
-            return [.init("closed", .blocker, area, nil, "工程已关闭，请重新打开。", "The project is closed. Reopen it.")]
+            return [.init("closed", .blocker, area, nil, "工程已关闭，请重新打开。", "The project is closed. Reopen it.",
+                          target: target(.project, record: record))]
         }
         var issues: [StudioDeliveryFinding] = []
         if document.hasUnsavedChanges {
             issues.append(.init("unsavedChanges", .blocker, area, nil,
-                                "工程有未保存的修改，请先保存后再导出。", "The project has unsaved edits. Save it before exporting."))
+                                "工程有未保存的修改，请先保存后再导出。", "The project has unsaved edits. Save it before exporting.",
+                                target: target(.project, record: record)))
         }
         let summary = document.summary()
         if summary.bodyCount == 0 && summary.sketchCount == 0 {
             issues.append(.init("empty", .blocker, area, nil,
-                                "工程为空，请先添加草图或实体。", "The project is empty. Add a sketch or solid first."))
+                                "工程为空，请先添加草图或实体。", "The project is empty. Add a sketch or solid first.",
+                                target: target(.project, record: record)))
         }
 
         // Same native structural projection used by studio.read geometryCheck.
@@ -184,29 +202,36 @@ import FloeManufacturingUI
         for row in check["rebuildErrors"] as? [[String: Any]] ?? [] {
             let name = row["feature"] as? String ?? "Feature"
             let detail = row["error"] as? String ?? ""
-            issues.append(.init("feature.rebuild", .blocker, area, uuid(row["featureID"]),
-                                "特征「\(name)」重建失败：\(detail)", "Feature \"\(name)\" failed to rebuild: \(detail)"))
+            let featureID = uuid(row["featureID"])
+            issues.append(.init("feature.rebuild", .blocker, area, featureID,
+                                "特征「\(name)」重建失败：\(detail)", "Feature \"\(name)\" failed to rebuild: \(detail)",
+                                target: target(.feature, record: record, id: featureID, label: name)))
         }
         for row in check["issues"] as? [[String: Any]] ?? [] {
             let kind = row["kind"] as? String ?? ""
             let body = row["body"] as? String ?? ""
             let id = uuid(row["bodyID"])
+            let bodyTarget = target(.part, record: record, id: id, label: body)
             switch kind {
             case "empty_mesh":
                 issues.append(.init("geometry.emptyMesh", .blocker, area, id,
-                                    "零件「\(body)」没有可导出的网格。", "Part \"\(body)\" has no exportable mesh."))
+                                    "零件「\(body)」没有可导出的网格。", "Part \"\(body)\" has no exportable mesh.",
+                                    target: bodyTarget))
             case "non_finite_vertices":
                 issues.append(.init("geometry.nonFinite", .blocker, area, id,
-                                    "零件「\(body)」包含无效坐标。", "Part \"\(body)\" contains non-finite coordinates."))
+                                    "零件「\(body)」包含无效坐标。", "Part \"\(body)\" contains non-finite coordinates.",
+                                    target: bodyTarget))
             default:
                 issues.append(.init("geometry.\(kind)", .blocker, area, id,
-                                    "零件「\(body)」未通过几何检查（\(kind)）。", "Part \"\(body)\" failed geometry check (\(kind))."))
+                                    "零件「\(body)」未通过几何检查（\(kind)）。", "Part \"\(body)\" failed geometry check (\(kind)).",
+                                    target: bodyTarget))
             }
         }
         if check["complete"] as? Bool == false {
             issues.append(.init("geometry.issueBudget", .blocker, area, nil,
                                 "几何问题较多，请先修复已列出的特征或零件后重新检查。",
-                                "Many geometry issues found. Fix the listed features or parts and check again."))
+                                "Many geometry issues found. Fix the listed features or parts and check again.",
+                                target: target(.project, record: record)))
         }
 
         let bodyRows = (check["model"] as? [String: Any])?["bodies"] as? [[String: Any]] ?? []
@@ -214,37 +239,41 @@ import FloeManufacturingUI
         if summary.sketchCount > sketches.count {
             issues.append(.init("sketch.budget", .blocker, area, nil,
                                 "草图数量超出交付检查上限，请拆分工程后再导出。",
-                                "The sketch count exceeds the delivery inspection limit. Split the project before exporting."))
+                                "The sketch count exceeds the delivery inspection limit. Split the project before exporting.",
+                                target: target(.project, record: record)))
         }
 
         if record.kind == .cad3D {
             if summary.bodyCount == 0 {
                 issues.append(.init("geometry.noSolids", .blocker, area, nil,
-                                    "请先完成三维实体建模，再导出 STL。", "Finish 3D solid modeling before exporting STL."))
+                                    "请先完成三维实体建模，再导出 STL。", "Finish 3D solid modeling before exporting STL.",
+                                    target: target(.project, record: record)))
             }
             for body in bodyRows where body["openSurfaceBRep"] as? Bool == true && body["analyticBRep"] as? Bool != true {
                 let name = body["name"] as? String ?? ""
-                issues.append(.init("geometry.openSurface", .blocker, area, uuid(body["id"]),
+                let bodyID = uuid(body["id"])
+                issues.append(.init("geometry.openSurface", .blocker, area, bodyID,
                                     "零件「\(name)」是开放曲面而非封闭实体，无法导出 STL。",
-                                    "Part \"\(name)\" is an open surface, not a closed solid, and cannot be exported as STL."))
+                                    "Part \"\(name)\" is an open surface, not a closed solid, and cannot be exported as STL.",
+                                    target: target(.part, record: record, id: bodyID, label: name)))
             }
             if summary.bodyCount > 0 {
-                issues.append(contentsOf: stlPreflight(document))
+                issues.append(contentsOf: stlPreflight(document, record: record))
             }
-            issues.append(contentsOf: inspectFeatures(document, sketches: sketches))
+            issues.append(contentsOf: inspectFeatures(document, record: record, sketches: sketches))
             if summary.hasAssembly {
-                issues.append(contentsOf: try await inspectAssembly(document))
+                issues.append(contentsOf: try await inspectAssembly(document, record: record))
             }
         }
 
-        issues.append(contentsOf: try inspectSketches(document, kind: record.kind, sketches: sketches))
+        issues.append(contentsOf: try inspectSketches(document, record: record, sketches: sketches))
         if summary.drawingPageCount > 0 {
-            issues.append(contentsOf: inspectDrawings(document))
+            issues.append(contentsOf: inspectDrawings(document, record: record))
         }
         return issues
     }
 
-    private static func stlPreflight(_ document: FloeCADDocument) -> [StudioDeliveryFinding] {
+    private static func stlPreflight(_ document: FloeCADDocument, record: PersonalContentRecord) -> [StudioDeliveryFinding] {
         let excluded: [CADExchangeCoverageItem]
         switch document.nativePartExport(format: "stl", pageID: nil, acceptPartial: false,
                                          expectedChangeCount: document.exchangeChangeCount) {
@@ -255,33 +284,40 @@ import FloeManufacturingUI
             excluded = coverage.excludedItems
         case .failure(let error):
             return [.init("geometry.export", .blocker, "cad", nil,
-                          "STL 导出检查未通过：\(error.message)", "STL export check failed: \(error.message)")]
+                          "STL 导出检查未通过：\(error.message)", "STL export check failed: \(error.message)",
+                          target: target(.project, record: record))]
         case .coverage:
             return [.init("geometry.export", .blocker, "cad", nil,
-                          "STL 导出检查未返回完整结果。", "STL export check did not return a complete result.")]
+                          "STL 导出检查未返回完整结果。", "STL export check did not return a complete result.",
+                          target: target(.project, record: record))]
         }
         if excluded.isEmpty {
             return [.init("geometry.export", .blocker, "cad", nil,
-                          "没有可完整导出的 STL 实体。", "No solid can be exported completely to STL.")]
+                          "没有可完整导出的 STL 实体。", "No solid can be exported completely to STL.",
+                          target: target(.project, record: record))]
         }
         return excluded.prefix(8).map { item in
             .init("geometry.excluded", .blocker, "cad", item.bodyID,
                   "零件「\(item.name)」无法完整导出 STL：\(item.reason ?? "不支持")",
-                  "Part \"\(item.name)\" cannot be fully exported to STL: \(item.reason ?? "unsupported")")
+                  "Part \"\(item.name)\" cannot be fully exported to STL: \(item.reason ?? "unsupported")",
+                  target: target(.part, record: record, id: item.bodyID, label: item.name))
         }
     }
 
-    private static func inspectFeatures(_ document: FloeCADDocument, sketches: [SketchSummary]) -> [StudioDeliveryFinding] {
+    private static func inspectFeatures(_ document: FloeCADDocument, record: PersonalContentRecord,
+                                        sketches: [SketchSummary]) -> [StudioDeliveryFinding] {
         let known = Set(sketches.map(\.id))
         let reply = CADParameterService(document: document).handle(action: "list", args: [:])
         guard reply["ok"] as? Bool == true, let features = reply["features"] as? [[String: Any]] else {
             return [.init("feature.unreadable", .blocker, "cad", nil,
-                          "无法读取特征历史，请打开工程检查。", "The feature history could not be read. Open the project to check it.")]
+                          "无法读取特征历史，请打开工程检查。", "The feature history could not be read. Open the project to check it.",
+                          target: target(.project, record: record))]
         }
         guard features.count <= 4_096 else {
             return [.init("feature.budget", .blocker, "cad", nil,
                           "特征数量超出交付检查上限，请拆分工程后再导出。",
-                          "The feature count exceeds the delivery inspection limit. Split the project before exporting.")]
+                          "The feature count exceeds the delivery inspection limit. Split the project before exporting.",
+                          target: target(.project, record: record))]
         }
         var issues: [StudioDeliveryFinding] = []
         for feature in features where feature["suppressed"] as? Bool != true {
@@ -292,19 +328,21 @@ import FloeManufacturingUI
             if refs.contains(where: { uuid($0).map { !known.contains($0) } ?? true }) {
                 issues.append(.init("feature.missingSketch", .blocker, "cad", id,
                                     "特征「\(name)」引用的草图已缺失或无效。",
-                                    "Feature \"\(name)\" references a missing or invalid sketch."))
+                                    "Feature \"\(name)\" references a missing or invalid sketch.",
+                                    target: target(.feature, record: record, id: id, label: name)))
             }
         }
         return issues
     }
 
-    private static func inspectAssembly(_ document: FloeCADDocument) async throws -> [StudioDeliveryFinding] {
+    private static func inspectAssembly(_ document: FloeCADDocument, record: PersonalContentRecord) async throws -> [StudioDeliveryFinding] {
         let service = CADAssemblyService(document: document)
         let report = service.handle(action: "report", args: [:])
         guard report["ok"] as? Bool == true else {
             return [.init("assembly.invalid", .blocker, "cad", nil,
                           "装配资料未能通过检查：\(report["message"] as? String ?? "invalid")",
-                          "The assembly failed inspection: \(report["message"] as? String ?? "invalid")")]
+                          "The assembly failed inspection: \(report["message"] as? String ?? "invalid")",
+                          target: target(.project, record: record))]
         }
         try Task.checkCancellation()
         var issues: [StudioDeliveryFinding] = []
@@ -320,40 +358,53 @@ import FloeManufacturingUI
         }
         let conflicts = Set((report["conflicting"] as? [String] ?? []) + (report["conflicts"] as? [String] ?? []))
         if !conflicts.isEmpty {
-            issues.append(.init("assembly.conflict", .blocker, "cad", firstUUID(["conflicting", "conflicts"]),
+            let id = firstUUID(["conflicting", "conflicts"])
+            issues.append(.init("assembly.conflict", .blocker, "cad", id,
                                 "\(conflicts.count) 个装配约束相互冲突，请调整后再导出。",
-                                "\(conflicts.count) assembly constraint(s) conflict. Resolve them before exporting."))
+                                "\(conflicts.count) assembly constraint(s) conflict. Resolve them before exporting.",
+                                target: target(id != nil ? .assemblyInstance : .project, record: record, id: id,
+                                               label: id.flatMap { instanceNames[$0] })))
         }
         let invalidCount = ["invalidRefs", "invalidNestedRefs", "nestedInvalidRefs"]
             .reduce(0) { $0 + ((report[$1] as? [String])?.count ?? 0) }
         if invalidCount > 0 {
-            issues.append(.init("assembly.invalidReference", .blocker, "cad",
-                                firstUUID(["invalidRefs", "invalidNestedRefs", "nestedInvalidRefs"]),
+            let id = firstUUID(["invalidRefs", "invalidNestedRefs", "nestedInvalidRefs"])
+            issues.append(.init("assembly.invalidReference", .blocker, "cad", id,
                                 "\(invalidCount) 个装配约束引用了不存在的零件或几何。",
-                                "\(invalidCount) assembly constraint(s) reference missing parts or geometry."))
+                                "\(invalidCount) assembly constraint(s) reference missing parts or geometry.",
+                                target: target(id != nil ? .assemblyInstance : .project, record: record, id: id,
+                                               label: id.flatMap { instanceNames[$0] })))
         }
         if let integrity = report["integrity"] as? [[String: Any]], !integrity.isEmpty {
             let detail = integrity.first?["message"] as? String ?? ""
-            issues.append(.init("assembly.integrity", .blocker, "cad", uuid(integrity.first?["instanceID"] ?? integrity.first?["id"]),
-                                "装配结构不完整：\(detail)", "The assembly structure is incomplete: \(detail)"))
+            let id = uuid(integrity.first?["instanceID"] ?? integrity.first?["id"])
+            issues.append(.init("assembly.integrity", .blocker, "cad", id,
+                                "装配结构不完整：\(detail)", "The assembly structure is incomplete: \(detail)",
+                                target: target(id != nil ? .assemblyInstance : .project, record: record, id: id)))
         }
         if report["solved"] as? Bool == false, conflicts.isEmpty, invalidCount == 0 {
             issues.append(.init("assembly.unsolved", .blocker, "cad", nil,
-                                "装配约束未能求解，请检查装配关系。", "Assembly constraints could not be solved. Check the mates."))
+                                "装配约束未能求解，请检查装配关系。", "Assembly constraints could not be solved. Check the mates.",
+                                target: target(.project, record: record)))
         }
         if report["dofCredible"] as? Bool == false {
             issues.append(.init("assembly.unreliableDOF", .blocker, "cad", nil,
                                 "装配自由度分析未收敛，无法确认装配状态。",
-                                "Assembly DOF analysis did not converge; assembly state cannot be verified."))
+                                "Assembly DOF analysis did not converge; assembly state cannot be verified.",
+                                target: target(.project, record: record)))
         }
         if let stale = report["staleInstances"] as? [String], !stale.isEmpty {
-            issues.append(.init("assembly.stalePart", .warning, "cad", stale.first.flatMap(UUID.init(uuidString:)),
+            let id = stale.first.flatMap(UUID.init(uuidString:))
+            issues.append(.init("assembly.stalePart", .warning, "cad", id,
                                 "\(stale.count) 个装配实例的源零件版本较旧，请核对。",
-                                "\(stale.count) assembly instance(s) reference an older part revision. Please review."))
+                                "\(stale.count) assembly instance(s) reference an older part revision. Please review.",
+                                target: target(.assemblyInstance, record: record, id: id, label: id.flatMap { instanceNames[$0] })))
         }
         if let redundant = report["redundantConstraints"] as? [String], !redundant.isEmpty {
-            issues.append(.init("assembly.redundant", .warning, "cad", redundant.first.flatMap(UUID.init(uuidString:)),
-                                "\(redundant.count) 个装配约束冗余。", "\(redundant.count) redundant assembly constraint(s)."))
+            let id = redundant.first.flatMap(UUID.init(uuidString:))
+            issues.append(.init("assembly.redundant", .warning, "cad", id,
+                                "\(redundant.count) 个装配约束冗余。", "\(redundant.count) redundant assembly constraint(s).",
+                                target: target(id != nil ? .assemblyInstance : .project, record: record, id: id)))
         }
 
         let references = service.handle(action: "references", args: [:])
@@ -363,12 +414,14 @@ import FloeManufacturingUI
                     .flatMap { uuid($0["id"] ?? $0["referenceID"]) }
                 issues.append(.init("assembly.missingReference", .blocker, "cad", refID,
                                     "\(missing) 个外部零件引用缺失，请重新关联或移除。",
-                                    "\(missing) external part reference(s) are missing. Re-link or remove them."))
+                                    "\(missing) external part reference(s) are missing. Re-link or remove them.",
+                                    target: target(.project, record: record, id: refID)))
             }
             if let updates = references["updateAvailableCount"] as? Int, updates > 0 {
                 issues.append(.init("assembly.referenceUpdate", .warning, "cad", nil,
                                     "\(updates) 个外部零件有可用更新，请在装配面板确认后同步。",
-                                    "\(updates) external part(s) have updates available. Confirm in the Assembly panel to update."))
+                                    "\(updates) external part(s) have updates available. Confirm in the Assembly panel to update.",
+                                    target: target(.project, record: record)))
             }
         }
 
@@ -378,7 +431,8 @@ import FloeManufacturingUI
             if pairs > 496 {
                 issues.append(.init("assembly.interferenceSkipped", .warning, "cad", nil,
                                     "装配零件较多，请在装配面板中运行完整干涉检查。",
-                                    "Large assembly: run the full interference check in the Assembly panel."))
+                                    "Large assembly: run the full interference check in the Assembly panel.",
+                                    target: target(.project, record: record)))
             } else {
                 try Task.checkCancellation()
                 let check = await service.handleAsync(action: "interference", args: [:])
@@ -390,110 +444,148 @@ import FloeManufacturingUI
                         let nameA = a.flatMap { instanceNames[$0] } ?? "A"
                         let nameB = b.flatMap { instanceNames[$0] } ?? "B"
                         let volume = (row["volumeMM3"] as? Double).map { String(format: "%.3f", $0) } ?? "?"
+                        let pairIDs = [a, b].compactMap { $0 }
                         issues.append(.init("assembly.interference", .blocker, "cad", a,
                                             "装配干涉：\(nameA) 与 \(nameB) 重叠 \(volume) mm³。",
-                                            "Assembly interference: \(nameA) and \(nameB) overlap by \(volume) mm³."))
+                                            "Assembly interference: \(nameA) and \(nameB) overlap by \(volume) mm³.",
+                                            target: target(.assemblyInstance, record: record, id: a,
+                                                           linkedIDs: pairIDs, label: "\(nameA) / \(nameB)")))
                     }
                     if overlaps.count > 8 {
                         issues.append(.init("assembly.interferenceMore", .blocker, "cad", nil,
                                             "另有 \(overlaps.count - 8) 处装配干涉，请在装配面板查看。",
-                                            "\(overlaps.count - 8) more assembly interference(s); see the Assembly panel."))
+                                            "\(overlaps.count - 8) more assembly interference(s); see the Assembly panel.",
+                                            target: target(.project, record: record)))
                     }
                     if let unresolved = check["unresolvedPairCount"] as? Int, unresolved > 0 {
                         issues.append(.init("assembly.interferenceUnresolved", .warning, "cad", nil,
                                             "\(unresolved) 对零件未能完成精确干涉检查。",
-                                            "\(unresolved) part pair(s) could not be checked for exact interference."))
+                                            "\(unresolved) part pair(s) could not be checked for exact interference.",
+                                            target: target(.project, record: record)))
                     }
                 } else if check["error"] as? String != "cancelled", !Task.isCancelled {
                     issues.append(.init("assembly.interferenceUnavailable", .warning, "cad", nil,
                                         "精确干涉检查未完成：\(check["message"] as? String ?? "unavailable")",
-                                        "Exact interference check did not complete: \(check["message"] as? String ?? "unavailable")"))
+                                        "Exact interference check did not complete: \(check["message"] as? String ?? "unavailable")",
+                                        target: target(.project, record: record)))
                 }
             }
         }
         return issues
     }
 
-    private static func inspectDrawings(_ document: FloeCADDocument) -> [StudioDeliveryFinding] {
+    private static func inspectDrawings(_ document: FloeCADDocument, record: PersonalContentRecord) -> [StudioDeliveryFinding] {
         let service = CADDrawingService(document: document)
         let reply = service.handle(action: "pages", args: [:])
         guard reply["ok"] as? Bool == true, let pages = reply["pages"] as? [[String: Any]] else {
             return [.init("drawing.invalid", .blocker, "cad", nil,
                           "图纸资料未能通过检查：\(reply["message"] as? String ?? "invalid")",
-                          "The drawing set failed inspection: \(reply["message"] as? String ?? "invalid")")]
+                          "The drawing set failed inspection: \(reply["message"] as? String ?? "invalid")",
+                          target: target(.project, record: record))]
         }
         var issues: [StudioDeliveryFinding] = []
         for page in pages {
             let id = uuid(page["id"])
             let name = page["name"] as? String ?? ""
+            let pageTarget = target(.drawingPage, record: record, id: id, label: name)
             if page["missingExplodedView"] as? Bool == true {
                 issues.append(.init("drawing.missingExplodedView", .blocker, "cad", id,
-                                    "图纸「\(name)」引用的爆炸图已删除。", "Drawing \"\(name)\" references a deleted exploded view."))
+                                    "图纸「\(name)」引用的爆炸图已删除。", "Drawing \"\(name)\" references a deleted exploded view.",
+                                    target: pageTarget))
             }
             if page["sectionIncomplete"] as? Bool == true {
                 issues.append(.init("drawing.sectionIncomplete", .blocker, "cad", id,
-                                    "图纸「\(name)」的剖视不完整，无法导出。", "Drawing \"\(name)\" has an incomplete section and cannot be exported."))
+                                    "图纸「\(name)」的剖视不完整，无法导出。", "Drawing \"\(name)\" has an incomplete section and cannot be exported.",
+                                    target: pageTarget))
             }
             if let missing = page["missingBodyIDs"] as? [String], !missing.isEmpty {
                 issues.append(.init("drawing.missingBody", .blocker, "cad", id,
-                                    "图纸「\(name)」引用的零件已不存在。", "Drawing \"\(name)\" references missing parts."))
+                                    "图纸「\(name)」引用的零件已不存在。", "Drawing \"\(name)\" references missing parts.",
+                                    target: pageTarget))
+            }
+            if let missingInstances = page["missingInstanceIDs"] as? [String], !missingInstances.isEmpty {
+                issues.append(.init("drawing.missingInstance", .blocker, "cad", id,
+                                    "图纸「\(name)」引用的 \(missingInstances.count) 个装配实例已不存在。",
+                                    "Drawing \"\(name)\" references \(missingInstances.count) missing assembly instance(s).",
+                                    target: pageTarget))
             }
             if let count = page["bindingIssueCount"] as? Int, count > 0 {
+                let firstDetail = (page["bindingIssues"] as? [String])?.first
+                let suffixZH = firstDetail.map { "：\($0)" } ?? ""
+                let suffixEN = firstDetail.map { ": \($0)" } ?? ""
                 issues.append(.init("drawing.binding", .blocker, "cad", id,
-                                    "图纸「\(name)」有 \(count) 处视图或标注关联失效。",
-                                    "Drawing \"\(name)\" has \(count) broken view or annotation association(s)."))
+                                    "图纸「\(name)」有 \(count) 处视图或标注关联失效\(suffixZH)",
+                                    "Drawing \"\(name)\" has \(count) broken view or annotation association(s)\(suffixEN)",
+                                    target: pageTarget))
             }
             if page["bomVectorComplete"] as? Bool == false {
                 issues.append(.init("drawing.bomIncomplete", .blocker, "cad", id,
                                     "图纸「\(name)」的 BOM 表超出图纸容量，无法完整矢量导出。",
-                                    "Drawing \"\(name)\" BOM exceeds sheet capacity and cannot be exported completely."))
+                                    "Drawing \"\(name)\" BOM exceeds sheet capacity and cannot be exported completely.",
+                                    target: pageTarget))
             }
             if page["stale"] as? Bool == true {
                 issues.append(.init("drawing.stale", .warning, "cad", id,
                                     "图纸「\(name)」基于旧版模型，导出将按当前模型投影。",
-                                    "Drawing \"\(name)\" was pinned to an older model revision; export projects current geometry."))
+                                    "Drawing \"\(name)\" was pinned to an older model revision; export projects current geometry.",
+                                    target: pageTarget))
             }
             if let pageID = id {
                 let dimensions = service.handle(action: "dimensions", args: ["pageID": pageID.uuidString])
                 if let bindingIssues = dimensions["dimensionBindingIssues"] as? [[String: Any]], !bindingIssues.isEmpty {
                     issues.append(.init("drawing.dimensionBinding", .blocker, "cad", pageID,
                                         "图纸「\(name)」有 \(bindingIssues.count) 处尺寸关联失效，请重新标注。",
-                                        "Drawing \"\(name)\" has \(bindingIssues.count) broken dimension association(s). Re-dimension it."))
+                                        "Drawing \"\(name)\" has \(bindingIssues.count) broken dimension association(s). Re-dimension it.",
+                                        target: pageTarget))
+                }
+                let staleAnnotations = (dimensions["manufacturingAnnotations"] as? [[String: Any]] ?? []).filter {
+                    $0["stale"] as? Bool == true || $0["invalid"] as? Bool == true || $0["dangling"] as? Bool == true
+                }
+                if !staleAnnotations.isEmpty {
+                    issues.append(.init("drawing.manufacturingAnnotation", .blocker, "cad", pageID,
+                                        "图纸「\(name)」有 \(staleAnnotations.count) 处制造标注已失效或悬空，请核对。",
+                                        "Drawing \"\(name)\" has \(staleAnnotations.count) stale or dangling manufacturing annotation(s).",
+                                        target: pageTarget))
                 }
             }
         }
         return issues
     }
 
-    private static func inspectSketches(_ document: FloeCADDocument, kind: PersonalContentKind,
+    private static func inspectSketches(_ document: FloeCADDocument, record: PersonalContentRecord,
                                         sketches: [SketchSummary]) throws -> [StudioDeliveryFinding] {
         var issues: [StudioDeliveryFinding] = []
-        if kind == .cad2D && !sketches.contains(where: { $0.entityCount > 0 }) {
+        if record.kind == .cad2D && !sketches.contains(where: { $0.entityCount > 0 }) {
             issues.append(.init("sketch.missing", .blocker, "cad", nil,
-                                "请先创建二维草图，再导出 DXF。", "Create a 2D sketch before exporting DXF."))
+                                "请先创建二维草图，再导出 DXF。", "Create a 2D sketch before exporting DXF.",
+                                target: target(.project, record: record)))
         }
         for sketch in sketches {
             let name = sketch.name
-            if kind == .cad2D && sketch.entityCount == 0 {
+            let sketchTarget = target(.sketch, record: record, id: sketch.id, label: name)
+            if record.kind == .cad2D && sketch.entityCount == 0 {
                 issues.append(.init("sketch.empty", .warning, "cad", sketch.id,
-                                    "草图「\(name)」为空，没有可导出的图元。", "Sketch \"\(name)\" is empty and has no geometry to export."))
+                                    "草图「\(name)」为空，没有可导出的图元。", "Sketch \"\(name)\" is empty and has no geometry to export.",
+                                    target: sketchTarget))
             }
             if sketch.row["support_status"] as? String == "error" {
                 let detail = sketch.row["support_error"] as? String ?? ""
                 issues.append(.init("sketch.support", .blocker, "cad", sketch.id,
-                                    "草图「\(name)」的附着平面已失效：\(detail)", "Sketch \"\(name)\" support plane is broken: \(detail)"))
+                                    "草图「\(name)」的附着平面已失效：\(detail)", "Sketch \"\(name)\" support plane is broken: \(detail)",
+                                    target: sketchTarget))
             }
             if let broken = sketch.row["externalBroken"] as? Int, broken > 0 {
                 issues.append(.init("sketch.brokenExternalReference", .blocker, "cad", sketch.id,
                                     "草图「\(name)」有 \(broken) 条外部投影边已失效，请更新或断开投影。",
-                                    "Sketch \"\(name)\" has \(broken) broken projected edge(s). Update or detach them."))
+                                    "Sketch \"\(name)\" has \(broken) broken projected edge(s). Update or detach them.",
+                                    target: sketchTarget))
             }
             if sketch.entityCount > 0 {
-                issues.append(contentsOf: try inspectSketchEntities(document, sketch: sketch))
+                issues.append(contentsOf: try inspectSketchEntities(document, record: record, sketch: sketch))
             }
-            issues.append(contentsOf: try inspectSketchConstraints(document, sketch: sketch))
+            issues.append(contentsOf: try inspectSketchConstraints(document, record: record, sketch: sketch))
 
-            if kind == .cad2D && sketch.entityCount > 0 {
+            if record.kind == .cad2D && sketch.entityCount > 0 {
                 switch document.nativeSketchDXFData(sketchID: sketch.id) {
                 case .success(let data, _):
                     do {
@@ -502,24 +594,28 @@ import FloeManufacturingUI
                         if !expectation.matches(report) {
                             issues.append(.init("dxf.readback", .blocker, "cad", sketch.id,
                                                 "草图「\(name)」的 DXF 回读图元与源草图不一致。",
-                                                "Sketch \"\(name)\" DXF read-back entities do not match the source sketch."))
+                                                "Sketch \"\(name)\" DXF read-back entities do not match the source sketch.",
+                                                target: sketchTarget))
                         }
                     } catch {
                         issues.append(.init("dxf.readback", .blocker, "cad", sketch.id,
                                             "草图「\(name)」的 DXF 回读校验未通过：\(error.localizedDescription)",
-                                            "Sketch \"\(name)\" DXF read-back failed: \(error.localizedDescription)"))
+                                            "Sketch \"\(name)\" DXF read-back failed: \(error.localizedDescription)",
+                                            target: sketchTarget))
                     }
                 case .failure(let error):
                     issues.append(.init("dxf.export", .blocker, "cad", sketch.id,
                                         "草图「\(name)」无法导出 DXF：\(error.message)",
-                                        "Sketch \"\(name)\" cannot be exported to DXF: \(error.message)"))
+                                        "Sketch \"\(name)\" cannot be exported to DXF: \(error.message)",
+                                        target: sketchTarget))
                 }
             }
         }
         return issues
     }
 
-    private static func inspectSketchEntities(_ document: FloeCADDocument, sketch: SketchSummary) throws -> [StudioDeliveryFinding] {
+    private static func inspectSketchEntities(_ document: FloeCADDocument, record: PersonalContentRecord,
+                                              sketch: SketchSummary) throws -> [StudioDeliveryFinding] {
         var issues: [StudioDeliveryFinding] = []
         var offset = 0
         while offset < sketch.entityCount {
@@ -532,38 +628,47 @@ import FloeManufacturingUI
                   let object = try JSONSerialization.jsonObject(with: reply.payload) as? [String: Any],
                   let row = (object["rows"] as? [[String: Any]])?.first else {
                 return [.init("sketch.unreadable", .blocker, "cad", sketch.id,
-                              "无法读取草图「\(sketch.name)」的图元。", "Sketch \"\(sketch.name)\" entities could not be read.")]
+                              "无法读取草图「\(sketch.name)」的图元。", "Sketch \"\(sketch.name)\" entities could not be read.",
+                              target: target(.sketch, record: record, id: sketch.id, label: sketch.name))]
             }
             let rows = row["entityRows"] as? [[String: Any]] ?? []
             for entity in rows {
                 let entityID = uuid(entity["id"]) ?? sketch.id
+                let entityTarget = target(.sketchEntity, record: record, id: entityID,
+                                          containerID: sketch.id, label: sketch.name)
                 if entity["external_status"] as? String == "broken" {
                     let detail = entity["external_error"] as? String ?? ""
                     issues.append(.init("sketch.brokenExternalReference", .blocker, "cad", entityID,
                                         "草图「\(sketch.name)」的投影边已失效：\(detail)",
-                                        "A projected edge in sketch \"\(sketch.name)\" is broken: \(detail)"))
+                                        "A projected edge in sketch \"\(sketch.name)\" is broken: \(detail)",
+                                        target: entityTarget))
                 }
                 let entityKind = entity["kind"] as? String ?? ""
                 if entityKind == "line", (entity["lengthMM"] as? Double ?? 0) <= 1e-9 {
                     issues.append(.init("sketch.degenerate", .blocker, "cad", entityID,
                                         "草图「\(sketch.name)」包含零长度直线，请删除或调整。",
-                                        "Sketch \"\(sketch.name)\" contains a zero-length line. Delete or adjust it."))
+                                        "Sketch \"\(sketch.name)\" contains a zero-length line. Delete or adjust it.",
+                                        target: entityTarget))
                 } else if ["circle", "arc", "polygon"].contains(entityKind), (entity["radius"] as? Double ?? 0) <= 1e-9 {
                     issues.append(.init("sketch.degenerate", .blocker, "cad", entityID,
                                         "草图「\(sketch.name)」包含非正半径图元，请调整。",
-                                        "Sketch \"\(sketch.name)\" contains a non-positive radius entity. Adjust it."))
+                                        "Sketch \"\(sketch.name)\" contains a non-positive radius entity. Adjust it.",
+                                        target: entityTarget))
                 } else if entityKind == "rect", (entity["widthMM"] as? Double ?? 0) <= 1e-9 || (entity["heightMM"] as? Double ?? 0) <= 1e-9 {
                     issues.append(.init("sketch.degenerate", .blocker, "cad", entityID,
                                         "草图「\(sketch.name)」包含零面积矩形，请调整。",
-                                        "Sketch \"\(sketch.name)\" contains a zero-area rectangle. Adjust it."))
+                                        "Sketch \"\(sketch.name)\" contains a zero-area rectangle. Adjust it.",
+                                        target: entityTarget))
                 } else if entityKind == "ellipse", (entity["radiusX"] as? Double ?? 0) <= 1e-9 || (entity["radiusY"] as? Double ?? 0) <= 1e-9 {
                     issues.append(.init("sketch.degenerate", .blocker, "cad", entityID,
                                         "草图「\(sketch.name)」包含退化椭圆，请调整。",
-                                        "Sketch \"\(sketch.name)\" contains a degenerate ellipse. Adjust it."))
+                                        "Sketch \"\(sketch.name)\" contains a degenerate ellipse. Adjust it.",
+                                        target: entityTarget))
                 } else if entityKind == "spline", (entity["points"] as? [[Double]] ?? []).count < 2 {
                     issues.append(.init("sketch.degenerate", .blocker, "cad", entityID,
                                         "草图「\(sketch.name)」的样条曲线至少需要两个拟合点。",
-                                        "A spline in sketch \"\(sketch.name)\" needs at least two fit points."))
+                                        "A spline in sketch \"\(sketch.name)\" needs at least two fit points.",
+                                        target: entityTarget))
                 }
             }
             guard let next = row["nextEntityOffset"] as? Int, !rows.isEmpty else { break }
@@ -571,14 +676,16 @@ import FloeManufacturingUI
             if offset > 40_000 {
                 issues.append(.init("sketch.budget", .blocker, "cad", sketch.id,
                                     "草图「\(sketch.name)」图元数量超出交付检查上限。",
-                                    "Sketch \"\(sketch.name)\" exceeds the delivery entity inspection limit."))
+                                    "Sketch \"\(sketch.name)\" exceeds the delivery entity inspection limit.",
+                                    target: target(.sketch, record: record, id: sketch.id, label: sketch.name)))
                 break
             }
         }
         return issues
     }
 
-    private static func inspectSketchConstraints(_ document: FloeCADDocument, sketch: SketchSummary) throws -> [StudioDeliveryFinding] {
+    private static func inspectSketchConstraints(_ document: FloeCADDocument, record: PersonalContentRecord,
+                                                 sketch: SketchSummary) throws -> [StudioDeliveryFinding] {
         var issues: [StudioDeliveryFinding] = []
         var offset = 0
         var reportedStates = Set<String>()
@@ -589,31 +696,41 @@ import FloeManufacturingUI
             ])
             guard reply.isOK, let object = try JSONSerialization.jsonObject(with: reply.payload) as? [String: Any] else {
                 return [.init("sketch.constraintsUnreadable", .blocker, "cad", sketch.id,
-                              "无法读取草图「\(sketch.name)」的约束与尺寸。", "Sketch \"\(sketch.name)\" constraints could not be read.")]
+                              "无法读取草图「\(sketch.name)」的约束与尺寸。", "Sketch \"\(sketch.name)\" constraints could not be read.",
+                              target: target(.sketch, record: record, id: sketch.id, label: sketch.name))]
             }
             let rows = object["rows"] as? [[String: Any]] ?? []
             for row in rows where row["isDimension"] as? Bool == true {
                 if row["kind"] as? String != "angle", let value = row["display_value"] as? Double, value <= 0 {
-                    issues.append(.init("dimension.invalid", .blocker, "cad", uuid(row["id"]) ?? sketch.id,
+                    let dimensionID = uuid(row["id"]) ?? sketch.id
+                    issues.append(.init("dimension.invalid", .blocker, "cad", dimensionID,
                                         "草图「\(sketch.name)」存在非正驱动尺寸，请调整为正值。",
-                                        "Sketch \"\(sketch.name)\" has a non-positive driving dimension. Set a positive value."))
+                                        "Sketch \"\(sketch.name)\" has a non-positive driving dimension. Set a positive value.",
+                                        target: target(.sketchEntity, record: record, id: dimensionID,
+                                                       containerID: sketch.id, label: sketch.name)))
                 }
             }
             if let state = rows.first?["sketch_solver_state"] as? String {
                 let blamed = rows.first { $0["relation_state"] as? String == "conflicting" }
+                let blamedID = blamed.flatMap { uuid($0["id"]) }
+                let constraintTarget = target(blamedID != nil ? .sketchEntity : .sketch, record: record,
+                                              id: blamedID ?? sketch.id, containerID: sketch.id, label: sketch.name)
                 switch state {
                 case "conflicting" where reportedStates.insert("conflicting").inserted:
-                    issues.append(.init("sketch.conflicting", .blocker, "cad", blamed.flatMap { uuid($0["id"]) } ?? sketch.id,
+                    issues.append(.init("sketch.conflicting", .blocker, "cad", blamedID ?? sketch.id,
                                         "草图「\(sketch.name)」的约束或驱动尺寸相互冲突，请调整后再导出。",
-                                        "Sketch \"\(sketch.name)\" has conflicting constraints or driving dimensions. Resolve them before exporting."))
+                                        "Sketch \"\(sketch.name)\" has conflicting constraints or driving dimensions. Resolve them before exporting.",
+                                        target: constraintTarget))
                 case "nonconverged" where reportedStates.insert("nonconverged").inserted:
                     issues.append(.init("sketch.nonconverged", .blocker, "cad", sketch.id,
                                         "草图「\(sketch.name)」的约束求解未收敛，请检查约束。",
-                                        "Sketch \"\(sketch.name)\" constraint solving did not converge. Check its constraints."))
+                                        "Sketch \"\(sketch.name)\" constraint solving did not converge. Check its constraints.",
+                                        target: target(.sketch, record: record, id: sketch.id, label: sketch.name)))
                 case "unsupported" where reportedStates.insert("unsupported").inserted:
                     issues.append(.init("sketch.unsupported", .warning, "cad", sketch.id,
                                         "草图「\(sketch.name)」含当前版本不支持的约束关系，请核对。",
-                                        "Sketch \"\(sketch.name)\" has constraint relations unsupported by this version. Please review."))
+                                        "Sketch \"\(sketch.name)\" has constraint relations unsupported by this version. Please review.",
+                                        target: target(.sketch, record: record, id: sketch.id, label: sketch.name)))
                 default:
                     break
                 }
@@ -624,7 +741,8 @@ import FloeManufacturingUI
             if offset >= 10_000 {
                 issues.append(.init("sketch.budget", .blocker, "cad", sketch.id,
                                     "草图「\(sketch.name)」约束数量超出交付检查上限。",
-                                    "Sketch \"\(sketch.name)\" exceeds the delivery constraint inspection limit."))
+                                    "Sketch \"\(sketch.name)\" exceeds the delivery constraint inspection limit.",
+                                    target: target(.sketch, record: record, id: sketch.id, label: sketch.name)))
                 break
             }
         }
@@ -637,12 +755,14 @@ import FloeManufacturingUI
                                    directory: URL) async throws -> [StudioDeliveryFinding] {
         let area = "cam"
         if document.isClosed {
-            return [.init("closed", .blocker, area, nil, "工程已关闭，请重新打开。", "The project is closed. Reopen it.")]
+            return [.init("closed", .blocker, area, nil, "工程已关闭，请重新打开。", "The project is closed. Reopen it.",
+                          target: target(.project, record: record))]
         }
         var issues: [StudioDeliveryFinding] = []
         if document.hasUnsavedChanges {
             issues.append(.init("unsavedChanges", .blocker, area, nil,
-                                "工程有未保存的修改，请先保存后再导出。", "The project has unsaved edits. Save it before exporting."))
+                                "工程有未保存的修改，请先保存后再导出。", "The project has unsaved edits. Save it before exporting.",
+                                target: target(.project, record: record)))
         }
         let manufacturing = directory.appendingPathComponent("Manufacturing", isDirectory: true)
         let model: ManufacturingModel?
@@ -651,19 +771,23 @@ import FloeManufacturingUI
         } catch {
             return issues + [.init("cam.unreadable", .blocker, area, nil,
                                    "加工资料未能通过校验：\(error.localizedDescription)",
-                                   "Machining data failed validation: \(error.localizedDescription)")]
+                                   "Machining data failed validation: \(error.localizedDescription)",
+                                   target: target(.project, record: record))]
         }
         guard let model else {
             return issues + [.init("cam.missing", .blocker, area, nil,
-                                   "请先在 CAD → 加工中准备切削工序。", "Prepare machining operations in CAD → Manufacture first.")]
+                                   "请先在 CAD → 加工中准备切削工序。", "Prepare machining operations in CAD → Manufacture first.",
+                                   target: target(.project, record: record))]
         }
         if model.isBusy {
             return issues + [.init("cam.busy", .blocker, area, nil,
-                                   "刀路正在计算，请等待完成或先取消。", "Toolpaths are still calculating. Wait for completion or cancel first.")]
+                                   "刀路正在计算，请等待完成或先取消。", "Toolpaths are still calculating. Wait for completion or cancel first.",
+                                   target: target(.project, record: record))]
         }
         if !model.diagnostic.isEmpty {
             issues.append(.init("cam.diagnostic", .blocker, area, nil,
-                                "加工服务报告问题：\(model.diagnostic)", "The machining service reported an issue: \(model.diagnostic)"))
+                                "加工服务报告问题：\(model.diagnostic)", "The machining service reported an issue: \(model.diagnostic)",
+                                target: target(.project, record: record)))
         }
         var sourceCurrent = true
         do {
@@ -672,14 +796,16 @@ import FloeManufacturingUI
             sourceCurrent = false
             issues.append(.init("cam.sourceChanged", .blocker, area, nil,
                                 "CAD 模型已更改，请在 CAD → 加工中确认同步几何并重新生成刀路。",
-                                "The CAD model changed. Confirm the geometry update in CAD → Manufacture and regenerate toolpaths."))
+                                "The CAD model changed. Confirm the geometry update in CAD → Manufacture and regenerate toolpaths.",
+                                target: target(.stock, record: record)))
         }
         do {
             try model.study.validate(requireOperations: true)
         } catch {
             issues.append(.init("cam.invalidStudy", .blocker, area, nil,
                                 "工序设置不完整或无效：\(error.localizedDescription)",
-                                "The operation setup is incomplete or invalid: \(error.localizedDescription)"))
+                                "The operation setup is incomplete or invalid: \(error.localizedDescription)",
+                                target: target(.project, record: record)))
         }
         let review = try model.camReviewReport(baseline: model.deliveryBaseline)
         let staticErrors = review.validity.findings.contains { $0.severity == .error && $0.code != "staleArtifact" }
@@ -693,16 +819,42 @@ import FloeManufacturingUI
             }
             let prefix = finding.operationName.map { $0 + " · " } ?? ""
             let repair = finding.code == "staleArtifact" && canRecalculate ? "calculate" : nil
+            let toolID = finding.toolID
+            let findingTarget: StudioDeliveryTarget
+            if let operationID = finding.operationID {
+                findingTarget = StudioDeliveryTarget(kind: .operation, projectID: record.id,
+                    id: UUID(uuidString: operationID), key: operationID, label: finding.operationName,
+                    surface: "manufacturing")
+            } else if let toolID {
+                findingTarget = StudioDeliveryTarget(kind: .tool, projectID: record.id,
+                    id: UUID(uuidString: toolID), key: toolID, surface: "manufacturing")
+            } else {
+                findingTarget = target(.project, record: record)
+            }
             issues.append(.init("cam." + finding.code, severity, area,
                                 finding.operationID.flatMap { UUID(uuidString: $0) },
-                                prefix + finding.messageZH, prefix + finding.messageEN, repair: repair))
+                                prefix + finding.messageZH, prefix + finding.messageEN,
+                                repair: repair, target: findingTarget))
         }
         if model.artifact == nil, canRecalculate {
+            let firstOperation = model.study.cam?.enabledOperations.first
+            let calculationTarget = firstOperation.map {
+                StudioDeliveryTarget(kind: .operation, projectID: record.id, id: UUID(uuidString: $0.id),
+                                     key: $0.id, label: $0.name, surface: "manufacturing")
+            } ?? target(.project, record: record)
             issues.append(.init("cam.notCalculated", .blocker, area, nil,
                                 "当前工序尚未生成有效刀路，请重新计算。",
-                                "The current operations have no valid toolpaths yet. Recalculate.", repair: "calculate"))
+                                "The current operations have no valid toolpaths yet. Recalculate.",
+                                repair: "calculate", target: calculationTarget))
         }
-        if let postIssue = try inspectPostOptions(in: manufacturing) {
+        if let artifact = model.artifact, !supportsGenericNC(model.study, artifact),
+           review.result?.isCurrent == true {
+            issues.append(.init("cam.genericPostUnavailable", .warning, area, nil,
+                                "当前刀路包含五轴或变刀轴运动，通用三轴 G-code 不适用；交付包仅含刀路数据与复核报告，请使用机床专用后处理。",
+                                "The toolpath uses 5-axis or varying tool-axis motion, so generic 3-axis G-code does not apply. The package contains toolpath data and the review report; use your machine-specific post processor.",
+                                target: target(.postSettings, record: record)))
+        }
+        if let postIssue = inspectPostOptions(in: manufacturing, record: record) {
             issues.append(postIssue)
         }
         return issues
@@ -939,14 +1091,15 @@ import FloeManufacturingUI
         return try PersonalPreviewFile(root: manufacturing, url: settings, maximumBytes: 32_768).sha256()
     }
 
-    private static func inspectPostOptions(in manufacturing: URL) -> StudioDeliveryFinding? {
+    private static func inspectPostOptions(in manufacturing: URL, record: PersonalContentRecord) -> StudioDeliveryFinding? {
         let settings = manufacturing.appendingPathComponent("nc/post-options.json")
         guard FileManager.default.fileExists(atPath: settings.path) else { return nil }
         do { _ = try loadPostOptions(in: manufacturing); return nil }
         catch {
             return .init("cam.postSettings", .blocker, "cam", nil,
                          "已保存的刀路导出设置无效，请在加工工作台的“生成 G-code”中重新确认。",
-                         "The saved toolpath export settings are invalid. Reconfirm them in Generate G-code.")
+                         "The saved toolpath export settings are invalid. Reconfirm them in Generate G-code.",
+                         target: target(.postSettings, record: record))
         }
     }
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #if canImport(UIKit)
 import Foundation
+import SwiftUI
 import Darwin
 import FloeTools
 import FloeCAD
@@ -661,6 +662,151 @@ enum CADSavedManufacturingResearchReader {
         sameIdentity(a,b) && a.st_size == b.st_size &&
         a.st_mtimespec.tv_sec == b.st_mtimespec.tv_sec && a.st_mtimespec.tv_nsec == b.st_mtimespec.tv_nsec &&
         a.st_ctimespec.tv_sec == b.st_ctimespec.tv_sec && a.st_ctimespec.tv_nsec == b.st_ctimespec.tv_nsec
+    }
+}
+
+/// Opens the existing machining workbench for a delivery-review focus. The
+/// target operation or tool is re-checked against the live study first; a
+/// deleted or cross-project target is never silently redirected to another
+/// operation, and geometry is never synchronized without confirmation.
+@MainActor struct StudioCAMFocusHost: View {
+    let document: FloeCADDocument
+    let directory: URL
+    let ownerID: UUID
+    let changeFocus: StudioChangeFocus
+    let onClose: () -> Void
+    var onAssistant: (() -> Void)? = nil
+
+    @State private var model: ManufacturingModel?
+    @State private var notice: String?
+    @State private var isDeleted = false
+    @State private var operationID: String?
+    @State private var simulation: SimulationRequest?
+    @State private var closing = false
+
+    private struct SimulationRequest: Identifiable {
+        let id = UUID()
+        let source: CAMPreviewSource
+        let operationID: String?
+    }
+
+    private var canSimulateOperation: Bool {
+        guard let current = model else { return false }
+        return current.artifact != nil && !current.requiresSourceUpdate && !current.isBusy
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let text = notice {
+                focusBanner(text: text, deleted: isDeleted, showsToolpath: operationID != nil && !isDeleted)
+            }
+            workbenchContent
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .interactiveDismissDisabled()
+        .task(id: "\(document.exchangeChangeCount):\(changeFocus.id)") { await load() }
+        .fullScreenCover(item: $simulation) { request in
+            CAMSimulationWorkbenchView(source: request.source,
+                directory: directory.appendingPathComponent("preview", isDirectory: true),
+                initialOperationID: request.operationID)
+        }
+    }
+
+    private func focusBanner(text: String, deleted: Bool, showsToolpath: Bool) -> some View {
+        let background = deleted ? Color.yellow.opacity(0.12) : Color.accentColor.opacity(0.10)
+        return HStack(spacing: 8) {
+            Image(systemName: deleted ? "info.circle" : "scope")
+                .foregroundStyle(deleted ? Color.secondary : Color.accentColor)
+            Text(text).font(.caption).lineLimit(3)
+            Spacer(minLength: 4)
+            if showsToolpath {
+                Button(IDELanguageRunText.t("查看刀路", "View toolpath"), action: openSimulation)
+                    .font(.caption)
+                    .buttonStyle(.borderless)
+                    .disabled(!canSimulateOperation)
+                    .accessibilityIdentifier("manufacturing.changeFocus.simulate")
+            }
+            Button(action: { notice = nil }) {
+                Image(systemName: "xmark").frame(width: 28, height: 28)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(IDELanguageRunText.t("关闭提示", "Dismiss"))
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(background)
+        .accessibilityIdentifier("manufacturing.changeFocus.banner")
+    }
+
+    @ViewBuilder private var workbenchContent: some View {
+        if let current = model {
+            ManufacturingWorkbenchView(model: current, hostedInCAD: true, beforeCalculate: {
+                try await ManufacturingSessions.validateCADSource(document: document, model: current, ownerID: ownerID)
+            }, onClose: {
+                finish(assistant: false)
+            }, onAssistant: onAssistant == nil ? nil : {
+                finish(assistant: true)
+            })
+        } else {
+            Spacer()
+            ProgressView(IDELanguageRunText.t("正在打开加工…", "Opening machining…"))
+            Spacer()
+        }
+    }
+
+    private func load() async {
+        do {
+            let value = try await ManufacturingSessions.openCAD(document: document, directory: directory, ownerID: ownerID)
+            try Task.checkCancellation()
+            guard changeFocus.projectID == ownerID, !document.isClosed else { throw ManufacturingError.stale }
+            try? await ManufacturingSessions.validateCADSource(document: document, model: value, ownerID: ownerID)
+            model = value
+            switch StudioCAMFocus.resolve(focus: changeFocus, projectID: ownerID, in: value.study) {
+            case .operation(let id, _, let enabled):
+                operationID = id
+                isDeleted = false
+                notice = changeFocus.summaryText + (enabled ? "" : IDELanguageRunText.t("（该工序当前已停用）", " (This operation is currently disabled)"))
+            case .tool, .setup:
+                operationID = nil
+                isDeleted = false
+                notice = changeFocus.summaryText
+            case .deleted:
+                operationID = nil
+                isDeleted = true
+                notice = StudioChangeFocus.deletedRefreshText(chinese: IDELanguageRunText.isChinese)
+            case .mismatch:
+                operationID = nil
+                isDeleted = true
+                notice = IDELanguageRunText.t("该问题不属于当前工程，未定位到其他对象。",
+                                              "This issue does not belong to the current project; nothing else was selected.")
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            operationID = nil
+            isDeleted = true
+            notice = error.localizedDescription
+        }
+    }
+
+    private func openSimulation() {
+        guard let model, let artifact = model.artifact, !model.requiresSourceUpdate, !model.isBusy else { return }
+        simulation = SimulationRequest(source: .study(model.study, artifact), operationID: operationID)
+    }
+
+    private func finish(assistant: Bool) {
+        guard !closing else { return }
+        if let model {
+            if model.isBusy {
+                notice = IDELanguageRunText.t("请等待计算完成或先停止。", "Wait for the calculation to finish or stop it first.")
+                return
+            }
+            do { try model.saveDraft() }
+            catch { model.report(error); return }
+        }
+        closing = true
+        onClose()
+        if assistant { onAssistant?() }
     }
 }
 #endif

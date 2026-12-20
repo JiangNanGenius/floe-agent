@@ -13,6 +13,27 @@ import FloeTools
 import FloePersistence
 import FloeSecurity
 
+/// Proof from a run's own durable event thread that its latest terminal
+/// outcome was a provider output-length truncation of the final answer.
+public struct TruncatedAnswerContinuation: Sendable, Hashable {
+    public var runID: UUID
+    public var conversationID: UUID
+    public var finalMessageID: UUID?
+    public var stopReason: String
+
+    public init(
+        runID: UUID,
+        conversationID: UUID,
+        finalMessageID: UUID?,
+        stopReason: String
+    ) {
+        self.runID = runID
+        self.conversationID = conversationID
+        self.finalMessageID = finalMessageID
+        self.stopReason = stopReason
+    }
+}
+
 /// Coordinates a single agent run: starts the runtime, persists the event
 /// thread, usage, errors and checkpoints, and exposes live state to the UI.
 /// One instance per run. Streaming telemetry remains best-effort, while
@@ -838,6 +859,196 @@ public actor ConversationRunService {
             ))
         }
         try await runtime.resume(from: restored, resumptionInput: resumption)
+    }
+
+    // MARK: - Truncated answer continuation
+
+    /// Provider stop reasons that mean the answer hit the output length cap.
+    public static let lengthLimitStopReasons: Set<String> = ["maxTokens", "length"]
+
+    static let answerContinuationMarker =
+        "Harness control: your previous reply reached the output length limit"
+
+    /// Trusted harness instruction appended after the truncated assistant
+    /// prefix. Model-context only: never persisted as a user turn, never
+    /// written to the composer draft, and replaced rather than stacked when
+    /// a continuation itself truncates again.
+    public static var answerContinuationDirective: String {
+        answerContinuationMarker + " and was cut off. Continue that exact reply directly from the cut-off point without repeating earlier text, greetings or recaps. Reuse the tool results already in context and never repeat completed tool calls. If another permitted tool call is genuinely required to finish, make it; otherwise finish the reply in visible text."
+    }
+
+    /// Recognizes a genuinely truncated final answer from the run's persisted
+    /// terminal event. A parked/failed/running row, a non-length stop reason,
+    /// or any newer state-status event (a resume already started, failed or
+    /// completed) returns nil, so reopen, double-tap and concurrent callers
+    /// cannot resume the same cut twice.
+    public static func truncatedAnswerContinuation(
+        run: RunRecord,
+        events: [RunEventRecord]
+    ) -> TruncatedAnswerContinuation? {
+        guard run.state == "completed",
+              let terminal = events.last(where: { $0.kind == .terminal }) else { return nil }
+        struct Header: Decodable {
+            var stopReason: String?
+            var state: String?
+            var finalMessageID: UUID?
+        }
+        guard terminal.runID == run.id,
+              let payload = try? JSONDecoder().decode(Header.self, from: Data(terminal.payloadJSON.utf8)),
+              let stopReason = payload.stopReason, lengthLimitStopReasons.contains(stopReason) else { return nil }
+        for event in events where event.sequence > terminal.sequence && event.kind == .status {
+            guard let status = try? JSONDecoder().decode(Header.self, from: Data(event.payloadJSON.utf8)),
+                  status.state == nil else { return nil }
+        }
+        return TruncatedAnswerContinuation(
+            runID: run.id,
+            conversationID: run.conversationID,
+            finalMessageID: payload.finalMessageID,
+            stopReason: stopReason
+        )
+    }
+
+    /// Builds the exact recovery boundary for continuing a truncated answer.
+    /// Reuses the run's ledger, idempotency keys, grants and settled tool
+    /// pairs; drops the stale pre-truncation wire request so the provider sees
+    /// the truncated prefix plus one continuation directive instead of
+    /// regenerating from scratch or replaying settled tools.
+    public static func answerContinuationCheckpoint(
+        from checkpoint: AgentCheckpoint?,
+        fallbackMessages: [ConversationMessage],
+        run: RunRecord,
+        conversationMode: ConversationMode,
+        truncatedPrefix: String,
+        rebinding target: (provider: ProviderProfile, model: ModelProfile)? = nil
+    ) -> AgentCheckpoint {
+        var copy = checkpoint ?? AgentCheckpoint(
+            runID: run.id,
+            conversationID: run.conversationID,
+            state: .preparing(.init(goal: run.goal, resumedFromCheckpoint: true)),
+            messages: fallbackMessages,
+            conversationMode: conversationMode,
+            executionBinding: run.executionBinding,
+            goalID: run.goalID
+        )
+        copy.state = .preparing(.init(goal: run.goal, resumedFromCheckpoint: true))
+        copy.providerDispatchRequest = nil
+        copy.providerDispatchEnvelope = nil
+        if let target {
+            // A user-selected model switch keeps portable tool evidence, never
+            // the old provider's reasoning signatures or dispatch identity.
+            for index in copy.messages.indices {
+                copy.messages[index].reasoningContent = nil
+            }
+            copy.replayedToolPairs = copy.replayedToolPairs?.map { pair in
+                var portable = pair
+                portable.assistantReasoning = nil
+                portable.isPortableHistory = true
+                return portable
+            }
+            copy.modelRebound = true
+            copy.modelBinding = AgentCheckpoint.ModelBinding(
+                provider: target.provider, model: target.model)
+        }
+
+        // Any settled batch in the dispatch checkpoint was already consumed
+        // by the truncated answer. Graduate it as replay history (never a
+        // second pending batch after the assistant prefix) and clear waits
+        // whose receipts were already delivered.
+        let hadPendingToolBatch = !copy.pendingToolCalls.isEmpty
+        if hadPendingToolBatch {
+            var pairs = copy.replayedToolPairs ?? []
+            var known = Set(pairs.map { $0.call.id })
+            let resultsByID = Dictionary(
+                copy.pendingToolResults.map { ($0.callID, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            for call in copy.pendingToolCalls where known.insert(call.id).inserted {
+                guard let result = resultsByID[call.id] else { continue }
+                pairs.append(ReplayedToolPair(
+                    call: call,
+                    result: result,
+                    assistantReasoning: copy.pendingAssistantReasoning
+                ))
+            }
+            copy.replayedToolPairs = pairs
+        }
+        copy.pendingToolCalls = []
+        copy.pendingToolResults = []
+        copy.pendingAssistantReasoning = nil
+        copy.runtimeWaits = nil
+
+        var messages = copy.messages
+        while messages.last?.role == "system",
+              messages.last?.content.hasPrefix(answerContinuationMarker) == true {
+            messages.removeLast()
+        }
+        if !truncatedPrefix.isEmpty {
+            if !hadPendingToolBatch {
+                // Each continuation already condensed its own prefix. Earlier
+                // assistant messages can belong to a settled tool boundary.
+                if let anchor = messages.last, anchor.role == "assistant" {
+                    let trailingStart = messages.index(before: messages.endIndex)
+                    let joined = anchor.content
+                    let combined: String
+                    if joined == truncatedPrefix || truncatedPrefix.hasPrefix(joined) {
+                        combined = truncatedPrefix
+                    } else if joined.hasSuffix(truncatedPrefix) {
+                        combined = joined
+                    } else {
+                        combined = joined + truncatedPrefix
+                    }
+                    messages.replaceSubrange(trailingStart..., with: [
+                        ConversationMessage(
+                            id: anchor.id,
+                            role: "assistant",
+                            content: combined,
+                            createdAt: anchor.createdAt,
+                            reasoningContent: anchor.reasoningContent
+                        )
+                    ])
+                } else if messages.last?.content != truncatedPrefix {
+                    messages.append(ConversationMessage(role: "assistant", content: truncatedPrefix))
+                }
+            } else {
+                // Trailing assistant prose before a settled tool batch belongs
+                // before that batch, never merged into the post-tool answer.
+                messages.append(ConversationMessage(role: "assistant", content: truncatedPrefix))
+            }
+        }
+        messages.append(ConversationMessage(role: "system", content: answerContinuationDirective))
+        copy.messages = messages
+        return copy
+    }
+
+    /// Continues a provider-length-truncated final answer inside the SAME
+    /// durable run without appending a user turn or replaying settled tools.
+    public func resumeAnswerContinuation(
+        from checkpoint: AgentCheckpoint?,
+        truncatedPrefix: String,
+        fallbackMessages: [ConversationMessage],
+        rebinding target: (provider: ProviderProfile, model: ModelProfile)? = nil
+    ) async throws {
+        logger.info("Run \(runID.uuidString) resuming truncated answer")
+        guard let record = try await runStore.run(id: runID),
+              record.conversationID == conversationID else {
+            throw FloeError.notFound("run \(runID.uuidString)")
+        }
+        if conversationMode == .goal || checkpoint?.goalID != nil || record.goalID != nil {
+            guard await restoreGoalReservation(checkpointGoalID: checkpoint?.goalID) else {
+                throw FloeError.validationFailed(
+                    durabilityFailure ?? "Unable to restore the durable goal reservation"
+                )
+            }
+        }
+        let prepared = Self.answerContinuationCheckpoint(
+            from: checkpoint,
+            fallbackMessages: fallbackMessages,
+            run: record,
+            conversationMode: conversationMode,
+            truncatedPrefix: truncatedPrefix,
+            rebinding: target
+        )
+        try await runtime.resume(from: prepared)
     }
 
     /// Cancels the run. The runtime owns the terminal transition; persistence

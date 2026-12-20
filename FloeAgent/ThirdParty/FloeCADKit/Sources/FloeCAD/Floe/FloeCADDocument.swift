@@ -755,3 +755,16 @@ public final class FloeCADDocument {
         return object["message"] as? String
     }
 }
+
+
+/// Live viewport navigation only. These identifiers carry no file access.
+public enum CADReviewFocus: Sendable {
+    case body(UUID), sketch(UUID), feature(UUID), instance(UUID)
+}
+
+extension FloeCADDocument {
+    @MainActor public func focusForReview(_ target: CADReviewFocus) {
+        guard !isClosed else { return }
+        viewModel().focusForReview(target)
+    }
+}

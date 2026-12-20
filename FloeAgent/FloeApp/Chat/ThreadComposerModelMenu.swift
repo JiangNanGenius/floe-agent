@@ -4,6 +4,27 @@ import FloeCore
 import Foundation
 import SwiftUI
 
+/// Device-local, bounded history of successfully selected profile IDs.
+enum ComposerModelUsage {
+    static let key = "composer.model.choices.v1"
+
+    static func record(_ id: UUID, defaults: UserDefaults = .standard) {
+        let previous = defaults.stringArray(forKey: key) ?? []
+        defaults.set([id.uuidString] + Array(previous.prefix(29)), forKey: key)
+    }
+
+    static func shortcuts(eligible: Set<UUID>, defaults: UserDefaults = .standard) -> [UUID] {
+        let choices = (defaults.stringArray(forKey: key) ?? []).compactMap(UUID.init(uuidString:))
+            .filter { eligible.contains($0) }
+        let counts = Dictionary(grouping: choices, by: { $0 }).mapValues { $0.count }
+        var seen = Set<UUID>()
+        let recent = choices.filter { seen.insert($0).inserted }
+        let frequent = recent.filter { counts[$0, default: 0] > 1 }
+            .sorted { counts[$0, default: 0] > counts[$1, default: 0] }.prefix(2)
+        return Array((frequent + recent.filter { !frequent.contains($0) }).prefix(4))
+    }
+}
+
 /// The model menu used by the thread composer on iPad and Mac. The host
 /// supplies eligible models and performs any preparation needed to select one.
 struct ThreadComposerModelMenu<Trigger: View, ExtraActions: View>: View {
@@ -22,6 +43,25 @@ struct ThreadComposerModelMenu<Trigger: View, ExtraActions: View>: View {
 
     var body: some View {
         Menu {
+            #if canImport(UIKit) && !FLOE_UNIFIED_MAC
+            let shortcuts = ComposerModelUsage.shortcuts(eligible: Set(models.map(\.id))).compactMap { id in
+                models.first { $0.id == id }
+            }
+            if !shortcuts.isEmpty {
+                Section(FloeL10n.bilingual(chinese: "常用与最近使用", english: "Frequent & recent")) {
+                    ForEach(shortcuts) { model in
+                        Button { onSelect(model) } label: {
+                            Text(verbatim: model.displayName)
+                            if model.providerID != ProviderProfile.onDeviceProviderID {
+                                Text(verbatim: providerName(model.providerID))
+                            }
+                            if selectedModelID == model.id { Image(systemName: "checkmark") }
+                        }
+                        .accessibilityIdentifier("composer.recent." + model.id.uuidString)
+                    }
+                }
+            }
+            #endif
             ForEach(groups) { group in
                 Section {
                     ForEach(group.models) { model in

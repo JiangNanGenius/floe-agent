@@ -265,23 +265,27 @@ nonisolated enum StudioPCBDeliveryError: Error, Equatable, LocalizedError {
         if case .invalid = embedded {
             findings.append(.init("embeddedOriginalInvalid", .blocker, area, nil,
                 "工程保留的原始文件校验失败，无法从中恢复三维模型。",
-                "The retained original failed verification; embedded 3D models cannot be restored."))
+                "The retained original failed verification; embedded 3D models cannot be restored.",
+                target: StudioDeliveryTarget(kind: .project, projectID: project.id, containerKey: variant, surface: "electronics")))
         }
         if let boardID, !project.boards.contains(where: { $0.id == boardID }) {
             findings.append(.init("boardMissing", .blocker, area, boardID,
-                "所选 PCB 板已不存在，请重新选择。", "The selected PCB board no longer exists. Choose a board again."))
+                "所选 PCB 板已不存在，请重新选择。", "The selected PCB board no longer exists. Choose a board again.",
+                target: StudioDeliveryTarget(kind: .project, projectID: project.id, containerKey: variant, surface: "electronics")))
             return findings
         }
         if boardID == nil, project.boards.count > 1 {
             findings.append(.init("boardSelectionRequired", .blocker, area, nil,
                 "此工程有多块 PCB 板，请先选择要检查与交付的板卡。",
-                "This project has multiple PCB boards. Choose the board to review and deliver first."))
+                "This project has multiple PCB boards. Choose the board to review and deliver first.",
+                target: StudioDeliveryTarget(kind: .project, projectID: project.id, containerKey: variant, surface: "electronics")))
             return findings
         }
         let resolvedVariant = variant ?? (project.variants.contains("Default") ? "Default" : project.variants.first ?? "Default")
         guard project.variants.contains(resolvedVariant) else {
             findings.append(.init("variantMissing", .blocker, area, nil,
-                "所选装配变体已不存在，请重新选择。", "The selected assembly variant no longer exists. Choose a variant again."))
+                "所选装配变体已不存在，请重新选择。", "The selected assembly variant no longer exists. Choose a variant again.",
+                target: StudioDeliveryTarget(kind: .project, projectID: project.id, containerKey: variant, surface: "electronics")))
             return findings
         }
         let resolvedBoardID = boardID ?? project.boards.first?.id
@@ -294,40 +298,64 @@ nonisolated enum StudioPCBDeliveryError: Error, Equatable, LocalizedError {
                                            assetReport: assetReport, cancelled: { Task.isCancelled })
         }
         try saved.validate()
+        let ercReport = try? await personalPreviewOffMain { try EDAERC.check(project, cancelled: { Task.isCancelled }) }
+        let drcReport: EDADRCReport? = try await personalPreviewOffMain {
+            guard let resolvedBoardID else { return nil }
+            return try? EDADRC.check(project, boardID: resolvedBoardID, cancelled: { Task.isCancelled })
+        }
+        try saved.validate()
         for blocker in report.blockers {
-            findings.append(finding(blocker, severity: .blocker, in: project))
+            findings.append(finding(blocker, severity: .blocker, in: project,
+                                    boardID: resolvedBoardID, variant: resolvedVariant,
+                                    erc: ercReport, drc: drcReport))
         }
         for warning in report.warnings where warning.path != "footprint.modelReferences" {
-            findings.append(finding(warning, severity: .warning, in: project))
+            findings.append(finding(warning, severity: .warning, in: project,
+                                    boardID: resolvedBoardID, variant: resolvedVariant,
+                                    erc: ercReport, drc: drcReport))
         }
         for item in modelItems {
             let name = item.reference.fileName
-            let target = item.footprintIDs.first ?? item.componentIDs.first
+            let componentID = item.componentIDs.first
+            let footprintID = item.footprintIDs.first
+            let objectID = componentID ?? footprintID
+            let placed = footprintID.flatMap { id in
+                project.boards.lazy.compactMap { b in b.footprints.first { $0.id == id }.map { (b.id, $0) } }.first
+            }
             let prefix = item.labels.isEmpty ? "" : item.labels.prefix(4).joined(separator: ", ") + " · "
+            let modelTarget = StudioDeliveryTarget(
+                kind: componentID != nil ? .component : (placed != nil ? .footprint : .project),
+                projectID: project.id, id: objectID, containerID: placed?.0 ?? resolvedBoardID,
+                containerKey: componentID?.uuidString ?? resolvedVariant,
+                linkedIDs: item.footprintIDs, label: item.labels.first ?? name, surface: "electronics")
             switch item.state {
             case .cached:
                 continue
             case .restorable:
-                findings.append(.init("model_cache_missing", .warning, area, target,
+                findings.append(.init("model_cache_missing", .warning, area, objectID,
                     prefix + "三维模型 \(name) 未缓存，可从工程内嵌数据恢复。",
                     prefix + "3D model \(name) is not cached and can be restored from the project.",
-                    repair: "restoreModel"))
+                    repair: "restoreModel", target: modelTarget))
             case .missingRemote:
-                findings.append(.init("model_missing_offline", .warning, area, target,
+                findings.append(.init("model_missing_offline", .warning, area, objectID,
                     prefix + "三维模型 \(name) 未离线缓存，且工程未内嵌模型数据。",
-                    prefix + "3D model \(name) is not cached offline and is not embedded in the project."))
+                    prefix + "3D model \(name) is not cached offline and is not embedded in the project.",
+                    target: modelTarget))
             case .unpinned:
-                findings.append(.init("model_reference_unpinned", .warning, area, target,
+                findings.append(.init("model_reference_unpinned", .warning, area, objectID,
                     prefix + "三维模型 \(name) 缺少固定版本或哈希，无法验证离线内容。",
-                    prefix + "3D model \(name) has no pinned revision or hash; offline content cannot be verified."))
+                    prefix + "3D model \(name) has no pinned revision or hash; offline content cannot be verified.",
+                    target: modelTarget))
             case .occupiedCache:
-                findings.append(.init("model_cache_conflict", .warning, area, target,
+                findings.append(.init("model_cache_conflict", .warning, area, objectID,
                     prefix + "三维模型 \(name) 的缓存位置已有其他文件，未覆盖。",
-                    prefix + "Another file already occupies the cache location for 3D model \(name); it was not overwritten."))
+                    prefix + "Another file already occupies the cache location for 3D model \(name); it was not overwritten.",
+                    target: modelTarget))
             case .ambiguousEmbedded:
-                findings.append(.init("model_embedded_ambiguous", .blocker, area, target,
+                findings.append(.init("model_embedded_ambiguous", .blocker, area, objectID,
                     prefix + "三维模型 \(name) 在工程内嵌数据中匹配不唯一，无法安全恢复。",
-                    prefix + "3D model \(name) matches multiple embedded payloads and cannot be restored safely."))
+                    prefix + "3D model \(name) matches multiple embedded payloads and cannot be restored safely.",
+                    target: modelTarget))
             }
         }
         var seen = Set<String>()
@@ -335,35 +363,121 @@ nonisolated enum StudioPCBDeliveryError: Error, Equatable, LocalizedError {
     }
 
     private static func finding(_ item: EDAProductionFinding, severity: StudioDeliveryFinding.Severity,
-                                in project: EDAProject) -> StudioDeliveryFinding {
-        let target = focusID(for: item, in: project)
+                                in project: EDAProject, boardID: UUID?, variant: String,
+                                erc: EDAERCReport?, drc: EDADRCReport?) -> StudioDeliveryFinding {
+        let target = deliveryTarget(for: item, in: project, boardID: boardID, variant: variant, erc: erc, drc: drc)
         let ref = item.reference ?? ""
         let prefix = ref.isEmpty ? "" : ref + " · "
         let zh = prefix.isEmpty || item.messageZH.hasPrefix(ref) ? item.messageZH : prefix + item.messageZH
         let en = prefix.isEmpty || item.messageEN.hasPrefix(ref) ? item.messageEN : prefix + item.messageEN
-        return .init(item.code, severity, area, target, zh, en)
+        return .init(item.code, severity, area, item.objectID, zh, en, target: target)
     }
 
-    private static func focusID(for item: EDAProductionFinding, in project: EDAProject) -> UUID? {
-        guard let id = item.objectID else { return nil }
-        if project.components.contains(where: { $0.id == id }) { return id }
-        for board in project.boards {
-            if let footprint = board.footprints.first(where: { $0.id == id }) {
-                return footprint.componentID ?? footprint.id
+    /// Resolves the exact board/sheet object and, for ERC/DRC findings, enriches
+    /// the target with its net identity and every involved copper/pin object.
+    private static func deliveryTarget(for item: EDAProductionFinding, in project: EDAProject,
+                                       boardID: UUID?, variant: String,
+                                       erc: EDAERCReport?, drc: EDADRCReport?) -> StudioDeliveryTarget {
+        let revision = String(project.revision)
+        var kind: StudioDeliveryTarget.Kind = .project
+        var id = item.objectID
+        var containerID = boardID
+        var componentID: UUID?
+        var label = item.reference
+        var linkedIDs: [UUID] = []
+        var linkedKeys: [String] = []
+        var netKey: String?
+
+        if let ercIssue = erc?.issues.first(where: { issue in
+            guard issue.code == item.code else { return false }
+            guard let objectID = item.objectID else { return true }
+            return issue.objectIDs.contains(objectID)
+        }) {
+            netKey = ercIssue.netID
+            linkedKeys = ercIssue.netID.map { [$0] } ?? []
+            let placements = Dictionary(project.sheets.flatMap(\.symbols).map { ($0.id, $0.componentID) },
+                                        uniquingKeysWith: { first, _ in first })
+            linkedIDs = ercIssue.objectIDs.map { placements[$0] ?? $0 }
+            if let pin = ercIssue.details["pin"], !pin.isEmpty {
+                label = [label, pin].compactMap { $0 }.joined(separator: ".")
             }
+        } else if let drcIssue = drc?.issues.first(where: { issue in
+            guard "drc_" + issue.rule.rawValue == item.code else { return false }
+            guard let objectID = item.objectID else { return true }
+            return issue.objects.contains { $0.objectID == objectID }
+        }) {
+            netKey = drcIssue.netIDs.first
+            linkedKeys = drcIssue.netIDs
+            linkedIDs = drcIssue.objects.map(\.objectID)
         }
-        for sheet in project.sheets {
-            if let symbol = sheet.symbols.first(where: { $0.id == id }) { return symbol.componentID }
+
+        if let objectID = item.objectID {
+            if project.components.contains(where: { $0.id == objectID }) {
+                kind = .component; componentID = objectID
+                if let fp = project.boards.flatMap(\.footprints).first(where: { $0.componentID == objectID }) {
+                    containerID = project.boards.first { $0.footprints.contains(where: { $0.id == fp.id }) }?.id ?? boardID
+                }
+            } else if let board = project.boards.first(where: { $0.id == objectID }) {
+                kind = .board; id = board.id; containerID = board.id
+                label = label ?? board.name
+            } else if let sheet = project.sheets.first(where: { $0.id == objectID }) {
+                kind = .sheet; id = sheet.id; containerID = sheet.id
+                label = label ?? sheet.name
+            } else if let board = project.boards.first(where: { b in b.footprints.contains { $0.id == objectID } }),
+                      let fp = board.footprints.first(where: { $0.id == objectID }) {
+                kind = .footprint; containerID = board.id; componentID = fp.componentID
+                label = label ?? (fp.reference.isEmpty ? fp.value : fp.reference)
+            } else if let board = project.boards.first(where: { b in b.tracks.contains { $0.id == objectID } }),
+                      let track = board.tracks.first(where: { $0.id == objectID }) {
+                kind = .track; containerID = board.id
+                netKey = netKey ?? track.netID
+                label = label ?? track.netID
+            } else if let board = project.boards.first(where: { b in b.vias.contains { $0.id == objectID } }),
+                      let via = board.vias.first(where: { $0.id == objectID }) {
+                kind = .via; containerID = board.id
+                netKey = netKey ?? via.netID
+                label = label ?? via.netID
+            } else if let board = project.boards.first(where: { b in b.zones.contains { $0.id == objectID } }),
+                      let zone = board.zones.first(where: { $0.id == objectID }) {
+                kind = .zone; containerID = board.id
+                netKey = netKey ?? zone.netID
+                label = label ?? zone.netID
+            } else if let board = project.boards.first(where: { b in b.keepouts.contains { $0.id == objectID } }) {
+                kind = .keepout; containerID = board.id
+            } else if let board = project.boards.first(where: { b in b.holes.contains { $0.id == objectID } }) {
+                kind = .hole; containerID = board.id
+            } else if let sheet = project.sheets.first(where: { s in s.symbols.contains { $0.id == objectID } }),
+                      let symbol = sheet.symbols.first(where: { $0.id == objectID }) {
+                kind = .symbol; containerID = sheet.id; componentID = symbol.componentID
+                label = label ?? project.components.first { $0.id == symbol.componentID }?.reference
+            } else if let sheet = project.sheets.first(where: { s in s.wires.contains { $0.id == objectID } }) {
+                kind = .track; containerID = sheet.id
+            } else if let def = project.footprints.first(where: { $0.id == objectID }) {
+                let placed = project.boards.lazy.compactMap { b in b.footprints.first { $0.definitionID == def.id }.map { (b.id, $0) } }.first
+                kind = placed != nil ? .footprint : .component
+                id = placed?.1.id ?? project.components.first { $0.footprintID == def.id }?.id ?? objectID
+                containerID = placed?.0 ?? boardID
+                componentID = placed?.1.componentID ?? project.components.first { $0.footprintID == def.id }?.id
+                label = label ?? def.name
+            } else if let padHit = project.footprints.lazy.compactMap({ def -> (EDAFootprintDefinition, EDAPad)? in
+                def.pads.first(where: { $0.id == objectID }).map { (def, $0) }
+            }).first {
+                let placed = project.boards.lazy.compactMap { b in b.footprints.first { $0.definitionID == padHit.0.id }.map { (b.id, $0) } }.first
+                kind = .pad; id = padHit.1.id; containerID = placed?.0 ?? boardID
+                componentID = placed?.1.componentID ?? project.components.first { $0.footprintID == padHit.0.id }?.id
+                linkedIDs = linkedIDs.isEmpty ? (placed.map { [$0.1.id] } ?? []) : linkedIDs
+                label = label ?? placed.map { $0.1.reference + "." + padHit.1.number }
+            } else if project.symbols.contains(where: { $0.id == objectID }) {
+                kind = .symbol; componentID = project.components.first { $0.symbolID == objectID }?.id
+            }
+        } else if item.path.hasPrefix("eda.erc.") || item.path.hasPrefix("eda.drc."),
+                  let net = netKey, !net.isEmpty {
+            kind = .net
         }
-        if let footprint = project.footprints.first(where: { $0.id == id }),
-           let component = project.components.first(where: { $0.footprintID == footprint.id }) {
-            return component.id
-        }
-        if let symbol = project.symbols.first(where: { $0.id == id }),
-           let component = project.components.first(where: { $0.symbolID == symbol.id }) {
-            return component.id
-        }
-        return id
+        return StudioDeliveryTarget(kind: kind, projectID: project.id, id: id, key: netKey,
+                                    containerID: containerID, containerKey: componentID?.uuidString ?? variant,
+                                    linkedIDs: linkedIDs, linkedKeys: linkedKeys, label: label,
+                                    surface: "electronics", revision: revision)
     }
 
     // MARK: - Fences and file verification

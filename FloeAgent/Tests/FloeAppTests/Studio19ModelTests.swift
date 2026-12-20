@@ -224,7 +224,7 @@ private final class StudioNoRedirect: NSObject, URLSessionTaskDelegate {
         guard let batchString = result["batchID"] as? String, let batchID = UUID(uuidString: batchString),
               result["draft"] as? Bool == blocked, result["zipAttached"] as? Bool == true else { throw Failure.readback }
         let batch = try StudioDeliveryBatch.load(id, id: batchID)
-        defer { if let root = try? StudioDeliveryBatch.root(id) { try? FileManager.default.removeItem(at: root) } }
+        defer { try? StudioDeliveryBatch.purge(id) }
         guard batch.members.contains(where: { $0.kind == .file }) else { throw Failure.readback }
         for member in batch.members { _ = try batch.verified(member) }
         let status = try await invoke("studio.deliveryStatus", ["batchID": batchString])

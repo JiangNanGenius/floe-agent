@@ -6,6 +6,10 @@ upstream sync can rebase instead of re-deriving the patches.
 
 ## Drawing, feature history and assembly workflow
 
+- The host can focus a reviewed body, sketch, feature or assembly placement
+  through the live editor. A pending target is resolved when the camera binds.
+  Active tools and unfinished sketches keep control of the viewport.
+
 - The drawing library can stage an independent 3D package from a verified
   saved source, preserving editable sketch definitions, constraints and units.
 - History parameter edits validate finite expressions and bounded pattern

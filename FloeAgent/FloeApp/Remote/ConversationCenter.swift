@@ -9531,6 +9531,73 @@ final class ConversationCenter: ObservableObject {
         )
     }
 
+    /// Continues a final answer that the provider cut off at its output
+    /// length limit, inside the SAME durable run. The terminal event is the
+    /// authority: non-truncated runs, parked background waits, already
+    /// resumed/completed rounds, superseded rounds and live owners are all
+    /// refused. Honors the user's selected model, keeps existing context and
+    /// settled tool results, and never touches the composer draft.
+    func continueTruncatedAnswer(
+        runID: UUID,
+        startOrigin: ContinuedProcessingStartOrigin,
+        conversationID expectedConversationID: UUID? = nil,
+        selectedModelID: UUID? = nil
+    ) async throws -> StartedConversationRun {
+        let preparationID = beginLaunch(conversationID: expectedConversationID)
+        defer { finishLaunch(preparationID) }
+        var record: RunRecord?
+        if let session = temporarySession {
+            record = try? await session.runStore.run(id: runID)
+        }
+        if record == nil {
+            record = try? await environment.runStore.run(id: runID)
+        }
+        guard let record else {
+            throw FloeError.notFound("run \(runID.uuidString)")
+        }
+        if let expectedConversationID, record.conversationID != expectedConversationID {
+            throw FloeError.validationFailed("The run belongs to another conversation")
+        }
+        launchPreparations.bind(preparationID, conversationID: record.conversationID)
+        guard launchPreparations.mayExecute(preparationID) else { throw CancellationError() }
+        try await environment.studioCoordinator.requireAssistantAvailable(conversationID: record.conversationID)
+        guard !deletingConversationIDs.contains(record.conversationID), launchPreparations.mayExecute(preparationID) else {
+            throw CancellationError()
+        }
+        guard !isClearingHistory, !hasLiveOwner(runID: record.id) else {
+            throw FloeError.validationFailed(IDELanguageRunText.t(
+                "任务仍在进行中，请稍后继续。", "The task is still running. Try again shortly."))
+        }
+        if await isAwaitingDependency(runID: record.id, conversationID: record.conversationID) {
+            throw FloeError.validationFailed(
+                FloeL10n.l("chat.thread_detail_view_model.waiting_for_background_work_continue"))
+        }
+        let routedRunStore = self.runStore(for: record.conversationID)
+        guard try await routedRunStore.recentRuns(
+            conversationID: record.conversationID, limit: 1
+        ).first?.id == record.id else {
+            throw FloeError.validationFailed(IDELanguageRunText.t(
+                "会话已有更新的一轮，请刷新后再继续。",
+                "A newer round exists in this conversation. Refresh before continuing."))
+        }
+        let events = try await routedRunStore.events(runID: record.id)
+        guard let proof = ConversationRunService.truncatedAnswerContinuation(run: record, events: events) else {
+            throw FloeError.validationFailed(IDELanguageRunText.t(
+                "该回答并非因长度上限截断，或已经继续过了。",
+                "This answer was not cut off by the length limit, or has already been continued."))
+        }
+        let (provider, model) = try await resolveResumeModel(for: record, selectedModelID: selectedModelID)
+        return try await resumeExistingRun(
+            record,
+            provider: provider,
+            model: model,
+            startOrigin: startOrigin,
+            preparationID: preparationID,
+            permitsModelChange: selectedModelID != nil,
+            answerContinuationProof: proof
+        )
+    }
+
     /// True while this process still owns either preprocessing or a concrete
     /// runtime service for the run. UI projections use this to distinguish
     /// the atomic-launch gap from a genuinely parked run.
@@ -9617,7 +9684,10 @@ final class ConversationCenter: ObservableObject {
         /// message composed while the run waited). Injected into the resumed
         /// runtime at the exact checkpoint boundary so the SAME run continues
         /// with it; nil keeps the historical plain resume.
-        resumption: RuntimeSteerInput? = nil
+        resumption: RuntimeSteerInput? = nil,
+        /// Verified length-truncation proof for continuing the final answer
+        /// in place without a new user turn or tool replay.
+        answerContinuationProof: TruncatedAnswerContinuation? = nil
     ) async throws -> StartedConversationRun {
         try Task.checkCancellation()
         guard !isClearingHistory, !deletingConversationIDs.contains(record.conversationID) else { throw CancellationError() }
@@ -9731,8 +9801,33 @@ final class ConversationCenter: ObservableObject {
                 compactionStore: isTemporaryConversation(record.conversationID) ? nil : environment.intelligenceStore
             ).build(conversationID: record.conversationID)
             try await validateResumeLaunch()
+            let answerContinuation: (prefix: String, fallbackMessages: [ConversationMessage])?
+            if let proof = answerContinuationProof {
+                guard proof.runID == record.id, proof.conversationID == record.conversationID else {
+                    throw FloeError.validationFailed("The truncated answer belongs to another run")
+                }
+                // Re-verify after the asynchronous history/checkpoint reads:
+                // a newer round must never be forked by a late continuation.
+                guard try await routedRunStore.recentRuns(
+                    conversationID: record.conversationID, limit: 1
+                ).first?.id == record.id else {
+                    throw FloeError.validationFailed(IDELanguageRunText.t(
+                        "会话已有更新的一轮，请刷新后再继续。",
+                        "A newer round exists in this conversation. Refresh before continuing."))
+                }
+                let prefix = proof.finalMessageID.flatMap { id in
+                    assembled.first(where: { $0.id == id && $0.role == "assistant" })?.content
+                } ?? assembled.last(where: { $0.role == "assistant" })?.content ?? ""
+                guard !prefix.isEmpty else {
+                    throw FloeError.validationFailed(IDELanguageRunText.t(
+                        "没有找到可继续的回答内容。", "No truncated answer text is available to continue."))
+                }
+                answerContinuation = (prefix, assembled)
+            } else {
+                answerContinuation = nil
+            }
             let originalUserMessage: PersistedMessage?
-            if changesModel && checkpoint == nil {
+            if changesModel && checkpoint == nil && answerContinuation == nil {
                 originalUserMessage = try await routedConversationStore.messages(conversationID: record.conversationID)
                     .first { $0.runID == record.id && $0.role == "user" }
             } else {
@@ -9831,7 +9926,43 @@ final class ConversationCenter: ObservableObject {
             guard runInvocationOwnership.mayExecute(invocation), !isClearingHistory,
                   !deletingConversationIDs.contains(record.conversationID) else { throw CancellationError() }
             let resumeCheckpoint: AgentCheckpoint?
-            if changesModel {
+            if let answerContinuation {
+                // Answer continuation builds its own recovery boundary (the
+                // truncated prefix + one continuation directive) instead of
+                // `rebindModelForResume`, which only admits failed/parked rows.
+                try await validateResumeLaunch()
+                try Task.checkCancellation()
+                guard runInvocationOwnership.mayExecute(invocation) else { throw CancellationError() }
+                let prepared = ConversationRunService.answerContinuationCheckpoint(
+                    from: checkpoint,
+                    fallbackMessages: answerContinuation.fallbackMessages,
+                    run: record,
+                    conversationMode: restoredConversationMode,
+                    truncatedPrefix: answerContinuation.prefix,
+                    rebinding: changesModel ? (provider: provider, model: model) : nil
+                )
+                if changesModel {
+                    guard let available = providerAndModel(modelID: model.id), available.0.id == provider.id else {
+                        throw Self.resumeModelUnavailable
+                    }
+                    if let temporaryCheckpointStore {
+                        try await temporaryCheckpointStore.save(prepared)
+                    } else {
+                        try await environment.checkpointStore.save(prepared)
+                    }
+                    var rebound = record
+                    rebound.providerID = provider.id
+                    rebound.providerName = provider.displayName ?? provider.kind.rawValue
+                    rebound.modelID = model.id
+                    rebound.modelName = model.displayName
+                    rebound.state = "preparing"
+                    rebound.endedAt = nil
+                    try await routedRunStore.saveRun(rebound)
+                } else {
+                    try await routedRunStore.updateRunState(id: record.id, state: "preparing", endedAt: nil)
+                }
+                resumeCheckpoint = prepared
+            } else if changesModel {
                 guard let available = providerAndModel(modelID: model.id), available.0.id == provider.id else {
                     throw Self.resumeModelUnavailable
                 }
@@ -9881,6 +10012,17 @@ final class ConversationCenter: ObservableObject {
             try Task.checkCancellation()
             guard runInvocationOwnership.mayExecute(invocation), !isClearingHistory,
                   !deletingConversationIDs.contains(record.conversationID) else { throw CancellationError() }
+            if answerContinuation != nil {
+                guard try await routedRunStore.recentRuns(
+                    conversationID: record.conversationID, limit: 1
+                ).first?.id == record.id else {
+                    try? await routedRunStore.updateRunState(
+                        id: record.id, state: record.state, endedAt: record.endedAt)
+                    throw FloeError.validationFailed(IDELanguageRunText.t(
+                        "会话已有更新的一轮，请刷新后再继续。",
+                        "A newer round exists in this conversation. Refresh before continuing."))
+                }
+            }
             runServices[record.id] = service
             registerPreparingRun(
                 runID: record.id,
@@ -9902,7 +10044,13 @@ final class ConversationCenter: ObservableObject {
                     try self.validateLaunchEpoch(launchToken, conversationID: record.conversationID)
                     guard self.runInvocationOwnership.mayExecute(invocation) else { throw CancellationError() }
                     executionStarted = true
-                    if let resumeCheckpoint {
+                    if let answerContinuation {
+                        try await service.resumeAnswerContinuation(
+                            from: resumeCheckpoint,
+                            truncatedPrefix: answerContinuation.prefix,
+                            fallbackMessages: answerContinuation.fallbackMessages
+                        )
+                    } else if let resumeCheckpoint {
                         try await service.resumePrepared(from: resumeCheckpoint, resumption: resumption)
                     } else {
                         // No checkpoint to replay (legacy/temporary fallback): the

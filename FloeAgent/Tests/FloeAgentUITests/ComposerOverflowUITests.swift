@@ -98,6 +98,51 @@ final class ComposerOverflowUITests: XCTestCase {
                       "The screenshot must paint both input rows; recognized: \(visible)")
     }
 
+    func testCompactBalanceIsLastScrollableControl() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
+            "-ui-testing", "-ui-testing-ipad", "--ui-test-skip-onboarding",
+            "--ui-test-task-management-fixture", "--ui-test-home-composer", "--ui-test-model-layout",
+            "--ui-test-balance-row", "-floe.settings.appearance", "light"]
+        app.launch()
+        defer { app.terminate() }
+        let sidebar = app.descendants(matching: .any).matching(identifier: "sidebar.list").firstMatch
+        XCTAssertTrue(sidebar.waitForExistence(timeout: 60))
+        if !app.buttons["home.temporary.toggle"].waitForExistence(timeout: 2) {
+            let home = app.buttons["sidebar.workbench.new_task"].firstMatch
+            for _ in 0..<10 where !home.isHittable { sidebar.swipeDown() }
+            home.tap()
+        }
+        let row = app.scrollViews["composer.context"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        XCTAssertLessThanOrEqual(row.frame.width, 320)
+        let model = app.descendants(matching: .any).matching(identifier: "composer.model").firstMatch
+        XCTAssertTrue(model.isHittable)
+        let y = model.frame.midY
+        let balance = app.buttons["composer.balance"].firstMatch
+        for _ in 0..<4 {
+            row.swipeLeft()
+            if balance.isHittable && row.frame.contains(balance.frame) { break }
+        }
+        XCTAssertTrue(balance.isHittable)
+        XCTAssertTrue(row.frame.insetBy(dx: -1, dy: -1).contains(balance.frame))
+        XCTAssertEqual(y, balance.frame.midY, accuracy: 3)
+        XCTAssertTrue((balance.value as? String)?.contains("128.60") == true)
+        let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        image.name = "compact-balance"
+        image.lifetime = .keepAlways
+        add(image)
+        balance.tap()
+        let close = app.buttons["composer.balance.close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 4))
+        XCTAssertEqual(app.sheets.count, 0)
+        close.tap()
+        for _ in 0..<4 where !model.isHittable { row.swipeRight() }
+        XCTAssertTrue(model.isHittable)
+        XCTAssertTrue(app.textViews["composer.input"].isHittable)
+    }
+
     func testLandscapeHomeContextControls() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

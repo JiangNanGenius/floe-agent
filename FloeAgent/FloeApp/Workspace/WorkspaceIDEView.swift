@@ -109,6 +109,14 @@ struct WorkspaceIDEView: View {
         _nativePane = State(wrappedValue: IDENativeTextPaneModel(workspace: workbench.nativeText))
     }
 
+    private var routedEditorButton: some View {
+        Button { openActiveInRoutedSurface() } label: {
+            Label("ide.open.editor", systemImage: "doc.richtext")
+        }
+        .disabled(tabs.activeTab == nil || root == nil)
+        .accessibilityIdentifier("workspace.ide.richEditor")
+    }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
@@ -127,20 +135,18 @@ struct WorkspaceIDEView: View {
                 if root != nil {
                     GeometryReader { geometry in
                     HStack(spacing: 0) {
-                        // Persistent VS Code-style activity rail: files, search
-                        // and source control are reached from the left, never
-                        // from a crowded top bar. On compact widths the same
-                        // rail opens the slide-over drawer.
-                        IDEActivityBar(
-                            mode: $sidebar,
-                            panelVisible: Binding(
-                                get: { showsTerminal },
-                                set: { visible in
-                                    if visible { openTerminalPanel() } else { showsTerminal = false }
-                                }
-                            ),
-                            disabled: workspaceID == nil
-                        )
+                        if sizeClass != .compact {
+                            IDEActivityBar(
+                                mode: $sidebar,
+                                panelVisible: Binding(
+                                    get: { showsTerminal },
+                                    set: { visible in
+                                        if visible { openTerminalPanel() } else { showsTerminal = false }
+                                    }
+                                ),
+                                disabled: workspaceID == nil
+                            )
+                        }
                         if let sidebar, sizeClass != .compact {
                             IDESidebar(
                                 mode: sidebar,
@@ -209,6 +215,27 @@ struct WorkspaceIDEView: View {
                     }.frame(minWidth: 44, minHeight: 44).disabled(state.saving)
                     .accessibilityIdentifier("workspace.ide.close")
                 }
+                if sizeClass == .compact, root != nil {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Menu {
+                            ForEach(IDESidebarMode.allCases) { item in
+                                Button(item.title, systemImage: item.systemImage) { sidebar = item }
+                                    .accessibilityIdentifier("workspace.ide." + item.rawValue)
+                            }
+                            Button(showsTerminal ? IDELanguageRunText.t("收起终端", "Hide terminal") :
+                                IDELanguageRunText.t("终端", "Terminal"), systemImage: "terminal") {
+                                sidebar = nil
+                                if showsTerminal { showsTerminal = false } else { openTerminalPanel() }
+                            }.accessibilityIdentifier("workspace.ide.terminal")
+                            Divider()
+                            routedEditorButton
+                        } label: {
+                            Label(IDELanguageRunText.t("项目工具", "Project tools"), systemImage: "sidebar.left")
+                        }
+                        .disabled(workspaceID == nil)
+                        .accessibilityIdentifier("workspace.ide.compactTools")
+                    }
+                }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if runVisible {
                         Button { presentRun() } label: {
@@ -221,17 +248,7 @@ struct WorkspaceIDEView: View {
                     Button { Task { if await saveAllSurfaces() { onSaved() } } } label: {
                         Label("ide.save.all", systemImage: "square.and.arrow.down")
                     }.disabled(!state.canSave).accessibilityIdentifier("workspace.ide.save").keyboardShortcut("s", modifiers: .command)
-                    Button {
-                        openActiveInRoutedSurface()
-                    } label: { Label("ide.open.editor", systemImage: "doc.richtext") }
-                    .disabled(tabs.activeTab == nil || root == nil)
-                    .accessibilityIdentifier("workspace.ide.richEditor")
-                    // Files, search, source control and the terminal live in
-                    // the persistent left activity rail and bottom panel, so
-                    // the compact top bar only keeps the high-frequency run,
-                    // save and routed-surface actions. Run only renders for a
-                    // genuine target (recognized game or runnable file), so
-                    // an unrelated workspace never shows a dead play glyph.
+                    if sizeClass != .compact { routedEditorButton }
                 }
                 // The IDE text editor is native Swift/UIKit only; there is no
                 // Web/Monaco text kernel or kernel-switch entry, and no

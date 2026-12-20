@@ -64,6 +64,15 @@ struct PersonalContentEditor: View {
     @State private var officeReopenInFlight = false
     @State private var changeFocusNotice: EditorFocusNotice?
     @State private var appliedInlineFocusID: String?
+    @State private var camFocusRoute: CAMFocusRoute?
+    @State private var assistantAfterCAM = false
+
+    private struct CAMFocusRoute: Identifiable {
+        let id = UUID()
+        let document: FloeCADDocument
+        let directory: URL
+        let focus: StudioChangeFocus
+    }
 
     private struct ChemistryNotesRequest: Identifiable {
         let id = UUID()
@@ -206,7 +215,15 @@ struct PersonalContentEditor: View {
         .fullScreenCover(item: $printPreparation, onDismiss: {
             if assistantAfterPrint { assistantAfterPrint = false; showingAssistant = true }
         }) { route in
-            CADPrintEditor(route:route,onAssistant:{ assistantAfterPrint = true })
+            CADPrintEditor(route: route, changeFocus: route.focus, onAssistant: { assistantAfterPrint = true })
+        }
+        .fullScreenCover(item: $camFocusRoute, onDismiss: {
+            if assistantAfterCAM { assistantAfterCAM = false; showingAssistant = true }
+        }) { route in
+            StudioCAMFocusHost(document: route.document, directory: route.directory,
+                ownerID: record.id, changeFocus: route.focus,
+                onClose: { camFocusRoute = nil },
+                onAssistant: { assistantAfterCAM = true })
         }
         .sheet(isPresented:$programPreview) { CADProgramPreview() }
         .alert(IDELanguageRunText.t("操作未完成", "Couldn’t complete the action"), isPresented: Binding(
@@ -224,7 +241,8 @@ struct PersonalContentEditor: View {
             biologyNotesReturn.cancel()
             showingAssistant = false
             openedInitialAssistant = false
-            printPreparation = nil; chemistryNotesRequest = nil; chemistryEpoch = UUID()
+            printPreparation = nil; camFocusRoute = nil; assistantAfterCAM = false
+            chemistryNotesRequest = nil; chemistryEpoch = UUID()
             cadImportRequest = nil; importedCADRecord = nil
             cadRecoveryPreview = nil; presentedCADRecovery = nil; recoveredCADRecord = nil
             changeFocusNotice = nil; appliedInlineFocusID = nil
@@ -323,7 +341,7 @@ struct PersonalContentEditor: View {
                             CADProgramPreview(url:url, sourceData:slicedArchive)
                         } else { PersonalFilePreview(url: url) }
                     case .printing(let session):
-                        PrintProjectView(session: session)
+                        PrintProjectView(session: session, changeFocus: changeFocus)
                     case .manufacturing, .building:
                         EmptyView()
                     case .music(let session):
@@ -708,7 +726,7 @@ struct PersonalContentEditor: View {
     }
     private var showsInlineFocusBanner: Bool {
         switch content {
-        case .canvas?, .electronics?: false
+        case .canvas?, .electronics?, .printing?: false
         default: true
         }
     }
@@ -827,7 +845,47 @@ struct PersonalContentEditor: View {
             case .mismatch:
                 changeFocusNotice = nil
             }
-        case .canvas, .electronics:
+        case .cad(let document):
+            switch changeFocus.surface {
+            case .printing where record.kind == .cad3D:
+                changeFocusNotice = nil
+                if printPreparation?.focus?.id != changeFocus.id {
+                    printPreparation = CADPrintRoute(document: document, owner: record.id, focus: changeFocus)
+                }
+            case .manufacturing where record.kind == .cad3D:
+                changeFocusNotice = nil
+                if camFocusRoute?.focus.id != changeFocus.id {
+                    let directory = document.url.deletingLastPathComponent().appendingPathComponent("Manufacturing", isDirectory: true)
+                    camFocusRoute = CAMFocusRoute(document: document, directory: directory, focus: changeFocus)
+                }
+            case .cad2D, .cad3D:
+                switch StudioCADFocus.resolve(focus: changeFocus, projectID: record.id, in: document) {
+                case .body(let id, _, let hidden):
+                    if !hidden { document.focusForReview(.body(id)) }
+                    let suffix = hidden
+                        ? IDELanguageRunText.t("\n该零件当前已隐藏，可在对象列表中显示。", "\nThis part is hidden; show it in the Items panel.")
+                        : ""
+                    changeFocusNotice = EditorFocusNotice(text: changeFocus.summaryText + suffix, isDeletion: false)
+                case .sketch(let id, _, _):
+                    document.focusForReview(.sketch(id))
+                    changeFocusNotice = EditorFocusNotice(text: changeFocus.summaryText, isDeletion: false)
+                case .feature(let id, _, _):
+                    document.focusForReview(.feature(id))
+                    changeFocusNotice = EditorFocusNotice(text: changeFocus.summaryText, isDeletion: false)
+                case .instance(let id, _, _, let hidden):
+                    if !hidden { document.focusForReview(.instance(id)) }
+                    changeFocusNotice = EditorFocusNotice(text: changeFocus.summaryText, isDeletion: false)
+                case .drawingPage, .summaryOnly:
+                    changeFocusNotice = EditorFocusNotice(text: changeFocus.summaryText, isDeletion: false)
+                case .deleted:
+                    changeFocusNotice = EditorFocusNotice(text: deletedText, isDeletion: true)
+                case .mismatch:
+                    changeFocusNotice = nil
+                }
+            default:
+                changeFocusNotice = EditorFocusNotice(text: changeFocus.summaryText, isDeletion: false)
+            }
+        case .canvas, .electronics, .printing:
             changeFocusNotice = nil
         default:
             if changeFocus.targets.isEmpty, changeFocus.deletedCount > 0 {
@@ -856,6 +914,10 @@ struct PersonalContentEditor: View {
             }
         case .music(let session):
             if case .deleted = StudioMusicFocus.resolve(focus: changeFocus, projectID: record.id, in: session.document) {
+                changeFocusNotice = EditorFocusNotice(text: deleted, isDeletion: true)
+            }
+        case .cad(let document) where changeFocus.surface == .cad2D || changeFocus.surface == .cad3D:
+            if StudioCADFocus.resolve(focus: changeFocus, projectID: record.id, in: document).isDeleted {
                 changeFocusNotice = EditorFocusNotice(text: deleted, isDeletion: true)
             }
         default: break

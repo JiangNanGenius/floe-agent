@@ -100,16 +100,24 @@ import FloeTools
     /// size and SHA-256), and reopens the embedded `Report.pdf` through
     /// `PDFKitGate` to confirm it matches the recorded revision and status.
     static func verify(_ archive: URL) async throws -> Void {
+        _ = try await inspectManifest(archive)
+    }
+
+    /// Performs the same full structural, digest and PDF read-back audit as
+    /// `verify(_:)` and returns the verified manifest so callers can
+    /// cross-check it against an external delivery receipt.
+    static func inspectManifest(_ archive: URL) async throws -> Manifest {
         guard archive.isFileURL else { throw PersonalContentError.invalidProject }
         try Task.checkCancellation()
-        try await personalPreviewOffMain {
+        let manifest = try await personalPreviewOffMain {
             do {
-                try verifyOnDisk(archive)
+                return try verifyOnDisk(archive)
             } catch {
                 throw normalizedReadError(error)
             }
         }
         try Task.checkCancellation()
+        return manifest
     }
 
     // MARK: - Input and destination validation
@@ -391,7 +399,8 @@ import FloeTools
         let usesDataDescriptor: Bool
     }
 
-    nonisolated private static func verifyOnDisk(_ archiveURL: URL) throws {
+    @discardableResult
+    nonisolated private static func verifyOnDisk(_ archiveURL: URL) throws -> Manifest {
         try Task.checkCancellation()
         let caps = RunOutputCaps.standard
         let parent = archiveURL.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
@@ -471,6 +480,7 @@ import FloeTools
         guard actualPages == manifest.report.pages else { throw PersonalContentError.invalidProject }
         try source.validate()
         try Task.checkCancellation()
+        return manifest
     }
 
     nonisolated private static func requireMember(_ path: String, in archive: Archive,

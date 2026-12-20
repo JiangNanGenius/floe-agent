@@ -20,51 +20,19 @@ import FloeAgentRuntime
 import FloeLocalModels
 import FloeNotes
 
-struct ComposerAccountControl: LayoutValueKey {
-    static let defaultValue = false
-}
+/// Measure one intrinsic row. Only its viewport is constrained by the composer.
+struct ComposerContextLayout<Content: View>: View {
+    @ViewBuilder let content: () -> Content
 
-/// Pack complete controls at their intrinsic widths. The optional account
-/// control comes last so amount changes never move the model or mode menu.
-struct ComposerContextLayout: Layout {
-    nonisolated static func frames(_ sizes: [CGSize], width: CGFloat, accountIndex: Int? = nil) -> [CGRect] {
-        var x: CGFloat = 0, y: CGFloat = 0, bottom: CGFloat = 0
-        return sizes.enumerated().map { index, ideal in
-            var size = ideal
-            guard size.width > 0, size.height > 0 else { return .zero }
-            // Only the balance button has a complete icon-only representation.
-            if index == accountIndex && width - x >= 44 && x + size.width > width {
-                size.width = 44
-            }
-            if x > 0 && x + size.width > width {
-                y = bottom
-                x = 0
-            }
-            let rect = CGRect(origin: CGPoint(x: x, y: y), size: size)
-            x = rect.maxX + 4
-            bottom = max(bottom, rect.maxY)
-            return rect
+    var body: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 4, content: content)
+                .fixedSize(horizontal: true, vertical: true)
         }
-    }
-
-    private func measure(_ width: CGFloat, _ views: Subviews) -> [CGRect] {
-        Self.frames(views.map { view in
-            let ideal = view.sizeThatFits(.unspecified)
-            return ideal.width > width ? view.sizeThatFits(.init(width: width, height: nil)) : ideal
-        }, width: width, accountIndex: views.firstIndex { $0[ComposerAccountControl.self] })
-    }
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let rects = measure(proposal.width ?? .infinity, subviews)
-        return CGSize(width: rects.map(\.maxX).max() ?? 0, height: rects.map(\.maxY).max() ?? 0)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let rects = measure(bounds.width, subviews)
-        for (view, rect) in zip(subviews, rects) where !rect.isEmpty {
-            view.place(at: CGPoint(x: bounds.minX + rect.minX, y: bounds.minY + rect.minY),
-                       anchor: .topLeading, proposal: ProposedViewSize(rect.size))
-        }
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .scrollIndicators(.hidden)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityIdentifier("composer.context")
     }
 }
 
@@ -378,8 +346,16 @@ struct ThreadComposerView: View {
                 // renders and the launch carries none.
                 attachmentChips
             }
+            if let provider = balanceProvider, expandedBalance == provider.id {
+                ComposerBalanceDetails(provider: provider, center: environment.conversationCenter) {
+                    expandedBalance = nil
+                }
+                .id(provider.id)
+            }
             inputRow
             contextRow
+                .onChange(of: balanceProvider?.id) { _, _ in expandedBalance = nil }
+                .onChange(of: chatPreferenceOwnerID) { _, _ in expandedBalance = nil }
         }
         // Preferences flow only through this mounted view's ancestors. A
         // host can distinguish its real composer input from another window
@@ -1274,6 +1250,19 @@ struct ThreadComposerView: View {
             .accessibilityIdentifier("composer.continuous_voice")
     }
 
+    @State private var expandedBalance: UUID?
+
+    private var balanceProvider: ProviderProfile? {
+        #if DEBUG
+        if !temporary, ComposerBalanceFixture.active { return ComposerBalanceFixture.profile }
+        #endif
+        guard !temporary, let model = models.first(where: { $0.id == selectedModelID }),
+              model.providerID != ProviderProfile.onDeviceProviderID else { return nil }
+        return environment.conversationCenter.providers.first {
+            $0.id == model.providerID && $0.isEnabled && $0.secretRef != nil
+        }
+    }
+
     private var contextRow: some View {
         ComposerContextLayout {
             modelPicker
@@ -1306,13 +1295,10 @@ struct ThreadComposerView: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("composer.permissions")
             }
-            if !temporary, let model = models.first(where: { $0.id == selectedModelID }),
-               model.providerID != ProviderProfile.onDeviceProviderID,
-               let provider = environment.conversationCenter.providers.first(where: { $0.id == model.providerID }),
-               provider.isEnabled, provider.secretRef != nil {
-                ComposerBalanceButton(provider: provider, center: environment.conversationCenter)
+            if let provider = balanceProvider {
+                ComposerBalanceButton(provider: provider, center: environment.conversationCenter,
+                                      expandedAccount: $expandedBalance)
                     .id(provider.id)
-                    .layoutValue(key: ComposerAccountControl.self, value: true)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1465,6 +1451,7 @@ struct ThreadComposerView: View {
     private func applyModelSelection(_ model: ModelProfile) {
         let previousModelID = selectedModelID
         selectedModelID = model.id
+        if !temporary { ComposerModelUsage.record(model.id) }
         // Notify the conversation owner before the durable persist Task so a
         // pre-switch history cleanup can start while the user is still
         // composing, not after the next send. Idempotent per applied choice.

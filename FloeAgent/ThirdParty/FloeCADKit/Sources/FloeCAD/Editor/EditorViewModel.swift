@@ -301,9 +301,16 @@ final class EditorViewModel {
     /// Neither field changes the document, saved camera, or undo history.
     @ObservationIgnored var cameraBeforeSketchNavigation: TurntableCamera?
     @ObservationIgnored var lockedNavigationPlane: SketchPlane?
+    @ObservationIgnored var pendingReviewFocus: CADReviewFocus?
     weak var cameraControl: (any ViewportCameraControl)? {
         didSet {
             synchronizeNavigationLock()
+            defer {
+                if cameraControl != nil, let pending = pendingReviewFocus {
+                    pendingReviewFocus = nil
+                    focusForReview(pending)
+                }
+            }
             guard let plane = draftingPlaneOnViewportBind, let cameraControl else { return }
             draftingPlaneOnViewportBind = nil
             orthographicEnabled = true
@@ -19764,6 +19771,40 @@ final class EditorViewModel {
             SIMD3(Float(lo.x), Float(lo.y), Float(lo.z)),
             SIMD3(Float(hi.x), Float(hi.y), Float(hi.z))
         ))
+    }
+
+    /// Do not finish a sketch, dismiss a tool or enter primitive editing just
+    /// because a review link was opened. Re-resolve IDs when the viewport binds.
+    func focusForReview(_ target: CADReviewFocus) {
+        pendingReviewFocus = nil
+        switch mode {
+        case .idle, .selected: break
+        default: return
+        }
+        guard cameraControl != nil else { pendingReviewFocus = target; return }
+        switch target {
+        case .body(let raw):
+            let id = BodyID(raw: raw)
+            guard let body = session.document.body(with: id), !body.isHidden else { return }
+            selectedAssemblyInstances.removeAll()
+            selectedHistoryFeatureIDs.removeAll()
+            selectedPlaneID = nil
+            selection = [id]
+            mode = .selected(id)
+            zoomToItem(.body(id))
+        case .sketch(let raw):
+            zoomToItem(.sketch(SketchID(raw: raw)))
+        case .feature(let raw):
+            let id = FeatureID(raw: raw)
+            guard let node = session.document.features.node(id) else { return }
+            selectFeature(id)
+            if let body = node.outputBodyIDs.first(where: { session.document.body(with: $0)?.isHidden == false }) {
+                zoomToItem(.body(body))
+            }
+        case .instance(let id):
+            guard assemblyFocusBounds(id) != nil else { return }
+            selectAssemblyPlacement(id, fit: true)
+        }
     }
 
     func zoomToItem(_ item: DocumentItemRef) {

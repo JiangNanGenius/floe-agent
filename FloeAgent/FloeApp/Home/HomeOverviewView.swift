@@ -2,10 +2,11 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 //
-// The workbench overview shows at most three quiet
-// sections — active tasks, pending approvals, recent threads — and stays
-// empty-clean when there is nothing to show. Rows open the owning thread
-// in Home's detail column via the router.
+// The workbench overview prioritizes tasks that need attention (pending
+// approvals, interrupted/failed and input-waiting runs), then live runs,
+// one-tap Continue Last Work and recently completed tasks, with the
+// persisted file-task area collapsed below. Rows open the owning thread
+// or bound work via the router.
 
 #if canImport(SwiftUI) && canImport(UIKit)
 import SwiftUI
@@ -74,6 +75,38 @@ struct HomeOverviewView: View {
             Section {
                 workSessionRow
             }
+            if !visiblePendingApprovals.isEmpty || !attentionTasks.isEmpty {
+                Section(scheduleText(zh: "待处理", en: "Needs attention")) {
+                    ForEach(visiblePendingApprovals) { approval in
+                        Button {
+                            router.openThreadFromHome(approval.conversationID, runID: approval.runID)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Label(approval.toolCall.toolName,
+                                      systemImage: "exclamationmark.shield")
+                                    .foregroundStyle(FloeTheme.pending)
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                if let title = conversationTitle(for: approval.conversationID) {
+                                    Text(title)
+                                        .font(FloeTheme.Typography.metadata)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                        }
+                        .frame(minHeight: FloeTheme.minimumTarget)
+                        .accessibilityLabel(
+                            String(localized: "approval.required")
+                            + " " + approval.toolCall.toolName
+                        )
+                        .accessibilityIdentifier("taskCenter.approval.\(approval.conversationID.uuidString)")
+                    }
+                    ForEach(attentionTasks) { conversation in
+                        overviewRow(conversation, showsState: true)
+                    }
+                }
+            }
             if !runningTasks.isEmpty {
                 Section("home.home_overview_view.running") {
                     ForEach(runningTasks) { conversation in
@@ -81,21 +114,16 @@ struct HomeOverviewView: View {
                     }
                 }
             }
-            if !viewModel.pendingApprovals.isEmpty {
-                Section("home.pending_approvals") {
-                    ForEach(viewModel.pendingApprovals) { approval in
-                        Button {
-                            router.openThreadFromHome(approval.conversationID, runID: approval.runID)
-                        } label: {
-                            Label(approval.toolCall.toolName,
-                                  systemImage: "exclamationmark.shield")
-                                .foregroundStyle(FloeTheme.pending)
-                        }
-                        .frame(minHeight: FloeTheme.minimumTarget)
-                        .accessibilityLabel(
-                            String(localized: "approval.required")
-                            + " " + approval.toolCall.toolName
-                        )
+            if let lastWork = priority.continueLastWork {
+                Section(scheduleText(zh: "继续上次工作", en: "Continue last work")) {
+                    overviewRow(lastWork, showsState: true, showsContinue: true)
+                }
+                .accessibilityIdentifier("taskCenter.continueLastWork")
+            }
+            if !completedTasks.isEmpty {
+                Section(scheduleText(zh: "最近完成", en: "Recently completed")) {
+                    ForEach(completedTasks) { conversation in
+                        overviewRow(conversation, showsState: true)
                     }
                 }
             }
@@ -131,20 +159,6 @@ struct HomeOverviewView: View {
                     }
                 }
                 .accessibilityIdentifier("taskCenter.fileTasks")
-            }
-            if !failedTasks.isEmpty {
-                Section("home.home_overview_view.failed_or_interrupted") {
-                    ForEach(failedTasks) { conversation in
-                        overviewRow(conversation, showsState: true)
-                    }
-                }
-            }
-            if !completedTasks.isEmpty {
-                Section("home.home_overview_view.completed") {
-                    ForEach(completedTasks) { conversation in
-                        overviewRow(conversation, showsState: true)
-                    }
-                }
             }
             // Retired-schedule cleanup reminders: full list, every row
             // actionable (no hidden preview cap). They record that the USER
@@ -492,14 +506,65 @@ struct HomeOverviewView: View {
     /// Archived tasks and cleanup reminders remain actionable content.
     /// Keep the empty state in the list's layout, below the work-session row.
     private var overviewIsEmpty: Bool {
-        runningTasks.isEmpty
-            && viewModel.pendingApprovals.isEmpty
-            && failedTasks.isEmpty
+        visiblePendingApprovals.isEmpty
+            && attentionTasks.isEmpty
+            && runningTasks.isEmpty
+            && priority.continueLastWork == nil
             && completedTasks.isEmpty
             && viewModel.fileAssistantTasks.isEmpty
             && schedules.isEmpty
             && cleanupReminders.isEmpty
             && archivedTasks.isEmpty
+    }
+
+    /// Prioritized task-center projection (pending/interrupted → running →
+    /// continue last work → recently completed), title-filtered by search.
+    private var priority: FileAssistantTaskProjection.PriorityDisplay {
+        let base = FileAssistantTaskProjection.priorityDisplay(
+            sections: FileAssistantTaskProjection.TaskCenterSections(
+                ordinary: viewModel.recentConversations,
+                fileArea: viewModel.fileAssistantTasks.map {
+                    .init(conversation: $0, state: viewModel.latestRunStates[$0.id])
+                },
+                running: viewModel.activeTasks,
+                failed: viewModel.failedTasks,
+                completed: viewModel.completedTasks),
+            latestRunState: { viewModel.latestRunStates[$0] },
+            pendingApprovalConversationIDs: Set(viewModel.pendingApprovals.map(\.conversationID)))
+        return FileAssistantTaskProjection.PriorityDisplay(
+            needsAttention: searchFiltered(base.needsAttention),
+            running: searchFiltered(base.running),
+            continueLastWork: base.continueLastWork.flatMap { searchFiltered([$0]).first },
+            recentlyCompleted: searchFiltered(base.recentlyCompleted))
+    }
+
+    private var pendingApprovalIDs: Set<UUID> {
+        Set(viewModel.pendingApprovals.map(\.conversationID))
+    }
+
+    private var visiblePendingApprovals: [PendingApproval] {
+        guard !searchText.isEmpty else { return viewModel.pendingApprovals }
+        return viewModel.pendingApprovals.filter {
+            conversationTitle(for: $0.conversationID)?.localizedCaseInsensitiveContains(searchText) == true
+                || $0.toolCall.toolName.localizedCaseInsensitiveContains(searchText)
+        }
+    }
+
+    /// Attention rows not already represented by an exact pending-approval
+    /// button directly above them.
+    private var attentionTasks: [ConversationRecord] {
+        priority.needsAttention.filter { !pendingApprovalIDs.contains($0.id) }
+    }
+
+    private func conversationTitle(for id: UUID) -> String? {
+        if let file = viewModel.fileAssistantFiles[id]?.title, !file.isEmpty { return file }
+        let candidates = viewModel.recentConversations
+            + viewModel.activeTasks
+            + viewModel.failedTasks
+            + viewModel.completedTasks
+            + viewModel.fileAssistantTasks
+        guard let record = candidates.first(where: { $0.id == id }) else { return nil }
+        return record.title.isEmpty ? String(localized: "chat.untitled") : record.title
     }
 
     /// Idle/finished file tasks. Running and attention rows remain outside.
@@ -514,20 +579,14 @@ struct HomeOverviewView: View {
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 
-    /// Merged global running bucket (ordinary + running file tasks),
-    /// title-filtered by the overview search.
+    /// Live runs not waiting on user input, title-filtered by search.
     private var runningTasks: [ConversationRecord] {
-        searchFiltered(viewModel.activeTasks)
+        priority.running
     }
 
-    /// Merged global failed/interrupted bucket; completed file tasks live
-    /// only in the collapsed file area.
-    private var failedTasks: [ConversationRecord] {
-        searchFiltered(viewModel.failedTasks)
-    }
-
+    /// Bounded most-recently-completed ordinary tasks.
     private var completedTasks: [ConversationRecord] {
-        searchFiltered(viewModel.completedTasks)
+        priority.recentlyCompleted
     }
 
     private func searchFiltered(_ records: [ConversationRecord]) -> [ConversationRecord] {
@@ -836,7 +895,7 @@ struct HomeOverviewView: View {
         }
     }
 
-    private func overviewRow(_ conversation: ConversationRecord, showsState: Bool) -> some View {
+    private func overviewRow(_ conversation: ConversationRecord, showsState: Bool, showsContinue: Bool = false) -> some View {
         Button {
             if selection.isActive {
                 selection.toggle(conversation.id)
@@ -866,7 +925,15 @@ struct HomeOverviewView: View {
                     .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
-                if showsState, let state = viewModel.latestRunStates[conversation.id] {
+                if showsContinue && !selection.isActive {
+                    Label(scheduleText(zh: "继续", en: "Continue"), systemImage: "arrow.right.circle.fill")
+                        .font(FloeTheme.Typography.metadata)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(FloeTheme.primary.opacity(0.14), in: Capsule())
+                        .foregroundStyle(FloeTheme.primary)
+                        .fixedSize(horizontal: true, vertical: false)
+                } else if showsState, let state = viewModel.latestRunStates[conversation.id] {
                     Text(RunStateLocalizer.title(for: state))
                         .font(FloeTheme.Typography.metadata)
                         .padding(.horizontal, 8)
@@ -900,19 +967,25 @@ struct HomeOverviewView: View {
     }
 
     private var visibleTaskIDList: [UUID] {
-        // A running/failed file task appears both in its global bucket and
-        // in the collapsed file area: selection identity stays unique.
+        // A running/attention file task can also appear in the collapsed file
+        // area: selection identity stays unique across every section.
         var seen: Set<UUID> = []
-        return (runningTasks + failedTasks + completedTasks + fileTasks)
+        return manageableVisibleRows
             .filter { seen.insert($0.id).inserted }
             .map(\.id)
+    }
+
+    private var manageableVisibleRows: [ConversationRecord] {
+        var rows = attentionTasks + runningTasks + completedTasks + fileTasks
+        if let lastWork = priority.continueLastWork { rows.append(lastWork) }
+        return rows
     }
 
     /// Selected visible task rows with visible titles, frozen by the
     /// confirmation dialog.
     private var selectedTaskItems: [TaskBulkItem] {
         var seen: Set<UUID> = []
-        return (runningTasks + failedTasks + completedTasks + fileTasks)
+        return manageableVisibleRows
             .filter { selection.selectedIDs.contains($0.id) }
             .filter { seen.insert($0.id).inserted }
             .map { TaskBulkItem(id: $0.id, title: InlineSelectionCopy.untitled($0.title)) }

@@ -1705,6 +1705,326 @@ struct ConversationRunServiceTests {
         }
         Issue.record("The provider request never reached streaming")
     }
+
+    // MARK: - Truncated answer continuation
+
+    @Test("Only a real length-limit terminal event on the latest completed activation qualifies")
+    func truncatedAnswerClassifierRequiresRealTerminalEvent() throws {
+        let runID = UUID(), conversationID = UUID(), messageID = UUID()
+        let base = RunRecord(
+            id: runID, conversationID: conversationID, state: "completed",
+            goal: "Long answer", startedAt: Date())
+        func event(_ sequence: Int, _ kind: RunEventRecord.Kind, _ json: String) -> RunEventRecord {
+            RunEventRecord(id: UUID(), runID: runID, sequence: sequence, kind: kind,
+                           payloadJSON: json, createdAt: Date())
+        }
+        let truncated = event(2, .terminal,
+            #"{"stopReason":"maxTokens","finalMessageID":"\#(messageID.uuidString)"}"#)
+        let opening = event(1, .status, #"{"state":"streamingModel"}"#)
+        let proof = try #require(ConversationRunService.truncatedAnswerContinuation(
+            run: base, events: [opening, truncated]))
+        #expect(proof.runID == runID)
+        #expect(proof.conversationID == conversationID)
+        #expect(proof.finalMessageID == messageID)
+        #expect(proof.stopReason == "maxTokens")
+
+        // Legacy wire spelling is accepted too.
+        let legacy = event(2, .terminal, #"{"stopReason":"length"}"#)
+        #expect(ConversationRunService.truncatedAnswerContinuation(
+            run: base, events: [opening, legacy]) != nil)
+
+        // Telemetry status rows carry no state and never invalidate the proof.
+        let attempt = event(3, .status, #"{"kind":"providerAttempt","status":"completed"}"#)
+        #expect(ConversationRunService.truncatedAnswerContinuation(
+            run: base, events: [opening, truncated, attempt]) != nil)
+
+        // Every other stop reason is a normal completion or bounded stop.
+        for reason in ["endTurn", "stop", "toolUse", "stopSequence", "cancelled", "budgetLimited", "noProgress"] {
+            let other = event(2, .terminal, #"{"stopReason":"\#(reason)"}"#)
+            #expect(ConversationRunService.truncatedAnswerContinuation(
+                run: base, events: [opening, other]) == nil, "Unexpectedly continuable: \(reason)")
+        }
+
+        // Parked background waits, failures and live runs never qualify.
+        for state in ["checkpointed", "failed", "streamingModel", "preparing", "cancelled", "interrupted"] {
+            var parked = base
+            parked.state = state
+            #expect(ConversationRunService.truncatedAnswerContinuation(
+                run: parked, events: [opening, truncated]) == nil, "Unexpectedly continuable in \(state)")
+        }
+
+        // Once a resume starts or settles, the old truncation marker is stale.
+        let resumed = event(3, .status, #"{"state":"preparing","resumed":true}"#)
+        #expect(ConversationRunService.truncatedAnswerContinuation(
+            run: base, events: [opening, truncated, resumed]) == nil)
+        let failed = event(3, .status, #"{"state":"failed","reason":"network"}"#)
+        #expect(ConversationRunService.truncatedAnswerContinuation(
+            run: base, events: [opening, truncated, failed]) == nil)
+        let finished = event(3, .terminal, #"{"stopReason":"endTurn"}"#)
+        #expect(ConversationRunService.truncatedAnswerContinuation(
+            run: base, events: [opening, truncated, finished]) == nil)
+    }
+
+    @Test("Continuation checkpoint keeps tool ledger, drops stale wire replay and collapses repeated cuts")
+    func answerContinuationCheckpointPreservesLedgerAndCollapsesPrefix() throws {
+        let provider = TestFixtures.localhostProvider()
+        let model = TestFixtures.testModel(providerID: provider.id)
+        let runID = UUID(), conversationID = UUID()
+        let run = RunRecord(id: runID, conversationID: conversationID, state: "completed",
+                            goal: "Write a report", startedAt: Date())
+        let call = try TestFixtures.toolCall(id: "call_report")
+        let result = ToolResult(callID: call.id, status: .ok, outputSummary: "facts", outputDigest: "d1")
+        let ledger = AgentExecutionLedgerEntry(
+            toolName: call.toolName, callFingerprint: "cf", status: .ok,
+            resultFingerprint: "rf", excerpt: "facts", occurrenceCount: 1,
+            isSideEffecting: false, wasDispatched: true)
+        let lifecycle = AgentToolLifecycleEntry(callID: call.id, toolName: call.toolName,
+                                                phase: .resultCommitted, updatedAt: Date())
+        let envelope = ProviderDispatchEnvelope(
+            providerID: provider.id, providerKind: provider.kind.rawValue,
+            wireProtocol: provider.wireProtocol.rawValue, modelID: model.id,
+            remoteModelID: model.remoteModelID, conversationMode: "chat",
+            messagesDigest: "m", toolSchemasDigest: "t",
+            pendingCallIDs: [call.id], pendingResultCallIDs: [call.id])
+        let request = ProviderStreamRequest(
+            provider: provider, model: model,
+            messages: [(role: "user", content: "Write a report")],
+            pendingToolCalls: [call],
+            toolSchemas: [])
+        let checkpoint = AgentCheckpoint(
+            runID: runID, conversationID: conversationID,
+            state: .preparing(.init(goal: "Write a report")),
+            messages: [
+                ConversationMessage(role: "system", content: "context"),
+                ConversationMessage(role: "user", content: "Write a report"),
+                ConversationMessage(role: "assistant", content: "Let me check.",
+                                    reasoningContent: "old signature")
+            ],
+            pendingToolCalls: [call], pendingToolResults: [result],
+            idempotencyKeys: ["idem-1"],
+            executionLedgerEntries: [ledger],
+            toolLifecycleEntries: [lifecycle],
+            providerDispatchEnvelope: envelope,
+            providerDispatchRequest: ProviderDispatchRequestSnapshot(request: request),
+            replayedToolPairs: [ReplayedToolPair(call: call, result: result,
+                                                  assistantReasoning: "tool reasoning")]
+        )
+
+        let first = ConversationRunService.answerContinuationCheckpoint(
+            from: checkpoint, fallbackMessages: [], run: run,
+            conversationMode: .chat, truncatedPrefix: "First half, ")
+        #expect(first.providerDispatchRequest == nil)
+        #expect(first.providerDispatchEnvelope == nil)
+        #expect(first.pendingToolCalls.isEmpty)
+        #expect(first.pendingToolResults.isEmpty)
+        #expect(first.runtimeWaits == nil)
+        #expect(first.replayedToolPairs?.count == 1)
+        #expect(first.executionLedgerEntries == [ledger])
+        #expect(first.toolLifecycleEntries == [lifecycle])
+        #expect(first.idempotencyKeys == ["idem-1"])
+        #expect(HarnessInvariantRegistry.validateCheckpoint(first).isEmpty)
+        // Pre-tool prose is not merged into the post-tool answer.
+        #expect(first.messages.contains { $0.role == "assistant" && $0.content == "Let me check." })
+        #expect(first.messages.contains { $0.role == "assistant" && $0.content == "First half, " })
+        #expect(first.messages.last?.role == "system")
+        #expect(first.messages.last?.content == ConversationRunService.answerContinuationDirective)
+
+        // A second truncation collapses prior segments + directive into one prefix.
+        let second = ConversationRunService.answerContinuationCheckpoint(
+            from: first, fallbackMessages: [], run: run,
+            conversationMode: .chat, truncatedPrefix: "second half.")
+        #expect(second.messages.filter {
+            $0.role == "system" && $0.content.hasPrefix("Harness control: your previous reply reached")
+        }.count == 1)
+        #expect(second.messages.contains {
+            $0.role == "assistant" && $0.content == "First half, second half."
+        })
+        #expect(!second.messages.contains { $0.content == "second half." })
+        #expect(HarnessInvariantRegistry.validateCheckpoint(second).isEmpty)
+
+        // Switching to the user's selected model strips old reasoning identity
+        // while keeping portable tool evidence.
+        let newProvider = ProviderProfile(
+            id: UUID(), kind: .custom, wireProtocol: .openAIResponses,
+            baseURL: URL(string: "https://localhost:9443")!, isEnabled: true)
+        let newModel = ModelProfile(
+            id: UUID(), providerID: newProvider.id, remoteModelID: "selected-model",
+            displayName: "Selected", limits: ModelLimits(contextTokens: 128_000, maxOutputTokens: 4096),
+            capabilities: [.text, .tools], isEnabled: true)
+        let rebound = ConversationRunService.answerContinuationCheckpoint(
+            from: second, fallbackMessages: [], run: run,
+            conversationMode: .chat, truncatedPrefix: "third part.",
+            rebinding: (provider: newProvider, model: newModel))
+        #expect(rebound.matchesModel(provider: newProvider, model: newModel) == true)
+        #expect(rebound.matchesModel(provider: provider, model: model) == false)
+        #expect(rebound.modelRebound == true)
+        #expect(rebound.messages.allSatisfy { $0.reasoningContent == nil })
+        #expect(rebound.replayedToolPairs?.allSatisfy {
+            $0.isPortableHistory == true && $0.assistantReasoning == nil
+        } == true)
+        #expect(HarnessInvariantRegistry.validateCheckpoint(rebound).isEmpty)
+    }
+
+    @Test("End-to-end continuation finishes the same run without replaying tools or adding a user turn")
+    func endToEndTruncatedAnswerContinuation() async throws {
+        let (conversationStore, runStore) = try await makeStores()
+        let conversationID = UUID()
+        try await conversationStore.saveConversation(ConversationRecord(
+            id: conversationID, title: "Truncated", createdAt: Date(), updatedAt: Date()))
+        let provider = TestFixtures.localhostProvider()
+        let model = TestFixtures.testModel(providerID: provider.id)
+        let configuration = FloeAgentRuntime.Configuration(
+            conversationID: conversationID, provider: provider, model: model)
+        let call = try TestFixtures.toolCall(id: "call_long_write")
+        let executor = MockExecutor()
+        executor.descriptors[call.toolName] = ToolCatalog.Descriptor(
+            name: call.toolName, riskLabels: [], isSideEffecting: true)
+        executor.results = [ToolResult(callID: call.id, status: .ok,
+                                       outputSummary: "saved section 1", outputDigest: "d1")]
+        let adapter = MockAdapter()
+        adapter.script = [
+            [.toolRequest(call)],
+            [
+                .textDelta(.init(text: "Section 1 is ready and Section 2 will")),
+                .completed(.init(stopReason: .maxTokens))
+            ]
+        ]
+        let checkpointStore = MockCheckpointStore()
+        let first = ConversationRunService(
+            configuration: configuration, adapter: adapter,
+            policy: AutomaticApprovalPolicy(backend: RecordingApprovalBackend()),
+            executor: executor, checkpointStore: checkpointStore,
+            conversationStore: conversationStore, runStore: runStore)
+        try await first.start(goal: "Write both sections")
+        #expect(executor.executedCalls.count == 1)
+
+        let runID = first.runID
+        let saved = try #require(await checkpointStore.load(runID: runID))
+        let truncatedRun = try #require(try await runStore.run(id: runID))
+        let truncatedEvents = try await runStore.events(runID: runID)
+        let proof = try #require(ConversationRunService.truncatedAnswerContinuation(
+            run: truncatedRun, events: truncatedEvents))
+        let finalMessageID = try #require(proof.finalMessageID)
+        let prefix = try #require(try await conversationStore.message(
+            id: finalMessageID, conversationID: conversationID)?.content)
+        #expect(prefix == "Section 1 is ready and Section 2 will")
+
+        // The center reopens the SAME run row before resuming.
+        try await runStore.updateRunState(id: runID, state: "preparing", endedAt: nil)
+        let continuationAdapter = MockAdapter()
+        continuationAdapter.script = [[
+            .textDelta(.init(text: " cover the remaining details.")),
+            .completed(.init(stopReason: .endTurn))
+        ]]
+        let continuation = ConversationRunService(
+            configuration: configuration, adapter: continuationAdapter,
+            policy: AutomaticApprovalPolicy(backend: RecordingApprovalBackend()),
+            executor: executor, checkpointStore: checkpointStore,
+            conversationStore: conversationStore, runStore: runStore,
+            runID: runID)
+        let history = try await ConversationHistoryAssembler(store: conversationStore)
+            .build(conversationID: conversationID)
+        try await continuation.resumeAnswerContinuation(
+            from: saved, truncatedPrefix: prefix, fallbackMessages: history)
+
+        // Successful tool ran exactly once; user turn was never duplicated.
+        #expect(executor.executedCalls.count == 1)
+        let messages = try await conversationStore.messages(conversationID: conversationID)
+        #expect(messages.filter { $0.role == "user" }.count == 1)
+        #expect(messages.filter { $0.role == "assistant" }.map(\.content) == [
+            "Section 1 is ready and Section 2 will",
+            " cover the remaining details."
+        ])
+
+        // The provider saw the truncated prefix + directive + prior tool evidence.
+        let request = try #require(continuationAdapter.requests.first)
+        let wire = request.effectiveMessages.map { message -> (String, String) in
+            let text = message.content.compactMap { part -> String? in
+                if case .text(let value) = part { return value }
+                return nil
+            }.joined()
+            return (message.role, text)
+        }
+        #expect(wire.contains { $0.0 == "assistant" && $0.1 == prefix })
+        #expect(wire.last?.0 == "system")
+        #expect(wire.last?.1 == ConversationRunService.answerContinuationDirective)
+        #expect(request.pendingToolCalls.isEmpty)
+        #expect(request.replayedToolPairs.contains { $0.call.id == call.id })
+
+        // The same run now has a normal terminal outcome and cannot be re-continued.
+        let settled = try #require(try await runStore.run(id: runID))
+        #expect(settled.state == "completed")
+        let events = try await runStore.events(runID: runID)
+        #expect(ConversationCenterStopReasons.terminal(in: events) == "endTurn")
+        #expect(ConversationRunService.truncatedAnswerContinuation(run: settled, events: events) == nil)
+    }
+
+    @Test("Legacy fallback without a checkpoint honors a switched model and keeps one user turn")
+    func continuationWithoutCheckpointHonorsSelectedModel() async throws {
+        let database = try DatabaseManager.inMemory()
+        try await database.migrate()
+        let conversationStore = SQLiteConversationStore(database: database)
+        let runStore = SQLiteRunStore(database: database)
+        let configs = ModelConfigurationStore(database: database)
+        let conversationID = UUID(), runID = UUID()
+        try await conversationStore.saveConversation(ConversationRecord(
+            id: conversationID, title: "Legacy", createdAt: Date(), updatedAt: Date()))
+        let originalProvider = TestFixtures.localhostProvider()
+        let originalModel = TestFixtures.testModel(providerID: originalProvider.id)
+        try await configs.saveProvider(originalProvider)
+        try await configs.saveModel(originalModel)
+        try await runStore.saveRun(RunRecord(
+            id: runID, conversationID: conversationID, state: "preparing",
+            goal: "Tell a story", startedAt: Date(),
+            providerID: originalProvider.id, modelID: originalModel.id))
+        try await conversationStore.appendMessage(PersistedMessage(
+            id: UUID(), conversationID: conversationID, role: "user", content: "Tell a story",
+            createdAt: Date(), runID: runID))
+        try await conversationStore.appendMessage(PersistedMessage(
+            id: UUID(), conversationID: conversationID, role: "assistant", content: "Once upon",
+            createdAt: Date(), runID: runID))
+        try await runStore.updateRunState(id: runID, state: "preparing", endedAt: nil)
+
+        let selectedProvider = ProviderProfile(
+            id: UUID(), kind: .custom, wireProtocol: .openAIResponses,
+            baseURL: URL(string: "https://localhost:9443")!, isEnabled: true)
+        let selectedModel = ModelProfile(
+            id: UUID(), providerID: selectedProvider.id, remoteModelID: "user-picked-model",
+            displayName: "Picked", limits: ModelLimits(contextTokens: 128_000, maxOutputTokens: 4096),
+            capabilities: [.text, .tools], isEnabled: true)
+        try await configs.saveProvider(selectedProvider)
+        try await configs.saveModel(selectedModel)
+        let adapter = MockAdapter()
+        adapter.script = [[
+            .textDelta(.init(text: " a time, finished.")),
+            .completed(.init(stopReason: .endTurn))
+        ]]
+        let service = ConversationRunService(
+            configuration: .init(conversationID: conversationID, provider: selectedProvider,
+                                 model: selectedModel),
+            adapter: adapter, policy: HumanApprovalPolicy(), executor: MockExecutor(),
+            conversationStore: conversationStore, runStore: runStore, runID: runID)
+        let history = try await ConversationHistoryAssembler(store: conversationStore)
+            .build(conversationID: conversationID)
+        try await service.resumeAnswerContinuation(
+            from: nil, truncatedPrefix: "Once upon", fallbackMessages: history,
+            rebinding: (provider: selectedProvider, model: selectedModel))
+
+        #expect(adapter.requests.first?.model.id == selectedModel.id)
+        #expect(adapter.requests.first?.provider.id == selectedProvider.id)
+        let messages = try await conversationStore.messages(conversationID: conversationID)
+        #expect(messages.filter { $0.role == "user" }.count == 1)
+        #expect(messages.last?.content == " a time, finished.")
+        #expect(try await runStore.run(id: runID)?.state == "completed")
+    }
+}
+
+private enum ConversationCenterStopReasons {
+    static func terminal(in events: [RunEventRecord]) -> String? {
+        events.last(where: { $0.kind == .terminal }).flatMap {
+            try? JSONDecoder().decode([String: String].self, from: Data($0.payloadJSON.utf8))
+        }?["stopReason"]
+    }
 }
 
 /// Blocking first model turn: keeps the run streaming until the test steers

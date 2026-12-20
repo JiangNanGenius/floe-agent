@@ -35,6 +35,10 @@ enum FileAssistantTaskProjection {
         var running: [ConversationRecord]
         var failed: [ConversationRecord]
         var completed: [ConversationRecord]
+        /// Non-terminal runs parked on a human decision, answer or pause.
+        /// Defaults to empty so existing memberwise callers stay source-
+        /// compatible; `sections(...)` always populates it.
+        var awaitingInput: [ConversationRecord] = []
     }
 
     /// Terminal states mirror RunStateLocalizer.isTerminal (§6.2 mapping)
@@ -46,6 +50,16 @@ enum FileAssistantTaskProjection {
     ]
     /// Attention states mirror the task center's failed/interrupted bucket.
     static let attentionStates: Set<String> = ["failed", "interrupted", "checkpointed"]
+    /// Parked states where the task cannot advance without the user.
+    static let inputWaitingStates: Set<String> = [
+        "waitingApproval", "waitingUser", "waitingUserQuestion", "paused", "blocked",
+    ]
+    /// States surfaced first in the Task Center's priority area.
+    static let priorityAttentionStates: Set<String> = [
+        "failed", "recoveryFailed", "interrupted", "checkpointed",
+        "noProgress", "budgetLimited", "truncated",
+        "waitingApproval", "waitingUser", "waitingUserQuestion", "paused", "blocked",
+    ]
 
     /// Classifies `records` into the task-center sections.
     /// `boundConversationIDs` is the caller's durable binding truth;
@@ -62,10 +76,14 @@ enum FileAssistantTaskProjection {
         var running: [ConversationRecord] = []
         var failed: [ConversationRecord] = []
         var completed: [ConversationRecord] = []
+        var awaitingInput: [ConversationRecord] = []
         var seen: Set<UUID> = []
         for record in records where record.purpose == .ordinary {
             guard seen.insert(record.id).inserted else { continue }
             let state = latestRunState(record.id)
+            if let state, inputWaitingStates.contains(state) {
+                awaitingInput.append(record)
+            }
             guard boundConversationIDs.contains(record.id) || record.editorOwnership != nil else {
                 ordinary.append(record)
                 guard let state else { continue }
@@ -87,7 +105,81 @@ enum FileAssistantTaskProjection {
             }
         }
         return TaskCenterSections(ordinary: ordinary, fileArea: fileArea,
-                                  running: running, failed: failed, completed: completed)
+                                  running: running, failed: failed, completed: completed,
+                                  awaitingInput: awaitingInput)
+    }
+
+    // MARK: - Prioritized Task Center display (build 436)
+
+    /// Display-ready buckets in priority order. Unlike `TaskCenterSections`
+    /// (which preserves the historical bucket contract), a conversation
+    /// appears in at most ONE of these buckets so the user never sees the
+    /// same task repeated down the screen.
+    struct PriorityDisplay: Equatable {
+        /// Pending approvals, interrupted/failed runs and runs waiting on
+        /// the user's input or a paused goal.
+        var needsAttention: [ConversationRecord]
+        /// Live runs that are actually progressing without user input.
+        var running: [ConversationRecord]
+        /// One-tap resume for the most recent work not already visible above
+        /// (including document assistants parked in the collapsed file area).
+        var continueLastWork: ConversationRecord?
+        /// Bounded most-recently-finished ordinary tasks.
+        var recentlyCompleted: [ConversationRecord]
+    }
+
+    static func priorityDisplay(
+        sections: TaskCenterSections,
+        latestRunState: (UUID) -> String?,
+        pendingApprovalConversationIDs: Set<UUID> = [],
+        completedLimit: Int = 5
+    ) -> PriorityDisplay {
+        func recency(_ lhs: ConversationRecord, _ rhs: ConversationRecord) -> Bool {
+            if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
+            return lhs.id.uuidString < rhs.id.uuidString
+        }
+        var attentionByID: [UUID: ConversationRecord] = [:]
+        func noteAttention(_ record: ConversationRecord) {
+            if attentionByID[record.id] == nil { attentionByID[record.id] = record }
+        }
+        for record in sections.failed { noteAttention(record) }
+        for record in sections.awaitingInput { noteAttention(record) }
+        let everyRecord = sections.ordinary
+            + sections.fileArea.map(\.conversation)
+            + sections.running
+            + sections.completed
+        for record in everyRecord {
+            let state = latestRunState(record.id)
+            if pendingApprovalConversationIDs.contains(record.id)
+                || (state.map { priorityAttentionStates.contains($0) } ?? false) {
+                noteAttention(record)
+            }
+        }
+        let needsAttention = attentionByID.values.sorted(by: recency)
+        let attentionIDs = Set(attentionByID.keys)
+        var runningSeen: Set<UUID> = []
+        let running = sections.running.filter {
+            !attentionIDs.contains($0.id) && runningSeen.insert($0.id).inserted
+        }
+        let visibleIDs = attentionIDs.union(runningSeen)
+        var resumeSeen: Set<UUID> = []
+        let continueLastWork = (sections.ordinary + sections.fileArea.map(\.conversation))
+            .filter { !visibleIDs.contains($0.id) && resumeSeen.insert($0.id).inserted }
+            .sorted(by: recency)
+            .first
+        var completedSeen: Set<UUID> = []
+        let recentlyCompleted = sections.completed
+            .filter {
+                !attentionIDs.contains($0.id)
+                    && $0.id != continueLastWork?.id
+                    && completedSeen.insert($0.id).inserted
+            }
+            .sorted(by: recency)
+        return PriorityDisplay(
+            needsAttention: needsAttention,
+            running: running,
+            continueLastWork: continueLastWork,
+            recentlyCompleted: Array(recentlyCompleted.prefix(max(0, completedLimit))))
     }
 
     /// Backward-compatible view of the same classification for callers that

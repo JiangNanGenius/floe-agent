@@ -12,9 +12,11 @@ import FloeWorkspace
     let directory: URL
     let owner: UUID?
     let lease: AnyObject?
-    init(document: FloeCADDocument, owner: UUID) {
+    var focus: StudioChangeFocus? = nil
+    init(document: FloeCADDocument, owner: UUID, focus: StudioChangeFocus? = nil) {
         self.document = document
         self.owner = owner
+        self.focus = focus
         directory = document.url.deletingLastPathComponent().appendingPathComponent("Printing")
         lease = nil
     }
@@ -29,6 +31,7 @@ import FloeWorkspace
 
 struct CADPrintEditor: View {
     let route: CADPrintRoute
+    var changeFocus: StudioChangeFocus? = nil
     var onAssistant: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var session: PrintProjectSession?
@@ -56,7 +59,7 @@ struct CADPrintEditor: View {
                                 .accessibilityIdentifier("cad.print.sync")
                         }.padding(.horizontal).padding(.vertical,6).background(.orange.opacity(0.12))
                     }
-                    PrintProjectView(session: session)
+                    PrintProjectView(session: session, changeFocus: changeFocus)
                         .disabled(updating || closing)
                 } else if !updating && coverage == nil {
                     ContentUnavailableView {

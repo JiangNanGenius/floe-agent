@@ -551,7 +551,20 @@ final class ThreadDetailViewModel: ObservableObject {
         center.providerAndModel(modelID: selectedModelID)?.0.kind == .local
     }
 
+    /// True when the latest round's own durable terminal event proves the
+    /// provider cut off its final answer at the output length limit. A run
+    /// already resumed past that marker, parked on background work, failed,
+    /// or superseded by a newer round never qualifies.
+    var canContinueTruncatedAnswer: Bool {
+        guard !isRunning, !isConversationMissing,
+              let run = selectedRun, run.id == runs.first?.id,
+              !selectedRunWaitingForJobs,
+              !center.hasLiveOwner(runID: run.id) else { return false }
+        return ConversationRunService.truncatedAnswerContinuation(run: run, events: events) != nil
+    }
+
     var canContinue: Bool {
+        if canContinueTruncatedAnswer { return true }
         guard !isRunning, let state = selectedRun?.state else { return false }
         // Continue resumes the exact round; long-term Goal Resume separately
         // controls whether subsequent automatic cycles are admitted.
@@ -564,8 +577,17 @@ final class ThreadDetailViewModel: ObservableObject {
             && ["failed", "interrupted", "checkpointed"].contains(state)
     }
 
+    var continueActionTitle: String {
+        canContinueTruncatedAnswer
+            ? IDELanguageRunText.t("继续回答", "Continue answer")
+            : FloeL10n.l("chat.thread_detail_view.continue")
+    }
+
     var continuationTitle: String {
-        switch selectedRun?.state {
+        if canContinueTruncatedAnswer {
+            return IDELanguageRunText.t("回答已达到长度上限", "Answer reached the length limit")
+        }
+        return switch selectedRun?.state {
         case "failed": FloeL10n.l("chat.thread_detail_view_model.task_failed_you_can_continue_from")
         case "interrupted": FloeL10n.l("chat.thread_detail_view_model.task_interrupted")
         default: FloeL10n.l("runtime.conversation_run_service.task_checkpoint_saved")
@@ -582,6 +604,11 @@ final class ThreadDetailViewModel: ObservableObject {
     }
 
     var continuationDetail: String {
+        if canContinueTruncatedAnswer {
+            return IDELanguageRunText.t(
+                "从截断处接着回答，保留已有上下文。",
+                "Continue from where the answer stopped, keeping the existing context.")
+        }
         let reason = events.reversed().compactMap { event -> String? in
             guard event.kind == .status else { return nil }
             let payload = ConversationCenter.decodePayload(event.payloadJSON)
@@ -2245,6 +2272,10 @@ final class ThreadDetailViewModel: ObservableObject {
 
     /// Resumes the selected durable run without duplicating its user message.
     func retry() {
+        if canContinueTruncatedAnswer {
+            continueTruncatedAnswer()
+            return
+        }
         guard canContinue, !isContinuing, let runID = selectedRun?.id else { return }
         // Capture the model in the button action, before scheduling any
         // asynchronous preparation or allowing the picker to change again.
@@ -2255,6 +2286,41 @@ final class ThreadDetailViewModel: ObservableObject {
         isContinuing = true
         actionError = nil
         Task { await resumeSelectedRun(runID: runID, modelID: modelID) }
+    }
+
+    /// One-tap continuation of a length-truncated final answer. Prefers the
+    /// composer's selected model, never touches the draft or staged
+    /// attachments, and latches `isContinuing` synchronously before any await.
+    func continueTruncatedAnswer() {
+        guard canContinueTruncatedAnswer, !isContinuing, let runID = selectedRun?.id else { return }
+        let preferredID = selectedModelID ?? selectedRun?.modelID
+        guard let modelID = center.providerAndModel(modelID: preferredID)?.1.id else {
+            actionError = ConversationCenter.resumeModelUnavailable.localizedDescription
+            return
+        }
+        isContinuing = true
+        actionError = nil
+        Task { await resumeTruncatedAnswer(runID: runID, modelID: modelID) }
+    }
+
+    private func resumeTruncatedAnswer(runID: UUID, modelID: UUID) async {
+        defer { isContinuing = false }
+        do {
+            let started = try await center.continueTruncatedAnswer(
+                runID: runID,
+                startOrigin: .explicitUserAction,
+                conversationID: conversationID,
+                selectedModelID: modelID
+            )
+            mergeRunHeaders(try await center.runStore(for: conversationID).recentRuns(conversationID: conversationID, limit: ThreadHistoryPager.runHeaderWindow))
+            locallyStoppedRunIDs.remove(started.runID)
+            selectedRunID = started.runID
+            try await loadSelectedRunDetails()
+            await load()
+            startLiveUpdates()
+        } catch {
+            actionError = presentableError(error, stage: "continueTruncatedAnswer")
+        }
     }
 
     private func resumeSelectedRun(runID: UUID, modelID: UUID) async {

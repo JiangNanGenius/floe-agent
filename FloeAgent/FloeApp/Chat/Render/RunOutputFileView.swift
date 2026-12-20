@@ -187,6 +187,7 @@ struct RunOutputFileView: View {
         case share
         #if canImport(UIKit)
         case addToProject
+        case spaceBridge
         #endif
     }
 
@@ -195,6 +196,7 @@ struct RunOutputFileView: View {
             case preview, share, engineering, text
             #if canImport(UIKit)
             case addToProject
+            case spaceBridge
             #endif
         }
         let id = UUID()
@@ -288,6 +290,10 @@ struct RunOutputFileView: View {
                     startsSecurityScope: false))
             case .addToProject:
                 RunOutputProjectImportSheet(
+                    receipt: receipt, context: context,
+                    verifiedURL: item.url, artifactRoot: artifactRoot ?? hostArtifactRoot)
+            case .spaceBridge:
+                RunOutputSpaceBridgeSheet(
                     receipt: receipt, context: context,
                     verifiedURL: item.url, artifactRoot: artifactRoot ?? hostArtifactRoot)
             }
@@ -393,6 +399,45 @@ struct RunOutputFileView: View {
                         zh: "将 \(receipt.displayName) 加入当前项目")))
                     .accessibilityIdentifier("chat.runOutput.addToProject")
                 }
+                Menu {
+                    Button {
+                        activate(.spaceBridge)
+                    } label: {
+                        Label(ChatBilingualCatalog.localized(
+                            key: "chat.run_output_file_view.space.save",
+                            en: "Save to Space", zh: "保存到空间"),
+                            systemImage: "square.and.arrow.down")
+                    }
+                    .disabled(!canAddToProject)
+                    .accessibilityIdentifier("chat.runOutput.saveToSpace")
+                    Button {
+                        activate(.spaceBridge)
+                    } label: {
+                        Label(ChatBilingualCatalog.localized(
+                            key: "chat.run_output_file_view.space.openBound",
+                            en: "Open Bound Work in Space", zh: "在空间中打开关联作品"),
+                            systemImage: "square.stack.3d.up")
+                    }
+                    .accessibilityIdentifier("chat.runOutput.openBoundWork")
+                    Button {
+                        activate(.spaceBridge)
+                    } label: {
+                        Label(ChatBilingualCatalog.localized(
+                            key: "chat.run_output_file_view.space.returnToTask",
+                            en: "Return to Original Task", zh: "返回原任务"),
+                            systemImage: "arrow.uturn.backward")
+                    }
+                    .disabled(!canAddToProject)
+                    .accessibilityIdentifier("chat.runOutput.returnToTask")
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .frame(width: 44, height: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(ChatBilingualCatalog.localized(
+                    key: "chat.run_output_file_view.space_actions",
+                    en: "Space and task actions", zh: "空间与任务操作")))
+                .accessibilityIdentifier("chat.runOutput.spaceActions")
                 #endif
             }
             .font(.body)
@@ -469,6 +514,8 @@ struct RunOutputFileView: View {
         #if canImport(UIKit)
         case .addToProject:
             presentation = Presentation(url: url, kind: .addToProject)
+        case .spaceBridge:
+            presentation = Presentation(url: url, kind: .spaceBridge)
         #endif
         }
     }
@@ -796,6 +843,176 @@ private struct RunOutputProjectImportSheet: View {
                         "Couldn't add the file to the project. Try again.",
                         "无法将文件加入项目，请重试。")
         }
+    }
+}
+
+/// Bridges one freshly verified chat output to Space and its originating
+/// task. Environment objects are read lazily inside this sheet (same pattern
+/// as `RunOutputProjectImportSheet`) so bare card hosts still render the row
+/// without App-level injection. Every write/navigation re-checks durable
+/// ownership; no path or project id from model text is ever trusted.
+private struct RunOutputSpaceBridgeSheet: View {
+    let receipt: RunOutputFile
+    let context: RunOutputReceiptContext
+    let verifiedURL: URL
+    let artifactRoot: URL?
+
+    @EnvironmentObject private var environment: AppEnvironment
+    @EnvironmentObject private var router: AppRouter
+    @Environment(\.chatInlineContentScope) private var inlineScope
+    @Environment(\.dismiss) private var dismiss
+    @SceneStorage("floe.windowSceneIdentity") private var sceneID = UUID().uuidString
+
+    @State private var savedRecord: PersonalContentRecord?
+    @State private var boundWork: PersonalContentRecord?
+    @State private var canWrite = false
+    @State private var isLoading = true
+    @State private var isWorking = false
+    @State private var errorMessage: String?
+
+    private var taskID: UUID? {
+        context.conversationID ?? inlineScope?.conversationID ?? receipt.taskID
+    }
+
+    private func copy(_ suffix: String, _ en: String, _ zh: String) -> String {
+        ChatBilingualCatalog.localized(
+            key: "chat.run_output_file_view.space.\(suffix)", en: en, zh: zh)
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    LabeledContent(copy("file", "File", "文件")) {
+                        Text(receipt.displayName).lineLimit(2).multilineTextAlignment(.trailing)
+                    }
+                }
+                if isLoading {
+                    Section { ProgressView(copy("loading", "Checking links…", "正在检查关联…")) }
+                } else {
+                    Section {
+                        Button {
+                            Task { await saveToSpace() }
+                        } label: {
+                            Label(copy("save", "Save to Space", "保存到空间"),
+                                  systemImage: "square.and.arrow.down")
+                        }
+                        .disabled(!canWrite || isWorking)
+                        .accessibilityIdentifier("chat.runOutput.spaceBridge.save")
+                        if let savedRecord {
+                            Button {
+                                openInSpace(savedRecord)
+                            } label: {
+                                Label(copy("savedOpen", "Saved in Space. Open now", "已保存到空间，点按打开"),
+                                      systemImage: "checkmark.circle.fill")
+                                    .foregroundStyle(FloeTheme.success)
+                            }
+                            .accessibilityIdentifier("chat.runOutput.spaceBridge.openSaved")
+                        }
+                    } footer: {
+                        if !canWrite {
+                            Text(copy("temporary", "Temporary chats can't save files to Space.", "临时会话无法将文件保存到空间。"))
+                        }
+                    }
+                    Section {
+                        Button {
+                            if let boundWork { openInSpace(boundWork) }
+                        } label: {
+                            Label(boundWork.map { copy("openBoundNamed", "Open \($0.title)", "打开 \($0.title)") }
+                                  ?? copy("noBound", "No bound Space work", "未关联空间作品"),
+                                  systemImage: "square.stack.3d.up")
+                        }
+                        .disabled(boundWork == nil || isWorking)
+                        .accessibilityIdentifier("chat.runOutput.spaceBridge.openBound")
+                        Button {
+                            Task { await returnToTask() }
+                        } label: {
+                            Label(copy("return", "Return to Original Task", "返回原任务"),
+                                  systemImage: "arrow.uturn.backward")
+                        }
+                        .disabled(!canWrite || isWorking)
+                        .accessibilityIdentifier("chat.runOutput.spaceBridge.return")
+                    }
+                }
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage).font(.footnote).foregroundStyle(FloeTheme.destructive)
+                    }
+                }
+            }
+            .navigationTitle(copy("title", "Space & Original Task", "空间与原任务"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("action.done") { dismiss() }
+                        .disabled(isWorking)
+                        .frame(minHeight: FloeTheme.minimumTarget)
+                }
+            }
+        }
+        .interactiveDismissDisabled(isWorking)
+        .task { await prepare() }
+    }
+
+    @MainActor
+    private func prepare() async {
+        isLoading = true
+        defer { isLoading = false }
+        let writable = inlineScope?.isTemporary != true && taskID != nil
+        canWrite = writable
+        guard writable, let taskID,
+              let authority = try? environment.studioCoordinator.access.get() else { return }
+        var boundID = try? await authority.assistantProject(conversationID: taskID)
+        if boundID == nil, let granted = try? await authority.projectIDs(conversationID: taskID),
+           granted.count == 1 {
+            boundID = granted.first
+        }
+        if let boundID,
+           (try? await authority.canAccess(conversationID: taskID, projectID: boundID, editing: false)) == true,
+           let value = try? await PersonalContentService.shared.library().resolve(boundID) {
+            boundWork = value.record
+        }
+    }
+
+    @MainActor
+    private func saveToSpace() async {
+        guard !isWorking, canWrite else { return }
+        isWorking = true
+        errorMessage = nil
+        defer { isWorking = false }
+        do {
+            savedRecord = try await SpaceResultBridge.importVerifiedOutputToSpace(
+                receipt, context: context,
+                conversations: environment.conversationStore, runs: environment.runStore,
+                artifactRoot: artifactRoot)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func returnToTask() async {
+        guard !isWorking, canWrite, let taskID else { return }
+        isWorking = true
+        errorMessage = nil
+        defer { isWorking = false }
+        do {
+            guard let conversation = try await environment.conversationStore.conversation(id: taskID),
+                  conversation.purpose != .temporary,
+                  try await environment.runStore.run(id: receipt.runID)?.conversationID == taskID else {
+                throw FloeError.unauthorized
+            }
+            router.openConversation(taskID, runID: receipt.runID)
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func openInSpace(_ record: PersonalContentRecord) {
+        environment.studioOpenRequest = StudioOpenRequest(record: record, sceneID: sceneID)
+        router.openMore(.notes)
+        dismiss()
     }
 }
 #endif

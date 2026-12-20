@@ -207,7 +207,7 @@ struct IDESidebarDrawer<Content: View>: View {
                     .accessibilityLabel(IDELanguageRunText.t("关闭侧边栏", "Close sidebar"))
                     .transition(reduceMotion ? .identity : .opacity)
                 content(mode)
-                    .frame(width: 320)
+                    .frame(maxWidth: 320)
                     .frame(maxHeight: .infinity)
                     .background(FloeTheme.readingSurface)
                     .transition(FloeTheme.panelTransition(from: .leading, reduceMotion: reduceMotion))

@@ -42,7 +42,7 @@ struct Studio435DeliveryTests {
             try? await app.conversationStore.deleteConversation(id: owner)
             try? RunOutputCleanupQueue.removeOwnedSnapshots(for: .init(conversationID: owner, runIDs: [runID]))
             _ = try? await library.softDelete(library.resolve(project).record)
-            if let root = try? StudioDeliveryBatch.root(project) { try? FileManager.default.removeItem(at: root) }
+            try? StudioDeliveryBatch.purge(project)
         }
         func invoke(_ name: String, _ params: Object = [:], granted: Bool = true) async throws -> Object {
             var context = ToolContext(runID: runID, toolCallID: UUID().uuidString, allowedToolNames: StudioCoordinator.names,

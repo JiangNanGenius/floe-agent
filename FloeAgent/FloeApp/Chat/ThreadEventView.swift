@@ -27,6 +27,10 @@ struct ThreadEventView: View {
     var hasError: Bool = false
     /// Retry entry point forwarded to ErrorEventView.
     var onRetry: (() -> Void)? = nil
+    /// One-tap answer continuation when this run's terminal event proves a
+    /// provider length-limit truncation.
+    var onContinueAnswer: (() -> Void)? = nil
+    var isContinuingAnswer: Bool = false
     /// Approval result/reason associated with this tool call ID.
     var approvalSummary: String? = nil
     /// Derived by the owning step group from the live run and matching
@@ -295,7 +299,12 @@ struct ThreadEventView: View {
             }
 
         case .notice:
-            NoticeEventView(machineMessage: payload["message"] ?? "", payload: payload)
+            NoticeEventView(
+                machineMessage: payload["message"] ?? "",
+                payload: payload,
+                onContinueAnswer: onContinueAnswer,
+                isContinuingAnswer: isContinuingAnswer
+            )
 
         case .terminal, .file, .checkpoint:
             foldableBody(
@@ -760,6 +769,8 @@ private struct BoundedDelegateSummary: View {
 private struct NoticeEventView: View {
     let machineMessage: String
     let payload: [String: String]
+    var onContinueAnswer: (() -> Void)? = nil
+    var isContinuingAnswer: Bool = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -775,6 +786,24 @@ private struct NoticeEventView: View {
                     .foregroundStyle(.primary)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                if machineMessage == "outputTruncated", let onContinueAnswer {
+                    Button(action: onContinueAnswer) {
+                        HStack(spacing: 5) {
+                            if isContinuingAnswer {
+                                ProgressView().controlSize(.small)
+                            }
+                            Label(FloeL10n.bilingual(chinese: "继续回答", english: "Continue answer"),
+                                  systemImage: "text.badge.plus")
+                                .font(FloeTheme.Typography.metadata.weight(.semibold))
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .tint(FloeTheme.primary)
+                    .disabled(isContinuingAnswer)
+                    .accessibilityLabel(FloeL10n.bilingual(chinese: "继续回答", english: "Continue answer"))
+                    .accessibilityIdentifier("thread.notice.continue_answer")
+                }
             }
         }
         .padding(10)
@@ -783,7 +812,7 @@ private struct NoticeEventView: View {
             FloeTheme.pending.opacity(0.10),
             in: RoundedRectangle(cornerRadius: 10)
         )
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
     }
 
     private var titleKey: LocalizedStringKey {

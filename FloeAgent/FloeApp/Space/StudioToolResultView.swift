@@ -22,7 +22,12 @@ struct StudioToolResultView: View {
     @State private var busy = false
     @State private var delivery: StudioDelivery.Outcome?
     @State private var exported: URL?
+    @State private var focusedEdit: FocusedEdit?
 
+    private struct FocusedEdit: Identifiable {
+        let id = UUID()
+        let focus: StudioChangeFocus
+    }
     private struct Route: Identifiable {
         let id = UUID()
         var work: PersonalContentRecord?
@@ -36,6 +41,8 @@ struct StudioToolResultView: View {
         let projectID: UUID?
         let title: String?
         let area: StudioDeliveryArea?
+        let revision: String?
+        let findings: [StudioDeliveryFinding]?
         let batchID: UUID?
         let draft: Bool?
         let totalFindings: Int?
@@ -96,6 +103,29 @@ struct StudioToolResultView: View {
                         StudioDeliveryPanel(record: work, initialArea: result.area, batchID: result.batchID)
                     }
                 }
+                if let work, let review = deliveryReview(for: work) {
+                    let ordered = review.findings.sorted { ($0.severity == .blocker ? 0 : 1) < ($1.severity == .blocker ? 0 : 1) }
+                    ForEach(Array(ordered.prefix(3).enumerated()), id: \.offset) { entry in
+                        let issue = entry.element
+                        HStack(alignment: .top, spacing: 6) {
+                            Image(systemName: issue.severity == .blocker ? "exclamationmark.octagon" : "exclamationmark.triangle")
+                                .foregroundStyle(issue.severity == .blocker ? Color.red : Color.orange)
+                                .font(.caption)
+                            Text(t(issue.zh, issue.en)).font(.caption).lineLimit(2)
+                            Spacer(minLength: 4)
+                            if let focus = StudioChangeFocus.delivery(issue: issue, review: review) {
+                                Button(t("定位", "Locate")) { focusedEdit = FocusedEdit(focus: focus) }
+                                    .font(.caption).buttonStyle(.borderless)
+                                    .accessibilityIdentifier("studio.result.locateIssue")
+                            }
+                        }
+                    }
+                    if review.findings.count > 3 {
+                        Button(t("查看全部 \(review.findings.count) 项问题", "Review all \(review.findings.count) issues")) {
+                            showingDelivery = true
+                        }.font(.caption).buttonStyle(.borderless)
+                    }
+                }
                 if let error { Text(error).font(.caption).foregroundStyle(.secondary) }
             }
             .font(.subheadline)
@@ -114,7 +144,22 @@ struct StudioToolResultView: View {
                     StudioProjectShare(url: file)
                 }
             }
+            .fullScreenCover(item: $focusedEdit, onDismiss: {
+                Task { delivery = await environment.studioDelivery.flush(id); await load(id) }
+            }) { item in
+                if let work {
+                    PersonalContentEditor(record: work, changeFocus: item.focus)
+                        .interactiveDismissDisabled()
+                }
+            }
         }
+    }
+
+    private func deliveryReview(for work: PersonalContentRecord) -> StudioDeliveryReview? {
+        guard let result, let area = result.area, let findings = result.findings, !findings.isEmpty,
+              StudioDeliveryArea.choices(work.kind).contains(area) else { return nil }
+        let request = StudioDeliveryRequest(projectID: work.id, area: area)
+        return StudioDeliveryReview(request: request, revision: result.revision ?? "", findings: findings)
     }
 
     private func load(_ id: UUID) async {

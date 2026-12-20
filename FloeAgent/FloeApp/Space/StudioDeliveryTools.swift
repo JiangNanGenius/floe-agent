@@ -23,11 +23,11 @@ enum RepairDelivery: StudioDeliveryCommand {
 }
 enum ExportDelivery: StudioDeliveryCommand {
     static let operation = StudioDeliveryOperation.deliver
-    static let description = "Use studio.review revision. Automatically repair eligible issues, recheck, then create a new verified ZIP, PDF and individual files. Blockers prevent final delivery. Use draft=true for clearly labeled readable drafts. Never overwrite a user file or send to a device."
+    static let description = "Use studio.review revision. Automatically repair eligible issues, recheck, then create a verified ZIP, PDF, individual files and a restorable project snapshot in persistent storage. Blockers prevent final delivery. Use draft=true for clearly labeled readable drafts. Never overwrite a user file or send to a device."
 }
 enum DeliveryStatus: StudioDeliveryCommand {
     static let operation = StudioDeliveryOperation.status
-    static let description = "Look up an existing delivery by projectID and batchID. Verify the ZIP and compare the source revision. Do not repeat a successful delivery."
+    static let description = "Look up an existing delivery by projectID and batchID: re-verify the ZIP, report, files and restorable snapshot and compare the source revision. Omit batchID (optionally with area) to list recent delivery versions and whether each has a restorable snapshot. Do not repeat a successful delivery."
 }
 
 nonisolated struct StudioDeliveryArguments: Decodable, Sendable {
@@ -49,7 +49,7 @@ struct StudioDeliveryTool<Command: StudioDeliveryCommand>: AgentTool {
     static var riskLabels: Set<RiskLabel> { isSideEffecting ? [.persistsPersonalData] : [] }
     static var parametersJSON: String {
         if Command.operation == .status {
-            return #"{"type":"object","properties":{"projectID":{"type":"string","format":"uuid"},"batchID":{"type":"string","format":"uuid"}},"required":["projectID","batchID"],"additionalProperties":false}"#
+            return #"{"type":"object","properties":{"projectID":{"type":"string","format":"uuid"},"batchID":{"type":"string","format":"uuid"},"area":{"type":"string","enum":["cad","cam","print","pcb"]}},"required":["projectID"],"additionalProperties":false}"#
         }
         var fields = #""projectID":{"type":"string","format":"uuid"},"area":{"type":"string","enum":["cad","cam","print","pcb"]},"boardID":{"type":"string","format":"uuid"},"variant":{"type":"string","maxLength":128}"#
         if isSideEffecting { fields += #","expectedRevision":{"type":"string","pattern":"^[0-9a-f]{64}$"}"# }
@@ -61,9 +61,16 @@ struct StudioDeliveryTool<Command: StudioDeliveryCommand>: AgentTool {
     let coordinator: StudioCoordinator
     func validate(_ args: Arguments) throws {
         let op = Command.operation
-        guard (args.batchID != nil) == (op == .status), (args.area == nil) == (op == .status),
-              op == .deliver || args.draft == nil, args.area == .pcb || (args.boardID == nil && args.variant == nil),
-              (args.variant?.utf8.count ?? 0) <= 128,
+        guard (args.variant?.utf8.count ?? 0) <= 128 else { throw PersonalContentError.invalidProject }
+        if op == .status {
+            guard args.boardID == nil, args.variant == nil, args.expectedRevision == nil, args.draft == nil else {
+                throw PersonalContentError.invalidProject
+            }
+            return
+        }
+        guard args.batchID == nil, args.area != nil,
+              op == .deliver || args.draft == nil,
+              args.area == .pcb || (args.boardID == nil && args.variant == nil),
               op.writes ? args.expectedRevision?.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil : args.expectedRevision == nil
         else { throw PersonalContentError.invalidProject }
     }
@@ -98,9 +105,15 @@ extension StudioCoordinator {
         case .repair: action = .repair; prior = nil
         case .deliver: action = .deliver(draft: args.draft ?? false); prior = nil
         case .status:
-            guard let batch = args.batchID else { throw PersonalContentError.invalidProject }
-            prior = try await personalPreviewOffMain { try StudioDeliveryBatch.load(id, id: batch) }
-            action = .review
+            if let batchID = args.batchID {
+                let loaded = try await personalPreviewOffMain { try StudioDeliveryBatch.load(id, id: batchID) }
+                try await loaded.verifyAll()
+                prior = loaded
+                action = .review
+            } else {
+                return try await deliveryHistory(id: id, record: value.record, directory: value.url,
+                                                 area: args.area, context: context, fence: fence)
+            }
         }
         guard let area = prior?.review.request.area ?? args.area else { throw PersonalContentError.invalidProject }
         let request = prior?.review.request ?? StudioDeliveryRequest(projectID: id, area: area, boardID: args.boardID, variant: args.variant)
@@ -127,7 +140,7 @@ extension StudioCoordinator {
         if let batch, let zip = batch.members.first(where: { $0.kind == .archive }) {
             let file = try await personalPreviewOffMain { try batch.verified(zip) }
             if operation == .status {
-                try await StudioDeliveryPackage.verify(file)
+                try await batch.verifyAll()
             } else if zip.bytes <= RunOutputCaps.standard.perFileBytes {
                 publication = try await StudioResultPublication.publish(file: file, projectRoot: file.deletingLastPathComponent(),
                     action: "deliver", context: context, validateSource: fence)
@@ -144,18 +157,69 @@ extension StudioCoordinator {
             let repairs: [String]
             let batchID: UUID?
             let draft: Bool?
+            let pinned: Bool?
             let sourceChanged: Bool?
             let fileCount: Int?
+            let hasSnapshot: Bool?
+            let snapshotIncludesUnsaved: Bool?
+            let snapshotIssue: String?
             let zipAttached: Bool
             let delivery: StudioDelivery.Outcome?
         }
         let delivery = operation.writes ? await environment?.studioDelivery.flush(id) : nil
         var output = try StudioToolOutput.make(Summary(projectID: id, area: area, revision: review.revision, blocked: review.blocked,
             findings: Array(review.findings.prefix(12)), totalFindings: review.findings.count, repairs: review.repairs,
-            batchID: batch?.id, draft: batch?.draft, sourceChanged: batch.map { $0.review.revision != review.revision },
-            fileCount: batch?.members.count, zipAttached: publication != nil, delivery: delivery))
+            batchID: batch?.id, draft: batch?.draft, pinned: batch?.pinned,
+            sourceChanged: batch.map { $0.review.revision != review.revision },
+            fileCount: batch?.members.count, hasSnapshot: batch.map { $0.snapshot != nil },
+            snapshotIncludesUnsaved: batch?.snapshot?.includesUnsaved, snapshotIssue: batch?.snapshotIssue,
+            zipAttached: publication != nil, delivery: delivery))
         if let publication { output.outputFiles = [publication.file] }
         return output
+    }
+
+    private func deliveryHistory(id: UUID, record: PersonalContentRecord, directory: URL,
+                                 area: StudioDeliveryArea?, context: ToolContext,
+                                 fence: @escaping StudioDeliveryCenter.Fence) async throws -> ToolExecutionOutput {
+        let choices = StudioDeliveryArea.choices(record.kind)
+        let selected = area.flatMap { choices.contains($0) ? $0 : nil } ?? choices.first
+        guard let selected else { throw PersonalContentError.invalidProject }
+        let saved = try await personalPreviewOffMain { try StudioDeliveryBatch.history(id, area: selected) }
+        let current = try await StudioDeliveryCenter.shared.perform(
+            .review, request: StudioDeliveryRequest(projectID: id, area: selected),
+            expected: nil, record: record, directory: directory, fence: fence)
+        try await fence()
+        struct VersionEntry: Encodable {
+            let batchID: UUID
+            let date: Date
+            let draft: Bool
+            let pinned: Bool
+            let revision: String
+            let blocked: Bool
+            let findings: Int
+            let fileCount: Int
+            let hasArchive: Bool
+            let hasSnapshot: Bool
+            let snapshotIssue: String?
+            let matchesCurrentRevision: Bool
+        }
+        struct HistorySummary: Encodable {
+            let projectID: UUID
+            let area: StudioDeliveryArea
+            let currentRevision: String
+            let totalVersions: Int
+            let versions: [VersionEntry]
+        }
+        let entries = saved.prefix(12).map { batch in
+            VersionEntry(batchID: batch.id, date: batch.date, draft: batch.draft, pinned: batch.pinned,
+                         revision: batch.review.revision, blocked: batch.review.blocked,
+                         findings: batch.review.findings.count, fileCount: batch.members.count,
+                         hasArchive: batch.members.contains(where: { $0.kind == .archive }),
+                         hasSnapshot: batch.snapshot != nil, snapshotIssue: batch.snapshotIssue,
+                         matchesCurrentRevision: batch.review.revision == current.review.revision)
+        }
+        return try StudioToolOutput.make(HistorySummary(projectID: id, area: selected,
+            currentRevision: current.review.revision, totalVersions: saved.count, versions: Array(entries)))
     }
 }
 #endif

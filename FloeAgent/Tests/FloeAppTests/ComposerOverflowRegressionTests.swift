@@ -70,33 +70,66 @@ struct ComposerOverflowRegressionTests {
                         FloeThreadComposerChip(title: Text(verbatim: label), systemImage: "folder")
                     }
                 }
-                ComposerBalanceButton(provider: provider, center: FloeAgentApp.liveEnvironment.conversationCenter)
+                ComposerBalanceButton(provider: provider, center: FloeAgentApp.liveEnvironment.conversationCenter, expandedAccount: .constant(nil))
             }.environment(\.dynamicTypeSize, .large).environment(\.colorScheme, .dark)
             let host = UIHostingController(rootView: controls)
-            let size = host.sizeThatFits(in: CGSize(width: 592, height: 180))
-            #expect(size.width <= 592)
-            #expect(size.height <= 88)
-            if title == "k3.1-pro" { #expect(size.height == 44) }
+            for width: CGFloat in [280, 320, 382, 470, 592, 867] {
+                let size = host.sizeThatFits(in: CGSize(width: width, height: 180))
+                #expect(size.width <= width)
+                #expect(size.height == 44)
+            }
         }
     }
 
-    @Test func contextRowFitsWholeMenusWithAndWithoutAccount() {
-        for width: CGFloat in [592, 470, 320, 280] {
-            for model: CGFloat in [88, 220] {
-                for account: CGFloat in [0, 44, 120] {
-                    let sizes = [model, 65, 78, 64, 79, 92, account].map { CGSize(width: $0, height: 44) }
-                    let frames = ComposerContextLayout.frames(sizes, width: width, accountIndex: 6).filter { !$0.isEmpty }
-                    #expect(frames[1].minX - frames[0].maxX == 4 || frames[1].minX == 0)
-                    #expect(frames.allSatisfy { $0.maxX <= width })
-                    #expect(frames.prefix(6).map(\.width) == sizes.prefix(6).map(\.width))
-                    if account > 0 { #expect(frames.last?.width == account || frames.last?.width == 44) }
-                    for (a, b) in zip(frames, frames.dropFirst()) {
-                        #expect(b.minY >= a.maxY || b.minX == a.maxX + 4)
-                    }
-                    if width == 592 && model == 88 { #expect(frames.last?.maxY == 44) }
-                }
+    @Test func contextRowScrollsToFullBalanceWithoutWrapping() async throws {
+        let row = ComposerContextLayout {
+            ForEach(0..<6) { number in
+                Text(verbatim: String(number)).frame(width: 90, height: 44)
             }
+            Text(verbatim: "¥128.60").frame(width: 125, height: 44)
         }
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let window = UIWindow(windowScene: scene)
+        let previous = scene.windows.first { $0.isKeyWindow }
+        defer { window.isHidden = true; previous?.makeKey() }
+        func scroll(in view: UIView) -> UIScrollView? {
+            if let scroll = view as? UIScrollView { return scroll }
+            for child in view.subviews {
+                if let found = scroll(in: child) { return found }
+            }
+            return nil
+        }
+        for width: CGFloat in [280, 320, 382, 470, 592, 867] {
+            let host = UIHostingController(rootView: row.frame(width: width))
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            let deadline = Date().addingTimeInterval(3)
+            while Date() < deadline {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                if let view = scroll(in: host.view), view.contentSize.width > 0 { break }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            let viewport = try #require(scroll(in: host.view))
+            #expect(abs(viewport.bounds.width - width) < 1)
+            #expect(viewport.contentSize.height <= 44)
+            #expect(viewport.contentSize.width >= 6 * 94 + 125)
+            let end = max(0, viewport.contentSize.width - viewport.bounds.width)
+            #expect((end > 0) == (width < 689))
+            viewport.setContentOffset(CGPoint(x: end, y: 0), animated: false)
+            #expect(viewport.bounds.maxX >= viewport.contentSize.width - 1)
+            viewport.setContentOffset(.zero, animated: false)
+        }
+    }
+
+    @Test func shortcutsExcludeRemovedModelsAndDeduplicate() {
+        let suite = UUID().uuidString
+        let store = UserDefaults(suiteName: suite)!
+        defer { store.removePersistentDomain(forName: suite) }
+        let a = UUID(), b = UUID(), c = UUID()
+        for id in [a, a, b, c] { ComposerModelUsage.record(id, defaults: store) }
+        #expect(ComposerModelUsage.shortcuts(eligible: [a,b], defaults: store) == [a,b])
     }
 
     @Test func compactComposerControlsSizeToTheirLabel() {

@@ -110,41 +110,186 @@ extension ProviderBalanceStore {
 }
 
 #if canImport(UIKit) && !FLOE_UNIFIED_MAC
-/// Keep the balance observation local so updates never rebuild the text editor.
+struct ComposerBalanceSummary: Equatable {
+    let text: String
+    let symbol: String
+    let warning: Bool
+
+    init(entry: ProviderBalanceStore.Entry, provider: ProviderProfile, hidden: Bool, enabled: Bool) {
+        let valid = entry.items.filter { ($0.resetAt ?? .distantFuture) > Date() }
+        let candidates = valid.isEmpty ? entry.items : valid
+        let ordered = candidates.sorted { ($0.fraction ?? 2) < ($1.fraction ?? 2) }
+        let low = ordered.first { item in
+            guard !entry.stale, !item.unlimited, let left = item.remaining else { return false }
+            if let threshold = balanceThreshold(provider: provider, unit: item.unit) { return left < threshold }
+            return left <= 0 || (item.fraction ?? 1) < 0.2
+        }
+        let item = low ?? ordered.first(where: { $0.remaining != nil }) ?? ordered.first
+        warning = !hidden && (low != nil || entry.issue != nil)
+        if entry.busy { symbol = "arrow.triangle.2.circlepath" }
+        else if warning { symbol = "exclamationmark.circle" }
+        else if entry.stale && item != nil { symbol = "clock" }
+        else { symbol = "creditcard" }
+        if !enabled { text = bt("余额", "Balance") }
+        else if hidden { text = "••••" }
+        else if let item {
+            let prefix = entry.stale ? bt("上次 ", "Last ") : ""
+            if item.unlimited { text = prefix + item.headline }
+            else if let amount = item.remaining, ["CNY", "USD"].contains(item.unit) {
+                let formatted = amount.formatted(.number.precision(.fractionLength(2...6)))
+                let number = amount != 0 && abs(amount) < Decimal(sign: .plus, exponent: -6, significand: 1)
+                    ? NSDecimalNumber(decimal: amount).stringValue : formatted
+                text = prefix + (item.unit == "CNY" ? "¥" : "$") + number
+            } else if item.unit == "count", let fraction = item.fraction {
+                text = prefix + (fraction > 0 && fraction < 0.0001 ? "<0.01%" :
+                    fraction.formatted(.percent.precision(.fractionLength(0...2))))
+            } else { text = prefix + item.headline }
+        } else if entry.issue != nil { text = bt("查询失败", "Check failed") }
+        else { text = entry.busy ? bt("查询中", "Checking") : bt("余额", "Balance") }
+    }
+}
+
+#if DEBUG
+/// No credentials or application preferences are touched by the narrow-width UI fixture.
+@MainActor
+enum ComposerBalanceFixture {
+    static var active: Bool {
+        ComposerDraftStore.isHomeComposerUITestEnabled &&
+            ProcessInfo.processInfo.arguments.contains("--ui-test-balance-row")
+    }
+    static let profile = ProviderProfile(kind: .custom, wireProtocol: .openAIChatCompletions,
+                                         baseURL: URL(string: "https://balance.invalid/v1")!)
+    static let store: ProviderBalanceStore = {
+        let defaults = UserDefaults(suiteName: "org.floeagent.uitests.balance")!
+        let result = ProviderBalanceStore(defaults: defaults, read: { _ in Data("fixture".utf8) },
+            request: { _, _, _ in [.init(label: "CNY", unit: "CNY", remaining: Decimal(12860) / 100)] })
+        result.set(.deepSeek, for: profile)
+        return result
+    }()
+}
+#endif
+
+private extension ProviderBalanceStore {
+    static var composerStore: ProviderBalanceStore {
+        #if DEBUG
+        if ComposerBalanceFixture.active { return ComposerBalanceFixture.store }
+        #endif
+        return .shared
+    }
+}
+
 struct ComposerBalanceButton: View {
     let provider: ProviderProfile
     @ObservedObject var center: ConversationCenter
-    @ObservedObject private var store = ProviderBalanceStore.shared
+    @Binding var expandedAccount: UUID?
+    @ObservedObject private var store = ProviderBalanceStore.composerStore
+
+    var body: some View {
+        let enabled = store.method(provider) != nil
+        TimelineView(.periodic(from: .now, by: 30)) { _ in
+            let entry = store.entries[provider.id] ?? .init()
+            let badge = ComposerBalanceSummary(entry: entry, provider: provider, hidden: store.hidden, enabled: enabled)
+            Button {
+                expandedAccount = expandedAccount == provider.id ? nil : provider.id
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: badge.symbol)
+                        .symbolEffect(.rotate, isActive: entry.busy)
+                    Text(verbatim: badge.text).monospacedDigit().lineLimit(1).privacySensitive()
+                }
+                .font(FloeTheme.Typography.metadata)
+                .foregroundStyle(badge.warning ? Color.orange : Color.secondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(FloeTheme.groupedSurface, in: Capsule())
+                .fixedSize()
+                .frame(minWidth: FloeTheme.minimumTarget, minHeight: FloeTheme.minimumTarget)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("composer.balance")
+            .accessibilityLabel(Text(bt("余额与额度", "Balances & limits") + " · " + (provider.displayName ?? provider.baseURL.host ?? "")))
+            .accessibilityValue(Text(verbatim: [badge.text, entry.busy ? bt("刷新中", "Refreshing") :
+                entry.issue?.title ?? (badge.warning ? bt("余额较低", "Low balance") : "")].joined(separator: " ")))
+        }
+        .modifier(BalanceWatch(providers: enabled ? [provider] : [], store: store))
+    }
+}
+
+struct ComposerBalanceDetails: View {
+    let provider: ProviderProfile
+    @ObservedObject var center: ConversationCenter
+    let close: () -> Void
+    @ObservedObject private var store = ProviderBalanceStore.composerStore
     @State private var showing = false
 
     var body: some View {
         let enabled = store.method(provider) != nil
-        Button { showing = true } label: {
-            ViewThatFits(in: .horizontal) {
-                if enabled, let amount = store.summary(provider, compact: true) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "creditcard")
-                        Text(verbatim: amount).monospacedDigit().lineLimit(1)
-                            .privacySensitive()
+        let entry = store.entries[provider.id] ?? .init()
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 0) {
+                Text(verbatim: provider.displayName ?? provider.baseURL.host ?? provider.kind.rawValue)
+                    .font(.subheadline.bold()).lineLimit(1)
+                Spacer(minLength: 4)
+                if enabled {
+                    TimelineView(.periodic(from: .now, by: 1)) { tick in
+                        let wait = max(entry.next, entry.last.addingTimeInterval(30)).timeIntervalSince(tick.date)
+                        Button {
+                            Task { await store.refresh(provider, manual: true) }
+                        } label: {
+                            Group {
+                                if entry.busy { ProgressView().controlSize(.small) }
+                                else if wait > 0 { Text(verbatim: "\(Int(ceil(wait)))s").monospacedDigit() }
+                                else { Image(systemName: "arrow.clockwise") }
+                            }.frame(minWidth: 44, minHeight: 44)
+                        }
+                        .disabled(entry.busy || wait > 0)
+                        .accessibilityLabel(bt("刷新余额", "Refresh balance"))
+                        .accessibilityIdentifier("composer.balance.refresh")
                     }
-                    .fixedSize(horizontal: true, vertical: false)
                 }
-                Image(systemName: "creditcard")
+                Button(enabled ? bt("管理", "Manage") : bt("设置查询", "Configure")) { showing = true }
+                    .frame(minHeight: 44)
+                Button(action: close) {
+                    Image(systemName: "xmark").frame(width: 44, height: 44)
+                }.accessibilityLabel(bt("收起", "Collapse"))
+                    .accessibilityIdentifier("composer.balance.close")
             }
-            .frame(maxWidth: 104)
-            .font(FloeTheme.Typography.metadata)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(FloeTheme.groupedSurface, in: Capsule())
-            .frame(minWidth: FloeTheme.minimumTarget, minHeight: FloeTheme.minimumTarget)
-            .contentShape(Rectangle())
+            if enabled {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let issue = entry.issue { Text(issue.title).foregroundStyle(.orange) }
+                        else if ComposerBalanceSummary(entry: entry, provider: provider, hidden: store.hidden, enabled: enabled).warning {
+                            Label(bt("余额较低，可从模型菜单切换账户", "Balance low. Switch accounts in the model menu."),
+                                  systemImage: "exclamationmark.circle").foregroundStyle(.orange)
+                        }
+                        if entry.items.isEmpty && entry.issue == nil {
+                            Text(bt("正在查询余额…", "Checking balance…"))
+                        }
+                        ForEach(Array(entry.items.enumerated()), id: \.offset) { _, item in
+                            LabeledContent(item.label, value: store.hidden ? "••••" : item.headline)
+                            if let date = item.resetAt {
+                                LabeledContent(bt("重置", "Resets"), value: date.formatted(date: .abbreviated, time: .shortened))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        if let date = entry.observed {
+                            LabeledContent(entry.stale ? bt("上次成功", "Last successful") : bt("更新于", "Updated"),
+                                           value: date.formatted(date: .abbreviated, time: .shortened))
+                                .foregroundStyle(.secondary)
+                        }
+                    }.privacySensitive()
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: 122)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            Divider()
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(.secondary)
-        .accessibilityIdentifier("composer.balance")
-        .accessibilityLabel(Text(bt("余额与额度", "Balances & limits") + " · " + (provider.displayName ?? provider.baseURL.host ?? "")))
-        .accessibilityValue(Text(verbatim: store.summary(provider) ?? bt("设置查询", "Configure")))
-        .modifier(BalanceWatch(providers: enabled ? [provider] : [], store: store))
+        .font(.caption)
+        .padding(.horizontal, 12)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("composer.balance.details")
         .sheet(isPresented: $showing) {
             NavigationStack {
                 BalanceDetail(provider: provider)
@@ -478,9 +623,23 @@ struct BalanceDetail: View {
 }
 
 private func balanceThreshold(provider: ProviderProfile, unit: String) -> Decimal? {
-    guard let saved = UserDefaults.standard.string(forKey: "balance.threshold.\(provider.id).\(unit)"),
-          let number = Decimal(string: saved, locale: .current), number > 0 else { return nil }
-    return number
+    guard let saved = UserDefaults.standard.string(forKey: "balance.threshold.\(provider.id).\(unit)") else { return nil }
+    return BalanceThresholdInput.value(saved)
+}
+
+enum BalanceThresholdInput {
+    /// A decimal pad never supplies grouping separators. Reject mixed separators
+    /// and partial parses instead of silently turning "0,50" into zero.
+    static func value(_ input: String) -> Decimal? {
+        let normalized = input.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ",", with: ".")
+            .replacingOccurrences(of: "٫", with: ".")
+        guard normalized.split(separator: ".", omittingEmptySubsequences: false).count <= 2,
+              normalized.allSatisfy({ $0 == "." || $0.isWholeNumber }),
+              let amount = Decimal(string: normalized, locale: Locale(identifier: "en_US_POSIX")),
+              amount > 0 else { return nil }
+        return amount
+    }
 }
 
 private struct BalanceThreshold: View {
@@ -500,6 +659,9 @@ private struct BalanceThreshold: View {
                     .frame(maxWidth: 140)
                     #endif
                 .accessibilityLabel(bt("低余额提醒", "Low balance") + " " + unit)
+            if !threshold.isEmpty && BalanceThresholdInput.value(threshold) == nil {
+                Text(bt("请输入正数", "Enter a positive amount")).font(.caption).foregroundStyle(.orange)
+            }
         }
     }
 }

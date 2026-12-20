@@ -168,16 +168,26 @@ private struct ElectronicsFocusNotice: Identifiable, Equatable {
         switch Self.resolveStudioFocus(changeFocus, projectID: session.id, in: session.workbench.project) {
         case .focus(let request):
             session.workbench.requestFocus(request)
-            focusNotice = ElectronicsFocusNotice(text: changeFocus.summaryText, isDeletion: false)
+            focusNotice = ElectronicsFocusNotice(text: Self.bannerText(for: changeFocus, partial: false), isDeletion: false)
         case .deleted:
             focusNotice = ElectronicsFocusNotice(
                 text: StudioChangeFocus.deletedRefreshText(chinese: IDELanguageRunText.isChinese),
                 isDeletion: true)
         case .summaryOnly:
-            focusNotice = ElectronicsFocusNotice(text: changeFocus.summaryText, isDeletion: false)
+            focusNotice = ElectronicsFocusNotice(text: Self.bannerText(for: changeFocus, partial: true), isDeletion: false)
         case .mismatch:
             focusNotice = nil
         }
+    }
+
+    private static func bannerText(for focus: StudioChangeFocus, partial: Bool) -> String {
+        let chinese = IDELanguageRunText.isChinese
+        guard let hint = focus.hint else { return focus.summaryText(chinese: chinese) }
+        let base = hint.text(chinese: chinese)
+        guard partial, let target = focus.targets.first else { return base }
+        let name = target.title.map { "「\($0)」" } ?? ""
+        let nameEN = target.title.map { " \"\($0)\"" } ?? ""
+        return base + (chinese ? "\n已打开工程，请在编辑器中查看\(name)。" : "\nProject opened; review\(nameEN) in the editor.")
     }
 
     private func refreshFocus() {
@@ -229,8 +239,22 @@ private struct ElectronicsFocusNotice: Identifiable, Equatable {
             return viewBounds(points: points, minimumHalfExtent: 5)
         }
 
+        let boardRoles: Set<StudioChangeFocus.ObjectRole> = [.footprint, .track, .via, .zone, .keepout, .hole, .pad, .net]
+        if let containerID = target.containerID, boardRoles.contains(target.role),
+           !project.boards.contains(where: { $0.id == containerID }) {
+            // An explicit board that no longer exists must never redirect to another board.
+            return nil
+        }
+        let boards = target.containerID.flatMap { id in project.boards.filter { $0.id == id } } ?? project.boards
+        // `containerID` on a logical component may name its PCB board; only narrow
+        // schematic sheets when it actually names a sheet.
+        let sheets = project.sheets.filter { sheet in
+            target.containerID == nil || sheet.id == target.containerID
+                || (target.role == .component && !boards.isEmpty)
+        }
+
         func fallbackRequest(for id: UUID, in project: EDAProject) -> EDAFocusRequest? {
-            for board in project.boards {
+            for board in boards {
                 if board.id == id {
                     return boardRequest(board, ids: [], bounds: viewBounds(points: board.outline, minimumHalfExtent: 10))
                 }
@@ -258,7 +282,7 @@ private struct ElectronicsFocusNotice: Identifiable, Equatable {
                     return boardRequest(board, ids: [fp.id], bounds: footprintBox(fp, in: project))
                 }
             }
-            for sheet in project.sheets {
+            for sheet in sheets {
                 if sheet.id == id {
                     return sheetRequest(sheet, ids: [], bounds: nil)
                 }
@@ -273,10 +297,25 @@ private struct ElectronicsFocusNotice: Identifiable, Equatable {
             return nil
         }
 
-        let boards = target.containerID.flatMap { id in project.boards.filter { $0.id == id } } ?? project.boards
-        let sheets = target.containerID.flatMap { id in project.sheets.filter { $0.id == id } } ?? project.sheets
-
         switch target.role {
+        case .net:
+            guard let board = boards.first, let netID = target.key ?? target.containerKey else { return nil }
+            var points: [EDAPoint] = []
+            var ids = Set<UUID>()
+            for track in board.tracks where track.netID == netID || target.linkedIDs.contains(track.id) {
+                ids.insert(track.id); points.append(contentsOf: track.points)
+            }
+            for via in board.vias where via.netID == netID || target.linkedIDs.contains(via.id) {
+                ids.insert(via.id); points.append(via.position)
+            }
+            for zone in board.zones where zone.netID == netID || target.linkedIDs.contains(zone.id) {
+                ids.insert(zone.id); points.append(contentsOf: zone.outline)
+            }
+            for fp in board.footprints where target.linkedIDs.contains(fp.id) {
+                ids.insert(fp.id); points.append(fp.position)
+            }
+            guard !ids.isEmpty else { return nil }
+            return boardRequest(board, ids: ids, bounds: viewBounds(points: points, minimumHalfExtent: 5))
         case .footprint:
             for board in boards {
                 if let fp = board.footprints.first(where: { $0.id == target.id }) {

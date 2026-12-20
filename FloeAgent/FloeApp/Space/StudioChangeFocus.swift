@@ -24,14 +24,42 @@ struct StudioChangeFocus: Codable, Sendable, Equatable, Identifiable {
     }
 
     enum ObjectRole: String, Codable, Sendable {
-        case board, footprint, track, via, zone, hole, keepout, component
+        case board, footprint, track, via, zone, hole, keepout, component, net
         case sheet, symbol, wire, label, junction, bus, pin, pad
         case canvasPage, canvasNode, canvasConnection, canvasRegion, canvasGroup, canvasStroke
         case videoTrack, videoClip, caption, imageLayer
         case diagramPage, diagramElement, diagramConnection, diagramTask
         case musicTrack, musicClip
-        case cadBody, cadSketch
+        case cadBody, cadSketch, cadSketchEntity, cadFeature, cadAssemblyInstance, cadDrawingPage
+        case printPlate, printObject
+        case camOperation, camTool, camStock, camPostSettings
         case textHeading, textDocument, officeField, officeSheet, generic
+    }
+
+    /// Localized delivery-issue context carried alongside a navigation focus.
+    struct DeliveryHint: Codable, Sendable, Equatable {
+        var code: String
+        var isBlocker: Bool
+        var zh: String
+        var en: String
+        var repair: String?
+
+        init(code: String, isBlocker: Bool, zh: String, en: String, repair: String? = nil) {
+            self.code = code
+            self.isBlocker = isBlocker
+            self.zh = String(zh.prefix(320))
+            self.en = String(en.prefix(320))
+            self.repair = repair
+        }
+
+        #if canImport(UIKit)
+        init(issue: StudioDeliveryFinding) {
+            self.init(code: issue.code, isBlocker: issue.severity == .blocker,
+                      zh: issue.zh, en: issue.en, repair: issue.repair)
+        }
+        #endif
+
+        func text(chinese: Bool) -> String { chinese ? zh : en }
     }
 
     struct Point: Codable, Sendable, Equatable {
@@ -157,19 +185,23 @@ struct StudioChangeFocus: Codable, Sendable, Equatable, Identifiable {
     let deletedTargets: [Target]
     /// True when a summary-only surface committed a change without itemized objects.
     let documentChanged: Bool
+    /// Optional delivery-review issue that requested this focus.
+    let hint: DeliveryHint?
 
     var id: String {
         let live = targets.map(\.id.uuidString).joined(separator: ",")
         let gone = deletedTargets.map(\.id.uuidString).joined(separator: ",")
-        return "\(projectID.uuidString):\(surface.rawValue):\(baseRevision ?? "")>\(revision ?? ""):\(live)|\(gone)"
+        let issue = hint.map { "\($0.code):\($0.isBlocker)" } ?? ""
+        return "\(projectID.uuidString):\(surface.rawValue):\(baseRevision ?? "")>\(revision ?? ""):\(live)|\(gone)|\(issue)"
     }
 
     var primaryTarget: Target? { targets.first }
-    var hasChanges: Bool { documentChanged || addedCount > 0 || changedCount > 0 || deletedCount > 0 }
+    var hasChanges: Bool { documentChanged || hint != nil || addedCount > 0 || changedCount > 0 || deletedCount > 0 }
 
     init(projectID: UUID, surface: SurfaceKind, baseRevision: String? = nil, revision: String? = nil,
          addedCount: Int = 0, changedCount: Int = 0, deletedCount: Int = 0,
-         targets: [Target] = [], deletedTargets: [Target] = [], documentChanged: Bool = false) {
+         targets: [Target] = [], deletedTargets: [Target] = [], documentChanged: Bool = false,
+         hint: DeliveryHint? = nil) {
         self.projectID = projectID
         self.surface = surface
         self.baseRevision = baseRevision
@@ -180,11 +212,12 @@ struct StudioChangeFocus: Codable, Sendable, Equatable, Identifiable {
         self.targets = Array(targets.prefix(Self.maximumListedTargets))
         self.deletedTargets = Array(deletedTargets.prefix(Self.maximumListedTargets))
         self.documentChanged = documentChanged
+        self.hint = hint
     }
 
     private enum CodingKeys: String, CodingKey {
         case projectID, surface, baseRevision, revision, addedCount, changedCount, deletedCount
-        case targets, deletedTargets, documentChanged, summaryText
+        case targets, deletedTargets, documentChanged, summaryText, hint
     }
 
     init(from decoder: any Decoder) throws {
@@ -199,6 +232,7 @@ struct StudioChangeFocus: Codable, Sendable, Equatable, Identifiable {
         targets = Array((try values.decodeIfPresent([Target].self, forKey: .targets) ?? []).prefix(Self.maximumListedTargets))
         deletedTargets = Array((try values.decodeIfPresent([Target].self, forKey: .deletedTargets) ?? []).prefix(Self.maximumListedTargets))
         documentChanged = try values.decodeIfPresent(Bool.self, forKey: .documentChanged) ?? false
+        hint = try values.decodeIfPresent(DeliveryHint.self, forKey: .hint)
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -213,10 +247,142 @@ struct StudioChangeFocus: Codable, Sendable, Equatable, Identifiable {
         try values.encode(targets, forKey: .targets)
         try values.encode(deletedTargets, forKey: .deletedTargets)
         try values.encode(documentChanged, forKey: .documentChanged)
+        try values.encodeIfPresent(hint, forKey: .hint)
         try values.encode(summaryText, forKey: .summaryText)
     }
 
     func matches(projectID: UUID) -> Bool { self.projectID == projectID && hasChanges }
+
+    // MARK: - Delivery review focus
+
+    #if canImport(UIKit)
+    /// Builds a transient navigation focus from a delivery finding and its review.
+    ///
+    /// The returned hint carries no authority: editors re-validate the live
+    /// project, board/plate and object identity before selecting anything.
+    /// Cross-project, cross-area and cross-board mismatches fail closed.
+    static func delivery(issue: StudioDeliveryFinding, review: StudioDeliveryReview) -> StudioChangeFocus? {
+        let request = review.request
+        guard issue.area == request.area.rawValue else { return nil }
+        let projectID = request.projectID
+        let target = issue.resolvedTarget(boardID: request.boardID)
+        if let owner = target?.projectID, owner != projectID { return nil }
+        let hint = DeliveryHint(issue: issue)
+
+        func summaryOnly(_ surface: SurfaceKind) -> StudioChangeFocus {
+            StudioChangeFocus(projectID: projectID, surface: surface, revision: review.revision,
+                              documentChanged: true, hint: hint)
+        }
+
+        switch request.area {
+        case .cad:
+            let surface = target?.surface.flatMap { SurfaceKind(rawValue: $0) }
+            let resolvedSurface: SurfaceKind = (surface == .cad2D || surface == .cad3D) ? surface! : .cad3D
+            let kind = target?.kind ?? .part
+            let role: ObjectRole
+            switch kind {
+            case .part, .project: role = .cadBody
+            case .sketch: role = .cadSketch
+            case .sketchEntity: role = .cadSketchEntity
+            case .feature: role = .cadFeature
+            case .assemblyInstance: role = .cadAssemblyInstance
+            case .drawingPage: role = .cadDrawingPage
+            default: return nil
+            }
+            if let id = target?.id ?? issue.objectID {
+                let item = Target(id: id, role: role, change: .changed, containerID: target?.containerID,
+                                  linkedIDs: target?.linkedIDs ?? [], title: target?.label)
+                return StudioChangeFocus(projectID: projectID, surface: resolvedSurface,
+                                         revision: review.revision, changedCount: 1, targets: [item], hint: hint)
+            }
+            return summaryOnly(resolvedSurface)
+
+        case .cam:
+            switch target?.kind ?? .operation {
+            case .operation:
+                let opKey = target?.key?.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let id = target?.id ?? issue.objectID ?? opKey.flatMap({ raw in
+                    raw.isEmpty ? nil : deterministicUUID("cam-operation:\(projectID.uuidString):\(raw)")
+                }) else { return summaryOnly(.manufacturing) }
+                let item = Target(id: id, key: opKey, role: .camOperation, change: .changed,
+                                  linkedIDs: target?.linkedIDs ?? [], title: target?.label)
+                return StudioChangeFocus(projectID: projectID, surface: .manufacturing,
+                                         revision: review.revision, changedCount: 1, targets: [item], hint: hint)
+            case .tool:
+                guard let id = target?.id ?? issue.objectID else { return summaryOnly(.manufacturing) }
+                let item = Target(id: id, key: target?.key, role: .camTool, change: .changed, title: target?.label)
+                return StudioChangeFocus(projectID: projectID, surface: .manufacturing,
+                                         revision: review.revision, changedCount: 1, targets: [item], hint: hint)
+            case .postSettings:
+                let id = target?.id ?? deterministicUUID("cam-post:\(projectID.uuidString)")
+                let item = Target(id: id, role: .camPostSettings, change: .changed, title: target?.label)
+                return StudioChangeFocus(projectID: projectID, surface: .manufacturing,
+                                         revision: review.revision, changedCount: 1, targets: [item], hint: hint)
+            default:
+                return summaryOnly(.manufacturing)
+            }
+
+        case .print:
+            switch target?.kind ?? .plate {
+            case .plate:
+                guard let id = target?.id ?? issue.objectID else { return summaryOnly(.printing) }
+                let item = Target(id: id, role: .printPlate, change: .changed, containerID: id,
+                                  linkedIDs: target?.linkedIDs ?? [], title: target?.label)
+                return StudioChangeFocus(projectID: projectID, surface: .printing,
+                                         revision: review.revision, changedCount: 1, targets: [item], hint: hint)
+            case .printObject:
+                guard let id = target?.id ?? issue.objectID,
+                      let plateID = target?.containerID else { return summaryOnly(.printing) }
+                var linked = target?.linkedIDs ?? []
+                if !linked.contains(id) { linked.insert(id, at: 0) }
+                let item = Target(id: id, role: .printObject, change: .changed, containerID: plateID,
+                                  linkedIDs: linked, title: target?.label)
+                return StudioChangeFocus(projectID: projectID, surface: .printing,
+                                         revision: review.revision, changedCount: 1, targets: [item], hint: hint)
+            default:
+                return summaryOnly(.printing)
+            }
+
+        case .pcb:
+            let kind = target?.kind ?? .component
+            let boardScoped: Bool
+            let role: ObjectRole
+            switch kind {
+            case .board: role = .board; boardScoped = true
+            case .sheet: role = .sheet; boardScoped = false
+            case .symbol: role = .symbol; boardScoped = false
+            case .component: role = .component; boardScoped = false
+            case .footprint: role = .footprint; boardScoped = true
+            case .pad: role = .pad; boardScoped = true
+            case .track: role = .track; boardScoped = true
+            case .via: role = .via; boardScoped = true
+            case .zone: role = .zone; boardScoped = true
+            case .keepout: role = .keepout; boardScoped = true
+            case .hole: role = .hole; boardScoped = true
+            case .net: role = .net; boardScoped = true
+            case .project: return summaryOnly(.electronics)
+            default: return nil
+            }
+            let containerID = boardScoped ? (target?.containerID ?? request.boardID) : target?.containerID
+            if let requested = request.boardID, boardScoped, let containerID, requested != containerID {
+                return nil
+            }
+            if boardScoped, containerID == nil { return summaryOnly(.electronics) }
+            let componentID = target?.containerKey.flatMap { UUID(uuidString: $0) }
+                ?? (role == .component ? (target?.id ?? issue.objectID) : nil)
+            let netKey = role == .net ? target?.key : nil
+            guard let id = target?.id ?? issue.objectID ?? netKey.flatMap({ raw in
+                deterministicUUID("pcb-net:\(projectID.uuidString):\(containerID?.uuidString ?? ""):\(raw)")
+            }) else { return summaryOnly(.electronics) }
+            let item = Target(id: id, key: netKey, role: role, change: .changed,
+                              containerID: role == .board || role == .sheet ? id : containerID,
+                              componentID: componentID, linkedIDs: target?.linkedIDs ?? [],
+                              title: target?.label)
+            return StudioChangeFocus(projectID: projectID, surface: .electronics,
+                                     revision: review.revision, changedCount: 1, targets: [item], hint: hint)
+        }
+    }
+    #endif
 
     // MARK: - Localized copy
 
@@ -230,6 +396,10 @@ struct StudioChangeFocus: Codable, Sendable, Equatable, Identifiable {
 
     func summaryText(chinese: Bool) -> String {
         guard hasChanges else { return chinese ? "内容未变化" : "No content changes" }
+        if let hint {
+            let text = hint.text(chinese: chinese).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty { return text }
+        }
         let scope = surfaceTitle(chinese: chinese)
         if targets.isEmpty, deletedCount > 0, addedCount == 0, changedCount == 0 {
             return chinese
@@ -1527,6 +1697,203 @@ enum StudioMusicFocus: Equatable, Sendable {
             }
         }
         return .deleted
+    }
+}
+
+// MARK: - Delivery surface resolvers
+
+import FloeCAD
+import FloeManufacturingCore
+
+enum StudioCADFocusResolution: Equatable, Sendable {
+    case body(id: UUID, name: String, hidden: Bool)
+    case sketch(id: UUID, name: String, entityID: UUID?)
+    case feature(id: UUID, name: String, outputBodyIDs: [UUID])
+    case instance(id: UUID, name: String, bodyID: UUID?, hidden: Bool)
+    case drawingPage(id: UUID, name: String)
+    case deleted
+    case summaryOnly
+    case mismatch
+
+    var isDeleted: Bool { self == .deleted }
+}
+
+/// Read-only live check for a CAD delivery focus. It never mutates geometry,
+/// selection or cameras; a paged-out entity is reported honestly as unresolved
+/// rather than guessed or misreported as deleted.
+@MainActor enum StudioCADFocus {
+    static func resolve(focus: StudioChangeFocus, projectID: UUID,
+                        in document: FloeCADDocument) -> StudioCADFocusResolution {
+        guard focus.projectID == projectID, document.url.isFileURL,
+              focus.surface == .cad2D || focus.surface == .cad3D else { return .mismatch }
+        guard !document.isClosed else { return .mismatch }
+        guard let target = focus.targets.first else {
+            return focus.deletedCount > 0 ? .deleted : .summaryOnly
+        }
+        switch target.role {
+        case .cadBody:
+            guard let rows = queryRows(document, scope: "bodies", extra: ["limit": 500]) else { return .mismatch }
+            guard let row = rows.first(where: { uuid($0["id"]) == target.id }) else { return .deleted }
+            return .body(id: target.id, name: row["name"] as? String ?? target.title ?? "",
+                         hidden: row["hidden"] as? Bool ?? false)
+        case .cadSketch:
+            guard let row = sketchRow(document, sketchID: target.id, entityLimit: 1) else { return .deleted }
+            return .sketch(id: target.id, name: row["name"] as? String ?? target.title ?? "", entityID: nil)
+        case .cadSketchEntity:
+            guard let sketchID = target.containerID else { return .summaryOnly }
+            guard let sketch = sketchRow(document, sketchID: sketchID, entityLimit: 1) else { return .deleted }
+            if let rows = queryRows(document, scope: "constraints", extra: ["sketchID": sketchID.uuidString, "limit": 500]),
+               rows.contains(where: { uuid($0["id"]) == target.id }) {
+                return .sketch(id: sketchID, name: sketch["name"] as? String ?? "", entityID: target.id)
+            }
+            var offset = 0
+            for _ in 0..<8 {
+                let reply = document.nativeQueryJSON([
+                    "scope": "sketches", "sketchID": sketchID.uuidString, "sketchOffset": 0, "sketchLimit": 1,
+                    "entityOffset": offset, "entityLimit": 512,
+                ])
+                guard let object = jsonObject(reply), let row = (object["rows"] as? [[String: Any]])?.first else {
+                    return .summaryOnly
+                }
+                let entities = row["entityRows"] as? [[String: Any]] ?? []
+                if entities.contains(where: { uuid($0["id"]) == target.id }) {
+                    return .sketch(id: sketchID, name: sketch["name"] as? String ?? "", entityID: target.id)
+                }
+                guard row["entityRowsTruncated"] as? Bool == true,
+                      let next = row["nextEntityOffset"] as? Int, next > offset, !entities.isEmpty else {
+                    return .deleted
+                }
+                offset = next
+            }
+            // Beyond the bounded entity scan: open the owning sketch without guessing.
+            return .sketch(id: sketchID, name: sketch["name"] as? String ?? "", entityID: nil)
+        case .cadFeature:
+            let reply = CADParameterService(document: document).handle(action: "list", args: [:])
+            guard reply["ok"] as? Bool == true, let features = reply["features"] as? [[String: Any]] else { return .mismatch }
+            guard let row = features.first(where: { uuid($0["id"]) == target.id }) else { return .deleted }
+            let outputs = (row["output_body_ids"] as? [String] ?? row["outputBodyIDs"] as? [String] ?? []).compactMap { UUID(uuidString: $0) }
+            return .feature(id: target.id, name: row["name"] as? String ?? target.title ?? "", outputBodyIDs: outputs)
+        case .cadAssemblyInstance:
+            let reply = CADAssemblyService(document: document).handle(action: "instances", args: [:])
+            guard reply["ok"] as? Bool == true, let rows = reply["instances"] as? [[String: Any]] else { return .mismatch }
+            guard let row = rows.first(where: { uuid($0["id"]) == target.id }) else { return .deleted }
+            let bodyID = uuid(row["effectiveBodyID"]) ?? uuid(row["bodyID"])
+            return .instance(id: target.id, name: row["name"] as? String ?? target.title ?? "",
+                             bodyID: bodyID, hidden: row["hidden"] as? Bool ?? false)
+        case .cadDrawingPage:
+            let reply = CADDrawingService(document: document).handle(action: "pages", args: [:])
+            guard reply["ok"] as? Bool == true, let pages = reply["pages"] as? [[String: Any]] else { return .mismatch }
+            guard let row = pages.first(where: { uuid($0["id"]) == target.id }) else { return .deleted }
+            return .drawingPage(id: target.id, name: row["name"] as? String ?? target.title ?? "")
+        default:
+            return .summaryOnly
+        }
+    }
+
+    private static func uuid(_ value: Any?) -> UUID? {
+        if let id = value as? UUID { return id }
+        if let raw = value as? String { return UUID(uuidString: raw) }
+        return nil
+    }
+
+    private static func jsonObject(_ reply: CADCommandOutcome) -> [String: Any]? {
+        guard reply.isOK else { return nil }
+        return try? JSONSerialization.jsonObject(with: reply.payload) as? [String: Any]
+    }
+
+    private static func queryRows(_ document: FloeCADDocument, scope: String,
+                                  extra: [String: Any] = [:]) -> [[String: Any]]? {
+        var payload: [String: Any] = ["scope": scope]
+        payload.merge(extra) { _, new in new }
+        return jsonObject(document.nativeQueryJSON(payload))?["rows"] as? [[String: Any]]
+    }
+
+    private static func sketchRow(_ document: FloeCADDocument, sketchID: UUID,
+                                  entityLimit: Int) -> [String: Any]? {
+        queryRows(document, scope: "sketches", extra: [
+            "sketchID": sketchID.uuidString, "sketchOffset": 0, "sketchLimit": 1,
+            "entityOffset": 0, "entityLimit": entityLimit,
+        ])?.first
+    }
+}
+
+enum StudioPrintFocusResolution: Equatable, Sendable {
+    case plate(plateID: UUID, objectIDs: [UUID], selectedObjectID: UUID?)
+    case project
+    case deleted
+    case mismatch
+
+    var isDeleted: Bool { self == .deleted }
+}
+
+enum StudioPrintFocus {
+    static func resolve(focus: StudioChangeFocus, projectID: UUID,
+                        in document: PrintProjectDocument) -> StudioPrintFocusResolution {
+        guard focus.projectID == projectID, document.projectID == projectID,
+              focus.surface == .printing else { return .mismatch }
+        guard let target = focus.targets.first else {
+            return focus.deletedCount > 0 ? .deleted : .project
+        }
+        let plates = document.plates ?? [PrintPlateDocument(id: document.plateID, name: "Plate 1")]
+        let objects = document.objects ?? []
+        switch target.role {
+        case .printPlate:
+            guard plates.contains(where: { $0.id == target.id }) else { return .deleted }
+            let valid = Set(objects.filter { $0.plateID == target.id }.map(\.id))
+            let linked = target.linkedIDs.filter { valid.contains($0) }
+            return .plate(plateID: target.id, objectIDs: linked, selectedObjectID: linked.first)
+        case .printObject:
+            guard let plateID = target.containerID, plates.contains(where: { $0.id == plateID }) else { return .deleted }
+            let valid = Set(objects.filter { $0.plateID == plateID }.map(\.id))
+            guard valid.contains(target.id) else { return .deleted }
+            var ordered: [UUID] = []
+            for id in [target.id] + target.linkedIDs where valid.contains(id) && !ordered.contains(id) {
+                ordered.append(id)
+            }
+            return .plate(plateID: plateID, objectIDs: ordered, selectedObjectID: target.id)
+        default:
+            return .project
+        }
+    }
+}
+
+enum StudioCAMFocusResolution: Equatable, Sendable {
+    case operation(id: String, name: String, enabled: Bool)
+    case tool(id: String, name: String)
+    case setup
+    case deleted
+    case mismatch
+
+    var isDeleted: Bool { self == .deleted }
+}
+
+enum StudioCAMFocus {
+    static func resolve(focus: StudioChangeFocus, projectID: UUID,
+                        in study: ManufacturingStudy) -> StudioCAMFocusResolution {
+        guard focus.projectID == projectID, focus.surface == .manufacturing else { return .mismatch }
+        guard let target = focus.targets.first else {
+            return focus.deletedCount > 0 ? .deleted : .setup
+        }
+        switch target.role {
+        case .camOperation:
+            let wanted = target.key ?? target.id.uuidString
+            if let op = study.cam?.operations.first(where: {
+                $0.id == wanted || $0.id.caseInsensitiveCompare(wanted) == .orderedSame
+            }) {
+                return .operation(id: op.id, name: op.name, enabled: op.enabled)
+            }
+            return .deleted
+        case .camTool:
+            let wanted = target.key ?? target.id.uuidString
+            if let tool = study.cam?.tools.first(where: { $0.id == wanted }) {
+                return .tool(id: tool.id, name: tool.name)
+            }
+            return .deleted
+        case .camStock, .camPostSettings:
+            return .setup
+        default:
+            return .setup
+        }
     }
 }
 #endif

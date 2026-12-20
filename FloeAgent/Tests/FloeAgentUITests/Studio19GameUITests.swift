@@ -30,7 +30,15 @@ final class Studio19GameUITests: XCTestCase {
             XCTAssertTrue(element.waitForExistence(timeout: timeout), "Missing \(element)")
             element.tap()
         }
-        tap(app.buttons["sidebar.settings"])
+        // AX can advertise the button before the cold-launch overlay has
+        // disappeared. A tap with a (-1, -1) hit point never presents Settings.
+        let settings = app.buttons["sidebar.settings"]
+        XCTAssertTrue(settings.wait(for: \.isHittable, toEqual: true, timeout: 60))
+        settings.tap()
+        let firstSection = app.staticTexts.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@", "settings.section."
+        )).firstMatch
+        XCTAssertTrue(firstSection.waitForExistence(timeout: 15))
         let section = app.staticTexts["settings.section.files"].firstMatch
         for _ in 0..<8 {
             if section.exists && section.isHittable { break }
@@ -49,7 +57,27 @@ final class Studio19GameUITests: XCTestCase {
             search.typeText("批量选择测试\n")
         }
         tap(workspace)
-        tap(app.staticTexts["IDE验收.txt"].firstMatch)
+        // Prior runs deliberately keep their projects. The lazy file list can
+        // place the seed file below the visible rows after a new project sorts in.
+        let seed = app.staticTexts["IDE验收.txt"].firstMatch
+        let row = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@", "fileTree.row.menu."
+        )).firstMatch
+        if !seed.waitForExistence(timeout: 3), row.waitForExistence(timeout: 10) {
+            // Drag inside the file pane, away from row menus and the resize handle.
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.80))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.37))
+            for _ in 0..<8 {
+                if seed.exists { break }
+                start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+            }
+        }
+        if !seed.exists {
+            let listing = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            listing.name = "IDE workspace file list"
+            add(listing)
+        }
+        tap(seed)
         tap(app.buttons["file.preview.openIDE"])
         XCTAssertTrue(app.textViews["workspace.ide.nativeEditor"].waitForExistence(timeout: 30))
         tap(app.buttons["workspace.ide.newProject"])
@@ -65,6 +93,8 @@ final class Studio19GameUITests: XCTestCase {
             tap(app.buttons["studio.project.delivery"])
             tap(app.buttons["重新检查"].firstMatch)
             XCTAssertTrue(app.navigationBars["检查与交付"].waitForExistence(timeout: 15))
+            // Two buttons in one List row must not share the row action.
+            XCTAssertFalse(app.alerts["保留当前版本"].waitForExistence(timeout: 2))
             let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
             shot.name = "PCB review"
             shot.lifetime = .keepAlways

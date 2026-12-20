@@ -182,19 +182,26 @@ private struct StudioAssistantSession: View {
     private var assistantContent: some View {
         VStack(spacing: 0) {
             if let conversationID {
-                HStack {
-                    quoteActions
-                    Spacer()
+                HStack(spacing: 4) {
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 10) { quoteActions }.fixedSize()
+                    }
+                    .scrollIndicators(.hidden)
+                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                    .fixedSize(horizontal: false, vertical: true)
+                    if case .personal(let record) = document, !StudioDeliveryArea.choices(record.kind).isEmpty {
+                        Button { deliveryRecord = record } label: {
+                            Image(systemName: "shippingbox").frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel(IDELanguageRunText.t("检查与交付", "Review & deliver"))
+                        .accessibilityIdentifier("studio.assistant.delivery")
+                        .disabled(restarting || capturing)
+                    }
                     StudioBriefButton(document: document, conversationID: conversationID,
                                       canStageReview: canStageReview, onStageReview: stageReview)
                         .id(conversationID)
                         .disabled(restarting)
                     Menu {
-                        if case .personal(let record) = document, !StudioDeliveryArea.choices(record.kind).isEmpty {
-                            Button(IDELanguageRunText.t("检查与交付", "Review & deliver"), systemImage: "shippingbox") {
-                                deliveryRecord = record
-                            }
-                        }
                         Button("notes.assistant.restart", systemImage: "arrow.counterclockwise") {
                             Task { await restart(conversationID) }
                         }.disabled(restarting || capturing || selectionInput != nil)

@@ -7,5 +7,6 @@ struct StudioOpenRequest: Identifiable {
     let id = UUID()
     let record: PersonalContentRecord
     let sceneID: String
+    var changeFocus: StudioChangeFocus? = nil
 }
 #endif

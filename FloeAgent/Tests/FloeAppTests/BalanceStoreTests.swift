@@ -73,6 +73,39 @@ private actor BalanceRequestCounter {
         #expect(text?.contains("700") == false)
     }
 
+    @Test func compactBadgeNeverDiscardsAmountOrRevealsHiddenValue() {
+        let profile = ProviderProfile(kind: .custom, wireProtocol: .openAIChatCompletions, baseURL: address)
+        var entry = ProviderBalanceStore.Entry()
+        entry.items = [.init(label: "CNY", unit: "CNY", remaining: 128)]
+        entry.observed = Date()
+        func badge(_ hidden: Bool = false) -> ComposerBalanceSummary {
+            ComposerBalanceSummary(entry: entry, provider: profile, hidden: hidden, enabled: true)
+        }
+        #expect(badge().text.hasPrefix("¥128"))
+        entry.busy = true
+        #expect(badge().text.contains("128"))
+        entry.busy = false
+        entry.issue = .offline
+        #expect(badge().warning && badge().text.contains("128"))
+        #expect(badge(true).text == "••••")
+        entry.issue = nil
+        entry.items = [.init(label: "Week", unit: "count", remaining: 700, total: 1000),
+                       .init(label: "Hour", unit: "count", remaining: 10, total: 100)]
+        #expect(badge().warning && badge().text.contains("10"))
+        entry.observed = .distantPast
+        #expect(!badge().warning && badge().symbol == "clock")
+        entry.items = []
+        entry.issue = .credentials
+        #expect(badge().warning && !badge().text.contains("10"))
+    }
+
+    @Test func thresholdDecimalsSurviveRegionChanges() {
+        #expect(BalanceThresholdInput.value("0,5") == Decimal(0.5))
+        #expect(BalanceThresholdInput.value("0.5") == Decimal(0.5))
+        #expect(BalanceThresholdInput.value("1.200,34") == nil)
+        #expect(BalanceThresholdInput.value("12oops") == nil)
+    }
+
     @Test func expiredWindowIsNotLiveQuota() {
         var entry = ProviderBalanceStore.Entry()
         entry.observed = Date()
