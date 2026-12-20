@@ -26,6 +26,9 @@ struct HomeOverviewView: View {
     @EnvironmentObject private var authoring: SkillAuthoringCoordinator
     @EnvironmentObject private var router: AppRouter
     @State private var searchText = ""
+    @AppStorage("floe.proactiveAssistant.enabled") private var assistantEnabled = false
+    @State private var showAssistant = false
+    @State private var showingDeliveries = false
     @State private var schedules: [TaskScheduleRecord] = []
     @State private var showingSchedule = false
     @State private var editingSchedule: TaskScheduleRecord?
@@ -74,6 +77,16 @@ struct HomeOverviewView: View {
             // real counts, and can start or stop from the foreground only.
             Section {
                 workSessionRow
+                Button { showingDeliveries = true } label: {
+                    Label(scheduleText(zh: "任务成果与工程", en: "Results and projects"), systemImage: "shippingbox")
+                }
+                .accessibilityIdentifier("taskCenter.results")
+                if assistantEnabled {
+                    Button { showAssistant = true } label: {
+                        Label(scheduleText(zh: "助理跟进", en: "Assistant follow-ups"), systemImage: "sparkles")
+                    }
+                    .accessibilityIdentifier("taskCenter.assistant")
+                }
             }
             if !visiblePendingApprovals.isEmpty || !attentionTasks.isEmpty {
                 Section(scheduleText(zh: "待处理", en: "Needs attention")) {
@@ -467,6 +480,13 @@ struct HomeOverviewView: View {
                 await viewModel.environment.backgroundRunCoordinator.runDueSchedulesNow()
                 await load()
             }
+        }
+        .sheet(isPresented: $showingDeliveries) {
+            PersonalLibraryView()
+                .environmentObject(viewModel.environment)
+        }
+        .sheet(isPresented: $showAssistant) {
+            if assistantEnabled { ProactiveAssistantView(environment: viewModel.environment) }
         }
         .sheet(item: $automationSetupSchedule) { record in
             TaskScheduleAutomationSetupView(

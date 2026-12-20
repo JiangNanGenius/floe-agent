@@ -326,6 +326,20 @@ private struct DeviceHistoryPeerSettings: View {
                     }
                 }
             }
+            if center.canHostProjectDrafts {
+                Section {
+                    Toggle(label("允许接续报价草稿", "Allow quote drafts"), isOn: Binding(
+                        get: { center.peers.first(where: { $0.id == peerID })?.projectDraftGrant != nil },
+                        set: { enabled in Task { await center.setDraftAccess(for: peerID, enabled: enabled) } }))
+                        .disabled(center.busy)
+                    if center.peers.first(where: { $0.id == peerID })?.projectDraftGrant != nil {
+                        Button(label("打开草稿工作区", "Open drafts folder")) { center.revealDraftFolder(for: peerID) }
+                    }
+                } footer: {
+                    Text(label("只允许该设备提交纪要、取回报价，并在独立工作区内设置跟进。关闭后停止跟进，保留已有文件。",
+                               "This device can submit notes, retrieve quotes and schedule follow-ups in a separate folder. Turning this off stops follow-ups and keeps files."))
+                }
+            }
             Section {
                 if center.supportsRemoteControlHosting {
                     Toggle(label("允许远程控制", "Allow Remote Control"), isOn: Binding(

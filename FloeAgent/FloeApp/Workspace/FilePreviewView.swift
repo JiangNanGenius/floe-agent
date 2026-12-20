@@ -106,6 +106,8 @@ struct FilePreviewView: View {
     @State private var editorSession: OfficeFileSession?
     @State private var quickLookURL: URL?
     @State private var previewError: String?
+    @AppStorage("floe.proactiveAssistant.enabled") private var assistantEnabled = false
+    @State private var assistantNotice: String?
     @State private var deletionRequest: WorkspaceFileDeletionRequest?
     @State private var deletingFile = false
     @State private var deletionGeneration = UUID()
@@ -319,6 +321,9 @@ struct FilePreviewView: View {
         .navigationTitle(embeddedInInspector ? "" : fileName)
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(embeddedInInspector)
+        .alert(IDELanguageRunText.t("助理", "Assistant"), isPresented: Binding(
+            get: { assistantNotice != nil }, set: { if !$0 { assistantNotice = nil } }
+        )) { Button("action.done") { assistantNotice = nil } } message: { Text(assistantNotice ?? "") }
         .toolbar { if !embeddedInInspector && workspaceVideoOpen == nil && !workspaceVideoChecking { toolbarContent } }
         .safeAreaInset(edge: .top, spacing: 0) {
             if embeddedInInspector && workspaceVideoOpen == nil && !workspaceVideoChecking {
@@ -1306,6 +1311,25 @@ struct FilePreviewView: View {
             // Low-frequency actions live behind More instead of occupying a
             // permanent toolbar badge.
             Menu {
+                if assistantEnabled, let project = center.currentWorkspace, project.kind == .project,
+                   project.activeTarget == .local, ProactiveAssistantCenter.allowed(displayedPath),
+                   !center.isCloudWorkspacePath(displayedPath), !center.isNetworkWorkspacePath(displayedPath),
+                   !isPresentingRecoveredCopy, textPreviewSource != nil,
+                   conversationID.map({ !environment.conversationCenter.isTemporaryConversation($0) }) ?? true {
+                    Button {
+                        let path = displayedPath
+                        Task {
+                            do {
+                                try await environment.proactiveAssistant.follow(.init(workspaceID: project.id, sourceID: path))
+                                assistantNotice = IDELanguageRunText.t("已开始跟进新增待办。", "Following new checklist items.")
+                            } catch {
+                                assistantNotice = IDELanguageRunText.t("无法跟进，请检查原文件。", "Could not follow this file. Check the original.")
+                            }
+                        }
+                    } label: {
+                        Label(IDELanguageRunText.t("跟进新增待办", "Follow new tasks"), systemImage: "sparkles")
+                    }.accessibilityIdentifier("file.preview.follow")
+                }
                 if embeddedInInspector, allowsIDEExpansion,
                    WorkspaceFileRouter.allowsCodeEditor(displayedPath),
                    textPreviewSource != nil,

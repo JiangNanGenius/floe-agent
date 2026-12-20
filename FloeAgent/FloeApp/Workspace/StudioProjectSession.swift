@@ -551,6 +551,36 @@ final class StudioWriteGate: @unchecked Sendable {
         throw lastError
     }
 
+    /// Creates a restricted independent Space copy of this session's saved
+    /// engineering work (with a shared CAD baseline where applicable) without
+    /// rebinding or modifying the workspace original. Conflicted, waiting or
+    /// failed sessions must resolve or use `saveWorkingCopy()` first.
+    @discardableResult
+    func createIndependentSpaceCopy(title: String? = nil,
+                                    area: StudioDeliveryArea? = nil) async throws -> StudioProjectCopyService.CopyOutcome {
+        guard !retired, let center else { throw PersonalFileActionError.busy }
+        guard !savingCopy else { throw PersonalFileActionError.busy }
+        savingCopy = true
+        defer { savingCopy = false }
+        await flush()
+        try Task.checkCancellation()
+        guard !retired, self.center === center else { throw CancellationError() }
+        guard state == .saved, !hasUnsavedWork else {
+            if state == .conflict { throw StudioSyncError.conflict }
+            throw StudioCopyError.unsavedChanges
+        }
+        let id = project.record.id
+        let location = try await PersonalContentService.shared.library().resolve(id)
+        let outcome = try await StudioProjectCopyService.createCopy(
+            from: location.record, directory: location.url, title: title, area: area) { [weak self] in
+                guard let self, !self.retired, self.center === center,
+                      let current = try? await PersonalContentService.shared.library().resolve(id),
+                      current.url == location.url else { throw PersonalContentError.changedDocument }
+            }
+        NotificationCenter.default.post(name: Self.workCommitted, object: outcome.record.id)
+        return outcome
+    }
+
     /// Manually flushes pending edits and rebuilds a recovery point for the
     /// project's last actually saved revision. Conflicted/unwritable originals
     /// are never snapshotted as if they were ours; the caller can keep a copy.

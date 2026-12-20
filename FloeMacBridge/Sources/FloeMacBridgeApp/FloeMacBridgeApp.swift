@@ -222,6 +222,8 @@ final class BridgeAppModel: ObservableObject {
     private(set) var paths: BridgePaths?
     private var storeLock: BridgeStoreLock?
     private var service: BridgeService?
+    /// Read-only handle for the unified Mac project follow-up surface.
+    var followUpService: BridgeService? { service }
     private var server: BridgeHTTPServer?
     private var applicationLaunched = false
     init() {
@@ -270,6 +272,7 @@ final class BridgeAppModel: ObservableObject {
                 }
             }
             Task { [weak self] in
+                service.startFollowUpTimerIfNeeded()
                 await service.setConsent { [weak self] id, name, verification, attemptID in self?.offerConnection(id: id, name: name, verification: verification, attemptID: attemptID) }
                 await self?.refresh()
             }

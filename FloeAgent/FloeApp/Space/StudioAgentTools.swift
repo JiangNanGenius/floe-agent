@@ -66,7 +66,7 @@ enum StudioToolOutput {
     let buildingProjects = BuildingStudioRegistry()
     private var preparations: [UUID: Task<UUID, Error>] = [:]
     var mutating: Set<UUID> = []
-    static let names: Set<String> = ["studio.review", "studio.repair", "studio.deliver", "studio.deliveryStatus", "studio.create", "studio.list", "studio.library", "studio.read", "studio.edit", "studio.run", "studio.media", "studio.media.provider", "studio.chemistry", "studio.machining", "studio.workspaceVideo", "studio.workspaceVideoRead"]
+    static let names: Set<String> = ["studio.review", "studio.repair", "studio.deliver", "studio.deliveryStatus", "studio.copy", "studio.merge", "studio.create", "studio.list", "studio.library", "studio.read", "studio.edit", "studio.run", "studio.media", "studio.media.provider", "studio.chemistry", "studio.machining", "studio.workspaceVideo", "studio.workspaceVideoRead"]
 
     init(environment: AppEnvironment, authority: StudioDocumentAccess? = nil, library: PersonalContentLibrary? = nil,
          openAuthority: @escaping @MainActor () throws -> StudioDocumentAccess = {
@@ -2340,6 +2340,10 @@ private struct StudioProviderMediaTool: AgentTool {
     registry.register(StudioDeliveryTool<ExportDelivery>(coordinator: coordinator))
     ToolCatalog.register(StudioDeliveryTool<DeliveryStatus>.self)
     registry.register(StudioDeliveryTool<DeliveryStatus>(coordinator: coordinator))
+    ToolCatalog.register(StudioCopyTool.self)
+    registry.register(StudioCopyTool(coordinator: coordinator))
+    ToolCatalog.register(StudioMergeTool.self)
+    registry.register(StudioMergeTool(coordinator: coordinator))
 
     ToolCatalog.register(StudioMachiningTool.self); registry.register(StudioMachiningTool(coordinator: coordinator))
     ToolCatalog.register(StudioSimulationTool.self); registry.register(StudioSimulationTool(coordinator: coordinator))

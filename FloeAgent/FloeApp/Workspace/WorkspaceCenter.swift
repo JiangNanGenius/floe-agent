@@ -393,6 +393,9 @@ final class WorkspaceCenter: ObservableObject {
             ownerLabel: deleting?.name ?? FloeL10n.l("workspace.workspace_center.deleted_workspaces")
         )
         try await store.deleteWorkspace(id: id)
+        if UserDefaults.standard.bool(forKey: ProactiveAssistantCenter.enabledKey) {
+            environment.proactiveAssistant.projectRemoved(id)
+        }
         if let deleting, deleting.kind == .privateTask {
             try removePrivateWorkspaceDirectory(deleting)
         }
@@ -1038,11 +1041,18 @@ final class WorkspaceCenter: ObservableObject {
             throw WorkspaceFileDeletionError.closeFirst
         }
         try service.delete(relativePath, recursive: recursive, expectedMetadata: expectedMetadata, expectedResolvedURL: expectedResolvedURL)
+        if let id = currentWorkspace?.id, UserDefaults.standard.bool(forKey: ProactiveAssistantCenter.enabledKey) {
+            environment.proactiveAssistant.pathsChanged(in: id, from: relativePath, to: nil)
+        }
         for (path, session) in targets {
             session.retire()
             studioSessions.removeValue(forKey: path)
         }
         WorkspaceProfessionalProject.forget(relativePath, scope: scope)
+        do { try ChatImportHistory.move(root: service.guardResolver.rootURL, from: relativePath, to: nil) }
+        catch {
+            actionError = IDELanguageRunText.t("文件操作已完成，聊天中的文件位置未能同步。", "File updated, but the location in chat could not be updated.")
+        }
     }
 
     /// Moves (or renames) a file or directory. Shared by the IDE file tree and
@@ -1067,9 +1077,16 @@ final class WorkspaceCenter: ObservableObject {
             throw PersonalFileActionError.busy
         }
         try service.move(from, to: to)
+        if let id = currentWorkspace?.id, UserDefaults.standard.bool(forKey: ProactiveAssistantCenter.enabledKey) {
+            environment.proactiveAssistant.pathsChanged(in: id, from: from, to: to)
+        }
         WorkspaceProfessionalProject.moved(from: from, to: to, scope: scope)
         relocateStudioSessionsAfterMove(from: from, to: to)
         WorkspaceMoveBridge.shared.notifyDidMove(rootURL: root, from: from, to: to, source: self)
+        do { try ChatImportHistory.move(root: root, from: from, to: to) }
+        catch {
+            actionError = IDELanguageRunText.t("文件操作已完成，聊天中的文件位置未能同步。", "File updated, but the location in chat could not be updated.")
+        }
     }
 
     /// Copies a file or directory.

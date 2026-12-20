@@ -6281,6 +6281,14 @@ final class BackgroundRunCoordinator: NSObject, UNUserNotificationCenterDelegate
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
+        if response.notification.request.identifier.hasPrefix("assistant."),
+           response.notification.request.content.threadIdentifier == "floe.assistant" {
+            if UserDefaults.standard.bool(forKey: "floe.proactiveAssistant.enabled") {
+                UserDefaults.standard.set(true, forKey: "floe.proactiveAssistant.openPending")
+            }
+            completionHandler()
+            return
+        }
         if APNsNotificationIntake.tapped(userInfo: response.notification.request.content.userInfo,
             center: { [weak self] in self?.environment.apnsCenter }, completion: completionHandler) { return }
         let completion = NotificationResponseCompletion(completionHandler)

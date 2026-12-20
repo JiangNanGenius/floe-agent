@@ -29,6 +29,17 @@ struct WorkspaceIDEView: View {
     @StateObject private var sourceControlCenter: SourceControlCenter
     /// Native text/code kernel state (buffers + per-file editor UI).
     @State private var nativePane: IDENativeTextPaneModel
+    @ViewBuilder private var pairedDraftButton: some View {
+        if let project = center.currentWorkspace, project.id == workspaceID, project.activeTarget == .local,
+           project.kind == .project, let sync = center.environment.deviceHistorySync?.center,
+           sync.enabled, !sync.peers.isEmpty {
+            Button {
+                selectingMac = true
+            } label: {
+                Label(IDELanguageRunText.t("在电脑上接续报价", "Draft quote on Mac"), systemImage: "desktopcomputer")
+            }.accessibilityIdentifier("workspace.ide.pairedDraft")
+        }
+    }
     private let workspaceID: UUID?
     private let workspaceName: String
     private let root: URL?
@@ -38,6 +49,7 @@ struct WorkspaceIDEView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.gameIDERunExtensionProvider) private var gameRunProvider
     @State private var gameRunExtension: IDEProjectRunExtension?
+    @State private var selectingMac = false
     @State private var gameRunRequest: GameIDEGameRunRequest?
     /// Read-only game recognition of the pinned root; it only drives whether
     /// the Run affordance renders. `nil` until the bounded probe finishes
@@ -229,6 +241,7 @@ struct WorkspaceIDEView: View {
                             }.accessibilityIdentifier("workspace.ide.terminal")
                             Divider()
                             routedEditorButton
+                            pairedDraftButton
                         } label: {
                             Label(IDELanguageRunText.t("项目工具", "Project tools"), systemImage: "sidebar.left")
                         }
@@ -248,7 +261,7 @@ struct WorkspaceIDEView: View {
                     Button { Task { if await saveAllSurfaces() { onSaved() } } } label: {
                         Label("ide.save.all", systemImage: "square.and.arrow.down")
                     }.disabled(!state.canSave).accessibilityIdentifier("workspace.ide.save").keyboardShortcut("s", modifiers: .command)
-                    if sizeClass != .compact { routedEditorButton }
+                    if sizeClass != .compact { pairedDraftButton; routedEditorButton }
                 }
                 // The IDE text editor is native Swift/UIKit only; there is no
                 // Web/Monaco text kernel or kernel-switch entry, and no
@@ -280,6 +293,19 @@ struct WorkspaceIDEView: View {
         .fullScreenCover(item: $gameRunRequest) { request in
             GameIDEGameRunScreen(request: request, registry: center.environment.gameWorkspaces)
                 .environmentObject(center.environment)
+        }
+        .sheet(isPresented: $selectingMac) {
+            if let sync = center.environment.deviceHistorySync?.center, let project = center.currentWorkspace,
+               project.id == workspaceID, project.activeTarget == .local, project.kind == .project {
+                NavigationStack {
+                    PairedDraftProjectsView(project: project, workspace: center, sync: sync)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("action.done") { selectingMac = false }
+                            }
+                        }
+                }
+            }
         }
         .sheet(item: $presentedRunController, onDismiss: {
             showsRunTerminal = false

@@ -255,7 +255,7 @@ public enum TypedMutationContract {
                 stores.append(.init(argument: "projectID", role: .sourceWrite, whenAbsent: .required, storeKey: nativeBiologyStoreKey))
             }
             return stores
-        case "studio.create", "studio.edit", "studio.repair", "studio.deliver", "studio.run", "studio.media", "studio.chemistry", "studio.machining", "studio.simulation":
+        case "studio.create", "studio.edit", "studio.copy", "studio.merge", "studio.repair", "studio.deliver", "studio.run", "studio.media", "studio.chemistry", "studio.machining", "studio.simulation":
             return nativeStudioSpecs(toolName:toolName,arguments:arguments)
         case "studio.workspaceVideo":
             guard ["create", "import", "edit", "undo", "redo"].contains(action) else { return [] }
@@ -571,6 +571,47 @@ public enum TypedMutationContract {
         } else {
             guard let raw = arguments["projectID"] as? String, UUID(uuidString:raw) != nil else { return [] }
             switch toolName {
+            case "studio.copy", "studio.merge":
+                // Only a revision-bound copy or an uncontested merge may use
+                // the ordinary native-store path. Conflict decisions stay interactive.
+                func digest(_ key: String) -> Bool {
+                    guard let value = text(key, 64), value.utf8.count == 64 else { return false }
+                    return value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+                }
+                if let title = arguments["title"] {
+                    guard let name = title as? String, (1...160).contains(name.count),
+                          !name.hasPrefix("."), name.rangeOfCharacter(from: .controlCharacters) == nil,
+                          !name.contains("/"), !name.contains(":"), !name.contains("\\") else { return [] }
+                }
+                let area = text("area", 5)
+                if toolName == "studio.copy" {
+                    guard keys(["projectID","action","area","boardID","variant","title","expectedRevision","batchID"]),
+                          let area, ["cad","cam","print","pcb"].contains(area) else { return [] }
+                    if let board = arguments["boardID"] {
+                        guard area == "pcb", let id = board as? String, UUID(uuidString: id) != nil else { return [] }
+                    }
+                    if arguments["variant"] != nil, area != "pcb" || text("variant", 128) == nil { return [] }
+                    switch text("action", 6) {
+                    case "create":
+                        if let batch = arguments["batchID"] {
+                            guard arguments["expectedRevision"] == nil, let id = batch as? String, UUID(uuidString: id) != nil else { return [] }
+                        } else if !digest("expectedRevision") { return [] }
+                    case "sync":
+                        guard digest("expectedRevision"), area != "cad", arguments["title"] == nil, arguments["batchID"] == nil else { return [] }
+                    default: return []
+                    }
+                } else {
+                    guard keys(["projectID","incomingProjectID","baseVersionID","title","expectedRevision","incomingRevision","area","syncDerived"]),
+                          let incoming = text("incomingProjectID", 36), let id = UUID(uuidString: incoming),
+                          id != UUID(uuidString: raw), digest("expectedRevision"), digest("incomingRevision"),
+                          arguments["area"] == nil || ["cad","cam","print"].contains(area ?? "") else { return [] }
+                    if let base = arguments["baseVersionID"] {
+                        guard let value = base as? String, UUID(uuidString: value) != nil else { return [] }
+                    }
+                    if let sync = arguments["syncDerived"] {
+                        guard let flag = sync as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return [] }
+                    }
+                }
             case "studio.deliver", "studio.repair":
                 guard keys(["projectID", "area", "expectedRevision", "boardID", "variant", "draft"]),
                       let revision = text("expectedRevision", 64), revision.utf8.count == 64,

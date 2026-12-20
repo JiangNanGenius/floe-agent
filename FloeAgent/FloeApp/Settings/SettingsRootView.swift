@@ -13,7 +13,7 @@ import FloeCore
 
 /// One settings category in the settings center.
 enum SettingsSection: String, Hashable, CaseIterable, Identifiable, Sendable {
-    case general, help, personalization, internalPrompts, providers, auxiliary, localModels, canvas, webSearch, browser, permissions, appleCapabilities, privacy, execution, backgroundExecution, files, sourceControl, sync, remote, usage, dataManagement, diagnostics, updates
+    case general, help, proactiveAssistant, personalization, internalPrompts, providers, auxiliary, localModels, canvas, webSearch, browser, permissions, appleCapabilities, privacy, execution, backgroundExecution, files, sourceControl, sync, remote, usage, dataManagement, diagnostics, updates
 
     var id: String { rawValue }
 
@@ -24,6 +24,7 @@ enum SettingsSection: String, Hashable, CaseIterable, Identifiable, Sendable {
     var title: LocalizedStringKey {
         switch self {
         case .general: "settings.section.general"
+        case .proactiveAssistant: LocalizedStringKey(IDELanguageRunText.t("主动助理", "Proactive assistant"))
         case .help: LocalizedStringKey(HelpCopy.current.title)
         case .personalization: "settings.settings_root_view.memories_personalization"
         case .internalPrompts: "settings.section.internal_prompts"
@@ -52,6 +53,7 @@ enum SettingsSection: String, Hashable, CaseIterable, Identifiable, Sendable {
     var systemImage: String {
         switch self {
         case .general: "gearshape"
+        case .proactiveAssistant: "sparkles"
         case .help: "book"
         case .personalization: "person.crop.circle.badge.checkmark"
         case .internalPrompts: "text.badge.checkmark"
@@ -242,7 +244,7 @@ struct SettingsRootView: View {
     /// renaming the row itself; cloud models never share that marker.
     @ViewBuilder
     private func settingsRowLabel(for section: SettingsSection) -> some View {
-        if section == .localModels {
+        if section == .localModels || section == .proactiveAssistant {
             HStack {
                 Label(section.title, systemImage: section.systemImage)
                 Spacer()
@@ -268,6 +270,8 @@ struct SettingsRootView: View {
             HelpCenterView(center: environment.contentUpdateCenter.helpCenter,
                            language: HelpCopy.current.language,
                            onOpenSettings: openHelpSetting)
+        case .proactiveAssistant:
+            ProactiveAssistantSettings()
         case .personalization:
             MemoryView(center: environment.memoryCenter)
         case .internalPrompts, .updates:

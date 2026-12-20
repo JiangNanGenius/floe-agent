@@ -557,3 +557,40 @@ private final class RemoteCenterFixture {
         try? FileManager.default.removeItem(at: root)
     }
 }
+
+@MainActor
+@Test(.timeLimit(.minutes(1)))
+func pairedDraftsRequireAnIndependentGrantAndRotateOnReauthorization() async throws {
+    let fixture = try RemoteCenterFixture()
+    defer { Task { await fixture.cleanup() } }
+    let mac = fixture.makeCenter(name: "host", host: .init { _, _ in .taskList([]) })
+    let ipad = fixture.makeCenter(name: "client")
+    try await fixture.pair(mac, ipad)
+    let host = try #require(mac.fingerprint)
+    let client = try #require(ipad.fingerprint)
+    let notes = Data("draft quotation".utf8)
+    mac.installDraftHost(showFolder: { _ in }) { peer, grant, bytes in
+        guard peer == client, bytes == notes else { throw DeviceHistorySyncError.notShared }
+        return Data(grant.uuidString.utf8)
+    }
+    await mac.setRemoteControl(client, enabled: true)
+    await #expect(throws: DeviceHistorySyncError.notShared) {
+        try await ipad.requestProjectDraft(from: host, payload: notes)
+    }
+    await mac.setRemoteControl(client, enabled: false)
+    await mac.setDraftAccess(for: client, enabled: true)
+    let first = try #require(mac.activeDraftGrants.first)
+    let answer = try await ipad.requestProjectDraft(from: host, payload: notes)
+    #expect(answer == Data(first.uuidString.utf8))
+    #expect(mac.peers.first?.trustsRemoteControl == false)
+    #expect(!ipad.canHostProjectDrafts)
+    await mac.setDraftAccess(for: client, enabled: false)
+    #expect(mac.activeDraftGrants.isEmpty)
+    await #expect(throws: DeviceHistorySyncError.notShared) {
+        try await ipad.requestProjectDraft(from: host, payload: notes)
+    }
+    await mac.setDraftAccess(for: client, enabled: true)
+    #expect(mac.activeDraftGrants.count == 1 && !mac.activeDraftGrants.contains(first))
+    await mac.remove(client)
+    #expect(mac.activeDraftGrants.isEmpty)
+}

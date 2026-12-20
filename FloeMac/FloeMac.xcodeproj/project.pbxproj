@@ -30,6 +30,7 @@
 		299B87F983E061C9A8C6BCB1 /* HostFixturePolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3A8ADE680EB55E7C81B398E /* HostFixturePolicyTests.swift */; };
 		29D5C60CCAFFC6F289262D33 /* ServiceArguments.swift in Sources */ = {isa = PBXBuildFile; fileRef = D94B08D858FFE0E8491547E8 /* ServiceArguments.swift */; };
 		32B871B93C32E006945C2348 /* BridgeIdentityPin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 375CCA54C938A1A154598266 /* BridgeIdentityPin.swift */; };
+		334E636710803F4581DA24EF /* BridgeProjectFollowUpEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1E1E2E01B4CE3B86FEE8F26 /* BridgeProjectFollowUpEngine.swift */; };
 		37FFBDC13308505B654F37A7 /* HostAgentDatabase.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F79FB2B8F3DD93BB8C36CC2 /* HostAgentDatabase.swift */; };
 		3980CDC0A1EE7C49596EA3EB /* BridgeService.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8BDFCAE1B37E7AECB25C799 /* BridgeService.swift */; };
 		4005FF8A1BCEDD959AE5BECE /* BridgeHTTPServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C0667F06FF34DCA3953F508 /* BridgeHTTPServer.swift */; };
@@ -57,6 +58,7 @@
 		6ECCA5AB1EDE84C5FD5F29C1 /* BridgeIdentityPin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 375CCA54C938A1A154598266 /* BridgeIdentityPin.swift */; };
 		79074402E9A5E0BD5D329D0A /* BridgeControlServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B09FF5E124F40E76BFFCA09 /* BridgeControlServer.swift */; };
 		7BE5CB4FDB02A56787BFB6B0 /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = A3DDC72CAAA045D2537CBF94 /* Localizable.strings */; };
+		846D4CA4825C923021B3591A /* PairedDraftHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38B280242CF81A29DE75554E /* PairedDraftHost.swift */; };
 		885168DFB2A1DDAE994EEE8B /* BridgeControlClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6EBA996005C492C924E98F81 /* BridgeControlClient.swift */; };
 		89755CDD9EDB99357B54DA32 /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = 75CEDD356A63DC6078C3F88E /* Localizable.strings */; };
 		8C88A0354E6288637ECBC111 /* HostAgentWorkspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59F1CDC1138F509165DF2060 /* HostAgentWorkspace.swift */; };
@@ -68,12 +70,15 @@
 		9C11D063DE223C3B5ECC4A36 /* BridgeEndpointInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 957F3FD4E4481AA8705F01BF /* BridgeEndpointInspector.swift */; };
 		9D0819C1FEB1D7A1D2CCF4CF /* HostMain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 37E5B2B670E881D5AA1DF8D3 /* HostMain.swift */; };
 		9D705C18005C9B49E13DCFC2 /* BridgeConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 474880833E646F4427149472 /* BridgeConfiguration.swift */; };
+		9D87616FFED7F64227E6A50D /* BridgeProjectFollowUpEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1E1E2E01B4CE3B86FEE8F26 /* BridgeProjectFollowUpEngine.swift */; };
 		9E131FE4380D454D144CF2B4 /* BridgeControlClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6EBA996005C492C924E98F81 /* BridgeControlClient.swift */; };
 		9E7411DE13546B3D8AAA3D51 /* HostFixturePolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92C8CAF9C58FA8DFFB64AD30 /* HostFixturePolicy.swift */; };
 		A1117E2B74F0BEDD0E43889D /* ServiceArguments.swift in Sources */ = {isa = PBXBuildFile; fileRef = D94B08D858FFE0E8491547E8 /* ServiceArguments.swift */; };
 		A4ED2B0C2DF7039666B5EFF6 /* BridgeKeychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 213495C5659CBC20B5F6CB33 /* BridgeKeychain.swift */; };
+		A59AF1D1842FAFC6A25E6934 /* PairedDraftHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38B280242CF81A29DE75554E /* PairedDraftHost.swift */; };
 		A5B959AA1C315E6538F67C76 /* HostFixturePolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92C8CAF9C58FA8DFFB64AD30 /* HostFixturePolicy.swift */; };
 		AD60C76816FB77AC74765A9A /* BridgeWorkspaceTransferPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8099634677E129D0B06F733 /* BridgeWorkspaceTransferPolicy.swift */; };
+		B0CC0D1C1787692F829A0CA8 /* BridgeProjectFollowUp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 822689241879350C1F4B0421 /* BridgeProjectFollowUp.swift */; };
 		B1AB2933A2EF52B69053D891 /* BridgeStoreLock.swift in Sources */ = {isa = PBXBuildFile; fileRef = C30DFE8772831F5BB661F6F0 /* BridgeStoreLock.swift */; };
 		B2541C4D66FF823829511CCF /* FloeBridgeIcon.png in Resources */ = {isa = PBXBuildFile; fileRef = D047D22EC8067E99B6A2E7D8 /* FloeBridgeIcon.png */; };
 		B3AB9BCA2B8BFE8236BFDEE3 /* HostAgentQuestion.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5331E4E7C294D614E74489E6 /* HostAgentQuestion.swift */; };
@@ -144,6 +149,7 @@
 		375CCA54C938A1A154598266 /* BridgeIdentityPin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeIdentityPin.swift; sourceTree = "<group>"; };
 		37E5B2B670E881D5AA1DF8D3 /* HostMain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostMain.swift; sourceTree = "<group>"; };
 		38249197B46D5F7B5CFA6CD7 /* pty.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = pty.c; sourceTree = "<group>"; };
+		38B280242CF81A29DE75554E /* PairedDraftHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairedDraftHost.swift; sourceTree = "<group>"; };
 		3DB3D7E932568D9296113370 /* InfoPlist.strings */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; path = InfoPlist.strings; sourceTree = "<group>"; };
 		3EF3F5A7BCFEB90AC4422A53 /* FloeMacBridgeService.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = FloeMacBridgeService.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		4555B7664E4F801034668847 /* HostProbes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostProbes.swift; sourceTree = "<group>"; };
@@ -164,6 +170,7 @@
 		7C0667F06FF34DCA3953F508 /* BridgeHTTPServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeHTTPServer.swift; sourceTree = "<group>"; };
 		7C799818703FD8928C751B16 /* AutoApprovalIntegration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutoApprovalIntegration.swift; sourceTree = "<group>"; };
 		7CD83A215DEF28B476B94D6B /* RolePresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RolePresentation.swift; sourceTree = "<group>"; };
+		822689241879350C1F4B0421 /* BridgeProjectFollowUp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeProjectFollowUp.swift; sourceTree = "<group>"; };
 		879A2704B8AA4B13E32C469A /* HostProviderAccount.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostProviderAccount.swift; sourceTree = "<group>"; };
 		8B09FF5E124F40E76BFFCA09 /* BridgeControlServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeControlServer.swift; sourceTree = "<group>"; };
 		90BFCC08C2AF42663FFD528C /* BridgeHostControllerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeHostControllerTests.swift; sourceTree = "<group>"; };
@@ -174,6 +181,7 @@
 		9929B95C933A017152432D71 /* HostRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostRootView.swift; sourceTree = "<group>"; };
 		9B33648EC381602424A1A57A /* FloeBrand.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = FloeBrand.png; sourceTree = "<group>"; };
 		A0231FA5B3A219BF9E99A53E /* FloeMacHost.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = FloeMacHost.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A1E1E2E01B4CE3B86FEE8F26 /* BridgeProjectFollowUpEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeProjectFollowUpEngine.swift; sourceTree = "<group>"; };
 		A3A8ADE680EB55E7C81B398E /* HostFixturePolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostFixturePolicyTests.swift; sourceTree = "<group>"; };
 		A3DDC72CAAA045D2537CBF94 /* Localizable.strings */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; path = Localizable.strings; sourceTree = "<group>"; };
 		A7BBA4978F3D86F717890D8F /* ErrorEventView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ErrorEventView.swift; sourceTree = "<group>"; };
@@ -314,6 +322,7 @@
 				FE08A2762F77668CAFC7E7B5 /* BridgeAbsoluteFileRead.swift */,
 				213495C5659CBC20B5F6CB33 /* BridgeKeychain.swift */,
 				B8983745CBF2607A79CD177F /* BridgePairingSession.swift */,
+				822689241879350C1F4B0421 /* BridgeProjectFollowUp.swift */,
 				0C1919BD413F021555E3BF23 /* BridgeResponseValidation.swift */,
 				6725780E00E5E3922DCA047E /* BridgeSafeFileSystem.swift */,
 				28769D7C358F708CD28F3EB1 /* BridgeSensitiveEnvironment.swift */,
@@ -388,9 +397,11 @@
 				7C0667F06FF34DCA3953F508 /* BridgeHTTPServer.swift */,
 				0864FAC891E35D58BDB4840D /* BridgeJobs.swift */,
 				2FDAA8A4F213E0A2817C6A83 /* BridgePaths.swift */,
+				A1E1E2E01B4CE3B86FEE8F26 /* BridgeProjectFollowUpEngine.swift */,
 				E8BDFCAE1B37E7AECB25C799 /* BridgeService.swift */,
 				C30DFE8772831F5BB661F6F0 /* BridgeStoreLock.swift */,
 				F9970D5592F1386F03617A44 /* BridgeUpdateActivity.swift */,
+				38B280242CF81A29DE75554E /* PairedDraftHost.swift */,
 			);
 			path = FloeMacBridgeApp;
 			sourceTree = "<group>";
@@ -690,6 +701,7 @@
 				F6E3319AC566D130BAF4839B /* BridgeAbsoluteFileRead.swift in Sources */,
 				A4ED2B0C2DF7039666B5EFF6 /* BridgeKeychain.swift in Sources */,
 				E8094BB4F776185B4C02204E /* BridgePairingSession.swift in Sources */,
+				B0CC0D1C1787692F829A0CA8 /* BridgeProjectFollowUp.swift in Sources */,
 				024EBCCDBFC5C3D46D863F22 /* BridgeResponseValidation.swift in Sources */,
 				565CEC45A357E430227AB625 /* BridgeSafeFileSystem.swift in Sources */,
 				2229A50140FB8F68B7736EFC /* BridgeSensitiveEnvironment.swift in Sources */,
@@ -717,6 +729,7 @@
 				32B871B93C32E006945C2348 /* BridgeIdentityPin.swift in Sources */,
 				E21E37F794069186BE35FEA0 /* BridgeJobs.swift in Sources */,
 				01955251D88436FE29CCBF64 /* BridgePaths.swift in Sources */,
+				9D87616FFED7F64227E6A50D /* BridgeProjectFollowUpEngine.swift in Sources */,
 				3980CDC0A1EE7C49596EA3EB /* BridgeService.swift in Sources */,
 				02B98FEF3E57AE2E95BF967D /* BridgeServiceLifecycleTests.swift in Sources */,
 				F28C5810B3C1EA83A4126303 /* BridgeServiceRuntime.swift in Sources */,
@@ -728,6 +741,7 @@
 				299B87F983E061C9A8C6BCB1 /* HostFixturePolicyTests.swift in Sources */,
 				04F3CEDA97DF0B8C946594D4 /* LoopbackProbe.swift in Sources */,
 				ED5A38FC06196012FA120050 /* ModePreferenceStore.swift in Sources */,
+				A59AF1D1842FAFC6A25E6934 /* PairedDraftHost.swift in Sources */,
 				29D5C60CCAFFC6F289262D33 /* ServiceArguments.swift in Sources */,
 				60266E3F6D5A5FA29CDAB0C2 /* UserBridgeGuard.swift in Sources */,
 				F7507DB4CC6927CC8F7ADC1D /* pty.c in Sources */,
@@ -747,6 +761,7 @@
 				02779830E5F6F0D126DDC19A /* BridgeIdentity.swift in Sources */,
 				BCC5D14881E487A3B3613C1B /* BridgeJobs.swift in Sources */,
 				ED3E3382521E8DA8751FB8E8 /* BridgePaths.swift in Sources */,
+				334E636710803F4581DA24EF /* BridgeProjectFollowUpEngine.swift in Sources */,
 				6B5F607E613B48F9495A42DB /* BridgeService.swift in Sources */,
 				17B59DC20B57683B4DC7F1CB /* BridgeServiceMain.swift in Sources */,
 				283C547CFAD5295615487132 /* BridgeServiceRuntime.swift in Sources */,
@@ -754,6 +769,7 @@
 				F4642CF33E82DC87A7B9456E /* BridgeUpdateActivity.swift in Sources */,
 				525F65A8E88F376994A2DEBA /* FixtureRootLocation.swift in Sources */,
 				C0AC3399F3E0372457E9C191 /* FixtureSandbox.swift in Sources */,
+				846D4CA4825C923021B3591A /* PairedDraftHost.swift in Sources */,
 				A1117E2B74F0BEDD0E43889D /* ServiceArguments.swift in Sources */,
 				5EEFA40CB37AC3399D2F2890 /* pty.c in Sources */,
 			);

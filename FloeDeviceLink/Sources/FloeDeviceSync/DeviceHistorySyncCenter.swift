@@ -42,6 +42,8 @@ public struct DeviceHistoryPeer: Codable, Identifiable, Sendable, Equatable {
     /// Independent per-peer remote-control consent on the controlled Mac.
     /// Absent or `false` keeps remote control off, including after re-pairing.
     var remoteControlTrusted: Bool? = nil
+    // Rotating this grant isolates old drafts and stops old automatic rules.
+    public internal(set) var projectDraftGrant: UUID? = nil
 
     public var trustsRemoteControl: Bool { remoteControlTrusted == true }
 
@@ -168,6 +170,69 @@ public final class DeviceHistorySyncCenter: ObservableObject {
     private let didImport: @MainActor (UUID) async -> Void
     private let remoteControlHost: DeviceRemoteControlHost?
     private let remoteControlProtocolVersion: Int
+    public typealias DraftHandler = @Sendable (String, UUID, Data) async throws -> Data
+    @Published public private(set) var canHostProjectDrafts = false
+    private var draftHandler: DraftHandler?
+    private var showDraftFolder: (@MainActor (UUID) -> Void)?
+
+    public func installDraftHost(showFolder: @escaping @MainActor (UUID) -> Void,
+                                 handler: @escaping DraftHandler) {
+        draftHandler = handler
+        showDraftFolder = showFolder
+        canHostProjectDrafts = true
+    }
+
+    public func setDraftAccess(for peerID: String, enabled: Bool) async {
+        guard canHostProjectDrafts, !busy, let i = peers.firstIndex(where: { $0.id == peerID }),
+              (peers[i].projectDraftGrant != nil) != enabled else { return }
+        var next = settings
+        next.peers[i].projectDraftGrant = enabled ? UUID() : nil
+        await update(next, rebind: false)
+    }
+
+    func revealDraftFolder(for peerID: String) {
+        if let grant = peers.first(where: { $0.id == peerID })?.projectDraftGrant {
+            showDraftFolder?(grant)
+        }
+    }
+
+    public var activeDraftGrants: Set<UUID> {
+        guard enabled, running, canHostProjectDrafts else { return [] }
+        return Set(peers.compactMap(\.projectDraftGrant))
+    }
+
+    private func respondToDraft(peer: String, data: Data, revision expected: Int) async throws -> Data {
+        guard revision == expected, running, enabled, let draftHandler,
+              let grant = peers.first(where: { $0.id == peer })?.projectDraftGrant else {
+            throw DeviceHistorySyncError.notShared
+        }
+        let result = try await draftHandler(peer, grant, data)
+        guard revision == expected, running, enabled,
+              peers.first(where: { $0.id == peer })?.projectDraftGrant == grant else {
+            throw DeviceHistorySyncError.notShared
+        }
+        return result
+    }
+
+    public func requestProjectDraft(from peerID: String, payload: Data) async throws -> Data {
+        guard payload.count <= 600 * 1024, let peer = peers.first(where: { $0.id == peerID }) else {
+            throw DeviceHistorySyncError.notShared
+        }
+        let expected = revision
+        let current = try currentService(for: expected)
+        let connection = try await current.openRemoteControlConnection(to: peer.address)
+        defer { try? connection.close() }
+        guard revision == expected, peers.contains(where: { $0.id == peerID }) else {
+            throw DeviceHistorySyncError.disconnected
+        }
+        let reply = try await DeviceHistorySync.request(.init(operation: .projectDraft, remotePayload: payload), on: connection)
+        guard revision == expected, peers.contains(where: { $0.id == peerID }),
+              let bytes = reply.remotePayload, bytes.count <= 700 * 1024 else {
+            throw DeviceHistorySyncError.invalidResponse
+        }
+        return bytes
+    }
+
     private var service: DeviceHistorySync?
     private var receiveTask: Task<Void, Never>?
     private var remoteClients: [String: DeviceRemoteControlClient] = [:]
@@ -797,6 +862,11 @@ public final class DeviceHistorySyncCenter: ObservableObject {
                                         remoteControlPeers: remoteControlPeers,
                                         remoteControlProtocolVersion: remoteControlProtocolVersion)
         self.service = service
+        await service.installProjectDraftHandler { [weak self] peer, data in
+            guard let self else { throw DeviceHistorySyncError.disconnected }
+            return try await self.respondToDraft(peer: peer, data: data, revision: revision)
+        }
+        guard revision == self.revision else { return }
         await service.start()
         guard revision == self.revision else { return }
         status = .ready

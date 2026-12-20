@@ -44,7 +44,9 @@ actor BridgeService {
     let paths: BridgePaths
     nonisolated let updateActivity: BridgeUpdateActivity
     let jobs: BridgeJobs
+    var followUp: BridgeProjectFollowUpEngine
     let signingKey: Curve25519.Signing.PrivateKey
+    nonisolated let followUpTimer = BridgeFollowUpTimerBox()
     private var pairs: [String: Pair]
     private var accepted: [String: Int64] = [:]
     private var transfers: [String: Transfer] = [:]
@@ -89,6 +91,7 @@ actor BridgeService {
         self.listingLifetime = listingLifetime
         self.pairStoreWriter = pairStoreWriter
         self.jobs = BridgeJobs(paths: paths, updateActivity: updateActivity)
+        self.followUp = BridgeProjectFollowUpEngine(paths: paths)
         let pairURL = paths.root.appendingPathComponent("State/paired-clients.json")
         let snapshot = try Self.pairStoreSnapshot(at: pairURL)
         guard expectedPairStore == nil || expectedPairStore == snapshot.identity else {
@@ -98,6 +101,23 @@ actor BridgeService {
         pairs = snapshot.pairs
         skillPins = (try? BridgeWire.decode([String: Set<String>].self, from: Data(contentsOf: paths.root.appendingPathComponent("State/skill-pins.json")))) ?? [:]
         accepted = (try? BridgeWire.decode([String: Int64].self, from: Data(contentsOf: paths.root.appendingPathComponent("State/request-ids.json")))) ?? [:]
+    }
+
+    deinit { followUpTimer.stop() }
+
+    /// Starts the Mac-owned offline scan timer once, outside the nonisolated
+    /// initializer. The timer only prepares local quote drafts; it never runs
+    /// commands or contacts the network.
+    nonisolated func startFollowUpTimerIfNeeded() {
+        followUpTimer.start { [weak self] in
+            await self?.runProjectFollowUpScans()
+        }
+    }
+
+    func runProjectFollowUpScans(now: Date = Date()) {
+        guard let lease = try? updateActivity.begin(.maintenance) else { return }
+        defer { updateActivity.finish(lease) }
+        followUp.runDueScans(now: now)
     }
 
     static func legacySigningKey(
@@ -258,6 +278,7 @@ actor BridgeService {
         // a failed write leaves the exact request still actionable.
         try savePairs(updated)
         pairs = updated
+        try followUp.revokeAll(clientID: clientID)
         var changedPending = false
         if let proposal = pending.removeValue(forKey: clientID) {
             updateActivity.finish(proposal.updateLease)
@@ -293,6 +314,7 @@ actor BridgeService {
         updateActivity.reserveInstallationIfIdle(reason: reason)
     }
     func respond(_ request: BridgeRequest) async throws -> Data {
+        startFollowUpTimerIfNeeded()
         let operation = try updateActivity.begin(.request)
         defer { updateActivity.finish(operation) }
         try request.verify()
@@ -366,7 +388,8 @@ actor BridgeService {
                 // A file chunk is admitted by its private transfer and exact
                 // append offset. The stage cannot rewind, and a restart
                 // discards the transfer ID. A replay cannot append twice.
-                if !["ping", "poll", "file.list", "file.read", "file.readAbsolute", "file.chunk", "file.confirmMissing", "permissions", "skill.list", "storage"].contains(body.method) {
+                if !["ping", "poll", "file.list", "file.read", "file.readAbsolute", "file.chunk", "file.confirmMissing", "permissions", "skill.list", "storage",
+                     "followup.query", "followup.receipt", "followup.rule.list", "followup.status"].contains(body.method) {
                     // Persist mutation admission BEFORE side effects. An interrupted
                     // reply never becomes permission to execute a command twice.
                     let now = Int64(Date().timeIntervalSince1970 * 1_000)
@@ -557,6 +580,33 @@ actor BridgeService {
             try BridgeSafeFileSystem.commit(staged: transfer.stage, relativePath: transfer.relativePath,
                 under: transfer.root, expectedSHA256: transfer.expected)
             return [:]
+        case "followup.submit":
+            return try followUp.submit(clientID: clientID, payload: p)
+        case "followup.confirm":
+            return try followUp.confirm(clientID: clientID, taskID: required(p, "taskID"))
+        case "followup.cancel":
+            return try followUp.cancel(clientID: clientID, taskID: required(p, "taskID"))
+        case "followup.query":
+            runProjectFollowUpScans()
+            return try followUp.query(clientID: clientID, payload: p)
+        case "followup.receipt":
+            return try followUp.receipt(clientID: clientID, taskID: required(p, "taskID"))
+        case "followup.rule.save":
+            return try followUp.saveRule(clientID: clientID, payload: p)
+        case "followup.rule.pause":
+            return try followUp.pauseRule(clientID: clientID, payload: p)
+        case "followup.rule.revoke":
+            return try followUp.revokeRule(clientID: clientID, payload: p)
+        case "followup.rule.list":
+            runProjectFollowUpScans()
+            return try followUp.listRules(clientID: clientID, payload: p)
+        case "followup.status":
+            runProjectFollowUpScans()
+            let rules = try followUp.listRules(clientID: clientID, payload: p)
+            let pending = try followUp.query(clientID: clientID, payload: ["proactiveOnly": .bool(true), "limit": .integer(100)])
+            return ["revision": .integer(Int64(BridgeProjectFollowUp.protocolRevision)),
+                    "rules": rules["rules"] ?? .array([]),
+                    "proactiveTasks": pending["tasks"] ?? .array([])]
         case "revoke": try await revoke(clientID); return [:]
         case "permissions": return try await permissions(request: nil)
         case "permissions.request":
@@ -619,6 +669,57 @@ actor BridgeService {
         if FileManager.default.fileExists(atPath: file.path) {
             guard let expected, try digest(file) == expected else { throw BridgeFailure.remote("This file changed on the Mac. Review both versions before continuing.") }
         } else if expected != nil { throw BridgeFailure.remote("This file was removed on the Mac. Review before continuing.") }
+    }
+
+    // MARK: - Unified Mac project follow-up surface (no shell or send rights)
+
+    struct ProjectFollowUpOverview: Sendable, Equatable {
+        let clientID: String
+        let clientName: String
+        let rules: [BridgeProjectFollowUp.FollowUpRule]
+        let tasks: [BridgeProjectFollowUp.QuoteDraftTask]
+    }
+
+    func projectFollowUpOverview() -> [ProjectFollowUpOverview] {
+        startFollowUpTimerIfNeeded()
+        runProjectFollowUpScans()
+        return pairs.keys.sorted().compactMap { clientID in
+            guard let pair = pairs[clientID],
+                  let rulesReply = try? followUp.listRules(clientID: clientID, payload: [:]),
+                  let tasksReply = try? followUp.query(clientID: clientID, payload: ["limit": .integer(100)]),
+                  let rules = try? (rulesReply["rules"]?.array ?? []).map({ try BridgeProjectFollowUp.parseRule($0.object ?? [:]) }),
+                  let tasks = try? (tasksReply["tasks"]?.array ?? []).map({ try BridgeProjectFollowUp.parseTask($0.object ?? [:]) })
+            else { return nil }
+            return ProjectFollowUpOverview(clientID: clientID, clientName: pair.name, rules: rules, tasks: tasks)
+        }
+    }
+
+    func confirmFollowUpTask(clientID: String, taskID: String) throws {
+        guard pairs[clientID] != nil else { throw BridgeFailure.authentication }
+        _ = try followUp.confirm(clientID: clientID, taskID: taskID)
+    }
+
+    func cancelFollowUpTask(clientID: String, taskID: String) throws {
+        guard pairs[clientID] != nil else { throw BridgeFailure.authentication }
+        _ = try followUp.cancel(clientID: clientID, taskID: taskID)
+    }
+
+    func pauseFollowUpRule(clientID: String, ruleID: String, version: Int64, paused: Bool) throws {
+        guard pairs[clientID] != nil else { throw BridgeFailure.authentication }
+        _ = try followUp.pauseRule(clientID: clientID, payload: [
+            "ruleID": .string(ruleID), "ruleVersion": .integer(version), "isPaused": .bool(paused),
+        ])
+    }
+
+    func revokeFollowUpRule(clientID: String, ruleID: String) throws {
+        guard pairs[clientID] != nil else { throw BridgeFailure.authentication }
+        _ = try followUp.revokeRule(clientID: clientID, payload: ["ruleID": .string(ruleID)])
+    }
+
+    func followUpReceipt(clientID: String, taskID: String) throws -> (BridgeProjectFollowUp.QuoteDraftReceipt, String) {
+        guard pairs[clientID] != nil else { throw BridgeFailure.authentication }
+        let reply = try followUp.receipt(clientID: clientID, taskID: taskID)
+        return try BridgeProjectFollowUp.parseReceipt(reply)
     }
 }
 #endif

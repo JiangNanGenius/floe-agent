@@ -568,6 +568,7 @@ private struct RunOutputProjectImportSheet: View {
     @State private var unavailable: WorkspaceProjectImportError?
     @State private var errorMessage: String?
     @State private var importedPath: String?
+    @State private var showsEditor = false
     @State private var isLoading = true
     @State private var isWorking = false
     @State private var operationTask: Task<Void, Never>?
@@ -630,6 +631,15 @@ private struct RunOutputProjectImportSheet: View {
             }
         }
         .interactiveDismissDisabled(isWorking)
+        .fullScreenCover(isPresented: $showsEditor, onDismiss: { Task { await prepare() } }) {
+            if let importedPath, let target, router.selectedConversationID == target.conversationID,
+               environment.workspaceCenter.currentWorkspace?.id == target.workspaceID {
+                WorkspaceIDEView(initialRelativePath: importedPath, center: environment.workspaceCenter,
+                                 conversationID: target.conversationID)
+            } else {
+                Button("action.done") { showsEditor = false }
+            }
+        }
         .task { await prepare() }
         .onDisappear { operationTask?.cancel() }
         .accessibilityIdentifier("chat.runOutput.addToProject.sheet")
@@ -700,12 +710,28 @@ private struct RunOutputProjectImportSheet: View {
                 Text(errorMessage).font(.caption).foregroundStyle(FloeTheme.destructive)
             }
             Button {
+                Task { await reveal(path, edit: true) }
+            } label: {
+                Label(IDELanguageRunText.t("继续编辑", "Continue editing"), systemImage: "square.and.pencil")
+                    .frame(maxWidth: .infinity, minHeight: FloeTheme.minimumTarget)
+            }
+            .buttonStyle(.borderedProminent)
+            .accessibilityIdentifier("chat.runOutput.continueInIDE")
+            Button(IDELanguageRunText.t("另存副本", "Save a copy")) {
+                if let target, let importer {
+                    fileName = importer.suggestedFileName(for: receipt, subdirectory: subdirectory, target: target)
+                    errorMessage = nil
+                    importedPath = nil
+                }
+            }
+            .accessibilityIdentifier("chat.runOutput.saveCopy")
+            Button {
                 Task { await reveal(path) }
             } label: {
                 Text(copy("showInFiles", "Show in Files", "在文件中查看"))
                     .frame(maxWidth: .infinity, minHeight: FloeTheme.minimumTarget)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.bordered)
             .accessibilityIdentifier("chat.runOutput.addToProject.showInFiles")
             Button("action.done") { dismiss() }
                 .frame(minHeight: FloeTheme.minimumTarget)
@@ -718,6 +744,8 @@ private struct RunOutputProjectImportSheet: View {
     @MainActor
     private func prepare() async {
         isLoading = true
+        importedPath = nil
+        target = nil
         unavailable = nil
         defer { isLoading = false }
         guard inlineScope?.isTemporary != true else {
@@ -738,6 +766,11 @@ private struct RunOutputProjectImportSheet: View {
             let initialFolder = resolved.selectedSubdirectory ?? ""
             let initialName = service.suggestedFileName(
                 for: receipt, subdirectory: initialFolder, target: resolved)
+            let existing = try await service.previousImport(receipt: receipt, context: context,
+                target: resolved, activeConversationID: router.selectedConversationID)
+            try Task.checkCancellation()
+            guard router.selectedConversationID == taskID else { throw WorkspaceProjectImportError.unauthorized }
+            importedPath = existing
             importer = service
             target = resolved
             subdirectory = initialFolder
@@ -770,7 +803,7 @@ private struct RunOutputProjectImportSheet: View {
     }
 
     @MainActor
-    private func reveal(_ path: String) async {
+    private func reveal(_ path: String, edit: Bool = false) async {
         guard let target, router.selectedConversationID == target.conversationID else {
             dismiss()
             return
@@ -781,6 +814,16 @@ private struct RunOutputProjectImportSheet: View {
             guard router.selectedConversationID == target.conversationID,
                   center.currentWorkspace?.id == target.workspaceID else {
                 throw WorkspaceProjectImportError.unauthorized
+            }
+            guard let importer, try await importer.previousImport(receipt: receipt, context: context,
+                      target: target, activeConversationID: router.selectedConversationID) == path,
+                  router.selectedConversationID == target.conversationID,
+                  center.currentWorkspace?.id == target.workspaceID else {
+                throw WorkspaceProjectImportError.unauthorized
+            }
+            if edit {
+                showsEditor = true
+                return
             }
             var state = center.currentWorkspace?.inspectorState ?? InspectorState()
             state.selectedRelativePath = path

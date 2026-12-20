@@ -630,6 +630,7 @@ nonisolated struct StudioDeliveryComparison: Sendable, Equatable {
     struct Result: Sendable {
         var review: StudioDeliveryReview
         var batch: StudioDeliveryBatch?
+        var reused: Bool = false
     }
     private var active = Set<UUID>()
 
@@ -685,7 +686,35 @@ nonisolated struct StudioDeliveryComparison: Sendable, Equatable {
             if next.findings.filter({ $0.repair != nil }).count >= before { break }
         }
         guard case .deliver(let draft) = action, draft || !review.blocked else { return Result(review: review) }
+        // An unchanged revision delivered again under a new call re-verifies
+        // and reuses the existing successful package instead of minting a
+        // duplicate ZIP/report. A formal handoff never reuses a draft.
+        if let existing = try await reusableBatch(request: request, review: review, draft: draft) {
+            try await existing.verifyAll()
+            try await job.check(review.revision)
+            return Result(review: review, batch: existing, reused: true)
+        }
         return try await job.package(review, draft: draft, operationKey: operationKey, inputRevision: expected, note: nil, pinned: false)
+    }
+
+    private func reusableBatch(request: StudioDeliveryRequest, review: StudioDeliveryReview,
+                               draft: Bool) async throws -> StudioDeliveryBatch? {
+        let project = request.projectID, area = request.area
+        let saved = try await personalPreviewOffMain { try StudioDeliveryBatch.history(project, area: area) }
+        let findingIDs = review.findings.map(\.id)
+        return saved.first { candidate in
+            // A kept snapshot is a restore point, never a delivered package.
+            guard candidate.members.contains(where: { $0.kind == .archive }),
+                  candidate.members.contains(where: { $0.kind == .report }) else { return false }
+            return StudioDeliveryReuse.canReuse(
+                candidateDraft: candidate.draft, candidateBlocked: candidate.review.blocked,
+                candidateRequestMatches: candidate.review.request == request,
+                candidateRevision: candidate.review.revision,
+                candidateFindingIDs: candidate.review.findings.map(\.id),
+                candidateRepairs: candidate.review.repairs,
+                requestedDraft: draft, revision: review.revision,
+                findingIDs: findingIDs, repairs: review.repairs)
+        }
     }
 
     /// Manually keeps the current saved engineering state (with a restorable

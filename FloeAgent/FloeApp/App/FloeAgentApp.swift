@@ -462,6 +462,9 @@ struct RootView: View {
     /// navigation / temporary-session ownership is untouched.
     @StateObject private var inlineSelection = InlineConversationSelectionModel()
     @State private var renamingConversation: ConversationRecord?
+    @AppStorage("floe.proactiveAssistant.enabled") private var assistantEnabled = false
+    @AppStorage("floe.proactiveAssistant.openPending") private var assistantTap = false
+    @State private var showingAssistant = false
     @State private var showsConversationSearch = false
     @State private var deletingConversation: ConversationRecord?
     @State private var deletingWorkspace: WorkspaceRecord?
@@ -878,6 +881,30 @@ struct RootView: View {
 
     var body: some View {
         sceneObservedRoot
+        .sheet(isPresented: $showingAssistant) {
+            if assistantEnabled { ProactiveAssistantView(environment: environment) }
+        }
+        .onChange(of: assistantTap && assistantEnabled && entryNavigationReady && scenePhase == .active, initial: true) { _, present in
+            guard present else { return }
+            assistantTap = false
+            showingAssistant = true
+        }
+        .task(id: assistantEnabled && entryNavigationReady && scenePhase == .active) {
+            guard assistantEnabled, entryNavigationReady, scenePhase == .active else { return }
+            await environment.proactiveAssistant.refresh()
+        }
+        .task(id: entryNavigationReady && scenePhase == .active) {
+            guard entryNavigationReady, scenePhase == .active,
+                  UserDefaults.standard.bool(forKey: ProactiveAssistantCenter.remoteStopKey)
+                    || UserDefaults.standard.bool(forKey: ProactiveAssistantCenter.remoteAckKey) else { return }
+            await environment.proactiveAssistant.flushRemoteStop()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ProactiveAssistantCenter.changed)
+            .merge(with: NotificationCenter.default.publisher(for: .floeWorkspaceFilesDidSync))
+            .debounce(for: .milliseconds(800), scheduler: DispatchQueue.main)) { _ in
+            guard assistantEnabled, entryNavigationReady, scenePhase == .active else { return }
+            Task { await environment.proactiveAssistant.refresh() }
+        }
         .sheet(item: $presentedExecutionEnvironment) { request in
             NavigationStack {
                 Group {
@@ -1644,6 +1671,16 @@ struct RootView: View {
                     FloeWorkbenchSidebarItem(title: "app.floe_agent_app.task_center", systemImage: "checklist")
                         .tag(SidebarSelection.workbench(.overview))
                         .accessibilityIdentifier("sidebar.task_center")
+                    if assistantEnabled {
+                        Button {
+                            isPhoneSidebarOpen = false
+                            showingAssistant = true
+                        } label: {
+                            Label(IDELanguageRunText.t("助理", "Assistant"), systemImage: "sparkles")
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("sidebar.proactiveAssistant")
+                    }
                     FloeWorkbenchSidebarItem(title: "space.title", systemImage: "square.stack.3d.up")
                         .tag(SidebarSelection.more(.notes))
                         .accessibilityIdentifier("sidebar.notes")

@@ -137,6 +137,13 @@ public protocol AgentEventSink: Sendable {
         _ runtime: FloeAgentRuntime,
         didClassifyToolOutcome classification: ToolOutcomeClassification
     ) async
+    /// Real provider usage for ONE unique parent request. Emitted before the
+    /// legacy `.usage` event for the same frame so persistence can dedup by
+    /// `requestID` while still supporting sinks that only read `didEmit`.
+    func agentRuntime(
+        _ runtime: FloeAgentRuntime,
+        didRecordRequestUsage usage: HarnessRequestUsage
+    ) async
 }
 
 /// Boundary timestamp pair for per-call tool timing. `monotonic`
@@ -201,6 +208,10 @@ public extension AgentEventSink {
     func agentRuntime(
         _ runtime: FloeAgentRuntime,
         didClassifyToolOutcome classification: ToolOutcomeClassification
+    ) async {}
+    func agentRuntime(
+        _ runtime: FloeAgentRuntime,
+        didRecordRequestUsage usage: HarnessRequestUsage
     ) async {}
 }
 
@@ -1102,6 +1113,15 @@ public actor FloeAgentRuntime {
     private var deferredActionRepairCount = 0
     private var attemptedAlternateRoute = false
     private var stalledRoutes: Set<String> = []
+    /// Counts distinct no-progress episodes without intervening real work.
+    /// One episode earns the bounded tool-free finalization/redirect; a
+    /// second episode (or any Goal-mode episode) pauses at a durable
+    /// checkpoint instead of looping finalization prompts.
+    private var noProgressEpisodeCount = 0
+    /// Unique identity of the parent provider request currently on the wire.
+    private var activeParentUsageRequestID: String?
+    /// Last parent usage frame already delivered through `didRecordRequestUsage`.
+    private var lastReportedParentUsageRequestID: String?
     private var actionClaimRepairCount = 0
     /// A provider turn that ends with neither visible text nor a tool call
     /// earns exactly one bounded continuation asking for the final answer;
@@ -2234,6 +2254,7 @@ public actor FloeAgentRuntime {
         // A resumed activation is a fresh progress epoch: cycle history from
         // the interrupted activation must not stop the recovered route, which
         // may legitimately continue after external state changed meanwhile.
+        noProgressEpisodeCount = 0
         loopGuard.advanceProgressEpoch()
         // A checkpoint is a committed tool-result boundary. Never carry a
         // cancelled provider stream's partial prose into the replay turn.
@@ -2543,6 +2564,7 @@ public actor FloeAgentRuntime {
             if case .user = input.origin {
                 attemptedAlternateRoute = false
                 stalledRoutes.removeAll()
+                noProgressEpisodeCount = 0
                 loopGuard.advanceProgressEpoch()
                 if let waiting = activeRuntimeWait {
                     steeredRuntimeWaitIDs.insert(waiting.waitID)
@@ -3308,10 +3330,10 @@ public actor FloeAgentRuntime {
         // run's live catalog; an unoffered capability is never named, and the
         // lines grant nothing.
         if supportsTools, let index = legacyMessages.firstIndex(where: { $0.role == "system" }) {
-            let activeNames = Set(nativeBindingNames + executionLedger.entries.suffix(3).map(\.toolName))
-                .intersection(catalogDescriptors.map(\.name))
-                .subtracting(coreNames)
-            let taskLines = ToolWorkflowGuidance.contextLines(for: activeNames.sorted()) + NativeAuthoringRouting.contextLines(
+            let taskLines = ToolWorkflowGuidance.activeLines(
+                bound: nativeBindingNames, recent: executionLedger.entries.suffix(3).map(\.toolName),
+                catalog: Set(catalogDescriptors.map(\.name)), core: Set(coreNames)
+            ) + NativeAuthoringRouting.contextLines(
                 userTask: userTask,
                 taskContext: routingContext,
                 descriptors: discoverableDescriptors,
@@ -3478,9 +3500,11 @@ public actor FloeAgentRuntime {
             optionalDirectoryBlocks.append((schemaDeferredNote, nil))
         }
         if supportsTools, let directory = deferredDiscoveryDirectory {
-            optionalDirectoryBlocks.append((directory,
-                ToolDiscovery.compactIndex(discoverableDescriptors,
-                    wireSafeNames: CompatToolNames.usesWireSafeNames(configuration.provider))))
+            // `directory` was just rendered from this exact
+            // `discoverableDescriptors` + wire-spelling pair above. Rebuilding
+            // an identical fallback would repeat the full grouping pass for a
+            // string the budget check has already rejected.
+            optionalDirectoryBlocks.append((directory, nil))
         }
         for block in optionalDirectoryBlocks {
             for text in [block.full, block.fallback].compactMap({ $0 }) {
@@ -3843,6 +3867,9 @@ public actor FloeAgentRuntime {
         modelRequestStartedAt = Date()
         firstModelActivityAt = nil
         providerAttemptNumber += 1
+        activeParentUsageRequestID = HarnessRequestUsage.parentRequestID(
+            runID: runID, requestUUID: UUID())
+        lastReportedParentUsageRequestID = nil
         clearToolArgumentPhase()
         providerReceivedFirstEvent = false
         providerLastEventWasReasoning = false
@@ -4239,6 +4266,24 @@ public actor FloeAgentRuntime {
         // won during those awaits, so revalidate at the actual output edge.
         guard case .streamingModel = state, !providerFailureClaimed,
               !Task.isCancelled, !cancellationToken.isCancelled else { return }
+        if case .usage(let report) = event,
+           let requestID = activeParentUsageRequestID,
+           lastReportedParentUsageRequestID != requestID {
+            lastReportedParentUsageRequestID = requestID
+            await sink?.agentRuntime(self, didRecordRequestUsage: HarnessRequestUsage(
+                requestID: requestID,
+                runID: runID,
+                childRunID: nil,
+                isWrapUp: false,
+                providerID: configuration.provider.id,
+                modelID: configuration.model.id,
+                remoteModelID: configuration.model.remoteModelID,
+                report: report,
+                recordedAt: observedAt
+            ))
+            guard case .streamingModel = state, !providerFailureClaimed,
+                  !Task.isCancelled, !cancellationToken.isCancelled else { return }
+        }
         if shouldPublishEvent { await emit(event) }
         guard case .streamingModel = state,
               !Task.isCancelled, !cancellationToken.isCancelled else { return }
@@ -4461,6 +4506,11 @@ public actor FloeAgentRuntime {
                 do {
                     let children = try await settle()
                     guard !Task.isCancelled, !cancellationToken.isCancelled else { return }
+                    for child in children {
+                        for usage in child.outcome?.usageRecords ?? [] {
+                            await HarnessUsageHub.shared.publish(usage)
+                        }
+                    }
                     if !children.isEmpty {
                         let backgroundIDs = Set(children.map(\.id))
                         resumedChildOutcomes.removeAll { backgroundIDs.contains($0.0) }
@@ -4634,6 +4684,11 @@ public actor FloeAgentRuntime {
                 }
                 let outcomes = resumedChildOutcomes
                 resumedChildOutcomes.removeAll()
+                for (_, result) in outcomes {
+                    for usage in result.usageRecords {
+                        await HarnessUsageHub.shared.publish(usage)
+                    }
+                }
                 let evidence = outcomes.map { id, result in
                     "Subagent \(id.uuidString): \(result.status.rawValue)\n\(result.findings.prefix(8192))"
                 }.joined(separator: "\n\n")
@@ -5846,6 +5901,9 @@ public actor FloeAgentRuntime {
                 childExecution: childExecution
             )
         } catch {
+            // The delegation envelope never reached its executor: release the
+            // child slot now so queued siblings are not blocked by a leak.
+            await childBudget?.finish()
             let result = ToolResult(
                 callID: call.id,
                 status: .failed,
@@ -5903,6 +5961,7 @@ public actor FloeAgentRuntime {
         } catch let busy as EnvironmentBusyError {
             // Proven coordination boundary: the executor body never ran.
             executorCrossedCallIDs.remove(call.id)
+            await childBudget?.finish()
             result = ToolResult(
                 callID: call.id,
                 status: .failed,
@@ -6531,6 +6590,29 @@ public actor FloeAgentRuntime {
                 resultsByID[call.id] = recovered
                 continue
             }
+            if !resumedFromCheckpoint,
+               let protected = executionLedger.completedMutationResult(
+                   for: call,
+                   isSideEffecting: candidateIsSideEffecting,
+                   descriptorEffect: executor.descriptor(named: call.toolName)?.effect,
+                   idempotencyKey: call.idempotencyKey.isEmpty ? nil : call.idempotencyKey,
+                   baseRevision: RuntimeAuthorityDigest.baseRevision(in: call.argumentsJSON)
+               ) {
+                // Fresh runs also protect completed and unknown-outcome writes
+                // from blind identical replay. A synthesized skip is not a new
+                // real-world mutation, so keep it out of the loop guard's
+                // progress reset.
+                await audit(
+                    toolCall: call,
+                    result: protected,
+                    decision: protected.outcomeUnknown || protected.status == .failed
+                        ? "deny:unknown-outcome-route"
+                        : "deny:duplicate-completed-write"
+                )
+                resultsByID[call.id] = protected
+                if protected.status == .ok { suppressedCallIDs.insert(call.id) }
+                continue
+            }
             // plan.submit is an internal, run-scoped persistence hand-off and
             // is not part of the batch/parallel path.
             if configuration.conversationMode == .plan,
@@ -6722,6 +6804,12 @@ public actor FloeAgentRuntime {
             if attemptedAlternateRoute, result.status == .ok, executedIsSideEffecting, !outcomeUnknown {
                 stalledRoutes.removeAll()
             }
+            if result.status == .ok, !suppressedCallIDs.contains(call.id),
+               executedIsSideEffecting || call.toolName == AgentWaitTool.name || call.toolName.hasSuffix(".wait") {
+                // Real-world progress (or a completed explicit wait) proves
+                // the run is not stuck in a no-progress loop.
+                noProgressEpisodeCount = 0
+            }
             var routeStopped = false
             if result.status == .needsUser {
                 needsUserResult = needsUserResult ?? result
@@ -6804,7 +6892,9 @@ public actor FloeAgentRuntime {
                 outcomeUnknown: outcomeUnknown,
                 outcomeUnknownReason: result.outcomeUnknown ? .unattributed : .capabilityRemoved,
                 wasDispatched: executorCrossedCallIDs.remove(call.id) != nil,
-                operationIdentity: Self.closureOperationIdentity(for: call, configuration: configuration)
+                operationIdentity: Self.closureOperationIdentity(for: call, configuration: configuration),
+                idempotencyKey: call.idempotencyKey.isEmpty ? nil : call.idempotencyKey,
+                baseRevision: RuntimeAuthorityDigest.baseRevision(in: call.argumentsJSON)
             )
             if result.status == .ok, Self.isConversationHistoryTool(call.toolName) {
                 historyLookupSucceededInRun = true
@@ -6946,13 +7036,62 @@ public actor FloeAgentRuntime {
         if budgetWasExhausted {
             await beginForcedFinalization(with: nil, stopReason: .budgetLimited)
         } else if !stoppedRoutes.isEmpty {
-            if !attemptedAlternateRoute {
-                stalledRoutes = stoppedRoutes
+            // Count fresh no-progress detections (not the redirect path that
+            // merely re-blocks an already fenced route). Goal cycles would
+            // otherwise auto-continue a dead end; ordinary runs get one
+            // bounded finalization/redirect, then pause on recurrence.
+            let isFreshDetection = !attemptedAlternateRoute
+            if isFreshDetection { noProgressEpisodeCount += 1 }
+            if configuration.conversationMode == .goal || noProgressEpisodeCount >= 2 {
+                await enterNoProgressPause()
+            } else {
+                if !attemptedAlternateRoute {
+                    stalledRoutes = stoppedRoutes
+                }
+                await beginForcedFinalization(with: nil, stopReason: .noProgress)
             }
-            await beginForcedFinalization(with: nil, stopReason: .noProgress)
         } else {
             modelTurnContinuationRequested = true
         }
+    }
+
+    /// Bounded pause for abnormal no-progress repetition: seals any streamed
+    /// assistant step, commits the durable recovery checkpoint, and parks as
+    /// `.checkpointed` so the user can inspect external state and resume with
+    /// guidance instead of burning further model turns on a dead-end loop.
+    private func enterNoProgressPause() async {
+        modelTurnContinuationRequested = false
+        isFinalizingWithoutTools = false
+        forcedStopReason = nil
+        if !streamText.isEmpty {
+            let sealed = streamText
+            messages.append(ConversationMessage(
+                role: "assistant",
+                content: modelInputProjection?.redacted(sealed) ?? sealed,
+                reasoningContent: modelInputProjection?.redacted(responseReasoning) ?? responseReasoning
+            ))
+            await sink?.agentRuntime(self, didCompleteAssistantStep: sealed)
+            streamText = ""
+            streamTextByteCount = 0
+        }
+        let reason = FloeL10n.isChinese
+            ? "检测到重复操作且没有新进展，已保存恢复点并暂停。请检查当前状态或发送引导后继续。"
+            : "Repeated operations made no new progress. The recovery point was saved and the run paused; inspect the current state or send guidance to continue."
+        do {
+            try await writeCheckpoint()
+            guard !Self.isTerminalState(state), !cancellationToken.isCancelled else { return }
+            await transition(to: .checkpointed(AgentState.CheckpointRef(reason: reason)))
+        } catch {
+            await failRun(
+                message: "Unable to save the no-progress recovery checkpoint: \(error.localizedDescription)",
+                recoverable: true
+            )
+        }
+    }
+
+    /// Unique identity of the parent provider request currently on the wire.
+    public func currentParentUsageRequestID() -> String? {
+        activeParentUsageRequestID
     }
 
     private static func providerToolDescription(
@@ -7979,6 +8118,9 @@ public actor FloeAgentRuntime {
             do {
                 try await writeCheckpoint()
             } catch {
+                for (_, _, context) in toRun {
+                    await context.childBudget?.finish()
+                }
                 var failedResults: [(call: ToolCall, result: ToolResult)] = []
                 for item in calls {
                     let failed = ToolResult(
@@ -8105,36 +8247,102 @@ public actor FloeAgentRuntime {
         return out
     }
 
-    /// Opens a child slot in the shared budget ledger for a subagent
-    /// delegation. Non-delegating tools get nil (no child is charged).
+    /// Opens a child budget handle for a subagent delegation. Non-delegating
+    /// tools get nil (no child is charged).
     private func makeChildBudget(for call: ToolCall) async -> ChildBudgetContext? {
         guard call.toolName == DelegateTool.name else { return nil }
         let childID = UUID()
-        do {
-            try await budgetLedger.startChild(id: childID, requestedByRunID: runID)
-        } catch {
-            // Fail closed. DelegateTool requires a child budget and returns a
-            // structured failure without starting another provider loop.
-            return nil
-        }
+        let isBackground = ((try? JSONSerialization.jsonObject(with: call.argumentsJSON)) as? [String: Any])?["background"] as? Bool ?? false
         let ledger = budgetLedger
+        let rootID = runID
+        if isBackground {
+            // Background delegation acknowledges immediately; never park the
+            // parent's tool batch behind already-running siblings.
+            do {
+                try await ledger.startChild(id: childID, requestedByRunID: rootID)
+            } catch {
+                return nil
+            }
+            return ChildBudgetContext(
+                maximumIterations: ledger.budgets.maxChildIterations,
+                reserve: {
+                    do {
+                        try await ledger.reserveChildIteration(id: childID)
+                        return true
+                    } catch {
+                        return false
+                    }
+                },
+                finish: {
+                    await ledger.finishChild(id: childID)
+                },
+                remaining: {
+                    await ledger.childRemainingIterations(id: childID)
+                }
+            )
+        }
+        // Foreground delegations acquire their concurrency slot LAZILY on the
+        // first iteration inside the concurrent task group. Acquiring while
+        // serially building the batch's contexts would deadlock: queued calls
+        // would wait for running siblings that have not been dispatched yet.
+        let slot = DeferredChildSlot()
         return ChildBudgetContext(
             maximumIterations: ledger.budgets.maxChildIterations,
             reserve: {
+                await slot.reserve(in: ledger, rootRunID: rootID, childID: childID)
+            },
+            finish: {
+                await slot.finish(in: ledger, childID: childID)
+            },
+            remaining: {
+                await slot.remaining(in: ledger, childID: childID)
+            }
+        )
+    }
+
+    /// Lazily acquires one foreground child concurrency slot on first use.
+    /// Exact-once release and safe cancellation while queued.
+    private actor DeferredChildSlot {
+        private var acquired = false
+        private var finished = false
+
+        func reserve(in ledger: HarnessBudgetLedger, rootRunID: UUID, childID: UUID) async -> Bool {
+            guard !finished else { return false }
+            if !acquired {
                 do {
-                    try await ledger.reserveChildIteration(id: childID)
-                    return true
+                    try await ledger.acquireChildSlot(id: childID, requestedByRunID: rootRunID)
+                    acquired = true
                 } catch {
                     return false
                 }
-            },
-            finish: {
-                await ledger.finishChild(id: childID)
-            },
-            remaining: {
-                await ledger.childRemainingIterations(id: childID)
             }
-        )
+            guard !finished else {
+                acquired = false
+                await ledger.finishChild(id: childID)
+                return false
+            }
+            do {
+                try await ledger.reserveChildIteration(id: childID)
+                return true
+            } catch {
+                return false
+            }
+        }
+
+        func finish(in ledger: HarnessBudgetLedger, childID: UUID) async {
+            finished = true
+            if acquired {
+                acquired = false
+                await ledger.finishChild(id: childID)
+            } else {
+                await ledger.cancelQueuedChildSlot(id: childID)
+            }
+        }
+
+        func remaining(in ledger: HarnessBudgetLedger, childID: UUID) async -> Int {
+            guard acquired, !finished else { return 0 }
+            return await ledger.childRemainingIterations(id: childID)
+        }
     }
 
     // MARK: - Durable child resume (S7 audit17)

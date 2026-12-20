@@ -135,7 +135,13 @@ enum StudioWorkGuidance {
             if editable && has("studio.deliver") {
                 hints.append("Use studio.deliver with expectedRevision from that review. It performs safe repairs and checks again. Only report a finished delivery for a non-draft batchID without blockers. Offer a labeled draft if blocked. Ask before changing geometry, replacing parts, overwriting files or sending externally.")
                 if has("studio.repair") { hints.append("For repair without export use studio.repair. Stop on unchanged findings. Never replay a saved edit.") }
-                if has("studio.deliveryStatus") { hints.append("Recheck a prior batch with studio.deliveryStatus and its batchID.") }
+                if has("studio.deliveryStatus") { hints.append("Recheck a prior batch with studio.deliveryStatus and its batchID; pass fileName for one verified member or Report.pdf, and reuse a matching same-revision delivery instead of packaging twice.") }
+            }
+            if editable && has("studio.copy") {
+                hints.append("To explore parameter/geometry changes without touching the original, create an independent copy with studio.copy(action:create,expectedRevision). Edit the copy with studio.edit, then use studio.copy(action:sync,area:cam|print|pcb,expectedRevision) to sync and regenerate the copy's CAM/slices or restore embedded PCB models. Sync never runs on the original.")
+            }
+            if editable && has("studio.merge") {
+                hints.append("For parallel edits from two 3D CAD copies of the same baseline, use studio.merge into a new copy. On status=conflicts, ask the user to choose current or incoming per conflict ID before passing resolutions; never overwrite either source copy.")
             }
         }
         let reader: String?

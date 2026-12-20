@@ -5,6 +5,7 @@ import Foundation
 import Darwin
 #endif
 import FloeCore
+import FloeAssistantKit
 import FloeModels
 import FloePersistence
 import FloeTools
@@ -126,6 +127,23 @@ struct WorkspaceOutputImportOutcome: Sendable, Equatable {
 /// both `workspace.importOutput` (after its runtime `ToolContext` authority
 /// checks) and the native "Add to Current Project" card action. Neither entry
 /// point trusts a caller-supplied path, digest or unsealed receipt.
+enum ChatImportHistory {
+    static func location(_ artifactRoot: URL? = nil) -> URL {
+        let folder = artifactRoot ?? URL.applicationSupportDirectory.appending(path: "FloeAgent")
+        return folder.appending(path: "project-imports.sqlite")
+    }
+
+    static func rootID(_ root: URL) -> String {
+        FloeDigest.sha256Hex(Data(root.standardizedFileURL.resolvingSymlinksInPath().path.utf8))
+    }
+
+    static func move(root: URL, from: String, to: String?) throws {
+        let url = location()
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        try ProjectOutputJournal(url: url).relocated(root: rootID(root), from: from, to: to)
+    }
+}
+
 enum WorkspaceOutputImportCore {
     static func importVerifiedOutput(
         callerRunID: UUID,
@@ -200,9 +218,38 @@ enum WorkspaceOutputImportCore {
             }
             // Verified snapshot bytes cross the existing streaming import
             // boundary. Path/freeze/cancellation/no-overwrite checks stay there.
-            return try service.importUserFile(from: source, to: destinationPath,
+            let root = ChatImportHistory.rootID(expectedRoot)
+            let ledger = try ProjectOutputJournal(url: ChatImportHistory.location(snapshotRoot))
+            let destination = try guardResolver.resolve(destinationPath)
+            let direct = guardResolver.rootURL.appendingPathComponent(destinationPath).standardizedFileURL
+            guard destination.path == direct.path else { throw FloeError.unauthorized }
+            try guardResolver.assertWritable(destination)
+            func lookup() throws -> ProjectOutputJournal.Binding? {
+                try ledger.bindings(task: taskID, root: root, output: receipt.outputID,
+                                    digest: receipt.sha256).first { $0.path == destinationPath }
+            }
+            func verify(_ binding: ProjectOutputJournal.Binding) throws {
+                guard try guardResolver.resolve(destinationPath).path == destination.path else {
+                    throw FloeError.unauthorized
+                }
+                try ledger.confirm(binding, at: destination) {
+                    try FloeDigest.sha256Hex(ofFileAt: $0, isCancelled: { token.isCancelled })
+                }
+            }
+            if let prior = try lookup(), FileManager.default.fileExists(atPath: destination.path) {
+                try validateBeforeCommit?()
+                try verify(prior)
+                return WriteOutcome(bytesWritten: receipt.byteCount, sha256: receipt.sha256, mtime: 0)
+            }
+            let imported = try service.importUserFile(from: source, to: destinationPath,
                 expectedSHA256: receipt.sha256, cancellation: token,
-                validateBeforeCommit: validateBeforeCommit)
+                recordStagedFile: { staged in
+                    try ledger.stage(task: taskID, root: root, output: receipt.outputID,
+                                     digest: receipt.sha256, path: destinationPath, file: staged)
+                }, validateBeforeCommit: validateBeforeCommit)
+            guard let committed = try lookup() else { throw WorkspaceProjectImportError.failed }
+            try verify(committed)
+            return imported
         }
         let written = try await withTaskCancellationHandler {
             try await worker.value
@@ -438,6 +485,38 @@ struct WorkspaceProjectOutputImporter: Sendable {
         var prefix = stem
         while prefix.utf8.count > budget { prefix.removeLast() }
         return prefix + suffix
+    }
+
+    /// The ledger only suggests a destination. Reacquire live ownership and
+    /// reject links, virtual mounts, missing files and unconfirmed replacements.
+    func previousImport(receipt: RunOutputFile, context: RunOutputReceiptContext,
+                        target: WorkspaceProjectImportTarget, activeConversationID: UUID?) async throws -> String? {
+        guard activeConversationID == target.conversationID, context.conversationID == target.conversationID,
+              RunOutputReceiptGate.accepts(receipt, in: context),
+              let record = try await ownedWorkspaceRecord(conversationID: target.conversationID),
+              record.id == target.workspaceID else { throw WorkspaceProjectImportError.unauthorized }
+        try validateLocalProject(record)
+        let lease = try await acquireRoot(record, target.conversationID)
+        defer { lease.release() }
+        let root = ChatImportHistory.rootID(lease.url)
+        guard root == ChatImportHistory.rootID(target.rootURL) else { throw WorkspaceProjectImportError.unauthorized }
+        let url = ChatImportHistory.location(artifactRoot)
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let ledger = try ProjectOutputJournal(url: url)
+        for binding in try ledger.bindings(task: target.conversationID, root: root,
+                                           output: receipt.outputID, digest: receipt.sha256) {
+            let path = binding.path as NSString
+            guard let relative = try? Self.validateDestination(fileName: path.lastPathComponent,
+                subdirectory: path.deletingLastPathComponent, root: lease.url), relative == binding.path else { continue }
+            let file = try WorkspacePathGuard(rootURL: lease.url).resolve(relative)
+            guard (try? ProjectOutputJournal.identity(file)) != nil else { continue }
+            if !binding.completed {
+                try ledger.confirm(binding, at: file) { try FloeDigest.sha256Hex(ofFileAt: $0) }
+            }
+            try await requireSameProject(record, taskID: target.conversationID)
+            return relative
+        }
+        return nil
     }
 
     func importOutput(receipt: RunOutputFile, context: RunOutputReceiptContext,

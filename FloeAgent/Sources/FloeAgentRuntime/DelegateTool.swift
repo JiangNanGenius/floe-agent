@@ -101,6 +101,7 @@ public struct DelegateTool: AgentTool {
             runID: context.runID,
             callID: context.toolCallID
         ) == true else {
+            await context.childBudget?.finish()
             return Self.output(
                 "status=denied reason=delegate may only run as the main run's own approved tool call; a delegated child or wrapper context cannot delegate",
                 exitStatus: 1
@@ -207,6 +208,17 @@ public struct BackgroundChildSnapshot: Sendable {
 /// by parent run ID, so concurrent conversations never overwrite each
 /// other's provider, model, credentials, or task ceiling.
 public actor SubagentRunnerRegistry {
+    /// One IN-FLIGHT delegation of a subtask within a parent run. Only
+    /// concurrent duplicates of the exact same subtask share this record;
+    /// the entry is removed as soon as the child finishes so a later turn
+    /// can legitimately run the same task again (e.g. re-running tests after
+    /// an edit or applying a user correction).
+    private struct InFlightDelegation: Sendable {
+        var childID: UUID
+        var isBackground: Bool
+        var task: Task<Result<SubagentOutcome, Error>, Never>?
+    }
+
     private var runners: [UUID: SubagentRunner] = [:]
     private var backgroundTasks: [UUID: [UUID: Task<Void, Never>]] = [:]
     private var interruptionFlags: [UUID: [UUID: BackgroundInterruptionFlag]] = [:]
@@ -214,12 +226,67 @@ public actor SubagentRunnerRegistry {
     private var starting: Set<String> = []
     private var closingRuns: Set<UUID> = []
     private var enabledBackgroundRuns: Set<UUID> = []
+    private var usageObservers: [UUID: @Sendable (HarnessRequestUsage) async -> Void] = [:]
+    private var inFlightDelegations: [UUID: [String: InFlightDelegation]] = [:]
 
     public init() {}
 
     public func register(_ runner: SubagentRunner, for runID: UUID) {
         closingRuns.remove(runID)
         runners[runID] = runner
+    }
+
+    /// Optional run-scoped observer for real child request usage (in addition
+    /// to the automatic `HarnessUsageHub.shared` publication).
+    public func setUsageObserver(
+        for runID: UUID,
+        _ observer: (@Sendable (HarnessRequestUsage) async -> Void)?
+    ) {
+        usageObservers[runID] = observer
+    }
+
+    /// `SubagentRunner` already publishes each live frame to
+    /// `HarnessUsageHub.shared`; registry forwarding only notifies an
+    /// explicitly installed observer unless recovering persisted background
+    /// usage after relaunch (`publishToHub: true`). Downstream dedup by
+    /// `requestID` makes either path exact-once.
+    private func forwardChildUsage(_ usage: HarnessRequestUsage, publishToHub: Bool = false) async {
+        if publishToHub {
+            await HarnessUsageHub.shared.publish(usage)
+        }
+        if let observer = usageObservers[usage.runID] {
+            await observer(usage)
+        }
+    }
+
+    /// Exact, byte-preserving identity of one delegated subtask: length-prefixed
+    /// UTF-8 `task`, explicit nil-vs-value `context`, and `kind`. Case,
+    /// whitespace, paths, code and quotes are NEVER folded, so `/A` vs `/a`
+    /// or two different snippets stay distinct work items. `maxIterations`
+    /// only bounds the attempt, not the work item's identity.
+    static func delegationKey(for request: SubagentRequest) -> String {
+        var data = Data()
+        func appendField(_ value: String) {
+            var length = UInt64(value.utf8.count).bigEndian
+            withUnsafeBytes(of: &length) { data.append(contentsOf: $0) }
+            data.append(contentsOf: value.utf8)
+        }
+        appendField(request.task)
+        if let context = request.context {
+            appendField("context")
+            appendField(context)
+        } else {
+            appendField("no-context")
+        }
+        appendField(request.kind.rawValue)
+        return FloeDigest.sha256Hex(data)
+    }
+
+    private func clearInFlightDelegation(runID: UUID, key: String) {
+        inFlightDelegations[runID]?[key] = nil
+        if inFlightDelegations[runID]?.isEmpty == true {
+            inFlightDelegations[runID] = nil
+        }
     }
 
     /// The owner calls this only after installing the full runtime lifecycle
@@ -230,6 +297,8 @@ public actor SubagentRunnerRegistry {
         await cancelBackground(runID: runID)
         runners[runID] = nil
         enabledBackgroundRuns.remove(runID)
+        usageObservers[runID] = nil
+        inFlightDelegations[runID] = nil
     }
 
     public func markBackgroundInterrupted(runID: UUID) async {
@@ -329,12 +398,19 @@ public actor SubagentRunnerRegistry {
             await context.childBudget?.finish()
             throw error
         }
+        let workKey = Self.delegationKey(for: request)
+        if let existing = inFlightDelegations[context.runID]?[workKey], existing.isBackground {
+            // An identical background child is already running for this run:
+            // return its real identity instead of splitting duplicate work.
+            await context.childBudget?.finish()
+            return existing.childID
+        }
         let (stream, continuation) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let interruptionFlag = BackgroundInterruptionFlag()
         let cancellationFlag = BackgroundCancellationFlag()
         interruptionFlags[context.runID, default: [:]][identity.childID] = interruptionFlag
         cancellationFlags[context.runID, default: [:]][identity.childID] = cancellationFlag
-        let task = Task {
+        let task = Task { [weak self] in
             let peers = context.childExecution?.peers
             await peers?.register(String(request.task.prefix(120)))
             do {
@@ -342,20 +418,30 @@ public actor SubagentRunnerRegistry {
                     continuation.yield(value)
                     continuation.finish()
                 }, isBackgroundInterrupted: { await interruptionFlag.get() },
-                isBackgroundCancelled: { await cancellationFlag.get() })
+                isBackgroundCancelled: { await cancellationFlag.get() },
+                onUsage: { [weak self] usage in
+                    await self?.forwardChildUsage(usage)
+                })
             } catch {
                 continuation.yield(false)
                 continuation.finish()
             }
             await peers?.unregister()
+            await self?.clearInFlightDelegation(runID: context.runID, key: workKey)
         }
         backgroundTasks[context.runID, default: [:]][identity.childID] = task
+        inFlightDelegations[context.runID, default: [:]][workKey] = InFlightDelegation(
+            childID: identity.childID,
+            isBackground: true,
+            task: nil
+        )
         var iterator = stream.makeAsyncIterator()
         guard await iterator.next() == true else {
             await task.value
             backgroundTasks[context.runID]?[identity.childID] = nil
             interruptionFlags[context.runID]?[identity.childID] = nil
             cancellationFlags[context.runID]?[identity.childID] = nil
+            clearInFlightDelegation(runID: context.runID, key: workKey)
             throw FloeError.invalidConfiguration("The background child was not started because its durable record could not be created")
         }
         return identity.childID
@@ -385,12 +471,24 @@ public actor SubagentRunnerRegistry {
         if let payload = transcript.resultJSON, let data = payload.data(using: .utf8),
            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let name = json["status"] as? String, let status = SubagentOutcome.Status(rawValue: name) {
+            let compactUsage = (json["usageRecords"] as? [[String: Any]] ?? []).compactMap {
+                HarnessRequestUsage.fromCompactPayload(
+                    $0,
+                    runID: runID,
+                    providerID: runner.provider.id,
+                    modelID: runner.model.id,
+                    remoteModelID: runner.model.remoteModelID,
+                    recordedAt: child.endedAt ?? child.startedAt
+                )
+            }
             outcome = SubagentOutcome(status: status,
                 iterationsUsed: json["iterationsUsed"] as? Int ?? child.iterationCount,
                 findings: json["findings"] as? String ?? "",
                 evidence: json["evidence"] as? [String] ?? [],
                 unfinished: json["unfinished"] as? [String] ?? [],
-                truncated: json["truncated"] as? Bool ?? false)
+                truncated: json["truncated"] as? Bool ?? false,
+                usageRecords: compactUsage,
+                reusedFromChildID: (json["reusedFromChildID"] as? String).flatMap(UUID.init(uuidString:)))
         }
         // A result entry alone is not a committed terminal state. A crash
         // between append and finish must stay interrupted, never success.
@@ -414,7 +512,14 @@ public actor SubagentRunnerRegistry {
                 try await runner.recordBackgroundStartFailure(childID: child.id, parentRunID: runID, conversationID: conversationID)
             }
             let snapshot = try await backgroundSnapshot(runID: runID, conversationID: conversationID, childID: child.id)
-            if !snapshot.delivered { snapshots.append(snapshot) }
+            if !snapshot.delivered {
+                if let usageRecords = snapshot.outcome?.usageRecords {
+                    for usage in usageRecords {
+                        await forwardChildUsage(usage, publishToHub: true)
+                    }
+                }
+                snapshots.append(snapshot)
+            }
         }
         return snapshots
     }
@@ -437,15 +542,46 @@ public actor SubagentRunnerRegistry {
         runners[runID]
     }
 
-    /// Runs the structured subagent loop for one delegated subtask.
+    /// Runs the structured subagent loop for one delegated subtask. Only
+    /// concurrent duplicates of the exact same subtask (same byte-exact task,
+    /// context and kind) share the in-flight child; once it settles, the
+    /// record is removed so a later turn always executes fresh work.
     public func runSubagent(
         _ request: SubagentRequest,
         context: ToolContext
     ) async throws -> SubagentOutcome {
         guard let runner = runners[context.runID] else {
+            await context.childBudget?.finish()
             throw FloeError.invalidConfiguration("No subagent runner is bound to this run")
         }
-        return try await runner.runStructured(request, context: context)
+        let runID = context.runID
+        let workKey = Self.delegationKey(for: request)
+        if let existing = inFlightDelegations[runID]?[workKey], !existing.isBackground,
+           let existingTask = existing.task {
+            await context.childBudget?.finish()
+            return try await existingTask.value.get()
+        }
+        let task = Task { [weak self] () -> Result<SubagentOutcome, Error> in
+            do {
+                let outcome = try await runner.runStructured(
+                    request,
+                    context: context,
+                    onUsage: { [weak self] usage in
+                        await self?.forwardChildUsage(usage)
+                    }
+                )
+                return .success(outcome)
+            } catch {
+                return .failure(error)
+            }
+        }
+        inFlightDelegations[runID, default: [:]][workKey] = InFlightDelegation(
+            childID: context.childExecution?.identity.childID ?? UUID(),
+            isBackground: false,
+            task: task
+        )
+        defer { clearInFlightDelegation(runID: runID, key: workKey) }
+        return try await task.value.get()
     }
 
     /// Legacy plain-summary entry point kept for existing callers; new callers

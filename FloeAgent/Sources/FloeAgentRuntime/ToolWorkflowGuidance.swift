@@ -6,6 +6,11 @@ import FloeTools
 /// implementations remain the source of truth; this layer only explains how
 /// stable identifiers move between existing results and subsequent calls.
 enum ToolWorkflowGuidance {
+    static func activeLines(bound: [String], recent: [String], catalog: Set<String>, core: Set<String>) -> [String] {
+        let active = Set(bound + recent.suffix(3)).intersection(catalog).subtracting(core)
+        return contextLines(for: active.sorted())
+    }
+
     static func contextLines(for toolNames: [String]) -> [String] {
         let names = Set(toolNames)
         var lines: [String] = []

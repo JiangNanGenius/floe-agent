@@ -18,9 +18,9 @@ private final class MacBridgeSessionDelegate: NSObject, URLSessionTaskDelegate, 
 public actor MacBridgeClient {
     public static let shared = MacBridgeClient()
     private let keychainService = "org.floeagent.bridge.client"
-    private var key: Curve25519.Signing.PrivateKey?
-    private var serverKey: Data?
-    private var trustGeneration = UUID()
+    var key: Curve25519.Signing.PrivateKey?
+    var serverKey: Data?
+    var trustGeneration = UUID()
     private var identityRestored = false
     public static let availabilityDidChange = Notification.Name("org.floeagent.macBridge.availabilityDidChange")
     private var connected = false {
@@ -36,8 +36,22 @@ public actor MacBridgeClient {
     private var workspaceWaiters: [String: [CheckedContinuation<Void, Never>]] = [:]
     private let storageRoot: URL?
     /// Authenticated capability names, cached for one trust generation.
-    private var negotiatedCapabilities: (generation: UUID, names: Set<String>)?
+    var negotiatedCapabilities: (generation: UUID, names: Set<String>)?
     private let session: URLSession
+    #if targetEnvironment(simulator)
+    // Signed-wire component tests have an in-memory peer only. This is never
+    // used by the public client, and never falls back to the loopback service.
+    private var fixtureExchange: (@Sendable (Data) throws -> Data)?
+    init(clientKey: Curve25519.Signing.PrivateKey, serverKey: Data,
+         fixtureExchange: @escaping @Sendable (Data) throws -> Data) {
+        self.session = URLSession(configuration: .ephemeral)
+        self.storageRoot = nil
+        self.fixtureExchange = fixtureExchange
+        self.key = clientKey
+        self.serverKey = serverKey
+        self.identityRestored = true
+    }
+    #endif
     public init() {
         storageRoot = nil
         let config = URLSessionConfiguration.ephemeral
@@ -66,7 +80,7 @@ public actor MacBridgeClient {
         try restorePairingIdentity()
         return serverKey != nil
     }
-    private func restorePairingIdentity() throws {
+    func restorePairingIdentity() throws {
         try requireSupportedPlatform()
         guard !identityRestored else { return }
         let savedKey = try BridgeKeychain.read(service: keychainService, account: "server-public-key-v1")
@@ -152,9 +166,14 @@ public actor MacBridgeClient {
         request.httpMethod = "POST"; request.httpBody = bytes
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         do {
-            let (data, response) = try await session.data(for: request)
-            guard let response = response as? HTTPURLResponse, response.statusCode == 200,
-                  data.count <= BridgeWire.maximumFrameBytes else { throw BridgeFailure.disconnected }
+            let data: Data
+            #if targetEnvironment(simulator)
+            if let fixtureExchange { data = try fixtureExchange(bytes) }
+            else { data = try await networkResponse(request) }
+            #else
+            data = try await networkResponse(request)
+            #endif
+            guard data.count <= BridgeWire.maximumFrameBytes else { throw BridgeFailure.disconnected }
             let signed = try BridgeWire.decode(BridgeResponse.self, from: data)
             let result = try signed.verified(for: body, pinnedKey: pinnedKey)
             if paired {
@@ -580,7 +599,19 @@ public actor MacBridgeClient {
         else { try FileManager.default.moveItem(at: stage, to: destination) }
         return destination
     }
-    private func requireSupportedPlatform() throws {
+    private func networkResponse(_ request: URLRequest) async throws -> Data {
+        guard LocalBridgePlatform.current.supportsMacBridge else { throw BridgeFailure.disconnected }
+        let (data, response) = try await session.data(for: request)
+        guard let response = response as? HTTPURLResponse, response.statusCode == 200 else {
+            throw BridgeFailure.disconnected
+        }
+        return data
+    }
+
+    func requireSupportedPlatform() throws {
+        #if targetEnvironment(simulator)
+        if fixtureExchange != nil { return }
+        #endif
         guard LocalBridgePlatform.current.supportsMacBridge else {
             throw FloeError.invalidConfiguration(String(localized: "execution.location.unavailable_on_device"))
         }

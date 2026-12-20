@@ -107,6 +107,7 @@ final class AppEnvironment: ObservableObject {
 
     // MARK: Persistence
 
+    private(set) lazy var proactiveAssistant = ProactiveAssistantCenter(environment: self)
     let database: DatabaseManager
     let conversationStore: any ConversationStore
     private(set) lazy var deviceHistorySync: DeviceHistorySyncHost? = {

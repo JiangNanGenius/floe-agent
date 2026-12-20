@@ -24,7 +24,7 @@ struct Studio435PCBTests {
               folders: [], relativePath: project.title)
     }
 
-    private func stepModel() -> (data: Data, reference: EDAFootprintModelReference, asset: EDAProjectAsset) {
+    func stepModel() -> (data: Data, reference: EDAFootprintModelReference, asset: EDAProjectAsset) {
         // A legal minimal STEP payload with unique bytes per call so the shared
         // simulator cache never collides with another owner's fixture.
         let bytes = Data("""
@@ -56,7 +56,7 @@ struct Studio435PCBTests {
 
     /// Two-layer board with one linked R1 (plated THT pad + mask/paste + silk),
     /// a bottom track, and one NPTH mounting hole. Passes all five exporters.
-    private func productionProject(model: EDAFootprintModelReference? = nil) -> EDAProject {
+    func productionProject(model: EDAFootprintModelReference? = nil) -> EDAProject {
         var project = EDAProject(title: "Studio435 production")
         project.revision = 4
         let symbol = EDASymbolDefinition(name: "R", referencePrefix: "R", pins: [
@@ -91,7 +91,7 @@ struct Studio435PCBTests {
         return project
     }
 
-    private func writeImportedOriginal(_ project: EDAProject, assets: [EDAProjectAsset],
+    func writeImportedOriginal(_ project: EDAProject, assets: [EDAProjectAsset],
                                        directory: URL) throws {
         let imported = directory.appendingPathComponent("Electronics/Imported", isDirectory: true)
         try FileManager.default.createDirectory(at: imported, withIntermediateDirectories: true)

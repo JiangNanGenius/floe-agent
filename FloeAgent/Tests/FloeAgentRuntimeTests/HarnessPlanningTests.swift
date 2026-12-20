@@ -504,16 +504,23 @@ struct HarnessPlanningTests {
 
     @Test("run context publishes bounded stateful tool workflows")
     func toolWorkflowContext() {
-        let prompt = ConversationRunService.buildContextMessage(
-            .init(availableToolNames: [
-                "ssh.listHosts", "ssh.execute",
-                "ssh.taskStatus",
-                "remote.connection.open", "remote.connection.exchange", "remote.connection.close",
-                "vnc.status", "vnc.connect", "vnc.observe", "vnc.click",
-                "memory.list", "memory.update",
-                "remoteHosting.inspect", "remoteHosting.manage"
-            ])
-        )
+        let catalog: Set<String> = [
+            "ssh.listHosts", "ssh.execute", "ssh.taskStatus",
+            "remote.connection.open", "remote.connection.exchange", "remote.connection.close",
+            "vnc.status", "vnc.connect", "vnc.observe", "vnc.click",
+            "memory.list", "memory.update", "skill.read", "skill.search",
+            "remoteHosting.inspect", "remoteHosting.manage"
+        ]
+        let initial = ConversationRunService.buildContextMessage(.init(availableToolNames: catalog))
+        #expect(!initial.contains("VNC requires a connected session"))
+        #expect(ToolWorkflowGuidance.activeLines(bound: [], recent: ["vnc.status", "a", "b", "c"],
+                                                catalog: catalog, core: []).isEmpty)
+        #expect(ToolWorkflowGuidance.activeLines(bound: ["vnc.status"], recent: [],
+                                                catalog: [], core: []).isEmpty)
+        let active = ToolWorkflowGuidance.activeLines(
+            bound: ["ssh.execute", "memory.list"], recent: ["vnc.status", "vnc.observe", "vnc.click"],
+            catalog: catalog, core: [])
+        let prompt = ([initial] + active).joined(separator: "\n")
         #expect(prompt.contains("skill.read id=floe-remote"))
         #expect(prompt.contains("Executor taskID and Terminal sessionID are distinct"))
         #expect(prompt.contains("Do not inspect or save memory during an unrelated diagnostic"))

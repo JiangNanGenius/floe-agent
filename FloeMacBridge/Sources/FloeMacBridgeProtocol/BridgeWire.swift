@@ -122,6 +122,8 @@ public enum BridgeFailure: Error, LocalizedError, Sendable {
     case unsafeAbsolutePath
     /// The canonical target matches the workspace secret-file exclusions.
     case protectedSecretPath
+    /// The paired companion predates project continuation and follow-up RPCs.
+    case unsupportedProjectFollowUp
     public var errorDescription: String? {
         switch self {
         case .authentication: "The Mac connection could not be verified. Reconnect in Settings."
@@ -138,6 +140,9 @@ public enum BridgeFailure: Error, LocalizedError, Sendable {
         case .protectedSecretPath: Self.message(
             "This path is protected credential material and cannot be read through the Mac bridge.",
             "该路径属于受保护的凭据文件，不能通过 Mac 桥读取。")
+        case .unsupportedProjectFollowUp: Self.message(
+            "Update Floe Bridge on this Mac to use project continuation and proactive quote drafts. No command was run.",
+            "请更新此 Mac 上的 Floe Bridge 后再使用项目接续与主动报价草稿。未执行任何命令。")
         case .incompatible: Self.message("Update Floe and Floe Bridge to compatible versions.", "请将 Floe 和 Floe Bridge 更新到兼容的版本。")
         case .invalidResponse: Self.message("The Mac response was incomplete or invalid. Reconnect and inspect the existing task.", "Mac 返回的数据不完整或无效。请重新连接并检查原任务。")
         case .ambiguous: "The connection ended before the result arrived. Reconnect and inspect the existing job; it was not run again."

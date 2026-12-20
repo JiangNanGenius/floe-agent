@@ -247,3 +247,9 @@ New XAtlasShim wraps byte-exact qualified xatlas archives; original algorithms a
 ## 2026-11-11: selected construction-plane deletion
 
 The context-sensitive palette enables its existing Delete action for a selected construction plane, matching EditorViewModel.deleteSelection. The existing deleteItem/DocumentSession dependency and undo path remains authoritative; geometry binaries and upstream pins are unchanged.
+
+## Shared versions for independent design copies
+
+The merge service reads named version timestamps with the same ISO 8601
+format used by the version store. The host can verify a saved checkpoint
+without opening a second editing session or taking the current owner's lease.

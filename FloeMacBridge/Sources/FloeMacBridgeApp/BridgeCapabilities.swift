@@ -15,6 +15,7 @@ enum BridgeCapabilityCatalog {
         "screenCapture", "accessibility",
         BridgeSensitiveEnvironment.capability,
         BridgeAbsoluteFileRead.capability,
+        BridgeProjectFollowUp.capability,
     ]
 }
 

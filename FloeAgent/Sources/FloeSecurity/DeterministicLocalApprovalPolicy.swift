@@ -227,7 +227,7 @@ public enum DeterministicLocalApprovalPolicy {
         return true
     }
 
-    private static let nativeStudioWriteTools:Set<String> = ["studio.create","studio.edit","studio.repair","studio.deliver","studio.run","studio.media","studio.chemistry","studio.machining","studio.simulation"]
+    private static let nativeStudioWriteTools:Set<String> = ["studio.create","studio.edit","studio.copy","studio.merge","studio.repair","studio.deliver","studio.run","studio.media","studio.chemistry","studio.machining","studio.simulation"]
     private static let nativeStudioReadTools:Set<String> = ["studio.review","studio.deliveryStatus","studio.list","studio.run","studio.chemistry","studio.machining","studio.simulation"]
 
     /// A real service path is required; the typed resolver/action table still

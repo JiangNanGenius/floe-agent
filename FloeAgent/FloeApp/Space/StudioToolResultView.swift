@@ -256,6 +256,8 @@ struct StudioToolResultView: View {
         case "studio.read": IDELanguageRunText.t("读取作品", "Inspect work")
         case "studio.edit": IDELanguageRunText.t("编辑作品", "Edit work")
         case "studio.review": IDELanguageRunText.t("检查工程", "Review project")
+        case "studio.copy": IDELanguageRunText.t("工程副本", "Project copy")
+        case "studio.merge": IDELanguageRunText.t("合并工程修改", "Merge project changes")
         case "studio.repair": IDELanguageRunText.t("自动修复与复查", "Repair and recheck")
         case "studio.deliver": IDELanguageRunText.t("生成交付文件", "Package files")
         case "studio.deliveryStatus": IDELanguageRunText.t("查看交付状态", "Check delivery")

@@ -6,6 +6,41 @@ final class SyncSettingsUITests: XCTestCase {
     }
 
     @MainActor
+    func testAssistantRequiresExplicitOptInAndCanBeDisabled() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-test-skip-onboarding", "-ui-testing", "-ui-testing-ipad",
+                               "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        let settings = app.buttons["sidebar.settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 30))
+        let side = app.descendants(matching: .any)["sidebar.proactiveAssistant"]
+        let initial = side.exists
+        settings.tap()
+        let row = app.descendants(matching: .any).matching(identifier: "settings.section.proactiveAssistant").firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        let toggle = app.switches["assistant.enabled"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8))
+        guard !initial else { throw XCTSkip("Existing assistant rules must be preserved") }
+        XCTAssertEqual(toggle.value as? String, "0")
+        defer { if toggle.exists { setSwitch(toggle, enabled: false) } }
+        setSwitch(toggle, enabled: true)
+        let open = app.buttons["Open assistant"]
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        open.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["assistant.dashboard"].waitForExistence(timeout: 8))
+        app.navigationBars["Assistant"].buttons.firstMatch.tap()
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8))
+        setSwitch(toggle, enabled: false)
+        XCTAssertFalse(open.exists)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(settings.waitForExistence(timeout: 30))
+        XCTAssertFalse(side.exists)
+    }
+
+    @MainActor
     func testMacSyncHasOneSwitchAndKeepsICloudIndependent() throws {
         XCUIDevice.shared.orientation = .landscapeLeft
         let app = XCUIApplication()

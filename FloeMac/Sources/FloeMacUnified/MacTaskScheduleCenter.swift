@@ -129,6 +129,7 @@ final class MacTaskScheduleCenter: ObservableObject {
 
     private func checkDue() async {
         guard !Task.isCancelled else { return }
+        await updatePairedDrafts(workspace?.deviceHistorySync)
         let now = Date()
         if now.timeIntervalSince(lastClockCheck) > 15 { availableSince = now }
         lastClockCheck = now

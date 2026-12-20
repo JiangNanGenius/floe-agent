@@ -187,6 +187,16 @@ struct MacBridgeConnectionView: View {
             MacBridgePairingSection(startPairingOnEntry: startPairingOnEntry)
             Section {
                 NavigationLink("mac.bridge.about") { MacBridgeIntroductionView() }
+                if MacBridgeConnectionCenter.isMac {
+                    NavigationLink {
+                        MacBridgeProjectFollowUpView()
+                    } label: {
+                        Label(
+                            FloeL10n.isChinese ? "项目接续与主动跟进" : "Project Continuation & Follow-Up",
+                            systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    .accessibilityIdentifier("mac.bridge.projectFollowUp")
+                }
             }
             if !center.recentJobs.isEmpty {
                 Section("mac.bridge.recent_jobs") {

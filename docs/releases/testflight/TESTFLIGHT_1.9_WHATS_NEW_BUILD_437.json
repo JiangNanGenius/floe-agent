@@ -1,0 +1,4 @@
+{
+  "en-US": "In Settings, enable Proactive assistant (Beta). Follow a local Markdown checklist and add a new unchecked item. Try a one-time brief or quote, open it in the project and disable follow-ups. Draft generation uses your configured model. In a 3D CAD project, use Review & deliver to create two copies, change different features and merge them. Please include the last action and whether you can reopen the result.",
+  "zh-Hans": "在设置中开启「主动助理 · Beta」，跟进本地 Markdown 清单并新增一个未勾选的待办。试试生成一次简报或报价，在项目里打开草稿，再关闭跟进。生成草稿会使用你配置的模型。在三维 CAD 工程的「检查与交付」中创建两份副本，分别修改不同特征后合并。反馈时请说明最后一步操作及结果能否重新打开。"
+}

@@ -520,6 +520,10 @@ public struct WorkspaceFileService: Sendable {
         try guardResolver.assertWritable(url)
         try fileManager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: url, options: .atomic)
+        // Wake observers after the commit without exposing paths or text.
+        if ["md", "txt"].contains(url.pathExtension.lowercased()) {
+            NotificationCenter.default.post(name: Notification.Name("FloeAssistantSourceDidCommit"), object: nil)
+        }
         let mtime = (try? fileManager.attributesOfItem(atPath: url.path)[.modificationDate] as? Date)?
             .timeIntervalSince1970 ?? Date().timeIntervalSince1970
         return WriteOutcome(bytesWritten: data.count, sha256: Self.sha256Hex(of: data), mtime: mtime)
@@ -748,6 +752,7 @@ public struct WorkspaceFileService: Sendable {
         from source: URL, to path: String, expectedSHA256: String?,
         replacing selected: WorkspaceFileMetadata? = nil,
         cancellation: CancellationToken? = nil,
+        recordStagedFile: (@Sendable (URL) throws -> Void)? = nil,
         validateBeforeCommit: (@Sendable () throws -> Void)? = nil
     ) throws -> WriteOutcome {
         let lock = WorkspaceMutationLocks.lock(for: guardResolver.rootURL)
@@ -821,6 +826,8 @@ public struct WorkspaceFileService: Sendable {
         try cancellation?.throwIfCancelled()
         try guardResolver.assertWritable(destination)
         try assertNotFrozen(destination)
+        try recordStagedFile?(staging)
+        try cancellation?.throwIfCancelled()
         try validateBeforeCommit?()
         if let selected {
             guard !selected.isDirectory, !selected.isSymlink,
@@ -1003,6 +1010,10 @@ public struct WorkspaceFileService: Sendable {
         let parent = url.deletingLastPathComponent()
         try fileManager.createDirectory(at: parent, withIntermediateDirectories: true)
         try data.write(to: url, options: .atomic)
+        // Wake observers after the commit without exposing paths or text.
+        if ["md", "txt"].contains(url.pathExtension.lowercased()) {
+            NotificationCenter.default.post(name: Notification.Name("FloeAssistantSourceDidCommit"), object: nil)
+        }
         let mtime = (try? fileManager.attributesOfItem(atPath: url.path)[.modificationDate] as? Date)?
             .timeIntervalSince1970 ?? Date().timeIntervalSince1970
         return WriteOutcome(bytesWritten: data.count, sha256: Self.sha256Hex(of: data), mtime: mtime)

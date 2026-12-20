@@ -42,9 +42,18 @@ struct StudioDeliveryPanel: View {
     @State private var comparison: ComparisonRoute?
     @State private var restoreTarget: StudioDeliveryBatch?
     @State private var restored: PersonalContentRecord?
+    @State private var copyLineage: StudioCopyLineage?
+    @State private var copyPrompt: CopyPrompt?
+    @State private var showingMerge = false
+    @State private var openedCopy: PersonalContentRecord?
     private struct Share: Identifiable { let id = UUID(); let file: URL }
     private struct Edit: Identifiable { let id = UUID(); var focus: StudioChangeFocus? }
     private struct KeepTarget: Identifiable { let id = UUID(); var note = "" }
+    private struct CopyPrompt: Identifiable {
+        let id = UUID()
+        let batch: StudioDeliveryBatch?
+        var title: String
+    }
     fileprivate struct ComparisonRoute: Identifiable {
         let id = UUID()
         let base: StudioDeliveryBatch
@@ -138,6 +147,13 @@ struct StudioDeliveryPanel: View {
                         }
                     }
                     .buttonStyle(.borderless)
+                    if StudioProjectCopyService.supportedKinds.contains(record.kind) {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 16) { copyButtons }
+                            VStack(alignment: .leading, spacing: 10) { copyButtons }
+                        }
+                        .buttonStyle(.borderless)
+                    }
                 } header: {
                     Text(record.title).lineLimit(2)
                 }
@@ -220,7 +236,51 @@ struct StudioDeliveryPanel: View {
             .fullScreenCover(item: $restored, onDismiss: { run(.review) }) { item in
                 PersonalContentEditor(record: item).interactiveDismissDisabled()
             }
+            .alert(t("创建独立副本", "Create Independent Copy"),
+                   isPresented: Binding(get: { copyPrompt != nil }, set: { if !$0 { copyPrompt = nil } })) {
+                TextField(t("副本名称", "Copy name"), text: Binding(
+                    get: { copyPrompt?.title ?? "" },
+                    set: { copyPrompt?.title = String($0.prefix(StudioCopyLineage.maximumTitleCharacters)) }
+                ))
+                Button(t("取消", "Cancel"), role: .cancel) { copyPrompt = nil }
+                Button(t("创建", "Create")) {
+                    if let prompt = copyPrompt {
+                        copyPrompt = nil
+                        createIndependentCopy(title: prompt.title, batch: prompt.batch)
+                    }
+                }.accessibilityIdentifier("studio.delivery.copy.confirm")
+            } message: {
+                Text(copyPrompt?.batch == nil
+                     ? t("以当前已保存内容创建独立副本，原工程不会被修改。", "Creates an independent copy from the saved content. The original is never changed.")
+                     : t("从已校验的历史快照创建独立副本，原工程不会被修改。", "Creates an independent copy from the verified snapshot. The original is never changed."))
+            }
+            .sheet(isPresented: $showingMerge) {
+                StudioCopyMergeSheet(record: record, area: area, currentRevision: review?.revision) { merged in
+                    showingMerge = false
+                    openedCopy = merged
+                }
+            }
+            .fullScreenCover(item: $openedCopy, onDismiss: { run(.review) }) { item in
+                PersonalContentEditor(record: item).interactiveDismissDisabled()
+            }
         }.interactiveDismissDisabled(busy)
+    }
+
+    @ViewBuilder private var copyButtons: some View {
+        Button(t("创建副本", "Create Copy"), systemImage: "square.on.square") {
+            copyPrompt = CopyPrompt(batch: nil, title: StudioCopyLineage.suggestedTitle(
+                basedOn: record.title, suffix: String(UUID().uuidString.prefix(4))))
+        }.accessibilityIdentifier("studio.delivery.copy")
+        if copyLineage != nil, area != .cad {
+            Button(t("同步并重新生成", "Sync & regenerate"), systemImage: "arrow.triangle.2.circlepath") {
+                synchronizeCurrentCopy()
+            }.accessibilityIdentifier("studio.delivery.copy.sync")
+        }
+        if record.kind == .cad3D {
+            Button(t("合并并行副本", "Merge Copies"), systemImage: "arrow.triangle.merge") {
+                showingMerge = true
+            }.accessibilityIdentifier("studio.delivery.merge")
+        }
     }
 
     private var keepButton: some View {
@@ -321,6 +381,10 @@ struct StudioDeliveryPanel: View {
             Button(t("恢复副本", "Restore Copy"), systemImage: "arrow.uturn.backward.square") {
                 restoreTarget = batch
             }.buttonStyle(.borderless).accessibilityIdentifier("studio.delivery.restore")
+            Button(t("建副本", "Create Copy"), systemImage: "square.on.square") {
+                copyPrompt = CopyPrompt(batch: batch, title: StudioCopyLineage.suggestedTitle(
+                    basedOn: record.title, suffix: String(batch.review.revision.prefix(6))))
+            }.buttonStyle(.borderless).accessibilityIdentifier("studio.delivery.copyFromSnapshot")
         }
         if batches.count > 1 {
             Button(compareBase?.id == batch.id ? t("已选基准", "Base Selected") :
@@ -465,6 +529,74 @@ struct StudioDeliveryPanel: View {
         }
     }
 
+    private func createIndependentCopy(title: String, batch: StudioDeliveryBatch?) {
+        guard !busy else { return }
+        busy = true
+        message = nil
+        Task {
+            defer { busy = false }
+            do {
+                let (request, value) = try await resolveRequest()
+                let id = record.id
+                let expected: String?
+                if batch == nil {
+                    let inspected = try await StudioDeliveryCenter.shared.perform(
+                        .review, request: request, expected: nil, record: value.record, directory: value.url) {
+                            let current = try await PersonalContentService.shared.library().resolve(id)
+                            guard current.url == value.url, current.record.title == value.record.title else {
+                                throw PersonalContentError.changedDocument
+                            }
+                        }
+                    expected = inspected.review.revision
+                } else { expected = nil }
+                let outcome = try await StudioProjectCopyService.createCopy(
+                    from: value.record, directory: value.url, title: title, area: request.area,
+                    boardID: request.boardID, variant: request.variant,
+                    batch: batch, expectedRevision: expected) {
+                        let current = try await PersonalContentService.shared.library().resolve(id)
+                        guard current.url == value.url, current.record.title == value.record.title else {
+                            throw PersonalContentError.changedDocument
+                        }
+                    }
+                environment.studioCoordinator.changed(outcome.record.id)
+                message = t("已创建独立副本，原工程未改动。", "Independent copy created. The original is unchanged.")
+                openedCopy = outcome.record
+            } catch {
+                message = error.localizedDescription
+            }
+        }
+    }
+
+    private func synchronizeCurrentCopy() {
+        guard !busy else { return }
+        busy = true
+        message = nil
+        Task {
+            defer { busy = false }
+            do {
+                let (request, value) = try await resolveRequest()
+                let id = record.id
+                let outcome = try await StudioProjectCopyService.synchronizeCopy(
+                    record: value.record, directory: value.url, area: request.area,
+                    boardID: request.boardID, variant: request.variant,
+                    expectedRevision: review?.revision) {
+                        let current = try await PersonalContentService.shared.library().resolve(id)
+                        guard current.url == value.url, current.record.title == value.record.title else {
+                            throw PersonalContentError.changedDocument
+                        }
+                    }
+                environment.studioCoordinator.changed(id)
+                sync = await environment.studioDelivery.flush(id)
+                review = outcome.review
+                message = outcome.notes.isEmpty
+                    ? t("已复查当前副本，无需重新生成。", "Copy rechecked; nothing needed regenerating.")
+                    : outcome.notes.joined(separator: "；")
+            } catch {
+                message = error.localizedDescription
+            }
+        }
+    }
+
     private func run(_ action: StudioDeliveryCenter.Action) {
         Task { await execute(action) }
     }
@@ -505,6 +637,9 @@ struct StudioDeliveryPanel: View {
         message = nil
         do {
             let id = record.id, selected = area
+            if let resolved = try? await PersonalContentService.shared.library().resolve(id) {
+                copyLineage = StudioProjectCopyService.loadLineage(in: resolved.url)
+            } else { copyLineage = nil }
             let saved = try await personalPreviewOffMain { try StudioDeliveryBatch.history(id, area: selected) }
             let pinned = saved.first(where: { $0.id == batchID })
             batches = pinned.map { [$0] + saved.filter { $0.id != batchID } } ?? saved
@@ -539,6 +674,9 @@ struct StudioDeliveryPanel: View {
             if let batch = result.batch {
                 batches.removeAll { $0.id == batch.id }
                 batches.insert(batch, at: 0)
+                if result.reused {
+                    message = t("已核验并复用当前版本的交付文件。", "Verified and reused the current version's delivery files.")
+                }
             } else if case .deliver = action {
                 message = t("未生成交付包，请查看检查结果。", "No package created. Review the issues below.")
             }
@@ -620,6 +758,196 @@ private struct StudioDeliveryComparisonSheet: View {
                  + " · " + (batch.draft ? t("草稿", "Draft") : t("成品", "Final"))
                  + " · \(batch.review.revision.prefix(10))")
                 .font(.footnote).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// User-driven parallel CAD copy merge. Compares in scratch first, shows real
+/// feature conflicts with current vs incoming values, and only then publishes
+/// a brand-new merged copy. Neither source copy nor the original is modified.
+private struct StudioCopyMergeSheet: View {
+    let record: PersonalContentRecord
+    let area: StudioDeliveryArea
+    let currentRevision: String?
+    let onOpen: (PersonalContentRecord) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var environment: AppEnvironment
+
+    private struct Candidate: Identifiable {
+        let record: PersonalContentRecord
+        let directory: URL
+        let lineage: StudioCopyLineage?
+        let revision: String
+        var id: UUID { record.id }
+    }
+
+    @State private var candidates: [Candidate] = []
+    @State private var currentCADRevision: String?
+    @State private var selectedID: UUID?
+    @State private var preflight: StudioProjectCopyService.MergePreflight?
+    @State private var choices: [String: String] = [:]
+    @State private var busy = false
+    @State private var message: String?
+
+    private func t(_ zh: String, _ en: String) -> String { IDELanguageRunText.t(zh, en) }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Text(t("将两个同源三维副本的兼容特征修改合并为一个新副本；原工程与两份副本均保留不变。",
+                           "Merges compatible feature edits from two copies of the same 3D design into a new copy. The original and both copies stay unchanged."))
+                        .font(.footnote).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if candidates.isEmpty, !busy {
+                        Text(t("没有找到同一基线的其他三维副本，请先创建两个副本分别修改。",
+                               "No other 3D copy from the same baseline was found. Create two copies and edit them separately first."))
+                            .font(.footnote)
+                    } else if !candidates.isEmpty {
+                        Picker(t("另一副本", "Other copy"), selection: Binding(
+                            get: { selectedID },
+                            set: { selectedID = $0; preflight = nil; choices = [:]; message = nil }
+                        )) {
+                            Text(t("请选择", "Choose")).tag(nil as UUID?)
+                            ForEach(candidates) { item in
+                                Text(item.record.title).tag(Optional(item.id))
+                            }
+                        }.accessibilityIdentifier("studio.delivery.merge.pick")
+                    }
+                }
+                if let preflight {
+                    Section {
+                        LabeledContent(t("共同基线", "Common baseline"), value: String(preflight.baseContentSHA256.prefix(10)))
+                        if preflight.conflicts.isEmpty {
+                            Label(t("未发现冲突，已合并为新副本。", "No conflicts; merged into a new copy."),
+                                  systemImage: "checkmark.circle")
+                        } else {
+                            ForEach(preflight.conflicts) { row in
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(row.name.isEmpty ? row.id : row.name).font(.subheadline).bold()
+                                    Picker(t("选择保留版本", "Keep version"), selection: Binding(
+                                        get: { choices[row.id] },
+                                        set: { choices[row.id] = $0 }
+                                    )) {
+                                        Text(t("未选择", "Not chosen")).tag(nil as String?)
+                                        Text(t("当前副本：", "Current: ") + row.current).tag(Optional("current"))
+                                        Text(t("另一副本：", "Incoming: ") + row.incoming).tag(Optional("incoming"))
+                                    }.pickerStyle(.inline).labelsHidden()
+                                }.padding(.vertical, 2)
+                            }
+                        }
+                    } header: {
+                        Text(preflight.conflicts.isEmpty ? t("检查结果", "Check result")
+                             : t("存在 \(preflight.conflicts.count) 项冲突，请逐项选择", "\(preflight.conflicts.count) conflict(s) — choose for each"))
+                    }
+                }
+                if let message {
+                    Section { Text(message).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
+                }
+                if !candidates.isEmpty {
+                    Section {
+                        if busy { ProgressView(t("正在处理", "Working")) }
+                        if needsConflictChoices {
+                            Button(t("按选择合并为新副本", "Merge Choices into New Copy"), systemImage: "arrow.triangle.merge") {
+                                merge(resolutions: choices)
+                            }.disabled(busy || !StudioCopyMergePlanner.missingResolutions(
+                                choices, conflictIDs: preflight?.review.conflictIDs ?? []).isEmpty)
+                                .accessibilityIdentifier("studio.delivery.merge.apply")
+                        } else {
+                            Button(t("检查并合并为新副本", "Check & Merge into New Copy"), systemImage: "arrow.triangle.merge") {
+                                merge(resolutions: nil)
+                            }.disabled(busy || selectedID == nil)
+                                .accessibilityIdentifier("studio.delivery.merge.compare")
+                        }
+                    }
+                }
+            }
+            .navigationTitle(t("合并并行副本", "Merge Parallel Copies"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button(t("关闭", "Close")) { dismiss() }.disabled(busy) }
+            .task { await loadCandidates() }
+            .interactiveDismissDisabled(busy)
+        }
+    }
+
+    private var needsConflictChoices: Bool {
+        guard let preflight else { return false }
+        return !preflight.conflicts.isEmpty
+    }
+
+    private func loadCandidates() async {
+        busy = true
+        defer { busy = false }
+        do {
+            let library = try await PersonalContentService.shared.library()
+            let current = try await library.resolve(record.id)
+            // The merge compares CAD revisions even from the printing or CAM panel.
+            let checked = try await StudioDeliveryCenter.shared.perform(
+                .review, request: StudioDeliveryRequest(projectID: record.id, area: .cad),
+                expected: nil, record: current.record, directory: current.url, fence: {})
+            if area == .cad, let currentRevision, currentRevision != checked.review.revision {
+                throw StudioCopyError.staleRevision
+            }
+            currentCADRevision = checked.review.revision
+            let sourceID = StudioProjectCopyService.loadLineage(in: current.url)?.sourceProjectID ?? record.id
+            var found: [Candidate] = []
+            for item in try await library.records() where item.kind == .cad3D && item.id != record.id {
+                try Task.checkCancellation()
+                guard let location = try? await library.resolve(item.id) else { continue }
+                let lineage = StudioProjectCopyService.loadLineage(in: location.url)
+                let related = lineage?.sourceProjectID == sourceID || item.id == sourceID
+                guard related else { continue }
+                let reviewed = try? await StudioDeliveryCenter.shared.perform(
+                    .review, request: StudioDeliveryRequest(projectID: item.id, area: .cad),
+                    expected: nil, record: location.record, directory: location.url, fence: {})
+                found.append(Candidate(record: location.record, directory: location.url,
+                                       lineage: lineage, revision: reviewed?.review.revision ?? ""))
+            }
+            candidates = found.sorted { $0.record.modifiedAt > $1.record.modifiedAt }
+            if candidates.count == 1 { selectedID = candidates.first?.id }
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    private func merge(resolutions: [String: String]?) {
+        guard !busy, let selectedID, let other = candidates.first(where: { $0.id == selectedID }) else { return }
+        busy = true
+        message = nil
+        Task {
+            defer { busy = false }
+            do {
+                let library = try await PersonalContentService.shared.library()
+                let current = try await library.resolve(record.id)
+                let incoming = try await library.resolve(other.record.id)
+                guard let currentCADRevision, !other.revision.isEmpty else { throw StudioCopyError.staleRevision }
+                let outcome = try await StudioProjectCopyService.mergeCopies(
+                    current: current, incoming: incoming,
+                    baseVersionID: StudioProjectCopyService.loadLineage(in: current.url)?.baseVersionID,
+                    area: area, expectedCurrentRevision: currentCADRevision,
+                    expectedIncomingRevision: other.revision,
+                    resolutions: resolutions, syncDerived: true) {
+                        let a = try await library.resolve(record.id)
+                        let b = try await library.resolve(other.record.id)
+                        guard a.url == current.url, b.url == incoming.url else { throw PersonalContentError.changedDocument }
+                    }
+                switch outcome {
+                case .conflicts(let report):
+                    preflight = report
+                    choices = choices.filter { report.review.conflictIDs.contains($0.key) }
+                    message = t("请为每项冲突选择保留哪个版本，不会覆盖任何现有工程。",
+                                "Choose which version to keep for each conflict. No existing project is overwritten.")
+                case .merged(record: let merged, lineage: _, preflight: _, applied: _,
+                             syncNotes: let syncNotes, review: _, replayed: _):
+                    environment.studioCoordinator.changed(merged.id)
+                    if !syncNotes.isEmpty { message = syncNotes.joined(separator: "；") }
+                    onOpen(merged)
+                }
+            } catch {
+                preflight = nil
+                choices = [:]
+                message = error.localizedDescription
+            }
         }
     }
 }

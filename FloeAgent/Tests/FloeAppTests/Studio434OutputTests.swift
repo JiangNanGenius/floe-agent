@@ -207,6 +207,30 @@ final class Studio434OutputTests: XCTestCase {
         fixture.assertNoStagingLeftovers()
     }
 
+    func testImportReplayReusesOriginalAndPreservesSubsequentEditorChanges() async throws {
+        let fixture = try await Studio434ProjectFixture()
+        defer { fixture.close() }
+        let receipt = try await fixture.publish(bytes: Data("Draft".utf8))
+        let importer = fixture.makeImporter()
+        let target = try await importer.resolveTarget(taskID: fixture.taskID, activeConversationID: fixture.taskID)
+        let context = fixture.context(for: receipt)
+        func save() async throws -> WorkspaceOutputImportOutcome {
+            try await importer.importOutput(receipt: receipt, context: context,
+                fileName: "quote.md", subdirectory: "", target: target, activeConversationID: fixture.taskID)
+        }
+        let original = try await save()
+        let replay = try await save()
+        XCTAssertEqual(original, replay)
+        let url = fixture.projectRoot.appendingPathComponent("quote.md")
+        try Data("Manual revision".utf8).write(to: url, options: .atomic)
+        let prior = try await fixture.makeImporter().previousImport(receipt: receipt, context: context,
+            target: target, activeConversationID: fixture.taskID)
+        XCTAssertEqual(prior, "quote.md")
+        do { _ = try await save(); XCTFail("Cannot overwrite manual revision") } catch {}
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "Manual revision")
+        fixture.assertNoStagingLeftovers()
+    }
+
     func testSelectedSubdirectoryAndCollisionSuggestionNeverOverwriteExistingFile() async throws {
         let fixture = try await Studio434ProjectFixture()
         defer { fixture.close() }
