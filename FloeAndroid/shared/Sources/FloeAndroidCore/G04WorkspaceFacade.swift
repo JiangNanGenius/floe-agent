@@ -36,6 +36,7 @@
 import Foundation
 import FloeCore
 import FloeGit
+import FloeAndroidWorkspaceTools
 import FloePersistence
 import FloeTools
 import FloeWorkspace
@@ -360,6 +361,9 @@ public actor G04WorkspaceFacade {
                 action: request.text("action", maxBytes: 64),
                 arguments: request.fieldsObject("arguments"), write: request.operation == .gitMutate, documents: session)
             return await stageIfOversized(value, owner: owner, path: nil)
+        case .liveSyncStatus, .syncLive, .trashList, .trashRestore, .trashPurge, .trashPolicy:
+            let value = try await sharedFiles(request, owner: owner, session: session)
+            return await stageIfOversized(value, owner: owner, path: nil)
         // MARK reads
         case .list:
             let path = try request.text("path", default: ".")
@@ -490,7 +494,7 @@ public actor G04WorkspaceFacade {
         case .delete:
             let path = try request.text("path")
             guard Self.isRelative(path) else { throw G04WorkspaceWireRequest.Failure.invalidField("path") }
-            let closed = try await session.delete(path, recursive: try request.flag("recursive"))
+            let closed = try await session.delete(path, recursive: try request.flag("recursive"), trashStorageRoot: rootPath)
             return .completed(.object([
                 "relativePath": .string(path),
                 "closedDocuments": .array(closed.map { DesignJSONValue.string($0.uuidString) }),
@@ -613,6 +617,63 @@ public actor G04WorkspaceFacade {
                 "copy": Self.headerDocument(fork.copy),
                 "sourceClosedAfterCopy": .bool(fork.sourceClosedAfterCopy),
             ]))
+        }
+    }
+
+    private func sharedFiles(_ request: G04WorkspaceWireRequest, owner: G04WorkspaceOwner,
+                             session: G04WorkspaceDocumentSession) async throws -> DesignJSONValue {
+        let path = try request.optionalText("destination")
+        let lease = try await access.acquire(owner: owner, intent: request.operation.isRead ? .read : .fileMutation,
+                                             relativePath: path)
+        var mutation: UUID?
+        do {
+            try lease.cancellation.throwIfCancelled()
+            let resolver = lease.service.guardResolver
+            let store = WorkspaceTrashStore(workspaceRoot: resolver.rootURL.path,
+                                            workspaceID: owner.workspaceID, storageRoot: rootPath)
+            let response: [String: Any]
+            switch request.operation {
+            case .liveSyncStatus, .syncLive:
+                response = G04LiveActivity.shared.snapshot(owner, trash: try store.snapshot())
+            case .trashList:
+                response = try store.snapshot()
+            case .trashPolicy:
+                _ = try store.setRetentionDays(request.integer("retentionDays", maximum: 90))
+                response = try store.snapshot()
+            case .trashPurge:
+                response = try store.purge(itemID: request.optionalText("trashID"), confirmed: request.flag("confirmed"))
+            case .trashRestore:
+                let id = try request.text("trashID")
+                let items = try store.snapshot()["items"] as? [[String: Any]]
+                guard let original = items?.first(where: { $0["trashID"] as? String == id })?["path"] as? String
+                else { throw G04DocumentError.invalidTransfer }
+                let target = path ?? original
+                let resolved = try resolver.resolve(target)
+                guard resolved.path == resolver.rootURL.appendingPathComponent(target).path else {
+                    throw G04DocumentError.invalidTransfer
+                }
+                try resolver.assertWritable(resolved)
+                try WorkspaceToolEnvironment.designFreezeGate()(resolved)
+                mutation = try await session.beginExternalMutation()
+                try lease.cancellation.throwIfCancelled()
+                guard compositionIsLive else { throw G04DocumentError.retired }
+                response = try store.restore(trashID: id, destination: target, isDirty: { candidate in
+                    G04WorkspaceDraftIndex.shared.paths(for: owner.workspaceID).contains(candidate)
+                })
+                if let token = mutation {
+                    mutation = nil
+                    _ = try await session.finishExternalMutation(token, service: lease.service)
+                }
+            default: throw G04WorkspaceWireRequest.Failure.wrongFamily
+            }
+            let data = try JSONSerialization.data(withJSONObject: response)
+            let value = try JSONDecoder().decode(DesignJSONValue.self, from: data)
+            await lease.release()
+            return value
+        } catch {
+            if let token = mutation { _ = try? await session.finishExternalMutation(token, service: lease.service) }
+            await lease.release()
+            throw error
         }
     }
 

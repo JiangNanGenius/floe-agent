@@ -305,3 +305,98 @@ final class WorkspaceTransferEngineTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: aged.ownerMarker))
     }
 }
+
+extension WorkspaceTransferEngineTests {
+    func testLiveGuestChangesThenCoreChangesNoEcho() throws {
+        let engine = try newEngine()
+        let key = try engine.openSession(binding: binding())
+        _ = try engine.baselineBegin(sessionKey: key)
+        _ = try engine.baselineFinish(sessionKey: key, appliedCount: 0, appliedBytes: 0)
+        let file = root.appendingPathComponent("guest")
+        let name = "live.txt"
+        let target = URL(fileURLWithPath: workspace + "/" + name)
+        var receipt = [String: Any]()
+        for string in ["first", "second"] {
+            try Data(string.utf8).write(to: file)
+            let fd = makeFD(file.path); defer { close(fd) }
+            _ = try engine.liveExportBegin(sessionKey: key)
+            _ = try engine.exportStage(sessionKey: key, header: [
+                "seq": 1, "path": name, "kind":"file", "size":string.utf8.count, "mode":420], dataFd: fd)
+            let result = try engine.liveExportCommit(sessionKey: key, request: [:])
+            XCTAssertEqual(result["result"] as? String, "synced")
+            receipt = try XCTUnwrap((result["committed"] as? [[String:Any]])?.first)
+            XCTAssertEqual(receipt["path"] as? String, name)
+            XCTAssertEqual(try Data(contentsOf: target), Data(string.utf8))
+        }
+        _ = try engine.liveExportBegin(sessionKey: key)
+        let deletion = try engine.liveExportCommit(sessionKey: key, request: ["tombstones":[receipt]])
+        XCTAssertEqual((deletion["committed"] as? [[String:Any]])?.first?["deleted"] as? Bool, true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
+        func delta(_ count: Int) throws -> [String: Any] {
+            let page = try engine.liveImportBegin(sessionKey: key, request: [:])
+            XCTAssertEqual((page["entries"] as? [[String:Any]])?.count, count)
+            return page
+        }
+        _ = try delta(0)
+        try Data("from host".utf8).write(to: target)
+        let add = try delta(1)
+        _ = try engine.liveImportCommit(sessionKey: key, request: ["token":try XCTUnwrap(add["token"]), "applied":try XCTUnwrap(add["entries"])])
+        _ = try delta(0)
+        try FileManager.default.removeItem(at: target)
+        let remove = try delta(1)
+        _ = try engine.liveImportCommit(sessionKey: key, request: ["token":try XCTUnwrap(remove["token"]), "deleted":[name]])
+        _ = try delta(0)
+    }
+}
+
+extension WorkspaceTransferEngineTests {
+    func testLivePagesSurviveCommitAndUnacknowledgedEditsStayVisible() throws {
+        let engine = try newEngine()
+        let key = try engine.openSession(binding: binding())
+        _ = try engine.baselineBegin(sessionKey: key)
+        _ = try engine.baselineFinish(sessionKey: key, appliedCount: 0, appliedBytes: 0)
+        for i in 0...WorkspaceLiveLimits.batchEntries {
+            try WorkspaceTestSupport.write("one", to: workspace + "/row-\(i)")
+        }
+        var cursor = 0
+        for expected in [WorkspaceLiveLimits.batchEntries, 1] {
+            let page = try engine.liveImportBegin(sessionKey: key, request: ["cursor": cursor])
+            let entries = try XCTUnwrap(page["entries"] as? [[String: Any]])
+            XCTAssertEqual(entries.count, expected)
+            XCTAssertEqual(entries.first?["index"] as? Int, cursor)
+            let result = try engine.liveImportCommit(sessionKey: key, request: [
+                "token": try XCTUnwrap(page["token"]), "applied": entries])
+            XCTAssertEqual((result["adopted"] as? [[String: Any]])?.count, expected)
+            cursor += expected
+        }
+        let next = try engine.liveImportBegin(sessionKey: key, request: [:])
+        XCTAssertEqual((next["entries"] as? [[String: Any]])?.count, 0)
+        try WorkspaceTestSupport.write("two", to: workspace + "/row-0")
+        // Simulate an interrupted transfer with the same size and timestamp second.
+        for _ in 0..<2 {
+            let page = try engine.liveImportBegin(sessionKey: key, request: [:])
+            let row = try XCTUnwrap((page["entries"] as? [[String: Any]])?.first)
+            XCTAssertEqual(row["path"] as? String, "row-0")
+            XCTAssertEqual(row["change"] as? String, "modified")
+        }
+    }
+
+    func testExitBeforeFirstLivePassStillProtectsDeletedBytes() throws {
+        let engine = try newEngine()
+        let grant = binding()
+        try WorkspaceTestSupport.write("restore", to: workspace + "/brief.txt")
+        let key = try engine.openSession(binding: grant)
+        _ = try engine.baselineBegin(sessionKey: key)
+        _ = try engine.baselineFinish(sessionKey: key, appliedCount: 1, appliedBytes: 7)
+        _ = try engine.exportBegin(sessionKey: key)
+        let result = try engine.exportFinish(sessionKey: key)
+        XCTAssertEqual(result["result"] as? String, "synced")
+        let store = engine.makeTrashStore(for: grant)
+        let list = try XCTUnwrap(try store.snapshot()["items"] as? [[String: Any]])
+        XCTAssertEqual(list.count, 1)
+        let entry = try XCTUnwrap(list.first?["trashID"] as? String)
+        XCTAssertEqual(try store.restore(trashID: entry)["ok"] as? Bool, true)
+        let restored = try Data(contentsOf: URL(fileURLWithPath: workspace + "/brief.txt"))
+        XCTAssertEqual(restored, Data("restore".utf8))
+    }
+}

@@ -35,6 +35,7 @@ internal class G04WorkspaceBridgeClient(
     private val hostGeneration: Long,
     private val nativeEpoch: Long,
     private val isCurrentOwner: () -> Boolean,
+    val isManagedProject: Boolean = false,
 ) {
     init {
         require(UUID.fromString(taskID).toString().equals(taskID, ignoreCase = true))
@@ -239,6 +240,120 @@ internal class G04WorkspaceBridgeClient(
         if (discardAfterCopy) put("discardAfterCopy", true)
     })
 
+    // MARK: - P03 running bidirectional sync + recoverable trash
+
+    data class LiveSyncStatus(
+        val state: String,             // "synced" | "waiting" | "conflict" | "idle" | "unavailable"
+        val waiting: List<String>,
+        val conflicts: List<String>,
+        val trashBytes: Long,
+        val trashCount: Int,
+        val lastSyncAtMs: Long,
+    )
+
+    data class TrashItem(
+        val trashID: String,
+        val relativePath: String,
+        val kind: String,
+        val size: Long,
+        val deletedAtMs: Long,
+        val expiresAtMs: Long,
+        val source: String,
+    )
+
+    data class TrashSnapshot(
+        val retentionDays: Int,
+        val totalBytes: Long,
+        val items: List<TrashItem>,
+    )
+
+    suspend fun liveSyncStatus(): LiveSyncStatus = decodeLiveSync(request("liveSyncStatus"))
+
+    /** Requests one immediate per-workspace bidirectional pass through the
+     *  Application-owned host pump (`requestWorkspaceSync`), then projects the
+     *  freshest status. Never closes a terminal or waits for other projects. */
+    suspend fun syncLive(): LiveSyncStatus {
+        if (!admitted()) throw Failure("ownerUnavailable")
+        val state = (host.appContextOrNull as? com.floe.android.FloeApplication)
+            ?.requestWorkspaceSync(taskID, workspaceID, nativeEpoch) ?: "unavailable"
+        if (!admitted()) throw Failure("ownerChanged")
+        return try {
+            liveSyncStatus().copy(state = state)
+        } catch (_: Failure) {
+            LiveSyncStatus(state, emptyList(), emptyList(), 0L, 0, 0L)
+        }
+    }
+
+    suspend fun trashList(): TrashSnapshot = decodeTrash(request("trashList"))
+
+    suspend fun trashRestore(trashID: String, destination: String? = null): JsonObject {
+        require(trashID.matches(Regex("[0-9a-f]{32}"))) { "invalidTrashID" }
+        return request("trashRestore", buildJsonObject {
+            put("trashID", trashID)
+            destination?.let { put("destination", it) }
+        })
+    }
+
+    suspend fun trashPurge(trashID: String? = null, confirmed: Boolean): JsonObject {
+        require(confirmed) { "confirmationRequired" }
+        if (trashID != null) require(trashID.matches(Regex("[0-9a-f]{32}"))) { "invalidTrashID" }
+        return request("trashPurge", buildJsonObject {
+            trashID?.let { put("trashID", it) }
+            put("confirmed", true)
+        })
+    }
+
+    suspend fun trashSetRetention(retentionDays: Int): TrashSnapshot {
+        require(retentionDays in 1..90) { "retentionOutOfRange" }
+        return decodeTrash(request("trashPolicy", buildJsonObject { put("retentionDays", retentionDays) }))
+    }
+
+    private fun decodeLiveSync(reply: JsonObject): LiveSyncStatus {
+        val state = reply.string("state")
+        if (state !in setOf("synced", "waiting", "conflict", "idle", "unavailable")) throw Failure("invalidReply")
+        return LiveSyncStatus(
+            state = state,
+            waiting = reply.pathList("waiting"),
+            conflicts = reply.pathList("conflicts"),
+            trashBytes = reply.nonNegativeLong("trashBytes"),
+            trashCount = reply.integer("trashCount").coerceAtLeast(0),
+            lastSyncAtMs = reply.nonNegativeLong("lastSyncAtMs"),
+        )
+    }
+
+    private fun decodeTrash(reply: JsonObject): TrashSnapshot {
+        val days = reply.integer("retentionDays")
+        if (days !in 1..90) throw Failure("invalidReply")
+        val rows = (reply["items"] as? kotlinx.serialization.json.JsonArray) ?: throw Failure("invalidReply")
+        if (rows.size > 10_000) throw Failure("invalidReply")
+        val items = rows.map { element ->
+            val obj = element as? JsonObject ?: throw Failure("invalidReply")
+            val id = obj.string("trashID")
+            val path = obj.string("path")
+            val kind = obj.string("kind")
+            if (!id.matches(Regex("[0-9a-f]{32}")) || path.isBlank() || path.length > 2048 ||
+                path.startsWith("/") || path.split('/').any { it.isEmpty() || it == "." || it == ".." } ||
+                kind !in setOf("file", "directory", "symlink")) throw Failure("invalidReply")
+            TrashItem(id, path, kind, obj.nonNegativeLong("size"),
+                obj.nonNegativeLong("deletedAtMs"), obj.nonNegativeLong("expiresAtMs"),
+                obj.string("source"))
+        }
+        return TrashSnapshot(days, reply.nonNegativeLong("totalBytes"), items)
+    }
+
+    private fun JsonObject.pathList(key: String): List<String> {
+        val array = (this[key] as? kotlinx.serialization.json.JsonArray) ?: return emptyList()
+        return array.take(64).mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.contentOrNull }
+            .filter { it.length <= 2048 && !it.startsWith("/") }
+    }
+
+    private fun JsonObject.nonNegativeLong(key: String): Long {
+        val value = (this[key] as? JsonPrimitive)?.takeIf { !it.isString }?.contentOrNull?.toLongOrNull()
+            ?: throw Failure("invalidReply")
+        if (value < 0) throw Failure("invalidReply")
+        return value
+    }
+
     private fun strictUTF8(text: String): ByteArray = try {
         val encoded = Charsets.UTF_8.newEncoder().onMalformedInput(CodingErrorAction.REPORT)
             .onUnmappableCharacter(CodingErrorAction.REPORT).encode(java.nio.CharBuffer.wrap(text))
@@ -322,18 +437,22 @@ internal class G04WorkspaceBridgeClient(
             val parsedWorkspace = try { UUID.fromString(workspaceID) }
                 catch (_: IllegalArgumentException) { throw Failure("invalidBinding") }
             if (!parsedWorkspace.toString().equals(workspaceID, ignoreCase = true)) throw Failure("invalidBinding")
-            return G04WorkspaceBridgeClient(host, taskID, workspaceID, generation, epoch, isCurrentOwner)
+            return G04WorkspaceBridgeClient(host, taskID, workspaceID, generation, epoch, isCurrentOwner,
+                isManagedProject = (workspace["kind"] as? JsonPrimitive)?.contentOrNull == "project")
         }
         const val CHUNK_BYTES = 24 * 1024
         const val MAX_DOCUMENT_BYTES = 4 * 1024 * 1024
         const val MAX_DIFF_BYTES = 17 * 1024 * 1024
         const val MAX_QUERY_BYTES = 4 * 1024 * 1024
-        private val QUERY_OPERATIONS = setOf("list", "search", "findFileNames", "tabs", "move", "gitQuery", "gitMutate")
+        private val QUERY_OPERATIONS = setOf("list", "search", "findFileNames", "tabs", "move", "gitQuery", "gitMutate",
+            "trashList", "trashPolicy", "liveSyncStatus", "syncLive")
         val READ_OPERATIONS = setOf("list", "search", "findFileNames", "metadata", "tabs", "open",
-            "beginContent", "readContent", "releaseContent", "find", "queryContent", "releaseQuery", "gitQuery")
+            "beginContent", "readContent", "releaseContent", "find", "queryContent", "releaseQuery", "gitQuery",
+            "liveSyncStatus", "trashList")
         val WRITE_OPERATIONS = setOf("beginProjectionRecovery", "appendProjectionRecovery", "commitProjectionRecovery", "cancelProjectionRecovery", "createFile", "createDirectory", "move", "copy", "delete", "edit", "selection", "replace",
             "beginEditUpload", "appendEditUpload", "commitEditUpload", "cancelEditUpload", "undo", "redo", "save",
-            "resolveConflictUsingDraft", "close", "forkDraft", "gitMutate")
+            "resolveConflictUsingDraft", "close", "forkDraft", "gitMutate", "importOutput",
+            "syncLive", "trashRestore", "trashPurge", "trashPolicy")
         private fun digest(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes)
             .joinToString("") { "%02x".format(it.toInt() and 255) }
         private fun validDigest(text: String): Boolean = text.length == 64 && text.all { it in '0'..'9' || it in 'a'..'f' }

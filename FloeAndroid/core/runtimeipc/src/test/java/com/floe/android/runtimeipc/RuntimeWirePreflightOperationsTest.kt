@@ -33,8 +33,17 @@ class RuntimeWirePreflightOperationsTest {
             "runtimeWorkspaceCopies.clear", "stdio.start", "stdio.write", "stdio.poll",
             "stdio.stdinEof", "service.readiness", "workspace.files.tree",
             "workspace.files.read", "workspace.exportStatus", "storage.inventory",
-            "storage.cleanup", "workspace.syncInputs")
+            "storage.cleanup", "workspace.syncInputs", "workspace.syncLive", "workspace.syncStatus")
         assertEquals(known, RuntimeWire.operations)
+    }
+
+    @Test fun liveSyncControlsAreScopedAndNonExecuting() {
+        assertEquals("workspace.syncLive", RuntimeWire.SYNC_LIVE)
+        assertEquals("workspace.syncStatus", RuntimeWire.SYNC_STATUS)
+        assertTrue(RuntimeWire.SYNC_LIVE in RuntimeWire.operations)
+        assertTrue(RuntimeWire.SYNC_STATUS in RuntimeWire.operations)
+        assertFalse(RuntimeWire.SYNC_LIVE.startsWith("shell."))
+        assertFalse(RuntimeWire.SYNC_LIVE.startsWith("stdio."))
     }
 
     @Test fun aPreflightIsNotAShellStart() {

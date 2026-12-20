@@ -89,6 +89,41 @@ class LinuxShellPump(context: Context, private val scope: CoroutineScope) {
     @Volatile var readiness: LinuxRuntimeReadinessController? = null
     val boundNativeEpoch: Long get() = epoch.get()
 
+    /** Ask only an already mounted owner. The UI cannot select a runtime,
+     * mint a grant, open a shell, or supply a project path. A sibling shell
+     * may share a mount, so only an explicit identity refusal permits looking
+     * for the actual owner. Never replay an ambiguous transport failure. */
+    suspend fun requestWorkspaceSync(taskID: String, workspaceID: String, expectedEpoch: Long): String =
+        withContext(Dispatchers.IO) {
+            if (boundNativeEpoch != expectedEpoch || admissionClosed.get()) return@withContext "unavailable"
+            for (owner in work.values) {
+                val grant = owner.workspaceGrant ?: continue
+                if (owner.nativeEpoch != expectedEpoch || grant.rootEpoch != expectedEpoch ||
+                    !grant.workspaceID.equals(workspaceID, true) || !grant.conversationID.equals(taskID, true) ||
+                    owner.stop.get() || owner.lease.isClosed || work[owner.controlID] !== owner) continue
+                val reply = try {
+                    owner.exchange("workspace.syncLive", JSONObject().put("projectID", grant.projectID)
+                        .put("runID", grant.runID).put("dirtyPaths", org.json.JSONArray()))
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    return@withContext "unavailable"
+                }
+                if (boundNativeEpoch != expectedEpoch || owner.workspaceGrant !== grant ||
+                    work[owner.controlID] !== owner) return@withContext "unavailable"
+                when (val state = reply.optString("state")) {
+                    "waiting", "conflict", "synced" -> return@withContext state
+                    "refused" -> when (reply.optString("code")) {
+                        "workspaceIdentityChanged", "workspaceNotLive" -> continue
+                        "runtimeBusy" -> return@withContext "waiting"
+                        else -> return@withContext "unavailable"
+                    }
+                    else -> return@withContext "unavailable"
+                }
+            }
+            "idle"
+        }
+
     /**
      * Bounded READ-ONLY diagnostic for the Diagnostics & About surface: the
      * MOST RECENT host-side terminal composition ([LinuxTerminalLatency]) as a
@@ -139,7 +174,7 @@ class LinuxShellPump(context: Context, private val scope: CoroutineScope) {
          *  bind/link loop. Never a terminal release, never a retry. */
         @Volatile private var refusedPollCode: String? = null
         private val refusedPollCount = java.util.concurrent.atomic.AtomicInteger()
-        var workspaceGrant: CoreWorkspaceGrant? = null
+        @Volatile var workspaceGrant: CoreWorkspaceGrant? = null
         /** The Core grant's session key captured at mint time (before finish
          *  nulls the grant). ONE failed-start receipt handoff re-binds its
          *  identity against this exact value; it is never re-derived from

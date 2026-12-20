@@ -86,7 +86,7 @@ class CoreWorkspaceGrant private constructor(
             reply?.writeString(WorkspaceBridgeWire.DESCRIPTOR)
             return true
         }
-        if (code < WorkspaceBridgeWire.GET_STATE || code > WorkspaceBridgeWire.ADOPT_INPUT) {
+        if (code < WorkspaceBridgeWire.GET_STATE || code > WorkspaceBridgeWire.TRASH_CONTROL) {
             return super.onTransact(code, data, reply, flags)
         }
         val peer = RuntimePeerVerifier(context)
@@ -223,6 +223,75 @@ class CoreWorkspaceGrant private constructor(
                 require(ordinal >= 0)
                 WorkspaceParcelIO.writeReply(reply, JSONObject(String(
                     authority.adoptInput(sessionKey, source, ordinal), Charsets.UTF_8)))
+            }
+            WorkspaceBridgeWire.LIVE_EXPORT_BEGIN -> {
+                requireIdentityEcho(control)
+                require(incoming == null)
+                WorkspaceParcelIO.writeReply(reply, JSONObject(String(
+                    authority.liveExportBegin(sessionKey), Charsets.UTF_8)))
+            }
+            WorkspaceBridgeWire.LIVE_EXPORT_STAGE -> {
+                val kind = control.optString("kind")
+                val dataFd: Int = if (kind == "file") {
+                    requireNotNull(incoming) { "live file stage requires a descriptor" }.fd
+                } else {
+                    require(incoming == null) { "only live file stages may carry a descriptor" }
+                    -1
+                }
+                WorkspaceParcelIO.writeReply(reply, JSONObject(String(
+                    authority.liveExportStage(sessionKey, control.toString().toByteArray(Charsets.UTF_8), dataFd),
+                    Charsets.UTF_8)))
+            }
+            WorkspaceBridgeWire.LIVE_EXPORT_COMMIT -> {
+                requireIdentityEcho(control)
+                require(incoming == null)
+                WorkspaceParcelIO.writeReply(reply, JSONObject(String(
+                    authority.liveExportCommit(sessionKey, control.toString().toByteArray(Charsets.UTF_8)),
+                    Charsets.UTF_8)))
+            }
+            WorkspaceBridgeWire.LIVE_IMPORT_BEGIN -> {
+                requireIdentityEcho(control)
+                require(incoming == null)
+                WorkspaceParcelIO.writeReply(reply, JSONObject(String(
+                    authority.liveImportBegin(sessionKey, control.toString().toByteArray(Charsets.UTF_8)),
+                    Charsets.UTF_8)))
+            }
+            WorkspaceBridgeWire.LIVE_IMPORT_DATA -> {
+                requireIdentityEcho(control)
+                require(incoming == null)
+                val token = control.getString("token")
+                require(token.matches(Regex(WorkspaceBridgeWire.SESSION_KEY_REGEX)))
+                val index = control.getLong("index")
+                require(index >= 0)
+                val rawFd = authority.liveImportOpenData(sessionKey, token, index)
+                if (rawFd < 0) {
+                    WorkspaceParcelIO.writeReply(reply, JSONObject().put("ok", false).put("code", nativeFdCode(rawFd)))
+                    return
+                }
+                val descriptor = ParcelFileDescriptor.adoptFd(rawFd)
+                try {
+                    WorkspaceParcelIO.writeReply(
+                        reply,
+                        JSONObject(String(authority.liveImportHeader(sessionKey, token, index), Charsets.UTF_8)),
+                        descriptor,
+                    )
+                } finally {
+                    descriptor.close()
+                }
+            }
+            WorkspaceBridgeWire.LIVE_IMPORT_COMMIT -> {
+                requireIdentityEcho(control)
+                require(incoming == null)
+                WorkspaceParcelIO.writeReply(reply, JSONObject(String(
+                    authority.liveImportCommit(sessionKey, control.toString().toByteArray(Charsets.UTF_8)),
+                    Charsets.UTF_8)))
+            }
+            WorkspaceBridgeWire.TRASH_CONTROL -> {
+                requireIdentityEcho(control)
+                val dataFd = incoming?.fd ?: -1
+                WorkspaceParcelIO.writeReply(reply, JSONObject(String(
+                    authority.trashControl(sessionKey, control.toString().toByteArray(Charsets.UTF_8), dataFd),
+                    Charsets.UTF_8)))
             }
             else -> writeError(reply, "unknownTransaction")
         }

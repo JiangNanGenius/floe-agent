@@ -24,7 +24,9 @@ class WorkspaceSweepSafetyTest {
     }
 
     @Test fun staleJournalLinkCannotRemoveAnotherWorkspace() {
-        val parent = temporary.newFolder("workspaces")
+        // macOS TemporaryFolder lives under /var -> /private/var: production
+        // requires an already-canonical root, so the fixture passes canonicalFile.
+        val parent = temporary.newFolder("workspaces").canonicalFile
         val outside = temporary.newFolder("user-files")
         val file = File(outside, "keep.txt").apply { writeText("user bytes") }
         val journal = acknowledged(parent)
@@ -36,7 +38,7 @@ class WorkspaceSweepSafetyTest {
     }
 
     @Test fun linkedRecoveryPayloadIsPreservedWithoutTraversal() {
-        val parent = temporary.newFolder("workspaces")
+        val parent = temporary.newFolder("workspaces").canonicalFile
         val outside = temporary.newFolder("recovery")
         val journal = acknowledged(parent)
         Files.createSymbolicLink(File(journal, "preserve").toPath(), outside.toPath())

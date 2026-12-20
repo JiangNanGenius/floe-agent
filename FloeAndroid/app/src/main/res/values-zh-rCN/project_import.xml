@@ -1,0 +1,18 @@
+<resources>
+    <string name="project_output_required">当前任务没有关联本地项目。你仍可打开或导出原成果。</string>
+    <string name="project_add_output">加入当前项目</string>
+    <string name="project_output_name">文件名</string>
+    <string name="project_output_saved">已加入 %1$s</string>
+    <string name="project_output_duplicate">已重名，改用 %1$s</string>
+    <string name="project_output_up">上一级</string>
+    <string name="project_output_more">加载更多</string>
+    <string name="project_output_locate">打开项目文件</string>
+    <string name="project_output_save">保存副本</string>
+    <string name="project_output_close">关闭</string>
+    <string name="project_output_unavailable">请检查当前任务的工作区和访问权限。</string>
+    <string name="project_output_failed">未能确认副本，请先检查目标目录和文件名。原件已保留。</string>
+    <string name="project_output_working">正在处理…</string>
+    <string name="project_output_reload">重试</string>
+    <string name="project_recent_imports">最近加入</string>
+    <string name="project_output_origin">%1$s · 返回原任务</string>
+</resources>

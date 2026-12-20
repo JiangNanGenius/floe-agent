@@ -395,7 +395,46 @@ internal fun WorkspaceFilesPane(
         }
     }
     var recoveryVisible by remember(owner) { mutableStateOf(false) }
+    var trashVisible by remember(owner) { mutableStateOf(false) }
     var networkVisible by remember(owner) { mutableStateOf(false) }
+    // P03 running bidirectional sync: unconfirmed editor paths are NEVER
+    // deleted or overwritten by live sync, and drive the pane's sync banner.
+    val dirtyDraftPaths by remember(presenter) {
+        presenter.state.map { state ->
+            state.tabs.filter { it.descriptor.dirty }.mapTo(LinkedHashSet()) { it.descriptor.relativePath }
+        }.distinctUntilChanged()
+    }.collectAsState(initial = emptySet())
+    var liveSync by remember(owner) { mutableStateOf<G04WorkspaceBridgeClient.LiveSyncStatus?>(null) }
+    var syncBusy by remember(owner) { mutableStateOf(false) }
+    var syncTick by remember(owner) { mutableIntStateOf(0) }
+    LaunchedEffect(bound, owner, syncTick) {
+        if (!bound.isCurrent()) return@LaunchedEffect
+        // Immediate pass on entry (does not wait for other projects' global
+        // idle), then bounded status polling while this pane is alive.
+        try {
+            val initial = bound.client.syncLive()
+            if (bound.isCurrent()) liveSync = initial
+            if (initial.state == "synced" && bound.isCurrent()) {
+                bound.ide.refreshWorkspace()
+                presenter.refreshTreeKeepingExpansion()
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            if (bound.isCurrent()) liveSync = runCatching { bound.client.liveSyncStatus() }.getOrNull()
+        }
+        while (bound.isCurrent()) {
+            kotlinx.coroutines.delay(3_000)
+            if (!bound.isCurrent()) break
+            val next = runCatching { bound.client.liveSyncStatus() }.getOrNull() ?: continue
+            val previous = liveSync
+            liveSync = next
+            if (next.state == "synced" && previous?.lastSyncAtMs != next.lastSyncAtMs) {
+                bound.ide.refreshWorkspace()
+                presenter.refreshTreeKeepingExpansion()
+            }
+        }
+    }
     var action by remember(owner) { mutableStateOf<WorkspaceAction?>(null) }
     var toolbarMenu by remember(owner) { mutableStateOf<WorkspaceToolbarMenu?>(null) }
     var newTriggerBounds by remember(owner) { mutableStateOf<Rect?>(null) }
@@ -580,6 +619,49 @@ internal fun WorkspaceFilesPane(
         // session is attached, not restarted; dismissing this presentation
         // never closes the owned session (service-owned lifecycle).
         if (documentRequest == null) {
+            // P03 concise running-sync status + explicit Sync now entry.
+            val status = liveSync
+            if (status != null && status.state != "idle") {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val label = when (status.state) {
+                        "synced" -> com.floe.android.workspacebridge.R.string.workspace_p03_sync_synced
+                        "waiting" -> com.floe.android.workspacebridge.R.string.workspace_p03_sync_waiting
+                        "conflict" -> com.floe.android.workspacebridge.R.string.workspace_p03_sync_conflict
+                        else -> com.floe.android.workspacebridge.R.string.workspace_p03_sync_unavailable
+                    }
+                    FloeText(
+                        stringResource(label),
+                        style = Floe.typography.metadata,
+                        color = if (status.state == "conflict") Floe.colors.accent else Floe.colors.secondaryLabel,
+                        modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    )
+                    FloeCapsuleAction(
+                        label = stringResource(
+                            com.floe.android.workspacebridge.R.string.workspace_p03_sync_now),
+                        enabled = !syncBusy,
+                        onClick = {
+                            syncBusy = true
+                            scope.launch {
+                                try {
+                                    val result = bound.client.syncLive()
+                                    if (bound.isCurrent()) {
+                                        liveSync = result
+                                        bound.ide.refreshWorkspace()
+                                        presenter.refreshTreeKeepingExpansion()
+                                    }
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) { }
+                                finally { if (bound.isCurrent()) syncBusy = false }
+                            }
+                        },
+                    )
+                }
+            }
             FloeIdeWorkspace(
                 presenter,
                 onBack = { if (pickingExternalFile) pickingExternalFile = false else onDismiss() },
@@ -692,6 +774,12 @@ internal fun WorkspaceFilesPane(
                 WorkspaceMenuItem(stringResource(R.string.workspace_recovery_title), enabled = !busy) {
                     toolbarMenu = null; recoveryVisible = true
                 },
+                WorkspaceMenuItem(
+                    stringResource(com.floe.android.workspacebridge.R.string.workspace_p03_trash_title),
+                    enabled = !busy,
+                ) {
+                    toolbarMenu = null; trashVisible = true
+                },
             ),
             onDismiss = { toolbarMenu = null },
         )
@@ -712,6 +800,7 @@ internal fun WorkspaceFilesPane(
         })
     livePreviewSession?.let { sessionID ->
         if (liveController != null) WorkspaceLiveFilesDialog(liveController, bound.client.taskID, sessionID,
+            syncClient = bound.client,
             onDismiss = {
                 livePreviewSession = null
                 if (bound.isCurrent()) {
@@ -721,6 +810,8 @@ internal fun WorkspaceFilesPane(
             })
     }
     WorkspaceRecoveryPanel(host, bound.client, recoveryVisible, onDismiss = { recoveryVisible = false },
+        onOpenFile = ::openFromPanel, onTreeChanged = { bound.ide.refreshWorkspace(); presenter.refreshTreeKeepingExpansion() })
+    WorkspaceTrashSheet(bound.client, visible = trashVisible, onDismiss = { trashVisible = false },
         onOpenFile = ::openFromPanel, onTreeChanged = { bound.ide.refreshWorkspace(); presenter.refreshTreeKeepingExpansion() })
     FloeActionSheet(visible = networkVisible, onDismiss = { networkVisible = false }, maxCardWidth = 640.dp) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
@@ -757,13 +848,24 @@ internal fun WorkspaceFilesPane(
             if (selected == WorkspaceAction.MOVE || selected == WorkspaceAction.COPY) {
                 FloePlainFormField(stringResource(R.string.workspace_destination_path), destination, { destination = it }, enabled = !busy, monospaced = true)
             }
-            if (selected == WorkspaceAction.DELETE) FloeText(stringResource(R.string.workspace_delete_confirmation), style = Floe.typography.body, color = Floe.colors.secondaryLabel)
+            if (selected == WorkspaceAction.DELETE) {
+                FloeText(stringResource(R.string.workspace_delete_confirmation), style = Floe.typography.body, color = Floe.colors.secondaryLabel)
+                FloeText(stringResource(com.floe.android.workspacebridge.R.string.workspace_p03_delete_recoverable),
+                    style = Floe.typography.metadata, color = Floe.colors.secondaryLabel)
+            }
             operationError?.let { FloeText(it, style = Floe.typography.body, color = Floe.colors.secondaryLabel) }
             if (busy) FloeActivityIndicator()
+            val requestedPathDirty = source.trim() in dirtyDraftPaths ||
+                (destination.isNotBlank() && destination.trim() in dirtyDraftPaths)
             FloeCapsuleButton(stringResource(if (selected == WorkspaceAction.DELETE) R.string.workspace_delete else R.string.workspace_apply),
-                enabled = !busy && source.isNotBlank() && (selected !in setOf(WorkspaceAction.MOVE, WorkspaceAction.COPY) || destination.isNotBlank()),
+                enabled = !busy && source.isNotBlank() && !requestedPathDirty &&
+                    (selected !in setOf(WorkspaceAction.MOVE, WorkspaceAction.COPY) || destination.isNotBlank()),
                 prominent = true, onClick = {
                     val path = source.trim(); val target = destination.trim(); val requested = selected
+                    if (path in dirtyDraftPaths || target in dirtyDraftPaths) {
+                        operationError = errorText("dirtyDocument")
+                        return@FloeCapsuleButton
+                    }
                     busy = true; operationError = null
                     scope.launch {
                         try {

@@ -40,14 +40,20 @@ public struct WorkspaceAuthorityHooks: Sendable {
     /// The REAL commit gate. nil until production installs it; nil or false
     /// means NO commit (fail closed — there is no default-true).
     public let commitGateProvider: @Sendable () -> WorkspaceCommitGate?
+    /// P03 additive: workspace-relative paths with unconfirmed native editor
+    /// typing. Live sync NEVER overwrites or deletes a dirty draft path.
+    /// Defaults to empty so every existing installer compiles unchanged.
+    public let dirtyPathsProvider: @Sendable (_ workspaceID: UUID) -> Set<String>
     /// Core absolute paths must never reach the runtime wire or ordinary
     /// output; the engine only ever uses this for its own filesystem calls.
     public init(revalidateLight: @escaping @Sendable (WorkspaceGrantBinding) -> Bool,
                 revalidateRun: @escaping @Sendable (WorkspaceGrantBinding) -> Bool,
-                commitGateProvider: @escaping @Sendable () -> WorkspaceCommitGate?) {
+                commitGateProvider: @escaping @Sendable () -> WorkspaceCommitGate?,
+                dirtyPathsProvider: @escaping @Sendable (UUID) -> Set<String> = { _ in [] }) {
         self.revalidateLight = revalidateLight
         self.revalidateRun = revalidateRun
         self.commitGateProvider = commitGateProvider
+        self.dirtyPathsProvider = dirtyPathsProvider
     }
 }
 
@@ -56,12 +62,13 @@ public struct WorkspaceAuthorityHooks: Sendable {
 public final class WorkspaceTransferEngine: @unchecked Sendable {
     public static let shared = WorkspaceTransferEngine()
 
-    private final class Session: @unchecked Sendable {
+    final class Session: @unchecked Sendable {
         enum State {
             case bound
             case baselining
             case baselineReady
             case exporting
+            case liveExporting
             case finished
             case aborted
         }
@@ -83,6 +90,12 @@ public final class WorkspaceTransferEngine: @unchecked Sendable {
         var stagingTotalBytes: Int64 = 0
         var nextStagingSeq: Int64 = 1
         var outcomeJSON: String?
+        // P03 running bidirectional delta state (guarded by `lock`).
+        var liveFingerprints: [String: WorkspaceLiveFingerprint] = [:]
+        var livePage: Range<Int> = 0..<0
+        var liveImportToken: String?
+        var liveImportEntries: [WorkspaceLiveImportRecord] = []
+        var liveImportSnapshot: [String: WorkspaceBaselineEntry] = [:]
         // cooperative abort for the synchronous scan/cancel closures
         var abortRequested = false
         init(binding: WorkspaceGrantBinding, paths: WorkspaceTransferPaths,
@@ -150,13 +163,13 @@ public final class WorkspaceTransferEngine: @unchecked Sendable {
         lock.unlock()
     }
 
-    private var hooks: WorkspaceAuthorityHooks? {
+    var hooks: WorkspaceAuthorityHooks? {
         lock.lock()
         let value = hooksStorage
         lock.unlock()
         return value
     }
-    private var transferRoot: String? {
+    var transferRoot: String? {
         lock.lock()
         let value = transferRootStorage
         lock.unlock()
@@ -201,6 +214,11 @@ public final class WorkspaceTransferEngine: @unchecked Sendable {
         guard let session = fetch(sessionKey) else { return }
         session.lock.lock()
         session.abortRequested = true
+        // P03: drop active live-sync cursors/state while keeping any staged
+        // payload on disk for recovery/sweep (never deleting unfinished input).
+        session.liveImportToken = nil
+        session.liveImportEntries = []
+        session.liveImportSnapshot = [:]
         let wasTerminal = session.state == .finished || session.state == .aborted
         if terminal, !wasTerminal {
             session.state = .aborted
@@ -213,7 +231,7 @@ public final class WorkspaceTransferEngine: @unchecked Sendable {
         }
     }
 
-    private func fetch(_ sessionKey: String) -> Session? {
+    func fetch(_ sessionKey: String) -> Session? {
         lock.lock()
         let value = sessions[sessionKey]
         lock.unlock()
@@ -457,12 +475,12 @@ public final class WorkspaceTransferEngine: @unchecked Sendable {
         }
         session.lock.lock()
         defer { session.lock.unlock() }
-        guard session.state == .baselineReady else { throw WorkspaceTransferError.malformed }
+        guard session.state == .baselineReady || session.state == .liveExporting else { throw WorkspaceTransferError.malformed }
         session.state = .exporting
         session.received.removeAll()
         session.receivedBySeq.removeAll()
         session.stagingTotalBytes = 0
-        session.nextStagingSeq = 1
+        // Keep staging filenames unique across live passes and the final export.
         try session.journal.append(["record": "exportBegin"])
         return ["state": "staging", "budgets": session.binding.budgets.dictionaryValue]
     }
@@ -479,7 +497,7 @@ public final class WorkspaceTransferEngine: @unchecked Sendable {
         session.lock.lock()
         let duplicateSeq = session.receivedBySeq[sequence] != nil
         let entryBudgetReached = session.received.count >= session.binding.budgets.entryCount
-        let stateOK = session.state == .exporting
+        let stateOK = session.state == .exporting || session.state == .liveExporting
         session.lock.unlock()
         guard stateOK else { throw WorkspaceTransferError.malformed }
         guard !duplicateSeq, !entryBudgetReached else {
@@ -698,7 +716,8 @@ public final class WorkspaceTransferEngine: @unchecked Sendable {
                                          revalidate: { [weak self, weak session] in
             guard let self, let session else { return false }
             return self.lightCheck(session)
-        }, gate: gate,
+        }, gate: gate, trash: makeTrashStore(for: binding),
+                                         dirtyPaths: { hooks.dirtyPathsProvider(binding.workspaceID) },
                                          isCancelled: { [weak session] in
             guard let session else { return true }
             session.lock.lock(); defer { session.lock.unlock() }
@@ -907,6 +926,9 @@ public final class WorkspaceTransferEngine: @unchecked Sendable {
         let wasTerminal = session.state == .finished || session.state == .aborted
         session.abortRequested = true
         session.state = .aborted
+        session.liveImportToken = nil
+        session.liveImportEntries = []
+        session.liveImportSnapshot = [:]
         session.lock.unlock()
         if wasTerminal {
             // Terminal entries are no longer needed once the grant aborts;
@@ -1006,7 +1028,7 @@ public final class WorkspaceTransferEngine: @unchecked Sendable {
 
     // MARK: - Internals
 
-    private func recheck(_ session: Session, full: Bool) throws {
+    func recheck(_ session: Session, full: Bool) throws {
         guard let hooks else { throw WorkspaceTransferError.notConfigured }
         guard hooks.revalidateLight(session.binding) else {
             throw WorkspaceTransferError.proofRefused(code: "light")
@@ -1018,7 +1040,7 @@ public final class WorkspaceTransferEngine: @unchecked Sendable {
         }
     }
 
-    private func lightCheck(_ session: Session) -> Bool {
+    func lightCheck(_ session: Session) -> Bool {
         hooks?.revalidateLight(session.binding) ?? false
     }
 

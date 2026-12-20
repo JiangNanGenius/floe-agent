@@ -4,6 +4,8 @@
 #include <string>
 #include <vector>
 extern "C" {
+int32_t floe_linux_workspace_live(const char*, const char*, const char*, int32_t, int32_t, char*, int32_t);
+int32_t floe_linux_workspace_live_open_data(const char*, const char*, int64_t);
 int32_t floe_linux_workspace_binding(uint64_t, const char*, const char*, char*, int32_t);
 int32_t floe_linux_workspace_binding_for_call(uint64_t, const char*, const char*, const char*, char*, int32_t);
 int32_t floe_linux_workspace_binding_for_operation(uint64_t, const char*, const char*, const char*, char*, int32_t);
@@ -187,4 +189,25 @@ Java_com_floe_android_bridge_LinuxWorkspaceNative_sweep(JNIEnv* env, jobject, jl
     return response(env, [&](char* out, int32_t cap) {
         return floe_linux_workspace_sweep(nowSeconds, graceSeconds, out, cap);
     });
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_floe_android_bridge_LinuxWorkspaceNative_live(JNIEnv* env, jobject, jstring sessionKey, jstring operation,
+                                                      jbyteArray control, jint dataFd) {
+    std::string key, op;
+    std::vector<char> value;
+    if (!identifier(env, sessionKey, key) || !identifier(env, operation, op) ||
+        !payload(env, control, value) || dataFd < -1) return nullptr;
+    return response(env, [&](char* out, int32_t cap) {
+        return floe_linux_workspace_live(key.c_str(), op.c_str(), value.data(), static_cast<int32_t>(value.size()),
+                                         dataFd, out, cap);
+    });
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_floe_android_bridge_LinuxWorkspaceNative_liveOpenData(JNIEnv* env, jobject, jstring sessionKey,
+                                                              jstring token, jlong index) {
+    std::string key, page;
+    if (!identifier(env, sessionKey, key) || !identifier(env, token, page) || index < 0) return -1;
+    return floe_linux_workspace_live_open_data(key.c_str(), page.c_str(), index);
 }

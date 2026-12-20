@@ -74,6 +74,37 @@ interface WorkspaceNativeAuthority {
 
     fun abort(sessionKey: String, reason: String): ByteArray
 
+    // MARK: P03 running live delta + recoverable trash (fail-closed defaults).
+    // Existing adapters/fakes compile unchanged and refuse live sync until the
+    // Core native adapter explicitly forwards these calls to
+    // `WorkspaceTransferEngine`. A missing implementation NEVER authorizes a
+    // write or a deletion.
+
+    fun liveExportBegin(sessionKey: String): ByteArray =
+        """{"ok":false,"code":"liveSyncUnavailable"}""".toByteArray(Charsets.UTF_8)
+
+    fun liveExportStage(sessionKey: String, headerJson: ByteArray, dataFd: Int): ByteArray =
+        """{"ok":false,"code":"liveSyncUnavailable"}""".toByteArray(Charsets.UTF_8)
+
+    fun liveExportCommit(sessionKey: String, requestJson: ByteArray): ByteArray =
+        """{"ok":false,"code":"liveSyncUnavailable"}""".toByteArray(Charsets.UTF_8)
+
+    fun liveImportBegin(sessionKey: String, requestJson: ByteArray): ByteArray =
+        """{"ok":false,"code":"liveSyncUnavailable"}""".toByteArray(Charsets.UTF_8)
+
+    /** >= 0: a NEW owned read-only descriptor for the delta entry bytes.
+     *  Negative: typed refusal (same code mapping as [baselineOpenData]). */
+    fun liveImportOpenData(sessionKey: String, token: String, index: Long): Int = -2
+
+    fun liveImportHeader(sessionKey: String, token: String, index: Long): ByteArray =
+        """{"ok":false,"code":"liveSyncUnavailable"}""".toByteArray(Charsets.UTF_8)
+
+    fun liveImportCommit(sessionKey: String, requestJson: ByteArray): ByteArray =
+        """{"ok":false,"code":"liveSyncUnavailable"}""".toByteArray(Charsets.UTF_8)
+
+    fun trashControl(sessionKey: String, requestJson: ByteArray, dataFd: Int): ByteArray =
+        """{"ok":false,"code":"trashUnavailable"}""".toByteArray(Charsets.UTF_8)
+
     /** Marks the native session terminal and fences it (returns native
      *  status int; 0 is success). */
     fun closeSession(sessionKey: String): Int

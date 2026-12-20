@@ -1175,7 +1175,8 @@ public struct WorkspaceFileService: Sendable {
     public func delete(
         _ path: String,
         recursive: Bool = false,
-        cancellation: CancellationToken? = nil
+        cancellation: CancellationToken? = nil,
+        preserveBeforeRemoval: (() throws -> Void)? = nil
     ) throws {
         let mutationLock = WorkspaceMutationLocks.lock(for: guardResolver.rootURL)
         mutationLock.lock(); defer { mutationLock.unlock() }
@@ -1196,6 +1197,8 @@ public struct WorkspaceFileService: Sendable {
                 )
             }
         }
+        try preserveBeforeRemoval?()
+        try cancellation?.throwIfCancelled()
         try fileManager.removeItem(at: url)
     }
 

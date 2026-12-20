@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- P03 running bidirectional workspace sync + recoverable trash copy.
+     Concise user-facing EN; Simplified Chinese aligned in values-zh-rCN. -->
+<resources>
+    <string name="workspace_p03_trash_title">Trash</string>
+    <string name="workspace_p03_trash_caption">Deleted files from this device\'s shared workspace are kept here so you can restore them.</string>
+    <string name="workspace_p03_trash_empty">Trash is empty</string>
+    <string name="workspace_p03_trash_space">Space used: %1$s</string>
+    <string name="workspace_p03_trash_retention">Keep deleted files for</string>
+    <string name="workspace_p03_trash_days">%1$d days</string>
+    <string name="workspace_p03_trash_expires">Expires %1$s</string>
+    <string name="workspace_p03_trash_restore">Restore</string>
+    <string name="workspace_p03_trash_restore_as">Restore as</string>
+    <string name="workspace_p03_trash_restore_as_hint">The original path is occupied. Choose a new name:</string>
+    <string name="workspace_p03_trash_purge">Empty Trash</string>
+    <string name="workspace_p03_trash_purge_confirm">Permanently delete all items in Trash? This cannot be undone.</string>
+    <string name="workspace_p03_trash_failed">Could not update Trash. Please try again.</string>
+    <string name="workspace_p03_trash_restored">Restored to %1$s</string>
+    <string name="workspace_p03_trash_count">%1$d items</string>
+    <string name="workspace_p03_sync_now">Sync now</string>
+    <string name="workspace_p03_sync_syncing">Syncing…</string>
+    <string name="workspace_p03_sync_synced">Workspace synced with Linux</string>
+    <string name="workspace_p03_sync_waiting">Waiting for files to finish writing</string>
+    <string name="workspace_p03_sync_conflict">Some files changed on both sides. Conflicting edits are kept on both sides; review them before overwriting.</string>
+    <string name="workspace_p03_sync_unavailable">Start a Linux session to sync files while it runs</string>
+    <string name="workspace_p03_live_caption">Live view of the running Linux workspace. Saved files sync automatically in both directions.</string>
+    <string name="workspace_p03_preserved_conflicts">Protected unsynced copies</string>
+    <string name="workspace_p03_preserved_conflicts_caption">Kept because the other side changed or deleted the file. Trash cleanup never removes these copies or unsaved drafts.</string>
+    <string name="workspace_p03_delete_recoverable">Deleted files are kept in Trash first so you can restore them.</string>
+</resources>

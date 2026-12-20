@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="workspace_p03_trash_title">回收站</string>
+    <string name="workspace_p03_trash_caption">本机共享工作区中已删除的文件会先保留在这里，方便你随时恢复。</string>
+    <string name="workspace_p03_trash_empty">回收站为空</string>
+    <string name="workspace_p03_trash_space">已用空间：%1$s</string>
+    <string name="workspace_p03_trash_retention">已删除文件保留期限</string>
+    <string name="workspace_p03_trash_days">%1$d 天</string>
+    <string name="workspace_p03_trash_expires">%1$s 到期清理</string>
+    <string name="workspace_p03_trash_restore">恢复</string>
+    <string name="workspace_p03_trash_restore_as">另存为</string>
+    <string name="workspace_p03_trash_restore_as_hint">原路径已有同名文件，请另存为新名称：</string>
+    <string name="workspace_p03_trash_purge">清空回收站</string>
+    <string name="workspace_p03_trash_purge_confirm">确定永久删除回收站中的全部内容吗？此操作无法撤销。</string>
+    <string name="workspace_p03_trash_failed">无法更新回收站，请重试。</string>
+    <string name="workspace_p03_trash_restored">已恢复到 %1$s</string>
+    <string name="workspace_p03_trash_count">%1$d 项</string>
+    <string name="workspace_p03_sync_now">立即同步</string>
+    <string name="workspace_p03_sync_syncing">正在同步…</string>
+    <string name="workspace_p03_sync_synced">工作区已与 Linux 同步</string>
+    <string name="workspace_p03_sync_waiting">等待文件写入完成</string>
+    <string name="workspace_p03_sync_conflict">部分文件在两侧均有修改，两侧内容均已保留，请处理冲突后再覆盖。</string>
+    <string name="workspace_p03_sync_unavailable">启动 Linux 会话后可在运行期间自动同步文件</string>
+    <string name="workspace_p03_live_caption">运行中 Linux 工作区的实时视图，保存的文件会在两侧自动双向同步。</string>
+    <string name="workspace_p03_preserved_conflicts">受保护的未同步副本</string>
+    <string name="workspace_p03_preserved_conflicts_caption">因另一侧修改或删除而保留的副本；回收站定期清理不会删除这些副本或未保存的草稿。</string>
+    <string name="workspace_p03_delete_recoverable">删除前会先将文件保留到回收站，可随时恢复。</string>
+</resources>

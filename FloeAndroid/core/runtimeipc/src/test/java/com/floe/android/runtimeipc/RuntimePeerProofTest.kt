@@ -28,9 +28,10 @@ class RuntimePeerProofTest {
             "install.status", "environment.list", "shell.start", "shell.poll", "shell.input",
             "shell.resize", "shell.cancel", "stdio.start", "stdio.write", "stdio.poll", "stdio.stdinEof",
             "service.readiness", RuntimeWire.CLEANUP, RuntimeWire.PREFLIGHT, RuntimeWire.PREFLIGHT_CANCEL,
-            RuntimeWire.FILES_TREE, RuntimeWire.FILES_READ, RuntimeWire.EXPORT_STATUS,
+            RuntimeWire.SYNC_INPUTS, RuntimeWire.FILES_TREE, RuntimeWire.FILES_READ, RuntimeWire.EXPORT_STATUS,
+            RuntimeWire.SYNC_LIVE, RuntimeWire.SYNC_STATUS,
             RuntimeWire.STORAGE_INVENTORY, RuntimeWire.STORAGE_CLEANUP), RuntimeWire.operations)
-        assertEquals(24, RuntimeWire.operations.size)
+        assertEquals(27, RuntimeWire.operations.size)
     }
 
     @Test fun asciiTokensRejectSpacesControlCharsAndOversize() {

@@ -46,6 +46,23 @@ struct G04WorkspaceWireTests {
         }
     }
 
+    @Test func trashNeedsExplicitConfirmationAndScopedIdentity() throws {
+        for (operation, fields): (String, [String: SettingsDomainV1.JSONValue]) in [
+            ("trashPurge", [:]), ("trashPurge", ["confirmed": .boolean(false)]),
+            ("trashPurge", ["confirmed": .boolean(true), "trashID": .string("../x")]),
+            ("trashPolicy", ["retentionDays": .integer(0)]),
+            ("trashPolicy", ["retentionDays": .integer(91)]),
+            ("trashRestore", ["trashID": .string("no")])
+        ] {
+            #expect(throws: G04WorkspaceWireRequest.Failure.self) {
+                _ = try G04WorkspaceWireRequest(payload: payload(operation, fields), command: "workspace.write")
+            }
+        }
+        let ok = try G04WorkspaceWireRequest(payload: payload("trashPolicy", ["retentionDays": .integer(7)]),
+                                             command: "workspace.write")
+        #expect(ok.operation == .trashPolicy)
+    }
+
     @Test func chunkBoundsAndStrictJSONTypesProtectTheByteChannel() throws {
         let handle = UUID().uuidString
         let offsets: [SettingsDomainV1.JSONValue] = [.boolean(true), .fractional(1.5), .integer(-1), .integer(Int64.max)]

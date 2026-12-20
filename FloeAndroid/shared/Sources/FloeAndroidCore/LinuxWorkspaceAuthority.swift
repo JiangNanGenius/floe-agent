@@ -318,7 +318,8 @@ public enum LinuxWorkspaceAuthority {
         let hooks = WorkspaceAuthorityHooks(
             revalidateLight: { binding in revalidateLight(binding) },
             revalidateRun: { binding in revalidateRun(binding) },
-            commitGateProvider: { internalGate() }
+            commitGateProvider: { internalGate() },
+            dirtyPathsProvider: { G04WorkspaceDraftIndex.shared.paths(for: $0) }
         )
         if WorkspaceTransferEngine.shared.install(hooks: hooks, transferRoot: transferRoot) {
             return true
@@ -1600,6 +1601,7 @@ public func floe_linux_workspace_abort(_ sessionKey: UnsafePointer<CChar>?,
 public func floe_linux_workspace_session_close(_ sessionKey: UnsafePointer<CChar>?) -> Int32 {
     guard let key = workspaceCString(sessionKey, maximum: 64) else { return -1 }
     WorkspaceTransferEngine.shared.closeSession(sessionKey: key, terminal: true)
+    G04LiveActivity.shared.closed(session: key)
     // Record the ACTUAL grant-close event for this bound operation. If its
     // UI already settled, end the exact original operation now; otherwise
     // mark it so the later UI settlement releases immediately. This event is
@@ -2553,4 +2555,55 @@ extension LinuxWorkspaceAuthority {
         }
         return total
     }
+}
+
+// The grant's authenticated session key is always supplied separately from
+// runtime-controlled JSON. The runtime cannot request a purge or a restore.
+@_cdecl("floe_linux_workspace_live")
+public func floe_linux_workspace_live(_ sessionKey: UnsafePointer<CChar>?, _ operation: UnsafePointer<CChar>?,
+                                      _ bytes: UnsafePointer<CChar>?, _ length: Int32, _ fd: Int32,
+                                      _ buffer: UnsafeMutablePointer<CChar>?, _ capacity: Int32) -> Int32 {
+    guard let op = workspaceCString(operation, maximum: 32), let bytes,
+          length > 0, length <= WorkspaceWireLimits.maximumControlBytes,
+          let request = try? JSONSerialization.jsonObject(with: Data(bytes: bytes, count: Int(length))) as? [String: Any]
+    else { return workspaceError("invalidArguments", buffer: buffer, capacity: capacity) }
+    return engineCall(sessionKey: sessionKey, outBuffer: buffer, capacity: capacity) { key in
+        let engine = WorkspaceTransferEngine.shared
+        guard let binding = engine.binding(forSessionKey: key),
+              binding.rootEpoch == G02NativeRootEpoch.readback() else { throw WorkspaceTransferError.noSession }
+        let reply: [String: Any]
+        switch op {
+        case "exportBegin":
+            reply = try engine.liveExportBegin(sessionKey: key)
+        case "exportStage":
+            let file = request["kind"] as? String == "file"
+            guard file == (fd >= 0) else { throw WorkspaceTransferError.malformed }
+            reply = try engine.exportStage(sessionKey: key, header: request, dataFd: file ? fd : nil)
+        case "exportCommit":
+            reply = try engine.liveExportCommit(sessionKey: key, request: request)
+        case "importBegin":
+            reply = try engine.liveImportBegin(sessionKey: key, request: request)
+        case "importHeader":
+            guard let token = request["token"] as? String, let index = request["index"] as? Int64, index >= 0
+            else { throw WorkspaceTransferError.malformed }
+            reply = try engine.liveImportHeader(sessionKey: key, token: token, index: index)
+        case "importCommit":
+            reply = try engine.liveImportCommit(sessionKey: key, request: request)
+        case "trashControl":
+            guard request["action"] as? String == "preserveGuest", fd >= 0 else { throw WorkspaceTransferError.malformed }
+            reply = try engine.trashControl(sessionKey: key, request: request, dataFd: fd)
+        default: throw WorkspaceTransferError.malformed
+        }
+        G04LiveActivity.shared.record(binding, session: key, operation: op, reply: reply)
+        return reply
+    }
+}
+
+@_cdecl("floe_linux_workspace_live_open_data")
+public func floe_linux_workspace_live_open_data(_ sessionKey: UnsafePointer<CChar>?,
+                                                _ token: UnsafePointer<CChar>?, _ index: Int64) -> Int32 {
+    guard let key = workspaceCString(sessionKey, maximum: 64), let page = workspaceCString(token, maximum: 64),
+          index >= 0, let binding = WorkspaceTransferEngine.shared.binding(forSessionKey: key),
+          binding.rootEpoch == G02NativeRootEpoch.readback() else { return -1 }
+    return (try? WorkspaceTransferEngine.shared.liveImportOpenData(sessionKey: key, token: page, index: index)) ?? -5
 }

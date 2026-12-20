@@ -133,13 +133,59 @@ internal class G04WorkspaceEditorController(private val host: RuntimeHost) {
         }
     }
 
+    /** A paired file can also be open in a different task on the same project.
+     * Hold the editor registry only for the short local commit, never for a
+     * network read. Native still rechecks its own owner ticket and file digest. */
+    suspend fun resolveDeviceWorkspace(taskID: String, epoch: Long): String =
+        G04WorkspaceBridgeClient.bindExisting(host, taskID) { epoch == host.nativeRootEpoch() }.workspaceID
+
+    suspend fun <T> withDeviceCommit(taskID: String, workspaceID: String, epoch: Long, operation: suspend () -> T): T {
+        fun requireLive() {
+            if (epoch != host.nativeRootEpoch() || drainingEpoch == epoch)
+                throw G04WorkspaceBridgeClient.Failure("ownerChanged")
+        }
+        // A refresh from the preceding commit is not a dirty edit. Wait
+        // outside the registry lock and re-resolve all owners on every pass.
+        val deadline = System.nanoTime() + 5_000_000_000L
+        while (true) {
+            lock.withLock {
+                requireLive()
+                val affected = bindings.values.filter {
+                    it.client.workspaceID.equals(workspaceID, ignoreCase = true) ||
+                        it.client.taskID.equals(taskID, ignoreCase = true)
+                }
+                if (affected.any { it in externallyFenced || !it.isCurrent() })
+                    throw G04WorkspaceBridgeClient.Failure("workspaceBusy")
+                if (affected.all { it.ide.isIdle() }) {
+                    affected.forEach { it.presenter.setInputAdmission(false) }
+                    try {
+                        if (affected.any { !it.ide.isIdle() || it.presenter.hasUnsettledEdits() ||
+                                it.presenter.state.value.tabs.any { tab -> tab.descriptor.dirty } })
+                            throw G04WorkspaceBridgeClient.Failure("dirtyDocument")
+                        return operation().also { affected.forEach { binding -> binding.ide.refreshOpenDocuments(null) } }
+                    } finally {
+                        affected.filter { it.isCurrent() }.forEach { it.presenter.setInputAdmission(true) }
+                    }
+                }
+            }
+            if (System.nanoTime() - deadline >= 0) throw G04WorkspaceBridgeClient.Failure("workspaceBusy")
+            delay(25)
+        }
+    }
+
+    private val externallyFenced = java.util.Collections.newSetFromMap(
+        java.util.IdentityHashMap<Binding, Boolean>(),
+    )
+
     /** UI Git mutations fence unsent JVM typing before the native document
      * barrier is acquired. This owns no filesystem or Git authority. */
     suspend fun <T> withExternalMutation(taskID: String, operation: suspend () -> T): T {
         val owned = lock.withLock {
             val epoch = host.nativeRootEpoch() ?: throw G04WorkspaceBridgeClient.Failure("ownerUnavailable")
             if (drainingEpoch == epoch) throw G04WorkspaceBridgeClient.Failure("ownerStopping")
-            val rows = bindings.filterKeys { it.taskID == taskID && it.epoch == epoch }.values.toList()
+            val rows = bindings.filterKeys { it.taskID.equals(taskID, ignoreCase = true) && it.epoch == epoch }.values.toList()
+            if (rows.any { it in externallyFenced }) throw G04WorkspaceBridgeClient.Failure("workspaceBusy")
+            externallyFenced.addAll(rows)
             rows.forEach { it.presenter.setInputAdmission(false) }
             rows
         }
@@ -174,6 +220,7 @@ internal class G04WorkspaceEditorController(private val host: RuntimeHost) {
             // projection on either outcome under the same original owner.
             withContext(NonCancellable) {
                 lock.withLock {
+                    owned.forEach { externallyFenced.remove(it) }
                     owned.filter { it.isCurrent() }.forEach { binding ->
                         binding.ide.refreshWorkspace()
                         if (drainingEpoch != host.nativeRootEpoch()) binding.presenter.setInputAdmission(true)

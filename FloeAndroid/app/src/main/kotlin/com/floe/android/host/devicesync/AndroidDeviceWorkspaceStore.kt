@@ -2,6 +2,8 @@
 package com.floe.android.host.devicesync
 
 import android.content.Context
+import com.floe.android.host.G04WorkspaceBridgeClient
+import com.floe.android.host.G04WorkspaceEditorController
 import android.database.sqlite.SQLiteDatabase
 import com.floe.android.bridge.DeviceWorkspaceNative
 import com.floe.android.bridge.DeviceWorkspaceNativeException
@@ -25,7 +27,10 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 /** File bytes stay in the native staging handle until the existing workspace write gate commits them. */
-internal class AndroidDeviceWorkspaceStore(context: Context) {
+internal class AndroidDeviceWorkspaceStore(
+    context: Context,
+    private val editors: () -> G04WorkspaceEditorController?,
+) {
     private val bases = WorkspaceBases(context.applicationContext)
 
     suspend fun scope(epoch: Long, task: UUID, receive: Boolean = false): String =
@@ -86,7 +91,7 @@ internal class AndroidDeviceWorkspaceStore(context: Context) {
         withContext(Dispatchers.IO) {
             val scope = scope(epoch, task, receive = true)
             val ticket = native("targetOpen") { DeviceWorkspaceNative.targetOpen(epoch, task.toString(), scope) }
-            Inbound(ticket, Owner(peer, task, scope))
+            Inbound(ticket, Owner(peer, task, scope), epoch)
         }
 
     fun forget(peer: String, task: UUID? = null) = bases.forget(peer, task)
@@ -186,8 +191,23 @@ internal class AndroidDeviceWorkspaceStore(context: Context) {
         override fun close() = close(ticket)
     }
 
-    internal inner class Inbound(private val ticket: Long, private val owner: Owner) :
+    internal inner class Inbound(private val ticket: Long, private val owner: Owner, private val epoch: Long) :
         DeviceWorkspaceReceiver, AutoCloseable {
+
+        // Downloads stay cancellable and never fence the editor. Only the
+        // final native local mutation enters the same guard as an IDE write.
+        private var boundWorkspace: String? = null
+        private suspend fun <T> commit(operation: suspend () -> T): T {
+            val controller = editors() ?: refusal(DeviceHistorySyncError.BUSY)
+            return try {
+                val task = owner.task.toString().uppercase()
+                val workspace = boundWorkspace ?: controller.resolveDeviceWorkspace(task, epoch)
+                    .also { boundWorkspace = it }
+                controller.withDeviceCommit(task, workspace, epoch, operation)
+            } catch (_: G04WorkspaceBridgeClient.Failure) {
+                refusal(DeviceHistorySyncError.BUSY)
+            }
+        }
 
         override suspend fun accept(entry: DeviceWorkspaceEntry, download: DeviceWorkspaceDownload?) =
             withContext(Dispatchers.IO) {
@@ -225,14 +245,14 @@ internal class AndroidDeviceWorkspaceStore(context: Context) {
             if (kind == "directory") return DeviceWorkspaceReceiver.Result.DIRECTORY
             if (kind == "missing") {
                 try {
-                    native("targetDirectory") { DeviceWorkspaceNative.targetDirectory(ticket, path) }
+                    commit { native("targetDirectory") { DeviceWorkspaceNative.targetDirectory(ticket, path) } }
                     return DeviceWorkspaceReceiver.Result.DIRECTORY
                 } catch (failure: DeviceHistorySyncException) {
                     if (failure.error != DeviceHistorySyncError.CONFLICT) throw failure
                 }
             }
             val digest = DeviceWorkspacePath.directoryConflictDigest(path)
-            native("targetDirectory") { DeviceWorkspaceNative.targetDirectory(ticket, path, digest) }
+            commit { native("targetDirectory") { DeviceWorkspaceNative.targetDirectory(ticket, path, digest) } }
             return DeviceWorkspaceReceiver.Result.CONFLICT
         }
 
@@ -247,10 +267,10 @@ internal class AndroidDeviceWorkspaceStore(context: Context) {
         override suspend fun convergeMove(
             key: String, digest: String, pathHint: String?, destination: String,
         ): Boolean = withContext(Dispatchers.IO) {
-            val moved = convergenceOutcome(
+            val moved = commit { convergenceOutcome(
                 "targetMove",
                 convergenceInput(key, digest, pathHint, to = destination),
-            )
+            ) }
             if (moved) {
                 // The baseline retires the old key and records the confirmed
                 // destination (under its own key and spelling) atomically, so
@@ -266,10 +286,10 @@ internal class AndroidDeviceWorkspaceStore(context: Context) {
 
         override suspend fun convergeTrash(key: String, digest: String, pathHint: String?): Boolean =
             withContext(Dispatchers.IO) {
-                val removed = convergenceOutcome(
+                val removed = commit { convergenceOutcome(
                     "targetTrash",
                     convergenceInput(key, digest, pathHint, to = null),
-                )
+                ) }
                 if (removed) bases.relocate(owner, insert = emptyList(), remove = listOf(key))
                 removed
             }
@@ -330,9 +350,11 @@ internal class AndroidDeviceWorkspaceStore(context: Context) {
                     }
                 }
                 currentCoroutineContext().ensureActive()
-                native("targetCommit") {
-                    DeviceWorkspaceNative.targetCommit(stage, entry.path, checkNotNull(entry.digest),
-                        checkNotNull(entry.size), expectedDigest, conflictDigest)
+                commit {
+                    native("targetCommit") {
+                        DeviceWorkspaceNative.targetCommit(stage, entry.path, checkNotNull(entry.digest),
+                            checkNotNull(entry.size), expectedDigest, conflictDigest)
+                    }
                 }
             } finally {
                 close(stage)

@@ -17,6 +17,10 @@ object LinuxWorkspaceNative {
     external fun exportBegin(sessionKey: String): ByteArray?
     /** Caller retains ownership of dataFd throughout this synchronous call. */
     external fun exportStage(sessionKey: String, header: ByteArray, dataFd: Int): ByteArray?
+    /** Only the live session authority may resolve a workspace. No root is supplied by callers. */
+    external fun live(sessionKey: String, operation: String, control: ByteArray, dataFd: Int): ByteArray?
+    /** Returns a new owned read descriptor for the pinned delta page. */
+    external fun liveOpenData(sessionKey: String, token: String, index: Long): Int
     external fun exportFinish(sessionKey: String): ByteArray?
     external fun abort(sessionKey: String, reason: String): ByteArray?
     external fun closeSession(sessionKey: String): Int

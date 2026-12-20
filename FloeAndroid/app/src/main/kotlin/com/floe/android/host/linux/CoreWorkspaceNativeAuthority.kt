@@ -24,6 +24,26 @@ internal class CoreWorkspaceNativeAuthority : WorkspaceNativeAuthority {
     override fun baselineHeader(sessionKey: String, index: Long): ByteArray = known(LinuxWorkspaceNative.baselineHeader(sessionKey, index))
     override fun baselineFinish(sessionKey: String, appliedCount: Long, appliedBytes: Long): ByteArray = known(LinuxWorkspaceNative.baselineFinish(sessionKey, appliedCount, appliedBytes))
     override fun adoptInput(sessionKey: String, sourceSessionKey: String, index: Long): ByteArray = known(LinuxWorkspaceNative.adoptInput(sessionKey, sourceSessionKey, index))
+    private fun live(sessionKey: String, operation: String, control: ByteArray, dataFd: Int = -1) =
+        known(LinuxWorkspaceNative.live(sessionKey, operation, control, dataFd))
+
+    override fun liveExportBegin(sessionKey: String) = live(sessionKey, "exportBegin", "{}".encodeToByteArray())
+    override fun liveExportStage(sessionKey: String, headerJson: ByteArray, dataFd: Int) =
+        live(sessionKey, "exportStage", headerJson, dataFd)
+    override fun liveExportCommit(sessionKey: String, requestJson: ByteArray) =
+        live(sessionKey, "exportCommit", requestJson)
+    override fun liveImportBegin(sessionKey: String, requestJson: ByteArray) =
+        live(sessionKey, "importBegin", requestJson)
+    override fun liveImportOpenData(sessionKey: String, token: String, index: Long) =
+        LinuxWorkspaceNative.liveOpenData(sessionKey, token, index)
+    override fun liveImportHeader(sessionKey: String, token: String, index: Long) =
+        live(sessionKey, "importHeader", org.json.JSONObject().put("token", token).put("index", index)
+            .toString().encodeToByteArray())
+    override fun liveImportCommit(sessionKey: String, requestJson: ByteArray) =
+        live(sessionKey, "importCommit", requestJson)
+    override fun trashControl(sessionKey: String, requestJson: ByteArray, dataFd: Int) =
+        live(sessionKey, "trashControl", requestJson, dataFd)
+
     override fun exportBegin(sessionKey: String): ByteArray = known(LinuxWorkspaceNative.exportBegin(sessionKey))
     override fun exportStage(sessionKey: String, headerJson: ByteArray, dataFd: Int): ByteArray = known(LinuxWorkspaceNative.exportStage(sessionKey, headerJson, dataFd))
     override fun exportFinish(sessionKey: String): ByteArray = known(LinuxWorkspaceNative.exportFinish(sessionKey))

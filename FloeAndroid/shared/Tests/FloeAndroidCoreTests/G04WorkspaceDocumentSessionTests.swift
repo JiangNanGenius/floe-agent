@@ -6,6 +6,7 @@ import Testing
 import FloeCore
 import FloeTools
 import FloeWorkspace
+import FloeAndroidWorkspaceTools
 @testable import FloeAndroidCore
 
 private actor G04TestAccess: G04WorkspaceAccessPort {
@@ -91,6 +92,36 @@ private func g04Read(_ session: G04WorkspaceDocumentSession, _ header: G04Docume
 
 @Suite("G04 workspace document adapter")
 struct G04WorkspaceDocumentSessionTests {
+    @Test func deletingFromProjectProtectsDraftAndRecoversFromTrash() async throws {
+        let fixture = try G04DocumentFixture(); defer { fixture.cleanup() }
+        let editor = fixture.session
+        let id = await editor.owner.workspaceID
+        let storage = fixture.base.path
+        try fixture.write("bom.csv", "a,1")
+        let doc = try await editor.open("bom.csv")
+        let edit = try await editor.edit(doc.documentID, revision: doc.revision,
+                                         range: NSRange(location: 2, length: 1), replacement: "2")
+        #expect(G04WorkspaceDraftIndex.shared.paths(for: id).contains("bom.csv"))
+        await g04Expect(.dirtyDocument) {
+            _ = try await editor.delete("bom.csv", trashStorageRoot: storage)
+        }
+        try await editor.closeDocument(doc.documentID, revision: edit.revision, discardDraft: true)
+        #expect(G04WorkspaceDraftIndex.shared.paths(for: id).isEmpty)
+        _ = try await editor.delete("bom.csv", trashStorageRoot: storage)
+        let trash = WorkspaceTrashStore(workspaceRoot: fixture.root.path, workspaceID: id, storageRoot: storage)
+        let snapshot = try trash.snapshot()
+        #expect(snapshot["retentionDays"] as? Int == 7)
+        let rows = try #require(snapshot["items"] as? [[String: Any]])
+        let key = try #require(rows.first?["trashID"] as? String)
+        try fixture.write("bom.csv", "a,3")
+        let conflict = try trash.restore(trashID: key)
+        #expect(conflict["code"] as? String == "restoreConflict")
+        let alternate = try #require(conflict["suggestedPath"] as? String)
+        let result = try trash.restore(trashID: key, destination: alternate)
+        #expect(result["ok"] as? Bool == true)
+        #expect(try Data(contentsOf: fixture.root.appendingPathComponent(alternate)) == Data("a,1".utf8))
+        #expect(try Data(contentsOf: fixture.root.appendingPathComponent("bom.csv")) == Data("a,3".utf8))
+    }
     @Test func reopeningCleanTabReadsExternalSaveAndRetiresOldRevision() async throws {
         let fixture = try G04DocumentFixture(); defer { fixture.cleanup() }
         try fixture.write("returned.txt", "before")
@@ -378,5 +409,47 @@ extension G04WorkspaceDocumentSessionTests {
         #expect(try await fixture.session.tabs().isEmpty)
         // The failed read still releases the barrier for later normal IO.
         _ = try await fixture.session.createFile("new.txt", content: "new")
+    }
+}
+
+extension G04WorkspaceDocumentSessionTests {
+    @Test func expiryIsBoundToWorkspaceAndUsesSavedDays() throws {
+        let f = try G04DocumentFixture()
+        defer { f.cleanup() }
+        try f.write("report.txt", "report")
+        let id = UUID()
+        func reopen() -> WorkspaceTrashStore {
+            WorkspaceTrashStore(workspaceRoot: f.root.path, workspaceID: id, storageRoot: f.base.path)
+        }
+        let day: Int64 = 86400
+        let start: Int64 = 1700000000
+        func count(_ now: Int64) throws -> Int {
+            let list = try reopen().snapshot(nowSeconds: now)
+            return try #require(list["items"] as? [[String: Any]]).count
+        }
+        try reopen().preserveBeforeDelete(relativePath: "report.txt", kind: .file, source: "user", nowSeconds: start)
+        #expect(try count(start + 7 * day - 1) == 1)
+        #expect(try count(start + 7 * day) == 0)
+        try reopen().setRetentionDays(2, nowSeconds: start)
+        try reopen().preserveBeforeDelete(relativePath: "report.txt", kind: .file, source: "guest", nowSeconds: start)
+        #expect(try count(start + 2 * day - 1) == 1)
+        #expect(try count(start + 2 * day) == 0)
+        #expect(try Data(contentsOf: f.root.appendingPathComponent("report.txt")) == Data("report".utf8))
+    }
+
+    @Test func emptyDeltaEndsWaitAndStaleCloseDoesNotHideNewSession() {
+        let activity = G04LiveActivity()
+        let owner = G04WorkspaceOwner(epoch: 1, taskID: UUID(), workspaceID: UUID())
+        let binding = WorkspaceGrantBinding(projectID: UUID(), runID: UUID(), conversationID: owner.taskID,
+            workspaceID: owner.workspaceID, rootEpoch: 1, grantID: "", workspaceRootPath: "",
+            workspaceFingerprint: "", proof: "", budgets: .defaults)
+        func state() -> String? { activity.snapshot(owner, trash: [:])["state"] as? String }
+        activity.record(binding, session: "first", operation: "exportBegin", reply: [:])
+        #expect(state() == "waiting")
+        activity.record(binding, session: "next", operation: "importBegin", reply: ["entries": [Any]()])
+        activity.closed(session: "first")
+        #expect(state() == "synced")
+        activity.closed(session: "next")
+        #expect(state() == "idle")
     }
 }

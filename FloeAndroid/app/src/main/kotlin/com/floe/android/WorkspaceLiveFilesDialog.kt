@@ -17,10 +17,13 @@ import com.floe.android.design.*
 import com.floe.android.host.G04TerminalHostController
 import kotlinx.coroutines.CancellationException
 
-/** Read-only live guest view. It owns no Core editor/draft/save or export path. */
+/** Read-only live guest view. It owns no Core editor/draft/save or export path.
+ *  P03: opening or manually refreshing this view first requests one immediate
+ *  bidirectional delta pass for the owning task/workspace so freshly written
+ *  guest files are also visible in the Core Files tree without closing Linux. */
 @Composable
 internal fun WorkspaceLiveFilesDialog(controller: G04TerminalHostController, taskID: String, sessionID: String,
-    onDismiss: () -> Unit) {
+    onDismiss: () -> Unit, syncClient: com.floe.android.host.G04WorkspaceBridgeClient? = null) {
     var directory by remember(taskID, sessionID) { mutableStateOf("") }
     var selected by remember(taskID, sessionID) { mutableStateOf<String?>(null) }
     var revision by remember(taskID, sessionID) { mutableIntStateOf(0) }
@@ -29,6 +32,21 @@ internal fun WorkspaceLiveFilesDialog(controller: G04TerminalHostController, tas
     var busy by remember(taskID, sessionID) { mutableStateOf(false) }
     var truncated by remember(taskID, sessionID) { mutableStateOf(false) }
     var failure by remember(taskID, sessionID) { mutableStateOf<String?>(null) }
+    var syncNote by remember(taskID, sessionID) { mutableStateOf<Int?>(null) }
+    LaunchedEffect(syncClient, revision) {
+        val client = syncClient ?: return@LaunchedEffect
+        syncNote = null
+        try {
+            val status = client.syncLive()
+            syncNote = when (status.state) {
+                "synced" -> com.floe.android.workspacebridge.R.string.workspace_p03_sync_synced
+                "waiting" -> com.floe.android.workspacebridge.R.string.workspace_p03_sync_waiting
+                "conflict" -> com.floe.android.workspacebridge.R.string.workspace_p03_sync_conflict
+                else -> null
+            }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { }
+    }
     LaunchedEffect(controller, taskID, sessionID, directory, selected, revision) {
         busy = true; failure = null; text = null; truncated = false; entries = emptyList()
         try {
@@ -69,7 +87,11 @@ internal fun WorkspaceLiveFilesDialog(controller: G04TerminalHostController, tas
                 FloeCircleButton(FloeIcons.Refresh, stringResource(R.string.workspace_live_refresh), { revision++ }, enabled = !busy)
                 FloeCircleButton(FloeIcons.Xmark, stringResource(R.string.workspace_live_close), onDismiss)
             }
-            FloeText(stringResource(R.string.workspace_live_readonly), style = Floe.typography.metadata, color = Floe.colors.secondaryLabel)
+            FloeText(stringResource(com.floe.android.workspacebridge.R.string.workspace_p03_live_caption),
+                style = Floe.typography.metadata, color = Floe.colors.secondaryLabel)
+            syncNote?.let { note ->
+                FloeText(stringResource(note), style = Floe.typography.metadata, color = Floe.colors.accent)
+            }
             FloeText(selected ?: directory.ifEmpty { "/workspace" }, style = Floe.typography.metadata)
             FloeDivider()
             if (busy) FloeText(stringResource(R.string.workspace_live_loading), style = Floe.typography.metadata)

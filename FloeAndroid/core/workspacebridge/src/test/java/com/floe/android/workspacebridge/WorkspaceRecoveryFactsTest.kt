@@ -161,8 +161,17 @@ class WorkspaceRecoveryFactsTest {
         // Reverse restore truly undid both recorded actions.
         assertFalse(File(f.destination, "new.txt").exists())
         assertEquals("prior-unsynced", File(f.destination, "keep.txt").text())
-        // restore() keeps the identical retained-failure return value.
+        // restore() keeps the identical retained-failure return value AND is
+        // idempotent: the preserved backup already moved back to keep.txt, so
+        // a second restore must NEVER unlink the restored bytes or count a
+        // phantom failure (job-18063aa507b34772 data-loss regression).
         assertEquals(0, swap.restore())
+        assertEquals("prior-unsynced", File(f.destination, "keep.txt").text())
+        // A file the user creates at the reverted path AFTER the restore must
+        // also survive a subsequent restore call.
+        File(f.destination, "new.txt").write("user-after-restore")
+        assertEquals(0, swap.restore())
+        assertEquals("user-after-restore", File(f.destination, "new.txt").text())
     }
 
     @Test fun restoreCountsRetainedFailuresHonestly() {

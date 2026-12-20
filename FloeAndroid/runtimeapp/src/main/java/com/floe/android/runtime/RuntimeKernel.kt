@@ -198,7 +198,8 @@ class RuntimeKernel(context: Context) {
         // and the receiver performs its own busy/quiescence deferral first.
         val cleanupLane = request.operation == RuntimeWire.CLEANUP
         if (request.operation == "shell.start" || request.operation == "stdio.start" ||
-            request.operation == RuntimeWire.PREFLIGHT || request.operation == RuntimeWire.SYNC_INPUTS
+            request.operation == RuntimeWire.PREFLIGHT || request.operation == RuntimeWire.SYNC_INPUTS ||
+            request.operation == RuntimeWire.SYNC_LIVE
         ) requireAdmission(workspaceGrant != null, RuntimeAdmissionRefusal.WORKSPACE_GRANT_MISSING)
         requireAdmission(metadataOnly || cleanupLane || foregroundAllowed(),
             RuntimeAdmissionRefusal.FOREGROUND_REQUIRED)

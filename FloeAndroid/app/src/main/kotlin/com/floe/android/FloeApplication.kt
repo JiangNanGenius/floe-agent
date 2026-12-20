@@ -451,6 +451,7 @@ class FloeApplication : Application() {
     internal val deviceHistorySync by lazy {
         com.floe.android.host.devicesync.DeviceHistorySyncHost(
             this, hostScope, com.floe.android.host.devicesync.AndroidNativeDeviceHistoryStore(),
+            editors = { runtimeHost?.workspaceEditors },
         ) { epoch, taskId ->
             runtimeHost?.conversations?.deviceHistoryCommitted(epoch, taskId.toString())
         }
@@ -1012,6 +1013,10 @@ class FloeApplication : Application() {
     /** Bounded read-only diagnostic for Diagnostics & About: the honest
      * current local-task-execution stage token from the ORIGINAL readiness
      * authority (closed vocabulary; never paths/keys/prompts/commands). */
+    internal suspend fun requestWorkspaceSync(taskID: String, workspaceID: String, epoch: Long): String =
+        if (::linuxShell.isInitialized) linuxShell.requestWorkspaceSync(taskID, workspaceID, epoch)
+        else "unavailable"
+
     internal suspend fun linuxTaskExecutionDiagnostic(): String =
         if (!::linuxReadiness.isInitialized) "lane:unbound"
         else kotlinx.coroutines.withContext(Dispatchers.IO) { linuxReadiness.diagnosticSnapshot() }

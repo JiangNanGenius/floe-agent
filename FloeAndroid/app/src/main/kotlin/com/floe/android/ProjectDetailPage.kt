@@ -77,6 +77,7 @@ fun ProjectDetailPage(
     LaunchedEffect(projectId, runtimeHost) {
         runtimeHost?.projects?.open(projectId)
     }
+    val sourceUnavailable = stringResource(R.string.project_output_unavailable)
     val retainedNotice = stringResource(R.string.project_delete_retained)
     val removedNotice = stringResource(R.string.project_delete_removed)
     val removeFailedNotice = stringResource(R.string.project_root_remove_failed)
@@ -189,6 +190,18 @@ fun ProjectDetailPage(
             notice?.let {
                 Spacer(Modifier.height(8.dp))
                 FloeText(it, style = Floe.typography.metadata, color = colors.secondaryLabel)
+            }
+            if (detail.recentImports.isNotEmpty()) {
+                Spacer(Modifier.height(18.dp))
+                FloeText(stringResource(R.string.project_recent_imports), style = Floe.typography.section)
+                detail.recentImports.forEach { item ->
+                    FloeText(stringResource(R.string.project_output_origin, item.path),
+                        modifier = Modifier.fillMaxWidth().clickable {
+                            if (runtimeHost?.conversations?.requestOpenConversationRun(null, item.task, item.run) != true)
+                                notice = sourceUnavailable
+                        }.padding(vertical = 12.dp),
+                        color = colors.accent, maxLines = 2)
+                }
             }
             Spacer(Modifier.height(18.dp))
             FloeText(

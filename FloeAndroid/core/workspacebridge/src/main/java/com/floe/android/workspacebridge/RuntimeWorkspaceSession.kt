@@ -73,6 +73,19 @@ class RuntimeWorkspaceSession(
      * generation; null for additions-only transfers (they never export). */
     private var syncedLedger: WorkspaceSyncedLedger? = null
 
+    // P03 running bidirectional delta state. `provenCurrent` is the exact
+    // representation proven synced on BOTH sides (seeded from the ACKed
+    // import, advanced after every live commit in EITHER direction). It is
+    // what prevents an applied Core edit from echoing straight back to Core.
+    private val provenCurrent = LinkedHashMap<String, WorkspaceSyncedProof>()
+    // Only a walk hint. Uploads, swaps and deletion still verify actual bytes.
+    private data class Stamp(val inode: Long, val bytes: Long, val ctime: Long, val nanos: Long)
+    private val liveDigests = mutableMapOf<String, Pair<Stamp, String>>()
+    private fun StructStat.liveStamp() = Stamp(st_ino, st_size, st_ctim.tv_sec, st_ctim.tv_nsec)
+    private val liveStability = WorkspaceLiveSyncPlanner.StabilityTracker()
+    private var liveTrashStore: WorkspaceTrashStore? = null
+    private var livePassInFlight = false
+
     init {
         val packages = RuntimePackages.forRuntime(context.packageName)
         // Exact counterpart Core package UID + signature, BEFORE any async
@@ -379,6 +392,18 @@ class RuntimeWorkspaceSession(
         // any later export decision (the R3 preflight precommit guard).
         for (entry in staged) {
             importedBaseline[entry.path] = WorkspaceMirrorEntry(entry.kind, entry.size, entry.linkTarget, entry.digest)
+            syncedProofFor(entry)?.let { proof -> provenCurrent[entry.path] = proof }
+        }
+        if (!newInputsOnly) {
+            val parent = destination.parentFile
+            if (parent != null) {
+                val store = WorkspaceTrashStore(
+                    File(parent, ".floe-ws-" + expectedProjectID.lowercase() + "/trash"),
+                    ops,
+                )
+                store.bindWorkspaceRoot(destination)
+                liveTrashStore = store
+            }
         }
         val outcome = requireNotNull(swapOutcome) { "swap outcome missing after acknowledged import" }
         val conflicts = if (newInputsOnly) outcome.conflicts else outcomeConflicts(swap, journal)
@@ -449,6 +474,7 @@ class RuntimeWorkspaceSession(
      * applied-plan honesty check remains the post-commit second layer; this
      * is the same pipeline, not a parallel workspace mechanism.
      */
+    @Synchronized
     fun exportAfterQuiescence(cancel: WorkspaceCancelSignal, faithfulMirror: Boolean = false): WorkspaceExportOutcome {
         check(!inputOnly) { "An additions-only transfer has no export baseline" }
         val key = sessionKey ?: return WorkspaceExportOutcome.RecoverableFailure("noSession", false, null)
@@ -621,9 +647,447 @@ class RuntimeWorkspaceSession(
         }
     }
 
+    // MARK: - P03 Running bidirectional delta sync
+
+    /** Bounded live pass result (counts + bounded relative conflict/waiting paths). */
+    data class LiveSyncSummary(
+        val state: String,             // "synced" | "conflict" | "waiting" | "settled"
+        val uploaded: Int,
+        val downloaded: Int,
+        val trashed: Int,
+        val waiting: List<String>,
+        val conflicts: List<String>,
+        val trashTotalBytes: Long,
+    )
+
+    /**
+     * Runs ONE bounded bidirectional delta pass on an ALREADY-IMPORTED live
+     * session WITHOUT closing it and WITHOUT waiting for global runtime-UID
+     * quiescence:
+     *
+     *   Guest -> Core: stable changed/new entries (two identical observations)
+     *     stream via LIVE_EXPORT_STAGE; proven entries missing from a
+     *     COMPLETELY enumerated guest tree ride as EXPLICIT tombstones in
+     *     LIVE_EXPORT_COMMIT (Core trash-preserves before unlink; CAS keeps
+     *     concurrent Core edits as conflicts).
+     *   Core -> Guest: LIVE_IMPORT_BEGIN pages Core's delta vs the session
+     *     baseline; each file streams via LIVE_IMPORT_DATA into journal
+     *     staging, is digest-verified, three-way classified against
+     *     [provenCurrent] + the CURRENT guest bytes + [dirtyDraftPaths], then
+     *     atomically applied (`applyLive`) or trash-preserved + retired
+     *     (`retireLive`). LIVE_IMPORT_COMMIT adopts ONLY verified applied
+     *     paths into BOTH sides' baselines, so the next pass is a no-op.
+     *
+     * A stale/rebound/revoked grant throws `WorkspaceBridgeException` before
+     * any further commit; [close] or [exportAfterQuiescence] remains the exit
+     * reconciliation owner.
+     */
+    @Synchronized
+    fun syncLiveChanges(
+        cancel: WorkspaceCancelSignal,
+        dirtyDraftPaths: Set<String> = emptySet(),
+    ): LiveSyncSummary {
+        check(!inputOnly) { "inputOnlySession" }
+        check(imported && !exportSettled) { "liveSessionNotReady" }
+        if (sessionKey == null) throw WorkspaceBridgeException("noSession")
+        val view = budgets ?: throw WorkspaceBridgeException("budgetsMissing")
+        if (!grant.alive()) throw WorkspaceBridgeException("grantClosed")
+        val walk = walkGuestTreeWithCompleteness(view, cancel)
+        liveDigests.keys.retainAll(walk.entries.keys)
+        liveStability.retainOnly(provenCurrent.keys + walk.entries.keys)
+
+        var uploaded = 0
+        var downloaded = 0
+        var trashed = 0
+        val waiting = LinkedHashSet<String>()
+        val conflicts = LinkedHashSet<String>()
+
+        // ---- Direction 1: Guest -> Core -------------------------------------
+        val guestActions = WorkspaceLiveSyncPlanner.planGuestToCore(
+            provenCurrent.toMap(), walk, liveStability, System.currentTimeMillis())
+        val uploads = guestActions.filterIsInstance<WorkspaceLiveSyncPlanner.GuestAction.Upload>()
+            .take(WorkspaceBridgeWire.MAX_LIVE_BATCH_ENTRIES)
+        val tombstones = guestActions.filterIsInstance<WorkspaceLiveSyncPlanner.GuestAction.Tombstone>()
+            .take(WorkspaceBridgeWire.MAX_LIVE_TOMBSTONES)
+        for (action in guestActions) {
+            if (action is WorkspaceLiveSyncPlanner.GuestAction.Waiting) waiting.add(action.path)
+        }
+        if (uploads.isNotEmpty() || tombstones.isNotEmpty()) {
+            requireOk(transact(WorkspaceBridgeWire.LIVE_EXPORT_BEGIN, identityControl()).first,
+                "liveExportBeginUnavailable")
+            var sequence = 0L
+            for (upload in uploads) {
+                if (cancel.shouldCancel() || !grant.alive()) throw WorkspaceBridgeException("importCancelled")
+                val observation = upload.observation
+                val header = JSONObject()
+                    .put("seq", sequence)
+                    .put("path", observation.path)
+                    .put("kind", observation.kind)
+                    .put("size", observation.size)
+                    .put("mode", WorkspaceFileModes.FILE_DEFAULT)
+                if (observation.linkTarget != null) header.put("linkTarget", observation.linkTarget)
+                var descriptor: ParcelFileDescriptor? = null
+                try {
+                    if (observation.kind == "file") {
+                        val file = File(destination, observation.path)
+                        val rawFd = Os.open(file.absolutePath,
+                            OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_CLOEXEC, 0)
+                        descriptor = try {
+                            ParcelFileDescriptor.dup(rawFd)
+                        } finally {
+                            Os.close(rawFd)
+                        }
+                        val actualSize = Os.fstat(descriptor.fileDescriptor).st_size
+                        if (actualSize != observation.size) {
+                            // Grew/shrank between walk and open: wait for the
+                            // next settle window, never stream a torn file.
+                            waiting.add(observation.path)
+                            continue
+                        }
+                    }
+                    val reply = transact(WorkspaceBridgeWire.LIVE_EXPORT_STAGE, header, descriptor)
+                    val staged = requireOk(reply.first, "liveStageUnavailable")
+                    if (staged.optString("state") != "staged" ||
+                        (observation.kind == "file" &&
+                            (staged.optLong("recordedSize", -1) != observation.size ||
+                                staged.optString("recordedDigest") != observation.digest))) {
+                        throw WorkspaceBridgeException("liveStageProofMismatch")
+                    }
+                    sequence += 1
+                } finally {
+                    descriptor?.close()
+                }
+            }
+            val commitControl = identityControl().put("tombstones", org.json.JSONArray().apply {
+                for (tombstone in tombstones) {
+                    put(JSONObject().put("path", tombstone.proof.path).put("kind", tombstone.proof.kind)
+                        .put("digest", tombstone.proof.digest)
+                        .put("linkTarget", tombstone.proof.linkTarget ?: JSONObject.NULL))
+                }
+            })
+            val committed = requireOk(transact(WorkspaceBridgeWire.LIVE_EXPORT_COMMIT, commitControl).first,
+                "liveExportCommitUnavailable")
+            val result = committed.optString("result")
+            if (result != "synced" && result != "conflict") {
+                throw WorkspaceBridgeException("liveExportUncertain")
+            }
+            val committedPaths = committed.optJSONArray("committed") ?: org.json.JSONArray()
+            for (index in 0 until committedPaths.length()) {
+                val item = committedPaths.optJSONObject(index) ?: continue
+                val path = item.optString("path")
+                val deleted = item.optBoolean("deleted", false)
+                if (deleted) {
+                    provenCurrent.remove(path)
+                    importedBaseline.remove(path)
+                } else {
+                    val proof = WorkspaceSyncedProof(path, item.optString("kind"),
+                        item.optLong("size", 0), item.optString("digest", ""),
+                        if (item.isNull("linkTarget")) null else item.optString("linkTarget").takeIf { it.isNotEmpty() })
+                    if (validSyncedProof(proof)) {
+                        provenCurrent[path] = proof
+                        importedBaseline[path] = WorkspaceMirrorEntry(proof.kind, proof.size, proof.linkTarget, proof.digest)
+                        runCatching { syncedLedger?.merge(proof) }
+                    }
+                }
+                uploaded += 1
+            }
+            val exportConflicts = committed.optJSONArray("conflicts") ?: org.json.JSONArray()
+            for (index in 0 until exportConflicts.length()) {
+                val item = exportConflicts.optJSONObject(index) ?: continue
+                conflicts.add(item.optString("path"))
+            }
+            val exportWaiting = committed.optJSONArray("waiting") ?: org.json.JSONArray()
+            for (index in 0 until exportWaiting.length()) {
+                exportWaiting.optString(index).takeIf { it.isNotEmpty() }?.let(waiting::add)
+            }
+        }
+
+        // ---- Direction 2: Core -> Guest -------------------------------------
+        var cursor = 0
+        while (!cancel.shouldCancel() && grant.alive()) {
+            val page = requireOk(transact(WorkspaceBridgeWire.LIVE_IMPORT_BEGIN,
+                identityControl().put("cursor", cursor)).first, "liveImportBeginUnavailable")
+            val token = page.optString("token")
+            if (!token.matches(Regex(WorkspaceBridgeWire.SESSION_KEY_REGEX))) {
+                throw WorkspaceBridgeException("liveImportTokenInvalid")
+            }
+            val rows = page.optJSONArray("entries") ?: org.json.JSONArray()
+            if (rows.length() == 0) break
+            val journal = journalDirectory ?: throw WorkspaceBridgeException("journalUnavailable")
+            // Use the same private stage root for streaming and installation.
+            // Keep it separate from uncommitted initial-import recovery files.
+            val liveStage = File(journal, "live-stage")
+            val swap = WorkspaceImportSwap(destination, liveStage, File(journal, "preserve"),
+                File(journal, "swap.jsonl"), null, DefaultSwapOps(atomicInputMove))
+            val toApply = ArrayList<StagedEntry>()
+            val applied = ArrayList<WorkspaceSyncedProof>()
+            val deleted = ArrayList<String>()
+            for (i in 0 until rows.length()) {
+                if (cancel.shouldCancel() || !grant.alive()) throw WorkspaceBridgeException("importCancelled")
+                val row = rows.optJSONObject(i) ?: continue
+                val delta = WorkspaceLiveSyncPlanner.CoreDeltaEntry(
+                    index = row.optInt("index", i),
+                    path = row.optString("path"),
+                    kind = row.optString("kind"),
+                    change = row.optString("change"),
+                    size = row.optLong("size", 0),
+                    digest = row.optString("digest", ""),
+                    linkTarget = if (row.isNull("linkTarget")) null else row.optString("linkTarget").takeIf { it.isNotEmpty() },
+                )
+                val action = WorkspaceLiveSyncPlanner.classifyCoreDelta(
+                    delta, provenCurrent[delta.path], observeGuestEntry(delta.path), dirtyDraftPaths)
+                when (action) {
+                    is WorkspaceLiveSyncPlanner.CoreAction.Unchanged -> {
+                        delta.proofOrNull()?.let { applied.add(it) } ?: deleted.add(delta.path)
+                    }
+                    is WorkspaceLiveSyncPlanner.CoreAction.Waiting -> waiting.add(delta.path)
+                    is WorkspaceLiveSyncPlanner.CoreAction.Conflict -> conflicts.add(delta.path)
+                    is WorkspaceLiveSyncPlanner.CoreAction.TrashAndDelete -> {
+                        if (action.dirtyDraft) {
+                            // Unsaved Android editor typing: keep guest bytes.
+                            waiting.add(delta.path)
+                        } else {
+                            val proof = action.proof
+                            val store = liveTrashStore
+                            if (store == null) {
+                                waiting.add(delta.path)
+                            } else {
+                                when (swap.retireLive(delta.path, proof) { file, kind, link ->
+                                    store.preserveBeforeDelete(delta.path, kind, file, link, origin = "guest") != null
+                                }) {
+                                    "trashed", "absent" -> {
+                                        trashed += 1
+                                        deleted.add(delta.path)
+                                        provenCurrent.remove(delta.path)
+                                        importedBaseline.remove(delta.path)
+                                    }
+                                    "conflict" -> conflicts.add(delta.path)
+                                    else -> waiting.add(delta.path)
+                                }
+                            }
+                        }
+                    }
+                    is WorkspaceLiveSyncPlanner.CoreAction.Apply -> {
+                        when (delta.kind) {
+                            "directory" -> toApply.add(StagedEntry(delta.path, "directory",
+                                WorkspaceFileModes.DIR_DEFAULT, null, "", 0))
+                            "symlink" -> {
+                                val link = delta.linkTarget
+                                if (link != null && WorkspaceRelativeValidation.linkTargetContained(
+                                        link, WorkspaceRelativeValidation.validate(delta.path).orEmpty())) {
+                                    toApply.add(StagedEntry(delta.path, "symlink",
+                                        WorkspaceFileModes.LINK_NOMINAL, link, "", 0))
+                                } else conflicts.add(delta.path)
+                            }
+                            "file" -> {
+                                val dataReply = transact(WorkspaceBridgeWire.LIVE_IMPORT_DATA, identityControl()
+                                    .put("token", token).put("index", delta.index.toLong()))
+                                val header = try {
+                                    requireOk(dataReply.first, "liveImportDataUnavailable")
+                                } catch (failure: WorkspaceBridgeException) {
+                                    dataReply.second?.close()
+                                    if (failure.code == "ioFailed" || failure.code == "changedSinceScan") {
+                                        waiting.add(delta.path)
+                                        continue
+                                    }
+                                    throw failure
+                                }
+                                val descriptor = dataReply.second ?: throw WorkspaceBridgeException("liveImportDataMissing")
+                                try {
+                                    if (header.optString("path") != delta.path || delta.kind != "file") {
+                                        throw WorkspaceBridgeException("liveImportHeaderMismatch")
+                                    }
+                                    if (delta.size !in 0..view.maximumEntryBytes ||
+                                        freeBytes(journal) - delta.size < view.freeDiskReserveBytes) {
+                                        waiting.add(delta.path)
+                                        continue
+                                    }
+                                    val target = File(liveStage, delta.path)
+                                    target.parentFile?.mkdirs()
+                                    if (target.exists()) target.delete()
+                                    val written = streamToStage(descriptor.fileDescriptor, target,
+                                        delta.size + 1, view, cancel)
+                                    val digest = digestOfFile(target)
+                                    if (written != delta.size || digest != delta.digest) {
+                                        target.delete()
+                                        waiting.add(delta.path)
+                                        continue
+                                    }
+                                    toApply.add(StagedEntry(delta.path, "file", WorkspaceFileModes.FILE_DEFAULT,
+                                        null, digest, written))
+                                } finally {
+                                    descriptor.close()
+                                }
+                            }
+                            else -> conflicts.add(delta.path)
+                        }
+                    }
+                }
+            }
+            if (toApply.isNotEmpty()) {
+                val outcome = swap.applyLive(toApply, provenCurrent.toMap()) { cancel.shouldCancel() || !grant.alive() }
+                applied.addAll(outcome.applied)
+                conflicts.addAll(outcome.conflicts)
+                waiting.addAll(outcome.waiting)
+            }
+            val commitImport = identityControl()
+                .put("token", token)
+                .put("applied", org.json.JSONArray().apply {
+                    for (proof in applied) {
+                        put(JSONObject().put("path", proof.path).put("kind", proof.kind)
+                            .put("size", proof.size).put("digest", proof.digest)
+                            .put("linkTarget", proof.linkTarget ?: JSONObject.NULL))
+                    }
+                })
+                .put("deleted", org.json.JSONArray().apply { deleted.forEach { put(it) } })
+            val importReceipt = requireOk(transact(WorkspaceBridgeWire.LIVE_IMPORT_COMMIT, commitImport).first,
+                "liveImportCommitUnavailable")
+            val adopted = importReceipt.optJSONArray("adopted") ?: org.json.JSONArray()
+            for (i in 0 until adopted.length()) {
+                val item = adopted.optJSONObject(i) ?: continue
+                val path = item.optString("path")
+                if (item.optBoolean("deleted", false)) {
+                    provenCurrent.remove(path)
+                    importedBaseline.remove(path)
+                } else {
+                    val proof = WorkspaceSyncedProof(path, item.optString("kind"), item.optLong("size", 0),
+                        item.optString("digest", ""),
+                        if (item.isNull("linkTarget")) null else item.optString("linkTarget").takeIf { it.isNotEmpty() })
+                    if (validSyncedProof(proof)) {
+                        provenCurrent[path] = proof
+                        importedBaseline[path] = WorkspaceMirrorEntry(proof.kind, proof.size, proof.linkTarget, proof.digest)
+                        runCatching { syncedLedger?.merge(proof) }
+                        downloaded += 1
+                    }
+                }
+            }
+            swap.pruneLiveBackups(applied.map { it.path }.toSet())
+            if (page.optBoolean("done", true)) break
+            cursor += rows.length()
+        }
+
+        val trashBytes = liveTrashStore?.snapshot()?.totalBytes ?: 0L
+        val state = when {
+            conflicts.isNotEmpty() -> "conflict"
+            waiting.isNotEmpty() -> "waiting"
+            else -> "synced"
+        }
+        return LiveSyncSummary(state, uploaded, downloaded, trashed,
+            waiting.take(16).toList(), conflicts.take(16).toList(), trashBytes)
+    }
+
+    /** No-follow single-entry observation used by the three-way classifier. */
+    private fun observeGuestEntry(relative: String): WorkspaceLiveSyncPlanner.Observation? {
+        val parts = WorkspaceRelativeValidation.validate(relative) ?: return null
+        var cursor = destination
+        for ((index, part) in parts.withIndex()) {
+            cursor = File(cursor, part)
+            val stat = cursor.lstatOrNull() ?: return null
+            val last = index == parts.lastIndex
+            if (!last && !OsConstants.S_ISDIR(stat.st_mode)) return null
+            if (last) {
+                return when {
+                    OsConstants.S_ISREG(stat.st_mode) -> WorkspaceLiveSyncPlanner.Observation(
+                        relative, "file", stat.st_size, stat.workspaceMtimeMillis(), digestOfFile(cursor) ?: return null, null)
+                    OsConstants.S_ISDIR(stat.st_mode) -> WorkspaceLiveSyncPlanner.Observation(
+                        relative, "directory", 0, stat.workspaceMtimeMillis(), "", null)
+                    OsConstants.S_ISLNK(stat.st_mode) -> WorkspaceLiveSyncPlanner.Observation(
+                        relative, "symlink", 0, stat.workspaceMtimeMillis(), "",
+                        runCatching { Os.readlink(cursor.absolutePath) }.getOrNull() ?: return null)
+                    else -> null
+                }
+            }
+        }
+        return null
+    }
+
+    /** Bounded no-follow guest walk that records EXACTLY which directories
+     *  were enumerated completely. Any unreadable directory, vanished child,
+     *  unsafe name or budget breach marks that subtree incomplete so absence
+     *  can NEVER be mistaken for a deletion. */
+    private fun walkGuestTreeWithCompleteness(view: WorkspaceBudgetsView, cancel: WorkspaceCancelSignal): WorkspaceLiveSyncPlanner.GuestWalk {
+        val entries = LinkedHashMap<String, WorkspaceLiveSyncPlanner.Observation>()
+        val complete = HashSet<String>()
+        var totalBytes = 0L
+        val stack = ArrayDeque<Pair<String, Int>>()
+        stack.addLast("" to 0)
+        while (stack.isNotEmpty()) {
+            val (prefix, depth) = stack.removeLast()
+            if (depth > WorkspaceRelativeValidation.MAX_COMPONENTS) continue
+            val level = if (prefix.isEmpty()) destination else File(destination, prefix)
+            if (cancel.shouldCancel() || !grant.alive()) throw WorkspaceBridgeException("importCancelled")
+            if (level.lstatOrNull()?.let { OsConstants.S_ISDIR(it.st_mode) } != true) continue
+            val names = level.list()?.sorted()
+            if (names == null) continue // NOT complete: never infer deletions here
+            var directoryComplete = true
+            for (rawName in names) {
+                val relative = if (prefix.isEmpty()) rawName else "$prefix/$rawName"
+                if (WorkspaceRelativeValidation.validate(relative) == null) {
+                    directoryComplete = false
+                    continue
+                }
+                val absolute = File(destination, relative)
+                val stat = absolute.lstatOrNull()
+                if (stat == null) {
+                    directoryComplete = false
+                    continue
+                }
+                when {
+                    OsConstants.S_ISREG(stat.st_mode) -> {
+                        if (stat.st_size > view.maximumEntryBytes || totalBytes + stat.st_size > view.totalBytes) {
+                            directoryComplete = false
+                            continue
+                        }
+                        val stamp = stat.liveStamp()
+                        val digest = liveDigests[relative]?.takeIf { it.first == stamp }?.second
+                            ?: digestOfFile(absolute)
+                        if (digest == null || absolute.lstatOrNull()?.liveStamp() != stamp) {
+                            directoryComplete = false
+                            continue
+                        }
+                        liveDigests[relative] = stamp to digest
+                        totalBytes += stat.st_size
+                        entries[relative] = WorkspaceLiveSyncPlanner.Observation(
+                            relative, "file", stat.st_size, stat.workspaceMtimeMillis(), digest, null)
+                    }
+                    OsConstants.S_ISDIR(stat.st_mode) -> {
+                        entries[relative] = WorkspaceLiveSyncPlanner.Observation(
+                            relative, "directory", 0, stat.workspaceMtimeMillis(), "", null)
+                        stack.addLast(relative to depth + 1)
+                    }
+                    OsConstants.S_ISLNK(stat.st_mode) -> {
+                        val target = runCatching { Os.readlink(absolute.absolutePath) }.getOrNull()
+                        if (target == null) {
+                            directoryComplete = false
+                            continue
+                        }
+                        entries[relative] = WorkspaceLiveSyncPlanner.Observation(
+                            relative, "symlink", 0, stat.workspaceMtimeMillis(), "", target)
+                    }
+                    else -> {
+                        // FIFO/socket/device is never exported and never
+                        // licenses deleting a proven entry of another kind.
+                        directoryComplete = false
+                    }
+                }
+                if (entries.size > view.entryCount) throw WorkspaceBridgeException("entryCountExceeded")
+            }
+            if (directoryComplete) complete.add(prefix)
+        }
+        return WorkspaceLiveSyncPlanner.GuestWalk(entries, complete)
+    }
+
+    private fun WorkspaceLiveSyncPlanner.CoreDeltaEntry.proofOrNull(): WorkspaceSyncedProof? {
+        if (change == "deleted") return null
+        val proof = WorkspaceSyncedProof(path, kind, if (kind == "file") size else 0L,
+            if (kind == "file") digest else "", linkTarget)
+        return proof.takeIf { validSyncedProof(it) }
+    }
+
     /** The GRANT closes only through the Core-side drained close; the runtime
      *  session forgets local bookkeeping. Acknowledged journals with zero
      *  open preserves become sweep-eligible; anything else is preserved. */
+    @Synchronized
     override fun close() {
         if (inputOnly && inputTransferClosed) {
             journalDirectory?.deleteRecursivelySafe()
@@ -834,6 +1298,15 @@ class RuntimeWorkspaceSession(
         Os.lstat(absolutePath)
     } catch (_: Exception) {
         null
+    }
+
+    /** Android `StructStat` exposes whole seconds in `st_mtime` and the
+     *  nanosecond `st_mtim` timespec on API 26+; never references the JVM
+     *  `BasicFileAttributes.lastModifiedTime()` spelling. */
+    private fun StructStat.workspaceMtimeMillis(): Long = try {
+        st_mtim.tv_sec * 1000L + st_mtim.tv_nsec / 1_000_000L
+    } catch (_: Throwable) {
+        st_mtime * 1000L
     }
 
     private fun JSONObject.writeFsynced(file: File) {

@@ -365,6 +365,259 @@ class WorkspaceImportSwap(
             retiredSynced = retiredSynced, retiredModified = retiredModified)
     }
 
+    data class LiveApplyOutcome(
+        val applied: List<WorkspaceSyncedProof>,
+        val conflicts: List<String>,
+        val waiting: List<String>,
+    )
+
+    /**
+     * P03 — RUNNING Core -> Guest delta apply on a LIVE workspace.
+     *
+     * Unlike [apply] (cold start) and [applyMissingOnly] (additions only),
+     * this applies verified Core MODIFICATIONS and renames while Linux
+     * processes keep running:
+     *  * a guest file that STILL matches [priorProofs] is swapped atomically
+     *    after its prior bytes move into the journal-owned preserve tree;
+     *  * a guest file that DIVERGED from every prior proof is an unsynced
+     *    guest edit: it is NEVER overwritten — the staged Core copy moves to
+     *    `preserve/live-conflicts/` and the path is reported as a conflict;
+     *  * every effect is journaled BEFORE returning so a crash mid-pass stays
+     *    recoverable through the existing sweep/restore rules.
+     */
+    fun applyLive(
+        entries: List<StagedEntry>,
+        priorProofs: Map<String, WorkspaceSyncedProof>,
+        shouldCancel: () -> Boolean,
+    ): LiveApplyOutcome {
+        val applied = ArrayList<WorkspaceSyncedProof>()
+        val conflicts = ArrayList<String>()
+        val waiting = ArrayList<String>()
+        val ordered = entries.sortedWith(
+            compareBy({ if (it.kind == "directory") 0 else if (it.kind == "file") 1 else 2 }, { it.path }))
+        for ((index, entry) in ordered.withIndex()) {
+            if (shouldCancel()) {
+                waiting.add(entry.path)
+                continue
+            }
+            val components = WorkspaceRelativeValidation.validate(entry.path) ?: run {
+                conflicts.add(entry.path); continue
+            }
+            if (!realParentDirectories(components) && !ensureParentDirectories(entry.path, index)) {
+                waiting.add(entry.path); continue
+            }
+            val target = File(destination, entry.path)
+            when (entry.kind) {
+                "directory" -> when (ops.kindNoFollow(destination, entry.path)) {
+                    SwapKind.DIRECTORY -> applied += WorkspaceSyncedProof(entry.path, "directory", 0, "", null)
+                    SwapKind.MISSING -> {
+                        if (ops.createNewDirectory(destination, entry.path)) {
+                            appendJournal(swapRecord(index, entry, "liveMkdir", null))
+                            applied += WorkspaceSyncedProof(entry.path, "directory", 0, "", null)
+                        } else if (ops.kindNoFollow(destination, entry.path) == SwapKind.DIRECTORY) {
+                            applied += WorkspaceSyncedProof(entry.path, "directory", 0, "", null)
+                        } else waiting.add(entry.path)
+                    }
+                    else -> conflicts.add(entry.path)
+                }
+                "file" -> when (ops.kindNoFollow(destination, entry.path)) {
+                    SwapKind.MISSING -> {
+                        val stage = File(stageRoot, entry.path)
+                        if (ops.installNewFile(stage, destination, entry.path)) {
+                            appendJournal(swapRecord(index, entry, "liveCreated", null))
+                            applied += WorkspaceSyncedProof(entry.path, "file", entry.size, entry.digest, null)
+                        } else if (ops.kindNoFollow(destination, entry.path) in
+                            setOf(SwapKind.FILE, SwapKind.DIRECTORY, SwapKind.SYMLINK)) {
+                            // A concurrent guest creation won the no-replace
+                            // race: keep BOTH by reporting a conflict.
+                            stashStageLive(entry, "live-conflicts")
+                            conflicts.add(entry.path)
+                        } else waiting.add(entry.path)
+                    }
+                    SwapKind.FILE -> {
+                        val current = ops.streamDigest(target)
+                        if (current == null) { waiting.add(entry.path); continue }
+                        if (current.first == entry.digest && current.second == entry.size) {
+                            ops.unlink(File(stageRoot, entry.path))
+                            appendJournal(swapRecord(index, entry, "unchanged", null))
+                            applied += WorkspaceSyncedProof(entry.path, "file", entry.size, entry.digest, null)
+                            continue
+                        }
+                        val proven = priorProofs[entry.path]
+                        val synced = proven != null && proven.kind == "file" &&
+                            proven.size == current.second && proven.digest == current.first
+                        if (!synced) {
+                            stashStageLive(entry, "live-conflicts")
+                            appendJournal(swapRecord(index, entry, "conflict", null))
+                            conflicts.add(entry.path)
+                            continue
+                        }
+                        val backupRel = "live-backup/$index-${entry.path}"
+                        if (!moveAside(target, backupRel)) { waiting.add(entry.path); continue }
+                        if (!ops.rename(File(stageRoot, entry.path), target)) {
+                            ops.rename(File(preserveRoot, backupRel), target)
+                            waiting.add(entry.path); continue
+                        }
+                        appendJournal(swapRecord(index, entry, "liveReplaced", backupRel))
+                        applied += WorkspaceSyncedProof(entry.path, "file", entry.size, entry.digest, null)
+                    }
+                    else -> {
+                        stashStageLive(entry, "live-conflicts")
+                        appendJournal(swapRecord(index, entry, "conflict", null))
+                        conflicts.add(entry.path)
+                    }
+                }
+                "symlink" -> {
+                    val link = entry.linkTarget
+                    if (link == null || !WorkspaceRelativeValidation.linkTargetContained(link, components)) {
+                        conflicts.add(entry.path); continue
+                    }
+                    when (ops.kindNoFollow(destination, entry.path)) {
+                        SwapKind.SYMLINK -> {
+                            if (ops.readLink(target) == link) {
+                                applied += WorkspaceSyncedProof(entry.path, "symlink", 0, "", link)
+                            } else {
+                                stashStageLive(entry, "live-conflicts")
+                                conflicts.add(entry.path)
+                            }
+                        }
+                        SwapKind.MISSING -> {
+                            if (ops.createNewSymlink(destination, entry.path, link)) {
+                                appendJournal(swapRecord(index, entry, "liveCreated", null))
+                                applied += WorkspaceSyncedProof(entry.path, "symlink", 0, "", link)
+                            } else if (ops.kindNoFollow(destination, entry.path) in
+                                setOf(SwapKind.FILE, SwapKind.DIRECTORY, SwapKind.SYMLINK)) {
+                                conflicts.add(entry.path)
+                            } else waiting.add(entry.path)
+                        }
+                        SwapKind.FILE -> {
+                            val current = ops.streamDigest(target)
+                            val proven = priorProofs[entry.path]
+                            val synced = current != null && proven != null && proven.kind == "file" &&
+                                proven.size == current.second && proven.digest == current.first
+                            if (!synced) { conflicts.add(entry.path); continue }
+                            val backupRel = "live-backup/$index-${entry.path}"
+                            if (!moveAside(target, backupRel)) { waiting.add(entry.path); continue }
+                            if (!ops.symlink(link, target)) {
+                                ops.rename(File(preserveRoot, backupRel), target)
+                                waiting.add(entry.path); continue
+                            }
+                            appendJournal(swapRecord(index, entry, "liveReplaced", backupRel))
+                            applied += WorkspaceSyncedProof(entry.path, "symlink", 0, "", link)
+                        }
+                        else -> conflicts.add(entry.path)
+                    }
+                }
+            }
+        }
+        ops.fsyncDirectory(destination)
+        return LiveApplyOutcome(applied, conflicts, waiting)
+    }
+
+    /**
+     * P03 — RUNNING guest-side retirement of a Core-deleted entry. The guest
+     * bytes are unlinked ONLY when they STILL match [priorProof] AND
+     * [preserveToTrash] durably stored a recoverable copy first. A modified
+     * guest file or a failed trash write keeps the guest file intact.
+     */
+    fun retireLive(
+        path: String,
+        priorProof: WorkspaceSyncedProof,
+        preserveToTrash: (File, String, String?) -> Boolean,
+    ): String {
+        val components = WorkspaceRelativeValidation.validate(path) ?: return "conflict"
+        if (!realParentDirectories(components)) return "absent"
+        val target = File(destination, path)
+        val record = JSONObject().put("record", "s").put("path", path)
+        return when (ops.kindNoFollow(destination, path)) {
+            SwapKind.MISSING -> "absent"
+            SwapKind.FILE -> {
+                val measured = ops.streamDigest(target) ?: return "waiting"
+                if (priorProof.kind != "file" || measured.first != priorProof.digest || measured.second != priorProof.size) {
+                    return "conflict"
+                }
+                if (!preserveToTrash(target, "file", null)) return "trashUnavailable"
+                if (ops.kind(target) != SwapKind.MISSING && !ops.unlink(target)) return "waiting"
+                appendJournal(record.put("kind", "file").put("action", "liveTrashed").put("preservedRel", JSONObject.NULL))
+                ops.fsyncDirectory(destination)
+                "trashed"
+            }
+            SwapKind.SYMLINK -> {
+                val current = ops.readLink(target) ?: return "waiting"
+                if (priorProof.kind != "symlink" || current != priorProof.linkTarget) return "conflict"
+                if (!preserveToTrash(target, "symlink", current)) return "trashUnavailable"
+                if (ops.kind(target) != SwapKind.MISSING && !ops.unlink(target)) return "waiting"
+                appendJournal(record.put("kind", "symlink").put("action", "liveTrashed").put("preservedRel", JSONObject.NULL))
+                ops.fsyncDirectory(destination)
+                "trashed"
+            }
+            SwapKind.DIRECTORY -> {
+                val children = target.list() ?: return "waiting"
+                if (children.isNotEmpty()) return "conflict"
+                if (priorProof.kind != "directory") return "conflict"
+                if (!preserveToTrash(target, "directory", null)) return "trashUnavailable"
+                if (ops.kind(target) != SwapKind.MISSING && !ops.rmdir(target)) return "waiting"
+                appendJournal(record.put("kind", "directory").put("action", "liveTrashed").put("preservedRel", JSONObject.NULL))
+                ops.fsyncDirectory(destination)
+                "trashed"
+            }
+            else -> "waiting"
+        }
+    }
+
+    /** After Core ACKs the new baseline, prior `live-backup` bytes were
+     *  already proven synced to Core (which now holds the successor bytes),
+     *  so those redundant backups are pruned. `live-conflicts/` (unsynced
+     *  guest edits) is NEVER pruned here. */
+    fun pruneLiveBackups(appliedPaths: Set<String>) {
+        if (appliedPaths.isEmpty()) return
+        val backupRoot = File(preserveRoot, "live-backup")
+        if (ops.kind(backupRoot) != SwapKind.DIRECTORY) return
+        val lines = runCatching { journalFile.readLines() }.getOrDefault(emptyList())
+        for (line in lines) {
+            val record = runCatching { JSONObject(line) }.getOrNull() ?: continue
+            if (record.optString("action") != "liveReplaced") continue
+            if (record.optString("path") !in appliedPaths) continue
+            if (record.isNull("preservedRel")) continue
+            val rel = record.optString("preservedRel")
+            if (!rel.startsWith("live-backup/")) continue
+            val backup = File(preserveRoot, rel)
+            if (ops.kind(backup) == SwapKind.FILE || ops.kind(backup) == SwapKind.SYMLINK) ops.unlink(backup)
+        }
+        // Remove now-empty parent directories deepest-first; never recurse
+        // into non-empty directories or follow links.
+        val directories = ArrayDeque<File>()
+        directories.add(backupRoot)
+        val visited = ArrayList<File>()
+        while (directories.isNotEmpty()) {
+            val current = directories.removeFirst()
+            visited.add(current)
+            current.listFiles()?.forEach { child ->
+                if (ops.kind(child) == SwapKind.DIRECTORY) directories.add(child)
+            }
+        }
+        for (directory in visited.asReversed()) {
+            directory.list()?.takeIf { it.isEmpty() }?.let { ops.rmdir(directory) }
+        }
+        ops.fsyncDirectory(preserveRoot)
+    }
+
+    private fun stashStageLive(entry: StagedEntry, bucket: String) {
+        val stage = File(stageRoot, entry.path)
+        if (ops.kind(stage) == SwapKind.MISSING) return
+        val conflictTarget = File(preserveRoot, "$bucket/${System.nanoTime()}-${entry.path}")
+        conflictTarget.parentFile?.let { parent ->
+            var cursor: File? = parent
+            val chain = mutableListOf<File>()
+            while (cursor != null && !cursor.isDirectory) {
+                chain.add(0, cursor)
+                cursor = cursor.parentFile
+            }
+            for (directory in chain) ops.mkdir(directory)
+        }
+        if (ops.kind(conflictTarget) == SwapKind.MISSING) ops.rename(stage, conflictTarget)
+    }
+
     private fun realParentDirectories(components: List<String>): Boolean {
         var cursor = destination
         for (index in 0 until components.size - 1) {
@@ -559,6 +812,12 @@ class WorkspaceImportSwap(
         for (line in lines.asReversed()) {
             val record = runCatching { JSONObject(line) }.getOrNull() ?: continue
             when (record.optString("record")) {
+                // A completed zero-failure restore already settled every prior
+                // swap record. NEVER re-run `created` unlink or `swapped*`
+                // restore on a second call: a user may have created new bytes
+                // at the same path since, and the preserved backup has
+                // already moved back into the destination.
+                "restoreSettled" -> return SwapRestoreSummary(0, 0, 0)
                 "s" -> restoreSwap(record, counters)
                 "p" -> {
                     val directory = File(destination, record.optString("path"))
@@ -570,6 +829,9 @@ class WorkspaceImportSwap(
             }
         }
         ops.fsyncDirectory(destination)
+        if (counters[0] == 0 && (counters[1] > 0 || counters[2] > 0)) {
+            appendJournal(JSONObject().put("record", "restoreSettled"))
+        }
         return SwapRestoreSummary(restoredPriorChanges = counters[1],
                                   revertedNewEntries = counters[2],
                                   retainedFailures = counters[0])
@@ -585,21 +847,53 @@ class WorkspaceImportSwap(
             "created", "mkdir" -> {
                 val currentKind = ops.kind(target)
                 if (kind == "directory" && currentKind == SwapKind.DIRECTORY) {
+                    // rmdir only ever removes an EMPTY directory; user files
+                    // added after the swap are structurally preserved.
                     if (ops.rmdir(target)) counters[2] += 1 else counters[0] += 1
                 } else if (kind != "directory" && (currentKind == SwapKind.FILE || currentKind == SwapKind.SYMLINK)) {
+                    // When the swap recorded the installed digest, only revert
+                    // the exact bytes this swap installed. Unknown/modified
+                    // current bytes are preserved, never blindly unlinked.
+                    val expectedInstalled = record.optString("installedSha256").takeIf { it.matches(SYNCED_PROOF_DIGEST) }
+                    if (expectedInstalled != null && currentKind == SwapKind.FILE) {
+                        val actual = ops.streamDigest(target)
+                        if (actual == null) { counters[0] += 1; return }
+                        if (actual.first != expectedInstalled ||
+                            (record.has("installedBytes") && actual.second != record.optLong("installedBytes"))) {
+                            // Guest/user changed the file after the swap:
+                            // preserve their bytes instead of deleting them.
+                            return
+                        }
+                    }
                     if (ops.unlink(target)) counters[2] += 1 else counters[0] += 1
                 }
             }
             "swappedSynced", "swappedPreserved", "retiredSynced", "retiredModified" -> {
-                val currentKind = ops.kind(target)
-                if (currentKind == SwapKind.FILE || currentKind == SwapKind.SYMLINK) ops.unlink(target)
                 val preserved = preservedRel?.let { File(preserveRoot, it) }
-                if (preserved == null || ops.kind(preserved) == SwapKind.MISSING) {
-                    // The prior bytes are no longer recoverable from this
-                    // journal: report the failure instead of pretending the
-                    // retired entry was restored.
-                    counters[0] += 1
-                } else if (ops.rename(preserved, target)) {
+                val preservedKind = preserved?.let { ops.kind(it) } ?: SwapKind.MISSING
+                if (preserved == null || (preservedKind != SwapKind.FILE && preservedKind != SwapKind.SYMLINK)) {
+                    // The backup is no longer in preserve/. If the target is
+                    // ALREADY present (restored by an earlier pass or replaced
+                    // by the user), NEVER unlink it. Only a missing target on
+                    // both sides is an unrecovered failure.
+                    if (ops.kind(target) == SwapKind.MISSING) counters[0] += 1
+                    return
+                }
+                val expectedDigest = record.optString("preservedSha256").takeIf { it.matches(SYNCED_PROOF_DIGEST) }
+                if (expectedDigest != null && preservedKind == SwapKind.FILE) {
+                    val measured = ops.streamDigest(preserved)
+                    if (measured == null || measured.first != expectedDigest ||
+                        (record.has("preservedBytes") && measured.second != record.optLong("preservedBytes"))) {
+                        // Corrupt/replaced backup: preserve BOTH sides.
+                        counters[0] += 1
+                        return
+                    }
+                }
+                // POSIX rename(2) ATOMICALLY replaces an existing regular file
+                // or symlink and FAILS on a directory (EISDIR/ENOTEMPTY), so
+                // there is NO pre-unlink window and foreign directory content
+                // (and the preserved backup) both survive a refused restore.
+                if (ops.rename(preserved, target)) {
                     counters[1] += 1
                 } else {
                     counters[0] += 1

@@ -115,8 +115,12 @@ public struct WorkspaceDeleteFileTool: AgentTool {
     public static let isSideEffecting = true
 
     private let environment: WorkspaceToolEnvironment
-    public init(environment: WorkspaceToolEnvironment) {
+    public typealias LocalDeletion = @Sendable (WorkspaceFileService, Arguments, ToolContext) async throws -> Void
+    private let deleteLocal: LocalDeletion?
+
+    public init(environment: WorkspaceToolEnvironment, deleteLocal: LocalDeletion? = nil) {
         self.environment = environment
+        self.deleteLocal = deleteLocal
     }
 
     public func validate(_ args: Arguments) throws {
@@ -141,7 +145,11 @@ public struct WorkspaceDeleteFileTool: AgentTool {
             return WorkspaceToolSupport.output("deleted=\(args.path) recursive=false network=true")
         }
         let service = try environment.makeService(context: context)
-        try service.delete(args.path, recursive: args.recursive ?? false, cancellation: context.cancellation)
+        if let deleteLocal {
+            try await deleteLocal(service, args, context)
+        } else {
+            try service.delete(args.path, recursive: args.recursive ?? false, cancellation: context.cancellation)
+        }
         return WorkspaceToolSupport.output("deleted=\(args.path) recursive=\(args.recursive ?? false)")
     }
 }

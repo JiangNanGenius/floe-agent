@@ -172,6 +172,19 @@ internal class LinuxRuntimeOperations(
     }
     /** Live read-only guest file snapshots (bounded, identity-bound). */
     private val liveFiles by lazy { LiveWorkspaceFiles() }
+    /** P03: live owner lease id -> the imported RuntimeWorkspaceSession that
+     *  serves RUNNING bidirectional delta passes (never global idle). */
+    private val liveSyncSessions = java.util.concurrent.ConcurrentHashMap<String, RuntimeWorkspaceSession>()
+    private val liveSyncCoordinator by lazy {
+        WorkspaceLiveSyncCoordinator(runner = { ownerLeaseID, cancel, dirty ->
+            val session = liveSyncSessions[ownerLeaseID]
+                ?: throw com.floe.android.workspacebridge.WorkspaceBridgeException("ownerUnavailable")
+            val summary = session.syncLiveChanges(cancel, dirty)
+            WorkspaceLiveSyncCoordinator.LivePassResult(
+                summary.state, summary.uploaded, summary.downloaded, summary.trashed,
+                summary.waiting, summary.conflicts, summary.trashTotalBytes)
+        })
+    }
     /** Validated first-use preparation receipts (rootfs/workspace generation). */
     private val preparation = WorkspacePreparationReceipts(File(root, "Prepare"))
 
@@ -317,6 +330,8 @@ internal class LinuxRuntimeOperations(
         // This never blocks the control thread and never crosses admission.
         "stdio.poll" -> stdioPoll(request.payload)
         "workspace.exportStatus" -> exportStatus(request.payload)
+        // P03: memory-only per-workspace live sync status (never queued).
+        "workspace.syncStatus" -> syncStatus(request.payload)
         // C01 service readiness: PROVES the declared loopback port is a LISTEN
         // socket owned by the exact service session's process tree. It never
         // starts a probe process, never trusts a log line and never claims a
@@ -383,6 +398,11 @@ internal class LinuxRuntimeOperations(
         // SAME workspaceGate, and refused honestly when no live workspace
         // serves the exact project.
         "workspace.syncInputs" -> syncWorkspaceInputs(request, checkNotNull(workspaceGrant), cancelled)
+        // P03: immediate RUNNING bidirectional delta pass for ONE exact live
+        // project workspace. Never waits for global UID quiescence and never
+        // closes a terminal.
+        "workspace.syncLive" -> syncLiveWorkspace(request, cancelled)
+        "workspace.syncStatus" -> syncStatus(request.payload)
         "shell.poll" -> poll(request.payload)
         "shell.input" -> input(request.payload)
         "shell.resize" -> resize(request.payload)
@@ -811,6 +831,22 @@ internal class LinuxRuntimeOperations(
                         authority.started(lease, outcome.job.rootBirth)
                         owned.authorityBound = true
                     }
+                    if (isOwner) {
+                        // P03: start the RUNNING per-workspace bidirectional
+                        // delta lane immediately; Project B's report reaches
+                        // Core while Project A's web server stays up.
+                        checkNotNull(workspaceSession)?.let { liveSession ->
+                            liveSyncSessions[lease.id] = liveSession
+                            liveSyncCoordinator.attach(
+                                projectID = projectID,
+                                ownerLeaseID = lease.id,
+                                isOwnerLive = {
+                                    running[lease.id] === owned && !owned.finished.get() &&
+                                        owned.terminal.get() == null && !owned.startCancelled.get()
+                                },
+                            )
+                        }
+                    }
                     latency.mark(LinuxRuntimePhaseTiming.Phase.BIND)
                     RuntimeExecutionTrace.mark(Stage.OPS_BIND_STARTED)
                     pumpExecutor.execute {
@@ -855,6 +891,8 @@ internal class LinuxRuntimeOperations(
                 if (safeToAbandon) LinuxRuntimePhaseTiming.TERMINAL_FAILED
                 else LinuxRuntimePhaseTiming.TERMINAL_RETAINED)
             if (safeToAbandon) {
+                liveSyncCoordinator.detach(projectID, lease.id)
+                liveSyncSessions.remove(lease.id)
                 runCatching { preparedWorkspace?.close() }
                 preparedScratch?.let { RuntimeNetworkConfiguration.release(it) }
                 // The native abandon reply is the ONLY ack that settles this
@@ -1121,6 +1159,19 @@ internal class LinuxRuntimeOperations(
                         authority.started(lease, outcome.job.rootBirth)
                         owned.authorityBound = true
                     }
+                    if (isOwner) {
+                        checkNotNull(workspaceSession)?.let { liveSession ->
+                            liveSyncSessions[lease.id] = liveSession
+                            liveSyncCoordinator.attach(
+                                projectID = projectID,
+                                ownerLeaseID = lease.id,
+                                isOwnerLive = {
+                                    running[lease.id] === owned && !owned.finished.get() &&
+                                        owned.terminal.get() == null && !owned.startCancelled.get()
+                                },
+                            )
+                        }
+                    }
                     pumpExecutor.execute {
                         try {
                             while (owned.job.stateNow != JobState.TERMINATED) {
@@ -1158,6 +1209,8 @@ internal class LinuxRuntimeOperations(
         } catch (failure: Exception) {
             RuntimeExecutionTrace.mark(Stage.OPS_START_EXCEPTION)
             if (safeToAbandon) {
+                liveSyncCoordinator.detach(projectID, lease.id)
+                liveSyncSessions.remove(lease.id)
                 runCatching { preparedWorkspace?.close() }
                 preparedScratch?.let { RuntimeNetworkConfiguration.release(it) }
                 val abandonAcknowledged = runCatching { authority.abandonUnstarted(lease) }.isSuccess
@@ -1397,6 +1450,15 @@ internal class LinuxRuntimeOperations(
                 // root birth. No export/completion can precede that binding.
                 authority.started(owned.lease, owned.job.rootBirth)
                 owned.authorityBound = true
+            }
+            if (owned.workspaceOwner) {
+                // P03: stop scheduling NEW live passes for this owner BEFORE
+                // the exit reconciliation below. `exportAfterQuiescence` is
+                // @Synchronized on the same session monitor, so it waits for
+                // any already-entered delta pass to finish before the final
+                // whole-tree export settles.
+                liveSyncCoordinator.detach(owned.projectID, owned.lease.id)
+                liveSyncSessions.remove(owned.lease.id)
             }
             // The ORIGINAL writable-export boundary is actual whole-runtime-UID
             // quiescence. While ANY sibling owned workload is live, every
@@ -1688,12 +1750,85 @@ internal class LinuxRuntimeOperations(
             deferred.workspaceRoot, InputSyncBaseline(deferred.workspace::adoptNewInput))
     }
 
+    /**
+     * P03 — immediate RUNNING bidirectional delta pass for ONE exact live
+     * project. Identity is re-proven against the LIVE workspace owner (never a
+     * caller-selected path or a settled/foreign session), and the session's
+     * own grant performs the transfer. The caller's foreground/lease ownership
+     * was already checked by RuntimeKernel; a stop/rebind fences the pass.
+     */
+    private fun syncLiveWorkspace(request: RuntimeWire.Request, cancelled: () -> Boolean): JSONObject {
+        val payload = request.payload
+        fields(payload, setOf("projectID", "runID", "dirtyPaths"))
+        val projectID = payload.getString("projectID")
+        val dirty = LinkedHashSet<String>()
+        payload.optJSONArray("dirtyPaths")?.let { array ->
+            for (index in 0 until minOf(array.length(), 64)) {
+                val path = array.optString(index)
+                if (com.floe.android.workspacebridge.WorkspaceRelativeValidation.validate(path) != null) {
+                    dirty.add(path)
+                }
+            }
+        }
+        if (hasExclusiveWork() || cancelled()) {
+            return JSONObject().put("state", "refused").put("code", "runtimeBusy")
+        }
+        val owner = workspaceOwners[projectID]?.let { running[it] }
+            ?.takeIf {
+                !it.finished.get() && it.terminal.get() == null &&
+                    it.workspaceOwner && it.projectID == projectID
+            }
+            ?: return JSONObject().put("state", "refused").put("code", "workspaceNotLive")
+        if (payload.optString("runID").isNotEmpty() &&
+            payload.getString("runID") != owner.lease.descriptor.optString("runID")) {
+            return JSONObject().put("state", "refused").put("code", "workspaceIdentityChanged")
+        }
+        val session = liveSyncSessions[owner.lease.id]
+            ?: return JSONObject().put("state", "refused").put("code", "workspaceNotLive")
+        // Exactly ONE immediate pass per explicit request (never also queued
+        // onto the periodic coordinator); @Synchronized on the session
+        // serializes against a periodic pass already in flight.
+        return try {
+            val summary = session.syncLiveChanges(WorkspaceCancelSignal {
+                cancelled() || owner.finished.get() || owner.terminal.get() != null
+            }, dirty)
+            if (owner.finished.get() || owner.terminal.get() != null) {
+                return JSONObject().put("state", "refused").put("code", "workspaceNotLive")
+            }
+            val result = WorkspaceLiveSyncCoordinator.LivePassResult(
+                summary.state, summary.uploaded, summary.downloaded, summary.trashed,
+                summary.waiting, summary.conflicts, summary.trashTotalBytes)
+            liveSyncCoordinator.recordPassResult(projectID, owner.lease.id, result)
+            JSONObject()
+                .put("state", summary.state)
+                .put("uploaded", summary.uploaded)
+                .put("downloaded", summary.downloaded)
+                .put("trashed", summary.trashed)
+                .put("waiting", org.json.JSONArray().apply { summary.waiting.forEach { put(it) } })
+                .put("conflicts", org.json.JSONArray().apply { summary.conflicts.forEach { put(it) } })
+                .put("trashBytes", summary.trashTotalBytes)
+        } catch (failure: com.floe.android.workspacebridge.WorkspaceBridgeException) {
+            JSONObject().put("state", "refused")
+                .put("code", failure.code.take(48))
+        }
+    }
+
+    /** Memory-only live sync projection for the Files surface. */
+    private fun syncStatus(payload: JSONObject): JSONObject {
+        fields(payload, setOf("projectID", "workspaceKey"))
+        val key = payload.optString("projectID").takeIf { it.isNotEmpty() }
+            ?: payload.optString("workspaceKey")
+        require(key.isNotEmpty()) { "projectID required" }
+        return liveSyncCoordinator.status(key)
+    }
+
     /** Recompute the authoritative export outcome for status reads. */
     private fun exportStatus(payload: JSONObject): JSONObject {
         fields(payload, setOf("workspaceKey"))
         val key = payload.getString("workspaceKey")
-        return exportStatuses[key]?.let { JSONObject(it.toString()) }
+        val base = exportStatuses[key]?.let { JSONObject(it.toString()) }
             ?: JSONObject().put("workspaceStatus", if (deferredExports.containsKey(key)) "pending" else "unknown")
+        return base.put("liveSync", liveSyncCoordinator.status(key))
     }
 
     private fun workspaceResult(outcome: WorkspaceExportOutcome, receipt: WorkspaceImportReceipt): JSONObject {

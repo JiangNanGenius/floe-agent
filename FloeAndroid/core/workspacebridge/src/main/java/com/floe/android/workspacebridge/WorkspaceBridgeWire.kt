@@ -35,12 +35,31 @@ object WorkspaceBridgeWire {
     const val STATS = IBinder.FIRST_CALL_TRANSACTION + 9            // in {} out counters only
     const val ADOPT_INPUT = IBinder.FIRST_CALL_TRANSACTION + 10     // in {sourceSessionKey,index}; owner key belongs to this grant
 
+    // P03 additive v1: RUNNING per-workspace bidirectional delta sync and
+    // recoverable trash. A session that already completed BASELINE_FINISH may
+    // run bounded live delta passes WITHOUT closing the grant or waiting for
+    // global runtime-UID quiescence. Deletions are ALWAYS explicit tombstones
+    // verified against the session baseline; mere absence never deletes.
+    // Every code still requires the exact runtime peer UID/signature and live
+    // operation ownership inside CoreWorkspaceGrant.
+    const val LIVE_EXPORT_BEGIN = IBinder.FIRST_CALL_TRANSACTION + 11   // in {projectID,runID} out {ok,state:"staging"}
+    const val LIVE_EXPORT_STAGE = IBinder.FIRST_CALL_TRANSACTION + 12   // in {seq,path,kind,size,mode,linkTarget?} + read PFD out staged receipt
+    const val LIVE_EXPORT_COMMIT = IBinder.FIRST_CALL_TRANSACTION + 13  // in {projectID,runID,tombstones:[...]} out outcome + committed proofs
+    const val LIVE_IMPORT_BEGIN = IBinder.FIRST_CALL_TRANSACTION + 14   // in {projectID,runID,cursor?} out {ok,token,done,entries:[...]}
+    const val LIVE_IMPORT_DATA = IBinder.FIRST_CALL_TRANSACTION + 15    // in {projectID,runID,token,index} out entry header + read PFD
+    const val LIVE_IMPORT_COMMIT = IBinder.FIRST_CALL_TRANSACTION + 16  // in {projectID,runID,token,applied:[...],deleted:[...]} out {ok,adopted}
+    const val TRASH_CONTROL = IBinder.FIRST_CALL_TRANSACTION + 17       // in {projectID,runID,action,...} (+ optional PFD for preserveGuest)
+
     /** One control JSON object, UTF-8 bytes (same 64 KiB boundary family). */
     const val MAX_CONTROL_BYTES = 65_536
     /** Identifier strings in control JSON (projectID/runID/sessionKey...). */
     const val MAX_IDENTIFIER_CHARS = 64
     /** Owner identity strings are 36-char canonical UUIDs; session keys 32 hex. */
     const val SESSION_KEY_REGEX = "^[0-9a-f]{32}$"
+    /** Bounded live delta batch: keeps the largest entry page well under the
+     *  64 KiB control cap even with 2048-byte relative paths. */
+    const val MAX_LIVE_BATCH_ENTRIES = 128
+    const val MAX_LIVE_TOMBSTONES = 128
 
     fun fitsBound(text: String): Boolean = text.toByteArray(Charsets.UTF_8).size <= MAX_CONTROL_BYTES
 }

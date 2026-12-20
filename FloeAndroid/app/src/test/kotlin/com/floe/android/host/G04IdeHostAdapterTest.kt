@@ -310,7 +310,7 @@ class G04IdeHostAdapterTest {
             it.onBootstrapCapability(RuntimeBootstrapCapability.OwnedStoreReady)
             it.onDomainAvailability("workspaceDomain", true, emptyList())
         }
-        val client = G04WorkspaceBridgeClient(host, taskId, workspaceId, 0L, 42L) { ownerCurrent.get() }
+        val client = G04WorkspaceBridgeClient(host, taskId, workspaceId, 0L, 42L, isCurrentOwner = { ownerCurrent.get() })
         val adapter = G04IdeHostAdapter(host, client, 7L, { ownerCurrent.get() }, { code -> "err:$code" })
         val recorder = RecordingReceiver()
         val presenter = IdePresenter(adapter)

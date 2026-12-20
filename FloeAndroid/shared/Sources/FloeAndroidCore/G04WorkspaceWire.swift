@@ -28,11 +28,12 @@ struct G04WorkspaceWireRequest: Sendable {
         // G04 selected-workspace Git/Actions; same native owner and complete
         // query-byte carrier. No new generic evaluator or root argument.
         case gitQuery, gitMutate
+        case liveSyncStatus, syncLive, trashList, trashRestore, trashPurge, trashPolicy
         case beginProjectionRecovery, appendProjectionRecovery, commitProjectionRecovery, cancelProjectionRecovery
 
         var isRead: Bool {
             switch self {
-            case .list, .search, .findFileNames, .metadata, .tabs, .open,
+            case .liveSyncStatus, .trashList, .list, .search, .findFileNames, .metadata, .tabs, .open,
                  .beginContent, .readContent, .releaseContent, .find, .queryContent, .releaseQuery, .gitQuery: true
             default: false
             }
@@ -43,7 +44,10 @@ struct G04WorkspaceWireRequest: Sendable {
             case .list: ["path", "pageToken"]
             case .search, .findFileNames: ["query", "path"]
             case .metadata, .open, .createDirectory: ["path"]
-            case .tabs: []
+            case .tabs, .liveSyncStatus, .syncLive, .trashList: []
+            case .trashRestore: ["trashID", "destination"]
+            case .trashPurge: ["trashID", "confirmed"]
+            case .trashPolicy: ["retentionDays"]
             case .gitQuery, .gitMutate: ["action", "arguments"]
             case .beginContent: ["documentID", "revision", "part"]
             case .readContent, .queryContent: ["handle", "offset", "limit"]
@@ -151,6 +155,16 @@ struct G04WorkspaceWireRequest: Sendable {
                 values: fieldsObject("arguments"), write: operation == .gitMutate)
         }
         switch operation {
+        case .trashRestore, .trashPurge:
+            if operation == .trashPurge, try !flag("confirmed") { throw Failure.invalidField("confirmed") }
+            if operation == .trashRestore || hasField("trashID") {
+                let id = try text("trashID", maxBytes: 32)
+                guard id.utf8.count == 32,
+                      id.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+                else { throw Failure.invalidField("trashID") }
+            }
+        case .trashPolicy:
+            guard try integer("retentionDays", maximum: 90) > 0 else { throw Failure.invalidField("retentionDays") }
         case .importOutput:
             _ = try identifier("runID")
             _ = try digest("outputID")

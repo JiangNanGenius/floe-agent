@@ -173,11 +173,12 @@ internal class DeviceHistorySyncHost(
     context: Context,
     private val scope: CoroutineScope,
     private val local: DeviceHistoryLocalStore,
+    editors: () -> com.floe.android.host.G04WorkspaceEditorController?,
     private val onImport: (Long, UUID) -> Unit,
 ) {
     private val context = context.applicationContext
     private val settings = DeviceHistoryPreferenceStore(this.context)
-    private val workspaces = AndroidDeviceWorkspaceStore(this.context)
+    private val workspaces = AndroidDeviceWorkspaceStore(this.context, editors)
     private val keys = AndroidKeystoreCredentialStore(this.context, "device-history")
     private val bridge = AndroidHostBridgeClient()
     private val requestedEpoch = AtomicLong()

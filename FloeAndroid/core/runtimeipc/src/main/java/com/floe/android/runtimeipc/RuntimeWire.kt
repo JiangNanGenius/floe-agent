@@ -34,13 +34,20 @@ object RuntimeWire {
     const val FILES_TREE = "workspace.files.tree"
     const val FILES_READ = "workspace.files.read"
     const val EXPORT_STATUS = "workspace.exportStatus"
+    // P03 additive v1: per-workspace RUNNING bidirectional delta sync and
+    // read-only live sync status. SYNC_LIVE carries a workspace grant and
+    // never spawns a process; SYNC_STATUS is memory-only. Neither is a
+    // model-facing tool.
+    const val SYNC_LIVE = "workspace.syncLive"
+    const val SYNC_STATUS = "workspace.syncStatus"
     // Authenticated host Settings maintenance, never model-facing controls.
     const val STORAGE_INVENTORY = "storage.inventory"
     const val STORAGE_CLEANUP = "storage.cleanup"
     val operations = setOf("status", "request.status", "install.start", "install.cancel", "install.status",
         "environment.list", "shell.start", "shell.poll", "shell.input", "shell.resize", "shell.cancel",
         "stdio.start", "stdio.write", "stdio.poll", "stdio.stdinEof", "service.readiness",
-        CLEANUP, PREFLIGHT, PREFLIGHT_CANCEL, SYNC_INPUTS, FILES_TREE, FILES_READ, EXPORT_STATUS, STORAGE_INVENTORY, STORAGE_CLEANUP)
+        CLEANUP, PREFLIGHT, PREFLIGHT_CANCEL, SYNC_INPUTS, FILES_TREE, FILES_READ, EXPORT_STATUS,
+        SYNC_LIVE, SYNC_STATUS, STORAGE_INVENTORY, STORAGE_CLEANUP)
 
     data class Request(val id: String, val operation: String, val payload: JSONObject)
 

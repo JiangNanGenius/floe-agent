@@ -48,6 +48,10 @@ internal fun WorkspaceRecoveryPanel(
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             FloeText(stringResource(R.string.workspace_recovery_title), style = Floe.typography.toolbarTitle)
             FloeText(stringResource(R.string.workspace_recovery_caption), color = Floe.colors.secondaryLabel)
+            // P03: recovered drafts and unsynced conflict copies are never
+            // governed by the 7-day Trash retention clock.
+            FloeText(stringResource(com.floe.android.workspacebridge.R.string.workspace_p03_preserved_conflicts_caption),
+                style = Floe.typography.metadata, color = Floe.colors.secondaryLabel)
             if (busy) FloeActivityIndicator()
             failure?.let { FloeText(it, color = Floe.colors.secondaryLabel) }
             saved?.let { path ->

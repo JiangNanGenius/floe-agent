@@ -42,6 +42,8 @@ data class ProjectTaskUi(
     val archived: Boolean,
 )
 
+data class RecentProjectImport(val path: String, val task: String, val run: String)
+
 data class ProjectDetailUi(
     val project: ProjectRowUi,
     /** available | missing | unsafe — never silently recreated. */
@@ -49,6 +51,7 @@ data class ProjectDetailUi(
     val rootIssue: String?,
     val tasks: List<ProjectTaskUi>,
     val tasksTruncated: Boolean,
+    val recentImports: List<RecentProjectImport> = emptyList(),
 )
 
 data class ProjectReceiptUi(
@@ -640,6 +643,14 @@ internal object ProjectWire {
             rootIssue = string(obj, "rootIssue"),
             tasks = tasks,
             tasksTruncated = bool(obj, "tasksTruncated") ?: false,
+            recentImports = (obj["recentImports"] as? JsonArray).orEmpty().mapNotNull { element ->
+                val row = element as? JsonObject ?: return@mapNotNull null
+                RecentProjectImport(
+                    string(row, "path") ?: return@mapNotNull null,
+                    string(row, "conversationID") ?: return@mapNotNull null,
+                    string(row, "runID") ?: return@mapNotNull null,
+                )
+            },
         )
     }
 }

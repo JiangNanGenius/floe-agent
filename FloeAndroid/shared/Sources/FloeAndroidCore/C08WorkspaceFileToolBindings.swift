@@ -147,7 +147,25 @@ public enum C08WorkspaceFileTools {
                  isAvailable: isAvailable, into: registry)
         register(WorkspaceMoveFileTool(environment: environment),
                  isAvailable: isAvailable, into: registry)
-        register(WorkspaceDeleteFileTool(environment: environment),
+        let deletion: WorkspaceDeleteFileTool.LocalDeletion?
+        if let epoch = artifactEpoch {
+            deletion = { service, args, context in
+                guard let task = context.conversationID, !context.temporaryReadOnly,
+                      let live = G02RuntimeComposition.shared.installedComposition, live.epoch == epoch,
+                      let workspace = try await live.cluster.workspaceStore.workspaceID(conversationID: task),
+                      let current = await LinuxWorkspaceAuthority.resolveWorkspace(conversationID: task),
+                      current.workspaceID == workspace,
+                      current.rootURL.resolvingSymlinksInPath().path == service.guardResolver.rootURL.resolvingSymlinksInPath().path
+                else { throw G04DocumentError.ownerChanged }
+                let owner = G04WorkspaceOwner(epoch: epoch, taskID: task, workspaceID: workspace)
+                try service.delete(args.path, recursive: args.recursive ?? false, cancellation: context.cancellation) {
+                    guard G02NativeRootEpoch.readback() == epoch else { throw G04DocumentError.retired }
+                    try G04WorkspaceTrash.preserve(args.path, service: service, owner: owner,
+                        storageRoot: live.cluster.identity.root.path, cancellation: context.cancellation)
+                }
+            }
+        } else { deletion = nil }
+        register(WorkspaceDeleteFileTool(environment: environment, deleteLocal: deletion),
                  isAvailable: isAvailable, into: registry)
         register(WorkspaceCreateDirectoryTool(environment: environment),
                  isAvailable: isAvailable, into: registry)

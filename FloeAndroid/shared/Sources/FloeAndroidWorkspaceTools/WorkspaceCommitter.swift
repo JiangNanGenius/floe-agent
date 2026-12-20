@@ -45,18 +45,24 @@ public final class WorkspaceCommitter: @unchecked Sendable {
     /// false answer aborts the remaining plan and is journaled.
     public let revalidate: @Sendable () -> Bool
     public let gate: WorkspaceCommitGate
+    private let trash: WorkspaceTrashStore
+    private let dirtyPaths: @Sendable () -> Set<String>
     public let isCancelled: @Sendable () -> Bool
 
     public init(workspaceRoot: String, budgets: WorkspaceTransferBudgets,
                 journal: WorkspaceJournal, conflictsDirectory: String,
                 revalidate: @escaping @Sendable () -> Bool,
                 gate: WorkspaceCommitGate,
+                trash: WorkspaceTrashStore,
+                dirtyPaths: @escaping @Sendable () -> Set<String>,
                 isCancelled: @escaping @Sendable () -> Bool) {
         self.workspaceRoot = workspaceRoot
         self.budgets = budgets
         self.journal = journal
         self.conflictsDirectory = conflictsDirectory
         self.revalidate = revalidate
+        self.trash = trash
+        self.dirtyPaths = dirtyPaths
         self.gate = gate
         self.isCancelled = isCancelled
     }
@@ -167,6 +173,22 @@ public final class WorkspaceCommitter: @unchecked Sendable {
         try? journal.append(["record": "intent", "path": action.relativePath, "effect": describe(effect)])
         ManagedFileMutationLock.shared.lock()
         defer { ManagedFileMutationLock.shared.unlock() }
+        // The final export may be the only pass for short-lived processes.
+        // Recheck here as edits can arrive while the plan is being staged.
+        if dirtyPaths().contains(where: { $0 == action.relativePath || $0.hasPrefix(action.relativePath + "/") }) {
+            summary.conflicts.append((action.relativePath, .userEditedVsRuntimeEdited, moveConflictArtifact(action)))
+            summary.keptInWorkspace += 1
+            finishJournal(action.relativePath, "conflict")
+            return
+        }
+        func preserve(_ kind: WorkspaceBaselineEntry.Kind, digest: String? = nil,
+                      target: String? = nil) -> Bool {
+            guard !isCancelled(), revalidate() else { return false }
+            guard let copy = try? trash.preserveBeforeDelete(relativePath: action.relativePath,
+                kind: kind, linkTarget: target, source: "guest"),
+                digest == nil || copy.sha256 == digest else { return false }
+            return !isCancelled() && revalidate()
+        }
         switch effect {
         case .createEmptyDirectory:
             if ensureParentDirectories(action.relativePath, summary: &summary, path: action.relativePath) == false { return }
@@ -249,6 +271,10 @@ public final class WorkspaceCommitter: @unchecked Sendable {
                     finishJournal(action.relativePath, "conflict")
                     return
                 }
+                guard preserve(.file, digest: expectedDigest) else {
+                    recordFailure(action.relativePath, "trashUnavailable", summary: &summary)
+                    return
+                }
                 if unlink(absolute) != 0, errno != ENOENT {
                     recordFailure(action.relativePath, "unlink\(errno)", summary: &summary)
                     return
@@ -257,6 +283,12 @@ public final class WorkspaceCommitter: @unchecked Sendable {
                 finishJournal(action.relativePath, "applied")
             }
         case .deleteDirectoryRmdir:
+            if WorkspaceNoFollow.kind(absolute) == .directory,
+               (try? FileManager.default.contentsOfDirectory(atPath: absolute).isEmpty) == true,
+               !preserve(.directory) {
+                recordFailure(action.relativePath, "trashUnavailable", summary: &summary)
+                return
+            }
             if rmdir(absolute) == 0 {
                 summary.appliedDeletions += 1
                 finishJournal(action.relativePath, "applied")
@@ -290,6 +322,10 @@ public final class WorkspaceCommitter: @unchecked Sendable {
                 summary.conflicts.append((action.relativePath, .kindChanged, nil))
                 summary.keptInWorkspace += 1
                 finishJournal(action.relativePath, "conflict")
+                return
+            }
+            guard preserve(.symlink, target: expectedTarget) else {
+                recordFailure(action.relativePath, "trashUnavailable", summary: &summary)
                 return
             }
             if unlink(absolute) != 0, errno != ENOENT {

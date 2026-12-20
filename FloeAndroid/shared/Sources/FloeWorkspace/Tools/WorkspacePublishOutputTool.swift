@@ -264,6 +264,7 @@ public struct WorkspacePublishOutputTool: AgentTool {
             }
             return ToolExecutionOutput(
                 digesting: "published=\(displayName) bytes=\(byteCount) sha256=\(sha256) "
+                    + "runID=\(published.runID.uuidString) outputID=\(published.outputID) "
                     + "output=\(published.relativePath)",
                 exitStatus: 0,
                 outputFiles: [published]

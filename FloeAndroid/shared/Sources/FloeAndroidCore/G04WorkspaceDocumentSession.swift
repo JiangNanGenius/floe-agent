@@ -110,6 +110,26 @@ public struct G04DocumentFork: Sendable, Equatable {
     public let sourceClosedAfterCopy: Bool
 }
 
+/// Only path identities cross into the synchronous Linux commit gate. Keep
+/// different editor sessions separate even if two tasks share one project.
+final class G04WorkspaceDraftIndex: @unchecked Sendable {
+    static let shared = G04WorkspaceDraftIndex()
+    private let lock = NSLock()
+    private var rows: [UUID: (workspace: UUID, paths: Set<String>)] = [:]
+
+    func update(session: UUID, workspace: UUID, paths: Set<String>) {
+        lock.lock(); defer { lock.unlock() }
+        rows[session] = paths.isEmpty ? nil : (workspace, paths)
+    }
+
+    func paths(for workspace: UUID) -> Set<String> {
+        lock.lock(); defer { lock.unlock() }
+        return rows.values.reduce(into: Set<String>()) { paths, row in
+            if row.workspace == workspace { paths.formUnion(row.paths) }
+        }
+    }
+}
+
 /// Root-owned RAM drafts survive view/tab reconstruction. Files, CAS,
 /// recovery copies and path policy stay in WorkspaceFileService. This actor
 /// is the Android presentation adapter; it does not require an uninstalled
@@ -164,10 +184,23 @@ public actor G04WorkspaceDocumentSession {
     private var boundRoot: String?
     private var retired = false
     private var externalMutation: UUID?
-    private var documents: [UUID: Document] = [:]
+    private let draftScope = UUID()
+    private var documents: [UUID: Document] = [:] { didSet { publishDraftPaths() } }
     private var order: [UUID] = []
     private var exports: [UUID: Export] = [:]
-    private var uploads: [UUID: Upload] = [:]
+    private var uploads: [UUID: Upload] = [:] { didSet { publishDraftPaths() } }
+
+    private func publishDraftPaths() {
+        let editing = Set(uploads.values.map(\.documentID))
+        let paths = Set(documents.values.compactMap { doc in
+            doc.conflict != nil || editing.contains(doc.id) || doc.text != doc.baseline ? doc.path : nil
+        })
+        G04WorkspaceDraftIndex.shared.update(session: draftScope, workspace: owner.workspaceID, paths: paths)
+    }
+
+    deinit {
+        G04WorkspaceDraftIndex.shared.update(session: draftScope, workspace: owner.workspaceID, paths: [])
+    }
 
     public init(owner: G04WorkspaceOwner, access: any G04WorkspaceAccessPort) {
         self.owner = owner; self.access = access
@@ -345,7 +378,7 @@ public actor G04WorkspaceDocumentSession {
 
     /// Destructive tree operations never silently discard an open draft.
     /// Clean tabs close only AFTER successful deletion; failure keeps tabs.
-    public func delete(_ path: String, recursive: Bool = false) async throws -> [UUID] {
+    public func delete(_ path: String, recursive: Bool = false, trashStorageRoot: String? = nil) async throws -> [UUID] {
         try await withWorkspace(.fileMutation, path: path) { service, cancel in
             let resolved = try service.guardResolver.resolve(path)
             let affected = affectedDocuments(resolved.path)
@@ -353,7 +386,12 @@ public actor G04WorkspaceDocumentSession {
                 try checkBinding(value, service: service)
                 guard value.text == value.baseline else { throw G04DocumentError.dirtyDocument }
             }
-            try service.delete(path, recursive: recursive, cancellation: cancel)
+            try service.delete(path, recursive: recursive, cancellation: cancel) {
+                if let trashStorageRoot {
+                    try G04WorkspaceTrash.preserve(path, service: service, owner: self.owner,
+                        storageRoot: trashStorageRoot, cancellation: cancel)
+                }
+            }
             let ids = affected.map(\.id)
             for id in ids { documents.removeValue(forKey: id); invalidateTransfers(for: id) }
             let removed = Set(ids); order.removeAll { removed.contains($0) }
