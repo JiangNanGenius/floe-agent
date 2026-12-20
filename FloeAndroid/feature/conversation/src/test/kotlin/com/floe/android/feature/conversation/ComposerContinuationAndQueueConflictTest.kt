@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package com.floe.android.feature.conversation
 
-import androidx.compose.ui.text.TextFieldValue
+import androidx.compose.ui.text.input.TextFieldValue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -63,7 +63,7 @@ class ComposerContinuationAndQueueConflictTest {
 
         // A real state transition past the cut releases the latch.
         holder.applyHostSnapshot(truncatedState().copy(
-            runStateName = "streamingModel", liveStateName = "streamingModel",
+            liveStateName = "streamingModel",
             isRunning = true, canContinue = false, canContinueTruncatedAnswer = false,
         ))
         assertFalse(holder.isContinuingAnswer.value)
