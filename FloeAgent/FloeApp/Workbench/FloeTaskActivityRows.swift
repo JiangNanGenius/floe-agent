@@ -118,6 +118,7 @@ enum FloeTaskActivityProjection {
     ) -> (path: String, action: String, added: Int, removed: Int)? {
         let candidates: [(prefix: String, action: String, delimiter: String)] = [
             ("patched=", FloeTaskActivityText.actionChanged, " hunks="),
+            ("edited=", FloeTaskActivityText.actionChanged, " bytes="),
             ("written=", FloeTaskActivityText.actionWritten, " bytes="),
             ("created=", FloeTaskActivityText.actionCreated, " bytes="),
             ("deleted=", FloeTaskActivityText.actionDeleted, " ")

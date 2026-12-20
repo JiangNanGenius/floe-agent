@@ -119,6 +119,11 @@ final class UnifiedMacSmoke {
     }
 
     func exercise(model: BridgeAppModel) async {
+        if CommandLine.arguments.contains("--project-versions-only") {
+            do { finish(try MacRecoverySmoke.run(in: root)) }
+            catch { finish(["error": String(describing: error)]) }
+            return
+        }
         if CommandLine.arguments.contains("--balances-only") {
             await exerciseBalances(model)
             return
@@ -157,14 +162,56 @@ final class UnifiedMacSmoke {
             await exerciseTaskTerminals(model)
             return
         }
+        if CommandLine.arguments.contains("--remote-while-streaming-only"), let endpoint = projectTaskFixtureEndpoint {
+            await exerciseRemoteWhileStreaming(model, endpoint: endpoint)
+            return
+        }
+        if CommandLine.arguments.contains("--truncated-answer-only"), let endpoint = projectTaskFixtureEndpoint {
+            await exerciseTruncatedAnswer(model, endpoint: endpoint)
+            return
+        }
         if CommandLine.arguments.contains("--goal-composer-parity-only"), let endpoint = projectTaskFixtureEndpoint {
             await exerciseGoalComposerParity(model, endpoint: endpoint)
+            return
+        }
+        if CommandLine.arguments.contains("--cross-task-approval-only") || CommandLine.arguments.contains("--edit-recovery-only") {
+            let folder = root.appendingPathComponent("Cross task", isDirectory: true)
+            guard let agent = await readyFixtureWorkbench(model),
+                  (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)) != nil,
+                  let project = await agent.addWorkspace(name: "Cross task", rootURL: folder, selectForNewTask: false)
+            else { finish(["setup": false]); return }
+            if CommandLine.arguments.contains("--edit-recovery-only") {
+                let edited = await agent.verifyAgentTextEditSmoke(project: project, folder: folder)
+                finish(["editedAndUndone": edited, "details": agent.smokeRunDiagnostics])
+                return
+            }
+            if ProcessInfo.processInfo.environment["FLOE_SMOKE_PAIRED_CONTROL"] == "1" {
+                guard let center = agent.deviceHistorySync, !center.enabled else { finish(["center": false]); return }
+                do {
+                    let db = try DatabaseManager.inMemory()
+                    try await db.migrate()
+                    let peer = deviceHistoryFixturePeer(store: SQLiteConversationStore(database: db))
+                    let (mac, other) = try await pairDeviceHistoryFixtures(center, peer)
+                    let initial = await peer.remoteControlSupport(of: mac.id)
+                    await center.setRemoteControl(other.id, enabled: true)
+                    var results = await agent.verifyCrossTaskApproval(project: project, folder: folder, peer: peer, peerID: mac.id)
+                    results["defaultOff"] = initial == .requiresHostAuthorization
+                    results["noHistoryGrant"] = center.peers.first?.sharedConversations.isEmpty == true
+                    await center.setRemoteControl(other.id, enabled: false)
+                    results["revoked"] = (try? await peer.remoteTasks(from: mac.id)) == nil
+                    await peer.pause()
+                    await center.pause()
+                    finish(results)
+                } catch { finish(["pairing": false, "reason": String(describing: error)]) }
+            } else {
+                finish(await agent.verifyCrossTaskApproval(project: project, folder: folder))
+            }
             return
         }
         if CommandLine.arguments.contains("--draft-storage-only") {
             let legacy = verifyDraftStorage()
             let capacity = await verifyDraftCapacity()
-            finish(["legacyAndAttachments": legacy, "capacityAndRecovery": capacity])
+            finish(["legacyAndAttachments": legacy, "capacityAndRecovery": capacity, "corruptEntryIsolation": verifyDraftIsolation()])
             return
         }
         if CommandLine.arguments.contains("--composer-paste-only") {
@@ -1410,6 +1457,18 @@ final class UnifiedMacSmoke {
         }
         agent.verifyAgentAnswers = false
         agent.setApprovalModelID(reviewer.model.id)
+        var paired: (peer: DeviceHistorySyncCenter, mac: String)?
+        if ProcessInfo.processInfo.environment["FLOE_SMOKE_PAIRED_CONTROL"] == "1" {
+            guard let center = agent.deviceHistorySync, !center.enabled else { finish(["center": false]); return }
+            do {
+                let db = try DatabaseManager.inMemory()
+                try await db.migrate()
+                let peer = deviceHistoryFixturePeer(store: SQLiteConversationStore(database: db))
+                let (mac, other) = try await pairDeviceHistoryFixtures(center, peer)
+                await center.setRemoteControl(other.id, enabled: true)
+                paired = (peer, mac.id)
+            } catch { finish(["paired": false]); return }
+        }
         let folder = root.appendingPathComponent("Approval Project", isDirectory: true)
         let output = folder.appendingPathComponent("choice.txt")
         let privateOutput = folder.appendingPathComponent("private.txt")
@@ -1426,7 +1485,29 @@ final class UnifiedMacSmoke {
         }
         let question = agent.pendingQuestion
         let directQuestion = question != nil && agent.pendingApproval == nil
-        let answered = directQuestion ? await answerProjectQuestion(in: agent) : false
+        let answered: Bool
+        if let paired, let question {
+            do {
+                let detail = try await paired.peer.remoteTaskDetail(question.conversationID, from: paired.mac)
+                guard let card = detail.pendingQuestion, let item = card.currentQuestion else {
+                    finish(["remoteQuestion": false]); return
+                }
+                let receipt = try await paired.peer.answerRemoteQuestion(card, item: item,
+                    answer: .init(selectedOptionIDs: ["report"]), on: paired.mac)
+                answered = receipt.accepted
+            } catch { finish(["answer": false, "reason": String(describing: error)]); return }
+        } else {
+            answered = directQuestion ? await answerProjectQuestion(in: agent) : false
+        }
+        func decide(_ card: HostAgentApproval, allow: Bool, screenshot: String) async -> Bool {
+            guard let paired else { return clickApproval(in: agent, allow: allow, screenshot: screenshot) }
+            guard let detail = try? await paired.peer.remoteTaskDetail(card.conversationID, from: paired.mac),
+                  let approval = detail.pendingApproval, approval.runID == card.runID,
+                  approval.toolName == "exec.shell", approval.text?.contains(allow ? "choice.txt" : "private.txt") == true
+            else { return false }
+            let receipt = try? await paired.peer.resolveRemoteApproval(approval, decision: .init(allow: allow), on: paired.mac)
+            return receipt?.accepted == true
+        }
         let reviewDeadline = ContinuousClock.now + .seconds(12)
         var approved = false
         var privateDenied = false
@@ -1435,9 +1516,9 @@ final class UnifiedMacSmoke {
             if let card = agent.pendingApproval, card.toolName == "exec.shell", card.workspaceID == project.id {
                 if !approved, card.text?.contains("choice.txt") == true, card.reason.contains("Verify the named file") {
                     unchangedBeforeApproval = !FileManager.default.fileExists(atPath: output.path)
-                    approved = clickApproval(in: agent, allow: true, screenshot: "basic-file-approval.png")
+                    approved = await decide(card, allow: true, screenshot: "basic-file-approval.png")
                 } else if approved, card.text?.contains("private.txt") == true, card.reason.contains("private review") {
-                    privateDenied = clickApproval(in: agent, allow: false, screenshot: "basic-private-approval.png")
+                    privateDenied = await decide(card, allow: false, screenshot: "basic-private-approval.png")
                 }
             }
             try? await Task.sleep(for: .milliseconds(45))
@@ -1462,6 +1543,18 @@ final class UnifiedMacSmoke {
                 && agent.messages.contains { $0.role == "assistant" && $0.content == "Basic flow verified." }
         }
         if agent.isSending { agent.stop() }
+        if let paired {
+            guard let id = agent.selectedID, let remote = try? await paired.peer.remoteTaskDetail(id, from: paired.mac),
+                  remote.lastTerminal?.confirmed == true, remote.run?.answerText == "Basic flow verified."
+            else {
+                finish(["remoteFinal": false, "directQuestion": directQuestion, "answeredInApp": answered,
+                        "approvedFile": approved, "privateActionDenied": privateDenied,
+                        "persistedOnReopen": reopened, "savedToProject": saved, "finished": !agent.isSending])
+                return
+            }
+            await paired.peer.pause()
+            await agent.deviceHistorySync?.pause()
+        }
         finish(["directQuestion": directQuestion, "answeredInApp": answered, "approvedFile": approved,
                 "fileUnchangedBeforeApproval": unchangedBeforeApproval, "savedToProject": saved,
                 "privateActionDenied": privateDenied && !FileManager.default.fileExists(atPath: privateOutput.path),
@@ -1782,6 +1875,97 @@ final class UnifiedMacSmoke {
             _ = await unified.closeTaskTerminals()
             finish(["terminalStarted": false, "diagnostic": String(describing: type(of: error))])
         }
+    }
+
+    private func exerciseRemoteWhileStreaming(_ model: BridgeAppModel, endpoint: URL) async {
+        guard let agent = await readyFixtureWorkbench(model), let center = agent.deviceHistorySync, !center.enabled,
+              let drafts = model.macWorkspace?.smokeDraftStore,
+              agent.addProvider(name: "Streaming", endpoint: endpoint.absoluteString,
+                                protocolKind: .openAIChatCompletions, modelID: "draft-stream",
+                                key: "", supportsTools: true, allowsPlainHTTP: true) else {
+            finish(["configured": false]); return
+        }
+        var results: [String: Bool] = [:]
+        do {
+            let db = try DatabaseManager.inMemory()
+            try await db.migrate()
+            let peer = deviceHistoryFixturePeer(store: SQLiteConversationStore(database: db))
+            let (mac, other) = try await pairDeviceHistoryFixtures(center, peer)
+            await center.setRemoteControl(other.id, enabled: true)
+            agent.verifyAgentAnswers = false
+            guard agent.send("Begin streaming", mode: .agent) else { finish(["started": false]); return }
+            let deadline = ContinuousClock.now + .seconds(20)
+            while !agent.canSteer && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
+            guard let id = agent.selectedID, agent.canSteer else { finish(["active": false]); return }
+            await agent.select(nil)
+            let owner = agent.attachmentOwnerID
+            drafts.setText("Another draft", for: owner)
+            let detail = try await peer.remoteTaskDetail(id, from: mac.id)
+            guard let run = detail.run, run.phase == .running else { finish(["running": false]); return }
+            results["unselectedActiveTask"] = agent.selectedID != id
+            let input = UUID()
+            let sent = try await peer.steerRemoteTask(id, runID: run.runID, text: "Check the original file",
+                                                     operationID: input, on: mac.id)
+            results["steer"] = sent.accepted && sent.queuedInputID == input
+            let repeated = try? await peer.steerRemoteTask(id, runID: run.runID, text: "Check the original file",
+                                                          operationID: input, on: mac.id)
+            results["noSecondSteer"] = repeated?.accepted != true || repeated == sent
+            let stale = try? await peer.stopRemoteTask(id, runID: UUID(), on: mac.id)
+            results["staleStopRejected"] = stale == nil
+            let receipt = try await peer.stopRemoteTask(id, runID: run.runID, on: mac.id)
+            results["stopRequested"] = receipt.accepted
+            var terminal: DeviceRemoteTerminalReceipt?
+            while terminal == nil && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(120))
+                terminal = try await peer.remoteTaskDetail(id, from: mac.id).confirmedTerminal(for: run.runID)
+            }
+            results["confirmedStopped"] = terminal?.outcome == .cancelled || terminal?.outcome == .interrupted
+            results["otherDraft"] = agent.attachmentOwnerID == owner && drafts.text(for: owner) == "Another draft"
+            await peer.pause()
+            await center.pause()
+            finish(results)
+        } catch { finish(["checks": results, "error": String(describing: error)]) }
+    }
+
+    private func exerciseTruncatedAnswer(_ model: BridgeAppModel, endpoint: URL) async {
+        guard let agent = await readyFixtureWorkbench(model), let drafts = model.macWorkspace?.smokeDraftStore,
+              agent.addProvider(name: "Continuation", endpoint: endpoint.absoluteString,
+                                protocolKind: .openAIChatCompletions, modelID: "draft-stream",
+                                key: "", supportsTools: true, allowsPlainHTTP: true) else {
+            finish(["configured": false]); return
+        }
+        agent.verifyAgentAnswers = false
+        guard agent.send("Write a long answer.", mode: .chat) else { finish(["send": false]); return }
+        let deadline = ContinuousClock.now + .seconds(35)
+        while (agent.isSending || agent.transcriptRuns.first?.state != "completed" || agent.isLoadingHistory),
+              ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(60)) }
+        guard let id = agent.selectedID, let run = agent.transcriptRuns.first else {
+            finish(["firstRound": false]); return
+        }
+        let owner = agent.attachmentOwnerID
+        let messageIDs = agent.messages.filter { $0.role == "user" }.map(\.id)
+        let file = root.appendingPathComponent("unsent.txt")
+        try? "Not sent".write(to: file, atomically: true, encoding: .utf8)
+        let attachment = agent.stageAttachments([file]).first
+        drafts.setText("Unsent follow-up", for: owner)
+        let proof = MacTruncatedAnswerContinuationModel().proof(for: run.id, in: id, workspace: agent)
+        let selected = agent.composerProvider?.model.id
+        let accepted = (try? await agent.continueTruncatedAnswer(runID: run.id, selectedModelID: selected)) == true
+        let duplicate = (try? await agent.continueTruncatedAnswer(runID: run.id, selectedModelID: selected)) == true
+        while (agent.isSending || agent.isLoadingHistory), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(60))
+        }
+        let kept = drafts.text(for: owner) == "Unsent follow-up" && attachment != nil
+            && agent.stagedAttachments.first?.id == attachment?.id
+        await agent.select(nil)
+        await agent.select(id)
+        let answer = agent.messages.filter { $0.role == "assistant" && $0.runID == run.id }.map(\.content).joined()
+        let complete = agent.transcriptRuns.first?.id == run.id && agent.transcriptRuns.first?.state == "completed"
+        finish(["lengthMarker": proof != nil, "started": accepted, "duplicateRejected": !duplicate,
+                "draftAndAttachmentKept": kept, "sameRun": complete, "firstPart": answer.contains("PART_ONE"),
+                "lastPart": answer.contains("PART_TWO"), "noNewUserMessage": !messageIDs.isEmpty &&
+                    messageIDs == agent.messages.filter { $0.role == "user" }.map(\.id),
+                "finished": MacTruncatedAnswerContinuationModel().proof(for: run.id, in: id, workspace: agent) == nil])
     }
 
     private func exerciseGoalComposerParity(_ model: BridgeAppModel, endpoint: URL) async {
@@ -3552,6 +3736,7 @@ final class UnifiedMacSmoke {
         }
     }
 
+    static var permissionDoneFrame: CGRect?
     private func verifyTaskPermissionsSheet(_ model: BridgeAppModel) async {
         guard let agent = await readyFixtureWorkbench(model), let window = visibleWorkbench else {
             finish(["ready": false]); return
@@ -3570,6 +3755,7 @@ final class UnifiedMacSmoke {
             guard let sheet = window.attachedSheet, sheet.sheetParent === window, let content = sheet.contentView else {
                 return false
             }
+            try? await Task.sleep(for: .milliseconds(350))
             capture(content, extension: screenshot)
             let closed = await closeFixtureSheet(sheet, id: "task.permissions.done")
             return closed && agent.windowShowsTask && agent.attachmentOwnerID == owner
@@ -4495,7 +4681,18 @@ final class UnifiedMacSmoke {
         func press(_ identifier: String) async -> Bool {
             let end = ContinuousClock.now + .seconds(2)
             while ContinuousClock.now < end {
-                if let window = model.smokeAgentSettingsSheet,
+                if identifier == MacBalanceDisableButton.identifier {
+                    if let sheet = model.smokeAgentSettingsSheet?.attachedSheet, let content = sheet.contentView,
+                       let button = controlAnchor(in: content, marker: identifier) as? NSButton,
+                       button.window === sheet, button.isEnabled {
+                        button.scrollToVisible(button.bounds)
+                        content.layoutSubtreeIfNeeded()
+                        guard !button.visibleRect.intersection(button.bounds).isEmpty else { return false }
+                        button.performClick(nil)
+                        try? await Task.sleep(for: .milliseconds(250))
+                        return true
+                    }
+                } else if let window = model.smokeAgentSettingsSheet,
                    clickFixtureButton(in: window.attachedSheet ?? window, ids: [identifier], frame: Self.balanceFrames[identifier]) {
                     try? await Task.sleep(for: .milliseconds(250))
                     return true
@@ -4522,7 +4719,15 @@ final class UnifiedMacSmoke {
         }
         let reloaded = ProviderBalanceStore(defaults: preferences, read: { _ in throw BalanceIssue.credentials })
         checks["localPreferencesOnly"] = reloaded.method(profile) == .deepSeek && reloaded.hidden && reloaded.entries.isEmpty
-        checks["disabledFromDetail"] = await press("providers.balance.disable") && store.entries.isEmpty && store.method(profile) == nil
+        try? await Task.sleep(for: .milliseconds(300))
+        let disabled = await press("providers.balance.disable")
+        try? await Task.sleep(for: .milliseconds(300))
+        checks["clickedDisable"] = disabled
+        checks["queryStopped"] = store.method(profile) == nil
+        checks["amountCleared"] = store.entries[id] == nil
+        if let content = model.smokeAgentSettingsSheet?.attachedSheet?.contentView {
+            capture(content, extension: "disable-result.png")
+        }
         checks["done"] = await press("usage.balanceDone")
         _ = agent.removeProvider(id: other.id)
         model.closeSettingsWindow()
@@ -4546,6 +4751,29 @@ final class UnifiedMacSmoke {
         }
         store.set(.deepSeek, for: profile)
         await store.refresh(profile)
+        if let selected = agent.composerProvider, selected.profile.id == id {
+            let modelID = selected.model.id
+            checks["composerSelection"] = agent.selectComposerModel(modelID)
+                && ComposerModelUsage.shortcuts(eligible: [modelID], defaults: preferences) == [modelID]
+        } else {
+            checks["composerSelection"] = false
+        }
+        try? await Task.sleep(for: .milliseconds(350))
+        let openedBalance = clickWorkbenchButton(ids: ["composer.balance"], frame: Self.balanceFrames["composer.balance"], screenshot: "composer-balance.png")
+        checks["composerBalance"] = openedBalance
+        if openedBalance {
+            try? await Task.sleep(for: .milliseconds(320))
+            let original = store.hidden
+            let popover = NSApp.windows.first { window in
+                guard window.isVisible, let view = window.contentView else { return false }
+                return accessibilityElement(view, id: "composer.balance.mask") != nil
+                    || (window !== visibleWorkbench && window.className.contains("Popover"))
+            }
+            checks["composerMask"] = clickFixtureButton(in: popover, ids: ["composer.balance.mask"],
+                frame: Self.balanceFrames["composer.balance.mask"], screenshot: "composer-balance-details.png") && original != store.hidden
+            store.hidden = original
+            checks["composerClose"] = clickFixtureButton(in: popover, ids: ["composer.balance.close"], frame: Self.balanceFrames["composer.balance.close"])
+        }
         if let next = change("synthetic-wait", endpoint: address) {
             checks["changedKeyClears"] = store.entries[id] == nil && (try? agent.savedBalanceKey(profile)) == nil
             await store.refresh(next)
@@ -4844,6 +5072,7 @@ final class UnifiedMacSmoke {
     }
 
     func cleanup() {
+        try? FileManager.default.removeItem(at: MacTaskWriteHistory.smokeBase)
         if (CommandLine.arguments.contains("--browser-download-and-restore")
             || CommandLine.arguments.contains("--stage-bridge-agent-upgrade")),
            !CommandLine.arguments.contains("--workbench-reopen"),
@@ -4948,6 +5177,37 @@ final class UnifiedMacSmoke {
         } catch {
             status = "fixtureSetupFailure"
         }
+    }
+
+    private func verifyDraftIsolation() -> Bool {
+        let directory = root.appendingPathComponent("Draft Isolation", isDirectory: true)
+        let a = UUID(), b = UUID(), c = UUID()
+        let attachment = AttachmentRef(kind: .document, displayName: "fixture")
+        let initial = MacWorkspaceDraftStore(directory: directory)
+        initial.setText("good", for: a)
+        initial.setAttachments([attachment], for: a)
+        initial.setText("bad", for: b)
+        initial.flushBeforeClosing()
+        do {
+            let url = directory.appendingPathComponent("drafts.json")
+            guard var object = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any],
+                  var drafts = object["drafts"] as? [String: Any] else { return false }
+            drafts[b.uuidString] = ["text": 42]
+            object["drafts"] = drafts
+            let damaged = try JSONSerialization.data(withJSONObject: object)
+            try damaged.write(to: url, options: .atomic)
+            let store = MacWorkspaceDraftStore(directory: directory)
+            guard store.hasQuarantinedDraft(b), !store.hasQuarantinedDraft(a),
+                  store.text(for: a) == "good", store.text(for: b).isEmpty else { return false }
+            store.setText("new", for: c)
+            store.flushBeforeClosing()
+            let reopened = MacWorkspaceDraftStore(directory: directory)
+            let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            guard let backup = files.first(where: { $0.lastPathComponent.hasPrefix("drafts-recovery-") }),
+                  try Data(contentsOf: backup) == damaged else { return false }
+            return !store.saveFailed && reopened.text(for: c) == "new"
+                && reopened.attachments(for: a) == [attachment] && reopened.text(for: a) == "good"
+        } catch { return false }
     }
 
     private func verifyDraftCapacity() async -> Bool {
@@ -6332,7 +6592,7 @@ final class UnifiedMacSmoke {
     private func closeFixtureSheet(_ sheet: NSWindow, id: String) async -> Bool {
         let parent = sheet.sheetParent
         sheet.makeKey()
-        if let content = sheet.contentView, !pressAccessibilityButton(content, id: id) {
+        if !clickFixtureButton(in: sheet, ids: [id], frame: id == "task.permissions.done" ? Self.permissionDoneFrame : nil) {
             guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
                 windowNumber: sheet.windowNumber, context: nil, characters: "\u{1B}",
                 charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53) else { return false }

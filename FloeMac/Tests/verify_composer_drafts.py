@@ -27,7 +27,7 @@ def main(app, evidence):
         for key in checks:
             assert data.get(key) is True, key
 
-    run("draft-storage", ["legacyAndAttachments", "capacityAndRecovery"])
+    run("draft-storage", ["legacyAndAttachments", "capacityAndRecovery", "corruptEntryIsolation"])
     with ThreadingHTTPServer(("127.0.0.1", 0), StreamingFixture) as server:
         Thread(target=server.serve_forever, daemon=True).start()
         try:

@@ -43,7 +43,7 @@ struct ThreadComposerModelMenu<Trigger: View, ExtraActions: View>: View {
 
     var body: some View {
         Menu {
-            #if canImport(UIKit) && !FLOE_UNIFIED_MAC
+            #if canImport(UIKit) || FLOE_UNIFIED_MAC
             let shortcuts = ComposerModelUsage.shortcuts(eligible: Set(models.map(\.id))).compactMap { id in
                 models.first { $0.id == id }
             }

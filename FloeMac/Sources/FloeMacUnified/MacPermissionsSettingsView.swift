@@ -20,6 +20,9 @@ struct MacTaskPermissionsSheet: View {
                 Button("Done") { dismiss() }
                     .keyboardShortcut(.defaultAction)
                     .accessibilityIdentifier("task.permissions.done")
+                    #if FLOE_MAC_HOST_SMOKE
+                    .background(MacWorkbenchButtonFrameReader { UnifiedMacSmoke.permissionDoneFrame = $0 })
+                    #endif
             }
             .padding(.horizontal, 16)
             .frame(minHeight: FloeTheme.minimumTarget + 4)

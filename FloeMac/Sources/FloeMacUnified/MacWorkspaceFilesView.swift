@@ -147,6 +147,7 @@ struct MacWorkspaceFilesView: View {
     var officeOwner: UUID? = nil
     var officeReply: ((UUID) -> String?)? = nil
     var remembersRoot: Bool = true
+    var recoveryWorkspaceID: UUID? = nil
     var fixedRootBookmark: Data?
     var fixedRootURL: URL? = nil
     var fixedPrivateWorkspace: WorkspaceRecord? = nil
@@ -292,6 +293,11 @@ struct MacWorkspaceFilesView: View {
         .disabled(mutationInProgress)
         .task { await restoreSavedRoot() }
         .task(id: reloadID) { await loadDirectory() }
+        .background(MacEditorRecoveryRegistration(text: editing?.entry.url, office: officeEditing?.entry.url))
+        .onReceive(NotificationCenter.default.publisher(for: MacProjectRecoveryStore.didChangeNotification)
+            .receive(on: RunLoop.main)) { _ in
+                if !hasPendingChanges { reloadID = UUID() }
+            }
         .onChange(of: hasPendingChanges, initial: true) { _, pending in onPendingChanges?(pending) }
         #if FLOE_MAC_HOST_SMOKE
         .onReceive(NotificationCenter.default.publisher(for: Self.syncEditorRequest)) { notification in
@@ -506,6 +512,11 @@ struct MacWorkspaceFilesView: View {
                         .help(t("更换文件夹…", "Change Folder…"))
                         .accessibilityIdentifier("workspace.files.changeFolder")
                         .disabled(hasPendingChanges)
+                    }
+                    if let recoveryWorkspaceID, let root, rootIsFixed {
+                        MacProjectVersionsButton(id: recoveryWorkspaceID, root: root)
+                            .id(root)
+                            .disabled(hasPendingChanges)
                     }
                     if canInsertInDraft {
                         Button { chooseFiles() } label: { Image(systemName: "doc.badge.plus") }
@@ -3569,5 +3580,24 @@ private struct MacWorkspaceOfficeEditorBody: View {
 
     private func t(_ chinese: String, _ english: String) -> String {
         locale.language.languageCode?.identifier == "zh" ? chinese : english
+    }
+}
+
+private struct MacEditorRecoveryRegistration: View {
+    let text: URL?
+    let office: URL?
+    @State private var active: Set<URL> = []
+
+    private func replace(_ urls: Set<URL>) {
+        let registry = MacWorkspaceEditorRegistry.shared
+        for file in active.subtracting(urls) { registry.didClose(file) }
+        for file in urls.subtracting(active) { registry.didOpen(file) }
+        active = urls
+    }
+
+    var body: some View {
+        Color.clear.allowsHitTesting(false)
+            .onChange(of: Set([text, office].compactMap { $0 }), initial: true) { _, next in replace(next) }
+            .onDisappear { replace([]) }
     }
 }

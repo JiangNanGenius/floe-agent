@@ -89,6 +89,7 @@ public enum FloeMacSelfGoalContinuation: Sendable {
 public actor FloeMacSelfRuntime {
     private struct CheckpointCandidate {
         let checkpoint: AgentCheckpoint
+        var answerPrefix: String? = nil
         let admission: FloeMacSelfAdmissionRecord
         let prepared: PreparedRun
         let access: ConversationToolAccess
@@ -425,6 +426,7 @@ public actor FloeMacSelfRuntime {
 
     public func resumeCheckpointSession(
         _ request: FloeMacSelfSessionRequest,
+        continuingAnswer: Bool = false,
         provider: FloeMacSelfProviderBinding,
         explicitModelID: UUID? = nil,
         tools: FloeMacSelfToolBinding? = nil,
@@ -435,7 +437,7 @@ public actor FloeMacSelfRuntime {
             throw FloeMacSelfCoreError.invalidRequest("Invalid checkpoint continuation.")
         }
         return try await startSession(request, provider: provider, tools: tools, auxiliary: auxiliary,
-                                      replacingClaim: nil, resumingCheckpoint: true, explicitModelID: explicitModelID)
+                                      replacingClaim: nil, resumingCheckpoint: true, continuingAnswer: continuingAnswer, explicitModelID: explicitModelID)
     }
 
     private func startSession(
@@ -445,6 +447,7 @@ public actor FloeMacSelfRuntime {
         auxiliary: FloeMacSelfAuxiliaryRoutes,
         replacingClaim: UUID?,
         resumingCheckpoint: Bool = false,
+        continuingAnswer: Bool = false,
         explicitModelID: UUID? = nil
     ) async throws -> FloeMacSelfSessionHandle {
         guard !shuttingDown, !closed, !authorityCompromised else {
@@ -564,14 +567,14 @@ public actor FloeMacSelfRuntime {
         let recovery: CheckpointCandidate?
         if resumingCheckpoint {
             guard let candidate = try await checkpointCandidate(runID: runID, conversationID: resolvedConversationID,
-                                                                goalID: expectedGoalBinding?.id, allowWaitingForAnswer: false),
+                                                                goalID: expectedGoalBinding?.id, allowWaitingForAnswer: false, continuingAnswer: continuingAnswer),
                   candidate.checkpoint.conversationMode == request.mode,
                   effectiveChatFastMode == (candidate.access == .chat),
                   candidate.prepared.run.goal.utf8.elementsEqual(canonicalGoal.utf8),
                   (candidate.prepared.run.providerID == resolvedProvider.provider.id
                     && candidate.prepared.run.modelID == resolvedProvider.model.id)
                     || (explicitModelID == resolvedProvider.model.id
-                        && ["failed", "interrupted", "checkpointed"].contains(candidate.prepared.run.state)),
+                        && (candidate.answerPrefix != nil || ["failed", "interrupted", "checkpointed"].contains(candidate.prepared.run.state))),
                   candidate.prepared.workspace.id == (resolvedTools.boundary?.workspaceID ?? request.workspaceID),
                   candidate.workspaceRootIdentity == nil
                     || candidate.workspaceRootIdentity == FloeMacSelfWorkspaceLease.recoveryIdentity(for: resolvedTools.boundary?.workspaceRootURL) else {
@@ -601,7 +604,8 @@ public actor FloeMacSelfRuntime {
             let admitted: FloeMacSelfAdmissionRecord
             if let recovery {
                 admitted = try await admissions.admitCheckpointResume(previous: recovery.admission,
-                                                                       runState: recovery.prepared.run.state, owner: owner)
+                                                                       runState: recovery.prepared.run.state, owner: owner,
+                                                                       continuingAnswer: recovery.answerPrefix != nil)
             } else {
                 admitted = try await admissions.admit(conversationID: resolvedConversationID, runID: runID, owner: owner)
             }
@@ -1187,6 +1191,13 @@ public actor FloeMacSelfRuntime {
             }
             // Compare the exact durable snapshot first. Only the in-memory
             // dispatch copy sheds the old activation's approval grants.
+            if let prefix = recovery?.answerPrefix, let original = resume {
+                let checkpoint = ConversationRunService.answerContinuationCheckpoint(
+                    from: original.0, fallbackMessages: [], run: prepared.run,
+                    conversationMode: request.mode, truncatedPrefix: prefix,
+                    rebinding: rebinding ? (resolvedProvider.provider, resolvedProvider.model) : nil)
+                resume = (checkpoint, original.1)
+            }
             resume?.0.approvals = []
             let identity = FloeMacSelfSessionIdentity(
                 owner: owner,
@@ -3094,6 +3105,11 @@ public actor FloeMacSelfRuntime {
         return try await stores.runs.recentEvents(runID: runID, limit: min(500, max(1, limit)))
     }
 
+    public func answerContinuationAccess(runID: UUID, conversationID: UUID) async throws -> ConversationToolAccess? {
+        try await checkpointCandidate(runID: runID, conversationID: conversationID,
+                                      allowWaitingForAnswer: false, continuingAnswer: true)?.access
+    }
+
     public func continuation(after runID: UUID, in conversationID: UUID) async throws -> FloeMacSelfContinuation? {
         let stores = try requireStores()
         guard let run = try await stores.runs.recentRuns(conversationID: conversationID, limit: 1).first,
@@ -3133,7 +3149,7 @@ public actor FloeMacSelfRuntime {
     /// Restore known provider or user waits, or a confirmed recoverable
     /// checkpoint. Dispatch without durable evidence requires separate review.
     private func checkpointCandidate(runID: UUID, conversationID: UUID, goalID: UUID? = nil,
-                                     allowWaitingForAnswer: Bool) async throws -> CheckpointCandidate? {
+                                     allowWaitingForAnswer: Bool, continuingAnswer: Bool = false) async throws -> CheckpointCandidate? {
         let stores = try requireStores()
         guard sessions[runID] == nil,
               let conversation = try await stores.conversations.conversation(id: conversationID),
@@ -3148,7 +3164,19 @@ public actor FloeMacSelfRuntime {
             && (admission.phase == .settledConfirmed || interruptedResume)
         let cold = admission.permitsColdRecovery(runState: run.state, owner: owner)
         let lostQuestionWait = cold && run.state == "waitingUserQuestion"
-        guard confirmed || cold,
+        // A completed run is never a cold recovery. Only an explicit user
+        // action with the latest durable length-limit marker may reopen it.
+        var prefix: String?
+        if continuingAnswer {
+            guard run.state == "completed", admission.phase == .settledConfirmed,
+                  let proof = ConversationRunService.truncatedAnswerContinuation(
+                    run: run, events: try await stores.runs.recentEvents(runID: runID, limit: 100)),
+                  let id = proof.finalMessageID,
+                  let answer = try await stores.conversations.message(id: id, conversationID: conversationID),
+                  answer.runID == runID, answer.role == "assistant", !answer.content.isEmpty else { return nil }
+            prefix = answer.content
+        }
+        guard confirmed || cold || prefix != nil,
               let checkpoint = try await stores.checkpoints.load(runID: runID),
               checkpoint.runID == runID, checkpoint.conversationID == conversationID,
               !checkpoint.hasUnknownToolOutcome,
@@ -3174,6 +3202,7 @@ public actor FloeMacSelfRuntime {
                   !$0.state.isTerminal || $0.state == .interrupted
               }) else { return nil }
         let outstanding = checkpoint.pendingToolCalls.filter { !committed.contains($0.id) }
+        if continuingAnswer && !outstanding.isEmpty { return nil }
         if cold, run.state == "streamingModel" {
             guard case .preparing = checkpoint.state, outstanding.isEmpty,
                   let envelope = checkpoint.providerDispatchEnvelope, checkpoint.providerDispatchRequest != nil,
@@ -3219,7 +3248,7 @@ public actor FloeMacSelfRuntime {
                   attachment.conversationID == conversationID, attachment.messageID == message.id else { return nil }
             attachments.append(attachment)
         }
-        return CheckpointCandidate(checkpoint: checkpoint, admission: admission,
+        return CheckpointCandidate(checkpoint: checkpoint, answerPrefix: prefix, admission: admission,
             prepared: PreparedRun(conversation: conversation, workspace: workspace, run: run, userMessage: message,
                                   attachments: attachments, createdConversation: false), access: access,
             workspaceRootIdentity: frozenOwner.workspaceRootIdentity)

@@ -242,6 +242,10 @@ final class UnifiedMacWorkspace: NSObject, NSWindowDelegate, ObservableObject {
                         return try await workspace.restoreDeviceAttachment(owner, item: item, data: bytes)
                     }),
                     requiresAttachmentConsent: true,
+                    remoteControlHost: .init({ [weak workspace] peer, request in
+                        guard let workspace else { throw DeviceHistorySyncError.unavailable }
+                        return try await workspace.handleRemoteControl(peer: peer, request: request)
+                    }),
                     didImport: { [weak workspace] id in
                         await workspace?.refreshReceivedDeviceHistory(id)
                     }

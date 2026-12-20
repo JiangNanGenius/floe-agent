@@ -509,7 +509,13 @@ struct MacWorkspaceRootView: View {
             reader = nil
         }
         return VStack(spacing: 0) {
-            inspectorHeader(title)
+            inspectorHeader(title) {
+                if content == .changes, let owner = workspace.selectedConversationWorkspace,
+                   workspace.selectedID == id, !workspace.isLoadingHistory {
+                    MacTurnRecoveryButton(workspace: workspace, owner: owner, conversation: id)
+                        .id(id)
+                }
+            }
             if workspace.selectedID == id, !workspace.isLoadingHistory {
                 if content == .progress, let output = workspace.liveShellOutput(for: id).last {
                     MacLiveShellOutput(output: output, stop: workspace.stop)
@@ -589,6 +595,7 @@ struct MacWorkspaceRootView: View {
                 return reply.content
             },
             remembersRoot: remembersFileRoot && showsSpaceFiles,
+            recoveryWorkspaceID: rootID,
             fixedRootBookmark: displayedFileRootBookmark,
             fixedRootURL: spaceFilesFixedURL,
             fixedPrivateWorkspace: displayedFileRoot?.kind == .privateTask ? displayedFileRoot : nil,
@@ -1388,6 +1395,12 @@ struct MacWorkspaceRootView: View {
                     } else if draftStore.hasArchiveError {
                         let language = Locale.preferredLanguages.first ?? "en"
                         ErrorEventView(message: language.hasPrefix("zh") ? "草稿保存失败。" : "The draft could not be saved.")
+                            .padding(.horizontal)
+                    }
+                    if draftStore.hasQuarantinedDraft(draftOwner) {
+                        ErrorEventView(message: MacComposerInputText.t(
+                            "这条草稿损坏，原文件已另存。你可以继续编辑新草稿。",
+                            "This draft was damaged. A backup was saved. You can continue with a new draft."))
                             .padding(.horizontal)
                     }
                     HostAgentWorkspaceView(workspace: workspace, workspaceDraft: draftStore.editor(for: draftOwner),

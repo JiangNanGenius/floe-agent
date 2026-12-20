@@ -341,7 +341,11 @@ final class HostAgentWorkspace: ObservableObject {
         var awaitingModel = false
         var waitingForQuestion = false
         var reviewingCalls = Set<String>()
-        var approval: HostAgentApproval?
+        var approvalToken = UUID()
+        var remoteOperations: Set<UUID> = []
+        var approval: HostAgentApproval? {
+            didSet { if oldValue != approval { approvalToken = UUID() } }
+        }
         /// Live question card projected from the durable question center.
         var question: HostAgentQuestion?
         var stopping = false
@@ -362,6 +366,20 @@ final class HostAgentWorkspace: ObservableObject {
     @Published private(set) var isPreparing = false
     @Published private(set) var isTerminating = false
     @Published private var liveRuns: [UUID: LiveRun] = [:]
+    #if FLOE_UNIFIED_MAC
+    private var remoteRevision: UInt64 = 0
+    private struct RemoteTerminal {
+        let receipt: FloeMacSelfTerminalReceipt
+        let startedAt: Date
+        let finishedAt: Date
+        var projection: DeviceRemoteTerminalReceipt {
+            .init(runID: receipt.runID, conversationID: receipt.conversationID,
+                  outcome: .init(rawValue: receipt.outcome.rawValue) ?? .unknown,
+                  confirmed: receipt.confirmed, finishedAt: finishedAt)
+        }
+    }
+    private var remoteTerminals: [UUID: RemoteTerminal] = [:]
+    #endif
     #if !FLOE_UNIFIED_MAC
     private var newDraftRunID: UUID?
     #else
@@ -1240,6 +1258,7 @@ final class HostAgentWorkspace: ObservableObject {
               taskModelChoices.contains(where: { $0.model.id == id && $0.canSelectAsPrimary }) else { return false }
         taskModelID = id
         preferences.set(id.uuidString, forKey: modelSelectionKey)
+        ComposerModelUsage.record(id, defaults: preferences)
         return true
     }
 
@@ -2131,7 +2150,11 @@ final class HostAgentWorkspace: ObservableObject {
             #if FLOE_MAC_HOST_SMOKE
             traceNavigation()
             #endif
-            readingCache.prewarm(messages.suffix(12).compactMap { $0.role == "assistant" ? $0.content : nil })
+            // The live tail already renders from its stream. Avoid competing
+            // with editor restoration for speculative formatting of older rows.
+            if currentHandle == nil {
+                readingCache.prewarm(messages.suffix(12).compactMap { $0.role == "assistant" ? $0.content : nil })
+            }
             if let anchor = readingPosition(in: id), !messages.contains(where: { $0.id == anchor }),
                let window = try? await runtime.conversationMessageWindow(conversationID: id, around: anchor) {
                 try fence.guardCurrent()
@@ -2161,9 +2184,9 @@ final class HostAgentWorkspace: ObservableObject {
                 try fence.guardCurrent()
             }
             // Publish the read-only bindings together, after the last suspension.
-            selectedConversationWorkspace = owner
-            selectedTaskPolicy = policy
-            chatReasoning = reasoning
+            if selectedConversationWorkspace != owner { selectedConversationWorkspace = owner }
+            if selectedTaskPolicy != policy { selectedTaskPolicy = policy }
+            if chatReasoning != reasoning { chatReasoning = reasoning }
             applyComposerRun(run)
             applyPlanning(restored)
             // An attached live session already owns its continuation. Opening
@@ -2224,30 +2247,34 @@ final class HostAgentWorkspace: ObservableObject {
         historySelection = selection
         #if FLOE_UNIFIED_MAC
         sourceLibrary?.prioritizeInteraction()
-        selectedTaskPolicy = nil
-        draftApprovalMode = nil
-        chatReasoning = .fast
+        if selectedTaskPolicy != nil { selectedTaskPolicy = nil }
+        if draftApprovalMode != nil { draftApprovalMode = nil }
+        if chatReasoning != .fast { chatReasoning = .fast }
         #endif
         isLoadingHistory = id != nil
-        isLoadingEarlierMessages = false
-        historyLoadFailed = false
+        if isLoadingEarlierMessages { isLoadingEarlierMessages = false }
+        if historyLoadFailed { historyLoadFailed = false }
         #if FLOE_UNIFIED_MAC
         transcriptPager.reset()
         #else
         applyHistory(.init(messages: [], earlierCursor: nil, hasEarlier: false))
         #endif
         selectedID = id
-        selectedConversationWorkspace = nil
+        if selectedConversationWorkspace != nil { selectedConversationWorkspace = nil }
         #if FLOE_UNIFIED_MAC
         applyComposerRun(nil)
-        settledQuestions.removeAll()
-        showsModelSettingsForFailure = false
-        let liveIDs = Set(liveRuns.values.compactMap { $0.handle?.identity.runID })
-        runToolActivity = runToolActivity.filter { liveIDs.contains($0.key) }
+        if !settledQuestions.isEmpty { settledQuestions.removeAll() }
+        if showsModelSettingsForFailure { showsModelSettingsForFailure = false }
+        if !runToolActivity.isEmpty {
+            let liveIDs = Set(liveRuns.values.compactMap { $0.handle?.identity.runID })
+            if !runToolActivity.keys.allSatisfy(liveIDs.contains) {
+                runToolActivity = runToolActivity.filter { liveIDs.contains($0.key) }
+            }
+        }
         #endif
-        plan = nil
-        goal = nil
-        notice = nil
+        if plan != nil { plan = nil }
+        if goal != nil { goal = nil }
+        if notice != nil { notice = nil }
         restoreStagedAttachments(for: id)
         return selection
     }
@@ -2279,6 +2306,9 @@ final class HostAgentWorkspace: ObservableObject {
         try await headers
         try fence.guardCurrent()
         let focusedRunID = runID ?? transcriptPager.runs.first?.id
+        // Event I/O is independent of the older steer lookup and header
+        // hydration. Both paths still publish through the same selection fence.
+        async let events: Void = loadFocusedEvents(focusedRunID, store: stores.runs, fence: fence)
         if let focusedRunID, let cursor = transcriptPager.earlierMessageCursor,
            let store = stores.conversations as? SQLiteConversationStore {
             let steers = try? await store.consumedSteers(conversationID: id, runID: focusedRunID, before: cursor)
@@ -2286,9 +2316,14 @@ final class HostAgentWorkspace: ObservableObject {
             if let steers, !steers.isEmpty { transcriptPager.mergeSearchWindow(steers) }
         }
         try await hydrateTranscriptRuns(for: id, store: stores.runs, fence: fence)
-        if let runID = focusedRunID {
-            try await transcriptPager.loadLatestEvents(runID: runID, store: stores.runs, fence: fence)
-        }
+        try await events
+        try fence.guardCurrent()
+    }
+
+    private func loadFocusedEvents(_ id: UUID?, store: any RunStore, fence: ThreadHistoryPager.Fence) async throws {
+        guard let id else { return }
+        try fence.guardCurrent()
+        try await transcriptPager.loadLatestEvents(runID: id, store: store, fence: fence)
     }
 
     private func hydrateTranscriptRuns(for id: UUID, store: any RunStore, fence: ThreadHistoryPager.Fence) async throws {
@@ -2645,6 +2680,7 @@ final class HostAgentWorkspace: ObservableObject {
 
     private func restoreStagedAttachments(for conversationID: UUID?) {
         guard let references = loadAttachmentDraft?(attachmentDraftKey(for: conversationID)) else { return }
+        if references.isEmpty && stagedAttachments.isEmpty { return }
         stagedAttachments = references.prefix(Self.maximumStagedAttachmentCount).compactMap { draftAttachment($0, id: $0.id) }
         if stagedAttachments.count != references.count {
             notice = String(localized: "mac.workspace.attachmentUnavailable")
@@ -3399,7 +3435,7 @@ final class HostAgentWorkspace: ObservableObject {
                             provider: FloeMacSelfProviderBinding,
                             workspaceID: UUID? = nil, mode: HostAgentMode = .chat, criterion: String = "",
                             acceptedPlan: PlanConfirmationSnapshot? = nil, resumingGoal: Bool = false,
-                            continuingFromHistory: Bool = false, checkpointRunID: UUID? = nil, resumeModelID: UUID? = nil,
+                            continuingFromHistory: Bool = false, checkpointRunID: UUID? = nil, resumeModelID: UUID? = nil, continuingAnswer: Bool = false,
                             queued: PendingUserInput? = nil, queuedGoal: ConversationGoal? = nil,
                             automaticGoal: (predecessor: UUID, goal: ConversationGoal)? = nil,
                             queuedAttachments: [HostAgentAttachmentDraft] = [],
@@ -3733,7 +3769,7 @@ final class HostAgentWorkspace: ObservableObject {
                     handle = try await runtime.resumeGoalSession(request, provider: provider, tools: tools,
                                                                  auxiliary: auxRoutes, restoringCheckpoint: checkpointRunID != nil)
                 } else if checkpointRunID != nil {
-                    handle = try await runtime.resumeCheckpointSession(request, provider: provider, explicitModelID: resumeModelID, tools: tools, auxiliary: auxRoutes)
+                    handle = try await runtime.resumeCheckpointSession(request, continuingAnswer: continuingAnswer, provider: provider, explicitModelID: resumeModelID, tools: tools, auxiliary: auxRoutes)
                 } else {
                     handle = try await runtime.startSession(request, provider: provider, tools: tools, auxiliary: auxRoutes)
                 }
@@ -3858,6 +3894,13 @@ final class HostAgentWorkspace: ObservableObject {
                     voiceAnswer = try? await runtime.voiceFinalAnswer(terminal)
                 }
                 #if FLOE_UNIFIED_MAC
+                if let terminal, terminal.runID == handle.identity.runID, terminal.conversationID == taskID {
+                    if remoteTerminals.count >= 512, let oldest = remoteTerminals.min(by: {
+                        $0.value.finishedAt < $1.value.finishedAt
+                    }) { remoteTerminals[oldest.key] = nil }
+                    remoteTerminals[taskID] = .init(receipt: terminal, startedAt: liveRuns[taskID]?.startedAt ?? Date(),
+                                                     finishedAt: terminal.durableEndedAt ?? Date())
+                }
                 endTaskBrowserRun?(handle.identity.runID)
                 if let scheduled {
                     await taskSchedules.finishRun(scheduled.occurrence, terminal: terminal, store: scheduled.store)
@@ -4502,12 +4545,19 @@ final class HostAgentWorkspace: ObservableObject {
         return workbenchConnectors?.binding(for: approval.toolName) == captured
     }
 
+    @discardableResult
     func resolveApproval(_ approval: HostAgentApproval, allow: Bool, remember scope: FloeMacFileGrantScope?,
-                         rememberScopedTool: MacScopedApprovalScope?) async {
+                         rememberScopedTool: MacScopedApprovalScope?, fromRemoteTask: Bool = false) async -> Bool {
+        if scope != nil || rememberScopedTool != nil {
+            let choices = approvalChoices(for: approval)
+            guard allow, scope == nil || rememberScopedTool == nil,
+                  scope.map(choices.files.contains) ?? true,
+                  rememberScopedTool.map(choices.tools.contains) ?? true else { return false }
+        }
         let run = liveRuns[approval.conversationID]
         let binding = run?.approvalContext?.connectorBindings[approval.toolName]
         let canRemember = canRememberScopedTool(approval)
-        await resolveApproval(approval, allow: allow, remember: scope) { [weak self] in
+        return await resolveApproval(approval, allow: allow, remember: scope, fromRemoteTask: fromRemoteTask) { [weak self] in
             guard allow, canRemember, let rememberScopedTool, let binding, let self,
                   workbenchConnectors?.binding(for: approval.toolName) == binding else { return }
             do {
@@ -4519,13 +4569,18 @@ final class HostAgentWorkspace: ObservableObject {
     }
     #endif
 
+    @discardableResult
     private func resolveApproval(_ approval: HostAgentApproval, allow: Bool, remember scope: FloeMacFileGrantScope?,
-                                 onAccepted: (() async -> Void)?) async {
-        guard isSending, !isStopping, !isResolvingApproval, !isTerminating,
-              pendingApproval == approval, let handle = activeRun,
-              handle.identity.runID == approval.runID, !allow || approval.canAllow,
-              let release = admit() else { return }
+                                 fromRemoteTask: Bool = false, onAccepted: (() async -> Void)?) async -> Bool {
         let taskID = approval.conversationID
+        // Local cards are valid only in the visible conversation. A trusted
+        // remote command is bound to its own run without selecting its window.
+        guard fromRemoteTask || visibleTaskID == taskID,
+              let run = liveRuns[taskID], !run.stopping, !run.resolvingApproval, !isTerminating,
+              run.approval == approval, let handle = run.handle,
+              handle.identity.conversationID == taskID, handle.identity.runID == approval.runID,
+              handle.identity.workspaceID == approval.workspaceID, !allow || approval.canAllow,
+              let release = admit() else { return false }
         liveRuns[taskID]?.resolvingApproval = true
         defer {
             if liveRuns[taskID]?.handle?.identity == handle.identity { liveRuns[taskID]?.resolvingApproval = false }
@@ -4554,12 +4609,13 @@ final class HostAgentWorkspace: ObservableObject {
         }
         #endif
         if result == .accepted { await onAccepted?() }
-        guard liveRuns[taskID]?.handle?.identity == handle.identity else { return }
+        guard liveRuns[taskID]?.handle?.identity == handle.identity else { return result == .accepted }
         if result == .accepted, liveRuns[taskID]?.approval == approval { liveRuns[taskID]?.approval = nil }
         await updateLiveRun(handle)
         if result != .accepted, selectedID == taskID, liveRuns[taskID]?.approval == approval {
             notice = String(localized: "mac.agent.approvalFailed")
         }
+        return result == .accepted
     }
 
     #if FLOE_UNIFIED_MAC
@@ -4602,7 +4658,7 @@ final class HostAgentWorkspace: ObservableObject {
                 let pending = rows.filter {
                     $0.status.isPending && HostAgentMode(rawValue: $0.executionMode) != nil
                 }
-                if !pending.isEmpty || queuedInputs[id]?.isEmpty != true {
+                if queuedInputs[id] != pending {
                     queuedInputs[id] = pending
                 }
                 queueRefreshes[id] = nil
@@ -5095,13 +5151,11 @@ final class HostAgentWorkspace: ObservableObject {
 
     #if FLOE_UNIFIED_MAC
     private func applyComposerRun(_ run: RunRecord?) {
-        historyContinuation = nil
-        taskModelID = explicitModelID ?? run?.modelID
-        if let run, ["failed", "blocked", "interrupted"].contains(run.state) {
-            failedRunID = run.id
-        } else {
-            failedRunID = nil
-        }
+        if historyContinuation != nil { historyContinuation = nil }
+        let model = explicitModelID ?? run?.modelID
+        if taskModelID != model { taskModelID = model }
+        let failure = run.flatMap { ["failed", "blocked", "interrupted"].contains($0.state) ? $0.id : nil }
+        if failedRunID != failure { failedRunID = failure }
     }
 
     private func updateToolActivity(_ event: ToolLifecycleEvent, runID: UUID) {
@@ -5894,6 +5948,77 @@ final class HostAgentWorkspace: ObservableObject {
     }
 
     #if FLOE_UNIFIED_MAC
+    func verifyCrossTaskApproval(project: WorkspaceRecord, folder: URL,
+                                 peer: DeviceHistorySyncCenter? = nil, peerID: String = "") async -> [String: Bool] {
+        guard vault == nil, !isSending, let runtime else { return ["fixture": false] }
+        await select(nil)
+        guard await setApprovalMode(.ask, asDefault: true) else { return ["policy": false] }
+        var cards: [HostAgentApproval] = []
+        for filename in ["remote.txt", "visible.txt"] {
+            await select(nil)
+            guard let provider = smokeProvider(.createFile(filename)),
+                  beginSend("Create " + filename, runtime: runtime, provider: provider,
+                            workspaceID: project.id, mode: .agent) else { return ["start": false] }
+            let until = ContinuousClock.now + .seconds(8)
+            while pendingApproval == nil && isSending && ContinuousClock.now < until {
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+            guard let card = pendingApproval, card.path == filename else { return ["card": false] }
+            cards.append(card)
+        }
+        let a = cards[0], b = cards[1]
+        let local = await resolveApproval(a, allow: true, remember: nil, rememberScopedTool: nil)
+        let invalid = await resolveApproval(a, allow: true, remember: nil, rememberScopedTool: .toolSession, fromRemoteTask: true)
+        guard case .taskDetail(let detail)? = try? await runRemoteControl(.taskDetail(conversationID: a.conversationID)),
+              let token = detail.pendingApproval?.callID else { return ["detail": false] }
+        let stale = try? await runRemoteControl(.resolveApproval(operationID: UUID(), conversationID: a.conversationID,
+            runID: a.runID, callID: UUID().uuidString, decision: .allow()))
+        let command = DeviceRemoteControlRequest.resolveApproval(operationID: UUID(), conversationID: a.conversationID,
+            runID: a.runID, callID: token, decision: .allow())
+        let untrusted = try? await handleRemoteControl(peer: "unpaired-fixture", request: command)
+        let approved: Bool
+        let duplicate: Bool
+        if let peer {
+            do {
+                let page = try await peer.remoteTaskPage(from: peerID)
+                guard page.tasks.contains(where: { $0.id == a.conversationID && $0.hasPendingApproval }),
+                      page.tasks.contains(where: { $0.id == b.conversationID && $0.hasPendingApproval })
+                else { return ["pairedList": false] }
+                let remote = try await peer.remoteTaskDetail(a.conversationID, from: peerID)
+                guard let approval = remote.pendingApproval, approval.callID == token,
+                      approval.argumentsJSON == nil, Set(approval.rememberFileScopes) == [.task, .workspace]
+                else { return ["pairedDetail": false] }
+                let key = UUID()
+                approved = try await peer.resolveRemoteApproval(approval, decision: .allow(rememberFile: .task), operationID: key, on: peerID).accepted
+                duplicate = (try? await peer.resolveRemoteApproval(approval, decision: .allow(rememberFile: .task), operationID: key, on: peerID))?.accepted == true
+            } catch {
+                smokeRunDiagnostics.append(String(describing: error))
+                return ["pairedControl": false]
+            }
+        } else {
+            guard case .approval(let receipt)? = try? await runRemoteControl(command) else { return ["execute": false] }
+            approved = receipt.accepted
+            duplicate = (try? await runRemoteControl(command)) != nil
+        }
+        let accepted = approved && stale == nil && untrusted == nil
+        let current = pendingApproval == b && selectedID == b.conversationID
+        await resolveApproval(b, allow: false)
+        let until = ContinuousClock.now + .seconds(8)
+        while !liveRuns.isEmpty && ContinuousClock.now < until { try? await Task.sleep(for: .milliseconds(30)) }
+        let written = try? String(contentsOf: folder.appendingPathComponent("remote.txt"), encoding: .utf8)
+        let ledger = try? MacTaskWriteHistory.open(root: folder, id: project.id)
+        let entry = try? ledger?.loadJournal(conversationID: a.conversationID, runID: a.runID)?.records.last
+        let linked = entry?.path == "remote.txt" && entry?.callID == a.callID && entry?.operation == .create
+        let recorded = try? await runtime.approvalGrantStore().list(workspaceID: project.id)
+        let exactGrant = recorded?.count == 1 && recorded?.first?.conversationID == a.conversationID
+            && recorded?.first?.path == "remote.txt" && recorded?.first?.toolName == a.toolName
+        return ["linkedToTurn": linked, "rememberedTaskOnly": peer == nil || exactGrant, "staleLocalRejected": !local, "invalidGrantRejected": !invalid,
+                "remoteOnlyOnce": accepted && !duplicate, "selectionUnchanged": current,
+                "remoteOutput": written == "Synthetic workspace output.",
+                "localDenied": !FileManager.default.fileExists(atPath: folder.appendingPathComponent("visible.txt").path),
+                "settled": liveRuns.isEmpty]
+    }
+
     func verifyAgentApprovalSmoke(project: WorkspaceRecord, checkingFile root: URL,
                                   approveOnScreen: (Bool) -> Bool) async -> (allowed: Bool, denied: Bool) {
         guard vault == nil, let runtime, !isSending else { return (false, false) }
@@ -6115,6 +6240,19 @@ final class HostAgentWorkspace: ObservableObject {
                           try Data(contentsOf: backup) == original,
                           (try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber)?
                             .intValue == 0o640 else { return false }
+                    if CommandLine.arguments.contains("--edit-recovery-only") {
+                        let ledger = try MacTaskWriteHistory.open(root: folder, id: project.id)
+                        let plan = try ledger.makeUndoPlan(.turn(runID: approval.runID, conversationID: approval.conversationID))
+                        guard plan.readyItems.map(\.path) == [name] else {
+                            smokeRunDiagnostics.append("No verified write for the approved run")
+                            return false
+                        }
+                        let outcome = try ledger.executeUndoPlan(plan)
+                        guard outcome.restoredCount == 1, try Data(contentsOf: url) == original else {
+                            smokeRunDiagnostics.append(contentsOf: outcome.outcomes.map(\.summaryLine))
+                            return false
+                        }
+                    }
                 case "stale":
                     guard actual == changedElsewhere, versions.isEmpty, result?["status"] == "failed",
                           result?["summary"]?.contains("the file changed since it was inspected") == true
@@ -6877,3 +7015,265 @@ extension HostAgentWorkspace {
             : String(localized: "mac.question.restored.note.required")
     }
 }
+
+#if FLOE_UNIFIED_MAC
+extension HostAgentWorkspace {
+    // One set of grant choices for both local and remote cards. Treat the
+    // scope returned by a client as a request, never as authority.
+    struct ApprovalChoices {
+        var files = Set<FloeMacFileGrantScope>()
+        var tools = Set<MacScopedApprovalScope>()
+    }
+
+    func approvalChoices(for card: HostAgentApproval) -> ApprovalChoices {
+        var result = ApprovalChoices()
+        guard card.canAllow else { return result }
+        let project = workspaces.contains { $0.id == card.workspaceID && $0.kind == .project }
+        if let path = card.path, MacAgentWorkspaceTools.canRememberFile(path),
+           FloeMacSelfApprovalGrants.canRemember(toolName: card.toolName) {
+            result.files.insert(.task)
+            if project { result.files.insert(.workspace) }
+        }
+        if canRememberScopedTool(card) {
+            result.tools = [.toolTask, .toolSession]
+            if project { result.tools.insert(.toolProject) }
+        }
+        return result
+    }
+
+    private func remoteSteer(_ text: String, taskID: UUID, runID: UUID, inputID: UUID) async throws -> Bool {
+        guard let run = liveRuns[taskID], let handle = run.handle,
+              handle.identity.conversationID == taskID, handle.identity.runID == runID,
+              run.phase == .running, !run.stopping, !run.steering, !isTerminating,
+              text.utf8.count <= Self.maximumQueuedContentBytes, let release = admit() else { return false }
+        liveRuns[taskID]?.steering = true
+        defer {
+            if liveRuns[taskID]?.handle?.identity == handle.identity { liveRuns[taskID]?.steering = false }
+            release()
+        }
+        // The session owns durable admission and checks this input ID before
+        // accepting it. No access to the selected task's draft or attachments.
+        let mode = run.mode == .goal ? HostAgentMode.agent : run.mode
+        let accepted = try await handle.steer(text: text, inputID: inputID, expectedConversationID: taskID,
+                                              expectedRunID: runID, executionMode: mode.rawValue)
+        if accepted, liveRuns[taskID]?.handle?.identity == handle.identity {
+            liveRuns[taskID]?.lastSteer = text
+        }
+        await refreshQueue(taskID)
+        return accepted
+    }
+}
+#endif
+
+#if FLOE_UNIFIED_MAC
+extension HostAgentWorkspace {
+    private func remoteApproval(_ card: HostAgentApproval, token: UUID) -> DeviceRemoteApproval {
+        let choices = approvalChoices(for: card)
+        let request = card.cardRequest
+        let review = MacNativeCommandPolicy.review(card.toolCall)
+        let command = review?.detail ?? MacTaskActionPreview(card.toolCall)?.detail
+        // Never put raw tool arguments, file backups or credentials on the wire.
+        let preview = command ?? card.text ?? card.path ?? card.toolName
+        let safe = SecretRedactor.redact(preview)
+        let reviewable = card.canAllow && (command == nil || safe == preview)
+            && safe.utf8.count <= DeviceRemoteControlLimits.maximumApprovalTextBytes
+        var files: [DeviceRemoteFileGrantScope] = []
+        var tools: [DeviceRemoteToolGrantScope] = []
+        if reviewable {
+            if choices.files.contains(.task) { files.append(.task) }
+            if choices.files.contains(.workspace) { files.append(.workspace) }
+            if choices.tools.contains(.toolTask) { tools.append(.task) }
+            if choices.tools.contains(.toolProject) { tools.append(.project) }
+            if choices.tools.contains(.toolSession) { tools.append(.session) }
+        }
+        let scope: DeviceRemoteToolScope
+        switch card.toolCall.scope {
+        case .local: scope = .local
+        case .host(let id): scope = .host(id)
+        case .hostPath(let id, let path): scope = .hostPath(hostID: id, path: SecretRedactor.redact(path))
+        }
+        // Use a unique card nonce on the wire. A provider can reuse its tool
+        // call ID even in the same run, so that ID alone is not a safe CAS key.
+        return .init(conversationID: card.conversationID, runID: card.runID, workspaceID: card.workspaceID,
+                     workspaceName: workspaces.first { $0.id == card.workspaceID }.map { SecretRedactor.redact($0.name) },
+                     callID: token.uuidString, toolName: card.toolName, scope: scope,
+                     reason: SecretRedactor.redact(card.reason), actionTitle: review?.risk.title, path: card.path.map { SecretRedactor.redact($0) },
+                     text: safe, riskLabels: request.riskLabels.sorted(), changesState: request.isSideEffecting,
+                     canAllow: reviewable, rememberFileScopes: files, rememberToolScopes: tools, requestedAt: card.requestedAt)
+    }
+
+    private func remoteQuestion(_ card: HostAgentQuestion) -> DeviceRemoteQuestion? {
+        let snapshot = card.snapshot
+        guard !snapshot.isEphemeral, let q = card.currentQuestion else { return nil }
+        let item = DeviceRemoteQuestionItem(questionID: q.questionID, text: SecretRedactor.redact(q.text),
+            answerSensitivity: card.isCredentialQuestion ? .credential : .ordinary,
+            options: q.options.map { .init(id: $0.id, label: SecretRedactor.redact($0.label),
+                                         detail: $0.detail.map { SecretRedactor.redact($0) }) },
+            selectionMode: q.selectionMode == .multiple ? .multiple : .single, allowsFreeText: q.allowsFreeText,
+            waitPolicy: .init(rawValue: q.waitPolicy.rawValue) ?? .required,
+            revision: q.revision, deadlineAt: q.deadlineAt)
+        return .init(requestID: card.requestID, conversationID: card.conversationID, runID: card.runID,
+                     toolCallID: snapshot.toolCallID, waitPolicy: item.waitPolicy,
+                     state: .init(rawValue: snapshot.state.rawValue) ?? .awaitingAnswer, questions: [item],
+                     createdAt: snapshot.createdAt, updatedAt: snapshot.updatedAt)
+    }
+
+    private func remoteList(offset: Int, paged: Bool = false) -> DeviceRemoteControlResponse {
+        let ordinary = conversations.filter { $0.isVisibleInOrdinaryList }
+        let ordered = ordinary.filter { liveRuns[$0.id] != nil } + ordinary.filter { liveRuns[$0.id] == nil }
+        let rows: [DeviceRemoteTaskSummary] = ordered.dropFirst(offset).prefix(DeviceRemoteControlLimits.maximumTasks).map { task in
+            let run = liveRuns[task.id]
+            return .init(conversationID: task.id, title: SecretRedactor.redact(task.title), isRunning: run != nil,
+                         runID: run?.handle?.identity.runID, phase: run?.phase.flatMap { .init(rawValue: $0.rawValue) },
+                         stopping: run?.stopping == true, hasPendingApproval: run?.approval != nil,
+                         hasPendingQuestion: run?.question != nil, updatedAt: task.updatedAt)
+        }
+        if paged {
+            return .taskPage(.init(offset: offset, totalCount: ordered.count,
+                                   hasMore: offset + rows.count < ordered.count, tasks: rows))
+        }
+        return .taskList(rows)
+    }
+
+    private func remoteDetail(_ task: ConversationRecord) async throws -> DeviceRemoteControlResponse {
+        let id = task.id
+        let handle = liveRuns[id]?.handle
+        // Hidden tasks intentionally skip streaming paints. Read the runtime
+        // directly; don't select the task or publish a global UI update.
+        let snapshot = await handle?.snapshot()
+        let last = remoteTerminals[id]
+        var finalAnswer: String?
+        if handle == nil, let last, last.receipt.confirmed, let runtime {
+            // A denied tool or interruption may still have visible assistant
+            // output. Keep the actual terminal outcome and only read rows with
+            // the exact same run from the same ordinary conversation.
+            if last.receipt.outcome == .completed, last.receipt.finalMessageVerified {
+                finalAnswer = try? await runtime.voiceFinalAnswer(last.receipt)
+            } else if let page = try? await runtime.conversationMessagePage(conversationID: id, limit: 12) {
+                finalAnswer = page.messages.last {
+                    $0.runID == last.receipt.runID && $0.role == "assistant" && !$0.content.isEmpty
+                }?.content
+            }
+        }
+        guard remoteTerminals[id]?.receipt.runID == last?.receipt.runID,
+              liveRuns[id]?.handle?.identity == handle?.identity, !isTerminating,
+              conversations.contains(where: { $0.id == id && $0.isVisibleInOrdinaryList })
+        else { throw DeviceHistorySyncError.busy }
+        remoteRevision &+= 1
+        var detail = DeviceRemoteTaskDetail(conversationID: id, title: SecretRedactor.redact(task.title),
+                                            version: remoteRevision, lastTerminal: last?.projection)
+        if let run = liveRuns[id], let handle {
+            let runID = handle.identity.runID
+            let steps = (runToolActivity[runID] ?? []).map {
+                DeviceRemoteToolActivity(id: $0.id, toolName: $0.toolName, state: $0.state)
+            }
+            detail.run = .init(runID: runID, startedAt: run.startedAt,
+                phase: run.stopping ? .cancelling : (run.phase.flatMap { .init(rawValue: $0.rawValue) } ?? .launched),
+                prompt: run.prompt.map { SecretRedactor.redact(String($0.prefix(1024))) },
+                answerText: SecretRedactor.redact(snapshot?.assistantTextTail ?? run.stream.content.answer),
+                awaitingModel: run.awaitingModel, reconnectAttempt: run.reconnectAttempt, stopping: run.stopping,
+                toolActivities: steps)
+            if !run.stopping {
+                if !run.resolvingApproval, let card = run.approval {
+                    detail.pendingApproval = remoteApproval(card, token: run.approvalToken)
+                }
+                detail.pendingQuestion = run.question.flatMap(remoteQuestion)
+            }
+        } else if let last, let finalAnswer {
+            let safe = SecretRedactor.redact(finalAnswer)
+            let tail = String(safe.suffix(65536))
+            detail.run = .init(runID: last.receipt.runID, startedAt: last.startedAt, phase: .ended,
+                               answerText: tail, answerTruncated: tail.utf8.count < safe.utf8.count)
+        }
+        return .taskDetail(try detail.bounded())
+    }
+
+    func handleRemoteControl(peer: String, request: DeviceRemoteControlRequest) async throws -> DeviceRemoteControlResponse {
+        guard deviceHistorySync?.enabled == true, deviceHistorySync?.peers.contains(where: { $0.id == peer && $0.trustsRemoteControl }) == true
+        else { throw DeviceHistorySyncError.notShared }
+        return try await runRemoteControl(request)
+    }
+
+    private func runRemoteControl(_ request: DeviceRemoteControlRequest) async throws -> DeviceRemoteControlResponse {
+        guard isReady, !isTerminating else { throw DeviceHistorySyncError.unavailable }
+        let request = try request.validated()
+        if case .listTasks = request { return remoteList(offset: 0) }
+        if case .listPage(let offset) = request { return remoteList(offset: offset, paged: true) }
+        guard let id = request.conversationID,
+              let task = conversations.first(where: { $0.id == id && $0.isVisibleInOrdinaryList }) else {
+            throw DeviceHistorySyncError.notShared
+        }
+        if case .taskDetail = request { return try await remoteDetail(task) }
+        guard let operation = request.operationID, let run = liveRuns[id], !run.stopping,
+              let handle = run.handle, handle.identity.conversationID == id, let runID = request.runID,
+              handle.identity.runID == runID, run.remoteOperations.count < 4096,
+              !run.remoteOperations.contains(operation) else { throw DeviceHistorySyncError.conflict }
+        // Reserve before the first suspension. A different run always has a
+        // different identity and its own bounded set of operation IDs.
+        liveRuns[id]?.remoteOperations.insert(operation)
+        switch request {
+        case .resolveApproval(_, _, _, let token, let decision):
+            guard !run.resolvingApproval, let card = run.approval, card.runID == runID,
+                  run.approvalToken.uuidString == token else { throw DeviceHistorySyncError.conflict }
+            _ = try decision.validated(for: remoteApproval(card, token: run.approvalToken))
+            let file: FloeMacFileGrantScope? = decision.rememberFileScope.map { $0 == .task ? .task : .workspace }
+            let tool: MacScopedApprovalScope? = decision.rememberToolScope.map {
+                switch $0 { case .task: .toolTask; case .session: .toolSession; case .project: .toolProject }
+            }
+            let accepted = await resolveApproval(card, allow: decision.allow, remember: file,
+                                                 rememberScopedTool: tool, fromRemoteTask: true)
+            return .approval(.init(operationID: operation, accepted: accepted))
+        case .answerQuestion(_, let target, let answer):
+            guard let card = run.question, !card.isCredentialQuestion, card.runID == runID,
+                  let projected = remoteQuestion(card), let question = projected.currentQuestion,
+                  projected.target(for: question) == target else { throw DeviceHistorySyncError.conflict }
+            let value = try question.validated(answer)
+            let result = await handle.resolveQuestion(.init(conversationID: id, runID: runID,
+                requestID: target.requestID, questionID: target.questionID, expectedRevision: target.expectedRevision,
+                answer: .init(selectedOptionIDs: value.selectedOptionIDs, freeText: value.freeText, customText: value.customText)))
+            switch result {
+            case .accepted: return .question(.init(operationID: operation, accepted: true))
+            case .notPending: return .question(.init(operationID: operation, accepted: false, alreadySettled: true))
+            case .rejected: throw DeviceHistorySyncError.conflict
+            }
+        case .cancelQuestion(_, _, _, let requestID):
+            guard let question = run.question, question.requestID == requestID,
+                  question.runID == runID, !question.snapshot.isEphemeral else { throw DeviceHistorySyncError.conflict }
+            let accepted = await handle.cancelQuestion(requestID: requestID)
+            return .question(.init(operationID: operation, accepted: accepted))
+        case .steer(_, _, _, let text):
+            let accepted = try await remoteSteer(text, taskID: id, runID: runID, inputID: operation)
+            return .steer(.init(operationID: operation, accepted: accepted,
+                                queuedInputID: accepted ? operation : nil, promoted: accepted))
+        case .stop:
+            stopTask(id)
+            return .stop(.init(operationID: operation, accepted: true))
+        default: throw DeviceHistorySyncError.invalidResponse
+        }
+    }
+}
+#endif
+
+#if FLOE_UNIFIED_MAC
+extension HostAgentWorkspace: MacTruncatedAnswerHosting {
+    func continueTruncatedAnswer(runID: UUID, selectedModelID: UUID?) async throws -> Bool {
+        guard let id = selectedID, let run = transcriptRuns.first, run.id == runID, run.conversationID == id,
+              !isSending, !isLoadingHistory, !isTerminating, !isAcceptingPlan,
+              !continuingRuns.contains(runID), let runtime, let release = admit() else { return false }
+        continuingRuns.insert(runID)
+        defer { continuingRuns.remove(runID); release() }
+        let selection = historySelection
+        guard let access = try await runtime.answerContinuationAccess(runID: runID, conversationID: id),
+              historySelection == selection, selectedID == id, transcriptRuns.first == run,
+              !isSending, !Task.isCancelled, let config = try configuration(),
+              config.model.id == selectedModelID, taskModelID == nil || config.model.id == taskModelID,
+              config.model.id == run.modelID || config.model.id == explicitModelID,
+              access == .chat || config.model.capabilities.contains(.tools) else { return false }
+        let mode: HostAgentMode = switch access { case .chat: .chat; case .task: .agent; case .plan: .plan }
+        return beginSend(run.goal, runtime: runtime, provider: config.binding(),
+                         workspaceID: selectedConversationWorkspace?.id, mode: mode,
+                         continuingFromHistory: true, checkpointRunID: run.id, resumeModelID: explicitModelID,
+                         continuingAnswer: true)
+    }
+}
+#endif

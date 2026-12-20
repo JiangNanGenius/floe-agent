@@ -93,6 +93,10 @@ struct HostAgentWorkspaceView: View {
     var findConversationID: UUID? = nil
     var requestedMessageID: UUID? = nil
     var didHandleSearchResult: ((UUID, UUID) -> Void)?
+    /// Optional override for resuming a provider-length-truncated final answer
+    /// in place; production calls `HostAgentWorkspace.continueTruncatedAnswer`.
+    /// The composer draft and staged attachments are never touched.
+    var continueTruncatedAnswer: (@MainActor (UUID, UUID?) async throws -> Bool)? = nil
     @State private var standaloneDraft = ""
     #if FLOE_UNIFIED_MAC
     #if FLOE_MAC_HOST_SMOKE
@@ -126,6 +130,7 @@ struct HostAgentWorkspaceView: View {
     @State private var goalForConfirmation: ConversationGoal?
     @State private var editingQueuedInput: PendingUserInput?
     @State private var hiddenPlanConfirmations: Set<ThreadPlanConfirmationPresentationKey> = []
+    @StateObject private var truncatedAnswers = MacTruncatedAnswerContinuationModel()
     private var mode: HostAgentMode { workspace.composerMode }
     #else
     @State private var showingSettings = false
@@ -137,7 +142,8 @@ struct HostAgentWorkspaceView: View {
          openTaskPermissions: (() -> Void)? = nil,
          openImageWorkbench: (() -> Void)? = nil, findRequest: UUID? = nil,
          findConversationID: UUID? = nil, requestedMessageID: UUID? = nil,
-         didHandleSearchResult: ((UUID, UUID) -> Void)? = nil) {
+         didHandleSearchResult: ((UUID, UUID) -> Void)? = nil,
+         continueTruncatedAnswer: (@MainActor (UUID, UUID?) async throws -> Bool)? = nil) {
         self.workspace = workspace
         self.workspaceDraft = workspaceDraft
         self.captureDraftCommit = captureDraftCommit
@@ -150,6 +156,7 @@ struct HostAgentWorkspaceView: View {
         self.requestedMessageID = requestedMessageID
         self.findRequest = findRequest
         self.findConversationID = findConversationID
+        self.continueTruncatedAnswer = continueTruncatedAnswer
         #if FLOE_UNIFIED_MAC
         _voiceSession = ObservedObject(wrappedValue: workspace.voiceSession)
         _search = StateObject(wrappedValue: ThreadSearchModel(
@@ -678,6 +685,7 @@ struct HostAgentWorkspaceView: View {
                 ComposerContextLayout {
                     modelControl(openSettings: openModelSettings).disabled(workspace.isSending)
                     if let provider = workspace.composerProvider { reasoningMenu(provider.model) }
+                    MacComposerBalanceControl(workspace: workspace, openModelSettings: openModelSettings)
                     if mode != .chat { composerWorkspace }
                     modeControl.disabled(workspace.isSending)
                     if workspace.isSending { runningInputControl }
@@ -1359,6 +1367,13 @@ struct HostAgentWorkspaceView: View {
         return "\(account) · \(provider.model.displayName)"
     }
 
+    private func resumeTruncatedAnswer(runID: UUID, modelID: UUID?) async throws -> Bool {
+        if let continueTruncatedAnswer {
+            return try await continueTruncatedAnswer(runID, modelID)
+        }
+        return try await workspace.continueTruncatedAnswer(runID: runID, selectedModelID: modelID)
+    }
+
     private var conversation: some View {
         MacThreadTranscript(workspace: workspace, conversationID: findConversationID,
             searchText: search.query, searchIsActive: search.isActive, focusedMessageID: search.focusedMessageID,
@@ -1375,7 +1390,8 @@ struct HostAgentWorkspaceView: View {
                 let current = draft.wrappedValue
                 draft.wrappedValue = current.isEmpty ? text : current + "\n\n" + text
                 promptFocusRequest = UUID()
-            }, retryPlan: retryPlan, handleSearchResult: didHandleSearchResult)
+            }, retryPlan: retryPlan, handleSearchResult: didHandleSearchResult,
+            truncatedAnswers: truncatedAnswers, continueTruncatedAnswer: resumeTruncatedAnswer)
     }
     #else
     private var conversation: some View {

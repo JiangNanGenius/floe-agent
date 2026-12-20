@@ -21,6 +21,10 @@ struct MacThreadTranscript: View {
     let reuseMessage: (String) -> Void
     let retryPlan: (PlanConfirmationSnapshot) -> (() -> Void)?
     let handleSearchResult: ((UUID, UUID) -> Void)?
+    #if FLOE_UNIFIED_MAC
+    var truncatedAnswers: MacTruncatedAnswerContinuationModel? = nil
+    var continueTruncatedAnswer: (@MainActor (UUID, UUID?) async throws -> Bool)? = nil
+    #endif
 
     @State private var childRoute: ChildRoute?
     private struct ChildRoute: Identifiable {
@@ -412,11 +416,21 @@ struct MacThreadTranscript: View {
             }
             if let saved { syncedToolResults(saved) }
         case .event(let event):
+            #if FLOE_UNIFIED_MAC
+            ThreadEventView(event: event, isLive: event.runID == liveRun?.id && workspace.isSending,
+                hasError: workspace.transcriptEventsByRun[event.runID, default: []].contains { $0.kind == .error },
+                onRetry: retryRun(event.runID),
+                onContinueAnswer: continueAnswerAction(for: event.runID),
+                isContinuingAnswer: truncatedAnswers?.isContinuing(event.runID) == true,
+                childRun: relatedChild(event), onOpenChild: openChild,
+                conversationID: conversationID)
+            #else
             ThreadEventView(event: event, isLive: event.runID == liveRun?.id && workspace.isSending,
                 hasError: workspace.transcriptEventsByRun[event.runID, default: []].contains { $0.kind == .error },
                 onRetry: retryRun(event.runID),
                 childRun: relatedChild(event), onOpenChild: openChild,
                 conversationID: conversationID)
+            #endif
             if event.kind == .toolResult { outputLinks(for: [event]) }
         case .stepGroup(let events, let isLatest):
             StepGroupView(events: events, isLatest: isLatest,
@@ -429,7 +443,13 @@ struct MacThreadTranscript: View {
                 approvalPresentation: { _ in nil })
             outputLinks(for: events)
         case .terminal(let event):
+            #if FLOE_UNIFIED_MAC
+            TerminalEventRow(event: event,
+                onContinueAnswer: continueAnswerAction(for: event.runID),
+                isContinuingAnswer: truncatedAnswers?.isContinuing(event.runID) == true)
+            #else
             TerminalEventRow(event: event)
+            #endif
         case .missingFinalMessage:
             MissingFinalMessageRow()
         case .liveReasoning:
@@ -508,6 +528,21 @@ struct MacThreadTranscript: View {
         guard let run = workspace.continuableRun, run.id == id else { return nil }
         return { workspace.requestContinuation(run) }
     }
+
+    #if FLOE_UNIFIED_MAC
+    /// One-tap continuation of a provider-length-truncated final answer.
+    /// Eligibility is re-proven from the run's durable terminal event on every
+    /// render and again inside the model before the resume starts; the draft
+    /// and staged attachments are deliberately never captured or mutated.
+    private func continueAnswerAction(for runID: UUID) -> (() -> Void)? {
+        guard let truncatedAnswers, let continueTruncatedAnswer,
+              truncatedAnswers.proof(for: runID, in: conversationID, workspace: workspace) != nil else { return nil }
+        return {
+            truncatedAnswers.continueAnswer(runID: runID, conversationID: conversationID,
+                                            workspace: workspace, resume: continueTruncatedAnswer)
+        }
+    }
+    #endif
 
     @ViewBuilder private func outputLinks(for events: [RunEventRecord]) -> some View {
         if let runID = events.first?.runID, let conversationID {

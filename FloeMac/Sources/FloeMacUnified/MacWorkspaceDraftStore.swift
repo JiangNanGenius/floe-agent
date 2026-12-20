@@ -11,6 +11,22 @@ final class MacWorkspaceDraftStore: ObservableObject {
     private typealias Document = ComposerDraftDocument<DesignJSONValue, DesignJSONValue>
     nonisolated private static let legacyTextByteLimit = 1_048_576
     nonisolated private static let documentByteLimit = 32 * 1_048_576
+    // Only tolerate malformed entries. A damaged envelope or receipt ledger
+    // must keep the original read-only failure path.
+    private struct RecoverableEntry: Decodable {
+        let value: ComposerDraftEntry?
+        init(from decoder: Decoder) throws {
+            value = try? ComposerDraftEntry(from: decoder)
+        }
+    }
+    private struct RecoveryEnvelope: Decodable {
+        let drafts: [String: RecoverableEntry]
+        let handoffs: [String: DesignJSONValue]
+        let landingProofs: [String: DesignJSONValue]?
+    }
+    private(set) var quarantinedKeys = Set<String>()
+    func hasQuarantinedDraft(_ id: UUID) -> Bool { quarantinedKeys.contains(Self.key(for: id)) }
+
     private let directory: URL?
     private let fileQueue = DispatchQueue(label: "org.floeagent.mac.drafts", qos: .utility)
     private var document = Document(drafts: [:], handoffs: [:])
@@ -48,7 +64,32 @@ final class MacWorkspaceDraftStore: ObservableObject {
                 if let stored = try? decoder.decode(Document.self, from: bytes) {
                     document = stored
                 } else {
-                    document.drafts = try decoder.decode([String: ComposerDraftEntry].self, from: bytes)
+                    let entries: [String: RecoverableEntry]
+                    var recovered = Document(drafts: [:], handoffs: [:])
+                    if let envelope = try? decoder.decode(RecoveryEnvelope.self, from: bytes) {
+                        entries = envelope.drafts
+                        recovered.handoffs = envelope.handoffs
+                        recovered.landingProofs = envelope.landingProofs
+                    } else {
+                        let legacy = try decoder.decode([String: RecoverableEntry].self, from: bytes)
+                        guard legacy.keys.allSatisfy({ UUID(uuidString: $0) != nil }) else {
+                            throw CocoaError(.fileReadCorruptFile)
+                        }
+                        entries = legacy
+                    }
+                    recovered.drafts = entries.compactMapValues(\.value)
+                    let damaged = Set(entries.keys).subtracting(recovered.drafts.keys)
+                    if !damaged.isEmpty {
+                        guard !recovered.drafts.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+                        let backup = directory.appendingPathComponent("drafts-recovery-\(UUID().uuidString).json")
+                        try bytes.write(to: backup, options: .withoutOverwriting)
+                        guard try Self.readFile(backup, limit: Self.documentByteLimit) == bytes else {
+                            throw CocoaError(.fileWriteUnknown)
+                        }
+                        quarantinedKeys = damaged
+                        writer.seed(recovered)
+                    }
+                    document = recovered
                     dirty = true
                 }
             } else {
@@ -204,6 +245,9 @@ final class MacWorkspaceDraftStore: ObservableObject {
     private final class ArchiveWriter: @unchecked Sendable {
         private var durable: Document?
         private let encoder = JSONEncoder()
+
+        // Called only during initialization, before the first write is scheduled.
+        func seed(_ document: Document) { durable = document }
 
         func write(_ snapshot: Document, to directory: URL, adoptedHomeKey: String?) -> WriteResult {
             do {

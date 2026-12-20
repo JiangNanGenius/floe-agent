@@ -286,7 +286,7 @@ public enum MacAgentWorkspaceTools {
         }
 
         let baseExecutor = MacAgentWorkspaceToolExecutor(
-            workspaceRootURL: root,
+            workspaceRootURL: root, workspaceID: workspace.id,
             runOutputArtifactRoot: runOutputArtifactRoot,
             readOnly: readOnly || chatOnly,
             search: search,
@@ -364,7 +364,7 @@ public enum MacAgentWorkspaceTools {
     /// Project roots resolve from the stored security-scoped bookmark; a
     /// stale or unresolvable bookmark, an empty bookmark, or a non-directory
     /// root fails closed.
-    private static func resolveProjectRoot(_ workspace: WorkspaceRecord) throws -> URL {
+    static func resolveProjectRoot(_ workspace: WorkspaceRecord) throws -> URL {
         guard workspace.kind == .project else {
             throw MacAgentWorkspaceToolsError.workspaceKindUnsupported(workspace.kind.rawValue)
         }
@@ -956,6 +956,9 @@ enum MacAgentWorkspacePinSupport {
                       pinned.st_mode & S_IFMT == S_IFDIR else {
                     Darwin.close(child)
                     throw MacAgentWorkspaceToolsError.pathEscapesWorkspace(relative)
+                }
+                if listed != 0 {
+                    MacTaskWriteHistory.current?.directory(components.prefix(index + 1).joined(separator: "/"), identity: pinned)
                 }
                 Darwin.close(descriptor)
                 descriptor = child
@@ -2763,6 +2766,7 @@ public struct MacAgentWorkspaceCreateFileTool: AgentTool, MacAgentWorkspaceExecu
                 throw MacAgentWorkspaceToolsError.invalidArguments("the file could not be published")
             }
 
+            MacTaskWriteHistory.current?.created(relative, bytes: verified, identity: held)
             let mtime = TimeInterval(held.st_mtimespec.tv_sec)
                 + TimeInterval(held.st_mtimespec.tv_nsec) / 1_000_000_000
             return (byteCount: data.count, mtime: mtime, sha256: FloeDigest.sha256Hex(verified))
@@ -2962,13 +2966,14 @@ struct MacWorkspacePublishOutputTool: AgentTool, MacAgentWorkspaceExecutable {
 /// this executor.
 public struct MacAgentWorkspaceToolExecutor: ToolExecutor {
     public let workspaceRootURL: URL
+    private let recoveryWorkspaceID: UUID?
     private let tools: [String: any MacAgentWorkspaceExecutable]
 
     public var allDescriptors: [ToolCatalog.Descriptor] {
         tools.values.map(\.executionDescriptor).sorted { $0.name < $1.name }
     }
 
-    public init(workspaceRootURL: URL, runOutputArtifactRoot: URL? = nil, readOnly: Bool = false, search: MacSearchAccess? = nil,
+    public init(workspaceRootURL: URL, workspaceID: UUID? = nil, runOutputArtifactRoot: URL? = nil, readOnly: Bool = false, search: MacSearchAccess? = nil,
                 conversations: FloeMacConversationToolCapability? = nil,
                 imageInspectionAvailable: Bool = false,
                 imageTools: MacTaskImageTools? = nil, videoTools: [AnyAgentTool] = [], browserTools: [AnyAgentTool] = [],
@@ -2977,6 +2982,7 @@ public struct MacAgentWorkspaceToolExecutor: ToolExecutor {
                 observeShellOutput: (@Sendable (MacShellOutputUpdate) async -> Void)? = nil) {
         let root = workspaceRootURL.resolvingSymlinksInPath().standardizedFileURL
         self.workspaceRootURL = root
+        self.recoveryWorkspaceID = workspaceID
         var table: [String: any MacAgentWorkspaceExecutable] = [
             MacPublicWebFetch.name: MacPublicWebFetch(),
             MacAgentWorkspaceTools.listDirectoryToolName: MacAgentWorkspaceListDirectoryTool(rootURL: root),
@@ -3069,7 +3075,11 @@ public struct MacAgentWorkspaceToolExecutor: ToolExecutor {
             )
         }
         do {
-            let output = try await tool.run(argumentsJSON: call.argumentsJSON, context: context)
+            let history = MacTaskWriteHistory(root: workspaceRootURL, workspaceID: recoveryWorkspaceID,
+                                              tool: call.toolName, callID: call.id, context: context)
+            let output = try await MacTaskWriteHistory.$current.withValue(history) {
+                try await tool.run(argumentsJSON: call.argumentsJSON, context: context)
+            }
             let status: ToolResult.Status = context.cancellation.isCancelled
                 ? .cancelled
                 : ((output.exitStatus ?? 0) == 0 ? .ok : .failed)

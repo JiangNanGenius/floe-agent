@@ -127,6 +127,7 @@ enum MacAgentWorkspaceTextMutation {
             throw MacAgentWorkspaceToolsError.invalidArguments("the file could not be published")
         }
 
+        MacTaskWriteHistory.current?.created(displayPath, bytes: data, identity: held)
         let mtime = TimeInterval(held.st_mtimespec.tv_sec)
             + TimeInterval(held.st_mtimespec.tv_nsec) / 1_000_000_000
         return Receipt(sha256: FloeDigest.sha256Hex(verified), byteCount: data.count,
@@ -184,6 +185,8 @@ enum MacAgentWorkspaceTextMutation {
         }
         try cancellation.throwIfCancelled()
         try Task.checkCancellation()
+        let journal = MacTaskWriteHistory.current?.capture(relative, bytes: originalBytes, identity: originalIdentity)
+        try cancellation.throwIfCancelled()
         var heldParent = stat(), currentParent = stat()
         guard fstat(parent, &heldParent) == 0, stat(pin.parentPhysicalPath, &currentParent) == 0,
               heldParent.st_dev == currentParent.st_dev, heldParent.st_ino == currentParent.st_ino,
@@ -217,6 +220,7 @@ enum MacAgentWorkspaceTextMutation {
               matches(originalIdentity, named: previous, in: parent) else {
             throw MacAgentWorkspaceToolsError.replacementUnconfirmed(previous)
         }
+        _ = try? journal?.commit(afterBytes: updated, afterIdentity: .init(written))
         let mtime = TimeInterval(written.st_mtimespec.tv_sec)
             + TimeInterval(written.st_mtimespec.tv_nsec) / 1_000_000_000
         let parentPath = relative.split(separator: "/").dropLast().joined(separator: "/")

@@ -96,23 +96,23 @@ struct MacWorkspaceApprovalView: View {
     }
 
     @ViewBuilder private var fileEvidence: some View {
-        if approval.canAllow, let path = approval.path, MacAgentWorkspaceTools.canRememberFile(path),
-           FloeMacSelfApprovalGrants.canRemember(toolName: approval.toolName) {
+        let choices = workspace.approvalChoices(for: approval)
+        if choices.files.contains(.task) {
             Picker("mac.permissions.remember", selection: selectedScope) {
                 Text("mac.permissions.once").tag(nil as FloeMacFileGrantScope?)
                 Text("mac.permissions.taskFile").tag(Optional(FloeMacFileGrantScope.task))
-                if workspace.workspaces.contains(where: { $0.id == approval.workspaceID && $0.kind == .project }) {
+                if choices.files.contains(.workspace) {
                     Text("mac.permissions.projectFile").tag(Optional(FloeMacFileGrantScope.workspace))
                 }
             }.pickerStyle(.menu).controlSize(.small)
         }
-        if approval.canAllow, workspace.canRememberScopedTool(approval) {
+        if choices.tools.contains(.toolTask) {
             Picker(MacPermissionsText.t("记住此工具", "Remember this tool"), selection: selectedToolScope) {
                 Text(MacPermissionsText.t("仅此一次", "Just once"))
                     .tag(nil as MacScopedApprovalScope?)
                 Text(MacPermissionsText.t("在此任务中", "For this task"))
                     .tag(Optional(MacScopedApprovalScope.toolTask))
-                if workspace.workspaces.contains(where: { $0.id == approval.workspaceID && $0.kind == .project }) {
+                if choices.tools.contains(.toolProject) {
                     Text(MacPermissionsText.t("在此项目中", "For this project"))
                         .tag(Optional(MacScopedApprovalScope.toolProject))
                 }

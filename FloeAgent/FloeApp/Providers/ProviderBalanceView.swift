@@ -608,8 +608,14 @@ struct BalanceDetail: View {
                     }
                 }
                 if selected != nil {
+                    #if FLOE_UNIFIED_MAC
+                    MacBalanceDisableButton(title: bt("关闭查询", "Disable checks")) {
+                        store.set(nil, for: provider)
+                    }.fixedSize()
+                    #else
                     Button(bt("关闭查询", "Disable checks"), role: .destructive) { store.set(nil, for: provider) }
                         .balanceControl("providers.balance.disable")
+                    #endif
                 }
             } header: { Text(bt("查询设置", "Query settings")) } footer: {
                 Text(bt("仅使用此账户已保存的密钥。显示余额时每 10 分钟自动更新。", "Uses this account’s saved key only. Refreshes every 10 minutes while viewing balances."))

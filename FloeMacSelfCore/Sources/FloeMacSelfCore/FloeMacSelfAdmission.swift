@@ -680,7 +680,8 @@ actor FloeMacSelfAdmissionStore {
     func admitCheckpointResume(
         previous: FloeMacSelfAdmissionRecord,
         runState: String,
-        owner: FloeMacSelfHostIdentity
+        owner: FloeMacSelfHostIdentity,
+        continuingAnswer: Bool = false
     ) async throws -> FloeMacSelfAdmissionRecord {
         try verifyAuthority()
         let now = Date().timeIntervalSince1970
@@ -691,7 +692,8 @@ actor FloeMacSelfAdmissionStore {
             let interruptedReservation = oldHost && previous.detail == "checkpointResume"
             let canReclaimTerminal = ["failed", "interrupted", "checkpointed"].contains(runState)
                 && (previous.phase == .settledConfirmed || interruptedReservation)
-            guard previous.permitsColdRecovery(runState: runState, owner: owner) || canReclaimTerminal,
+            let canContinueAnswer = continuingAnswer && runState == "completed" && previous.phase == .settledConfirmed
+            guard previous.permitsColdRecovery(runState: runState, owner: owner) || canReclaimTerminal || canContinueAnswer,
                   try Self.fetchRecord(db: db, conversationID: conversationID) == previous,
                   previous.stopRequestedAt == nil,
                   try String.fetchOne(db, sql: "SELECT state FROM runs WHERE id = ? AND conversation_id = ?",
