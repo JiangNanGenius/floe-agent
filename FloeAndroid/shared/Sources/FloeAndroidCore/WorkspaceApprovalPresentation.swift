@@ -112,7 +112,7 @@ enum WorkspaceApprovalPresentation {
     static let toolNames: Set<String> = [
         "workspace.createFile", "workspace.writeFile", "workspace.applyPatch",
         "workspace.appendFile", "workspace.replaceText", "workspace.createDirectory",
-        "workspace.moveFile", "workspace.copyFile", "workspace.deleteFile", "workspace.publishOutput",
+        "workspace.moveFile", "workspace.copyFile", "workspace.deleteFile", "workspace.importOutput", "workspace.publishOutput",
     ]
 
     static func isManagedService(_ call: ToolCall) -> Bool {
@@ -179,6 +179,13 @@ enum WorkspaceApprovalPresentation {
         ]
         let decoder = JSONDecoder()
         switch waiting.toolCall.toolName {
+        case "workspace.importOutput":
+            guard Set(raw.keys) == ["path", "runID", "outputID"],
+                  let args = try? decoder.decode(G04ImportOutput.Arguments.self, from: waiting.toolCall.argumentsJSON),
+                  (try? args.check()) != nil, let target = path(args.path) else { return nil }
+            result.merge(["operation": .string("importOutput"), "target": .string(target),
+                          "source": .string("savedOutput"), "overwrite": .string("forbidden"),
+                          "precondition": .string("none")]) { _, new in new }
         case "workspace.createFile":
             guard Set(raw.keys).isSubset(of: ["path", "content", "overwrite", "scope"]),
                   let args = try? decoder.decode(WorkspaceCreateFileTool.Arguments.self, from: waiting.toolCall.argumentsJSON),

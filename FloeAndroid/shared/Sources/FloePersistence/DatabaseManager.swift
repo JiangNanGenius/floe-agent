@@ -97,6 +97,26 @@ public actor DatabaseManager {
         V54ExplicitExecutionMode.register(into: &migrator)
         V55ConversationContinuity.register(into: &migrator)
         V68DeviceHistoryPaging.register(into: &migrator)
+        // Local navigation metadata only. No change to the portable history format.
+        migrator.registerMigration("android-project-output-origins-v1") { db in
+            try db.execute(sql: """
+                CREATE TABLE android_project_output_origins (
+                    workspace_id TEXT NOT NULL,
+                    conversation_id TEXT NOT NULL,
+                    run_id TEXT NOT NULL,
+                    relative_path TEXT NOT NULL,
+                    PRIMARY KEY (workspace_id, relative_path),
+                    FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE,
+                    FOREIGN KEY (conversation_id) REFERENCES conversation_workspace_ownership(conversation_id) ON DELETE CASCADE
+                ) STRICT;
+                CREATE INDEX android_output_origin_task ON android_project_output_origins(conversation_id);
+                CREATE TRIGGER android_project_output_detach AFTER UPDATE OF workspace_id ON conversation_workspace_ownership
+                WHEN OLD.workspace_id <> NEW.workspace_id
+                BEGIN
+                    DELETE FROM android_project_output_origins WHERE conversation_id = OLD.conversation_id;
+                END;
+                """)
+        }
     }
 
     private static func configuration() -> Configuration {

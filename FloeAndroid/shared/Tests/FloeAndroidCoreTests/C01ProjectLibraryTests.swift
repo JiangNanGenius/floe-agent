@@ -386,6 +386,12 @@ final class C01ProjectLibraryTests: XCTestCase {
                 projectID: project.id, conversationID: conversationID,
                 expectedRevision: current.project.revision)
 
+            let runID = UUID()
+            try await ProjectOutputOrigin.record(database: fixture.database, workspaceID: project.id,
+                taskID: conversationID, runID: runID, path: "notes.txt")
+            let indexed = try await projects.get(projectID: project.id)
+            XCTAssertEqual(indexed.origins, [.init(path: "notes.txt", task: conversationID.uuidString, run: runID.uuidString)])
+
             let revision = try await projects.get(projectID: project.id).project.revision
             let receipt = try await projects.delete(
                 projectID: project.id, expectedRevision: revision,

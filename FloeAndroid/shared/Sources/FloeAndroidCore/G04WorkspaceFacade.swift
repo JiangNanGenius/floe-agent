@@ -443,6 +443,18 @@ public actor G04WorkspaceFacade {
         case .releaseQuery:
             return releaseQuery(request, owner: owner)
         // MARK writes
+        case .importOutput:
+            // The UI action promises a project, never a task-private fallback.
+            guard let live = G02RuntimeComposition.shared.installedComposition, live.epoch == owner.epoch,
+                  let record = try await live.cluster.workspaceStore.workspace(id: owner.workspaceID),
+                  C01ProjectRootLayout.isManagedProject(record) else { throw G04DocumentError.ownerChanged }
+            guard let source = UUID(uuidString: try request.text("runID", maxBytes: 36))
+            else { throw G04WorkspaceWireRequest.Failure.invalidField("runID") }
+            let args = try G04ImportOutput.Arguments(runID: source, outputID: request.digest("outputID"),
+                                                     path: request.text("path"))
+            let saved = try await G04ImportOutput.copy(args, owner: owner, access: access)
+            return .completed(.object(["relativePath": .string(args.path),
+                "bytesWritten": .integer(Int64(saved.bytesWritten)), "sha256": .string(saved.sha256)]))
         case .createFile:
             let path = try request.text("path")
             guard Self.isRelative(path) else { throw G04WorkspaceWireRequest.Failure.invalidField("path") }

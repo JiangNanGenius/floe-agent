@@ -108,6 +108,10 @@ struct G04ExternalEditTool: AgentTool {
         ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["error"] as? String
     }
     static func install(routing: G04ExternalEditRouting, registry: ToolRunnerRegistry = .shared) {
+        ToolCatalog.register(G04ImportOutput.self)
+        registry.register(AnyAgentTool(G04ImportOutput(routing: routing)).withAvailability {
+            routing.isLive() && RuntimeFacadeRunOutput.shared.currentBinding()?.epoch == routing.epoch
+        })
         ToolCatalog.register(Self.self)
         registry.register(AnyAgentTool(Self(routing: routing)).withAvailability {
             routing.isLive() && routing.mailbox.isReady(epoch: routing.epoch)

@@ -12,7 +12,7 @@ struct G04WorkspaceWireRequest: Sendable {
     enum Operation: String, Sendable, CaseIterable {
         case list, search, findFileNames, metadata, tabs, open
         case beginContent, readContent, releaseContent, find, queryContent, releaseQuery
-        case createFile, createDirectory, move, copy, delete, edit, selection, replace
+        case importOutput, createFile, createDirectory, move, copy, delete, edit, selection, replace
         case beginEditUpload, appendEditUpload, commitEditUpload, cancelEditUpload
         case undo, redo, save, resolveConflictUsingDraft, close
         // D15 (Main renderer review 2026-10-24): the real KEEP_BOTH path.
@@ -50,6 +50,7 @@ struct G04WorkspaceWireRequest: Sendable {
             case .releaseContent, .releaseQuery, .commitEditUpload, .cancelEditUpload: ["handle"]
             case .find: ["documentID", "revision", "query", "caseSensitive", "wholeWord", "backwards"]
             case .replace: ["documentID", "revision", "query", "replacement", "caseSensitive", "wholeWord", "all"]
+            case .importOutput: ["runID", "outputID", "path"]
             case .createFile: ["path", "content"]
             case .move, .copy: ["from", "to"]
             case .delete: ["path", "recursive"]
@@ -150,6 +151,10 @@ struct G04WorkspaceWireRequest: Sendable {
                 values: fieldsObject("arguments"), write: operation == .gitMutate)
         }
         switch operation {
+        case .importOutput:
+            _ = try identifier("runID")
+            _ = try digest("outputID")
+            _ = try text("path")
         case .metadata, .open, .createDirectory, .delete, .createFile: _ = try text("path")
         case .move, .copy: _ = try text("from"); _ = try text("to")
         case .search, .findFileNames:

@@ -283,6 +283,9 @@ public enum C01ProjectBindings {
             ]
         }
         wire["tasksTruncated"] = detail.tasksTruncated
+        wire["recentImports"] = detail.origins.map {
+            ["path": $0.path, "conversationID": $0.task, "runID": $0.run]
+        }
         return wire
     }
 

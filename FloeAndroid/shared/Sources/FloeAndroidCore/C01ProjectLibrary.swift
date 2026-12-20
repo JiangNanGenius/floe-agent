@@ -506,7 +506,33 @@ public struct C01ProjectTaskRow: Sendable, Equatable {
     }
 }
 
+struct ProjectOutputOrigin: Sendable, Equatable {
+    let path: String
+    let task: String
+    let run: String
+
+    static func record(database: DatabaseManager, workspaceID: UUID, taskID: UUID,
+                       runID: UUID, path: String) async throws {
+        try await database.writer { db in
+            try db.execute(sql: """
+                INSERT OR REPLACE INTO android_project_output_origins
+                  (workspace_id, conversation_id, run_id, relative_path)
+                SELECT w.id, c.id, ?, ? FROM workspaces w
+                  JOIN conversation_workspace_ownership o ON o.workspace_id = w.id
+                  JOIN conversations c ON c.id = o.conversation_id
+                WHERE w.id = ? AND c.id = ? AND w.kind = 'project' AND c.purpose = 'ordinary'
+                """, arguments: [runID.uuidString, path, workspaceID.uuidString, taskID.uuidString])
+            try db.execute(sql: """
+                DELETE FROM android_project_output_origins WHERE rowid IN
+                (SELECT rowid FROM android_project_output_origins
+                 WHERE workspace_id = ? ORDER BY rowid DESC LIMIT -1 OFFSET 24)
+                """, arguments: [workspaceID.uuidString])
+        }
+    }
+}
+
 public struct C01ProjectDetail: Sendable, Equatable {
+    var origins: [ProjectOutputOrigin] = []
     public let project: C01ProjectRow
     public let rootState: C01ProjectRootLayout.RootState
     public let tasks: [C01ProjectTaskRow]
@@ -555,7 +581,7 @@ public actor C01ProjectLibrary {
     private let liveOwnedWorkProbe: (@Sendable ([UUID]) async -> Bool)?
 
     /// Production initializer: the accepted generation's ONE owned store
-    /// cluster. No second DatabaseManager, no new table.
+    /// cluster. No second DatabaseManager.
     public init(epoch: UInt64, cluster: G02OwnedStoreCluster) {
         self.epoch = epoch
         self.cluster = cluster
@@ -636,8 +662,22 @@ public actor C01ProjectLibrary {
             rootPath: rootPath, projectID: projectID)
         let tasks = try await taskProjection(projectID: projectID)
         try requireLive()
-        return C01ProjectDetail(project: row.0, rootState: rootState,
-                                tasks: tasks.rows, tasksTruncated: tasks.truncated)
+        var detail = C01ProjectDetail(project: row.0, rootState: rootState,
+                                      tasks: tasks.rows, tasksTruncated: tasks.truncated)
+        detail.origins = try await database.reader { db in
+            try Row.fetchAll(db, sql: """
+                SELECT f.relative_path, f.conversation_id, f.run_id
+                FROM android_project_output_origins f
+                JOIN conversation_workspace_ownership o ON o.workspace_id = f.workspace_id
+                  AND o.conversation_id = f.conversation_id
+                JOIN conversations c ON c.id = f.conversation_id AND c.purpose = 'ordinary'
+                WHERE f.workspace_id = ? ORDER BY f.rowid DESC LIMIT 8
+                """, arguments: [projectID.uuidString]).map {
+                    ProjectOutputOrigin(path: $0["relative_path"], task: $0["conversation_id"], run: $0["run_id"])
+                }
+        }
+        try requireLive()
+        return detail
     }
 
     /// Read-only eligibility projection used by the pre-first-run assigner

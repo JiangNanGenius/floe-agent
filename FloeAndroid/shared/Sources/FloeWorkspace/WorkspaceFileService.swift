@@ -810,7 +810,8 @@ public struct WorkspaceFileService: Sendable {
     @discardableResult
     public func importUserFile(
         from source: URL, to path: String, expectedSHA256: String?,
-        cancellation: CancellationToken? = nil
+        cancellation: CancellationToken? = nil,
+        validateBeforeCommit: (@Sendable () throws -> Void)? = nil
     ) throws -> WriteOutcome {
         let lock = WorkspaceMutationLocks.lock(for: guardResolver.rootURL)
         lock.lock(); defer { lock.unlock() }
@@ -819,11 +820,14 @@ public struct WorkspaceFileService: Sendable {
         try rejectWorkspaceRootMutation(destination, operation: "import")
         try guardResolver.assertWritable(destination)
         try assertNotFrozen(destination)
-        let root = guardResolver.rootURL.standardizedFileURL.resolvingSymlinksInPath()
+        // Use the guard's own canonical components on both sides. Foundation
+        // may otherwise rewrite only the existing half of a /private/var path.
+        let root = guardResolver.rootURL
         guard destination.path.hasPrefix(root.path + "/") else { throw WorkspaceToolError.escapesRoot(path) }
         // Reject symlink components even if their resolved target stays inside
         // the workspace; importing must not silently select another document.
-        let lexical = root.appendingPathComponent(path).standardizedFileURL
+        let lexical = root.appendingPathComponent(path)
+        guard lexical.path == destination.path else { throw WorkspaceToolError.escapesRoot(path) }
         var cursor = lexical
         while cursor.path != root.path && cursor.path.hasPrefix(root.path + "/") {
             if (try? cursor.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true {
@@ -875,6 +879,8 @@ public struct WorkspaceFileService: Sendable {
         try cancellation?.throwIfCancelled()
         try guardResolver.assertWritable(destination)
         try assertNotFrozen(destination)
+        try validateBeforeCommit?()
+        try cancellation?.throwIfCancelled()
         // FileManager.moveItem never overwrites a destination appearing late.
         try fileManager.moveItem(at: staging, to: destination)
         let modified = try destination.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate

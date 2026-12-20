@@ -39,7 +39,7 @@ enum ToolDiscovery {
             "workspace.inspectFileMetadata", "workspace.createFile", "workspace.appendFile",
             "workspace.replaceText", "workspace.writeFile", "workspace.applyPatch",
             "workspace.createDirectory", "workspace.copyFile", "workspace.moveFile",
-            "workspace.deleteFile", "workspace.publishOutput",
+            "workspace.deleteFile", "workspace.importOutput", "workspace.publishOutput",
             "jobs.submit", "jobs.status", "jobs.result", "jobs.cancel",
             "task.schedule",
         ])
