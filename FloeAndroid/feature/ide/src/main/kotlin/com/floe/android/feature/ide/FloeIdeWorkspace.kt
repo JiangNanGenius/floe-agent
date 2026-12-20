@@ -5,6 +5,10 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import com.floe.android.design.FloeText
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -266,20 +270,70 @@ public fun FloeIdeDocumentWindow(
     modifier: Modifier = Modifier,
     bottomAccessory: IdeBottomAccessory? = null,
     backContentDescription: Int = R.string.ide_close_full_window_cd,
+    gitPanel: (@Composable () -> Unit)? = null,
+    terminalPanel: (@Composable () -> Unit)? = null,
 ) {
     val state by presenter.state.collectAsState()
+    var tools by remember(presenter) { mutableStateOf(false) }
+    var page by remember(presenter) { mutableStateOf(0) }
     Box(modifier.fillMaxSize().background(Floe.colors.readingSurface)) {
         EditorColumn(
             presenter = presenter,
             state = state,
             compact = true,
-            onOpenTree = {},
+            onOpenTree = {
+                presenter.refreshTreeKeepingExpansion()
+                page = 0
+                tools = true
+            },
             onBack = onClose,
-            showTreeButton = false,
+            showTreeButton = true,
             backContentDescription = backContentDescription,
         )
         if (bottomAccessory != null && state.bottomPaneOpen) {
             BottomAccessoryOverlay(presenter, bottomAccessory)
+        }
+        if (tools) {
+            BackHandler { tools = false }
+            FloeActionSheet(visible = true, onDismiss = { tools = false }, maxCardWidth = 640.dp) {
+                Column(Modifier.fillMaxSize()) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        FloeText(stringResource(R.string.ide_project_tools), Modifier.weight(1f).padding(12.dp),
+                            style = Floe.typography.toolbarTitle)
+                        FloeText(stringResource(R.string.ide_project_done),
+                            Modifier.clickable { tools = false }.padding(12.dp), color = Floe.colors.accent)
+                    }
+                    Row(Modifier.horizontalScroll(rememberScrollState())) {
+                        listOf(R.string.ide_project_files, R.string.ide_project_search,
+                            R.string.ide_project_git, R.string.ide_project_terminal).forEachIndexed { index, title ->
+                            if (index < 2 || index == 2 && gitPanel != null || index == 3 && terminalPanel != null) {
+                                FloeText(stringResource(title), Modifier.clickable {
+                                    if (index == 0) presenter.setTreeSearchQuery("")
+                                    page = index
+                                }.padding(12.dp), color = if (index == page) Floe.colors.accent else Floe.colors.label)
+                            }
+                        }
+                    }
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        when (page) {
+                            2 -> gitPanel?.invoke()
+                            3 -> terminalPanel?.invoke()
+                            else -> IdeFileTreePanel(
+                                state = state.tree, onQuery = presenter::setTreeSearchQuery,
+                                onToggle = presenter::toggleTreeExpansion,
+                                onOpenFile = { presenter.openFile(it, claimsPaneLevel = false); tools = false },
+                                onOpenHit = {
+                                    presenter.openFile(it.relativePath, com.floe.android.feature.ide.api.IdeOpenReason.SEARCH,
+                                        claimsPaneLevel = false)
+                                    tools = false
+                                },
+                                onRefresh = presenter::refreshTreeKeepingExpansion,
+                                modifier = Modifier.fillMaxSize(), focusSearch = page == 1,
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

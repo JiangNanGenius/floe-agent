@@ -1,0 +1,8 @@
+<resources>
+    <string name="ide_project_tools">项目工具</string>
+    <string name="ide_project_done">完成</string>
+    <string name="ide_project_files">文件</string>
+    <string name="ide_project_search">搜索</string>
+    <string name="ide_project_git">源码管理</string>
+    <string name="ide_project_terminal">终端</string>
+</resources>

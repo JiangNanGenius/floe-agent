@@ -1,0 +1,8 @@
+<resources>
+    <string name="ide_project_tools">Project Tools</string>
+    <string name="ide_project_done">Done</string>
+    <string name="ide_project_files">Files</string>
+    <string name="ide_project_search">Search</string>
+    <string name="ide_project_git">Source Control</string>
+    <string name="ide_project_terminal">Terminal</string>
+</resources>

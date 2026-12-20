@@ -22,6 +22,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -55,7 +56,12 @@ internal fun IdeFileTreePanel(
     onOpenHit: (IdeSearchHit) -> Unit,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
+    focusSearch: Boolean = false,
 ) {
+    val focus = androidx.compose.runtime.remember { androidx.compose.ui.focus.FocusRequester() }
+    androidx.compose.runtime.LaunchedEffect(focusSearch) {
+        if (focusSearch) focus.requestFocus()
+    }
     val colors = Floe.colors
     Column(modifier.background(colors.sidebarSurface)) {
         // Search field (iOS FileTreeView.searchField: icon + plain field + clear).
@@ -91,6 +97,7 @@ internal fun IdeFileTreePanel(
                     cursorBrush = SolidColor(colors.accent),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .focusRequester(focus)
                         .semantics { contentDescription = searchPlaceholder },
                 )
             }

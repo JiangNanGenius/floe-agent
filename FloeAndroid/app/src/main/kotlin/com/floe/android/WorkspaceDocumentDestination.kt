@@ -498,6 +498,8 @@ internal fun WorkspaceDocumentDestination(
                         FloeIdeDocumentWindow(
                             presenter = codePresenter,
                             onClose = backToFiles,
+                            gitPanel = { WorkspaceGitPane(host, request.taskID) },
+                            terminalPanel = { WorkspaceTerminalPane(host.workspaceTerminal, request.taskID) },
                             bottomAccessory = bottomAccessory,
                             modifier = Modifier.fillMaxSize(),
                         )
