@@ -46,6 +46,8 @@ public struct EDAProductionReviewReport: Codable, Hashable, Sendable {
     public let blockers: [EDAProductionFinding]
     public let warnings: [EDAProductionFinding]
     public let formatReadiness: [EDAProductionFormatStatus]
+    public let ercIssueCount: Int?
+    public let ercErrorCount: Int?
     public let drcIssueCount: Int?
     public let drcErrorCount: Int?
     public let drcCompleteForSupportedChecks: Bool?
@@ -160,6 +162,41 @@ public enum EDAProductionReview {
             }
         }
 
+        reviewLibraryReferences(project: project, blockers: &blockers, warnings: &warnings)
+
+        var ercCount: Int?, ercErrors: Int?
+        do {
+            let erc = try EDAERC.check(project, cancelled: cancelled)
+            ercCount = erc.issues.count
+            ercErrors = erc.issues.filter { $0.severity == .error }.count
+            let placements = Dictionary(project.sheets.flatMap(\.symbols).map { ($0.id, $0.componentID) },
+                                        uniquingKeysWith: { first, _ in first })
+            let components = Dictionary(project.components.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            for issue in erc.issues {
+                if cancelled() { throw EDAError.cancelled }
+                let sheetID = issue.details["sheetID"].flatMap(UUID.init(uuidString:))
+                let objectID = issue.objectIDs.lazy.compactMap { placements[$0] }.first
+                    ?? (sheetID.flatMap { id in issue.objectIDs.contains(id) ? id : nil } ?? issue.objectIDs.first)
+                let reference = objectID.flatMap { components[$0]?.reference }
+                if issue.code == "duplicate_reference", let objectID,
+                   blockers.contains(where: { $0.code == "duplicate_reference" && $0.objectID == objectID }) { continue }
+                if issue.code == "unannotated_component", let objectID,
+                   blockers.contains(where: { $0.code == "unannotated_component" && $0.objectID == objectID }) { continue }
+                let pair = ercMessage(issue, reference: reference, netNames: erc.netlist.nets)
+                let finding = EDAProductionFinding(code: issue.code,
+                    severity: issue.severity == .error ? .blocking : .warning,
+                    path: "eda.erc.\(issue.code)", objectID: objectID, reference: reference,
+                    messageZH: pair.0, messageEN: pair.1)
+                if issue.severity == .error { blockers.append(finding) } else { warnings.append(finding) }
+            }
+        } catch let error as EDAError {
+            if case .cancelled = error { throw error }
+            blockers.append(.init(code: "erc_failed", severity: .blocking, path: "eda.erc",
+                objectID: nil, reference: nil,
+                messageZH: "原理图检查未完成，请核对元件和连线后重试。",
+                messageEN: "Check the schematic components and wiring, then retry the review."))
+        }
+
         var readiness: [EDAProductionFormatStatus] = []
         if let board {
             let components = Dictionary(project.components.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -211,7 +248,7 @@ public enum EDAProductionReview {
                     let code = String(describing: error)
                     blockers.append(.init(code: "export_preflight_failed", severity: .blocking, path: "eda.export.\(format.rawValue)",
                         objectID: board.id, reference: nil,
-                        messageZH: "\(format.rawValue) 预检未通过：\(code)", messageEN: "\(format.rawValue) preflight failed: \(code)"))
+                        messageZH: "无法生成 \(format.rawValue)，请检查板框、封装和图层。", messageEN: "Cannot generate \(format.rawValue). Check the board outline, footprints and layers."))
                     readiness.append(.init(format: format.rawValue, ready: false, fileCount: 0, totalBytes: 0, issueCodes: [code]))
                 }
             }
@@ -230,11 +267,43 @@ public enum EDAProductionReview {
             let errors = drc.issues.filter { $0.severity == .error }
             drcErrors = errors.count
             drcComplete = drc.isCompleteForSupportedChecks
-            for issue in errors.prefix(50) {
-                blockers.append(.init(code: "drc_" + issue.rule.rawValue, severity: .blocking,
-                    path: "eda.drc.\(issue.rule.rawValue)", objectID: issue.objects.first?.objectID, reference: nil,
-                    messageZH: "PCB 规则检查未通过：\(issue.rule.rawValue)。",
-                    messageEN: "PCB rule check failed: \(issue.rule.rawValue)."))
+            let components = Dictionary(project.components.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let footprints = Dictionary(board.footprints.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            for issue in drc.issues {
+                if cancelled() { throw EDAError.cancelled }
+                guard issue.severity != .information else { continue }
+                let target = issue.objects.first
+                let componentID = target.flatMap { obj -> UUID? in
+                    if obj.kind == .component { return obj.objectID }
+                    if let fp = obj.footprintID.flatMap({ footprints[$0] }) ?? footprints[obj.objectID] {
+                        return fp.componentID
+                    }
+                    return nil
+                }
+                let reference = componentID.flatMap { components[$0]?.reference } ?? target.flatMap { footprints[$0.objectID]?.reference }
+                let pair = drcMessage(issue, reference: reference)
+                let finding = EDAProductionFinding(code: "drc_" + issue.rule.rawValue,
+                    severity: issue.severity == .error ? .blocking : .warning,
+                    path: "eda.drc.\(issue.rule.rawValue)", objectID: target?.objectID, reference: reference,
+                    messageZH: pair.0, messageEN: pair.1)
+                if issue.severity == .error {
+                    if blockers.filter({ $0.path == finding.path && $0.objectID == finding.objectID }).count < 50 {
+                        blockers.append(finding)
+                    }
+                } else {
+                    warnings.append(finding)
+                }
+            }
+            if !drc.isCompleteForSupportedChecks {
+                let codes = Array(Set(drc.coverage.flatMap(\.limitationCodes))).sorted()
+                warnings.append(.init(code: "drc_incomplete", severity: .warning, path: "eda.drc.coverage",
+                    objectID: board.id, reference: nil,
+                    messageZH: codes.contains("minimum_constraint_unset")
+                        ? "部分最小尺寸或间距尚未设置，请补充设计规则后重新检查。"
+                        : "部分 PCB 规则无法自动检查，请手动复核布线和间距。",
+                    messageEN: codes.contains("minimum_constraint_unset")
+                        ? "Some minimum sizes or clearances are missing. Set them in the design rules and check again."
+                        : "Some PCB rules require manual review. Check routing and clearance."))
             }
         }
 
@@ -258,9 +327,139 @@ public enum EDAProductionReview {
         return EDAProductionReviewReport(projectID: project.id, revision: project.revision,
             boardID: board?.id, boardName: board?.name, variant: variant, bomLines: bom,
             totalActiveParts: active.count, excludedParts: excluded, blockers: uniqueBlockers,
-            warnings: warnings, formatReadiness: readiness, drcIssueCount: drcCount,
-            drcErrorCount: drcErrors, drcCompleteForSupportedChecks: drcComplete, assets: assets,
+            warnings: warnings, formatReadiness: readiness,
+            ercIssueCount: ercCount, ercErrorCount: ercErrors,
+            drcIssueCount: drcCount, drcErrorCount: drcErrors,
+            drcCompleteForSupportedChecks: drcComplete, assets: assets,
             canExportProductionPackage: uniqueBlockers.isEmpty, limitations: limitations)
+    }
+
+    private static func reviewLibraryReferences(project: EDAProject,
+                                                blockers: inout [EDAProductionFinding],
+                                                warnings: inout [EDAProductionFinding]) {
+        var reported = Set<String>()
+        func check(hash: String?, objectID: UUID, label: String, path: String,
+                   bound: () throws -> Bool) {
+            guard let hash, reported.insert(path + "/" + objectID.uuidString).inserted else { return }
+            do {
+                _ = try EDALibraryProject.snapshot(hash, in: project)
+                if try !bound() {
+                    warnings.append(.init(code: "library_definition_modified", severity: .warning, path: path,
+                        objectID: objectID, reference: label,
+                        messageZH: "\(label) 在绑定元件库快照后有过本地修改，请确认保留当前定义。",
+                        messageEN: "\(label) was edited after binding its library snapshot; confirm the local definition."))
+                }
+            } catch {
+                blockers.append(.init(code: "library_snapshot_invalid", severity: .blocking, path: path,
+                    objectID: objectID, reference: label,
+                    messageZH: "\(label) 引用的元件库快照缺失或校验失败。",
+                    messageEN: "\(label) has a missing or unverified library snapshot."))
+            }
+        }
+        for component in project.components {
+            guard let hash = component.fields[EDALibraryProject.snapshotField] else { continue }
+            let symbol = project.symbols.first { $0.id == component.symbolID }
+            let footprint = component.footprintID.flatMap { id in project.footprints.first { $0.id == id } }
+            if symbol?.fields[EDALibraryProject.snapshotField] != hash && footprint?.fields[EDALibraryProject.snapshotField] != hash {
+                let bound = (try? EDALibraryProject.boundSnapshot(symbolID: component.symbolID, in: project)) != nil
+                check(hash: hash, objectID: component.id, label: component.reference,
+                      path: "component.librarySnapshot") { bound }
+            }
+        }
+        for symbol in project.symbols {
+            let label = project.components.first { $0.symbolID == symbol.id }?.reference ?? symbol.name
+            check(hash: symbol.fields[EDALibraryProject.snapshotField], objectID: symbol.id,
+                  label: label, path: "symbol.librarySnapshot") {
+                try EDALibraryProject.boundSnapshot(symbolID: symbol.id, in: project) != nil
+            }
+        }
+        for footprint in project.footprints {
+            let label = project.components.first { $0.footprintID == footprint.id }?.reference ?? footprint.name
+            check(hash: footprint.fields[EDALibraryProject.snapshotField], objectID: footprint.id,
+                  label: label, path: "footprint.librarySnapshot") {
+                try EDALibraryProject.boundSnapshot(footprintID: footprint.id, in: project) != nil
+            }
+        }
+    }
+
+    private static func ercMessage(_ issue: EDAIssue, reference: String?,
+                                   netNames: [EDANet]) -> (String, String) {
+        let ref = reference ?? "?"
+        let pin = issue.details["pin"] ?? ""
+        let net = netNames.first { $0.id == issue.netID }?.name ?? issue.netID ?? ""
+        switch issue.code {
+        case "duplicate_reference":
+            let name = issue.details["reference"] ?? ref
+            return ("元件编号 \(name) 重复。", "Duplicate component reference \(name).")
+        case "unannotated_component":
+            return ("存在尚未编号的元件。", "A component has no reference designator.")
+        case "missing_symbol":
+            return ("\(ref) 缺少原理图符号定义。", "\(ref) is missing its schematic symbol definition.")
+        case "unplaced_component":
+            return ("\(ref) 尚未放置到原理图。", "\(ref) is not placed on a schematic sheet.")
+        case "duplicate_symbol_unit":
+            return ("\(ref) 的同一符号单元重复放置。", "\(ref) has duplicate placements of the same symbol unit.")
+        case "connected_no_connect":
+            return ("\(ref) 的引脚 \(pin) 标为不连接，但已接入网络 \(net)。", "\(ref) pin \(pin) is marked no-connect but is connected to \(net).")
+        case "unconnected_pin":
+            return ("\(ref) 的引脚 \(pin) 未连接。", "\(ref) pin \(pin) is unconnected.")
+        case "conflicting_outputs":
+            return ("网络 \(net) 上多个输出引脚短接冲突。", "Multiple output pins conflict on net \(net).")
+        case "undriven_power":
+            return ("网络 \(net) 的电源输入没有电源输出驱动。", "Power inputs on net \(net) have no power output driver.")
+        case "undriven_input":
+            return ("网络 \(net) 的输入引脚没有驱动源。", "Inputs on net \(net) have no driver.")
+        case "bus_members_missing":
+            return ("总线未声明任何成员网络。", "The bus declares no member nets.")
+        case "bus_members_invalid":
+            return ("总线成员名称无效或重复。", "The bus has invalid or duplicate member names.")
+        case "bus_entry_detached":
+            return ("总线分支未接在总线上。", "A bus entry is detached from its bus.")
+        case "bus_entry_no_wire":
+            return ("总线分支未连接到导线。", "A bus entry is not connected to a wire.")
+        case "bus_entry_ambiguous_nets":
+            return ("总线分支接触了多个不同网络。", "A bus entry touches multiple different nets.")
+        case "bus_entry_member_unidentified":
+            return ("总线分支导线的标签不属于该总线成员。", "A bus entry wire label is not a declared member of the bus.")
+        case "bus_member_short":
+            return ("总线分支将多个成员短接在一起：\(issue.details["members"] ?? "")。", "A bus entry shorts multiple members together: \(issue.details["members"] ?? "").")
+        default:
+            return ("请检查原理图中的元件和连接。", "Review the schematic components and connections.")
+        }
+    }
+
+    private static func drcMessage(_ issue: EDADRCIssue, reference: String?) -> (String, String) {
+        let prefix = reference.map { $0 + " · " } ?? ""
+        let measured = issue.measured.map { String(format: "%.3f", $0) }
+        let required = issue.required.map { String(format: "%.3f", $0) }
+        let detail: String
+        if let measured, let required {
+            detail = "（实测 \(measured) mm，要求 \(required) mm）"
+        } else { detail = "" }
+        let detailEN: String
+        if let measured, let required {
+            detailEN = " (measured \(measured) mm, required \(required) mm)"
+        } else { detailEN = "" }
+        switch issue.rule {
+        case .geometry:
+            return (prefix + "铜皮几何无效或自相交\(detail)。", prefix + "Invalid or self-intersecting copper geometry\(detailEN).")
+        case .copperClearance:
+            return (prefix + "铜皮间距不足\(detail)。", prefix + "Copper clearance violation\(detailEN).")
+        case .trackWidth:
+            return (prefix + "走线宽度小于规则要求\(detail)。", prefix + "Track width is below the rule\(detailEN).")
+        case .viaDiameter:
+            return (prefix + "过孔直径小于规则要求\(detail)。", prefix + "Via diameter is below the rule\(detailEN).")
+        case .viaDrill:
+            return (prefix + "过孔孔径小于规则要求\(detail)。", prefix + "Via drill is below the rule\(detailEN).")
+        case .viaAnnularWidth:
+            return (prefix + "过孔环宽不足\(detail)。", prefix + "Via annular width is below the rule\(detailEN).")
+        case .boardEdge:
+            return (prefix + "铜皮距板边过近\(detail)。", prefix + "Copper is too close to the board edge\(detailEN).")
+        case .keepout:
+            return (prefix + "铜皮进入禁布区\(detail)。", prefix + "Copper enters a keepout area\(detailEN).")
+        case .unconnectedNet:
+            return (prefix + "网络仍有未连通的铜皮\(detail)。", prefix + "A net still has unconnected copper\(detailEN).")
+        }
     }
 
     private static func manufacturingFinding(_ issue: EDAManufacturingIssue) -> EDAProductionFinding {
@@ -274,7 +473,8 @@ public enum EDAProductionReview {
         case "unmapped_preserved_source": pair = ("工程保留了尚未映射到制造输出的原始数据。", "The project retains preserved source data not mapped to manufacturing output.")
         case "no_drilling_geometry": pair = ("此板没有可导出的钻孔或槽孔。", "The board has no drill or slot geometry to export.")
         case "round_rectangle_radius_missing": pair = ("圆角焊盘缺少圆角半径。", "A round-rectangle pad is missing its corner radius.")
-        default: pair = ("制造导出预检未通过：\(issue.code)。", "Manufacturing export preflight failed: \(issue.code).")
+        case "no_requested_layer_geometry": pair = ("所选图层没有可导出的开窗或图形，请检查封装和图层。", "The selected layers have no openings or graphics. Check the footprints and layers.")
+        default: pair = ("制造文件无法生成，请检查板框、封装和图层。", "Cannot produce manufacturing files. Check the board outline, footprints and layers.")
         }
         return .init(code: issue.code, severity: .blocking, path: issue.path,
             objectID: issue.objectID, reference: nil, messageZH: pair.0, messageEN: pair.1)

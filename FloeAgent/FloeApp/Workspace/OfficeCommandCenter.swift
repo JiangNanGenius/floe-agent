@@ -116,6 +116,42 @@ final class OfficeCommittedBatchJournal: @unchecked Sendable {
         try? mutate { staged in staged[batchID] = nil }
     }
 
+    /// Restart/reopen reconciliation against the actual original bytes. A
+    /// prepared entry whose exact expected SHA is already on disk is marked
+    /// committed (its completion marker was lost); a prepared entry whose
+    /// original still equals its pre-batch snapshot SHA never committed and is
+    /// removed. Any third/diverged state is retained untouched (fail closed).
+    @discardableResult
+    func reconcile(documentID: String, currentFileSHA: String?) -> [String] {
+        guard let current = currentFileSHA?.lowercased() else { return [] }
+        var changed: [String] = []
+        try? mutate { staged in
+            for (id, entry) in staged where entry.documentID == documentID && !entry.isCommitted {
+                switch OfficeBatchReconciliation.decide(entry: entry, currentFileSHA: current) {
+                case .committed:
+                    var updated = entry
+                    updated.committedAt = updated.preparedAt
+                    staged[id] = updated
+                    changed.append(id)
+                case .preparedNotCommitted:
+                    if entry.snapshotSHA256?.lowercased() == current {
+                        staged[id] = nil
+                        changed.append(id)
+                    }
+                case .unknown:
+                    break
+                }
+            }
+        }
+        return changed
+    }
+
+    @discardableResult
+    func reconcile(documentID: String, originalURL: URL) -> [String] {
+        let digest = try? FloeDigest.sha256Hex(ofFileAt: originalURL)
+        return reconcile(documentID: documentID, currentFileSHA: digest)
+    }
+
     private func mutate(_ body: (inout [String: Entry]) -> Void) throws {
         let url = fileURL
         try writeQueue.sync {

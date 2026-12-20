@@ -14,9 +14,14 @@ import Foundation
 final class TerminalViewModel: ObservableObject {
 
     /// Raw PTY output interpreted by SwiftTerm.
+    static let maximumInputBytes = 64 * 1024
+
     @Published private(set) var outputData = Data()
     @Published private(set) var outputEnd = 0
     @Published private(set) var error: String?
+    @Published private(set) var isSending = false
+    @Published private(set) var failedInput: FailedTerminalInput?
+    @Published private(set) var lastReceipt: TerminalInputReceipt?
     let presentation: TerminalPresentation
 
     let sessionID: UUID
@@ -33,7 +38,7 @@ final class TerminalViewModel: ObservableObject {
     }
 
     var isInteractive: Bool {
-        snapshot?.isInteractive ?? false
+        snapshot?.isInteractive == true && center.toolboxSSHHandle(for: sessionID) != nil
     }
 
     /// Pulls the latest output from the center's owner.
@@ -42,14 +47,57 @@ final class TerminalViewModel: ObservableObject {
         outputEnd = center.terminalOutputEnd(for: sessionID)
     }
 
-    func send(_ data: Data) async {
-        guard data.count <= 64 * 1024 else {
-            error = IDELanguageRunText.t("输入过多，请分段粘贴", "Too much input; paste in smaller parts")
-            return
+    @discardableResult
+    func send(_ data: Data) async -> TerminalInputReceipt {
+        guard !data.isEmpty else { return .sent(byteCount: 0, generation: sessionID) }
+        guard data.count <= Self.maximumInputBytes else {
+            return reject(data, error: .tooLarge(limit: Self.maximumInputBytes))
         }
-        do { try await center.send(data, to: sessionID); error = nil }
-        catch { self.error = error.localizedDescription }
+        guard isInteractive else {
+            return reject(data, error: .notConnected)
+        }
+        do {
+            try await center.send(data, to: sessionID)
+            error = nil
+            failedInput = nil
+            let receipt = TerminalInputReceipt.sent(byteCount: data.count, generation: sessionID)
+            lastReceipt = receipt
+            refresh()
+            return receipt
+        } catch {
+            let mapped = (error as? TerminalInputError) ?? .transportFailed(error.localizedDescription)
+            return reject(data, error: mapped)
+        }
+    }
+
+    /// Explicit retry of retained input on the same live session only.
+    func retryFailedInput() async {
+        guard !isSending, let failed = failedInput, failed.canRetry, isInteractive else { return }
+        isSending = true
+        defer { isSending = false }
+        failedInput = nil
+        error = nil
+        _ = await send(failed.data)
+    }
+
+    func dismissError() {
+        error = nil
+        failedInput = nil
+    }
+
+    private func reject(_ data: Data, error: TerminalInputError) -> TerminalInputReceipt {
+        let message = error.localizedDescription
+        failedInput = FailedTerminalInput(
+            data: data,
+            generation: sessionID,
+            message: message,
+            canRetry: isInteractive
+        )
+        self.error = message
+        let receipt = TerminalInputReceipt.rejected(error)
+        lastReceipt = receipt
         refresh()
+        return receipt
     }
 
     func resize(columns: Int, rows: Int) async {

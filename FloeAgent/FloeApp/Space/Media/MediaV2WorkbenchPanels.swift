@@ -81,7 +81,6 @@ struct MediaV2WorkbenchChrome<Content: View>: View {
             if controller.isWorking || session.hasPendingSubmissions {
                 ProgressView().controlSize(.small)
             }
-            Text("r\(session.document.revision)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
         }
         .padding(.horizontal, 10).padding(.vertical, 5)
         .background(Color(uiColor: .secondarySystemBackground))
@@ -424,6 +423,7 @@ struct MediaV2AssetPreflightSheet: View {
                                     if let assetID = issue.assetID, let asset = session.document.asset(assetID) {
                                         Button(WorkbenchText.t("重新链接", "Relink")) { beginRelink(asset) }
                                             .font(.caption).frame(minHeight: 32)
+                                            .disabled(controller.isWorking || session.saving)
                                             .accessibilityIdentifier("media.studio.relink.\(assetID.uuidString)")
                                     }
                                 }
@@ -432,8 +432,18 @@ struct MediaV2AssetPreflightSheet: View {
                     }
                 }
 
+                if let notice = controller.relinkNotice {
+                    Section {
+                        Label(notice, systemImage: "arrow.triangle.2.circlepath")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("media.studio.relinkNotice")
+                    }
+                }
+
                 Section {
-                    Toggle(WorkbenchText.t("校验文件 SHA-256", "Verify file SHA-256"), isOn: Binding(
+                    Toggle(WorkbenchText.t("深度检查素材内容", "Deep-check asset contents"), isOn: Binding(
                         get: { controller.verifyHashes },
                         set: { controller.refreshAssets(verify: $0); refreshReport() }))
                     ForEach(controller.assetStatuses) { status in
@@ -448,11 +458,23 @@ struct MediaV2AssetPreflightSheet: View {
                             Spacer()
                             Button(WorkbenchText.t("重新链接", "Relink")) { beginRelink(status.asset) }
                                 .font(.caption).frame(minHeight: 36)
+                                .disabled(controller.isWorking || session.saving)
                                 .accessibilityIdentifier("media.studio.assetRelink.\(status.id.uuidString)")
                         }
                     }
                 } header: {
-                    Text(WorkbenchText.t("工程素材", "Project assets"))
+                    HStack {
+                        Text(WorkbenchText.t("工程素材", "Project assets"))
+                        Spacer()
+                        Button(WorkbenchText.t("重新读取", "Reload")) {
+                            Task { await controller.reloadAssets(); refreshReport() }
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.caption.weight(.medium))
+                        .frame(minHeight: 28)
+                        .disabled(controller.isWorking || session.saving)
+                        .accessibilityIdentifier("media.studio.reloadAssets")
+                    }
                 }
 
                 if session.project.kind == .video {
@@ -517,10 +539,13 @@ struct MediaV2AssetPreflightSheet: View {
                 switch result {
                 case .success(let url):
                     Task {
-                        do { try await controller.relink(asset: target, to: url); refreshReport() }
+                        do { try await controller.relink(asset: target, to: url) }
                         catch { session.diagnostic = error.localizedDescription }
+                        refreshReport()
                     }
-                case .failure(let error): session.diagnostic = error.localizedDescription
+                case .failure(let error):
+                    session.diagnostic = error.localizedDescription
+                    refreshReport()
                 }
             }
             .onAppear {

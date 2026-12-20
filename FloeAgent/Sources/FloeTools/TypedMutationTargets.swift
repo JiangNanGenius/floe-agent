@@ -255,7 +255,7 @@ public enum TypedMutationContract {
                 stores.append(.init(argument: "projectID", role: .sourceWrite, whenAbsent: .required, storeKey: nativeBiologyStoreKey))
             }
             return stores
-        case "studio.create", "studio.edit", "studio.run", "studio.media", "studio.chemistry", "studio.machining", "studio.simulation":
+        case "studio.create", "studio.edit", "studio.repair", "studio.deliver", "studio.run", "studio.media", "studio.chemistry", "studio.machining", "studio.simulation":
             return nativeStudioSpecs(toolName:toolName,arguments:arguments)
         case "studio.workspaceVideo":
             guard ["create", "import", "edit", "undo", "redo"].contains(action) else { return [] }
@@ -571,6 +571,19 @@ public enum TypedMutationContract {
         } else {
             guard let raw = arguments["projectID"] as? String, UUID(uuidString:raw) != nil else { return [] }
             switch toolName {
+            case "studio.deliver", "studio.repair":
+                guard keys(["projectID", "area", "expectedRevision", "boardID", "variant", "draft"]),
+                      let revision = text("expectedRevision", 64), revision.utf8.count == 64,
+                      revision.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+                      let area = text("area", 5), ["cad", "cam", "pcb", "print"].contains(area) else { return [] }
+                if arguments["boardID"] != nil {
+                    guard area == "pcb", let board = text("boardID", 36), UUID(uuidString: board) != nil else { return [] }
+                }
+                if arguments["variant"] != nil, area != "pcb" || text("variant", 128) == nil { return [] }
+                if let draft = arguments["draft"] {
+                    guard toolName == "studio.deliver", let flag = draft as? NSNumber,
+                          CFGetTypeID(flag) == CFBooleanGetTypeID() else { return [] }
+                }
             case "studio.edit":
                 guard keys(["projectID","expectedRevision","operationsJSON"]), text("expectedRevision",4096) != nil,
                       let json = text("operationsJSON",2_097_152),

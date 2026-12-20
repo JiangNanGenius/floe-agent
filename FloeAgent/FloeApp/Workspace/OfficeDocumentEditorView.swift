@@ -1605,6 +1605,13 @@ final class OfficeFileSession: ObservableObject {
             }
             if session != nil { try await releaseCurrent() }
             recordStage("workingCopy.open", ["format": url.pathExtension.lowercased()])
+            // Restart/reopen reconciliation: settle any prepared Office batch
+            // or Space original-edit transaction against the actual bytes on
+            // disk before a new working copy is created.
+            let recovery = OfficeHistoryRecovery.reconcileOnOpen(originalURL: url, documentID: liveDocumentID)
+            if recovery.hasIssues {
+                recordStage("workingCopy.historyFenced", ["count": "\(recovery.fencedBatchIDs.count)"])
+            }
             let files = try SecurityScopedDocumentWorkspace()
             let opened = try await files.open(securityScopedURL: url)
             workspace = files
@@ -2824,6 +2831,8 @@ final class OfficeFileSession: ObservableObject {
         var baseSHA256: String
         var verifiedFields: Int
         var batchID: String
+        var canUndo: Bool = true
+        var historyIssue: String? = nil
     }
 
     /// Applies a validated set of visible text/cell field updates to the
@@ -2919,7 +2928,16 @@ final class OfficeFileSession: ObservableObject {
             preparedAt: Date(), committedAt: nil, note: nil)
         do {
             try OfficeCommittedBatchJournal.shared.prepare(prepared)
+            // Write-ahead history intent BEFORE `workspace.save` replaces the
+            // original. A failure here refuses the commit outright.
+            try StudioOfficeHistoryStore.prepareCommit(
+                projectDirectory: projectDirectory, batchID: journalBatchID,
+                fileExtension: session.originalURL.pathExtension,
+                baseRevision: canonicalExpected, committedRevision: committedSHA,
+                fieldCount: preview.changes.count,
+                updatesDigest: StudioOfficeFieldDiff.digest(of: updates))
         } catch {
+            try? OfficeCommittedBatchJournal.shared.remove(batchID: journalBatchID)
             try? FileManager.default.removeItem(at: snapshotURL)
             throw FloeError.storageCorrupted(
                 "The field batch could not be journaled before the commit, so it was not applied: \(error.localizedDescription)")
@@ -2933,30 +2951,38 @@ final class OfficeFileSession: ObservableObject {
             try await workspace.save(session)
         } catch {
             _ = await restoreFailedEngineBatch(session: session, baseline: before)
+            _ = StudioOfficeHistoryStore.reconcile(projectDirectory: projectDirectory, originalURL: session.originalURL)
             try? OfficeCommittedBatchJournal.shared.remove(batchID: journalBatchID)
             try? FileManager.default.removeItem(at: snapshotURL)
             throw error
         }
-        try? OfficeCommittedBatchJournal.shared.complete(batchID: journalBatchID)
-        try? StudioOfficeHistoryStore.commit(
-            projectDirectory: projectDirectory, batchID: journalBatchID,
-            fileExtension: session.originalURL.pathExtension,
-            baseRevision: canonicalExpected, committedRevision: committedSHA,
-            fieldCount: preview.changes.count)
+        var historyIssue: String?
+        do {
+            _ = try OfficeCommittedBatchJournal.shared.complete(batchID: journalBatchID)
+            try StudioOfficeHistoryStore.markCommitted(projectDirectory: projectDirectory, batchID: journalBatchID)
+        } catch {
+            // The original is already durable. Reconcile from the real bytes
+            // rather than ignoring the failure or reporting an unindexed undo.
+            let report = StudioOfficeHistoryStore.reconcile(projectDirectory: projectDirectory, originalURL: session.originalURL)
+            if StudioOfficeHistoryStore.latestActive(projectDirectory: projectDirectory, committedRevision: committedSHA)?.id != journalBatchID {
+                historyIssue = report.issues.first ?? StudioOfficeTransactionError.historyCommitPending.localizedDescription
+            }
+        }
+        let canUndo = historyIssue == nil
         if let previous = engineBatchSnapshotURL, previous != snapshotURL {
             try? FileManager.default.removeItem(at: previous)
         }
-        engineBatchSnapshotURL = snapshotURL
-        engineBatchCommittedSHA = committedSHA
-        engineBatchJournalID = journalBatchID
-        canRevertLastEngineBatch = true
         hasUncommittedChanges = false
         await OfficeExplicitSaveBridge.didCommit(controller: native)
         onCommitted?()
         recordStage("engine.fields.ok", ["count": "\(preview.changes.count)"])
-        // The commit is already durable. Reload the visible engine onto the new
-        // original; a reload failure must never misreport the durable commit as
-        // lost, and the exact CAS undo point stays armed either way.
+        // Detach the in-memory pointer BEFORE reloading: `replaceWithExternalVersion`
+        // clears the previous batch snapshot, and this batch's snapshot must
+        // survive so exact CAS undo remains possible after the reload.
+        engineBatchSnapshotURL = nil
+        engineBatchCommittedSHA = nil
+        engineBatchJournalID = nil
+        canRevertLastEngineBatch = false
         do {
             try await replaceWithExternalVersion(url: session.originalURL, readOnly: false)
         } catch {
@@ -2965,9 +2991,10 @@ final class OfficeFileSession: ObservableObject {
         engineBatchSnapshotURL = snapshotURL
         engineBatchCommittedSHA = committedSHA
         engineBatchJournalID = journalBatchID
-        canRevertLastEngineBatch = true
+        canRevertLastEngineBatch = canUndo
         return OfficeStructuredApplyResult(sha256: committedSHA, baseSHA256: canonicalExpected,
-                                           verifiedFields: preview.changes.count, batchID: journalBatchID)
+                                           verifiedFields: preview.changes.count, batchID: journalBatchID,
+                                           canUndo: canUndo, historyIssue: historyIssue)
         #else
         throw CocoaError(.featureUnsupported)
         #endif
@@ -3010,6 +3037,14 @@ final class OfficeFileSession: ObservableObject {
     /// editor has no unsaved edits.
     @discardableResult
     func revertLastEngineBatch(expectedSHA256: String? = nil) async -> Bool {
+        await revertEngineBatch(batchID: nil, expectedSHA256: expectedSHA256)
+    }
+
+    /// Reverts one exact committed batch. When `batchID` is supplied, a live
+    /// session armed for a DIFFERENT batch refuses instead of reverting the
+    /// wrong edit and corrupting the history index.
+    @discardableResult
+    func revertEngineBatch(batchID: String? = nil, expectedSHA256: String? = nil) async -> Bool {
         #if canImport(FloeOfficeNative)
         guard !operating, let workspace, let session, let controller,
               controller is FloeOfficeNativeViewController else { return false }
@@ -3017,17 +3052,67 @@ final class OfficeFileSession: ObservableObject {
         // committed journal entry for this document when the in-memory state
         // was lost.
         let documentKey = liveDocumentID ?? session.originalURL.lastPathComponent
+        let spaceProject: (directory: URL, record: StudioOfficeHistoryRecord)? = {
+            guard session.originalURL.deletingLastPathComponent().lastPathComponent == "Original" else { return nil }
+            let directory = session.originalURL.deletingLastPathComponent().deletingLastPathComponent()
+            guard PersonalOfficeOriginalFactory.isOriginal(session.originalURL, in: directory) else { return nil }
+            _ = StudioOfficeHistoryStore.reconcile(projectDirectory: directory, originalURL: session.originalURL)
+            let records = StudioOfficeHistoryStore.records(projectDirectory: directory)
+            if let batchID {
+                return records.first { $0.id == batchID.lowercased() }.map { (directory, $0) }
+            }
+            return StudioOfficeHistoryStore.latestActive(projectDirectory: directory).map { (directory, $0) }
+        }()
         let resolved: (snapshot: URL, committedSHA: String, batchID: String)?
-        if let snapshotURL = engineBatchSnapshotURL, let committedSHA = engineBatchCommittedSHA {
+        if let batchID {
+            if let armedID = engineBatchJournalID, armedID.lowercased() == batchID.lowercased(),
+               let snapshotURL = engineBatchSnapshotURL, let committedSHA = engineBatchCommittedSHA {
+                resolved = (snapshotURL, committedSHA, armedID)
+            } else if let entry = OfficeCommittedBatchJournal.shared.entry(batchID: batchID.lowercased()),
+                      entry.isCommitted {
+                resolved = (entry.snapshotPath.map { URL(fileURLWithPath: $0) }
+                            ?? session.workingURL.deletingLastPathComponent()
+                                .appendingPathComponent("batch-snapshots/\(entry.batchID).\(session.workingURL.pathExtension)"),
+                            entry.expectedSHA256, entry.batchID)
+            } else if let spaceProject,
+                      let snapshot = try? StudioOfficeHistoryStore.verifiedSnapshot(
+                        projectDirectory: spaceProject.directory, record: spaceProject.record) {
+                resolved = (snapshot, spaceProject.record.committedRevision, spaceProject.record.id)
+            } else {
+                resolved = nil
+            }
+        } else if let snapshotURL = engineBatchSnapshotURL, let committedSHA = engineBatchCommittedSHA {
             resolved = (snapshotURL, committedSHA, engineBatchJournalID ?? documentKey)
-        } else if let entry = OfficeCommittedBatchJournal.shared.latestCommitted(documentID: documentKey),
-                  let path = entry.snapshotPath {
-            resolved = (URL(fileURLWithPath: path), entry.expectedSHA256, entry.batchID)
+        } else if let spaceProject,
+                  let snapshot = try? StudioOfficeHistoryStore.verifiedSnapshot(
+                    projectDirectory: spaceProject.directory, record: spaceProject.record) {
+            resolved = (snapshot, spaceProject.record.committedRevision, spaceProject.record.id)
+        } else if let entry = OfficeCommittedBatchJournal.shared.latestCommitted(documentID: documentKey) {
+            resolved = (entry.snapshotPath.map { URL(fileURLWithPath: $0) }
+                        ?? session.workingURL.deletingLastPathComponent()
+                            .appendingPathComponent("batch-snapshots/\(entry.batchID).\(session.workingURL.pathExtension)"),
+                        entry.expectedSHA256, entry.batchID)
         } else {
             resolved = nil
         }
-        guard let resolved else { return false }
-        let snapshotURL = resolved.snapshot
+        guard let resolved else {
+            if batchID != nil {
+                error = OfficeInkText.t("该修改不在当前可撤销批次中，未撤销其他修改。",
+                                        "That edit is not the active batch; no other edit was reverted.")
+            }
+            return false
+        }
+        if let batchID, resolved.batchID.lowercased() != batchID.lowercased() {
+            error = OfficeInkText.t("该修改不在当前可撤销批次中，未撤销其他修改。",
+                                    "That edit is not the active batch; no other edit was reverted.")
+            return false
+        }
+        if let spaceProject, spaceProject.record.id.lowercased() != resolved.batchID.lowercased() {
+            error = OfficeInkText.t(
+                "文档在该批次之后又发生了变化，未自动撤销以避免覆盖后续编辑。",
+                "The document changed after this batch, so it was not reverted automatically to avoid overwriting later work.")
+            return false
+        }
         let committedSHA = resolved.committedSHA
         if let expectedSHA256, expectedSHA256.lowercased() != committedSHA.lowercased() {
             error = OfficeInkText.t(
@@ -3040,10 +3125,26 @@ final class OfficeFileSession: ObservableObject {
         error = nil
         defer { phase = runtimeFailed || self.controller == nil ? .failed : .ready; finishOperation() }
         do {
-            guard FileManager.default.fileExists(atPath: snapshotURL.path) else {
+            // Re-anchor container-relative snapshots after an app container
+            // move/restart instead of trusting a stale absolute path.
+            let anchored = session.workingURL.deletingLastPathComponent()
+                .appendingPathComponent("batch-snapshots/\(resolved.batchID).\(session.workingURL.pathExtension)")
+            let snapshotURL: URL
+            if FileManager.default.fileExists(atPath: resolved.snapshot.path) {
+                snapshotURL = resolved.snapshot
+            } else if FileManager.default.fileExists(atPath: anchored.path) {
+                snapshotURL = anchored
+            } else if let spaceProject,
+                      let record = StudioOfficeHistoryStore.records(projectDirectory: spaceProject.directory)
+                        .first(where: { $0.id == resolved.batchID.lowercased() }),
+                      let verified = try? StudioOfficeHistoryStore.verifiedSnapshot(
+                        projectDirectory: spaceProject.directory, record: record) {
+                snapshotURL = verified
+            } else {
                 error = OfficeInkText.t("批次前快照已不可用。", "The pre-batch snapshot is no longer available.")
                 return false
             }
+            let snapshotSHA = try FloeDigest.sha256Hex(ofFileAt: snapshotURL).lowercased()
             let currentSHA = try FloeDigest.sha256Hex(ofFileAt: session.originalURL)
             guard currentSHA.lowercased() == committedSHA.lowercased() else {
                 error = OfficeInkText.t(
@@ -3057,12 +3158,31 @@ final class OfficeFileSession: ObservableObject {
                     "The editor has unsaved changes; save or discard them before reverting the batch.")
                 return false
             }
+            if let spaceProject {
+                try StudioOfficeHistoryStore.prepareUndo(
+                    projectDirectory: spaceProject.directory, batchID: resolved.batchID)
+            }
             let staged = session.workingURL.deletingLastPathComponent()
                 .appendingPathComponent(".floe-batch-revert-\(UUID().uuidString).\(session.workingURL.pathExtension)")
             defer { try? FileManager.default.removeItem(at: staged) }
             try FileManager.default.copyItem(at: snapshotURL, to: staged)
             _ = try FileManager.default.replaceItemAt(session.workingURL, withItemAt: staged)
             try await workspace.save(session)
+            if let spaceProject {
+                do {
+                    try StudioOfficeHistoryStore.markUndone(
+                        projectDirectory: spaceProject.directory, batchID: resolved.batchID)
+                } catch {
+                    _ = StudioOfficeHistoryStore.reconcile(
+                        projectDirectory: spaceProject.directory, originalURL: session.originalURL)
+                    let settled = StudioOfficeHistoryStore.records(projectDirectory: spaceProject.directory)
+                        .first { $0.id == resolved.batchID.lowercased() }
+                    guard settled?.undoneAt != nil else { throw error }
+                }
+            }
+            guard try FloeDigest.sha256Hex(ofFileAt: session.originalURL).lowercased() == snapshotSHA else {
+                throw OfficeDocumentError.verificationFailed
+            }
             OfficeCommittedBatchJournal.shared.remove(batchID: resolved.batchID)
             try? FileManager.default.removeItem(at: snapshotURL)
             clearEngineBatchSnapshot()

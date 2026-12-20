@@ -369,7 +369,7 @@ import FloeWorkbench
         ]
     }
 
-    private static func geometryCheck(_ document: FloeCADDocument) -> [String: Any] {
+    static func geometryCheck(_ document: FloeCADDocument) -> [String: Any] {
         let reply = document.nativeCheckJSON([:])
         let object = (try? JSONSerialization.jsonObject(with: reply.payload)) as? [String: Any] ?? [:]
         let issues = (object["issues"] as? [[String: Any]] ?? []).prefix(32).map { $0 }

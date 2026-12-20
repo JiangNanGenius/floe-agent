@@ -48,6 +48,14 @@ nonisolated struct PrinterReceipt: Codable, Identifiable, Sendable, Equatable {
     enum Phase: String, Codable, Sendable {
         case sending, absent, notSent, uncertain, received, printing, paused, finished, failed, cancelled, other, unknown
         var terminal: Bool { self == .absent || self == .notSent || self == .finished || self == .failed || self == .cancelled }
+        /// Confirmed uploads whose remote bytes may be explicitly reused by
+        /// another plate. Interrupted, missing or failed attempts never qualify.
+        var canServeAsReuseSource: Bool {
+            switch self {
+            case .received, .other, .printing, .paused, .finished: true
+            case .sending, .absent, .notSent, .uncertain, .failed, .cancelled, .unknown: false
+            }
+        }
     }
     let id: UUID
     let printer: UUID
@@ -61,7 +69,53 @@ nonisolated struct PrinterReceipt: Codable, Identifiable, Sendable, Equatable {
     var fraction: Double?
     var lastUpdate: Date?
     var observedRunning = false
-    var filename: String { "Floe-" + id.uuidString.lowercased() + ".gcode" }
+    /// Populated only by an explicit user-confirmed reuse of another plate's
+    /// verified remote upload. A matching digest alone never sets this.
+    var remoteFilename: String? = nil
+    var reusedFrom: UUID? = nil
+
+    init(id: UUID, printer: UUID, project: UUID, plate: UUID, revision: UInt64,
+         digest: String, byteCount: Int, created: Date, phase: Phase,
+         fraction: Double? = nil, lastUpdate: Date? = nil, observedRunning: Bool = false,
+         remoteFilename: String? = nil, reusedFrom: UUID? = nil) {
+        self.id = id; self.printer = printer; self.project = project; self.plate = plate
+        self.revision = revision; self.digest = digest; self.byteCount = byteCount
+        self.created = created; self.phase = phase; self.fraction = fraction
+        self.lastUpdate = lastUpdate; self.observedRunning = observedRunning
+        self.remoteFilename = remoteFilename.flatMap { Self.isValidRemoteFilename($0) ? $0 : nil }
+        self.reusedFrom = reusedFrom
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        printer = try container.decode(UUID.self, forKey: .printer)
+        project = try container.decode(UUID.self, forKey: .project)
+        plate = try container.decode(UUID.self, forKey: .plate)
+        revision = try container.decode(UInt64.self, forKey: .revision)
+        digest = try container.decode(String.self, forKey: .digest)
+        byteCount = try container.decode(Int.self, forKey: .byteCount)
+        created = try container.decode(Date.self, forKey: .created)
+        phase = try container.decode(Phase.self, forKey: .phase)
+        fraction = try container.decodeIfPresent(Double.self, forKey: .fraction)
+        lastUpdate = try container.decodeIfPresent(Date.self, forKey: .lastUpdate)
+        observedRunning = try container.decodeIfPresent(Bool.self, forKey: .observedRunning) ?? false
+        let candidate = try container.decodeIfPresent(String.self, forKey: .remoteFilename)
+        remoteFilename = candidate.flatMap { Self.isValidRemoteFilename($0) ? $0 : nil }
+        let source = try container.decodeIfPresent(UUID.self, forKey: .reusedFrom)
+        reusedFrom = remoteFilename == nil ? nil : source
+    }
+
+    static func isValidRemoteFilename(_ name: String) -> Bool {
+        guard name.hasPrefix("Floe-"), name.hasSuffix(".gcode"), name.utf8.count == 47 else { return false }
+        let stem = name.dropFirst(5).dropLast(6)
+        return stem == stem.lowercased() && UUID(uuidString: String(stem)) != nil
+    }
+
+    var filename: String {
+        if let remoteFilename, Self.isValidRemoteFilename(remoteFilename) { return remoteFilename }
+        return "Floe-" + id.uuidString.lowercased() + ".gcode"
+    }
 }
 
 /// One read-only snapshot of the job currently selected on a printer.
@@ -77,6 +131,17 @@ nonisolated struct PrintPlateDeliverySummary: Sendable, Equatable {
     let latestMatchesCurrentSlice: Bool
     let activeCount: Int
     let totalCount: Int
+    /// Newest receipt matching this plate's fresh, verified slice. `latest` is
+    /// the newest attempt even when the plate has since changed or failed.
+    let current: PrinterReceipt?
+
+    init(plateID: UUID, latest: PrinterReceipt?, latestMatchesCurrentSlice: Bool,
+         activeCount: Int, totalCount: Int, current: PrinterReceipt? = nil) {
+        self.plateID = plateID; self.latest = latest
+        self.latestMatchesCurrentSlice = latestMatchesCurrentSlice
+        self.activeCount = activeCount; self.totalCount = totalCount
+        self.current = current
+    }
 }
 
 /// Pure receipt recovery and per-plate matching, independent of UIKit,
@@ -90,13 +155,34 @@ nonisolated enum PrintDeliveryRecovery {
         }
     }
 
-    static func summarize(plateID: UUID, plateResultAsset: String?, receipts: [PrinterReceipt]) -> PrintPlateDeliverySummary {
-        let mine = receipts.filter { $0.plate == plateID }.sorted { $0.created > $1.created }
-        let digest = plateResultAsset.flatMap { $0.split(separator: ".").first }.map(String.init)
+    static func summarize(plateID: UUID, plateResultAsset: String?, plateResultIsCurrent: Bool = true,
+                          receipts: [PrinterReceipt]) -> PrintPlateDeliverySummary {
+        let mine = receipts.filter { $0.plate == plateID }.sorted {
+            $0.created == $1.created ? $0.id.uuidString > $1.id.uuidString : $0.created > $1.created
+        }
+        let digest = plateResultAsset.flatMap { asset -> String? in
+            let stem = (asset as NSString).deletingPathExtension
+            return stem.isEmpty ? nil : stem
+        }
         let latest = mine.first
-        let matches = latest != nil && digest != nil && latest?.digest == digest
+        let current = plateResultIsCurrent
+            ? digest.flatMap { value in mine.first(where: { $0.digest == value && $0.phase != .notSent && $0.phase != .absent }) }
+            : nil
+        let matches = plateResultIsCurrent && latest != nil && digest != nil && latest?.digest == digest
         return PrintPlateDeliverySummary(plateID: plateID, latest: latest, latestMatchesCurrentSlice: matches,
-                                         activeCount: mine.filter { !$0.phase.terminal }.count, totalCount: mine.count)
+                                         activeCount: mine.filter { !$0.phase.terminal }.count, totalCount: mine.count,
+                                         current: current)
+    }
+
+    /// Confirmed uploads of identical bytes on another plate of the same
+    /// project and printer. These are candidates for explicit user reuse only;
+    /// their progress is never attached to a plate implicitly.
+    static func reusableSources(project: UUID, printer: UUID, excludingPlate: UUID,
+                                digest: String, byteCount: Int, receipts: [PrinterReceipt]) -> [PrinterReceipt] {
+        receipts.filter {
+            $0.project == project && $0.printer == printer && $0.plate != excludingPlate &&
+            $0.digest == digest && $0.byteCount == byteCount && $0.phase.canServeAsReuseSource
+        }.sorted { $0.created > $1.created }
     }
 
     /// Applies one shared printer snapshot to one receipt. Only an exact
@@ -112,12 +198,19 @@ nonisolated enum PrintDeliveryRecovery {
             return result
         }
         result.fraction = live.fraction.flatMap { $0.isFinite && (0...1).contains($0) ? $0 : nil }
+        // An explicitly reused remote file can still be the printer's previous
+        // completed/stopped job. Do not inherit that earlier run's terminal
+        // state or fraction until this receipt has actually been observed running.
+        let awaitingFirstRun = job.reusedFrom != nil && !job.observedRunning
         switch live.state.lowercased() {
         case "printing", "starting", "resuming", "finishing": result.phase = .printing; result.observedRunning = true
         case "paused", "pausing": result.phase = .paused; result.observedRunning = true
-        case "complete", "completed": result.phase = .finished
-        case "error", "failed": result.phase = .failed
-        case "cancelled", "canceled": result.phase = .cancelled
+        case "complete", "completed":
+            if awaitingFirstRun { result.phase = .received; result.fraction = nil } else { result.phase = .finished }
+        case "error", "failed":
+            if awaitingFirstRun { result.phase = .received; result.fraction = nil } else { result.phase = .failed }
+        case "cancelled", "canceled":
+            if awaitingFirstRun { result.phase = .received; result.fraction = nil } else { result.phase = .cancelled }
         case "operational" where kind == .octoPrint && job.observedRunning && result.fraction == 1: result.phase = .finished
         default: result.phase = job.observedRunning ? .unknown : .received
         }
@@ -230,6 +323,8 @@ nonisolated struct PrinterTransport: Sendable {
             let reply = try await request("/server/files/metadata?filename=" + job.filename)
             guard let info = reply["result"] as? Object, info["filename"] as? String == job.filename,
                   let size = info["size"] as? Int else { throw PrinterIssue.malformed }
+            if let checksum = info["checksum"] as? String, checksum.utf8.count == 64,
+               checksum.lowercased() != job.digest.lowercased() { throw PrinterIssue.conflict }
             return size
         case .octoPrint:
             let reply = try await request("/api/files/local/" + job.filename)
@@ -237,6 +332,15 @@ nonisolated struct PrinterTransport: Sendable {
                   let size = reply["size"] as? Int else { throw PrinterIssue.malformed }
             return size
         }
+    }
+
+    /// Read-only verification before another plate explicitly reuses an
+    /// already uploaded file. Never uploads, selects or starts anything.
+    func verifyReusable(_ source: PrinterReceipt) async throws {
+        guard printer.id == source.printer, source.phase.canServeAsReuseSource,
+              source.byteCount > 0, source.digest.utf8.count == 64 else { throw PrinterIssue.stale }
+        try Task.checkCancellation()
+        guard try await remoteSize(source) == source.byteCount else { throw PrinterIssue.conflict }
     }
 
     func upload(_ job: PrinterReceipt, from url: URL, validate: @Sendable () async throws -> Void,

@@ -66,7 +66,7 @@ enum StudioToolOutput {
     let buildingProjects = BuildingStudioRegistry()
     private var preparations: [UUID: Task<UUID, Error>] = [:]
     var mutating: Set<UUID> = []
-    static let names: Set<String> = ["studio.create", "studio.list", "studio.library", "studio.read", "studio.edit", "studio.run", "studio.media", "studio.media.provider", "studio.chemistry", "studio.machining", "studio.workspaceVideo", "studio.workspaceVideoRead"]
+    static let names: Set<String> = ["studio.review", "studio.repair", "studio.deliver", "studio.deliveryStatus", "studio.create", "studio.list", "studio.library", "studio.read", "studio.edit", "studio.run", "studio.media", "studio.media.provider", "studio.chemistry", "studio.machining", "studio.workspaceVideo", "studio.workspaceVideoRead"]
 
     init(environment: AppEnvironment, authority: StudioDocumentAccess? = nil, library: PersonalContentLibrary? = nil,
          openAuthority: @escaping @MainActor () throws -> StudioDocumentAccess = {
@@ -811,6 +811,21 @@ enum StudioToolOutput {
             var output = try await read(id: id, offset: 0, limit: 6_000, context: context)
             var page = try JSONSerialization.jsonObject(with: Data((output.capturedOutput ?? output.summary).utf8)) as? [String: Any] ?? [:]
             if let receipt { page["operationResult"] = receipt }
+            if didSave, let area = StudioDeliveryArea.choices(value.record.kind).first {
+                // A saved edit must never be replayed because checking the
+                // resulting work was interrupted or another editor took over.
+                let request = StudioDeliveryRequest(projectID: id, area: area)
+                if let inspected = try? await StudioDeliveryCenter.shared.perform(.review, request: request, expected: nil,
+                    record: value.record, directory: value.url, fence: { [self] in
+                        let now = try await location(id, context: context, editing: false)
+                        guard now.url == value.url else { throw PersonalContentError.changedDocument }
+                    }) {
+                    let review = inspected.review
+                    page["engineeringReview"] = ["area": area.rawValue, "revision": review.revision,
+                        "blocked": review.blocked, "total": review.findings.count,
+                        "findings": try JSONSerialization.jsonObject(with: StudioToolOutput.data(Array(review.findings.prefix(4))))] as [String: Any]
+                } else { page["reviewRequired"] = true }
+            }
             if let delivery { page["delivery"] = delivery.rawValue }
             if didSave, let after, page["revision"] as? String == after.revision,
                let focus = StudioChangeFocus.make(projectID: id, before: current.data, after: after.data) {
@@ -2317,6 +2332,15 @@ private struct StudioProviderMediaTool: AgentTool {
     ToolCatalog.register(StudioReadTool.self); registry.register(StudioReadTool(coordinator: coordinator))
     ToolCatalog.register(StudioEditTool.self); registry.register(StudioEditTool(coordinator: coordinator))
     ToolCatalog.register(StudioRunTool.self); registry.register(StudioRunTool(coordinator: coordinator))
+    ToolCatalog.register(StudioDeliveryTool<ReviewDelivery>.self)
+    registry.register(StudioDeliveryTool<ReviewDelivery>(coordinator: coordinator))
+    ToolCatalog.register(StudioDeliveryTool<RepairDelivery>.self)
+    registry.register(StudioDeliveryTool<RepairDelivery>(coordinator: coordinator))
+    ToolCatalog.register(StudioDeliveryTool<ExportDelivery>.self)
+    registry.register(StudioDeliveryTool<ExportDelivery>(coordinator: coordinator))
+    ToolCatalog.register(StudioDeliveryTool<DeliveryStatus>.self)
+    registry.register(StudioDeliveryTool<DeliveryStatus>(coordinator: coordinator))
+
     ToolCatalog.register(StudioMachiningTool.self); registry.register(StudioMachiningTool(coordinator: coordinator))
     ToolCatalog.register(StudioSimulationTool.self); registry.register(StudioSimulationTool(coordinator: coordinator))
     ToolCatalog.register(StudioMediaTool.self); registry.register(StudioMediaTool(coordinator: coordinator))

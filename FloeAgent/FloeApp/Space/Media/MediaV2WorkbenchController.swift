@@ -19,6 +19,9 @@ public enum MediaComparisonMode: String, CaseIterable, Sendable, Hashable {
     private(set) var assetStatuses: [MediaAssetInspection] = []
     private(set) var verifyHashes = false
     private(set) var isWorking = false
+    /// User-facing recovery message when a relink is rejected because the
+    /// project or same-ID asset changed while the picker/copy was in flight.
+    private(set) var relinkNotice: String?
     var comparisonMode: MediaComparisonMode = .off
     private(set) var baselineProject: MediaProject?
     private(set) var beforeImage: CGImage?
@@ -28,6 +31,11 @@ public enum MediaComparisonMode: String, CaseIterable, Sendable, Hashable {
     private var started = false
     private var beforeRenderToken = UUID()
     @ObservationIgnored private var beforeRenderTask: Task<Void, Never>?
+    #if DEBUG
+    /// Deterministic test seam invoked after the replacement file is staged
+    /// and before the commit fence is re-checked.
+    var onDidStageRelinkForTesting: (@MainActor () async throws -> Void)?
+    #endif
 
     init(session: MediaV2Session) {
         self.session = session
@@ -218,27 +226,110 @@ public enum MediaComparisonMode: String, CaseIterable, Sendable, Hashable {
 
     // MARK: - Missing asset relink
 
+    /// Explicitly re-reads the durable project and refreshes asset inspections.
+    func reloadAssets() async {
+        do {
+            try await session.reload()
+            refreshAssets()
+            session.refreshPreview()
+        } catch {
+            session.diagnostic = error.localizedDescription
+        }
+    }
+
     /// Stages the picked replacement through the existing descriptor-relative
-    /// importer, then commits `.replaceAsset` under the session's CAS. On any
-    /// failure before commit, the staged copy is removed by `MediaV2ImportScope`.
+    /// importer, then commits `.replaceAsset` under the ORIGINAL session and
+    /// asset CAS captured before staging. If the assistant or a later edit
+    /// changed the project or same-ID asset while the picker/copy was in
+    /// flight, the commit fails closed, reloads the latest state and asks the
+    /// user to re-select instead of overwriting the newer edit. On any failure
+    /// before commit, the staged copy is removed by `MediaV2ImportScope`.
     func relink(asset: MediaAssetReference, to url: URL) async throws {
-        guard !isWorking, !session.saving else { throw MediaPreparedCoreError.conflict("an edit is saving") }
+        guard !isWorking, !session.saving, !session.hasPendingSubmissions, !session.processingTool,
+              session.compoundScopeID == nil else {
+            throw MediaPreparedCoreError.conflict(WorkbenchText.t(
+                "请等待当前编辑完成后再重新链接素材。", "Wait for the current edit to finish before relinking an asset."))
+        }
+        if let reason = session.unappliedImageWarpReason { throw MediaPreparedCoreError.conflict(reason) }
         isWorking = true
+        relinkNotice = nil
         defer { isWorking = false }
-        let permit = try await session.store.beginOperationPermit(projectID: session.id)
-        defer { permit?.release() }
-        try permit?.validate()
-        let scope = MediaV2ImportScope(token: nil)
-        let (staged, reference) = try await MediaV2ImportIO.stage(url, root: session.root, token: nil)
-        scope.add(staged)
-        let replacement = MediaAssetReference(id: asset.id, kind: reference.kind, relativePath: reference.relativePath,
-            originalName: reference.originalName, byteCount: reference.byteCount,
-            contentHash: reference.contentHash, metadata: reference.metadata)
-        let operations = try MediaWorkbenchAssetInspector.relinkOperations(assetID: asset.id, replacement: replacement, in: session.document)
-        try scope.validate(); try permit?.validate()
-        _ = try await session.apply(operations, expectedRevision: session.document.revision, actor: .user, didCommit: { scope.didCommit() })
+
+        do {
+            let expectation = try MediaRelinkExpectation(asset: asset, in: session.document)
+            let permit = try await session.store.beginOperationPermit(projectID: session.id)
+            defer { permit?.release() }
+            try permit?.validate()
+            try expectation.validate(in: session.document)
+            try await verifyDurableRelinkBase(expectation)
+
+            let scope = MediaV2ImportScope(token: nil)
+            let (staged, reference) = try await MediaV2ImportIO.stage(url, root: session.root, token: nil)
+            scope.add(staged)
+            #if DEBUG
+            if let onDidStageRelinkForTesting { try await onDidStageRelinkForTesting() }
+            #endif
+            let replacement = MediaAssetReference(id: asset.id, kind: reference.kind, relativePath: reference.relativePath,
+                originalName: reference.originalName, byteCount: reference.byteCount,
+                contentHash: reference.contentHash, metadata: reference.metadata)
+
+            try expectation.validate(in: session.document)
+            let operations = try MediaWorkbenchAssetInspector.relinkOperations(
+                expectation: expectation, replacement: replacement, in: session.document)
+            try scope.validate(); try permit?.validate()
+            try await verifyDurableRelinkBase(expectation)
+            _ = try await session.apply(operations, expectedRevision: expectation.expectedDocumentRevision, actor: .user,
+                didCommit: { scope.didCommit() },
+                validateOwner: {
+                    try expectation.validate(in: self.session.document)
+                    try scope.validate(); try permit?.validate()
+                    try await self.verifyDurableRelinkBase(expectation)
+                })
+            refreshAssets()
+            session.refreshPreview()
+        } catch {
+            await handleRelinkFailure(error, assetID: asset.id)
+            throw Self.relinkError(error, assetID: asset.id, session: session)
+        }
+    }
+
+    private func verifyDurableRelinkBase(_ expectation: MediaRelinkExpectation) async throws {
+        guard session.id == expectation.projectID,
+              let stored = try await session.store.loadProject(id: session.id),
+              stored.id == session.id,
+              let prepared = stored.prepared else {
+            throw MediaPreparedCoreError.documentChanged
+        }
+        try expectation.validate(in: prepared)
+    }
+
+    private static func isRelinkConflict(_ error: any Error, session: MediaV2Session) -> Bool {
+        if session.hasUnappliedImageWarp { return false }
+        if let engine = error as? MediaWorkbenchEngineError {
+            if case .staleAsset = engine { return true }
+            return false
+        }
+        guard let core = error as? MediaPreparedCoreError else { return false }
+        switch core {
+        case .documentChanged, .staleObject, .busyObject, .unknownObject, .conflict:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func relinkError(_ error: any Error, assetID: UUID, session: MediaV2Session) -> any Error {
+        isRelinkConflict(error, session: session) ? MediaWorkbenchEngineError.staleAsset(assetID) : error
+    }
+
+    private func handleRelinkFailure(_ error: any Error, assetID: UUID) async {
+        guard Self.isRelinkConflict(error, session: session) else { return }
+        if !session.saving {
+            do { try await session.reload() }
+            catch { session.diagnostic = error.localizedDescription }
+        }
         refreshAssets()
-        session.refreshPreview()
+        relinkNotice = MediaWorkbenchEngineError.staleAsset(assetID).errorDescription
     }
 
     // MARK: - Batch clips

@@ -1167,16 +1167,27 @@ public extension FloeCADDocument {
     /// Hosts keep their saved-identity and publication fences around this read.
     func nativeSketchDXFData(sketchID: UUID)
         -> Result<(data: Data, note: String), CADDocumentError> {
+        nativeSketchDXFData(sketchID: sketchID, readableDraft: false)
+    }
+
+    /// A review copy may omit zero-length lines from legacy imports. Keep
+    /// the source untouched and preserve the normal editor export otherwise.
+    func nativeSketchDXFData(sketchID: UUID, readableDraft: Bool)
+        -> Result<(data: Data, note: String), CADDocumentError> {
         guard !isClosed,
               let sketch = session.document.sketches.first(where: { $0.id.raw == sketchID }) else {
             return .failure(CADDocumentError(code: "sketch_not_found",
                 message: "Choose an existing sketch ID from this original."))
         }
-        guard !sketch.entities.isEmpty else {
+        let entities = readableDraft ? sketch.entities.filter { entity in
+            if case let .line(_, a, b) = entity { return simd_length(b - a) > 1e-9 }
+            return true
+        } : sketch.entities
+        guard !entities.isEmpty else {
             return .failure(CADDocumentError(code: "empty_sketch",
                 message: "The selected sketch has no geometry to export."))
         }
-        let bytes = Data(DXFKit.exportSketch(entities: sketch.entities, plane: sketch.plane).utf8)
+        let bytes = Data(DXFKit.exportSketch(entities: entities, plane: sketch.plane).utf8)
         return .success((bytes, "Standalone 2D sketch (DXF, mm)"))
     }
 

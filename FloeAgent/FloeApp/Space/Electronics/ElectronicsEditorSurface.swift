@@ -229,38 +229,85 @@ private struct ElectronicsFocusNotice: Identifiable, Equatable {
             return viewBounds(points: points, minimumHalfExtent: 5)
         }
 
-        switch target.role {
-        case .footprint:
-            if let board = project.boards.first(where: { $0.id == target.containerID }),
-               let fp = board.footprints.first(where: { $0.id == target.id }) {
-                return boardRequest(board, ids: [fp.id], bounds: footprintBox(fp, in: project))
+        func fallbackRequest(for id: UUID, in project: EDAProject) -> EDAFocusRequest? {
+            for board in project.boards {
+                if board.id == id {
+                    return boardRequest(board, ids: [], bounds: viewBounds(points: board.outline, minimumHalfExtent: 10))
+                }
+                if let fp = board.footprints.first(where: { $0.id == id }) {
+                    return boardRequest(board, ids: [fp.id], bounds: footprintBox(fp, in: project))
+                }
+                if let track = board.tracks.first(where: { $0.id == id }) {
+                    return boardRequest(board, ids: [track.id], bounds: viewBounds(points: track.points, minimumHalfExtent: max(2, track.width)))
+                }
+                if let via = board.vias.first(where: { $0.id == id }) {
+                    return boardRequest(board, ids: [via.id], bounds: viewBounds(points: [via.position], minimumHalfExtent: max(2, via.diameter)))
+                }
+                if let zone = board.zones.first(where: { $0.id == id }) {
+                    return boardRequest(board, ids: [zone.id], bounds: viewBounds(points: zone.outline, minimumHalfExtent: 3))
+                }
+                if let keepout = board.keepouts.first(where: { $0.id == id }) {
+                    return boardRequest(board, ids: [keepout.id], bounds: viewBounds(points: keepout.outline, minimumHalfExtent: 3))
+                }
+                if let hole = board.holes.first(where: { $0.id == id }) {
+                    return boardRequest(board, ids: [hole.id], bounds: viewBounds(points: [hole.position], minimumHalfExtent: max(2, hole.diameter)))
+                }
+                if let definition = project.footprints.first(where: { def in
+                    def.id == id || def.pads.contains(where: { $0.id == id })
+                }), let fp = board.footprints.first(where: { $0.definitionID == definition.id }) {
+                    return boardRequest(board, ids: [fp.id], bounds: footprintBox(fp, in: project))
+                }
             }
-            if let componentID = target.componentID,
-               let board = project.boards.first(where: { $0.id == target.containerID }),
-               !board.footprints.isEmpty {
-                let matches = board.footprints.filter { $0.componentID == componentID }
-                if let first = matches.first {
-                    return boardRequest(board, ids: Set(matches.map(\.id)), bounds: footprintBox(first, in: project))
+            for sheet in project.sheets {
+                if sheet.id == id {
+                    return sheetRequest(sheet, ids: [], bounds: nil)
+                }
+                if let symbol = sheet.symbols.first(where: { $0.id == id }) {
+                    return sheetRequest(sheet, ids: [symbol.id], bounds: viewBounds(points: [symbol.position], minimumHalfExtent: 5))
+                }
+                if let component = project.components.first(where: { $0.symbolID == id }),
+                   let symbol = sheet.symbols.first(where: { $0.componentID == component.id }) {
+                    return sheetRequest(sheet, ids: [symbol.id], bounds: viewBounds(points: [symbol.position], minimumHalfExtent: 5))
                 }
             }
             return nil
+        }
+
+        let boards = target.containerID.flatMap { id in project.boards.filter { $0.id == id } } ?? project.boards
+        let sheets = target.containerID.flatMap { id in project.sheets.filter { $0.id == id } } ?? project.sheets
+
+        switch target.role {
+        case .footprint:
+            for board in boards {
+                if let fp = board.footprints.first(where: { $0.id == target.id }) {
+                    return boardRequest(board, ids: [fp.id], bounds: footprintBox(fp, in: project))
+                }
+            }
+            if let componentID = target.componentID {
+                for board in boards where !board.footprints.isEmpty {
+                    let matches = board.footprints.filter { $0.componentID == componentID }
+                    if let first = matches.first {
+                        return boardRequest(board, ids: Set(matches.map(\.id)), bounds: footprintBox(first, in: project))
+                    }
+                }
+            }
+            return fallbackRequest(for: target.id, in: project)
         case .component:
             let componentID = target.componentID ?? target.id
-            let boards = target.containerID.flatMap { id in project.boards.filter { $0.id == id } } ?? project.boards
             for board in boards {
                 let matches = board.footprints.filter { $0.componentID == componentID }
                 if let first = matches.first {
                     return boardRequest(board, ids: Set(matches.map(\.id)), bounds: footprintBox(first, in: project))
                 }
             }
-            if let sheet = project.sheets.first(where: { $0.id == target.containerID }) {
+            for sheet in sheets {
                 let matches = sheet.symbols.filter { $0.componentID == componentID }
                 if let first = matches.first {
                     return sheetRequest(sheet, ids: Set(matches.map(\.id)),
                                         bounds: viewBounds(points: [first.position], minimumHalfExtent: 5))
                 }
             }
-            return nil
+            return fallbackRequest(for: target.id, in: project)
         case .pad:
             guard let board = project.boards.first(where: { $0.id == target.containerID }) else { return nil }
             let linked = Set(target.linkedIDs)
@@ -299,7 +346,7 @@ private struct ElectronicsFocusNotice: Identifiable, Equatable {
             guard let sheet = project.sheets.first(where: { $0.id == target.containerID }) else { return nil }
             let direct = sheet.symbols.filter { $0.id == target.id || target.linkedIDs.contains($0.id) }
             let matches = direct.isEmpty
-                ? sheet.symbols.filter { $0.componentID != nil && $0.componentID == target.componentID }
+                ? sheet.symbols.filter { $0.componentID == target.componentID }
                 : direct
             guard let first = matches.first else { return nil }
             return sheetRequest(sheet, ids: Set(matches.map(\.id)),

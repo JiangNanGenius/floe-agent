@@ -112,6 +112,11 @@ extension PersonalContentService {
     var isRemote: Bool { remote != nil }
     var openedWithConflict: Bool { request.metadata.sha256 != binding.digest }
     private(set) var recoveredChanges = false
+    /// Set when the Space working copy exists but its saved revision cannot be
+    /// verified. Never silently treated as clean or overwritten.
+    private(set) var recoveryError: String?
+    /// Result of the most recent automatic recovery-point attempt during save.
+    private(set) var lastHistoryCapture: StudioHistoryCaptureStatus = .unchanged
     private(set) var saving = false
 
     private init(record: PersonalContentRecord, request: WorkspaceFileDeletionRequest, binding: Binding,
@@ -154,28 +159,82 @@ extension PersonalContentService {
     }
 
     static func moved(from: String, to: String, scope: WorkspaceFileActionScope) {
-        moved(from: from, to: to, workspaceID: scope.workspaceID)
+        moved(from: from, to: to, workspaceID: scope.workspaceID, root: scope.root)
     }
 
     /// Updates the device-local path index only. The file service already
     /// committed the move under the original workspace's mutation lock.
-    static func moved(from: String, to: String, workspaceID: UUID) {
+    /// When `root` is supplied, v1 sub-projects inside a renamed parent folder
+    /// that were never opened (and therefore never entered the path index) are
+    /// discovered at their post-move URLs and re-keyed from their pre-move paths.
+    static func moved(from: String, to: String, workspaceID: UUID, root: URL? = nil) {
         let defaults = UserDefaults.standard
         let index = "workspace.studio.paths." + workspaceID.uuidString
         var paths = Set(defaults.stringArray(forKey: index) ?? [])
         let affected = paths.filter { $0 == from || $0.hasPrefix(from + "/") }.union([from])
         for old in affected {
             let new = to + old.dropFirst(from.count)
-            let source = storageKey(workspaceID, path: old)
-            let target = storageKey(workspaceID, path: new)
-            guard source != target else { continue }
-            let value = defaults.data(forKey: source)
-            defaults.removeObject(forKey: source)
-            defaults.set(value, forKey: target)
-            paths.remove(old)
-            if value != nil { paths.insert(new) }
+            migrateBinding(workspaceID: workspaceID, from: old, to: new, defaults: defaults, paths: &paths)
+        }
+        if let root {
+            for (old, new) in unindexedProjectMoves(from: from, to: to, root: root, indexed: paths) {
+                migrateBinding(workspaceID: workspaceID, from: old, to: new, defaults: defaults, paths: &paths)
+            }
         }
         defaults.set(Array(paths), forKey: index)
+    }
+
+    private static func migrateBinding(workspaceID: UUID, from old: String, to new: String,
+                                       defaults: UserDefaults, paths: inout Set<String>) {
+        let source = storageKey(workspaceID, path: old)
+        let target = storageKey(workspaceID, path: new)
+        guard source != target else { return }
+        let value = defaults.data(forKey: source)
+        defaults.removeObject(forKey: source)
+        if let value { defaults.set(value, forKey: target) }
+        let pendingSource = source + ".upload"
+        if let upload = defaults.data(forKey: pendingSource) {
+            defaults.removeObject(forKey: pendingSource)
+            defaults.set(upload, forKey: target + ".upload")
+        }
+        paths.remove(old)
+        if value != nil { paths.insert(new) }
+    }
+
+    /// Metadata-only scan of a just-moved directory. Never follows symlinks or
+    /// descends into native packages, mounts, or cloud/network placeholders.
+    private static func unindexedProjectMoves(from: String, to: String, root: URL,
+                                              indexed: Set<String>) -> [(String, String)] {
+        guard !from.isEmpty, !to.isEmpty, from != to,
+              to.split(separator: "/").first.map({ !["Mounts", "Network", "Cloud"].contains(String($0)) }) == true
+        else { return [] }
+        let base = root.standardizedFileURL.resolvingSymlinksInPath()
+        let start = base.appendingPathComponent(to, isDirectory: true)
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: start.path, isDirectory: &isDirectory), isDirectory.boolValue,
+              start.resolvingSymlinksInPath() == start else { return [] }
+        var pending = [(url: start, relative: to, depth: 0)]
+        var moves: [(String, String)] = []
+        while let (directory, relative, depth) = pending.popLast() {
+            guard depth <= 24, moves.count < 512,
+                  let children = try? FileManager.default.contentsOfDirectory(
+                      at: directory, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                      options: [.skipsHiddenFiles]) else { continue }
+            for child in children {
+                guard let info = try? child.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+                      info.isSymbolicLink != true else { continue }
+                let childRelative = relative + "/" + child.lastPathComponent
+                if info.isDirectory == true {
+                    let ext = child.pathExtension.lowercased()
+                    guard !["floecad", "floeproject", "floebuilding", "photoslibrary"].contains(ext) else { continue }
+                    pending.append((child, childRelative, depth + 1))
+                } else if ProfessionalFormat(path: childRelative) != nil, !indexed.contains(childRelative) {
+                    let old = from + childRelative.dropFirst(to.count)
+                    moves.append((old, childRelative))
+                }
+            }
+        }
+        return moves
     }
 
     func relocate(to path: String) {
@@ -360,10 +419,17 @@ extension PersonalContentService {
                 // The previous writer may have been interrupted, or a bound
                 // assistant may have committed after this workspace closed.
                 // If both sides changed, keep the old identity for comparison.
-                let revision = try? await previous.revision()
-                try scope.validate(center)
-                previous.recoveredChanges = revision != nil && revision != binding.revision
-                if !previous.openedWithConflict || previous.recoveredChanges || revision == nil || pending(key) != nil {
+                do {
+                    let revision = try await previous.revision()
+                    try scope.validate(center)
+                    previous.recoveredChanges = revision != binding.revision
+                    if !previous.openedWithConflict || previous.recoveredChanges || pending(key) != nil {
+                        return previous
+                    }
+                } catch {
+                    try Task.checkCancellation()
+                    try scope.validate(center)
+                    previous.recoveryError = StudioHistoryCaptureStatus.describe(error)
                     return previous
                 }
             }
@@ -462,74 +528,40 @@ extension PersonalContentService {
     }
 
     /// Compare detached versions. Never install either version into the library.
+    /// Throws for unreadable/oversized payloads in itemized formats so legacy
+    /// callers keep their fail-closed behavior; `comparison` surfaces the
+    /// structured reason and unsupported-section notes for the UI.
     nonisolated static func differences(original: Data, working: URL, kind: PersonalContentKind) throws -> [String] {
-        let limit = 32 << 20
-        let source = try PersonalPreviewFile(root: working.deletingLastPathComponent(), url: working, maximumBytes: limit)
-        guard original.count <= limit else { throw PersonalContentError.invalidProject }
-        let edited = try source.data()
-        if edited == original { return [] }
-        if kind == .electronics {
-            func parts(_ bytes: Data) throws -> [String: String] {
-                let project = try EDAExchange.decodeProject(bytes)
-                let footprints = Dictionary(project.footprints.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
-                var entries: [String: String] = [:]
-                for part in project.components {
-                    guard entries[part.reference] == nil else { throw PersonalContentError.invalidProject }
-                    let footprint = part.footprintID.flatMap { footprints[$0] } ?? "–"
-                    entries[part.reference] = part.value + " · " + footprint
-                }
-                return entries
-            }
-            let old = try parts(original), new = try parts(edited)
-            return Set(old.keys).union(new.keys).sorted().compactMap { ref in
-                guard old[ref] != new[ref] else { return nil }
-                return String("\(ref)  \(old[ref] ?? "–") → \(new[ref] ?? "–")".prefix(140))
+        let report = try StudioConflictComparator.compare(original: original, working: working, kind: kind)
+        if case .unsupported = report.availability {
+            switch kind {
+            case .electronics, .diagram, .geography, .cad2D, .cad3D, .printing, .manufacturing,
+                 .document, .image, .drawing, .video, .music, .canvas, .game, .latex, .chemistry, .biology, .meeting:
+                throw PersonalContentError.invalidProject
+            default:
+                return []
             }
         }
-        guard ProfessionalFormat.output(kind) == .portable else { return [] }
-        func contents(_ bytes: Data) throws -> [String: String] {
-            let archive = try Archive(data: bytes, accessMode: .read)
-            var names: [String: String] = [:]
-            var remaining = limit
-            for entry in archive where entry.type == .file && entry.path.hasPrefix("Content/") {
-                try Task.checkCancellation()
-                let name = String(entry.path.dropFirst("Content/".count))
-                guard names.count < 2048, names[name] == nil, name.utf8.count < 1024,
-                      entry.uncompressedSize <= UInt64(remaining) else { throw PersonalContentError.invalidProject }
-                var data = Data()
-                let checksum = try archive.extract(entry, bufferSize: 65536) { chunk in
-                    guard chunk.count <= remaining else { throw PersonalContentError.invalidProject }
-                    remaining -= chunk.count
-                    data.append(chunk)
-                }
-                guard checksum == entry.checksum, data.count == entry.uncompressedSize else {
-                    throw PersonalContentError.invalidProject
-                }
-                if kind == .document, data.count <= 256 * 1024,
-                   let text = String(data: data, encoding: .utf8), !text.contains("\0") {
-                    names[name] = "T" + text
-                } else {
-                    names[name] = "B" + previewHash(data)
-                }
+        return report.lines
+    }
+
+    nonisolated static func comparison(original: Data, working: URL, kind: PersonalContentKind) throws -> StudioConflictComparison {
+        try StudioConflictComparator.compare(original: original, working: working, kind: kind)
+    }
+
+    private func captureRecoveryPoint(_ before: WorkspaceFileDeletionRequest, owner: UUID,
+                                      revision: String, workspaceID: UUID) async -> StudioHistoryCaptureStatus {
+        do {
+            let result = try await StudioProjectHistory.capture(
+                before, owner: owner, revision: revision, workspaceID: workspaceID, source: .automatic)
+            switch result {
+            case .captured: return .captured
+            case .alreadySaved: return .unchanged
+            case .overLimit(let size, let limit): return .overLimit(size: size, limit: limit)
             }
-            return names
+        } catch {
+            return .failed(StudioHistoryCaptureStatus.describe(error))
         }
-        let old = try contents(original), new = try contents(edited)
-        var lines: [String] = []
-        for name in Set(old.keys).union(new.keys).sorted() where old[name] != new[name] {
-            let label = String(name.prefix(100))
-            if old[name] == nil { lines.append("+ " + label) }
-            else if new[name] == nil { lines.append("− " + label) }
-            else if kind == .document, let left = old[name], let right = new[name],
-                    left.hasPrefix("T"), right.hasPrefix("T"),
-                    ["txt","md","markdown","csv"].contains((name as NSString).pathExtension.lowercased()) {
-                let a = String(left.dropFirst()).components(separatedBy: "\n"), b = String(right.dropFirst()).components(separatedBy: "\n")
-                let first = zip(a,b).prefix(while: { $0 == $1 }).count
-                if first < a.count { lines.append("− \(first+1)  " + String(a[first].prefix(120))) }
-                if first < b.count { lines.append("+ \(first+1)  " + String(b[first].prefix(120))) }
-            } else { lines.append("∆ " + label) }
-        }
-        return lines
     }
 
     struct ModelCheck {
@@ -624,6 +656,7 @@ extension PersonalContentService {
         guard !saving, Self.savingRecords.insert(record.id).inserted else { throw PersonalFileActionError.busy }
         defer { Self.savingRecords.remove(record.id) }
         saving = true
+        lastHistoryCapture = .unchanged
         defer { saving = false }
         let path = request.relativePath, scope = request.scope
         guard let format = ProfessionalFormat(path: path) else { throw PersonalContentError.invalidProject }
@@ -679,7 +712,8 @@ extension PersonalContentService {
             guard before.metadata.sha256 == binding.digest, before.resolvedURL == request.resolvedURL else { throw StudioSyncError.conflict }
             if format == .portable {
                 guard try await PortableWorkOriginal.revision(current) != binding.revision else { return }
-                try? await personalPreviewOffMain { try StudioProjectHistory.capture(before, owner: current.id) }
+                lastHistoryCapture = await captureRecoveryPoint(
+                    before, owner: current.id, revision: binding.revision, workspaceID: scope.workspaceID)
                 updated = try await Self.publish(current, sourceID: binding.sourceID, path: path,
                                                  scope: scope, center: center, expected: before.metadata)
             } else {
@@ -687,7 +721,8 @@ extension PersonalContentService {
                 let original = try await Self.bytes(before, limit: Self.limit)
                 let snapshot = try await PersonalContentService.shared.projectSnapshot(current, original: original)
                 guard String(snapshot.revision) != binding.revision else { return }
-                try? await personalPreviewOffMain { try StudioProjectHistory.capture(before, owner: current.id) }
+                lastHistoryCapture = await captureRecoveryPoint(
+                    before, owner: current.id, revision: binding.revision, workspaceID: scope.workspaceID)
                 let service = try Self.service(center, scope: scope, path: path)
                 let result = try service.createBinaryFile(path, data: snapshot.data, overwrite: true, replacing: before.metadata)
                 updated = Binding(recordID: current.id, digest: result.sha256, revision: String(snapshot.revision), sourceID: binding.sourceID)

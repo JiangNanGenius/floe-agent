@@ -45,6 +45,12 @@ func prefersChinese() -> Bool { L("中文", "en") == "中文" }
     /// Exact study bound to the last verified saved result. Retained after
     /// edits invalidate `artifact` so review can diff current against saved.
     public private(set) var lastSavedStudy: ManufacturingStudy?
+    private var previousVerifiedStudy: ManufacturingStudy?
+    /// Drafts compare against the saved result. A freshly calculated result
+    /// compares against its predecessor, even after closing the document.
+    public var deliveryBaseline: ManufacturingStudy? {
+        study == lastSavedStudy ? (previousVerifiedStudy ?? lastSavedStudy) : lastSavedStudy
+    }
     public private(set) var state: State = .prepared
     private var verifyingResult = false
     public private(set) var progress = 0.0
@@ -101,7 +107,8 @@ func prefersChinese() -> Bool { L("中文", "en") == "中文" }
             }
             let archive = directory.appendingPathComponent("latest.floemanufacturing")
             if FileManager.default.fileExists(atPath: archive.path) {
-                let (saved, result) = try ManufacturingArchive.open(archive)
+                let (saved, result, previous) = try ManufacturingArchive.openWithHistory(archive)
+                previousVerifiedStudy = previous
                 lastSavedStudy = saved
                 if !hasDraft { study = saved }
                 if try study.fingerprint() == saved.fingerprint() {
@@ -201,8 +208,9 @@ func prefersChinese() -> Bool { L("中文", "en") == "中文" }
                 guard let self, self.generation == token else { return }
                 try Task.checkCancellation()
                 self.verifyingResult = true
-                let prepared = try await Task.detached(priority:.userInitiated) {
-                    try ManufacturingArchive.prepare(study:frozen,artifact:result)
+                let previous = self.deliveryBaseline
+                let (prepared, retained) = try await Task.detached(priority:.userInitiated) {
+                    try ManufacturingArchive.prepareWithHistory(study: frozen, artifact: result, previous: previous)
                 }.value
                 guard self.generation == token else { return }
                 try Task.checkCancellation()
@@ -212,6 +220,7 @@ func prefersChinese() -> Bool { L("中文", "en") == "中文" }
                 try Task.checkCancellation()
                 guard result.inputSHA256 == (try self.study.fingerprint()) else { throw ManufacturingError.stale }
                 try self.commitResult(prepared)
+                self.previousVerifiedStudy = retained
                 self.lastSavedStudy = frozen
                 self.artifact = result
                 self.progress = 1
@@ -240,7 +249,7 @@ func prefersChinese() -> Bool { L("中文", "en") == "中文" }
     public func save() {
         do {
             guard let artifact, !isBusy else { throw ManufacturingError.stale }
-            try commitResult(ManufacturingArchive.prepare(study:study,artifact:artifact))
+            try commitResult(ManufacturingArchive.prepare(study: study, artifact: artifact, previous: deliveryBaseline))
         } catch { report(error) }
     }
 
@@ -250,14 +259,14 @@ func prefersChinese() -> Bool { L("中文", "en") == "中文" }
             guard !isBusy else { throw ManufacturingError.stale }
             let lease = try storageLeaseProvider?()
             defer { withExtendedLifetime(lease) {} }
-            let (saved, output) = try ManufacturingArchive.open(archiveURL)
+            let (saved, output, previous) = try ManufacturingArchive.openWithHistory(archiveURL)
             if validateLiveSource != nil {
                 guard saved.source.documentID == study.source.documentID,
                       saved.source.contentSHA256 == study.source.contentSHA256,
                       saved.cam?.partMesh == study.cam?.partMesh else { throw ManufacturingError.stale }
             }
             try replaceStudy(saved, expectedFingerprint: study.fingerprint())
-            install(saved, output)
+            install(saved, output, previous)
             notice = L("已重新打开保存结果","Saved result reopened")
         } catch { report(error) }
     }
@@ -269,10 +278,11 @@ func prefersChinese() -> Bool { L("中文", "en") == "中文" }
                 guard (try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? Int.max) <= 32_000_000 else { throw ManufacturingError.invalid("input file budget") }
                 let input = try JSONDecoder().decode(ManufacturingStudy.self,from:Data(contentsOf:url)); try input.validate(requireOperations:false)
                 invalidate(); study = input; notice = L("工件已加载","Workpiece loaded")
-            } else { let (input,output) = try ManufacturingArchive.open(url); install(input,output) }
+            } else { let (input, output, previous) = try ManufacturingArchive.openWithHistory(url); install(input, output, previous) }
         } catch { diagnostic = error.localizedDescription; notice = L("文件未加载，当前工件已保留","File not loaded; current workpiece retained") }
     }
-    private func install(_ study: ManufacturingStudy, _ artifact: ManufacturingArtifact) {
+    private func install(_ study: ManufacturingStudy, _ artifact: ManufacturingArtifact, _ previous: ManufacturingStudy?) {
+        previousVerifiedStudy = previous
         invalidate(); self.study = study; self.lastSavedStudy = study; self.artifact = artifact; state = .completed; progress = 1
     }
     public func exportGCode(options: ManufacturingNCOptions? = nil,
@@ -321,7 +331,7 @@ func prefersChinese() -> Bool { L("中文", "en") == "中文" }
     public func exportResult() throws -> URL {
         try requireCurrentGeometry()
         guard let artifact, !isBusy else { throw ManufacturingError.stale }
-        try commitResult(ManufacturingArchive.prepare(study:study,artifact:artifact))
+        try commitResult(ManufacturingArchive.prepare(study: study, artifact: artifact, previous: deliveryBaseline))
         return archiveURL
     }
     public func export(stl: Bool) throws -> URL {

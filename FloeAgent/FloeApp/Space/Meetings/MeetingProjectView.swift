@@ -53,6 +53,9 @@ struct MeetingProjectView: View {
         .onChange(of: compactNotes) { _, _ in todoFocused = false }
         .accessibilityIdentifier("meeting.workbench")
         .task { await session.loadNotebook() }
+        .onAppear { session.refreshExportPresentation() }
+        .onChange(of: session.notebook.document?.revision) { _, _ in session.refreshExportPresentation() }
+        .onChange(of: session.notebook.pendingWrites) { _, _ in session.refreshExportPresentation() }
         .onChange(of: assistantRequested) { _, requested in
             guard requested else { return }
             inspector = 2; showsInspector = true; compactNotes = false
@@ -140,20 +143,8 @@ struct MeetingProjectView: View {
                         Spacer()
                         Button(t("取消", "Cancel")) { session.cancelDocumentExport() }.frame(minHeight: 44)
                     }.font(.callout).padding(.horizontal, 12)
-                }
-                if let file = session.export {
-                    HStack(spacing: 8) {
-                        ShareLink(item: file) { Label(t("分享导出文件", "Share exported file"), systemImage: "square.and.arrow.up") }
-                        if let index = session.exportSourceIndex, index != file {
-                            ShareLink(item: index) { Text(t("来源与时间索引", "Source and time index")) }
-                        }
-                        Spacer(minLength: 0)
-                        if let verified = session.exportVerification {
-                            Label(t("已验证 \(verified.itemCount) 项", "Verified \(verified.itemCount) items"), systemImage: "checkmark.seal")
-                                .font(.caption).foregroundStyle(.secondary)
-                                .accessibilityIdentifier("meeting.export.verified")
-                        }
-                    }.font(.callout).padding(8)
+                } else {
+                    meetingExportShareBar
                 }
                 if let diagnostic = session.diagnostic {
                     DisclosureGroup(t("有内容未完成，查看详情", "Something is unfinished. View details")) {
@@ -182,6 +173,74 @@ struct MeetingProjectView: View {
                     }
                 }
                 #endif
+        }
+    }
+    /// Only an export of the current meeting content gets the one-tap share
+    /// action. Earlier exports stay on disk and are reachable only through an
+    /// explicit historical disclosure, never as the default share target.
+    @ViewBuilder private var meetingExportShareBar: some View {
+        switch session.exportPresentation {
+        case .current(let receipt):
+            HStack(spacing: 12) {
+                ShareLink(item: receipt.file) {
+                    Label(t("分享导出文件", "Share exported file"), systemImage: "square.and.arrow.up")
+                }
+                .accessibilityIdentifier("meeting.export.share")
+                if receipt.sourceIndex != receipt.file {
+                    ShareLink(item: receipt.sourceIndex) {
+                        Text(t("来源与时间索引", "Source and time index"))
+                    }
+                    .accessibilityIdentifier("meeting.export.shareIndex")
+                }
+                Spacer(minLength: 0)
+            }
+            .font(.callout)
+            .padding(8)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("meeting.export.current")
+        case .historical(let receipt, let notice):
+            VStack(alignment: .leading, spacing: 4) {
+                Text(historicalExportNotice(notice))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                DisclosureGroup {
+                    HStack(spacing: 12) {
+                        ShareLink(item: receipt.file) {
+                            Label(t("分享历史文件", "Share previous file"), systemImage: "square.and.arrow.up")
+                        }
+                        .accessibilityIdentifier("meeting.export.shareHistorical")
+                        if receipt.sourceIndex != receipt.file {
+                            ShareLink(item: receipt.sourceIndex) {
+                                Text(t("历史来源索引", "Previous source index"))
+                            }
+                            .accessibilityIdentifier("meeting.export.shareHistoricalIndex")
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .font(.callout)
+                    .padding(.top, 6)
+                } label: {
+                    Text(t("上次导出（历史版本）", "Previous export (earlier version)"))
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                }
+                .accessibilityIdentifier("meeting.export.historical")
+            }
+            .padding(8)
+            .accessibilityElement(children: .contain)
+        case .idle, .exporting:
+            EmptyView()
+        }
+    }
+    private func historicalExportNotice(_ notice: MeetingExportNotice) -> String {
+        switch notice {
+        case .contentChanged:
+            return t("内容已更新，请重新导出后再分享当前版本。", "Content changed. Export again to share the current version.")
+        case .cancelled:
+            return t("已取消导出，未生成新文件。", "Export cancelled. No new file was created.")
+        case .failed:
+            return t("导出未完成，未生成新文件。", "Export did not finish. No new file was created.")
         }
     }
     private func header(wide: Bool) -> some View {

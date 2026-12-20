@@ -1,8 +1,75 @@
 import Foundation
 import SwiftUI
 import Observation
+#if canImport(UIKit)
+import UIKit
+#endif
+import FloeCore
 import FloeExecution
 import FloeTools
+
+/// Honest input failure shared by the local Linux terminal, SSH terminal and
+/// toolbox terminal assistant. None of these cases reports a send that did
+/// not happen.
+enum TerminalInputError: Error, Equatable, Sendable, LocalizedError {
+    case notConnected
+    case queueFull(limit: Int)
+    case tooLarge(limit: Int)
+    case generationChanged
+    case transportFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .notConnected:
+            return IDELanguageRunText.t(
+                "终端未连接，输入未发送。请连接后重试或复制保留的内容。",
+                "Terminal is not connected. Input was not sent. Reconnect to retry or copy the retained text."
+            )
+        case .queueFull(let limit):
+            return IDELanguageRunText.t(
+                "输入队列已满（\(limit / 1024) KiB），本次输入未发送。请稍后重试或分段粘贴。",
+                "Input queue is full (\(limit / 1024) KiB). This input was not sent. Retry shortly or paste in smaller parts."
+            )
+        case .tooLarge(let limit):
+            return IDELanguageRunText.t(
+                "单次输入超过 \(limit / 1024) KiB，未发送。请分段粘贴。",
+                "Input exceeds \(limit / 1024) KiB and was not sent. Paste in smaller parts."
+            )
+        case .generationChanged:
+            return IDELanguageRunText.t(
+                "终端会话已变化，未确认发送且不会自动重发。请核对终端后重试或复制。",
+                "The terminal session changed before the send was confirmed. Nothing was replayed; check the terminal, then retry or copy."
+            )
+        case .transportFailed(let detail):
+            return IDELanguageRunText.t(
+                "输入未能发送到终端：\(detail)",
+                "Input could not be sent to the terminal: \(detail)"
+            )
+        }
+    }
+}
+
+/// Distinguishes local queue acceptance, transport handoff and explicit
+/// rejection. Neither `enqueued` nor `sent` claims the command executed;
+/// execution is only evidenced by subsequent terminal output.
+enum TerminalInputReceipt: Equatable, Sendable {
+    /// Accepted into the local pending-input buffer; not yet handed to the shell.
+    case enqueued(byteCount: Int, generation: UUID)
+    /// Written to the live PTY/shell transport; check terminal output for execution.
+    case sent(byteCount: Int, generation: UUID)
+    /// Rejected before acceptance or failed during write; never reported as sent.
+    case rejected(TerminalInputError)
+}
+
+/// Retains input that could not be delivered so the user can copy it or
+/// explicitly retry it within the SAME live generation. A generation change
+/// disables retry so bytes are never replayed into a new session.
+struct FailedTerminalInput: Equatable, Sendable {
+    let data: Data
+    let generation: UUID
+    let message: String
+    let canRetry: Bool
+}
 
 /// App-lifetime ownership keeps a terminal alive when its sheet is dismissed.
 @MainActor
@@ -17,6 +84,12 @@ final class LocalTerminalStore {
         let owner = LocalTerminalOwner(root: root, sessions: sessions, conversationID: conversationID)
         owners[key] = owner
         return owner
+    }
+
+    /// Resolves an already-registered terminal by its exact workspace root so
+    /// the toolbox assistant checks the SAME 64 KiB queue the user types into.
+    func owner(forRoot root: URL) -> LocalTerminalOwner? {
+        owners.values.first { $0.root == root }
     }
 }
 
@@ -66,6 +139,8 @@ struct TerminalPollCadence: Sendable {
 
 @MainActor @Observable
 final class LocalTerminalOwner: Identifiable {
+    static let maximumPendingInputBytes = 64 * 1024
+
     let id = UUID()
     let root: URL
     let acceleration: LocalLinuxAccelerationOwner
@@ -80,6 +155,11 @@ final class LocalTerminalOwner: Identifiable {
     private(set) var alive = false
     private(set) var opening = false
     private(set) var waitingForLinuxUpgrade = false
+    /// Explicit inline error when typed/pasted/assistant input was rejected
+    /// or could not be delivered; never a silent drop.
+    private(set) var inputError: String?
+    /// Retained undelivered bytes for copy or same-generation explicit retry.
+    private(set) var failedInput: FailedTerminalInput?
     /// Set when the Linux image is missing or fails qualification; drives the
     /// authoritative Linux component card (never shown for an installed or
     /// running guest).
@@ -89,6 +169,7 @@ final class LocalTerminalOwner: Identifiable {
     private var openingGeneration = UUID()
     private var exchangeInFlight = false
     private var pendingInput = Data()
+    var pendingInputByteCount: Int { pendingInput.count }
     private var columns = 80
     private var rows = 24
 
@@ -118,6 +199,7 @@ final class LocalTerminalOwner: Identifiable {
         // A brand-new shell never inherits bytes queued for an earlier session.
         // (Joining a live or already-opening session returns above and keeps them.)
         pendingInput.removeAll()
+        inputError = nil
         output = Data()
         outputEnd = 0
         outputGeneration = UUID()
@@ -222,16 +304,17 @@ final class LocalTerminalOwner: Identifiable {
         while !Task.isCancelled {
             if alive, !exchangeInFlight {
                 cadence.noteLive()
-                let input = pendingInput
-                pendingInput.removeAll(keepingCapacity: true)
-                if input.isEmpty {
-                    let bytesRead = await exchange(nil)
-                    let delay = cadence.delayAfterExchange(sentInput: false, bytesRead: bytesRead)
+                if pendingInput.isEmpty {
+                    let outcome = await exchange(nil)
+                    let delay = cadence.delayAfterExchange(
+                        sentInput: false,
+                        bytesRead: outcome.bytesRead
+                    )
                     if delay > .zero {
                         do { try await Task.sleep(for: delay) } catch { return }
                     }
                 } else {
-                    await send(input)
+                    await flushPendingInput()
                     // Input went out: poll again immediately so the echo and
                     // any follow-up keystroke batch at transport speed.
                     _ = cadence.delayAfterExchange(sentInput: true, bytesRead: 0)
@@ -246,20 +329,112 @@ final class LocalTerminalOwner: Identifiable {
         }
     }
 
-    func enqueue(_ data: Data) {
-        guard alive else { return }
-        guard pendingInput.count + data.count <= 64 * 1024 else {
-            status = IDELanguageRunText.t("输入过多，请分段粘贴。", "Too much input; paste in smaller parts.")
-            return
+    /// Read-only admission check against the exact live queue. Used by the
+    /// toolbox assistant on the same MainActor turn as `enqueue` so a full
+    /// 64 KiB buffer or a dead shell is never reported as accepted.
+    func inputRejection(forByteCount byteCount: Int) -> TerminalInputError? {
+        guard alive, sessionID != nil else { return .notConnected }
+        guard byteCount >= 0, byteCount <= Self.maximumPendingInputBytes else {
+            return .tooLarge(limit: Self.maximumPendingInputBytes)
         }
-        pendingInput.append(data)
+        guard pendingInput.count + byteCount <= Self.maximumPendingInputBytes else {
+            return .queueFull(limit: Self.maximumPendingInputBytes)
+        }
+        return nil
     }
 
-    func send(_ data: Data) async {
+    @discardableResult
+    func enqueue(_ data: Data) -> TerminalInputReceipt {
+        if let rejection = inputRejection(forByteCount: data.count) {
+            return rejectInput(data, error: rejection, canRetry: alive && sessionID != nil)
+        }
+        guard !data.isEmpty else { return .enqueued(byteCount: 0, generation: outputGeneration) }
+        pendingInput.append(data)
+        inputError = nil
+        return .enqueued(byteCount: data.count, generation: outputGeneration)
+    }
+
+    /// Routes direct sends through the same ordered queue and admission check
+    /// so direct callers cannot overtake queued keystrokes or bypass the cap.
+    @discardableResult
+    func send(_ data: Data) async -> TerminalInputReceipt {
+        let receipt = enqueue(data)
+        guard case .enqueued = receipt, !pendingInput.isEmpty else { return receipt }
+        return await flushPendingInput()
+    }
+
+    /// Explicit user retry for retained input. Only permitted while the exact
+    /// same shell generation is still live; a restarted session never replays.
+    func retryFailedInput() async {
+        guard let failed = failedInput, failed.canRetry,
+              failed.generation == outputGeneration, alive, sessionID != nil else { return }
+        failedInput = nil
+        inputError = nil
+        _ = enqueue(failed.data)
+    }
+
+    func dismissInputError() {
+        inputError = nil
+        failedInput = nil
+        if alive { status = String(localized: "terminal.status.running") }
+    }
+
+    private func rejectInput(_ data: Data, error: TerminalInputError, canRetry: Bool) -> TerminalInputReceipt {
+        let message = error.localizedDescription
+        if !data.isEmpty {
+            failedInput = FailedTerminalInput(
+                data: data, generation: outputGeneration, message: message, canRetry: canRetry
+            )
+        }
+        inputError = message
+        status = message
+        return .rejected(error)
+    }
+
+    private func retainUndelivered(_ data: Data, generation: UUID, canRetry: Bool, sessionEnded: Bool) {
+        guard !data.isEmpty else { return }
+        let message: String
+        if sessionEnded {
+            message = IDELanguageRunText.t(
+                "终端会话已结束，输入未完成发送，不会在新会话中自动重发。可复制保留的内容。",
+                "The terminal session ended before the input finished sending. It will not be replayed in a new session; you can copy the retained text."
+            )
+        } else {
+            message = TerminalInputError.notConnected.localizedDescription
+        }
+        failedInput = FailedTerminalInput(
+            data: data, generation: generation, message: message, canRetry: canRetry
+        )
+        inputError = message
+    }
+
+    @discardableResult
+    private func flushPendingInput() async -> TerminalInputReceipt {
+        let generation = outputGeneration
+        guard !pendingInput.isEmpty else { return .enqueued(byteCount: 0, generation: generation) }
+        guard let sessionID, alive, !exchangeInFlight else {
+            let stranded = pendingInput
+            pendingInput.removeAll(keepingCapacity: true)
+            retainUndelivered(stranded, generation: generation, canRetry: false, sessionEnded: true)
+            return .rejected(.notConnected)
+        }
+        let input = pendingInput
+        pendingInput.removeAll(keepingCapacity: true)
         // ETX bytes ride the input stream in order (the interrupt key is
         // line-discipline input, not an out-of-band signal), so no byte is
         // split out here.
-        await exchange(String(decoding: data, as: UTF8.self))
+        let outcome = await exchange(String(decoding: input, as: UTF8.self), expectedSessionID: sessionID)
+        if !outcome.delivered {
+            let sessionEnded = !alive || self.sessionID != sessionID
+            retainUndelivered(
+                input,
+                generation: generation,
+                canRetry: !sessionEnded,
+                sessionEnded: sessionEnded
+            )
+            return .rejected(.notConnected)
+        }
+        return .sent(byteCount: input.count, generation: generation)
     }
 
     func resize(columns: Int, rows: Int) async {
@@ -299,21 +474,28 @@ final class LocalTerminalOwner: Identifiable {
     #if DEBUG
     func pollOnceForTesting() async {
         guard alive, !exchangeInFlight else { return }
-        let input = pendingInput
-        pendingInput.removeAll(keepingCapacity: true)
-        if input.isEmpty { _ = await exchange(nil) }
-        else { await send(input) }
+        if pendingInput.isEmpty { _ = await exchange(nil) }
+        else { await flushPendingInput() }
     }
     #endif
 
+    private struct LocalExchangeOutcome {
+        /// Whether the input (if any) reached the shell transport before exit.
+        let delivered: Bool
+        let bytesRead: Int
+    }
+
     @discardableResult
-    private func exchange(_ input: String?) async -> Int {
-        guard let sessionID, alive, !exchangeInFlight else { return 0 }
+    private func exchange(_ input: String?, expectedSessionID: String? = nil) async -> LocalExchangeOutcome {
+        guard let sessionID, alive, !exchangeInFlight,
+              expectedSessionID == nil || expectedSessionID == sessionID else {
+            return LocalExchangeOutcome(delivered: false, bytesRead: 0)
+        }
         exchangeInFlight = true
         defer { exchangeInFlight = false }
         do {
             let result = try await sessions.exchange(sessionID: sessionID, input: input, waitMs: 50, maxBytes: 64 * 1024, runID: id, cancellation: token, forTerminal: true)
-            guard self.sessionID == sessionID else { return 0 }
+            guard self.sessionID == sessionID else { return LocalExchangeOutcome(delivered: false, bytesRead: 0) }
             append(result.terminalOutput ?? Data(result.output.utf8))
             alive = result.alive
             if !alive {
@@ -328,9 +510,14 @@ final class LocalTerminalOwner: Identifiable {
                 }
                 // Keystrokes accepted while this final blocking read was in
                 // flight belonged to the shell that just exited; never carry
-                // them into the next session opened on this owner.
+                // them into the next session opened on this owner. They are
+                // retained for copy only (canRetry: false).
+                let stranded = pendingInput
                 pendingInput.removeAll()
+                retainUndelivered(stranded, generation: outputGeneration, canRetry: false, sessionEnded: true)
                 self.sessionID = nil
+                let wroteInput = input == nil || result.bytesWritten > 0
+                return LocalExchangeOutcome(delivered: wroteInput, bytesRead: result.bytesRead)
             } else if result.bytesRead == 0 {
                 // Distinguishes a live shell that has not written anything
                 // yet from output that was read but not returned.
@@ -338,33 +525,37 @@ final class LocalTerminalOwner: Identifiable {
             } else {
                 status = String(localized: "terminal.status.running")
             }
-            return result.bytesRead
+            return LocalExchangeOutcome(delivered: true, bytesRead: result.bytesRead)
         } catch is CancellationError {
             // Cooperative cancellation of the VIEW's poll loop (panel close,
             // fullscreen transition) or of the owner's own close token is not
             // a disconnect: the session stays owned and a later visible loop
             // resumes it. Genuine backend outcomes still take the branches
             // below and mark the shell dead.
-            return 0
+            return LocalExchangeOutcome(delivered: false, bytesRead: 0)
         } catch let error as LinuxGuestError {
-            guard self.sessionID == sessionID else { return 0 }
+            guard self.sessionID == sessionID else { return LocalExchangeOutcome(delivered: false, bytesRead: 0) }
             alive = false
+            let stranded = pendingInput
             pendingInput.removeAll()
+            retainUndelivered(stranded, generation: outputGeneration, canRetry: false, sessionEnded: true)
             if case .imageNotQualified = error {
                 let failure = await residentImageFailure()
-                guard self.sessionID == sessionID else { return 0 }
+                guard self.sessionID == sessionID else { return LocalExchangeOutcome(delivered: false, bytesRead: 0) }
                 missingImageID = failure.imageID
                 status = failure.status
             } else {
                 status = String(describing: error)
             }
         } catch {
-            guard self.sessionID == sessionID else { return 0 }
+            guard self.sessionID == sessionID else { return LocalExchangeOutcome(delivered: false, bytesRead: 0) }
             alive = false
+            let stranded = pendingInput
             pendingInput.removeAll()
+            retainUndelivered(stranded, generation: outputGeneration, canRetry: false, sessionEnded: true)
             status = String(describing: error)
         }
-        return 0
+        return LocalExchangeOutcome(delivered: false, bytesRead: 0)
     }
 
     private func append(_ data: Data) {
@@ -372,6 +563,50 @@ final class LocalTerminalOwner: Identifiable {
         output.append(data)
         if output.count > 1024 * 1024 { output = Data(output.suffix(1024 * 1024)) }
         presentation.consume(output, byteEnd: outputEnd, generation: outputGeneration)
+    }
+}
+
+/// Compact inline recovery bar for rejected or undelivered terminal input.
+/// Copy is always available; Retry appears only when the exact same terminal
+/// generation is still live. Neither action runs automatically.
+struct TerminalInputRecoveryBar: View {
+    let message: String
+    let canRetry: Bool
+    let onCopy: () -> Void
+    let onRetry: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle")
+                .foregroundStyle(FloeTheme.destructive)
+                .accessibilityHidden(true)
+            Text(message)
+                .font(FloeTheme.Typography.metadata)
+                .foregroundStyle(FloeTheme.destructive)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) { actions }
+                VStack(alignment: .trailing, spacing: 4) { actions }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(FloeTheme.destructive.opacity(0.08))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("terminal.input.error")
+    }
+
+    @ViewBuilder private var actions: some View {
+        Button(FloeL10n.bilingual(chinese: "复制", english: "Copy"), action: onCopy)
+            .accessibilityIdentifier("terminal.input.copy")
+        if canRetry {
+            Button(FloeL10n.bilingual(chinese: "重试", english: "Retry"), action: onRetry)
+                .accessibilityIdentifier("terminal.input.retry")
+        }
+        Button(FloeL10n.bilingual(chinese: "关闭", english: "Dismiss"), action: onDismiss)
+            .accessibilityIdentifier("terminal.input.dismiss")
     }
 }
 
@@ -488,7 +723,26 @@ struct LocalTerminalView: View {
             .padding(.trailing, 4)
             .background(.bar)
             Divider()
-            TerminalControls(presentation: owner.presentation, interactive: owner.alive, send: owner.enqueue)
+            TerminalControls(presentation: owner.presentation, interactive: owner.alive) { data in
+                owner.enqueue(data)
+            }
+            if let inputError = owner.inputError {
+                TerminalInputRecoveryBar(
+                    message: inputError,
+                    canRetry: owner.failedInput?.canRetry == true
+                        && owner.failedInput?.generation == owner.outputGeneration
+                        && owner.alive,
+                    onCopy: {
+                        #if canImport(UIKit)
+                        if let failed = owner.failedInput {
+                            UIPasteboard.general.string = String(decoding: failed.data, as: UTF8.self)
+                        }
+                        #endif
+                    },
+                    onRetry: { Task { await owner.retryFailedInput() } },
+                    onDismiss: { owner.dismissInputError() }
+                )
+            }
             Divider()
             SSHEmulatorView(output: owner.output, byteEnd: owner.outputEnd, generation: owner.outputGeneration,
                 presentation: owner.presentation, isInteractive: owner.alive,

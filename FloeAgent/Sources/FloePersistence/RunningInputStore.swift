@@ -14,6 +14,10 @@ public protocol RunningInputStore: Sendable {
     func pending(conversationID: UUID) async throws -> [PendingUserInput]
     func input(id: UUID) async throws -> PendingUserInput?
     func updateContent(id: UUID, content: String) async throws
+    /// Revision-checked edit: refuses to overwrite a row whose `updatedAt`
+    /// no longer matches the snapshot the editor opened (concurrent edit,
+    /// consumption or removal must never silently discard the user's draft).
+    func updateContent(id: UUID, content: String, expectedUpdatedAt: Date) async throws
     func cancel(id: UUID) async throws
     func cancelPendingSteer(id: UUID, owner: UUID, runID: UUID) async throws
     func reorder(conversationID: UUID, orderedIDs: [UUID]) async throws
@@ -23,6 +27,20 @@ public protocol RunningInputStore: Sendable {
     func markConsumed(id: UUID, runID: UUID) async throws
     func restoreQueued(id: UUID) async throws
     func recoverTransientInputs() async throws
+}
+
+public extension RunningInputStore {
+    /// Fallback for RAM-backed or decorating stores; SQLite overrides this
+    /// with a single atomic writer transaction.
+    func updateContent(id: UUID, content: String, expectedUpdatedAt: Date) async throws {
+        guard let current = try await input(id: id) else {
+            throw FloeError.notFound("Pending input \(id.uuidString)")
+        }
+        guard current.updatedAt == expectedUpdatedAt else {
+            throw FloeError.validationFailed("Queued input changed while it was being edited")
+        }
+        try await updateContent(id: id, content: content)
+    }
 }
 
 public actor SQLiteRunningInputStore: RunningInputStore {
@@ -59,7 +77,13 @@ public actor SQLiteRunningInputStore: RunningInputStore {
         value.position = position
         value.updatedAt = Date()
         try Self.insert(value, db: db)
-        return value
+        // The database timestamp is the revision token. Return the exact
+        // stored precision to the composer, including on immediate edits.
+        guard let stored = try Row.fetchOne(db, sql: "SELECT * FROM pending_user_inputs WHERE id = ?",
+                                            arguments: [value.id.uuidString]) else {
+            throw FloeError.notFound("Pending input after enqueue")
+        }
+        return try Self.decode(stored)
     }
 
     public func upsert(_ input: PendingUserInput) async throws {
@@ -95,6 +119,39 @@ public actor SQLiteRunningInputStore: RunningInputStore {
                 """, arguments: [trimmed, PersistenceCodec.encode(Date()), id.uuidString])
             guard db.changesCount == 1 else {
                 throw FloeError.validationFailed("Only queued input can be edited")
+            }
+        }
+    }
+
+    public func updateContent(id: UUID, content: String, expectedUpdatedAt: Date) async throws {
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw FloeError.validationFailed("Input must not be empty") }
+        try await database.writer { db in
+            guard let row = try Row.fetchOne(
+                db,
+                sql: "SELECT status, updated_at FROM pending_user_inputs WHERE id = ?",
+                arguments: [id.uuidString]
+            ) else {
+                throw FloeError.notFound("Pending input \(id.uuidString)")
+            }
+            let status: String = row["status"]
+            let storedUpdatedAt: String = row["updated_at"]
+            guard status == "queued" else {
+                throw FloeError.validationFailed("Only queued input can be edited")
+            }
+            guard try PersistenceCodec.decodeDate(storedUpdatedAt) == expectedUpdatedAt else {
+                throw FloeError.validationFailed("Queued input changed while it was being edited")
+            }
+            // ISO-8601 fractional encoding is millisecond-precision; keep the
+            // revision strictly monotonic even for two edits in the same tick.
+            let nextDate = max(Date(), expectedUpdatedAt.addingTimeInterval(0.002))
+            try db.execute(sql: """
+                UPDATE pending_user_inputs SET content = ?, updated_at = ?
+                WHERE id = ? AND status = 'queued' AND updated_at = ?
+                    AND execution_mode NOT IN ('browserControlNotice','browserReturnComment')
+                """, arguments: [trimmed, PersistenceCodec.encode(nextDate), id.uuidString, storedUpdatedAt])
+            guard db.changesCount == 1 else {
+                throw FloeError.validationFailed("Queued input changed while it was being edited")
             }
         }
     }

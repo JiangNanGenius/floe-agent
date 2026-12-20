@@ -349,7 +349,13 @@ nonisolated struct PersonalLibraryTrashRestoreResult: Sendable {
             } else {
                 receipt = try await library.permanentlyDelete(plan)
             }
-            for record in plan.members { StudioProjectHistory.purge(record.id) }
+            for record in plan.members {
+                StudioProjectHistory.purge(record.id)
+                if !StudioDeliveryArea.choices(record.kind).isEmpty,
+                   let folder = try? StudioDeliveryBatch.root(record.id) {
+                    try? FileManager.default.removeItem(at: folder)
+                }
+            }
             // Workspace bookkeeping follows the actual committed purge. A
             // failed or cancelled delete must never lose its workspace row.
             if let environment {

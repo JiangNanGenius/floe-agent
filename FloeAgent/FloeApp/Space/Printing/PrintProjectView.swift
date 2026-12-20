@@ -45,6 +45,11 @@ struct PrintProjectView: View {
         .init(owner: session.id, field: focusedSetting, viewport: inspectorViewport, keyboardRevision: inspectorKeyboardRevision)
     }
     private func text(_ zh: String, _ en: String) -> String { IDELanguageRunText.t(zh, en) }
+    private var highlightedIssueObjects: Set<UUID> {
+        let plateID = session.document.plateID
+        let failures = session.locatedFailures.filter { $0.plateID == plateID }.flatMap(\.objectIDs)
+        return Set(failures).union(session.reviewHighlightObjectIDs)
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -133,14 +138,19 @@ struct PrintProjectView: View {
                 }
             }, onLocate: { plateID, objectID in
                 Task {
-                    if let failure = session.locatedFailures.first(where: { $0.plateID == plateID && (objectID == nil || $0.objectIDs.contains(objectID!)) }) {
-                        await session.focusOnFailure(failure)
-                    } else {
-                        await session.perform(.init(action: .selectPlate, plateID: plateID))
-                        if let objectID { session.selectedObjectID = objectID }
+                    if plateID != session.document.plateID {
+                        await session.locate(plateID: plateID, objectIDs: objectID.map { [$0] } ?? [])
+                    } else if let objectID {
+                        session.selectedObjectID = objectID
                     }
                     showingMultiPlateReview = false; stage = .prepare
                     inspector = .model; showingInspector = true; showSettingsRequest += 1
+                }
+            }, onDeliver: { plateID in
+                Task {
+                    await session.perform(.init(action: .selectPlate, plateID: plateID))
+                    focusedSetting = nil
+                    showingMultiPlateReview = false; stage = .export
                 }
             })
         }
@@ -249,6 +259,12 @@ struct PrintProjectView: View {
                     focusedSetting = nil; stage = .prepare; session.slice(allPlates: true)
                 }.disabled(disabled || session.cadSourceNeedsUpdate || session.populatedPlates.count < 2 || invalidLayer)
                     .accessibilityIdentifier("printing.sliceAll")
+                if !session.outdatedPopulatedPlates.isEmpty, session.outdatedPopulatedPlates.count < session.populatedPlates.count {
+                    Button(text("切片需更新的盘", "Slice outdated plates") + " (\(session.outdatedPopulatedPlates.count))", systemImage: "square.stack.3d.up") {
+                        focusedSetting = nil; stage = .prepare; session.slice(allPlates: true, onlyOutdated: true)
+                    }.disabled(disabled || session.cadSourceNeedsUpdate || invalidLayer)
+                        .accessibilityIdentifier("printing.sliceOutdated")
+                }
                 Button(text("机器配置", "Machine configuration"), systemImage: "slider.horizontal.3") { showingMachine = true }.disabled(disabled)
                 importProfileButton
                 Button(text("保存项目", "Save project"), systemImage: "square.and.arrow.down") { Task { await session.saveSettings() } }.disabled(disabled)
@@ -441,7 +457,7 @@ struct PrintProjectView: View {
             Group {
                 if stage == .prepare {
                     PrintMeshPreview(disk: session.disk, document: session.document, machine: session.plateMachine, selectedObjectID: session.selectedObject?.id,
-                                     issueObjectIDs: Set(session.locatedFailures.filter { $0.plateID == session.document.plateID }.flatMap(\.objectIDs)),
+                                     issueObjectIDs: highlightedIssueObjects,
                                      reset: viewReset) { id in session.selectedObjectID = id }
                 } else if stage == .preview, session.resultIsCurrent, let result = session.result {
                     PrintResultPreview(url: result, machine: session.plateMachine)
@@ -954,7 +970,7 @@ private struct PrintPlateChecks: View {
             Label(row.name, systemImage: selection.contains(row.id) ? "checkmark.circle.fill" : "circle")
         }
         LabeledContent("T\(row.tool)", value: String(format: "%.2f × %.2f × %.2f mm", size.x, size.y, size.z))
-        if !geometry.fits(session.machine) { warning(t("超出构建空间", "Outside the build volume")) }
+        if !geometry.fits(session.plateMachine) { warning(t("超出构建空间", "Outside the build volume")) }
         if geometry.minimum.z > 0.001 { warning(t("未接触平台", "Above the bed")) }
         if rows.contains(where: { $0.id != row.id && geometry.overlapsBounds(of: $0.geometry) }) {
             warning(t("包围盒重叠，请确认模型间距。", "Bounding boxes overlap. Check spacing."))

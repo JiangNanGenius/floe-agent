@@ -80,6 +80,12 @@ import FloeElectronicsUI
         }
     }
 
+    func noteEmbeddedModelsRestored() {
+        guard !workbench.isClosed else { return }
+        modelRetry = false
+        modelKeys = []
+        prepareModels()
+    }
     private func stopModels() async {
         modelTask?.cancel()
         await referencedModels.stop()

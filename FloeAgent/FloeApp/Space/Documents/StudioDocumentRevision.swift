@@ -387,6 +387,55 @@ struct StudioOfficeHistoryRecord: Codable, Equatable, Sendable, Identifiable {
     let fieldCount: Int
     let committedAt: Date
     var undoneAt: Date?
+    /// Write-ahead phase; `nil` on pre-435 journals means `.committed`.
+    var phase: StudioOfficeTransactionPhase?
+    /// Write-ahead fence persisted before an undo replaces the original.
+    var undoPreparedAt: Date?
+    /// Bounded, user-safe reason when automatic reconciliation fences undo.
+    var failure: String?
+    /// Canonical digest of the requested field updates for idempotent replay.
+    var updatesDigest: String?
+
+    var isUndoable: Bool {
+        undoneAt == nil && undoPreparedAt == nil && (phase ?? .committed) == .committed && failure == nil
+    }
+
+    init(id: String, fileExtension: String, baseRevision: String, committedRevision: String,
+         fieldCount: Int, committedAt: Date, undoneAt: Date? = nil,
+         phase: StudioOfficeTransactionPhase? = nil, undoPreparedAt: Date? = nil,
+         failure: String? = nil, updatesDigest: String? = nil) {
+        self.id = id
+        self.fileExtension = fileExtension
+        self.baseRevision = baseRevision
+        self.committedRevision = committedRevision
+        self.fieldCount = fieldCount
+        self.committedAt = committedAt
+        self.undoneAt = undoneAt
+        self.phase = phase
+        self.undoPreparedAt = undoPreparedAt
+        self.failure = failure
+        self.updatesDigest = updatesDigest
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, fileExtension, baseRevision, committedRevision, fieldCount, committedAt
+        case undoneAt, phase, undoPreparedAt, failure, updatesDigest
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        fileExtension = try container.decode(String.self, forKey: .fileExtension)
+        baseRevision = try container.decode(String.self, forKey: .baseRevision)
+        committedRevision = try container.decode(String.self, forKey: .committedRevision)
+        fieldCount = try container.decode(Int.self, forKey: .fieldCount)
+        committedAt = try container.decode(Date.self, forKey: .committedAt)
+        undoneAt = try container.decodeIfPresent(Date.self, forKey: .undoneAt)
+        phase = try container.decodeIfPresent(StudioOfficeTransactionPhase.self, forKey: .phase)
+        undoPreparedAt = try container.decodeIfPresent(Date.self, forKey: .undoPreparedAt)
+        failure = try container.decodeIfPresent(String.self, forKey: .failure)
+        updatesDigest = try container.decodeIfPresent(String.self, forKey: .updatesDigest)
+    }
 }
 
 struct StudioOfficeHistoryItem: Codable, Equatable, Sendable {
@@ -465,6 +514,28 @@ enum StudioOfficeFieldDiff {
         }
         return after
     }
+
+    /// Canonical digest binding an idempotent batch ID to its exact updates.
+    static func digest(of updates: [String: String]) -> String {
+        let canonical = updates.keys.sorted().map { [$0, updates[$0] ?? ""] }
+        let data = (try? JSONEncoder().encode(canonical)) ?? Data()
+        return FloeDigest.sha256Hex(data)
+    }
+
+    /// Visible-field diff between two inspected revisions of the same package.
+    static func changes(from current: StudioOfficePage, to restored: StudioOfficePage) -> [StudioOfficeFieldChange] {
+        let currentValues = Dictionary(uniqueKeysWithValues: current.fields.map { ($0.id, $0) })
+        let restoredValues = Dictionary(uniqueKeysWithValues: restored.fields.map { ($0.id, $0) })
+        let keys = Set(currentValues.keys).union(restoredValues.keys).sorted()
+        return keys.compactMap { key -> StudioOfficeFieldChange? in
+            let before = currentValues[key]?.text ?? ""
+            let after = restoredValues[key]?.text ?? ""
+            guard before != after else { return nil }
+            let source = restoredValues[key] ?? currentValues[key]
+            return .init(fieldID: key, section: source?.section ?? "", label: source?.label ?? key,
+                         before: before, after: after, isNewCell: currentValues[key] == nil)
+        }
+    }
 }
 
 /// Durable per-original undo journal for structured Office original edits.
@@ -496,13 +567,16 @@ nonisolated enum StudioOfficeHistoryStore {
             .appendingPathExtension(ext)
     }
 
-    private static func readRecords(projectDirectory: URL) -> [StudioOfficeHistoryRecord] {
+    private static func readRecordsStrict(projectDirectory: URL) throws -> [StudioOfficeHistoryRecord] {
         let url = journalURL(for: projectDirectory)
-        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
-              values.isRegularFile == true, values.isSymbolicLink != true,
+        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
+        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard values.isRegularFile == true, values.isSymbolicLink != true,
               let data = try? Data(contentsOf: url, options: [.mappedIfSafe]),
               data.count <= 256 * 1_024,
-              let records = try? JSONDecoder().decode([StudioOfficeHistoryRecord].self, from: data) else { return [] }
+              let records = try? JSONDecoder().decode([StudioOfficeHistoryRecord].self, from: data) else {
+            throw StudioOfficeTransactionError.historyCorrupted
+        }
         return records.filter { UUID(uuidString: $0.id) != nil }.sorted { $0.committedAt > $1.committedAt }
     }
 
@@ -516,22 +590,42 @@ nonisolated enum StudioOfficeHistoryStore {
         try encoder.encode(Array(records.prefix(maximumEntries))).write(to: journalURL(for: projectDirectory), options: .atomic)
     }
 
-    static func records(projectDirectory: URL) -> [StudioOfficeHistoryRecord] {
+    /// Read-only journal snapshot. Reconciliation runs explicitly at open,
+    /// recovery-retry and transaction boundaries so a concurrent reader can
+    /// never delete a staged snapshot or settle an in-flight write-ahead entry.
+    static func recordsThrowing(projectDirectory: URL) throws -> [StudioOfficeHistoryRecord] {
         lock.lock(); defer { lock.unlock() }
-        return readRecords(projectDirectory: projectDirectory)
+        return try readRecordsStrict(projectDirectory: projectDirectory)
     }
 
+    static func records(projectDirectory: URL) -> [StudioOfficeHistoryRecord] {
+        (try? recordsThrowing(projectDirectory: projectDirectory)) ?? []
+    }
+
+    /// Read-only undo lookup: only a fully committed, unfenced entry whose
+    /// verified snapshot matches the actual original bytes is offered.
     static func latestActive(projectDirectory: URL, committedRevision: String? = nil) -> StudioOfficeHistoryRecord? {
         lock.lock(); defer { lock.unlock() }
-        let expected = committedRevision?.lowercased()
-        return readRecords(projectDirectory: projectDirectory).first { entry in
-            guard entry.undoneAt == nil else { return false }
-            guard let expected else { return true }
-            return entry.committedRevision.lowercased() == expected
+        guard let all = try? readRecordsStrict(projectDirectory: projectDirectory) else { return nil }
+        let expected: String?
+        if let committedRevision {
+            expected = committedRevision.lowercased()
+        } else if let original = PersonalOfficeOriginalFactory.locateOriginal(in: projectDirectory),
+                  let digest = try? FloeDigest.sha256Hex(ofFileAt: original) {
+            // An unfiltered query (e.g. `studio.read`'s canUndoOriginal) must
+            // still match the actual original bytes, never an older batch.
+            expected = digest.lowercased()
+        } else {
+            expected = nil
+        }
+        return all.first { entry in
+            guard entry.isUndoable else { return false }
+            if let expected, entry.committedRevision.lowercased() != expected { return false }
+            return (try? verifiedSnapshotLocked(projectDirectory: projectDirectory, record: entry)) != nil
         }
     }
 
-    static func verifiedSnapshot(projectDirectory: URL, record: StudioOfficeHistoryRecord) throws -> URL {
+    private static func verifiedSnapshotLocked(projectDirectory: URL, record: StudioOfficeHistoryRecord) throws -> URL {
         let url = try snapshotURL(for: projectDirectory, batchID: record.id, fileExtension: record.fileExtension)
         let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
         guard values.isRegularFile == true, values.isSymbolicLink != true else { throw PersonalContentError.missingDocument }
@@ -539,6 +633,11 @@ nonisolated enum StudioOfficeHistoryStore {
             throw PersonalContentError.changedDocument
         }
         return url
+    }
+
+    static func verifiedSnapshot(projectDirectory: URL, record: StudioOfficeHistoryRecord) throws -> URL {
+        lock.lock(); defer { lock.unlock() }
+        return try verifiedSnapshotLocked(projectDirectory: projectDirectory, record: record)
     }
 
     /// Persists the verified pre-edit bytes before the original is replaced.
@@ -572,14 +671,57 @@ nonisolated enum StudioOfficeHistoryStore {
         return target
     }
 
+    /// Phase 1 of apply: durable write-ahead intent BEFORE the original changes.
+    static func prepareCommit(projectDirectory: URL, batchID: String, fileExtension: String,
+                              baseRevision: String, committedRevision: String,
+                              fieldCount: Int, updatesDigest: String,
+                              committedAt: Date = Date()) throws {
+        lock.lock(); defer { lock.unlock() }
+        let id = batchID.lowercased()
+        var records = try readRecordsStrict(projectDirectory: projectDirectory)
+        if let existing = records.first(where: { $0.id == id }) {
+            guard existing.undoneAt == nil,
+                  existing.baseRevision.lowercased() == baseRevision.lowercased(),
+                  existing.updatesDigest == nil || existing.updatesDigest == updatesDigest else {
+                throw PersonalContentError.changedDocument
+            }
+            return
+        }
+        records.insert(.init(id: id, fileExtension: fileExtension.lowercased(),
+                             baseRevision: baseRevision.lowercased(), committedRevision: committedRevision.lowercased(),
+                             fieldCount: fieldCount, committedAt: committedAt, undoneAt: nil,
+                             phase: .prepared, updatesDigest: updatesDigest), at: 0)
+        try writeRecords(records, projectDirectory: projectDirectory)
+        for evicted in records.dropFirst(maximumEntries) where evicted.isUndoable || evicted.undoneAt != nil {
+            if let url = try? snapshotURL(for: projectDirectory, batchID: evicted.id, fileExtension: evicted.fileExtension) {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+    }
+
+    /// Phase 2 of apply: the original now has `committedRevision` on disk.
+    static func markCommitted(projectDirectory: URL, batchID: String) throws {
+        lock.lock(); defer { lock.unlock() }
+        var records = try readRecordsStrict(projectDirectory: projectDirectory)
+        guard let index = records.firstIndex(where: { $0.id == batchID.lowercased() }) else {
+            throw PersonalContentError.changedDocument
+        }
+        guard records[index].undoneAt == nil else { return }
+        records[index].phase = .committed
+        records[index].failure = nil
+        try writeRecords(records, projectDirectory: projectDirectory)
+    }
+
     static func commit(projectDirectory: URL, batchID: String, fileExtension: String,
                        baseRevision: String, committedRevision: String,
                        fieldCount: Int, committedAt: Date = Date()) throws {
         lock.lock(); defer { lock.unlock() }
-        var records = readRecords(projectDirectory: projectDirectory).filter { $0.id != batchID.lowercased() }
+        var records = try readRecordsStrict(projectDirectory: projectDirectory)
+        records.removeAll { $0.id == batchID.lowercased() }
         records.insert(.init(id: batchID.lowercased(), fileExtension: fileExtension.lowercased(),
                              baseRevision: baseRevision.lowercased(), committedRevision: committedRevision.lowercased(),
-                             fieldCount: fieldCount, committedAt: committedAt, undoneAt: nil), at: 0)
+                             fieldCount: fieldCount, committedAt: committedAt, undoneAt: nil,
+                             phase: .committed), at: 0)
         let kept = Array(records.prefix(maximumEntries))
         try writeRecords(kept, projectDirectory: projectDirectory)
         for evicted in records.dropFirst(maximumEntries) {
@@ -589,12 +731,130 @@ nonisolated enum StudioOfficeHistoryStore {
         }
     }
 
+    /// Phase 1 of undo: fence the record BEFORE restoring the pre-edit bytes.
+    static func prepareUndo(projectDirectory: URL, batchID: String) throws {
+        lock.lock(); defer { lock.unlock() }
+        var records = try readRecordsStrict(projectDirectory: projectDirectory)
+        guard let index = records.firstIndex(where: { $0.id == batchID.lowercased() }),
+              records[index].isUndoable else { throw PersonalContentError.changedDocument }
+        records[index].undoPreparedAt = Date()
+        try writeRecords(records, projectDirectory: projectDirectory)
+    }
+
     static func markUndone(projectDirectory: URL, batchID: String, at date: Date = Date()) throws {
         lock.lock(); defer { lock.unlock() }
-        var records = readRecords(projectDirectory: projectDirectory)
+        var records = try readRecordsStrict(projectDirectory: projectDirectory)
         guard let index = records.firstIndex(where: { $0.id == batchID.lowercased() }) else { return }
         records[index].undoneAt = date
+        records[index].undoPreparedAt = nil
+        records[index].phase = .committed
         try writeRecords(records, projectDirectory: projectDirectory)
+    }
+
+    static func markNeedsRecovery(projectDirectory: URL, batchID: String, reason: String) throws {
+        lock.lock(); defer { lock.unlock() }
+        var records = try readRecordsStrict(projectDirectory: projectDirectory)
+        guard let index = records.firstIndex(where: { $0.id == batchID.lowercased() }) else { return }
+        records[index].phase = .needsRecovery
+        records[index].failure = reason
+        try writeRecords(records, projectDirectory: projectDirectory)
+    }
+
+    static func removeRecord(projectDirectory: URL, batchID: String, removeSnapshot: Bool) throws {
+        lock.lock(); defer { lock.unlock() }
+        var records = try readRecordsStrict(projectDirectory: projectDirectory)
+        guard let index = records.firstIndex(where: { $0.id == batchID.lowercased() }) else { return }
+        let removed = records.remove(at: index)
+        try writeRecords(records, projectDirectory: projectDirectory)
+        if removeSnapshot, let url = try? snapshotURL(for: projectDirectory, batchID: removed.id, fileExtension: removed.fileExtension) {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    /// Restart/reopen reconciliation: finalizes landed commits/undos, drops
+    /// uncommitted prepared entries and fences any ambiguous state with a
+    /// user-visible reason instead of silently losing or misapplying undo.
+    @discardableResult
+    static func reconcile(projectDirectory: URL, originalURL: URL? = nil) -> StudioOfficeHistoryRecoveryReport {
+        lock.lock(); defer { lock.unlock() }
+        return reconcileLocked(projectDirectory: projectDirectory, originalURL: originalURL)
+    }
+
+    private static func reconcileLocked(projectDirectory: URL, originalURL: URL?) -> StudioOfficeHistoryRecoveryReport {
+        var report = StudioOfficeHistoryRecoveryReport()
+        let records: [StudioOfficeHistoryRecord]
+        do {
+            records = try readRecordsStrict(projectDirectory: projectDirectory)
+        } catch {
+            report.issues.append(error.localizedDescription)
+            return report
+        }
+        guard !records.isEmpty else { return report }
+        let original = originalURL ?? PersonalOfficeOriginalFactory.locateOriginal(in: projectDirectory)
+        let currentSHA = original.flatMap { try? FloeDigest.sha256Hex(ofFileAt: $0).lowercased() }
+        var updated = records
+        var discarded: [StudioOfficeHistoryRecord] = []
+        var changed = false
+        for index in updated.indices {
+            let record = updated[index]
+            guard record.undoneAt == nil else { continue }
+            let snapshotOK = (try? verifiedSnapshotLocked(projectDirectory: projectDirectory, record: record)) != nil
+            if (record.phase ?? .committed) == .committed, record.undoPreparedAt == nil, snapshotOK { continue }
+            let decision = OfficeHistoryRecovery.decide(
+                phase: record.phase, undoPrepared: record.undoPreparedAt != nil, undone: false,
+                baseRevision: record.baseRevision, committedRevision: record.committedRevision,
+                currentFileSHA: currentSHA, snapshotValid: snapshotOK)
+            switch decision {
+            case .finalizeCommit:
+                updated[index].phase = .committed
+                updated[index].failure = nil
+                changed = true
+                report.finalizedCommits.append(record.id)
+            case .finalizeUndo:
+                updated[index].undoneAt = Date()
+                updated[index].undoPreparedAt = nil
+                updated[index].phase = .committed
+                updated[index].failure = nil
+                changed = true
+                report.finalizedUndos.append(record.id)
+            case .discardPreparedApply:
+                discarded.append(record)
+                report.discardedPrepared.append(record.id)
+            case .resetUndoPreparation:
+                updated[index].undoPreparedAt = nil
+                updated[index].phase = .committed
+                updated[index].failure = nil
+                changed = true
+            case .keep:
+                break
+            case .fence(let reason):
+                if updated[index].phase != .needsRecovery || updated[index].failure != reason {
+                    updated[index].phase = .needsRecovery
+                    updated[index].failure = reason
+                    changed = true
+                }
+                if !report.fencedBatchIDs.contains(record.id) { report.fencedBatchIDs.append(record.id) }
+                if !report.issues.contains(reason) { report.issues.append(reason) }
+            }
+        }
+        if !discarded.isEmpty {
+            let ids = Set(discarded.map(\.id))
+            updated.removeAll { ids.contains($0.id) }
+            changed = true
+        }
+        if changed {
+            do {
+                try writeRecords(updated, projectDirectory: projectDirectory)
+                for record in discarded {
+                    if let url = try? snapshotURL(for: projectDirectory, batchID: record.id, fileExtension: record.fileExtension) {
+                        try? FileManager.default.removeItem(at: url)
+                    }
+                }
+            } catch {
+                report.issues.append(StudioOfficeTransactionError.historyCommitPending.localizedDescription)
+            }
+        }
+        return report
     }
 }
 
@@ -625,19 +885,56 @@ nonisolated enum StudioOfficeOriginalTransaction {
 
     static func apply(projectID: UUID, projectDirectory: URL, originalURL: URL,
                       updates: [String: String], expectedRevision: String,
-                      batchID: String, check: @Sendable () throws -> Void) throws -> StudioOfficeEditReceipt {
+                      batchID: String, check: @Sendable () throws -> Void,
+                      faultHook: (@Sendable (StudioOfficeTransactionCheckpoint) throws -> Void)? = nil) throws -> StudioOfficeEditReceipt {
         try check()
         try StudioOfficeFieldDiff.validate(updates)
         let canonical = expectedRevision.lowercased()
-        guard try FloeDigest.sha256Hex(ofFileAt: originalURL).lowercased() == canonical else {
+        let batch = batchID.lowercased()
+        _ = try StudioOfficeHistoryStore.snapshotURL(
+            for: projectDirectory, batchID: batch, fileExtension: originalURL.pathExtension)
+        _ = StudioOfficeHistoryStore.reconcile(projectDirectory: projectDirectory, originalURL: originalURL)
+        let updatesDigest = StudioOfficeFieldDiff.digest(of: updates)
+        let existing = try StudioOfficeHistoryStore.recordsThrowing(projectDirectory: projectDirectory)
+            .first { $0.id == batch }
+
+        if let existing {
+            guard existing.undoneAt == nil,
+                  existing.baseRevision.lowercased() == canonical,
+                  existing.updatesDigest == nil || existing.updatesDigest == updatesDigest else {
+                throw PersonalContentError.changedDocument
+            }
+            let currentSHA = try FloeDigest.sha256Hex(ofFileAt: originalURL).lowercased()
+            if existing.isUndoable,
+               currentSHA == existing.committedRevision.lowercased() {
+                // Idempotent replay of an already-durable batch: verify the
+                // exact requested effect and return its receipt, never re-run.
+                let snapshot = try StudioOfficeHistoryStore.verifiedSnapshot(projectDirectory: projectDirectory, record: existing)
+                let before = try OfficeOutputSnapshot.capture(url: snapshot)
+                _ = try StudioOfficeFieldDiff.verify(staged: originalURL, before: before, updates: updates)
+                let preview = try StudioOfficeFieldDiff.make(projectID: projectID, file: snapshot, updates: updates)
+                return makeApplyReceipt(projectID: projectID, record: existing, preview: preview)
+            }
+        }
+
+        let currentSHA = try FloeDigest.sha256Hex(ofFileAt: originalURL).lowercased()
+        if currentSHA != canonical {
+            if let adopted = try adoptOrphanedCommitIfExact(
+                projectID: projectID, projectDirectory: projectDirectory, originalURL: originalURL,
+                batchID: batch, expectedBaseSHA: canonical, updates: updates,
+                updatesDigest: updatesDigest, currentSHA: currentSHA) {
+                return adopted
+            }
             throw OfficeDocumentError.revisionConflict
         }
+
         let preview = try StudioOfficeFieldDiff.make(projectID: projectID, file: originalURL, updates: updates)
         guard preview.baseRevision.lowercased() == canonical else { throw OfficeDocumentError.revisionConflict }
         let before = try OfficeOutputSnapshot.capture(url: originalURL)
         _ = try StudioOfficeHistoryStore.stageSnapshot(
-            projectDirectory: projectDirectory, batchID: batchID,
+            projectDirectory: projectDirectory, batchID: batch,
             fileExtension: originalURL.pathExtension, sourceURL: originalURL, expectedBaseSHA: canonical)
+        try faultHook?(.afterSnapshotStaged)
         let staged = projectDirectory
             .appendingPathComponent(".floe-fields-\(UUID().uuidString).\(originalURL.pathExtension)")
         defer { try? FileManager.default.removeItem(at: staged) }
@@ -647,26 +944,44 @@ nonisolated enum StudioOfficeOriginalTransaction {
         let after = try StudioOfficeFieldDiff.verify(staged: staged, before: before, updates: updates)
         let committedSHA = after.sha256.lowercased()
         guard committedSHA != canonical else { throw PersonalContentError.changedDocument }
+
+        try StudioOfficeHistoryStore.prepareCommit(
+            projectDirectory: projectDirectory, batchID: batch,
+            fileExtension: originalURL.pathExtension, baseRevision: canonical,
+            committedRevision: committedSHA, fieldCount: preview.changes.count,
+            updatesDigest: updatesDigest)
+        try faultHook?(.afterPreparedJournal)
         try check()
         try commit(originalURL: originalURL, stagedURL: staged, expectedRevision: canonical)
-        try StudioOfficeHistoryStore.commit(
-            projectDirectory: projectDirectory, batchID: batchID,
-            fileExtension: originalURL.pathExtension, baseRevision: canonical,
-            committedRevision: committedSHA, fieldCount: preview.changes.count)
-        return StudioOfficeEditReceipt(
-            projectID: projectID, action: "editOriginal",
-            baseRevision: canonical, revision: committedSHA,
-            changes: preview.changes, undoBatchID: batchID.lowercased(), canUndo: true,
-            needsRecalculation: preview.needsRecalculation,
-            verifiedFields: preview.changes.count,
-            openURL: "floe://work/" + projectID.uuidString.lowercased())
+        try faultHook?(.afterOriginalCommit)
+
+        do {
+            try StudioOfficeHistoryStore.markCommitted(projectDirectory: projectDirectory, batchID: batch)
+            try faultHook?(.afterHistoryCommit)
+        } catch {
+            let report = StudioOfficeHistoryStore.reconcile(projectDirectory: projectDirectory, originalURL: originalURL)
+            let settled = StudioOfficeHistoryStore.latestActive(projectDirectory: projectDirectory, committedRevision: committedSHA)
+            guard settled?.id == batch else {
+                if !report.fencedBatchIDs.isEmpty, let issue = report.issues.first {
+                    throw StudioOfficeTransactionError.recoveryRequired(issue)
+                }
+                throw StudioOfficeTransactionError.historyCommitPending
+            }
+        }
+        guard let record = StudioOfficeHistoryStore.latestActive(projectDirectory: projectDirectory, committedRevision: committedSHA),
+              record.id == batch else {
+            throw StudioOfficeTransactionError.historyCommitPending
+        }
+        return makeApplyReceipt(projectID: projectID, record: record, preview: preview)
     }
 
     static func undo(projectID: UUID, projectDirectory: URL, originalURL: URL,
                      batchID: String?, expectedRevision: String,
-                     check: @Sendable () throws -> Void) throws -> StudioOfficeEditReceipt {
+                     check: @Sendable () throws -> Void,
+                     faultHook: (@Sendable (StudioOfficeTransactionCheckpoint) throws -> Void)? = nil) throws -> StudioOfficeEditReceipt {
         try check()
-        let records = StudioOfficeHistoryStore.records(projectDirectory: projectDirectory)
+        _ = StudioOfficeHistoryStore.reconcile(projectDirectory: projectDirectory, originalURL: originalURL)
+        let records = try StudioOfficeHistoryStore.recordsThrowing(projectDirectory: projectDirectory)
         let record: StudioOfficeHistoryRecord?
         if let batchID {
             record = records.first { $0.id == batchID.lowercased() }
@@ -678,7 +993,23 @@ nonisolated enum StudioOfficeOriginalTransaction {
                 "没有可撤销的助手修改。",
                 "There is no assistant edit to undo."))
         }
-        guard record.undoneAt == nil, record.committedRevision.lowercased() == expectedRevision.lowercased() else {
+        let currentSHA = try FloeDigest.sha256Hex(ofFileAt: originalURL).lowercased()
+        if record.undoneAt != nil {
+            // Idempotent undo read-back: the original is already at the exact
+            // restored revision, so retrying never writes or reverses anything.
+            guard batchID != nil, currentSHA == record.baseRevision.lowercased(),
+                  expectedRevision.lowercased() == record.committedRevision.lowercased()
+                    || expectedRevision.lowercased() == record.baseRevision.lowercased() else {
+                throw OfficeDocumentError.revisionConflict
+            }
+            let snapshot = try StudioOfficeHistoryStore.verifiedSnapshot(projectDirectory: projectDirectory, record: record)
+            let restoredPage = try StudioOfficePage.inspect(snapshot)
+            let changes = StudioOfficeFieldDiff.changes(from: try StudioOfficePage.inspect(originalURL), to: restoredPage)
+            return try makeUndoReceipt(projectID: projectID, projectDirectory: projectDirectory,
+                                       record: record, restoredRevision: record.baseRevision, changes: changes)
+        }
+        guard record.isUndoable, record.committedRevision.lowercased() == expectedRevision.lowercased(),
+              currentSHA == expectedRevision.lowercased() else {
             throw OfficeDocumentError.revisionConflict
         }
         let snapshot = try StudioOfficeHistoryStore.verifiedSnapshot(projectDirectory: projectDirectory, record: record)
@@ -687,17 +1018,7 @@ nonisolated enum StudioOfficeOriginalTransaction {
             throw OfficeDocumentError.revisionConflict
         }
         let restoredPage = try StudioOfficePage.inspect(snapshot)
-        let currentValues = Dictionary(uniqueKeysWithValues: currentPage.fields.map { ($0.id, $0) })
-        let restoredValues = Dictionary(uniqueKeysWithValues: restoredPage.fields.map { ($0.id, $0) })
-        let keys = Set(currentValues.keys).union(restoredValues.keys).sorted()
-        let changes = keys.compactMap { key -> StudioOfficeFieldChange? in
-            let before = currentValues[key]?.text ?? ""
-            let after = restoredValues[key]?.text ?? ""
-            guard before != after else { return nil }
-            let source = restoredValues[key] ?? currentValues[key]
-            return .init(fieldID: key, section: source?.section ?? "", label: source?.label ?? key,
-                         before: before, after: after, isNewCell: currentValues[key] == nil)
-        }
+        let changes = StudioOfficeFieldDiff.changes(from: currentPage, to: restoredPage)
         guard !changes.isEmpty else { throw PersonalContentError.changedDocument }
         let before = try OfficeOutputSnapshot.capture(url: originalURL)
         let staged = projectDirectory
@@ -707,17 +1028,91 @@ nonisolated enum StudioOfficeOriginalTransaction {
         _ = try StudioOfficeFieldDiff.verify(
             staged: staged, before: before,
             updates: Dictionary(uniqueKeysWithValues: changes.map { ($0.fieldID, $0.after) }))
+
+        try StudioOfficeHistoryStore.prepareUndo(projectDirectory: projectDirectory, batchID: record.id)
+        try faultHook?(.afterUndoPrepared)
         try check()
         try commit(originalURL: originalURL, stagedURL: staged, expectedRevision: expectedRevision)
-        try StudioOfficeHistoryStore.markUndone(projectDirectory: projectDirectory, batchID: record.id)
-        let remaining = StudioOfficeHistoryStore.latestActive(projectDirectory: projectDirectory)
+        try faultHook?(.afterUndoOriginalCommit)
+        do {
+            try StudioOfficeHistoryStore.markUndone(projectDirectory: projectDirectory, batchID: record.id)
+            try faultHook?(.afterUndoHistoryCommit)
+        } catch {
+            let report = StudioOfficeHistoryStore.reconcile(projectDirectory: projectDirectory, originalURL: originalURL)
+            let settled = StudioOfficeHistoryStore.records(projectDirectory: projectDirectory).first { $0.id == record.id }
+            guard settled?.undoneAt != nil else {
+                if !report.fencedBatchIDs.isEmpty, let issue = report.issues.first {
+                    throw StudioOfficeTransactionError.recoveryRequired(issue)
+                }
+                throw StudioOfficeTransactionError.historyUndoPending
+            }
+        }
+        guard try FloeDigest.sha256Hex(ofFileAt: originalURL).lowercased() == record.baseRevision.lowercased() else {
+            throw PersonalContentError.changedDocument
+        }
+        return try makeUndoReceipt(projectID: projectID, projectDirectory: projectDirectory,
+                                   record: record, restoredRevision: record.baseRevision, changes: changes)
+    }
+
+    private static func makeApplyReceipt(projectID: UUID, record: StudioOfficeHistoryRecord,
+                                         preview: StudioOfficeEditPreview) -> StudioOfficeEditReceipt {
+        StudioOfficeEditReceipt(
+            projectID: projectID, action: "editOriginal",
+            baseRevision: record.baseRevision.lowercased(), revision: record.committedRevision.lowercased(),
+            changes: preview.changes, undoBatchID: record.id, canUndo: true,
+            needsRecalculation: preview.needsRecalculation,
+            verifiedFields: preview.changes.count,
+            openURL: "floe://work/" + projectID.uuidString.lowercased())
+    }
+
+    private static func makeUndoReceipt(projectID: UUID, projectDirectory: URL,
+                                        record: StudioOfficeHistoryRecord, restoredRevision: String,
+                                        changes: [StudioOfficeFieldChange]) throws -> StudioOfficeEditReceipt {
+        let remaining = StudioOfficeHistoryStore.latestActive(
+            projectDirectory: projectDirectory, committedRevision: restoredRevision)
         return StudioOfficeEditReceipt(
             projectID: projectID, action: "undoOfficeEdit",
-            baseRevision: expectedRevision.lowercased(), revision: record.baseRevision.lowercased(),
+            baseRevision: record.committedRevision.lowercased(), revision: restoredRevision.lowercased(),
             changes: changes, undoBatchID: remaining?.id,
             canUndo: remaining != nil,
             needsRecalculation: record.fileExtension.lowercased() == "xlsx",
             verifiedFields: changes.count,
+            openURL: "floe://work/" + projectID.uuidString.lowercased())
+    }
+
+    /// Recovers a pre-435 crash (or lost journal write) where the verified
+    /// pre-edit snapshot exists and the original already carries this exact
+    /// request — and nothing else. Refuses if any later edit also landed.
+    private static func adoptOrphanedCommitIfExact(
+        projectID: UUID, projectDirectory: URL, originalURL: URL,
+        batchID: String, expectedBaseSHA: String, updates: [String: String],
+        updatesDigest: String, currentSHA: String) throws -> StudioOfficeEditReceipt? {
+        guard let snapshot = try? StudioOfficeHistoryStore.snapshotURL(
+            for: projectDirectory, batchID: batchID, fileExtension: originalURL.pathExtension),
+              let snapshotSHA = try? FloeDigest.sha256Hex(ofFileAt: snapshot).lowercased(),
+              snapshotSHA == expectedBaseSHA else { return nil }
+        guard let basePage = try? StudioOfficePage.inspect(snapshot),
+              let preview = try? StudioOfficeFieldDiff.make(projectID: projectID, file: snapshot, updates: updates),
+              let before = try? OfficeOutputSnapshot.capture(url: snapshot),
+              (try? StudioOfficeFieldDiff.verify(staged: originalURL, before: before, updates: updates)) != nil,
+              let currentPage = try? StudioOfficePage.inspect(originalURL) else { return nil }
+        // Compare the forward diff (staged base -> bytes on disk) with the
+        // requested updates; the reverse diff would describe an undo instead.
+        let actual = StudioOfficeFieldDiff.changes(from: basePage, to: currentPage)
+        let actualUpdates = Dictionary(uniqueKeysWithValues: actual.map { ($0.fieldID, $0.after) })
+        guard actual.count == preview.changes.count, actualUpdates == updates else { return nil }
+        try StudioOfficeHistoryStore.prepareCommit(
+            projectDirectory: projectDirectory, batchID: batchID,
+            fileExtension: originalURL.pathExtension, baseRevision: expectedBaseSHA,
+            committedRevision: currentSHA, fieldCount: preview.changes.count,
+            updatesDigest: updatesDigest)
+        try StudioOfficeHistoryStore.markCommitted(projectDirectory: projectDirectory, batchID: batchID)
+        return StudioOfficeEditReceipt(
+            projectID: projectID, action: "editOriginal",
+            baseRevision: expectedBaseSHA, revision: currentSHA,
+            changes: preview.changes, undoBatchID: batchID, canUndo: true,
+            needsRecalculation: preview.needsRecalculation,
+            verifiedFields: preview.changes.count,
             openURL: "floe://work/" + projectID.uuidString.lowercased())
     }
 }

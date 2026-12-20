@@ -137,6 +137,7 @@ struct WorkspaceProfessionalView: View {
     let autoOpen: Bool
     @State private var scope: WorkspaceFileActionScope?
     @State private var project: WorkspaceProfessionalProject?
+    @State private var deliveryProject: PersonalContentRecord?
     @State private var presented: PersonalContentRecord?
     @State private var busy = false
     @State private var failure: String?
@@ -149,9 +150,14 @@ struct WorkspaceProfessionalView: View {
     @State private var sharing = false
     @State private var history: [StudioProjectHistory.Version] = []
     @State private var export: URL?
-    @State private var comparison: String?
+    @State private var comparison: StudioComparisonRoute?
+    @State private var comparisonMeta: [String] = []
+    @State private var copyContinuation: StudioCopyRoute?
+    @State private var savedCopyPath: String?
     var requestAssistant = false
     var showProjectDetails = false
+    var showsCloseButton = false
+    @Environment(\.dismiss) private var dismiss
 
     private var kind: PersonalContentKind? { project?.record.kind ?? format.kind }
     private var detail: String {
@@ -193,6 +199,15 @@ struct WorkspaceProfessionalView: View {
                     }.accessibilityIdentifier("studio.project.assistant")
                 }
                 if let project, format != .building {
+                    if !StudioDeliveryArea.choices(project.record.kind).isEmpty {
+                        Button(IDELanguageRunText.t("检查与交付", "Review & deliver"), systemImage: "shippingbox") {
+                            deliveryProject = project.record
+                        }
+                        .accessibilityIdentifier("studio.project.delivery")
+                        .sheet(item: $deliveryProject, onDismiss: { Task { await save() } }) { record in
+                            StudioDeliveryPanel(record: record)
+                        }
+                    }
                     Button(IDELanguageRunText.t("检查工程资源", "Check Project Resources")) {
                         Task { await inspect(project) }
                     }
@@ -207,19 +222,40 @@ struct WorkspaceProfessionalView: View {
                         Label(IDELanguageRunText.t("导出工程", "Export Project"), systemImage: "square.and.arrow.up")
                     }
                     Button(IDELanguageRunText.t("将工作副本另存为新工程", "Save Working Copy as New Project")) {
-                        Task { await saveCopy(project) }
+                        Task { await saveCopy(project, openAssistant: false) }
                     }
-                    if !history.isEmpty {
-                        Menu(IDELanguageRunText.t("从历史版本恢复副本", "Restore a Version as a Copy")) {
-                            ForEach(history) { version in
-                                Button(version.date.formatted(date: .abbreviated, time: .standard) + " · " +
-                                       ByteCountFormatter.string(fromByteCount: Int64(version.size), countStyle: .file)) {
-                                    Task { await restore(version, project) }
+                    if !project.isRemote {
+                        Button(IDELanguageRunText.t("保存恢复点", "Save Recovery Point")) {
+                            Task { await rebuildRecoveryPoint(project) }
+                        }
+                        .accessibilityIdentifier("studio.project.saveRecoveryPoint")
+                        if !history.isEmpty {
+                            Menu(IDELanguageRunText.t("从历史版本恢复副本", "Restore a Version as a Copy")) {
+                                ForEach(history) { version in
+                                    Button(historyLabel(version, project: project)) {
+                                        Task { await restore(version, project) }
+                                    }
                                 }
                             }
                         }
                     }
-                    if let receipt { Text(receipt).font(.footnote) }
+                    if let savedCopyPath {
+                        Button(IDELanguageRunText.t("打开刚保存的副本", "Open Saved Copy")) {
+                            copyContinuation = StudioCopyRoute(path: savedCopyPath, format: format, openAssistant: false)
+                        }
+                        Button(IDELanguageRunText.t("在副本中继续（独立助手）", "Continue in Copy (Separate Assistant)")) {
+                            copyContinuation = StudioCopyRoute(path: savedCopyPath, format: format, openAssistant: true)
+                        }
+                        .accessibilityIdentifier("studio.project.continueInCopy")
+                    }
+                    if let receipt { Text(receipt).font(.footnote).textSelection(.enabled) }
+                }
+            }
+        }
+        .toolbar {
+            if showsCloseButton {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(IDELanguageRunText.t("关闭", "Close")) { dismiss() }
                 }
             }
         }
@@ -235,11 +271,24 @@ struct WorkspaceProfessionalView: View {
             if let export { StudioProjectShare(url: export) }
         }
         .onDisappear { if !sharing { discardExport() } }
-        .alert(IDELanguageRunText.t("版本比较", "Compare Versions"), isPresented: Binding(
-            get: { comparison != nil }, set: { if !$0 { comparison = nil } }
-        )) {
-            Button(IDELanguageRunText.t("关闭", "Close"), role: .cancel) {}
-        } message: { Text(comparison ?? "") }
+        .sheet(item: $comparison) { route in
+            StudioComparisonSheet(report: route.report, meta: comparisonMeta,
+                                  canResolve: session?.state == .conflict,
+                                  onSaveCopy: {
+                                      comparison = nil
+                                      if let project { Task { await saveCopy(project, openAssistant: false) } }
+                                  },
+                                  onReload: {
+                                      comparison = nil
+                                      Task { await open(reloadOriginal: true) }
+                                  })
+        }
+        .sheet(item: $copyContinuation) { route in
+            NavigationStack {
+                WorkspaceProfessionalView(path: route.path, format: route.format, center: center,
+                                          autoOpen: true, requestAssistant: route.openAssistant, showsCloseButton: true)
+            }
+        }
         .fullScreenCover(item: $presented, onDismiss: { Task { await save() } }) { record in
             Group {
                 if record.kind == .game {
@@ -273,13 +322,14 @@ struct WorkspaceProfessionalView: View {
 
     private func compare(_ project: WorkspaceProfessionalProject) async {
         guard !busy else { return }
-        busy = true
+        busy = true; failure = nil
         defer { busy = false }
         do {
             let request = project.request
             let remoteSize: Int64
             let remoteDigest: String
             let originalBytes: Data?
+            var readNote: String?
             if project.isRemote {
                 let live = try await center.studioRead(request.relativePath, scope: request.scope)
                 remoteSize = Int64(live.data.count)
@@ -289,7 +339,13 @@ struct WorkspaceProfessionalView: View {
                 let live = try await WorkspaceFileDeletion.prepare(path: request.relativePath, scope: request.scope, center: center)
                 remoteSize = live.metadata.size
                 remoteDigest = live.metadata.sha256
-                originalBytes = try? await WorkspaceProfessionalProject.bytes(live, limit: 32 << 20)
+                do {
+                    originalBytes = try await WorkspaceProfessionalProject.bytes(live, limit: StudioConflictComparator.byteLimit)
+                } catch {
+                    try Task.checkCancellation()
+                    originalBytes = nil
+                    readNote = StudioHistoryCaptureStatus.describe(error)
+                }
             }
             let local = try await project.snapshotCopy(center: center)
             defer { try? FileManager.default.removeItem(at: local.deletingLastPathComponent()) }
@@ -297,23 +353,32 @@ struct WorkspaceProfessionalView: View {
             let localRevision = try await project.revision()
             let original = ByteCountFormatter.string(fromByteCount: remoteSize, countStyle: .file)
             let working = ByteCountFormatter.string(fromByteCount: Int64(localSize), countStyle: .file)
-            let fileLine = IDELanguageRunText.t("原件", "Original") + " · \(original) · \(remoteDigest.prefix(10))"
-            let editedLine = IDELanguageRunText.t("工作副本", "Working copy") + " · \(working) · \(localRevision.prefix(12))"
-            let syncedLine = IDELanguageRunText.t("上次同步", "Last synced") + " · \(project.binding.digest.prefix(10))"
-            var lines = [fileLine, editedLine, syncedLine]
-            let kind = project.record.kind
-            if let originalBytes, let changes = try? await personalPreviewOffMain({
-                try WorkspaceProfessionalProject.differences(original: originalBytes, working: local, kind: kind)
-            }), !changes.isEmpty {
-                lines.insert(contentsOf: changes.prefix(8), at: 0)
-                if changes.count > 8 {
-                    lines.insert(IDELanguageRunText.t("另有 \(changes.count - 8) 项变化", "\(changes.count - 8) more changes"), at: 8)
+            let originalChanged = remoteDigest != project.binding.digest
+            var meta = [
+                IDELanguageRunText.t("原件", "Original") + " · \(original) · \(remoteDigest.prefix(10))"
+                    + (originalChanged ? IDELanguageRunText.t("（已被外部修改）", " (changed externally)") : ""),
+                IDELanguageRunText.t("工作副本", "Working copy") + " · \(working) · \(localRevision.prefix(12))",
+                IDELanguageRunText.t("上次同步", "Last synced") + " · \(project.binding.revision.prefix(12)) · \(project.binding.digest.prefix(10))",
+            ]
+            let report: StudioConflictComparison
+            if let originalBytes {
+                let kind = project.record.kind
+                report = try await personalPreviewOffMain {
+                    try WorkspaceProfessionalProject.comparison(original: originalBytes, working: local, kind: kind)
                 }
-            } else if remoteDigest != project.binding.digest {
-                lines.insert(IDELanguageRunText.t("原件已更改，无法逐项比较。", "The original changed. Itemized comparison unavailable."), at: 0)
+            } else {
+                let reason = readNote ?? IDELanguageRunText.t("原件无法读取。", "The original couldn't be read.")
+                report = .unsupported(IDELanguageRunText.t(
+                    "无法逐项比较：\(reason)",
+                    "Itemized comparison unavailable: \(reason)"))
             }
             try request.scope.validate(center)
-            comparison = lines.joined(separator: "\n")
+            if originalChanged, report.isItemized, report.lines.isEmpty, report.notes.isEmpty {
+                meta.append(IDELanguageRunText.t("两个版本字节内容一致，仅保存元数据不同。",
+                                                 "Both versions have identical bytes; only save metadata differs."))
+            }
+            comparisonMeta = meta
+            comparison = StudioComparisonRoute(report: report)
         } catch { failure = error.localizedDescription }
     }
 
@@ -388,26 +453,78 @@ struct WorkspaceProfessionalView: View {
         } catch { failure = error.localizedDescription }
     }
 
-    private func saveCopy(_ project: WorkspaceProfessionalProject) async {
-        guard !busy, let scope else { return }
-        busy = true
+    private func historyLabel(_ version: StudioProjectHistory.Version, project: WorkspaceProfessionalProject) -> String {
+        let size = ByteCountFormatter.string(fromByteCount: Int64(version.size), countStyle: .file)
+        var label = version.date.formatted(date: .abbreviated, time: .shortened) + " · " + size
+        if version.matchesLastSaved(digest: project.binding.digest, revision: project.binding.revision) {
+            label += IDELanguageRunText.t(" · 上次保存", " · Last saved")
+        }
+        if let path = version.relativePath, path != project.request.relativePath {
+            label += IDELanguageRunText.t(" · 改名前", " · Before rename")
+        }
+        return label
+    }
+
+    private func rebuildRecoveryPoint(_ project: WorkspaceProfessionalProject) async {
+        guard !busy, let session else { return }
+        busy = true; failure = nil; receipt = nil
         defer { busy = false }
         do {
+            let result = try await session.rebuildRecoveryPoint()
+            try project.request.scope.validate(center)
+            let id = project.record.id
+            history = try await personalPreviewOffMain { try StudioProjectHistory.versions(id) }
+            switch result {
+            case .captured:
+                receipt = IDELanguageRunText.t("已保存恢复点，对应当前已写入原件的修订。",
+                                               "Recovery point saved for the revision currently written to the original.")
+            case .alreadySaved:
+                receipt = IDELanguageRunText.t("当前修订的恢复点已存在，无需重复创建。",
+                                               "A recovery point for this revision already exists.")
+            case .overLimit(let size, let limit):
+                receipt = StudioHistoryCaptureStatus.overLimit(size: size, limit: limit).notice
+            }
+        } catch {
+            failure = error.localizedDescription
+        }
+    }
+
+    private func saveCopy(_ project: WorkspaceProfessionalProject, openAssistant: Bool) async {
+        guard !busy, let scope else { return }
+        busy = true; failure = nil; receipt = nil
+        defer { busy = false }
+        do {
+            if let session, !project.isRemote {
+                await session.flush()
+            }
             let stem = (project.request.name as NSString).deletingPathExtension
             let name = stem + "-" + UUID().uuidString.prefix(6)
             let parent = project.isRemote ? "" : (project.request.relativePath as NSString).deletingLastPathComponent
-            let saved = try await WorkspaceProfessionalProject.create(project.record, name: name, parent: parent, scope: scope, center: center, bindOriginal: false)
-            receipt = IDELanguageRunText.t("已另存为 ", "Saved as ") + saved
+            let saved = try await WorkspaceProfessionalProject.create(
+                project.record, name: name, parent: parent, scope: scope, center: center, bindOriginal: false)
+            try scope.validate(center)
+            savedCopyPath = saved
+            let keptBoth = session?.state == .conflict
+            receipt = (keptBoth
+                       ? IDELanguageRunText.t("已保留两个版本，原工程未改动。副本：",
+                                              "Both versions kept; the original is unchanged. Copy: ")
+                       : IDELanguageRunText.t("已另存为 ", "Saved as ")) + saved
+            if openAssistant {
+                copyContinuation = StudioCopyRoute(path: saved, format: format, openAssistant: true)
+            }
         } catch { failure = error.localizedDescription }
     }
 
     private func restore(_ version: StudioProjectHistory.Version, _ project: WorkspaceProfessionalProject) async {
         guard !busy else { return }
-        busy = true
+        busy = true; failure = nil; receipt = nil
         defer { busy = false }
         do {
             let saved = try await StudioProjectHistory.recover(version, project: project, center: center)
-            receipt = IDELanguageRunText.t("已另存为 ", "Saved as ") + saved
+            try project.request.scope.validate(center)
+            savedCopyPath = saved
+            receipt = IDELanguageRunText.t("已从恢复点另存副本（原工程未改动）：",
+                                           "Saved a copy from the recovery point (original unchanged): ") + saved
         } catch { failure = error.localizedDescription }
     }
 
@@ -429,5 +546,92 @@ struct StudioProjectShare: UIViewControllerRepresentable {
         UIActivityViewController(activityItems: [url], applicationActivities: nil)
     }
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+/// Scrollable, selectable comparison sheet sized for iPad. Keeps itemized
+/// changes, unsupported reasons and summary-only notes visibly distinct.
+private struct StudioComparisonSheet: View {
+    let report: StudioConflictComparison
+    let meta: [String]
+    let canResolve: Bool
+    let onSaveCopy: () -> Void
+    let onReload: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
+    private var statusText: String {
+        switch report.availability {
+        case .unsupported(let reason):
+            return reason
+        case .itemized:
+            if !report.lines.isEmpty {
+                return IDELanguageRunText.t("逐项差异（原件 → 工作副本）", "Itemized changes (original → working copy)")
+            }
+            return IDELanguageRunText.t("没有可逐项列出的参数或对象差异。",
+                                        "No itemized parameter or object differences.")
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(meta, id: \.self) { line in
+                            Text(line).font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                    .textSelection(.enabled)
+                    Divider()
+                    Text(statusText)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(report.isItemized ? .primary : .secondary)
+                    if !report.lines.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(Array(report.lines.enumerated()), id: \.offset) { _, line in
+                                Text(line)
+                                    .font(.system(.footnote, design: .monospaced))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                        .textSelection(.enabled)
+                    }
+                    if report.totalChanges > report.lines.count {
+                        Text(IDELanguageRunText.t("另有 \(report.totalChanges - report.lines.count) 项变化未展开。",
+                                                  "\(report.totalChanges - report.lines.count) more changes not shown."))
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    ForEach(report.notes, id: \.self) { note in
+                        Label(note, systemImage: "info.circle")
+                            .font(.footnote).foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+                    if canResolve {
+                        Text(IDELanguageRunText.t("两个版本均已保留。另存副本不会改动原工程；重新载入原件会放弃空间工作副本中的未保存修改。",
+                                                  "Both versions are kept. Saving a copy leaves the original unchanged; reloading the original discards unsaved Space working-copy edits."))
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                .padding()
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .navigationTitle(IDELanguageRunText.t("版本比较", "Compare Versions"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(IDELanguageRunText.t("关闭", "Close")) { dismiss() }
+                }
+                if canResolve {
+                    ToolbarItem(placement: .bottomBar) {
+                        Button(IDELanguageRunText.t("另存副本", "Save a Copy"), action: onSaveCopy)
+                    }
+                    ToolbarItem(placement: .bottomBar) {
+                        Button(IDELanguageRunText.t("重新载入原件", "Reload Original"), role: .destructive, action: onReload)
+                    }
+                }
+            }
+        }
+        .frame(minWidth: horizontalSizeClass == .regular ? 420 : nil, minHeight: 360)
+    }
 }
 #endif

@@ -170,6 +170,9 @@ extension PersonalOfficeFormat {
     @Published private(set) var pendingEditPreview: StudioOfficeEditPreview?
     @Published private(set) var lastEditReceipt: StudioOfficeEditReceipt?
     @Published private(set) var editInProgress = false
+    /// Actionable feedback when an edit/undo history write or snapshot needs
+    /// reconciliation. Never blocks reading or manual editing of the original.
+    @Published private(set) var historyIssue: String?
 
     private init(record: PersonalContentRecord, directory: URL, url: URL, contentService: PersonalContentService) throws {
         self.record = record; self.directory = directory; self.url = url; self.contentService = contentService
@@ -189,6 +192,11 @@ extension PersonalOfficeFormat {
             guard !previous.mounted, await previous.close() else { throw PersonalFileActionError.closeFirst }
         }
         let owner = try Self(record: record, directory: directory, url: url, contentService: contentService)
+        let root = directory, file = url
+        let report = await Task.detached(priority: .userInitiated) {
+            StudioOfficeHistoryStore.reconcile(projectDirectory: root, originalURL: file)
+        }.value
+        owner.historyIssue = report.issues.first
         sessions[record.id] = owner
         return owner
     }
@@ -205,6 +213,41 @@ extension PersonalOfficeFormat {
 
     func clearPendingEditPreview() {
         pendingEditPreview = nil
+    }
+
+    func dismissEditReceipt() {
+        guard !editInProgress else { return }
+        lastEditReceipt = nil
+    }
+
+    /// Re-runs restart reconciliation on demand after a history write failed
+    /// or a snapshot was fenced, refreshing the receipt's truthful undo state.
+    func recoverHistory() async {
+        guard !editInProgress else { return }
+        editInProgress = true
+        defer { editInProgress = false }
+        let root = directory, file = url
+        let report = await Task.detached(priority: .userInitiated) {
+            StudioOfficeHistoryStore.reconcile(projectDirectory: root, originalURL: file)
+        }.value
+        historyIssue = report.issues.first
+        if let receipt = lastEditReceipt, receipt.action == "editOriginal" {
+            let active = StudioOfficeHistoryStore.latestActive(
+                projectDirectory: root, committedRevision: receipt.revision)
+            let canUndo = active?.id == receipt.undoBatchID
+            if canUndo != receipt.canUndo || active?.id != receipt.undoBatchID {
+                lastEditReceipt = StudioOfficeEditReceipt(
+                    projectID: receipt.projectID, action: receipt.action,
+                    baseRevision: receipt.baseRevision, revision: receipt.revision,
+                    changes: receipt.changes, undoBatchID: active?.id ?? receipt.undoBatchID,
+                    canUndo: canUndo, needsRecalculation: receipt.needsRecalculation,
+                    verifiedFields: receipt.verifiedFields, openURL: receipt.openURL)
+            }
+        }
+        if report.changedAnything {
+            try? await contentService.library().markChanged(record.id)
+            NotificationCenter.default.post(name: .floeStudioDocumentDidChange, object: record.id)
+        }
     }
 
     private func requireActiveOwner() throws {
@@ -300,11 +343,18 @@ extension PersonalOfficeFormat {
             let result = try await session.applyStructuredFieldUpdates(
                 updates, projectID: record.id, projectDirectory: directory,
                 expectedSHA256: expectedRevision, batchID: batchID)
-            let nextUndo = StudioOfficeHistoryStore.latestActive(projectDirectory: directory)?.id
+            // Bind undo to THIS exact batch, and only when its history commit
+            // is actually durable and verified against the committed SHA.
+            let indexed = StudioOfficeHistoryStore.latestActive(
+                projectDirectory: directory, committedRevision: result.sha256)?.id == result.batchID
+            let canUndo = result.canUndo && indexed
+            historyIssue = canUndo ? nil : (result.historyIssue
+                ?? StudioOfficeTransactionError.historyCommitPending.localizedDescription)
             receipt = StudioOfficeEditReceipt(
                 projectID: record.id, action: "editOriginal",
                 baseRevision: result.baseSHA256, revision: result.sha256,
-                changes: preview.changes, undoBatchID: nextUndo, canUndo: true,
+                changes: preview.changes, undoBatchID: result.batchID,
+                canUndo: canUndo,
                 needsRecalculation: preview.needsRecalculation,
                 verifiedFields: result.verifiedFields,
                 openURL: "floe://work/" + record.id.uuidString.lowercased())
@@ -318,9 +368,16 @@ extension PersonalOfficeFormat {
                     try Task.checkCancellation()
                 }
             }.value
+            historyIssue = nil
             openedDigest = receipt.revision
             if mode == .readOnlyPreview {
-                try? await session.replaceWithExternalVersion(url: url, readOnly: true)
+                do {
+                    try await session.replaceWithExternalVersion(url: url, readOnly: true)
+                } catch {
+                    // The durable commit stands; `session.error` carries the
+                    // recoverable reload failure on the editor surface.
+                    session.recordOwnerStage("space.original.reloadFailed", ["domain": (error as NSError).domain])
+                }
             }
         }
         try requireActiveOwner()
@@ -344,39 +401,54 @@ extension PersonalOfficeFormat {
         defer { editInProgress = false }
         let mode = try await editorCommitMode()
         try check()
+        // Settle any interrupted undo write-ahead fence against the actual
+        // original bytes before choosing live-engine revert vs. disk replay.
+        let recoveryRoot = directory, recoveryFile = url
+        let recovery = await Task.detached(priority: .userInitiated) {
+            StudioOfficeHistoryStore.reconcile(projectDirectory: recoveryRoot, originalURL: recoveryFile)
+        }.value
+        if recovery.hasIssues { historyIssue = recovery.issues.first }
+        try requireActiveOwner()
+        try check()
         let requestedRecord: StudioOfficeHistoryRecord?
         if let batchID {
             requestedRecord = StudioOfficeHistoryStore.records(projectDirectory: directory).first { $0.id == batchID.lowercased() }
         } else {
             requestedRecord = StudioOfficeHistoryStore.latestActive(projectDirectory: directory, committedRevision: expectedRevision)
         }
+        if let target = requestedRecord, target.undoneAt == nil {
+            guard target.isUndoable, target.committedRevision.lowercased() == expectedRevision.lowercased() else {
+                throw OfficeDocumentError.revisionConflict
+            }
+        }
         let receipt: StudioOfficeEditReceipt
-        if mode == .liveEditable, let target = requestedRecord,
+        if mode == .liveEditable, let target = requestedRecord, target.undoneAt == nil,
            session.canRevertLastEngineBatch || session.engineBatchID == target.id
                 || OfficeCommittedBatchJournal.shared.entry(batchID: target.id) != nil {
             let id = record.id, root = directory, file = url
             let changes = try await Task.detached(priority: .userInitiated) { () -> [StudioOfficeFieldChange] in
                 let snapshot = try StudioOfficeHistoryStore.verifiedSnapshot(projectDirectory: root, record: target)
                 let currentPage = try StudioOfficePage.inspect(file)
-                let restoredPage = try StudioOfficePage.inspect(snapshot)
-                let currentValues = Dictionary(uniqueKeysWithValues: currentPage.fields.map { ($0.id, $0.text) })
-                let restoredValues = Dictionary(uniqueKeysWithValues: restoredPage.fields.map { ($0.id, $0) })
-                return Set(currentValues.keys).union(restoredValues.keys).sorted().compactMap { key -> StudioOfficeFieldChange? in
-                    let before = currentValues[key] ?? ""
-                    let after = restoredValues[key]?.text ?? ""
-                    guard before != after else { return nil }
-                    return .init(fieldID: key, section: restoredValues[key]?.section ?? "",
-                                 label: restoredValues[key]?.label ?? key,
-                                 before: before, after: after, isNewCell: currentValues[key] == nil)
+                guard currentPage.revision.lowercased() == expectedRevision.lowercased() else {
+                    throw OfficeDocumentError.revisionConflict
                 }
+                return StudioOfficeFieldDiff.changes(from: currentPage, to: try StudioOfficePage.inspect(snapshot))
             }.value
-            guard await session.revertLastEngineBatch(expectedSHA256: expectedRevision) else {
+            // Revert THIS exact batch only; the session refuses if its armed
+            // batch is a different one, and finalizes the undo journal itself.
+            guard await session.revertEngineBatch(batchID: target.id, expectedSHA256: expectedRevision) else {
                 throw FloeError.validationFailed(session.error ?? IDELanguageRunText.t(
                     "未能撤销该修改，原件保持不变。",
                     "The edit could not be reverted; the original is unchanged."))
             }
-            try StudioOfficeHistoryStore.markUndone(projectDirectory: directory, batchID: target.id)
-            let nextUndo = StudioOfficeHistoryStore.latestActive(projectDirectory: directory)
+            guard try FloeDigest.sha256Hex(ofFileAt: url).lowercased() == target.baseRevision.lowercased(),
+                  StudioOfficeHistoryStore.records(projectDirectory: directory)
+                    .first(where: { $0.id == target.id })?.undoneAt != nil else {
+                throw StudioOfficeTransactionError.historyUndoPending
+            }
+            historyIssue = nil
+            let nextUndo = StudioOfficeHistoryStore.latestActive(
+                projectDirectory: directory, committedRevision: target.baseRevision)
             receipt = StudioOfficeEditReceipt(
                 projectID: id, action: "undoOfficeEdit",
                 baseRevision: expectedRevision.lowercased(), revision: target.baseRevision,
@@ -394,9 +466,14 @@ extension PersonalOfficeFormat {
                     try Task.checkCancellation()
                 }
             }.value
+            historyIssue = nil
             openedDigest = receipt.revision
             if mode == .readOnlyPreview {
-                try? await session.replaceWithExternalVersion(url: url, readOnly: true)
+                do {
+                    try await session.replaceWithExternalVersion(url: url, readOnly: true)
+                } catch {
+                    session.recordOwnerStage("space.original.reloadFailed", ["domain": (error as NSError).domain])
+                }
             }
         }
         try requireActiveOwner()
@@ -413,6 +490,12 @@ extension PersonalOfficeFormat {
     func start(environment: AppEnvironment) async -> Bool {
         guard !closed, closeTask == nil, Self.sessions[record.id] === self else { return false }
         mounted = true
+        let root = directory, file = url
+        let report = await Task.detached(priority: .userInitiated) {
+            StudioOfficeHistoryStore.reconcile(projectDirectory: root, originalURL: file)
+        }.value
+        guard !closed, closeTask == nil, Self.sessions[record.id] === self else { return false }
+        historyIssue = report.issues.first
         guard !started else { return true }
         started = true
         session.onCommitted = { [weak self] in
@@ -642,19 +725,49 @@ private struct StudioOfficeEditReviewBar: View {
                         .frame(minHeight: 44)
                         .accessibilityIdentifier("office.original.undo")
                     }
+                    Button(IDELanguageRunText.t("完成", "Done")) { document.dismissEditReceipt() }
+                        .disabled(undoing || document.editInProgress)
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("office.original.receiptDone")
                 }
                 if receipt.needsRecalculation {
                     Text(IDELanguageRunText.t("表格包含公式，打开表格后可在编辑器中重新计算。",
                                               "This workbook has formulas; recalculate in the editor to refresh cached results."))
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                if let failure { Text(failure).font(.caption).foregroundStyle(.secondary) }
+                if let issue = document.historyIssue {
+                    recoveryRow(issue)
+                } else if let failure {
+                    Text(failure).font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("office.original.undoError")
+                }
             }
             .padding(.horizontal, 12).padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(.bar)
             .accessibilityIdentifier("office.original.editReceipt")
+        } else if let issue = document.historyIssue {
+            recoveryRow(issue)
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.bar)
         }
+    }
+
+    private func recoveryRow(_ issue: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle").foregroundStyle(.secondary)
+            Text(issue).font(.caption).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button(IDELanguageRunText.t("重试", "Retry")) {
+                failure = nil
+                Task { await document.recoverHistory() }
+            }
+            .disabled(undoing || document.editInProgress)
+            .frame(minHeight: 44)
+            .accessibilityIdentifier("office.original.historyRetry")
+        }
+        .accessibilityIdentifier("office.original.historyIssue")
     }
 
     private func undo(_ receipt: StudioOfficeEditReceipt) async {

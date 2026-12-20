@@ -147,8 +147,8 @@ final class WorkspaceCenter: ObservableObject {
             resolveWorkspaceID: { root in
                 await Self.workspaceID(forRoot: root, store: store)
             },
-            commitBindingMove: { workspaceID, _, from, to in
-                WorkspaceProfessionalProject.moved(from: from, to: to, workspaceID: workspaceID)
+            commitBindingMove: { workspaceID, root, from, to in
+                WorkspaceProfessionalProject.moved(from: from, to: to, workspaceID: workspaceID, root: root)
             }
         )
     }
@@ -1839,6 +1839,7 @@ extension WorkspaceCenter: WorkspaceMoveHandling {
         let affected = studioSessions.filter { $0.key == from || $0.key.hasPrefix(from + "/") }
         for (old, session) in affected {
             let new = to + old.dropFirst(from.count)
+            guard studioSessions[new]?.project.record.id == session.project.record.id || studioSessions[new] == nil else { continue }
             studioSessions.removeValue(forKey: old)
             session.project.relocate(to: new)
             studioSessions[new] = session

@@ -232,7 +232,13 @@ struct ThreadDetailView: View {
     @Environment(\.continuousVoiceActive) private var continuousVoiceActive
     @StateObject private var automaticRead = ChatAutomaticReadController()
     @State private var autoReadEnabled = false
-    @State private var editingPendingInput: PendingUserInput?
+    private var editingPendingInput: PendingInputEditModel? { viewModel.pendingInputEdit }
+    private var pendingInputEditSheet: Binding<PendingInputEditModel?> {
+        Binding(
+            get: { viewModel.pendingInputEdit },
+            set: { if $0 == nil { viewModel.dismissPendingInputEdit() } }
+        )
+    }
     @State private var showingGoalBuilder = false
     @State private var editingGoal: ConversationGoal?
     @State private var goalPendingDeletion: ConversationGoal?
@@ -602,10 +608,20 @@ struct ThreadDetailView: View {
             .sheet(isPresented: $showsTemporaryAbout) {
                 TemporaryChatAboutSheet()
             }
-            .sheet(item: $editingPendingInput) { input in
-                PendingInputEditor(input: input) { text in
-                    Task { await viewModel.editPendingInput(input, content: text) }
-                }
+            .sheet(item: pendingInputEditSheet) { edit in
+                PendingInputEditor(
+                    input: edit.input,
+                    isActive: {
+                        viewModel.pendingInputEdit == nil
+                            || viewModel.pendingInputEdit?.id == edit.id
+                    },
+                    onRestoreToComposer: { text in
+                        viewModel.restorePendingInputEditToComposer(edit, text: text)
+                    },
+                    onSaveAsync: { text in
+                        await viewModel.savePendingInputEdit(edit, text: text)
+                    }
+                )
             }
             .sheet(isPresented: $showingGoalBuilder) {
                 GoalBuilderSheet(goal: editingGoal, errorMessage: viewModel.actionError) { objective, criteria, blockers, stops in
@@ -1729,7 +1745,7 @@ struct ThreadDetailView: View {
                     PendingInputQueueView(
                         inputs: composerInputs,
                         canSteer: viewModel.isRunning,
-                        onEdit: { editingPendingInput = $0 },
+                        onEdit: { viewModel.beginEditingPendingInput($0) },
                         onDelete: { input in Task { await viewModel.removePendingInput(input) } },
                         onMove: { input, offset in Task { await viewModel.movePendingInput(input, offset: offset) } },
                         onSteer: { input in Task { await viewModel.promotePendingInput(input) } },

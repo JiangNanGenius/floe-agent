@@ -44,7 +44,19 @@ struct TerminalView: View {
             .background(.bar)
             Divider()
             TerminalControls(presentation: viewModel.presentation, interactive: viewModel.isInteractive) { data in Task { await viewModel.send(data) } }
-            if let error = viewModel.error { Text(error).font(.caption).foregroundStyle(.red) }
+            if let error = viewModel.error {
+                TerminalInputRecoveryBar(
+                    message: error,
+                    canRetry: viewModel.failedInput?.canRetry == true && viewModel.isInteractive,
+                    onCopy: {
+                        if let failed = viewModel.failedInput {
+                            UIPasteboard.general.string = String(decoding: failed.data, as: UTF8.self)
+                        }
+                    },
+                    onRetry: { Task { await viewModel.retryFailedInput() } },
+                    onDismiss: { viewModel.dismissError() }
+                )
+            }
             Divider()
             SSHEmulatorView(
                 output: viewModel.outputData,

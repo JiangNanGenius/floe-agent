@@ -154,6 +154,9 @@ struct PrintProjectEdit: Codable, Sendable {
     var plateIDs: [UUID]?
     var template: PrintPresetTemplate?
     var templateID: UUID?
+    /// When applying a template to specific plates, keep each plate's own
+    /// machine/bed override and apply only process and layer-height settings.
+    var keepPlateMachine: Bool? = nil
 }
 
 /// One actionable failure bound to the plate and (when identifiable) objects.
@@ -405,8 +408,11 @@ actor PrintProjectDisk {
 
     /// Cross-plate packing stores only translated meshes and reuses existing
     /// plates (preferring a matching tool) before appending new plates.
+    /// When a plate has its own machine/bed override, packing and final bounds
+    /// checks honour that plate's machine rather than the selected plate's bed.
     func arrangeAcrossPlates(objects: [PrintObjectDocument], plates: [PrintPlateDocument],
-                             machine: PrintMachineConfiguration, allowNewPlates: Bool)
+                             machine: PrintMachineConfiguration, allowNewPlates: Bool,
+                             plateMachines: [UUID: PrintMachineConfiguration] = [:])
     throws -> (objects: [PrintObjectDocument], plates: [PrintPlateDocument], changed: Set<UUID>) {
         guard !objects.isEmpty else { throw PrintError.invalidMesh }
         var cache: [String: PrintMesh] = [:]
@@ -424,6 +430,15 @@ actor PrintProjectDisk {
                 cache[object.meshAsset] = mesh
             }
             inputs.append(.init(id: object.id, name: object.name, toolID: object.toolID, mesh: mesh))
+        }
+        let hasBedOverrides = plates.contains { plate in
+            guard let custom = plateMachines[plate.id] else { return false }
+            return custom != machine
+        }
+        if hasBedOverrides {
+            return try arrangeWithPlateMachines(objects: objects, inputs: inputs, plates: plates,
+                                                projectMachine: machine, allowNewPlates: allowNewPlates,
+                                                plateMachines: plateMachines)
         }
         let origins = Dictionary(grouping: objects, by: \.plateID).mapValues { Set($0.map(\.id)) }
         let plan = try PrintCrossPlateLayout.plan(objects: inputs, on: machine,
@@ -463,6 +478,120 @@ actor PrintProjectDisk {
                     changed.insert(previousPlate); changed.insert(plateID)
                 }
                 nextObjects[index].plateID = plateID
+                nextObjects[index].meshAsset = asset
+            }
+        }
+        return (nextObjects, nextPlates, changed)
+    }
+
+    private func arrangeWithPlateMachines(objects: [PrintObjectDocument], inputs: [PrintLayoutObject],
+                                          plates: [PrintPlateDocument], projectMachine: PrintMachineConfiguration,
+                                          allowNewPlates: Bool,
+                                          plateMachines: [UUID: PrintMachineConfiguration])
+    throws -> (objects: [PrintObjectDocument], plates: [PrintPlateDocument], changed: Set<UUID>) {
+        try projectMachine.validate()
+        var bins: [PrintPlatePackingBin] = []
+        var nextPlates = plates
+        for plate in plates {
+            let configured = plateMachines[plate.id] ?? projectMachine
+            try configured.validate()
+            let plateTools = Set(objects.filter { $0.plateID == plate.id }.map(\.toolID))
+            bins.append(PrintPlatePackingBin(plateID: plate.id, toolID: plateTools.count == 1 ? plateTools.first : nil,
+                                             machine: configured))
+        }
+        let originIndex = Dictionary(uniqueKeysWithValues: objects.enumerated().map { ($0.element.id, $0.offset) })
+        let originPlate = Dictionary(uniqueKeysWithValues: objects.map { ($0.id, $0.plateID) })
+        let spacing = PrintCrossPlateLayout.spacing
+        var measured: [(input: PrintLayoutObject, low: SIMD3<Double>, size: SIMD3<Double>)] = []
+        var oversized: [PrintLayoutObject] = []
+        for (index, input) in inputs.enumerated() {
+            if index % 8 == 0 { try Task.checkCancellation() }
+            var low = SIMD3<Double>(repeating: .infinity), high = -low
+            for i in stride(from: 0, to: input.mesh.positions.count, by: 3) {
+                if i % 12_288 == 0 { try Task.checkCancellation() }
+                for axis in 0..<3 {
+                    let value = Double(input.mesh.positions[i + axis])
+                    low[axis] = min(low[axis], value); high[axis] = max(high[axis], value)
+                }
+            }
+            let size = high - low
+            guard size.x.isFinite, size.y.isFinite, size.z.isFinite else {
+                oversized.append(input); continue
+            }
+            let fitsAny = bins.contains { $0.supports(tool: input.toolID) && $0.fits(size: size) } ||
+                (projectMachine.tools.contains(where: { $0.id == input.toolID }) &&
+                 size.x <= projectMachine.bedWidth && size.y <= projectMachine.bedDepth && size.z <= projectMachine.buildHeight)
+            if !fitsAny { oversized.append(input) } else { measured.append((input, low, size)) }
+        }
+        guard oversized.isEmpty else {
+            throw PrintLayoutFailure(reason: .tooLarge, objectIDs: oversized.map(\.id), objectNames: oversized.map(\.name))
+        }
+        let ordered = measured.sorted { a, b in
+            if a.input.toolID != b.input.toolID { return a.input.toolID < b.input.toolID }
+            let am = max(a.size.x, a.size.y), bm = max(b.size.x, b.size.y)
+            if am != bm { return am > bm }
+            let aa = a.size.x * a.size.y, ba = b.size.x * b.size.y
+            if aa != ba { return aa > ba }
+            if a.size.z != b.size.z { return a.size.z > b.size.z }
+            return (originIndex[a.input.id] ?? 0) < (originIndex[b.input.id] ?? 0)
+        }
+        var unplaced: [PrintLayoutObject] = []
+        for item in ordered {
+            try Task.checkCancellation()
+            let origin = originPlate[item.input.id]
+            var bestIndex: Int?
+            var bestScore: (Int, Double, Double)?
+            for (index, bin) in bins.enumerated() where bin.supports(tool: item.input.toolID) {
+                guard let score = bin.score(width: item.size.x, height: item.size.y) else { continue }
+                // Prefer keeping a part on its own plate when that plate's
+                // actual machine fits it; otherwise use best short-side fit.
+                let candidate = (bin.plateID == origin ? 0 : 1, score.0, score.1)
+                if bestScore == nil || candidate < bestScore! { bestScore = candidate; bestIndex = index }
+            }
+            if let chosen = bestIndex {
+                bins[chosen].insert(item, spacing: spacing)
+                continue
+            }
+            guard allowNewPlates, nextPlates.count < 32,
+                  projectMachine.tools.contains(where: { $0.id == item.input.toolID }),
+                  item.size.x <= projectMachine.bedWidth, item.size.y <= projectMachine.bedDepth,
+                  item.size.z <= projectMachine.buildHeight else {
+                unplaced.append(item.input); continue
+            }
+            let created = PrintPlateDocument(name: IDELanguageRunText.t("盘", "Plate") + " \(nextPlates.count + 1)")
+            nextPlates.append(created)
+            var bin = PrintPlatePackingBin(plateID: created.id, toolID: item.input.toolID, machine: projectMachine)
+            bin.insert(item, spacing: spacing)
+            bins.append(bin)
+        }
+        guard unplaced.isEmpty else {
+            throw PrintLayoutFailure(reason: .noSpace, objectIDs: unplaced.map(\.id), objectNames: unplaced.map(\.name))
+        }
+        var nextObjects = objects
+        var changed = Set<UUID>()
+        for bin in bins where !bin.members.isEmpty {
+            let bedX = bin.machine.bedWidth, bedY = bin.machine.bedDepth, bedZ = bin.machine.buildHeight
+            let originX = -bin.usedW / 2, originY = -bin.usedH / 2
+            for (item, rect) in bin.members {
+                var vertices = item.input.mesh.positions
+                let dx = originX + rect.x - item.low.x
+                let dy = originY + rect.y - item.low.y
+                let dz = -item.low.z
+                for i in stride(from: 0, to: vertices.count, by: 3) {
+                    let x = Double(vertices[i]) + dx, y = Double(vertices[i + 1]) + dy, z = Double(vertices[i + 2]) + dz
+                    guard abs(x) <= bedX / 2, abs(y) <= bedY / 2, z >= -1e-6, z <= bedZ else {
+                        throw PrintLayoutFailure(reason: .tooLarge, objectIDs: [item.input.id], objectNames: [item.input.name])
+                    }
+                    vertices[i] = Float(x); vertices[i + 1] = Float(y); vertices[i + 2] = Float(max(0, z))
+                }
+                let mesh = try PrintMesh(positions: vertices)
+                guard let index = nextObjects.firstIndex(where: { $0.id == item.input.id }) else { throw PrintError.invalidMesh }
+                let previousPlate = nextObjects[index].plateID
+                let asset = try storeMesh(mesh)
+                if previousPlate != bin.plateID || nextObjects[index].meshAsset != asset {
+                    changed.insert(previousPlate); changed.insert(bin.plateID)
+                }
+                nextObjects[index].plateID = bin.plateID
                 nextObjects[index].meshAsset = asset
             }
         }
@@ -520,6 +649,94 @@ actor PrintProjectDisk {
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
         guard data.count <= 128 * 1_024 * 1_024, name.hasPrefix(hash(data) + ".") else { throw PrintError.invalidArtifact }
         return url
+    }
+}
+
+/// MaxRects bin bound to one plate's actual machine. Used when plates carry
+/// independent bed overrides so cross-plate packing never assumes one bed.
+private struct PrintPlatePackingBin {
+    typealias Item = (input: PrintLayoutObject, low: SIMD3<Double>, size: SIMD3<Double>)
+    struct Rect: Equatable {
+        var x: Double, y: Double, w: Double, h: Double
+    }
+    let plateID: UUID
+    let toolID: Int?
+    let machine: PrintMachineConfiguration
+    var free: [Rect]
+    var members: [(item: Item, rect: Rect)] = []
+    var usedW = 0.0, usedH = 0.0
+
+    init(plateID: UUID, toolID: Int?, machine: PrintMachineConfiguration) {
+        self.plateID = plateID; self.toolID = toolID; self.machine = machine
+        let spacing = PrintCrossPlateLayout.spacing
+        self.free = [Rect(x: 0, y: 0, w: machine.bedWidth + spacing, h: machine.bedDepth + spacing)]
+    }
+    func supports(tool: Int) -> Bool {
+        if let toolID, toolID != tool { return false }
+        return machine.tools.contains(where: { $0.id == tool })
+    }
+    func fits(size: SIMD3<Double>) -> Bool {
+        size.x <= machine.bedWidth && size.y <= machine.bedDepth && size.z <= machine.buildHeight
+    }
+    func score(width: Double, height: Double) -> (Double, Double)? {
+        let spacing = PrintCrossPlateLayout.spacing
+        let rw = width + spacing, rh = height + spacing
+        var best: (Double, Double)?
+        for f in free where rw <= f.w && rh <= f.h {
+            let candidate = (min(f.w - rw, f.h - rh), max(f.w - rw, f.h - rh))
+            if best == nil || candidate < best! { best = candidate }
+        }
+        return best
+    }
+    mutating func insert(_ item: Item, spacing: Double) {
+        let rw = item.size.x + spacing, rh = item.size.y + spacing
+        var bestIndex: Int?
+        var bestScore: (Double, Double)?
+        for (index, f) in free.enumerated() where rw <= f.w && rh <= f.h {
+            let candidate = (min(f.w - rw, f.h - rh), max(f.w - rw, f.h - rh))
+            if bestScore == nil || candidate < bestScore! ||
+                (candidate == bestScore! && (f.y, f.x) < (free[bestIndex!].y, free[bestIndex!].x)) {
+                bestScore = candidate; bestIndex = index
+            }
+        }
+        guard let chosen = bestIndex else { return }
+        let origin = free[chosen]
+        let placed = Rect(x: origin.x, y: origin.y, w: rw, h: rh)
+        var split: [Rect] = []
+        for f in free where Self.intersects(f, placed) {
+            if placed.x > f.x { split.append(Rect(x: f.x, y: f.y, w: placed.x - f.x, h: f.h)) }
+            if placed.x + placed.w < f.x + f.w {
+                let x = placed.x + placed.w
+                split.append(Rect(x: x, y: f.y, w: f.x + f.w - x, h: f.h))
+            }
+            if placed.y > f.y { split.append(Rect(x: f.x, y: f.y, w: f.w, h: placed.y - f.y)) }
+            if placed.y + placed.h < f.y + f.h {
+                let y = placed.y + placed.h
+                split.append(Rect(x: f.x, y: y, w: f.w, h: f.y + f.h - y))
+            }
+        }
+        free = Self.prune(split)
+        let actual = Rect(x: origin.x, y: origin.y, w: item.size.x, h: item.size.y)
+        members.append((item, actual))
+        usedW = max(usedW, actual.x + actual.w)
+        usedH = max(usedH, actual.y + actual.h)
+    }
+    private static func intersects(_ a: Rect, _ b: Rect) -> Bool {
+        a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+    }
+    private static func contains(_ outer: Rect, _ inner: Rect) -> Bool {
+        outer.x <= inner.x && outer.y <= inner.y &&
+        outer.x + outer.w >= inner.x + inner.w && outer.y + outer.h >= inner.y + inner.h
+    }
+    private static func prune(_ rects: [Rect]) -> [Rect] {
+        var kept: [Rect] = []
+        for (index, rect) in rects.enumerated() where rect.w > 0 && rect.h > 0 {
+            let contained = rects.enumerated().contains { otherIndex, other in
+                otherIndex != index && contains(other, rect) && (other != rect || otherIndex < index)
+            }
+            if !contained { kept.append(rect) }
+        }
+        return kept
     }
 }
 
@@ -595,6 +812,10 @@ actor PrintProjectDisk {
         if let override = plate.settings { return override }
         return usingDraft && plate.id == document.plateID ? draftSettings : projectSettings
     }
+    private nonisolated static func configuredMachine(for plateID: UUID, in document: PrintProjectDocument) -> PrintMachineConfiguration {
+        document.plates?.first(where: { $0.id == plateID })?.settings?.machine
+            ?? document.machine ?? .generic(for: document.preset)
+    }
     var plateMachine: PrintMachineConfiguration {
         var configured = currentPlate.flatMap { $0.settings?.machine } ?? document.machine ?? .generic(for: document.preset)
         if let tool = objects.first?.toolID { configured.selectedTool = tool }
@@ -614,6 +835,8 @@ actor PrintProjectDisk {
     private(set) var resultAssetDamaged = false
     private(set) var plateSummaries: [UUID: PrintPlateSummary] = [:]
     private(set) var locatedFailures: [PrintLocatedFailure] = []
+    /// Objects highlighted in the viewport after locating a review issue.
+    private(set) var reviewHighlightObjectIDs: Set<UUID> = []
     var diagnostic: String?
     private(set) var isEditing = false
     private var undoDocuments: [PrintProjectDocument] = []
@@ -730,7 +953,12 @@ actor PrintProjectDisk {
     /// formats share the bounded, indexed mesh reader with the CAM workbench.
     nonisolated static func readImportedModel(_ data: Data, fileExtension: String) throws -> PrintMesh {
         let ext = fileExtension.lowercased()
-        if ext == "3mf" { return try PrintThreeMF.model(in: data) }
+        // Plain programs are never geometry, even when misnamed as .stl/.obj/.3mf.
+        if PrintProgramClassifier.containsPlainProgram(data) { throw PrintError.unsupportedFormat }
+        if ext == "3mf" {
+            guard !PrintProgramClassifier.archiveContainsProgram(data) else { throw PrintError.unsupportedFormat }
+            return try PrintThreeMF.model(in: data)
+        }
         guard ext == "stl" || ext == "obj" else { throw PrintError.unsupportedFormat }
         if ext == "stl", let binary = try? PrintMesh(binarySTL: data) { return binary }
         guard data.count <= 32_000_000 else { throw PrintError.sizeLimit }
@@ -750,9 +978,9 @@ actor PrintProjectDisk {
         catch is ManufacturingError {
             diagnostic = IDELanguageRunText.t("请检查网格。文本 STL 或 OBJ 需要三角面，最多 12 万个顶点、18 万个三角面。",
                 "Check the mesh. Text STL and OBJ need triangular faces with up to 120,000 vertices and 180,000 triangles.")
-        } catch PrintError.unsupportedFormat where url.pathExtension.lowercased() == "3mf" {
-            diagnostic = IDELanguageRunText.t("仅可添加含模型的 3MF。已切片的 3MF 请从文件中直接预览。",
-                "Add a geometry-only 3MF. Open sliced 3MF files in Files for a layer preview.")
+        } catch PrintError.unsupportedFormat {
+            diagnostic = IDELanguageRunText.t("无法作为模型导入。已切片的 3MF、G-code 或 CNC 程序请在程序预览中查看，纯程序不能当作几何重切。",
+                "Cannot import as a model. Open sliced 3MF, G-code or CNC programs in Program Preview; plain programs cannot be re-sliced as geometry.")
         } catch { diagnostic = error.localizedDescription }
     }
     func importModel(_ url: URL, expectedRevision: UInt64) async throws {
@@ -881,15 +1109,15 @@ actor PrintProjectDisk {
             case .addCube:
                 guard (next.objects?.count ?? 0) < 200 else { throw PrintError.sizeLimit }
                 let mesh = try Self.cube(sizeMM: edit.sizeMM ?? 20)
-                let object = PrintObjectDocument(plateID: next.plateID, name: edit.name ?? IDELanguageRunText.t("立方体", "Cube"), meshAsset: try await disk.storeMesh(mesh), toolID: (next.machine ?? .generic(for: next.preset)).selectedTool)
+                let object = PrintObjectDocument(plateID: next.plateID, name: edit.name ?? IDELanguageRunText.t("立方体", "Cube"),
+                    meshAsset: try await disk.storeMesh(mesh), toolID: Self.configuredMachine(for: next.plateID, in: next).selectedTool)
                 next.objects?.append(object); selection = object.id; invalidate(&next, plateID: next.plateID)
             case .arrange:
                 guard var objects = next.objects else { throw PrintError.invalidMesh }
                 let indices = objects.indices.filter { objects[$0].plateID == next.plateID }
                 guard !indices.isEmpty else { throw PrintError.invalidMesh }
                 let assets = indices.map { objects[$0].meshAsset }
-                let configured = next.plates?.first(where: { $0.id == next.plateID })?.settings?.machine
-                    ?? next.machine ?? .generic(for: next.preset)
+                let configured = Self.configuredMachine(for: next.plateID, in: next)
                 do {
                     let arranged = try await disk.arrange(assets, on: configured)
                     try Task.checkCancellation()
@@ -903,16 +1131,18 @@ actor PrintProjectDisk {
                 invalidate(&next, plateID: next.plateID)
             case .arrangeAll:
                 guard let objects = next.objects, !objects.isEmpty else { throw PrintError.invalidMesh }
-                let configured = next.plates?.first(where: { $0.id == next.plateID })?.settings?.machine
-                    ?? next.machine ?? .generic(for: next.preset)
+                let projectMachine = next.machine ?? .generic(for: next.preset)
+                let machines = Dictionary(uniqueKeysWithValues: (next.plates ?? []).map {
+                    ($0.id, Self.configuredMachine(for: $0.id, in: next))
+                })
                 do {
                     let packed = try await disk.arrangeAcrossPlates(objects: objects, plates: next.plates ?? [],
-                        machine: configured, allowNewPlates: edit.allowNewPlates ?? true)
+                        machine: projectMachine, allowNewPlates: edit.allowNewPlates ?? true, plateMachines: machines)
                     next.objects = packed.objects; next.plates = packed.plates
                     for plateID in packed.changed { invalidate(&next, plateID: plateID) }
                 } catch {
                     locatedFailures = await locateArrangeFailure(error, objects: objects,
-                                                                 plateID: next.plateID, machine: configured)
+                                                                 plateID: next.plateID, machine: projectMachine)
                     throw error
                 }
             case .applyTemplate:
@@ -925,16 +1155,45 @@ actor PrintProjectDisk {
                         throw PrintError.invalidSetting("plate")
                     }
                     let affected = (next.objects ?? []).filter { targets.contains($0.plateID) }
-                    guard affected.allSatisfy({ tools.contains($0.toolID) }) else {
-                        throw PrintError.invalidSetting(IDELanguageRunText.t("新配置缺少已分配的工具，请先调整模型的工具。", "Reassign objects before applying a profile that omits their tools."))
+                    for id in targets {
+                        let machine = edit.keepPlateMachine == true ? Self.configuredMachine(for: id, in: next) : template.settings.machine
+                        let plateObjects = affected.filter { $0.plateID == id }
+                        let validity = await disk.validity(plateID: id, objects: plateObjects, machine: machine)
+                        guard plateObjects.allSatisfy({ object in machine.tools.contains(where: { tool in tool.id == object.toolID }) }) else {
+                            throw PrintError.invalidSetting(IDELanguageRunText.t("新配置缺少已分配的工具，请先调整模型的工具。", "Reassign objects before applying a profile that omits their tools."))
+                        }
+                        let outside = validity.errors.filter { $0.kind == .outsideBed || $0.kind == .belowBed }.flatMap(\.objectIDs)
+                        guard outside.isEmpty else {
+                            let names = plateObjects.filter { outside.contains($0.id) }.map(\.name).prefix(3).joined(separator: ", ")
+                            throw PrintError.invalidSetting(IDELanguageRunText.t("模板机器的平台放不下：\(names)。可保留各盘机器配置，或先调整模型。",
+                                "Objects do not fit the template machine: \(names). Keep each plate’s machine or adjust the objects first."))
+                        }
                     }
-                    for index in (next.plates ?? []).indices where targets.contains(next.plates?[index].id ?? UUID()) {
-                        next.plates?[index].settings = template.settings
-                        if let id = next.plates?[index].id { invalidate(&next, plateID: id) }
+                    for index in (next.plates ?? []).indices {
+                        guard let id = next.plates?[index].id, targets.contains(id) else { continue }
+                        if edit.keepPlateMachine == true {
+                            let machine = Self.configuredMachine(for: id, in: next)
+                            next.plates?[index].settings = PrintSettingsFile(
+                                preset: template.settings.preset, layerHeight: template.settings.layerHeight,
+                                processSettings: template.settings.processSettings, machine: machine)
+                        } else {
+                            next.plates?[index].settings = template.settings
+                        }
+                        invalidate(&next, plateID: id)
                     }
                 } else {
                     guard (next.objects ?? []).allSatisfy({ tools.contains($0.toolID) }) else {
                         throw PrintError.invalidSetting(IDELanguageRunText.t("新配置缺少已分配的工具，请先调整模型的工具。", "Reassign objects before applying a profile that omits their tools."))
+                    }
+                    for plate in next.plates ?? [] {
+                        let plateObjects = (next.objects ?? []).filter { $0.plateID == plate.id }
+                        let validity = await disk.validity(plateID: plate.id, objects: plateObjects, machine: template.settings.machine)
+                        let outside = validity.errors.filter { $0.kind == .outsideBed || $0.kind == .belowBed }.flatMap(\.objectIDs)
+                        guard outside.isEmpty else {
+                            let names = plateObjects.filter { outside.contains($0.id) }.map(\.name).prefix(3).joined(separator: ", ")
+                            throw PrintError.invalidSetting(IDELanguageRunText.t("模板机器的平台放不下：\(names)。请先调整模型或机器配置。",
+                                "Objects do not fit the template machine: \(names). Adjust the objects or machine settings first."))
+                        }
                     }
                     next.preset = template.settings.preset; next.layerHeight = template.settings.layerHeight
                     next.processSettings = template.settings.processSettings; next.machine = template.settings.machine
@@ -979,7 +1238,10 @@ actor PrintProjectDisk {
                     guard let name = edit.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty, name.utf8.count <= 160 else { throw PrintError.invalidSetting("name") }
                     next.objects?[index].name = name
                 case .assignTool:
-                    guard let tool = edit.toolID, (next.machine ?? .generic(for: next.preset)).tools.contains(where: { $0.id == tool }) else { throw PrintError.invalidSetting("tool") }
+                    guard let tool = edit.toolID,
+                          Self.configuredMachine(for: object.plateID, in: next).tools.contains(where: { $0.id == tool }) else {
+                        throw PrintError.invalidSetting("tool")
+                    }
                     next.objects?[index].toolID = tool
                 case .transform:
                     var mesh = try await disk.meshAsset(object.meshAsset)
@@ -1005,6 +1267,7 @@ actor PrintProjectDisk {
         selectedObjectID = selection
         preset = document.preset; layerHeight = document.layerHeight; processSettings = Self.resolvedProcessSettings(document.processSettings, preset: document.preset); machine = document.machine ?? .generic(for: preset)
         try await refresh(); diagnostic = nil
+        reviewHighlightObjectIDs = []
         if edits.contains(where: { $0.action != .selectPlate }) { locatedFailures = [] }
     }
     func discardUnsavedSettings() {
@@ -1065,8 +1328,10 @@ actor PrintProjectDisk {
     func arrangeAcrossPlates(allowNewPlates: Bool = true) async {
         await perform(.init(action: .arrangeAll, allowNewPlates: allowNewPlates))
     }
-    func applyTemplate(_ template: PrintPresetTemplate, to plateIDs: [UUID]? = nil, expectedRevision: UInt64) async throws {
-        try await apply([.init(action: .applyTemplate, plateIDs: plateIDs, template: template)], expectedRevision: expectedRevision)
+    func applyTemplate(_ template: PrintPresetTemplate, to plateIDs: [UUID]? = nil,
+                       keepPlateMachine: Bool = false, expectedRevision: UInt64) async throws {
+        try await apply([.init(action: .applyTemplate, plateIDs: plateIDs, template: template,
+                               keepPlateMachine: keepPlateMachine)], expectedRevision: expectedRevision)
     }
     func saveTemplate(_ template: PrintPresetTemplate, expectedRevision: UInt64) async throws {
         try await apply([.init(action: .saveTemplate, template: template)], expectedRevision: expectedRevision)
@@ -1077,17 +1342,25 @@ actor PrintProjectDisk {
     func clearPlateSettings(_ plateIDs: [UUID], expectedRevision: UInt64) async throws {
         try await apply([.init(action: .clearPlateSettings, plateIDs: plateIDs)], expectedRevision: expectedRevision)
     }
-    func clearLocatedFailures() { locatedFailures = [] }
+    func clearLocatedFailures() { locatedFailures = []; reviewHighlightObjectIDs = [] }
     /// Selects the failing plate and object so the user lands directly on the
     /// geometry that blocked slicing or packing.
     func focusOnFailure(_ failure: PrintLocatedFailure) async {
+        await locate(plateID: failure.plateID, objectIDs: failure.objectIDs)
+    }
+
+    /// Selects a plate and highlights every object involved in a review issue
+    /// (for example both sides of an overlap or all mixed-tool objects).
+    func locate(plateID: UUID, objectIDs: [UUID], selected: UUID? = nil) async {
         guard !isBusy, !isEditing, !retired else { return }
-        if failure.plateID != document.plateID {
-            do { try await apply([.init(action: .selectPlate, plateID: failure.plateID)], expectedRevision: document.revision) }
+        if plateID != document.plateID {
+            do { try await apply([.init(action: .selectPlate, plateID: plateID)], expectedRevision: document.revision) }
             catch { diagnostic = error.localizedDescription; return }
         }
-        if let objectID = failure.objectIDs.first(where: { id in objects.contains(where: { $0.id == id }) }) {
-            selectedObjectID = objectID
+        let valid = Set(objects.map(\.id))
+        reviewHighlightObjectIDs = Set(objectIDs).intersection(valid)
+        if let target = selected.flatMap({ valid.contains($0) ? $0 : nil }) ?? objectIDs.first(where: { valid.contains($0) }) {
+            selectedObjectID = target
         }
     }
 
@@ -1100,10 +1373,68 @@ actor PrintProjectDisk {
                 PrintLocatedFailure(plateID: byID[$0] ?? plateID, objectIDs: [$0], message: message, revision: document.revision)
             }
         }
+        if let layoutError = error as? PrintPlateLayout.Failure {
+            var checks: [String: PrintMeshCheck] = [:]
+            for object in objects where checks[object.meshAsset] == nil {
+                if let mesh = try? await disk.meshAsset(object.meshAsset) {
+                    checks[object.meshAsset] = try? PrintMeshCheck.inspect(mesh)
+                }
+            }
+            let bed = SIMD3(machine.bedWidth, machine.bedDepth, machine.buildHeight)
+            switch layoutError {
+            case .tooLarge:
+                let oversized = objects.filter { object in
+                    guard let check = checks[object.meshAsset] else { return true }
+                    let size = check.maximum - check.minimum
+                    return !check.fits(machine) || size.x > bed.x || size.y > bed.y || size.z > bed.z
+                }
+                let targets = oversized.isEmpty ? objects : oversized
+                return targets.map { PrintLocatedFailure(plateID: $0.plateID, objectIDs: [$0.id], message: message, revision: document.revision) }
+            case .noSpace:
+                let candidates = objects.compactMap { object -> (UUID, UUID, SIMD3<Double>)? in
+                    guard let check = checks[object.meshAsset], check.fits(machine) else { return nil }
+                    return (object.id, object.plateID, check.maximum - check.minimum)
+                }
+                let culprit = Self.firstOverflowingFootprint(candidates.map(\.2), bed: bed)
+                if let culprit {
+                    let item = candidates[culprit]
+                    return [PrintLocatedFailure(plateID: item.1, objectIDs: [item.0], message: message, revision: document.revision)]
+                }
+            }
+        }
         let validity = await disk.validity(plateID: plateID, objects: objects, machine: machine)
         let outside = validity.errors.filter { $0.kind == .outsideBed || $0.kind == .belowBed }.flatMap(\.objectIDs)
         let ids = outside.isEmpty ? objects.map(\.id) : outside
         return ids.map { PrintLocatedFailure(plateID: plateID, objectIDs: [$0], message: message, revision: document.revision) }
+    }
+
+    /// Replays PrintPlateLayout's shelf order to name the first object whose
+    /// padded footprint no longer fits the bed in either row orientation.
+    private nonisolated static func firstOverflowingFootprint(_ sizes: [SIMD3<Double>], bed: SIMD3<Double>) -> Int? {
+        let spacing = PrintCrossPlateLayout.spacing
+        func overflows(_ across: Int) -> Int? {
+            let along = 1 - across
+            let order = sizes.indices.sorted { i, j in
+                if sizes[i][along] != sizes[j][along] { return sizes[i][along] > sizes[j][along] }
+                if sizes[i][across] != sizes[j][across] { return sizes[i][across] > sizes[j][across] }
+                return i < j
+            }
+            var rows: [(width: Double, depth: Double)] = []
+            var depth = 0.0
+            for i in order {
+                let width = sizes[i][across]
+                if let row = rows.firstIndex(where: { $0.width + spacing + width <= bed[across] }) {
+                    rows[row].width += spacing + width
+                } else {
+                    depth += (rows.isEmpty ? 0 : spacing) + sizes[i][along]
+                    guard depth <= bed[along] else { return i }
+                    rows.append((width, sizes[i][along]))
+                }
+            }
+            return nil
+        }
+        if let first = overflows(0), let second = overflows(1) { return max(first, second) }
+        return nil
     }
 
     private func locateSliceFailures(for error: any Error, on plate: PrintPlateDocument,
@@ -1124,14 +1455,43 @@ actor PrintProjectDisk {
         case .invalidSetting: kinds = [.mixedTools]
         default: kinds = []
         }
-        let matched = validity.issues.filter { kinds.contains($0.kind) && !$0.objectIDs.isEmpty }
+        var matched = validity.issues.filter { kinds.contains($0.kind) && !$0.objectIDs.isEmpty }
+        if matched.isEmpty, error is NativePrintError || error as? PrintError == nil {
+            // Engine failures arrive as text. When geometry checks already know
+            // which meshes have blocking errors or suspect surfaces, name those
+            // objects instead of blaming every object on the plate.
+            let lowered = message.lowercased()
+            let named = plateObjects.filter { $0.name.count >= 3 && lowered.contains($0.name.lowercased()) }.map(\.id)
+            if !named.isEmpty {
+                matched = [PrintGeometryIssue(plateID: plate.id, objectIDs: named, kind: .unreadableMesh, severity: .error)]
+            } else if !validity.errors.isEmpty {
+                matched = validity.errors
+            } else if ["manifold", "open edge", "degenerate", "self-intersect", "surface", "mesh", "triangle", "vertex", "hole"]
+                .contains(where: lowered.contains) {
+                let priority: [PrintGeometryIssueKind] = [.nonManifoldEdges, .inconsistentEdges, .openEdges, .removableFaces]
+                for kind in priority {
+                    let suspects = validity.warnings.filter { $0.kind == kind && !$0.objectIDs.isEmpty }
+                    if !suspects.isEmpty { matched = suspects; break }
+                }
+            }
+        }
         if !matched.isEmpty {
             return matched.map { PrintLocatedFailure(plateID: plate.id, objectIDs: $0.objectIDs, message: message, revision: document.revision) }
         }
         return [PrintLocatedFailure(plateID: plate.id, objectIDs: plateObjects.map(\.id), message: message, revision: document.revision)]
     }
 
-    func slice(allPlates: Bool = false) {
+    /// Populated plates whose slice is missing, stale or damaged.
+    var outdatedPopulatedPlates: [PrintPlateDocument] {
+        populatedPlates.filter { plateSummaries[$0.id]?.resultIsCurrent != true }
+    }
+
+    private nonisolated static func abortsBatchSlice(_ error: any Error) -> Bool {
+        if error is CADPrintAttachmentError || error is PersonalContentError { return true }
+        return (error as? PrintError) == .busy
+    }
+
+    func slice(allPlates: Bool = false, onlyOutdated: Bool = false, requestedPlates: Set<UUID>? = nil) {
         guard !retired, !isBusy, !isEditing else { return }
         guard !cadSourceNeedsUpdate else {
             diagnostic = CADPrintAttachmentError.stale.localizedDescription
@@ -1139,8 +1499,13 @@ actor PrintProjectDisk {
             return
         }
         let active = populatedPlates.filter { $0.id == document.plateID }
-        let queue = active + (allPlates ? populatedPlates.filter { $0.id != document.plateID } : [])
-        guard !queue.isEmpty else { return }
+        var queue = active + (allPlates ? populatedPlates.filter { $0.id != document.plateID } : [])
+        if let requestedPlates { queue.removeAll { !requestedPlates.contains($0.id) } }
+        if onlyOutdated { queue = queue.filter { plateSummaries[$0.id]?.resultIsCurrent != true } }
+        guard !queue.isEmpty else {
+            if onlyOutdated { diagnostic = nil; lastError = nil }
+            return
+        }
         isBusy = true; isCancelling = false; diagnostic = nil; lastError = nil; completed = false
         locatedFailures = []
         progress = 0; finishedPlates = 0; plateProgress = ""; progressTitle = ""
@@ -1152,20 +1517,31 @@ actor PrintProjectDisk {
             }
             do {
                 let projectDraft = try draft.validated()
+                var collected: [PrintLocatedFailure] = []
+                var failures: [(plate: String, message: String)] = []
+                var firstFailure: (any Error)?
                 for (offset, plate) in queue.enumerated() {
                     try Task.checkCancellation()
                     plateProgress = "\(offset + 1)/\(queue.count) · \(plate.name)"
                     progressTitle = IDELanguageRunText.t("正在检查模型", "Checking models")
                     do {
                         try await slicePlate(plate, projectDraft: projectDraft, offset: offset, count: queue.count)
+                        finishedPlates += 1
                     } catch {
-                        if !Task.isCancelled, (error as? PrintError) != .cancelled {
-                            locatedFailures = await locateSliceFailures(for: error, on: plate, projectDraft: projectDraft)
-                        }
-                        throw error
+                        if Task.isCancelled || (error as? PrintError) == .cancelled || Self.abortsBatchSlice(error) { throw error }
+                        // One plate's geometry/settings failure must not block
+                        // slicing the remaining plates; keep every located cause.
+                        collected.append(contentsOf: await locateSliceFailures(for: error, on: plate, projectDraft: projectDraft))
+                        failures.append((plate.name, error.localizedDescription))
+                        if firstFailure == nil { firstFailure = error }
                     }
-                    finishedPlates += 1
-                    progress = Double(finishedPlates) / Double(queue.count)
+                    progress = Double(offset + 1) / Double(queue.count)
+                }
+                locatedFailures = collected
+                if let firstFailure {
+                    lastError = firstFailure
+                    diagnostic = failures.map { queue.count > 1 ? "\($0.plate) · \($0.message)" : $0.message }
+                        .joined(separator: "\n")
                 }
             } catch {
                 lastError = error
@@ -1256,10 +1632,24 @@ actor PrintProjectDisk {
         } catch { diagnostic = error.localizedDescription; return nil }
     }
     func cancel() { guard isBusy else { return }; isCancelling = true; operation?.cancel() }
-    func sliceAndWait(allPlates: Bool = false) async throws -> URL {
+    /// Regenerate only the plates found missing, corrupt or outdated. The
+    /// selected plate may be empty and must stay selected throughout.
+    func regenerateForDelivery(_ plates: Set<UUID>) async throws {
+        guard !retired, !isBusy, !isEditing, !hasUnsavedSettings else { throw PrintError.busy }
+        guard !cadSourceNeedsUpdate else { throw CADPrintAttachmentError.stale }
+        guard !plates.isEmpty, plates.isSubset(of: Set(populatedPlates.map(\.id))) else { throw PrintError.invalidMesh }
+        slice(allPlates: true, requestedPlates: plates)
+        guard let task = operation else { throw PrintError.invalidArtifact }
+        await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+        try Task.checkCancellation()
+        if let lastError { throw lastError }
+        guard finishedPlates == plates.count else { throw PrintError.invalidArtifact }
+    }
+
+    func sliceAndWait(allPlates: Bool = false, onlyOutdated: Bool = false) async throws -> URL {
         guard !retired, !isBusy, !isEditing else { throw PrintError.busy }
         guard !cadSourceNeedsUpdate else { throw CADPrintAttachmentError.stale }
-        guard !objects.isEmpty else { throw PrintError.invalidMesh }; slice(allPlates: allPlates)
+        guard !objects.isEmpty else { throw PrintError.invalidMesh }; slice(allPlates: allPlates, onlyOutdated: onlyOutdated)
         await withTaskCancellationHandler { await operation?.value } onCancel: { Task { @MainActor in self.cancel() } }
         try Task.checkCancellation(); if let lastError { throw lastError }; guard completed, let result else { throw PrintError.invalidArtifact }; return result
     }

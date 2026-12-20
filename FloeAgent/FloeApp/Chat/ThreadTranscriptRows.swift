@@ -299,18 +299,71 @@ struct PendingInputQueueView: View {
     }
 }
 
+/// Result of an asynchronous queued-message save. The editor dismisses ONLY
+/// on `.saved`; `.failed` keeps the full draft visible with an inline error,
+/// copy/restore recovery and an explicit Retry when the row is still editable.
+enum PendingInputSaveOutcome: Equatable, Sendable {
+    case saved
+    case ignored
+    case failed(message: String, canRetry: Bool)
+}
+
 struct PendingInputEditor: View {
     #if FLOE_MAC_HOST_SMOKE
     static var smokeSaveFrame: CGRect?
     #endif
 
-    let onSave: (String) -> Void
+    private let isActive: @MainActor () -> Bool
+    private let onSaveAsync: @MainActor (String) async -> PendingInputSaveOutcome
+    private let onCopy: @MainActor (String) -> Void
+    private let onRestoreToComposer: (@MainActor (String) -> Void)?
     @Environment(\.dismiss) private var dismiss
     @State private var text: String
+    @State private var isSaving = false
+    @State private var errorMessage: String?
+    @State private var canRetry = false
 
-    init(input: PendingUserInput, onSave: @escaping (String) -> Void) {
-        self.onSave = onSave
+    /// Synchronous entry point retained for the Mac host workspace.
+    init(input: PendingUserInput, onSave: @escaping @MainActor (String) -> Void) {
+        self.isActive = { true }
+        self.onSaveAsync = { text in
+            onSave(text)
+            return .saved
+        }
+        self.onCopy = { Self.copyToPasteboard($0) }
+        self.onRestoreToComposer = nil
         _text = State(initialValue: input.content)
+    }
+
+    init(
+        input: PendingUserInput,
+        isActive: @escaping @MainActor () -> Bool,
+        onCopy: @escaping @MainActor (String) -> Void = { Self.copyToPasteboard($0) },
+        onRestoreToComposer: (@MainActor (String) -> Void)? = nil,
+        onSaveAsync: @escaping @MainActor (String) async -> PendingInputSaveOutcome
+    ) {
+        self.isActive = isActive
+        self.onSaveAsync = onSaveAsync
+        self.onCopy = onCopy
+        self.onRestoreToComposer = onRestoreToComposer
+        _text = State(initialValue: input.content)
+    }
+
+    private static func copyToPasteboard(_ text: String) {
+        #if canImport(UIKit)
+        UIPasteboard.general.string = text
+        #elseif canImport(AppKit)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        #endif
+    }
+
+    private var trimmedText: String {
+        text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func localized(_ chinese: String, _ english: String) -> String {
+        FloeL10n.bilingual(chinese: chinese, english: english)
     }
 
     var body: some View {
@@ -324,6 +377,38 @@ struct PendingInputEditor: View {
                 TextField("chat.thread_detail_view.queue_message", text: $text, axis: .vertical)
                     .lineLimit(3...10)
                 #endif
+                if let errorMessage {
+                    Section {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(errorMessage)
+                                .font(.callout)
+                                .foregroundStyle(.red)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("thread.pendingInputs.edit.error")
+                            HStack(spacing: 16) {
+                                Button("action.copy", systemImage: "doc.on.doc") { onCopy(text) }
+                                    .disabled(trimmedText.isEmpty)
+                                    .accessibilityIdentifier("thread.pendingInputs.edit.copy")
+                                if let onRestoreToComposer {
+                                    Button {
+                                        onRestoreToComposer(text)
+                                        dismiss()
+                                    } label: {
+                                        Label(localized("放回原输入框", "Restore to composer"),
+                                              systemImage: "arrow.uturn.left")
+                                    }
+                                    .disabled(trimmedText.isEmpty)
+                                    .accessibilityIdentifier("thread.pendingInputs.edit.restore")
+                                }
+                            }
+                            .font(.callout)
+                            #if !os(macOS)
+                            .buttonStyle(.borderless)
+                            #endif
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
             }
             #if os(macOS)
             .formStyle(.grouped)
@@ -350,25 +435,61 @@ struct PendingInputEditor: View {
             #endif
         }
         #if !os(macOS)
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
+        .interactiveDismissDisabled(isSaving)
         #endif
     }
 
     private var cancelButton: some View {
         Button("workspace.workspace_canvas_view.cancel", role: .cancel) { dismiss() }
+            .disabled(isSaving)
             .accessibilityIdentifier("thread.pendingInputs.edit.cancel")
     }
 
-    private var saveButton: some View {
-        Button("workspace.workspace_canvas_view.save") {
-            onSave(text.trimmingCharacters(in: .whitespacesAndNewlines))
-            dismiss()
+    @ViewBuilder private var saveButton: some View {
+        let button = Button {
+            submit()
+        } label: {
+            HStack(spacing: 6) {
+                if isSaving { ProgressView().controlSize(.small) }
+                if errorMessage != nil && canRetry {
+                    Text("action.retry")
+                } else {
+                    Text("workspace.workspace_canvas_view.save")
+                }
+            }
         }
         .accessibilityIdentifier("thread.pendingInputs.edit.save")
         .keyboardShortcut(.defaultAction)
-        .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        .disabled(isSaving || trimmedText.isEmpty)
         #if FLOE_MAC_HOST_SMOKE
-        .background(MacWorkbenchButtonFrameReader { Self.smokeSaveFrame = $0 })
+        button.background(MacWorkbenchButtonFrameReader { Self.smokeSaveFrame = $0 })
+        #else
+        button
         #endif
+    }
+
+    private func submit() {
+        let trimmed = trimmedText
+        guard !isSaving, !trimmed.isEmpty else { return }
+        isSaving = true
+        errorMessage = nil
+        canRetry = false
+        Task { @MainActor in
+            let outcome = await onSaveAsync(trimmed)
+            // A replaced editor never dismisses a newer sheet or overwrites
+            // its state with a late completion.
+            guard isActive() else { return }
+            isSaving = false
+            switch outcome {
+            case .saved:
+                dismiss()
+            case .ignored:
+                break
+            case .failed(let message, let retryable):
+                errorMessage = message
+                canRetry = retryable
+            }
+        }
     }
 }

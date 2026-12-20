@@ -158,6 +158,8 @@ extension MeetingProjectSession {
                 (previous.liveTranscription == false || previous.transcriptionServiceID != intelligence.transcriptionServiceID)
             configureLiveTranscription(resumeUnfinished: resume)
             synchronizeSummaryTimer()
+            exportMeetingDigest = computeExportMeetingDigest()
+            refreshExportPresentation()
         }
         catch { intelligence = previous; diagnostic = error.localizedDescription }
     }
@@ -233,6 +235,8 @@ extension MeetingProjectSession {
                     try Task.checkCancellation()
                     intelligence.answers.append(.init(question: question, answer: answer, sourceIDs: segments.map { $0.id.rawValue }, createdAt: Date()))
                     intelligence.answers = Array(intelligence.answers.suffix(40)); try saveIntelligence()
+                    exportMeetingDigest = computeExportMeetingDigest()
+                    refreshExportPresentation()
                 default: throw PersonalContentError.invalidProject
                 }
             } catch is CancellationError {} catch {

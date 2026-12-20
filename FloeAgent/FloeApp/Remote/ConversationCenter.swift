@@ -312,6 +312,51 @@ struct ConversationSessionSnapshot: Sendable {
     let pendingInputs: [PendingUserInput]
 }
 
+/// Honest failure surface for a queued-message edit. The editor keeps the
+/// user's draft for every case; `allowsRetry` is false once the underlying
+/// row was consumed/removed so an impossible edit never loops.
+enum PendingInputEditError: Error, Equatable, Sendable, LocalizedError {
+    case empty
+    case consumed
+    case unavailable
+    case conflict
+    case storageFailure(String)
+
+    var allowsRetry: Bool {
+        switch self {
+        case .conflict, .storageFailure: true
+        case .empty, .consumed, .unavailable: false
+        }
+    }
+
+    var errorDescription: String? {
+        switch self {
+        case .empty:
+            return IDELanguageRunText.t("消息不能为空。", "The message cannot be empty.")
+        case .consumed:
+            return IDELanguageRunText.t(
+                "这条消息已发送，无法修改。编辑内容已保留，可复制或放回原输入框。",
+                "This message was already sent and can no longer be edited. Your changes are kept here to copy or restore to the composer."
+            )
+        case .unavailable:
+            return IDELanguageRunText.t(
+                "这条消息已被删除或正在发送，无法修改。编辑内容已保留，可复制或放回原输入框。",
+                "This message was removed or is being sent and can no longer be edited. Your changes are kept here to copy or restore to the composer."
+            )
+        case .conflict:
+            return IDELanguageRunText.t(
+                "这条消息已在别处修改。编辑内容已保留，可复制后刷新重试。",
+                "This message was changed elsewhere. Your changes are kept here; copy them, refresh, and try again."
+            )
+        case .storageFailure(let detail):
+            return IDELanguageRunText.t(
+                "保存未完成：\(detail)。编辑内容已保留，请重试。",
+                "Save did not finish: \(detail). Your changes are kept here; please try again."
+            )
+        }
+    }
+}
+
 /// Coordinates conversations and agent runs for the UI layer.
 @MainActor
 final class ConversationCenter: ObservableObject {
@@ -1198,6 +1243,9 @@ final class ConversationCenter: ObservableObject {
     var studioAssistantBindingsOverride: [StudioAssistantBinding]?
     var studioAssistantUnavailableOverride: Set<UUID>?
     var canvasAssistantOwnershipOverride: WorkspaceCanvasRegistry.AssistantOwnerships?
+    /// Test seam: wraps the durable running-input store to inject write/read
+    /// failures on the real ConversationCenter → store path.
+    var runningInputStoreOverrideForTesting: (any RunningInputStore)?
     #endif
 
     /// Reloads conversations, providers and models from the stores.
@@ -2073,6 +2121,9 @@ final class ConversationCenter: ObservableObject {
         if let session = temporarySession, session.conversation.id == conversationID {
             return session.runningInputStore
         }
+        #if DEBUG
+        if let override = runningInputStoreOverrideForTesting { return override }
+        #endif
         return environment.runningInputStore
     }
 
@@ -2084,6 +2135,9 @@ final class ConversationCenter: ObservableObject {
            value.conversationID == session.conversation.id {
             return session.runningInputStore
         }
+        #if DEBUG
+        if let override = runningInputStoreOverrideForTesting { return override }
+        #endif
         return environment.runningInputStore
     }
 
@@ -6471,22 +6525,77 @@ final class ConversationCenter: ObservableObject {
     }
 
     func editPendingInput(id: UUID, content: String) async throws {
-        let store = await runningInputStore(containingInput: id)
-        let value = try await store.input(id: id)
+        try await editPendingInput(id: id, content: content, expectedUpdatedAt: nil)
+    }
+
+    /// Saves an edited queued message without overwriting a concurrent edit
+    /// or disguising a consumed/removed row as editable. When a pending steer
+    /// is withdrawn first, its own `restoreQueued` revision is adopted before
+    /// the revision-checked content write.
+    func editPendingInput(id: UUID, content: String, expectedUpdatedAt: Date?) async throws {
         let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            throw FloeError.validationFailed("Input must not be empty")
+        guard !trimmed.isEmpty else { throw PendingInputEditError.empty }
+        let store = await runningInputStore(containingInput: id)
+        guard let value = try await store.input(id: id) else {
+            throw PendingInputEditError.unavailable
         }
-        if let value { try await withdrawPendingGuidance(value) }
-        try await store.updateContent(id: id, content: trimmed)
-        if let value { publishSession(value.conversationID) }
+        switch value.status {
+        case .consumed: throw PendingInputEditError.consumed
+        case .cancelled, .promoting: throw PendingInputEditError.unavailable
+        case .queued, .steerPending: break
+        }
+        if let expectedUpdatedAt, value.updatedAt != expectedUpdatedAt {
+            throw PendingInputEditError.conflict
+        }
+
+        var revision = value.updatedAt
+        if value.status == .steerPending {
+            do {
+                try await withdrawPendingGuidance(value)
+            } catch {
+                let latest = try? await store.input(id: id)
+                publishSession(value.conversationID)
+                if latest?.status == .consumed { throw PendingInputEditError.consumed }
+                if let latest, latest.status != .steerPending { throw PendingInputEditError.unavailable }
+                throw PendingInputEditError.conflict
+            }
+            guard let restored = try await store.input(id: id), restored.status == .queued else {
+                publishSession(value.conversationID)
+                throw PendingInputEditError.unavailable
+            }
+            revision = restored.updatedAt
+        }
+
+        do {
+            try await store.updateContent(id: id, content: trimmed, expectedUpdatedAt: revision)
+        } catch {
+            let latest = try? await store.input(id: id)
+            publishSession(value.conversationID)
+            if error is CancellationError { throw CancellationError() }
+            if let latest {
+                switch latest.status {
+                case .consumed: throw PendingInputEditError.consumed
+                case .cancelled, .promoting, .steerPending: throw PendingInputEditError.unavailable
+                case .queued:
+                    if latest.updatedAt != revision { throw PendingInputEditError.conflict }
+                }
+            }
+            if let editError = error as? PendingInputEditError { throw editError }
+            throw PendingInputEditError.storageFailure(error.localizedDescription)
+        }
+        publishSession(value.conversationID)
     }
 
     func removePendingInput(id: UUID) async throws {
         let store = await runningInputStore(containingInput: id)
         let value = try await store.input(id: id)
-        if let value { try await withdrawPendingGuidance(value) }
-        try await store.cancel(id: id)
+        do {
+            if let value { try await withdrawPendingGuidance(value) }
+            try await store.cancel(id: id)
+        } catch {
+            if let value { publishSession(value.conversationID) }
+            throw error
+        }
         if let value { publishSession(value.conversationID) }
     }
 

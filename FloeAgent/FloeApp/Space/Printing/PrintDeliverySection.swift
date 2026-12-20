@@ -57,10 +57,18 @@ extension PrinterReceipt.Phase {
     @ObservationIgnored private var uploads: [UUID: Task<Void, Never>] = [:]
 
     var printers: [PrinterDestination] { catalog.printers }
-    func history(_ id: UUID) -> [PrinterReceipt] { catalog.jobs.filter { $0.project == id } }
-    func history(_ id: UUID, plate: UUID) -> [PrinterReceipt] { catalog.jobs.filter { $0.project == id && $0.plate == plate } }
+    func history(_ id: UUID) -> [PrinterReceipt] {
+        catalog.jobs.filter { $0.project == id }.sorted {
+            $0.created == $1.created ? $0.id.uuidString > $1.id.uuidString : $0.created > $1.created
+        }
+    }
+    func history(_ id: UUID, plate: UUID) -> [PrinterReceipt] { history(id).filter { $0.plate == plate } }
     func summary(for plate: PrintPlateDocument, project: UUID) -> PrintPlateDeliverySummary {
         PrintDeliveryRecovery.summarize(plateID: plate.id, plateResultAsset: plate.resultAsset, receipts: history(project))
+    }
+    func summary(for plate: PrintPlateDocument, in session: PrintProjectSession) -> PrintPlateDeliverySummary {
+        PrintDeliveryRecovery.summarize(plateID: plate.id, plateResultAsset: plate.resultAsset,
+            plateResultIsCurrent: Self.plateIsCurrent(plate.id, in: session), receipts: history(session.id))
     }
     func inUse(_ printer: UUID) -> Bool { catalog.jobs.contains { $0.printer == printer && ($0.phase == .sending || refreshing.contains($0.id)) } }
 
@@ -127,6 +135,28 @@ extension PrinterReceipt.Phase {
         session.result?.lastPathComponent == job.digest + ".gcode"
     }
 
+    /// Freshness of a specific plate's own slice, independent of which plate
+    /// is currently selected in the workbench. Unsaved project settings
+    /// invalidate every plate that inherits them, even before the next refresh.
+    static func plateIsCurrent(_ plateID: UUID, in session: PrintProjectSession) -> Bool {
+        guard !session.isBusy, !session.isEditing,
+              let plate = session.plates.first(where: { $0.id == plateID }),
+              !(session.hasUnsavedSettings && plate.settings == nil),
+              session.plateSummaries[plateID]?.resultIsCurrent == true,
+              plate.resultAsset != nil,
+              session.effectiveSettings(for: plate).preset == .genericMarlinPLA else { return false }
+        return true
+    }
+
+    /// Whether a receipt represents the owning plate's latest verified slice.
+    /// Never compares against the editor's currently selected plate.
+    static func isCurrent(_ job: PrinterReceipt, in session: PrintProjectSession) -> Bool {
+        guard session.id == job.project,
+              let plate = session.plates.first(where: { $0.id == job.plate }),
+              plate.resultAsset == job.digest + ".gcode" else { return false }
+        return plateIsCurrent(job.plate, in: session)
+    }
+
     private func replace(_ receipt: PrinterReceipt) throws {
         var next = catalog
         guard let i = next.jobs.firstIndex(where: { $0.id == receipt.id }) else { throw PrinterIssue.stale }
@@ -137,11 +167,40 @@ extension PrinterReceipt.Phase {
         }
     }
 
+    #if DEBUG
+    /// Test-only seam: persists already constructed receipts for one project
+    /// without network transfers. Never used to send or start a print.
+    func setHistoryForTesting(_ jobs: [PrinterReceipt], project: UUID) throws {
+        var next = catalog
+        next.jobs.removeAll { $0.project == project }
+        next.jobs.append(contentsOf: jobs.filter { $0.project == project })
+        try persist(next)
+    }
+    #endif
+
+    private func hasActiveDuplicate(of job: PrinterReceipt) -> Bool {
+        catalog.jobs.contains {
+            $0.id == job.id || ($0.printer == job.printer && $0.project == job.project &&
+                $0.plate == job.plate && $0.digest == job.digest && !$0.phase.terminal)
+        }
+    }
+
+    func reuseSources(for job: PrinterReceipt) -> [PrinterReceipt] {
+        PrintDeliveryRecovery.reusableSources(project: job.project, printer: job.printer,
+            excludingPlate: job.plate, digest: job.digest, byteCount: job.byteCount, receipts: catalog.jobs)
+    }
+
+    func hasReuseSource(project: UUID, printer: UUID, excludingPlate: UUID, digest: String) -> Bool {
+        catalog.jobs.contains {
+            $0.project == project && $0.printer == printer && $0.plate != excludingPlate &&
+            $0.digest == digest && $0.phase.canServeAsReuseSource
+        }
+    }
+
     func send(_ job: PrinterReceipt, session: PrintProjectSession) throws {
         guard Self.current(job, session), let url = session.result,
               let target = printers.first(where: { $0.id == job.printer }),
-              !inUse(target.id), !catalog.jobs.contains(where: { $0.id == job.id ||
-                ($0.printer == job.printer && $0.project == job.project && $0.digest == job.digest && !$0.phase.terminal) }) else { throw PrinterIssue.conflict }
+              !inUse(target.id), !hasActiveDuplicate(of: job) else { throw PrinterIssue.conflict }
         let client = try connection(target)
         var next = catalog
         if next.jobs.count >= 200 {
@@ -175,6 +234,40 @@ extension PrinterReceipt.Phase {
                 do { try replace(updated) } catch { messages[job.id] = PrinterIssue.storage.message }
             }
         }
+    }
+
+    /// Explicitly binds a fresh plate slice to another plate's already
+    /// verified remote upload with identical bytes. Issues read-only metadata
+    /// and status queries only: never re-uploads, selects or starts a job, and
+    /// never adopts a previous run's completion before this file runs again.
+    func reuse(_ source: PrinterReceipt, for job: PrinterReceipt, session: PrintProjectSession) async throws {
+        guard Self.current(job, session), job.project == source.project, job.printer == source.printer,
+              job.plate != source.plate, job.digest == source.digest, job.byteCount == source.byteCount,
+              source.phase.canServeAsReuseSource,
+              let target = printers.first(where: { $0.id == job.printer }),
+              !inUse(target.id), !hasActiveDuplicate(of: job) else { throw PrinterIssue.conflict }
+        let client = try connection(target)
+        try await client.verifyReusable(source)
+        let live = try? await client.liveStatus()
+        try Task.checkCancellation()
+        // Re-check the exact plate/revision after the read-only network awaits.
+        guard Self.current(job, session) else { throw PrinterIssue.stale }
+        var reused = job
+        reused.remoteFilename = source.filename
+        reused.reusedFrom = source.id
+        reused.phase = .received
+        reused.lastUpdate = Date()
+        if let live {
+            reused = PrintDeliveryRecovery.reconcile(reused, with: live, kind: target.kind)
+        }
+        var next = catalog
+        if next.jobs.count >= 200 {
+            guard let index = next.jobs.lastIndex(where: { $0.phase.terminal }) else { throw PrinterIssue.storage }
+            next.jobs.remove(at: index)
+        }
+        next.jobs.insert(reused, at: 0)
+        try persist(next)
+        messages[reused.id] = nil
     }
 
     func stop(_ id: UUID) { uploads[id]?.cancel() }
@@ -298,22 +391,42 @@ struct PrintDeliverySection: View {
     @State private var pending: PrinterReceipt?
     @State private var removing: PrinterDestination?
     @State private var issue: String?
+    @State private var reusing = false
     private let store = PrintDeliveryStore.shared
+
+    private var plates: [PrintPlateDocument] { session.plates }
+    private var selectedPlate: PrintPlateDocument? {
+        let selectedID = session.document.plateID
+        return plates.first(where: { $0.id == selectedID })
+    }
+    private var sendPresented: Binding<Bool> {
+        Binding(get: { pending != nil }, set: { shown in if !shown && !reusing { pending = nil } })
+    }
+    private var removePresented: Binding<Bool> {
+        Binding(get: { removing != nil }, set: { shown in if !shown { removing = nil } })
+    }
+
+    private func plateName(_ id: UUID, fallback: String) -> String {
+        plates.first(where: { $0.id == id })?.name ?? fallback
+    }
+    private func printerName(_ id: UUID) -> String {
+        store.printers.first(where: { $0.id == id })?.name ?? ""
+    }
+    private func canSend(_ target: PrinterDestination) -> Bool {
+        session.resultIsCurrent && !session.isBusy && !session.isEditing &&
+        session.preset == .genericMarlinPLA && !store.inUse(target.id)
+    }
+    private func hasReusableSource(for target: PrinterDestination) -> Bool {
+        guard session.resultIsCurrent, let url = session.result, url.pathExtension == "gcode" else { return false }
+        return store.hasReuseSource(project: session.id, printer: target.id,
+                                    excludingPlate: session.document.plateID,
+                                    digest: url.deletingPathExtension().lastPathComponent)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Divider()
-            HStack {
-                Label(printText("局域网打印", "LAN printing"), systemImage: "printer").font(.headline)
-                Spacer()
-                if !store.printers.isEmpty {
-                    Button { adding = true } label: {
-                        Image(systemName: "plus").frame(minWidth: 44, minHeight: 44)
-                    }
-                    .accessibilityLabel(printText("添加打印服务", "Add print service"))
-                    .accessibilityIdentifier("printing.delivery.add").disabled(store.unavailable)
-                }
-            }
+            headerRow
             if store.unavailable {
                 Text(PrinterIssue.storage.message)
             } else if store.printers.isEmpty {
@@ -323,23 +436,10 @@ struct PrintDeliverySection: View {
                 }
                 .accessibilityIdentifier("printing.delivery.add")
             }
-            Text(printText("仅发送当前盘的 FDM 文件，请在设备端核对并启动打印。", "Sends the current plate’s FDM file only. Review and start it on the printer."))
+            Text(sendFooter)
                 .font(.footnote).foregroundStyle(.secondary)
             ForEach(store.printers) { target in
-                VStack(alignment: .leading) {
-                    Text(target.name).font(.headline)
-                    Text(target.kind.rawValue + " · " + target.address).font(.caption).foregroundStyle(.secondary)
-                    HStack {
-                        Button {
-                            do { pending = try prepare(target) } catch { issue = (error as? PrinterIssue ?? .stale).message }
-                        } label: { Label(printText("发送文件", "Send file"), systemImage: "paperplane") }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(!session.resultIsCurrent || session.isBusy || session.isEditing || session.preset != .genericMarlinPLA || store.inUse(target.id))
-                        Spacer()
-                        Button(printText("移除", "Remove"), role: .destructive) { removing = target }
-                            .disabled(store.inUse(target.id))
-                    }
-                }.padding(.vertical, 6)
+                printerRow(target)
             }
             if let issue { Text(issue).foregroundStyle(.red) }
             ForEach(store.history(session.id)) { job in
@@ -347,24 +447,21 @@ struct PrintDeliverySection: View {
             }
         }
         .sheet(isPresented: $adding) { AddPrinterSheet() }
-        .alert(printText("发送至打印服务？", "Send to print service?"), isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }), presenting: pending) { job in
-            Button(printText("发送文件", "Send file")) {
-                do { try store.send(job, session: session); issue = nil }
-                catch { issue = (error as? PrinterIssue ?? .credential).message }
-            }
-            Button(printText("取消", "Cancel"), role: .cancel) {}
+        .confirmationDialog(printText("发送至打印服务？", "Send to print service?"),
+                            isPresented: sendPresented, titleVisibility: .visible, presenting: pending) { job in
+            sendDialogActions(job)
         } message: { job in
-            let target = store.printers.first { $0.id == job.printer }
-            let plate = session.plates.first { $0.id == job.plate }
-            Text([target?.name, target?.address, plate?.name, session.machine.name,
-                  String(format: "%.3g mm", session.layerHeight), job.filename, ByteCountFormatter.string(fromByteCount: Int64(job.byteCount), countStyle: .file)].compactMap { $0 }.joined(separator: "\n"))
+            Text(confirmationSummary(job))
         }
-        .alert(printText("移除服务和本机发送记录？", "Remove service and local transfer history?"), isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { target in
+        .alert(printText("移除服务和本机发送记录？", "Remove service and local transfer history?"),
+               isPresented: removePresented, presenting: removing) { target in
             Button(printText("移除", "Remove"), role: .destructive) {
                 do { try store.remove(target) } catch { issue = PrinterIssue.storage.message }
             }
             Button(printText("取消", "Cancel"), role: .cancel) {}
-        } message: { _ in Text(printText("设备端文件和任务不受影响。", "Files and jobs on the printer are unchanged.")) }
+        } message: { _ in
+            Text(printText("设备端文件和任务不受影响。", "Files and jobs on the printer are unchanged."))
+        }
         .task(id: scenePhase == .active ? session.id : nil) {
             guard scenePhase == .active else { return }
             while !Task.isCancelled {
@@ -372,6 +469,91 @@ struct PrintDeliverySection: View {
                 do { try await Task.sleep(for: .seconds(8)) } catch { return }
             }
         }
+    }
+
+    private var headerRow: some View {
+        HStack {
+            Label(printText("局域网打印", "LAN printing"), systemImage: "printer").font(.headline)
+            Spacer()
+            if !store.printers.isEmpty {
+                Button { adding = true } label: {
+                    Image(systemName: "plus").frame(minWidth: 44, minHeight: 44)
+                }
+                .accessibilityLabel(printText("添加打印服务", "Add print service"))
+                .accessibilityIdentifier("printing.delivery.add").disabled(store.unavailable)
+            }
+        }
+    }
+
+    private var sendFooter: String {
+        let name = selectedPlate?.name ?? printText("当前盘", "the current plate")
+        return printText("发送 \(name) 的 FDM 文件，请在设备端核对并启动打印。",
+                         "Sends the FDM file for \(name). Review and start it on the printer.")
+    }
+
+    private func printerRow(_ target: PrinterDestination) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(target.name).font(.headline)
+            Text(target.kind.rawValue + " · " + target.address).font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Button {
+                    do { pending = try prepare(target); issue = nil }
+                    catch { issue = (error as? PrinterIssue ?? .stale).message }
+                } label: { Label(printText("发送此盘", "Send plate"), systemImage: "paperplane") }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!canSend(target))
+                    .accessibilityIdentifier("printing.delivery.send.\(target.id.uuidString)")
+                Spacer()
+                Button(printText("移除", "Remove"), role: .destructive) { removing = target }
+                    .disabled(store.inUse(target.id))
+            }
+            if hasReusableSource(for: target) {
+                Label(printText("另一盘已有相同内容的远端文件，发送时可选择复用。",
+                                "Another plate already sent identical bytes; you can reuse its remote file."),
+                      systemImage: "arrow.triangle.2.circlepath")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }.padding(.vertical, 6)
+    }
+
+    @ViewBuilder private func sendDialogActions(_ job: PrinterReceipt) -> some View {
+        let sources = Array(store.reuseSources(for: job).prefix(3))
+        ForEach(sources) { source in
+            let name = plateName(source.plate, fallback: printText("另一打印盘", "another plate"))
+            Button(printText("复用 \(name) 的远端文件", "Reuse remote file from \(name)")) {
+                performReuse(source, for: job)
+            }.disabled(reusing).accessibilityIdentifier("printing.delivery.reuse")
+        }
+        Button(sendButtonTitle(hasReuse: !sources.isEmpty)) {
+            do { try store.send(job, session: session); issue = nil; pending = nil }
+            catch { issue = (error as? PrinterIssue ?? .credential).message }
+        }.disabled(reusing).accessibilityIdentifier("printing.delivery.confirmSend")
+        Button(printText("取消", "Cancel"), role: .cancel) { pending = nil }.disabled(reusing)
+    }
+
+    private func sendButtonTitle(hasReuse: Bool) -> String {
+        hasReuse ? printText("上传此盘新文件", "Upload this plate as a new file") : printText("发送文件", "Send file")
+    }
+
+    private func confirmationSummary(_ job: PrinterReceipt) -> String {
+        let target = store.printers.first(where: { $0.id == job.printer })
+        let plate = plates.first(where: { $0.id == job.plate })
+        let settings: PrintSettingsFile
+        if let plate { settings = session.effectiveSettings(for: plate) } else { settings = session.draftSettings }
+        var lines: [String] = []
+        if let value = target?.name { lines.append(value) }
+        if let value = target?.address { lines.append(value) }
+        if let value = plate?.name { lines.append(value) }
+        lines.append(settings.machine.name)
+        lines.append(String(format: "%.3g mm", settings.layerHeight))
+        lines.append(job.filename)
+        lines.append(ByteCountFormatter.string(fromByteCount: Int64(job.byteCount), countStyle: .file))
+        if !store.reuseSources(for: job).isEmpty {
+            lines.append(printText("另一盘已发送完全相同的文件。复用不会重新上传、选择或启动打印；上传新文件则使用此盘独立的远端文件名。",
+                                   "Another plate already sent identical bytes. Reusing skips upload, selection and start; uploading creates an independent remote file for this plate."))
+        }
+        if reusing { lines.append(printText("正在核对远端文件…", "Verifying remote file…")) }
+        return lines.joined(separator: "\n")
     }
 
     private func prepare(_ target: PrinterDestination) throws -> PrinterReceipt {
@@ -382,18 +564,47 @@ struct PrintDeliverySection: View {
             byteCount: size, created: Date(), phase: .sending)
     }
 
+    private func performReuse(_ source: PrinterReceipt, for job: PrinterReceipt) {
+        guard !reusing else { return }
+        reusing = true
+        Task {
+            defer { reusing = false }
+            do {
+                try await store.reuse(source, for: job, session: session)
+                issue = nil; pending = nil
+            } catch {
+                if !Task.isCancelled { issue = (error as? PrinterIssue ?? .stale).message; pending = nil }
+            }
+        }
+    }
+
     private func receipt(_ job: PrinterReceipt) -> some View {
-        let plate = session.plates.first(where: { $0.id == job.plate })
-        let matchesCurrent = session.document.plateID == job.plate && session.document.resultAsset == job.digest + ".gcode"
+        let plate = plates.first(where: { $0.id == job.plate })
+        let matchesCurrent = PrintDeliveryStore.isCurrent(job, in: session)
+        let isSelected = job.plate == session.document.plateID
         return VStack(alignment: .leading, spacing: 5) {
             Divider()
             HStack {
-                Text(store.printers.first(where: { $0.id == job.printer })?.name ?? "").font(.headline)
+                Text(printerName(job.printer)).font(.headline)
                 Spacer()
-                Text(plate?.name ?? printText("已移除的打印盘", "Removed plate")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Button {
+                    Task { await session.perform(.init(action: .selectPlate, plateID: job.plate)) }
+                } label: {
+                    Text(plate?.name ?? printText("已移除的打印盘", "Removed plate")).font(.caption).lineLimit(1)
+                }
+                .buttonStyle(.plain)
+                .disabled(plate == nil || session.isBusy || session.isEditing || isSelected)
+                .accessibilityHint(printText("切换到该打印盘", "Switch to this plate"))
             }
             if !matchesCurrent {
-                Text(printText("来自较早的切片，不是当前盘最新结果。", "From an earlier slice, not the current plate result."))
+                Text(printText("来自较早的切片，不是该盘最新结果。", "From an earlier slice, not this plate’s latest result."))
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text(printText("对应该盘当前切片", "Matches this plate’s current slice"))
+                    .font(.caption).foregroundStyle(.green)
+            }
+            if job.reusedFrom != nil {
+                Text(printText("显式复用另一盘的远端文件，未重复上传。", "Explicitly reuses another plate’s remote file; nothing was re-uploaded."))
                     .font(.caption).foregroundStyle(.secondary)
             }
             Text(job.filename).font(.caption.monospaced()).textSelection(.enabled)

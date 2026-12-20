@@ -5,6 +5,7 @@ import CryptoKit
 #else
 import Crypto
 #endif
+import FloeCore
 import FloeWorkbench
 
 // MARK: - Bilingual value
@@ -56,6 +57,7 @@ public enum MediaWorkbenchEngineError: Error, Sendable, Equatable, LocalizedErro
     case noMatchingClips
     case invalidParameter(String)
     case staleLayer(UUID)
+    case staleAsset(UUID)
 
     public var errorDescription: String? {
         switch self {
@@ -68,6 +70,40 @@ public enum MediaWorkbenchEngineError: Error, Sendable, Equatable, LocalizedErro
         case .noMatchingClips: return "The edit does not apply to any selected clip"
         case .invalidParameter(let reason): return reason
         case .staleLayer(let id): return "Layer \(id.uuidString) changed"
+        case .staleAsset:
+            return FloeL10n.bilingual(
+                chinese: "素材或工程在重新链接期间已更新。已重新读取最新内容，请重新选择素材后再链接。",
+                english: "The asset or project changed while relinking. Reloaded the latest content; choose the asset again to relink.")
+        }
+    }
+}
+
+/// Captures the exact asset value, per-asset generation and document revision
+/// when the user initiates a relink. Re-checked after staging and again at
+/// the commit boundary so an assistant or later edit is never overwritten.
+public struct MediaRelinkExpectation: Sendable, Equatable {
+    public let projectID: UUID
+    public let assetID: UUID
+    public let expectedAsset: MediaAssetReference
+    public let expectedGeneration: UInt64
+    public let expectedDocumentRevision: Int64
+
+    public init(asset: MediaAssetReference, in document: MediaPreparedDocument) throws {
+        // Missing or already-replaced same-ID assets are both a changed base.
+        guard document.asset(asset.id) == asset else { throw MediaWorkbenchEngineError.staleAsset(asset.id) }
+        self.projectID = document.id
+        self.assetID = asset.id
+        self.expectedAsset = asset
+        self.expectedGeneration = document.assetRevisions?[asset.id] ?? 0
+        self.expectedDocumentRevision = document.revision
+    }
+
+    public func validate(in document: MediaPreparedDocument) throws {
+        guard document.id == projectID else { throw MediaPreparedCoreError.documentChanged }
+        guard document.revision == expectedDocumentRevision,
+              document.asset(assetID) == expectedAsset,
+              (document.assetRevisions?[assetID] ?? 0) == expectedGeneration else {
+            throw MediaWorkbenchEngineError.staleAsset(assetID)
         }
     }
 }
@@ -128,6 +164,15 @@ public enum MediaWorkbenchAssetInspector {
             hasher.update(data: chunk)
         }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Validates the original relink intent against the latest document before
+    /// planning operations, so a same-ID replacement by the assistant or user
+    /// is rejected instead of silently re-based and overwritten.
+    public static func relinkOperations(expectation: MediaRelinkExpectation, replacement: MediaAssetReference,
+                                        in document: MediaPreparedDocument) throws -> [MediaPreparedOperation] {
+        try expectation.validate(in: document)
+        return try relinkOperations(assetID: expectation.assetID, replacement: replacement, in: document)
     }
 
     /// Builds one atomic relink batch: replaces the asset slot (keeping its ID

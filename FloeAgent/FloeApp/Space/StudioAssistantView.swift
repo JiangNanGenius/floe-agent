@@ -85,6 +85,7 @@ private struct StudioAssistantSession: View {
     @State private var reviewInput: ThreadComposerInput?
     @State private var capturing = false
     @State private var locate: (@MainActor @Sendable () -> Bool)?
+    @State private var deliveryRecord: PersonalContentRecord?
     @State private var referencePage: UIImage?
     @State private var previewing = false
 
@@ -189,6 +190,11 @@ private struct StudioAssistantSession: View {
                         .id(conversationID)
                         .disabled(restarting)
                     Menu {
+                        if case .personal(let record) = document, !StudioDeliveryArea.choices(record.kind).isEmpty {
+                            Button(IDELanguageRunText.t("检查与交付", "Review & deliver"), systemImage: "shippingbox") {
+                                deliveryRecord = record
+                            }
+                        }
                         Button("notes.assistant.restart", systemImage: "arrow.counterclockwise") {
                             Task { await restart(conversationID) }
                         }.disabled(restarting || capturing || selectionInput != nil)
@@ -200,6 +206,12 @@ private struct StudioAssistantSession: View {
                     }
                     .accessibilityLabel(IDELanguageRunText.t("助手会话", "Assistant conversations"))
                     .accessibilityIdentifier("studio.assistant.sessions")
+                    .sheet(item: $deliveryRecord) { record in
+                        StudioDeliveryPanel(record: record, canOpenAssistant: false, ask: canStageReview ? { text in
+                            guard canStageReview else { return }
+                            reviewInput = ThreadComposerInput(text: text, attachments: [], sendImmediately: false)
+                        } : nil)
+                    }
                 }
                 .padding(.horizontal, 12)
                 if let diagnostic { Text(diagnostic).font(.callout).foregroundStyle(.red).padding(8) }

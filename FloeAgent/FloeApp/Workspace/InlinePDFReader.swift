@@ -154,7 +154,8 @@ final class PDFReadingSession: ObservableObject {
     }
 
     func capture() {
-        guard let view = activeView, let page = view.currentPage, let document else { return }
+        guard let view = activeView, let document, view.document === document,
+              let page = view.currentPage else { return }
         pageIndex = document.index(for: page)
         pagePoint = view.currentDestination?.point ?? .zero
         let fit=view.scaleFactorForSizeToFit
@@ -194,7 +195,9 @@ final class PDFReadingSession: ObservableObject {
     }
 
     private func updateSelection(_ selection: PDFSelection?) {
-        guard let document else { selectedText = ""; selectedBounds = nil; selectedPage = nil; hasSelection = false; return }
+        guard let document, activeView == nil || activeView?.document === document else {
+            selectedText = ""; selectedBounds = nil; selectedPage = nil; hasSelection = false; return
+        }
         let text = selection?.string ?? ""
         let firstPage = selection?.pages.first
         let captured = selection.flatMap { try? StudioPDFSelection.capture(selection: $0, in: document, sourceSHA256: sourceSHA256, revision: documentRevision) }
@@ -209,16 +212,41 @@ final class PDFReadingSession: ObservableObject {
         hasSelection = captured != nil
     }
 
+    /// Binds a copy action to the exact loaded bytes and reader generation.
+    var copyBinding: StudioPDFCopyBinding? {
+        guard let document, !locked, error == nil, !sourceSHA256.isEmpty else { return nil }
+        return StudioPDFCopyBinding(sourceSHA256: sourceSHA256, revision: documentRevision, pageCount: document.pageCount)
+    }
+
+    /// Refuses a copy whose reading revision was replaced or reloaded, even if
+    /// the replacement at the same path has the same page count.
+    func validateCopyBinding(_ binding: StudioPDFCopyBinding) throws {
+        try searchReadValidation?()
+        guard let document, !locked, error == nil else { throw StudioPDFError.lockedDocument }
+        if let view = activeView, view.document !== document { throw StudioPDFError.revisionChanged }
+        try binding.validate(currentSHA256: sourceSHA256, currentRevision: documentRevision,
+                             currentPageCount: document.pageCount)
+    }
+
     /// Captures the live text selection when present, otherwise the visible
     /// page. Revalidates the host's read authority at capture time.
     func currentCapture() throws -> StudioPDFSelection {
         try searchReadValidation?()
         guard let document, !locked, error == nil else { throw StudioPDFError.lockedDocument }
-        if let selection = activeView?.currentSelection {
-            do { return try StudioPDFSelection.capture(selection: selection, in: document, sourceSHA256: sourceSHA256, revision: documentRevision) }
-            catch StudioPDFError.emptySelection { }
+        if let view = activeView {
+            guard view.document === document else { throw StudioPDFError.revisionChanged }
+            if let selection = view.currentSelection {
+                do { return try StudioPDFSelection.capture(selection: selection, in: document, sourceSHA256: sourceSHA256, revision: documentRevision) }
+                catch StudioPDFError.emptySelection { }
+            }
         }
-        guard let page = activeView?.currentPage ?? document.page(at: min(max(0, pageIndex), max(0, document.pageCount - 1))) else {
+        var visibleIndex: Int?
+        if let view = activeView, let current = view.currentPage {
+            let index = document.index(for: current)
+            if index != NSNotFound { visibleIndex = index }
+        }
+        let fallbackIndex = visibleIndex ?? min(max(0, pageIndex), max(0, document.pageCount - 1))
+        guard let page = document.page(at: fallbackIndex) else {
             throw StudioPDFError.invalidPage
         }
         return try StudioPDFSelection.capturePage(page, in: document, sourceSHA256: sourceSHA256, revision: documentRevision)
@@ -226,7 +254,9 @@ final class PDFReadingSession: ObservableObject {
 
     func pageSnapshot() throws -> Data? {
         try searchReadValidation?()
-        guard let document, !locked, let page = activeView?.currentPage ?? document.page(at: currentPage - 1) else { return nil }
+        guard let document, !locked else { return nil }
+        if let view = activeView, view.document !== document { throw StudioPDFError.revisionChanged }
+        guard let page = activeView?.currentPage ?? document.page(at: currentPage - 1) else { return nil }
         return try StudioPDFPageSnapshot.jpeg(page: page)
     }
 
@@ -381,7 +411,7 @@ struct InlinePDFReader: View {
                 }
             }
             .sheet(item: $copyRequest) { request in
-                StudioPDFCopySheet(request: request, document: session.document,
+                StudioPDFCopySheet(request: request, session: session,
                                    fallbackPage: session.currentPage, fallbackBounds: session.selectedBounds,
                                    busy: creatingCopy) { text in
                     Task { await createCopy(request, text: text) }
@@ -429,23 +459,36 @@ struct InlinePDFReader: View {
         if let host = activeHost, host.canCreateCopy {
             Menu {
                 Button(IDELanguageRunText.t("高亮选区副本", "Highlight Selection Copy")) {
-                    Task { await createCopy(.init(mode: .highlight, page: session.currentPage, bounds: session.selectedBounds), text: "") }
+                    startCopy(mode: .highlight, page: session.currentPage, bounds: session.selectedBounds, inline: true)
                 }.disabled(!session.hasSelection)
                 Button(IDELanguageRunText.t("便签副本…", "Note Copy…")) {
-                    copyRequest = .init(mode: .note, page: session.selectedPage ?? session.currentPage, bounds: session.selectedBounds)
+                    startCopy(mode: .note, page: session.selectedPage ?? session.currentPage, bounds: session.selectedBounds)
                 }.disabled(!session.hasSelection)
                 Button(IDELanguageRunText.t("文本框副本…", "Text Box Copy…")) {
-                    copyRequest = .init(mode: .freeText, page: session.selectedPage ?? session.currentPage, bounds: session.selectedBounds)
+                    startCopy(mode: .freeText, page: session.selectedPage ?? session.currentPage, bounds: session.selectedBounds)
                 }.disabled(!session.hasSelection)
                 Divider()
                 Button(IDELanguageRunText.t("填写表单副本…", "Fill Form Copy…")) {
-                    copyRequest = .init(mode: .form, page: session.currentPage, bounds: nil)
+                    startCopy(mode: .form, page: session.currentPage, bounds: nil)
                 }
             } label: {
                 Label(IDELanguageRunText.t("批注与填表副本", "Annotate & Fill Copy"), systemImage: "doc.badge.plus")
             }
             .disabled(session.document == nil || session.locked || creatingCopy)
             .accessibilityIdentifier("pdf.reader.copyMenu")
+        }
+    }
+
+    private func startCopy(mode: StudioPDFCopyRequest.Mode, page: Int, bounds: [Double]?, inline: Bool = false) {
+        guard let binding = session.copyBinding else {
+            actionError = StudioPDFError.revisionChanged.localizedDescription
+            return
+        }
+        let request = StudioPDFCopyRequest(mode: mode, page: page, bounds: bounds, binding: binding)
+        if inline {
+            Task { await createCopy(request, text: "") }
+        } else {
+            copyRequest = request
         }
     }
 
@@ -484,6 +527,7 @@ struct InlinePDFReader: View {
         creatingCopy = true
         defer { creatingCopy = false }
         do {
+            try session.validateCopyBinding(request.binding)
             let center = host.center ?? environment.workspaceCenter
             let destination: StudioPDFCopyDestination
             switch request.mode {
@@ -491,7 +535,7 @@ struct InlinePDFReader: View {
                 guard let selection = try? session.currentCapture(), !selection.isWholePage else { throw StudioPDFError.emptySelection }
                 destination = try await StudioPDFReaderWorkflow.createAnnotatedCopy(
                     url: displayedURL, host: host, center: center, environment: environment,
-                    annotations: [.highlight(selection)])
+                    annotations: [.highlight(selection)], expectedSourceSHA256: request.binding.sourceSHA256)
             case .note, .freeText:
                 let draft: StudioPDFAnnotationDraft
                 if let bounds = request.bounds {
@@ -501,10 +545,12 @@ struct InlinePDFReader: View {
                     draft = request.mode == .note ? .note(on: selection, text: text) : .freeText(on: selection, text: text)
                 }
                 destination = try await StudioPDFReaderWorkflow.createAnnotatedCopy(
-                    url: displayedURL, host: host, center: center, environment: environment, annotations: [draft])
+                    url: displayedURL, host: host, center: center, environment: environment,
+                    annotations: [draft], expectedSourceSHA256: request.binding.sourceSHA256)
             case .form:
                 destination = try await StudioPDFReaderWorkflow.createFilledCopy(
-                    url: displayedURL, host: host, center: center, environment: environment, fillsJSON: text)
+                    url: displayedURL, host: host, center: center, environment: environment,
+                    fillsJSON: text, expectedSourceSHA256: request.binding.sourceSHA256)
             }
             copyRequest = nil
             session.capture()
@@ -756,11 +802,12 @@ private struct StudioPDFCopyRequest: Identifiable {
     let mode: Mode
     let page: Int
     let bounds: [Double]?
+    let binding: StudioPDFCopyBinding
 }
 
 private struct StudioPDFCopySheet: View {
     let request: StudioPDFCopyRequest
-    let document: PDFDocument?
+    @ObservedObject var session: PDFReadingSession
     let fallbackPage: Int
     let fallbackBounds: [Double]?
     let busy: Bool
@@ -771,9 +818,22 @@ private struct StudioPDFCopySheet: View {
     @State private var values: [String: StudioPDFFormExpected] = [:]
     @State private var loadFailed = false
 
+    private var bindingStale: Bool {
+        (try? session.validateCopyBinding(request.binding)) == nil
+    }
+
     var body: some View {
         NavigationStack {
             Form {
+                if bindingStale {
+                    Section {
+                        Label(IDELanguageRunText.t("PDF 已更新，请关闭后重新打开副本。",
+                                                   "The PDF changed. Close this sheet and start the copy again."),
+                              systemImage: "exclamationmark.triangle")
+                            .font(.callout).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("pdf.reader.copySheet.stale")
+                    }
+                }
                 if request.mode == .form { formContent } else { annotationContent }
                 if busy { Section { HStack { Spacer(); ProgressView(); Spacer() } } }
             }
@@ -786,7 +846,7 @@ private struct StudioPDFCopySheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(submitTitle) { submit() }
-                        .disabled(busy || !canSubmit).accessibilityIdentifier("pdf.reader.copySheet.submit")
+                        .disabled(busy || bindingStale || !canSubmit).accessibilityIdentifier("pdf.reader.copySheet.submit")
                 }
             }
             .task { loadFields() }
@@ -871,6 +931,8 @@ private struct StudioPDFCopySheet: View {
     private func loadFields() {
         guard request.mode == .form else { return }
         do {
+            try session.validateCopyBinding(request.binding)
+            let document = session.document
             let loaded = try PDFKitGate.run { () throws -> [StudioPDFFormField] in
                 try withPDFExceptionGuard {
                     guard let document, !document.isLocked else { throw StudioPDFError.lockedDocument }
@@ -887,7 +949,7 @@ private struct StudioPDFCopySheet: View {
     }
 
     private func submit() {
-        guard canSubmit, !busy else { return }
+        guard canSubmit, !busy, !bindingStale else { return }
         if request.mode == .form {
             let object = values.mapValues { entry -> Any in
                 switch entry { case .text(let value): value; case .checked(let on): on }

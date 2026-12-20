@@ -12,6 +12,10 @@ final class Studio19GameUITests: XCTestCase {
         try exerciseProject(kind: "文件", name: "Energy-" + UUID().uuidString.prefix(7))
     }
 
+    func testPCBDeliveryFromIDE() throws {
+        try exerciseProject(kind: "电路设计", name: "Board-" + UUID().uuidString.prefix(7))
+    }
+
     private func exerciseProject(kind: String, name: String) throws {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -56,6 +60,22 @@ final class Studio19GameUITests: XCTestCase {
         tap(field)
         field.typeText(name)
         tap(app.buttons["studio.project.add"])
+        if kind == "电路设计" {
+            tap(app.buttons["space.editor.done"], timeout: 30)
+            tap(app.buttons["studio.project.delivery"])
+            tap(app.buttons["重新检查"].firstMatch)
+            XCTAssertTrue(app.navigationBars["检查与交付"].waitForExistence(timeout: 15))
+            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            shot.name = "PCB review"
+            shot.lifetime = .keepAlways
+            add(shot)
+            tap(app.buttons["studio.delivery.ask"].firstMatch)
+            XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "studio.assistant.content").firstMatch.waitForExistence(timeout: 25))
+            tap(app.buttons["studio.assistant.close"])
+            tap(app.navigationBars["检查与交付"].buttons["完成"])
+            XCTAssertTrue(app.buttons["studio.project.open"].waitForExistence(timeout: 20))
+            return
+        }
         if kind == "文件" {
             let editor = app.textViews["space.document.editor"]
             let report = "Monthly energy use 120 kWh"

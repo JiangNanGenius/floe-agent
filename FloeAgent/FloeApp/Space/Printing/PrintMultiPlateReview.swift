@@ -44,19 +44,21 @@ nonisolated struct PrintProjectReviewTotals: Sendable, Equatable {
 }
 
 extension PrintGeometryIssue {
-    var title: String {
+    var title: String { title { IDELanguageRunText.t($0, $1) } }
+
+    func title(_ localized: (String, String) -> String) -> String {
         let base: String
         switch kind {
-        case .unreadableMesh: base = IDELanguageRunText.t("网格缺失或损坏", "Mesh missing or damaged")
-        case .outsideBed: base = IDELanguageRunText.t("超出构建空间", "Outside the build volume")
-        case .belowBed: base = IDELanguageRunText.t("低于平台表面", "Below the bed surface")
-        case .floating: base = IDELanguageRunText.t("未接触平台", "Above the bed")
-        case .overlap: base = IDELanguageRunText.t("包围盒重叠，请确认间距", "Bounding boxes overlap; check spacing")
-        case .mixedTools: base = IDELanguageRunText.t("同盘混用多个工具，请分盘", "Multiple tools on one plate; separate them")
-        case .openEdges: base = IDELanguageRunText.t("开放边", "Open edges")
-        case .nonManifoldEdges: base = IDELanguageRunText.t("非流形边", "Non-manifold edges")
-        case .inconsistentEdges: base = IDELanguageRunText.t("方向不一致的边", "Inconsistent edge winding")
-        case .removableFaces: base = IDELanguageRunText.t("可移除的重复或退化面", "Removable duplicate or degenerate faces")
+        case .unreadableMesh: base = localized("网格缺失或损坏", "Mesh missing or damaged")
+        case .outsideBed: base = localized("超出构建空间", "Outside the build volume")
+        case .belowBed: base = localized("低于平台表面", "Below the bed surface")
+        case .floating: base = localized("未接触平台", "Above the bed")
+        case .overlap: base = localized("包围盒重叠，请确认间距", "Bounding boxes overlap. Check spacing")
+        case .mixedTools: base = localized("同盘混用多个工具，请分盘", "Multiple tools on one plate. Separate them")
+        case .openEdges: base = localized("开放边", "Open edges")
+        case .nonManifoldEdges: base = localized("非流形边", "Non-manifold edges")
+        case .inconsistentEdges: base = localized("方向不一致的边", "Inconsistent edge winding")
+        case .removableFaces: base = localized("可移除的重复或退化面", "Removable duplicate or degenerate faces")
         }
         return count > 0 ? "\(base) (\(count))" : base
     }
@@ -104,6 +106,7 @@ extension PrintProjectDisk {
         return PrintPlateReviewData(plate: plate, objects: objects, settings: settings, validity: validity,
                                     resultState: state, resultURL: url, metrics: metrics,
                                     delivery: PrintDeliveryRecovery.summarize(plateID: plate.id, plateResultAsset: plate.resultAsset,
+                                                                              plateResultIsCurrent: state == .current,
                                                                               receipts: receipts))
     }
 }
@@ -115,6 +118,8 @@ extension PrintProjectSession {
         let disk = self.disk
         let receipts = PrintDeliveryStore.shared.history(projectID)
         let summaries = plateSummaries
+        let canUseCachedSlices = !isBusy && !isEditing
+        let inheritedSlicesStale = hasUnsavedSettings
         let rows = await Task.detached(priority: .userInitiated) { () -> [PrintPlateReviewData] in
             var output: [PrintPlateReviewData] = []
             for plate in frozen.plates ?? [] {
@@ -124,8 +129,10 @@ extension PrintProjectSession {
                     processSettings: PrintSettingsFile.resolvedProcessSettings(frozen.processSettings, preset: frozen.preset),
                     machine: frozen.machine ?? .generic(for: frozen.preset))
                 let summary = summaries[plate.id]
+                let isCurrent = canUseCachedSlices && !(inheritedSlicesStale && plate.settings == nil) &&
+                    (summary?.resultIsCurrent ?? false)
                 let row = await disk.reviewPlate(plate, objects: objects, settings: settings,
-                                                 project: projectID, isCurrent: summary?.resultIsCurrent ?? false,
+                                                 project: projectID, isCurrent: isCurrent,
                                                  receipts: receipts)
                 output.append(row)
             }
@@ -163,6 +170,7 @@ struct PrintMultiPlateReview: View {
     let session: PrintProjectSession
     var onSelectPlate: (UUID) -> Void
     var onLocate: (UUID, UUID?) -> Void
+    var onDeliver: ((UUID) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var rows: [PrintPlateReviewData] = []
     @State private var totals: PrintProjectReviewTotals?
@@ -219,10 +227,30 @@ struct PrintMultiPlateReview: View {
 
     private func reload() async {
         loading = true
+        let revision = session.document.revision
         let result = await session.buildReview()
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, revision == session.document.revision else { return }
         rows = result.rows; totals = result.totals; loading = false
         selection = selection.filter { id in rows.contains(where: { $0.id == id }) }
+    }
+
+    private func objectNames(_ ids: [UUID], in objects: [PrintObjectDocument]) -> String {
+        let names = objects.filter { ids.contains($0.id) }.map(\.name)
+        let shown = names.prefix(3).joined(separator: ", ")
+        return names.count > 3 ? shown + " (+\(names.count - 3))" : shown
+    }
+
+    private func locateIssue(_ row: PrintPlateReviewData, _ issue: PrintGeometryIssue, next: Bool = false) {
+        let ids = issue.objectIDs
+        guard !ids.isEmpty else { return }
+        var target = ids.first
+        if next, let current = session.selectedObjectID, let index = ids.firstIndex(of: current) {
+            target = ids[(index + 1) % ids.count]
+        }
+        Task {
+            await session.locate(plateID: row.id, objectIDs: ids, selected: target)
+            onLocate(row.id, target)
+        }
     }
 
     private func overview(_ totals: PrintProjectReviewTotals) -> some View {
@@ -265,15 +293,39 @@ struct PrintMultiPlateReview: View {
     private var failuresSection: some View {
         Section(t("本次失败定位", "Located failures")) {
             ForEach(session.locatedFailures) { failure in
-                let plateName = rows.first(where: { $0.id == failure.plateID })?.plate.name ?? t("打印盘", "Plate")
+                let plateRow = rows.first(where: { $0.id == failure.plateID })
+                let plateName = plateRow?.plate.name ?? t("打印盘", "Plate")
                 VStack(alignment: .leading, spacing: 6) {
                     Text(plateName).font(.subheadline.weight(.semibold))
                     Text(failure.message).font(.caption).foregroundStyle(.secondary).lineLimit(3)
-                    Button(t("定位到模型", "Locate object"), systemImage: "scope") {
-                        onLocate(failure.plateID, failure.objectIDs.first)
-                    }.frame(minHeight: 44).accessibilityIdentifier("printing.review.locateFailure")
+                    if let plateRow, !failure.objectIDs.isEmpty {
+                        Text(objectNames(failure.objectIDs, in: plateRow.objects))
+                            .font(.caption).foregroundStyle(.orange).lineLimit(2)
+                    }
+                    HStack(spacing: 12) {
+                        Button(t("定位到模型", "Locate object"), systemImage: "scope") {
+                            locateFailure(failure, next: false)
+                        }.frame(minHeight: 44).accessibilityIdentifier("printing.review.locateFailure")
+                        if failure.objectIDs.count > 1 {
+                            Button(t("下一个", "Next")) { locateFailure(failure, next: true) }
+                                .frame(minHeight: 44).accessibilityIdentifier("printing.review.locateFailureNext")
+                        }
+                    }
                 }
             }
+        }
+    }
+
+    private func locateFailure(_ failure: PrintLocatedFailure, next: Bool) {
+        let ids = failure.objectIDs
+        guard !ids.isEmpty else { return }
+        var target = ids.first
+        if next, let current = session.selectedObjectID, let index = ids.firstIndex(of: current) {
+            target = ids[(index + 1) % ids.count]
+        }
+        Task {
+            await session.locate(plateID: failure.plateID, objectIDs: ids, selected: target)
+            onLocate(failure.plateID, target)
         }
     }
 
@@ -350,38 +402,71 @@ struct PrintMultiPlateReview: View {
                 Label(t("几何检查通过", "Geometry checks passed"), systemImage: "checkmark.circle").font(.caption).foregroundStyle(.green)
             }
             ForEach(row.validity.issues) { issue in
-                HStack(spacing: 8) {
-                    Label(issue.title, systemImage: issue.severity == .error ? "xmark.octagon" : "exclamationmark.triangle")
-                        .font(.caption).foregroundStyle(issue.severity == .error ? .red : .orange)
-                    Spacer(minLength: 4)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 8) {
+                        Label(issue.title, systemImage: issue.severity == .error ? "xmark.octagon" : "exclamationmark.triangle")
+                            .font(.caption).foregroundStyle(issue.severity == .error ? .red : .orange)
+                        Spacer(minLength: 4)
+                        if !issue.objectIDs.isEmpty {
+                            Button(t("定位", "Locate")) { locateIssue(row, issue) }
+                                .font(.caption).frame(minHeight: 44)
+                                .accessibilityIdentifier("printing.review.locateIssue")
+                            if issue.objectIDs.count > 1 {
+                                Button(t("下一个", "Next")) { locateIssue(row, issue, next: true) }
+                                    .font(.caption).frame(minHeight: 44)
+                                    .accessibilityIdentifier("printing.review.locateIssueNext")
+                            }
+                        }
+                    }
                     if !issue.objectIDs.isEmpty {
-                        Button(t("定位", "Locate")) { onLocate(row.id, issue.objectIDs.first) }
-                            .font(.caption).frame(minHeight: 44)
-                            .accessibilityIdentifier("printing.review.locateIssue")
+                        Text(objectNames(issue.objectIDs, in: row.objects))
+                            .font(.caption2).foregroundStyle(.secondary).lineLimit(2)
                     }
                 }
             }
-            deliveryRow(row.delivery)
+            deliveryRow(row)
         }
     }
 
-    @ViewBuilder private func deliveryRow(_ summary: PrintPlateDeliverySummary) -> some View {
-        if let job = summary.latest {
-            let printer = deliveryStore.printers.first(where: { $0.id == job.printer })?.name ?? t("打印服务", "Print service")
+    @ViewBuilder private func deliveryRow(_ row: PrintPlateReviewData) -> some View {
+        let jobs = Array(deliveryStore.history(session.id, plate: row.id).prefix(3))
+        let canDeliver = row.resultState == .current && row.settings.preset == .genericMarlinPLA &&
+            !session.cadSourceNeedsUpdate
+        if !jobs.isEmpty || canDeliver {
             HStack(spacing: 8) {
-                Label(printer + " · " + job.phase.label, systemImage: "printer")
-                    .font(.caption).foregroundStyle(.secondary)
-                if !summary.latestMatchesCurrentSlice {
-                    Text(t("较早切片", "Earlier slice")).font(.caption2).foregroundStyle(.orange)
-                }
+                Text(t("局域网发送", "LAN delivery")).font(.caption).foregroundStyle(.secondary)
                 Spacer(minLength: 4)
-                if !job.phase.terminal && job.phase != .sending {
-                    Button(t("刷新", "Refresh")) { Task { await deliveryStore.refresh(job.id); await reload() } }
-                        .font(.caption).disabled(deliveryStore.refreshing.contains(job.id)).frame(minHeight: 44)
+                if canDeliver, let onDeliver {
+                    Button(t("发送…", "Send…")) { onDeliver(row.id) }
+                        .font(.caption).frame(minHeight: 44)
+                        .disabled(disabled || deliveryStore.printers.isEmpty)
+                        .accessibilityIdentifier("printing.review.deliver")
                 }
             }
-            if let message = deliveryStore.messages[job.id] {
-                Text(message).font(.caption).foregroundStyle(.orange)
+            ForEach(jobs) { job in
+                let printer = deliveryStore.printers.first(where: { $0.id == job.printer })?.name ?? t("打印服务", "Print service")
+                let matches = row.resultState == .current && row.plate.resultAsset == job.digest + ".gcode"
+                HStack(spacing: 8) {
+                    Label(printer + " · " + job.phase.label, systemImage: "printer")
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    if matches {
+                        Text(t("当前切片", "Current")).font(.caption2).foregroundStyle(.green)
+                    } else {
+                        Text(t("较早切片", "Earlier slice")).font(.caption2).foregroundStyle(.orange)
+                    }
+                    if job.reusedFrom != nil {
+                        Text(t("复用", "Reused")).font(.caption2).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 4)
+                    if !job.phase.terminal && job.phase != .sending {
+                        Button(t("刷新", "Refresh")) { Task { await deliveryStore.refresh(job.id); await reload() } }
+                            .font(.caption).disabled(deliveryStore.refreshing.contains(job.id)).frame(minHeight: 44)
+                            .accessibilityIdentifier("printing.review.refreshDelivery")
+                    }
+                }
+                if let message = deliveryStore.messages[job.id] {
+                    Text(message).font(.caption).foregroundStyle(.orange)
+                }
             }
         }
     }
@@ -395,17 +480,38 @@ struct PrintMultiPlateReview: View {
                 Button(t("停止切片", "Stop slicing"), role: .destructive) { session.cancel() }
                     .buttonStyle(.bordered).disabled(session.isCancelling).frame(minHeight: 44)
             } else {
-                Button {
-                    session.slice(allPlates: true)
-                } label: {
-                    Label(t("切片所有非空盘", "Slice all populated plates"), systemImage: "square.stack.3d.up")
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                }.buttonStyle(.borderedProminent)
-                    .disabled(disabled || session.cadSourceNeedsUpdate || session.populatedPlates.isEmpty)
-                    .accessibilityIdentifier("printing.review.sliceAll")
+                let outdated = session.outdatedPopulatedPlates.count
+                let total = session.populatedPlates.count
+                if outdated > 0 && outdated < total {
+                    Button {
+                        session.slice(allPlates: true, onlyOutdated: true)
+                    } label: {
+                        Label(t("切片需更新的盘", "Slice outdated plates") + " (\(outdated))", systemImage: "square.stack.3d.up")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }.buttonStyle(.borderedProminent)
+                        .disabled(disabled || session.cadSourceNeedsUpdate || invalidProjectLayer)
+                        .accessibilityIdentifier("printing.review.sliceOutdated")
+                    Button(t("重新切片所有非空盘", "Re-slice all populated plates")) {
+                        session.slice(allPlates: true)
+                    }.buttonStyle(.bordered)
+                        .disabled(disabled || session.cadSourceNeedsUpdate || invalidProjectLayer)
+                        .frame(minHeight: 44).accessibilityIdentifier("printing.review.sliceAll")
+                } else {
+                    Button {
+                        session.slice(allPlates: true)
+                    } label: {
+                        Label(outdated == 0 && total > 0 ? t("重新切片所有非空盘", "Re-slice all populated plates") : t("切片所有非空盘", "Slice all populated plates"),
+                              systemImage: "square.stack.3d.up")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }.buttonStyle(.borderedProminent)
+                        .disabled(disabled || session.cadSourceNeedsUpdate || total == 0 || invalidProjectLayer)
+                        .accessibilityIdentifier("printing.review.sliceAll")
+                }
             }
         }.padding(.horizontal).padding(.vertical, 8).background(.bar)
     }
+
+    private var invalidProjectLayer: Bool { !session.preset.layerHeightRange.contains(session.layerHeight) }
 
     private func runArrange(allowNew: Bool) {
         Task {
@@ -429,20 +535,47 @@ private struct PrintBatchSettingsSheet: View {
     @State private var pendingTemplate: PrintPresetTemplate?
     @State private var failure: String?
     @State private var saving = false
+    @State private var keepPlateMachine = true
+    @State private var saveFromPlate = false
+    @State private var renaming: PrintPresetTemplate?
+    @State private var renameText = ""
 
     init(session: PrintProjectSession, selectedPlates: [UUID], onApplied: @escaping () -> Void) {
         self.session = session; self.selectedPlates = selectedPlates; self.onApplied = onApplied
         _preset = State(initialValue: session.preset)
+        let hasCustomBed = selectedPlates.contains { id in
+            session.plates.first(where: { $0.id == id })?.settings?.machine != nil
+        }
+        _keepPlateMachine = State(initialValue: hasCustomBed)
     }
 
     private func t(_ zh: String, _ en: String) -> String { reviewText(zh, en) }
     private var builtIns: [PrintPresetTemplate] { PrintPresetTemplate.builtIns(for: preset) }
     private var custom: [PrintPresetTemplate] { (session.document.presetTemplates ?? []).filter { $0.settings.preset == preset } }
+    private var customCount: Int { session.document.presetTemplates?.count ?? 0 }
+    private var singleSelectedPlate: PrintPlateDocument? {
+        guard selectedPlates.count == 1, let id = selectedPlates.first else { return nil }
+        return session.plates.first(where: { $0.id == id })
+    }
+    private var sourceSettings: PrintSettingsFile {
+        if saveFromPlate, let plate = singleSelectedPlate { return session.effectiveSettings(for: plate) }
+        return session.draftSettings
+    }
     private var hasCustomScripts: Bool {
         guard let scripts = pendingTemplate?.settings.machine.scripts else { return false }
-        let defaults = PrintGCodeScripts()
-        return scripts.start != defaults.start || scripts.end != defaults.end || scripts.toolChange != defaults.toolChange ||
-            scripts.beforeLayer != defaults.beforeLayer || scripts.afterLayer != defaults.afterLayer || scripts.pause != defaults.pause
+        return Self.hasCustomScripts(scripts)
+    }
+    private static func hasCustomScripts(_ scripts: PrintGCodeScripts) -> Bool {
+        let d = PrintGCodeScripts()
+        return scripts.start != d.start || scripts.end != d.end || scripts.toolChange != d.toolChange ||
+            scripts.beforeLayer != d.beforeLayer || scripts.afterLayer != d.afterLayer || scripts.pause != d.pause
+    }
+    private func friendlyError(_ error: any Error) -> String {
+        if let printError = error as? PrintError, case .sizeLimit = printError {
+            return t("模板数量已达上限（最多 16 个，共 128 KB）。请先删除不用的模板。",
+                     "Template limit reached (up to 16 templates, 128 KB). Delete an unused template first.")
+        }
+        return error.localizedDescription
     }
 
     var body: some View {
@@ -457,20 +590,36 @@ private struct PrintBatchSettingsSheet: View {
                          ? t("将替换项目默认配置，并清除各盘的独立配置。", "Replaces project defaults and clears per-plate overrides.")
                          : t("将为所选 \(selectedPlates.count) 个打印盘设置独立配置，不影响其他盘。", "Sets an independent configuration on \(selectedPlates.count) selected plates; other plates are unchanged."))
                         .font(.caption).foregroundStyle(.secondary)
+                    if !selectedPlates.isEmpty {
+                        Toggle(t("保留各盘机器与平台配置", "Keep each plate’s machine & bed"), isOn: $keepPlateMachine)
+                            .accessibilityIdentifier("printing.template.keepMachine")
+                        Text(keepPlateMachine
+                             ? t("仅应用层高与工艺参数，各盘机器、平台尺寸和 G-code 脚本保持不变。",
+                                 "Applies only layer height and process parameters; each plate keeps its machine, bed size and G-code scripts.")
+                             : t("同时替换为模板中的机器与平台配置；放不下所选模型的模板会被拒绝。",
+                                 "Also replaces machine and bed settings from the template; templates whose bed cannot fit the objects are rejected."))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 Section(t("内置模板", "Built-in templates")) {
                     ForEach(builtIns) { template in templateRow(template) }
                 }
                 if !custom.isEmpty {
-                    Section(t("项目模板", "Project templates")) {
+                    Section(t("项目模板", "Project templates") + " (\(customCount)/16)") {
                         ForEach(custom) { template in
                             templateRow(template)
                                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                     Button(t("删除", "Delete"), systemImage: "trash", role: .destructive) {
                                         Task { await delete(template) }
                                     }.disabled(saving)
+                                    Button(t("重命名", "Rename"), systemImage: "pencil") {
+                                        renaming = template; renameText = template.name
+                                    }.disabled(saving)
                                 }
                                 .contextMenu {
+                                    Button(t("重命名模板", "Rename template"), systemImage: "pencil") {
+                                        renaming = template; renameText = template.name
+                                    }.disabled(saving)
                                     Button(t("删除模板", "Delete template"), systemImage: "trash", role: .destructive) {
                                         Task { await delete(template) }
                                     }.disabled(saving)
@@ -478,7 +627,13 @@ private struct PrintBatchSettingsSheet: View {
                         }
                     }
                 }
-                Section(t("保存当前配置为模板", "Save current settings as template")) {
+                Section(t("保存配置为模板", "Save settings as template")) {
+                    if let plate = singleSelectedPlate {
+                        Picker(t("配置来源", "Source"), selection: $saveFromPlate) {
+                            Text(t("项目配置", "Project settings")).tag(false)
+                            Text(plate.name).tag(true)
+                        }.accessibilityIdentifier("printing.template.source")
+                    }
                     TextField(t("模板名称", "Template name"), text: $templateName)
                     Button(t("保存模板", "Save template"), systemImage: "square.and.arrow.down") { Task { await saveCurrent() } }
                         .disabled(saving || templateName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -491,7 +646,7 @@ private struct PrintBatchSettingsSheet: View {
                                 do {
                                     try await session.clearPlateSettings(selectedPlates, expectedRevision: session.document.revision)
                                     onApplied(); dismiss()
-                                } catch { failure = error.localizedDescription }
+                                } catch { failure = friendlyError(error) }
                             }
                         }.disabled(saving)
                     }
@@ -514,13 +669,20 @@ private struct PrintBatchSettingsSheet: View {
                 Text(t("该模板含自定义起止或换层指令，请确认来源可信且坐标适合当前机器。",
                        "This template contains custom start/end or layer commands. Confirm it is trusted and matches this machine."))
             }
+            .alert(t("重命名模板", "Rename template"), isPresented: Binding(
+                get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { template in
+                TextField(t("模板名称", "Template name"), text: $renameText)
+                Button(t("保存", "Save")) { Task { await rename(template) } }
+                    .disabled(renameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button(t("取消", "Cancel"), role: .cancel) { renaming = nil }
+            }
         }
         .interactiveDismissDisabled(saving)
     }
 
     private func templateRow(_ template: PrintPresetTemplate) -> some View {
         Button {
-            if hasScripts(template) { pendingTemplate = template }
+            if Self.hasCustomScripts(template.settings.machine.scripts) { pendingTemplate = template }
             else { Task { await apply(template) } }
         } label: {
             HStack {
@@ -535,29 +697,35 @@ private struct PrintBatchSettingsSheet: View {
         }.disabled(saving)
     }
 
-    private func hasScripts(_ template: PrintPresetTemplate) -> Bool {
-        let s = template.settings.machine.scripts, d = PrintGCodeScripts()
-        return s.start != d.start || s.end != d.end || s.toolChange != d.toolChange ||
-            s.beforeLayer != d.beforeLayer || s.afterLayer != d.afterLayer || s.pause != d.pause
-    }
-
     private func apply(_ template: PrintPresetTemplate) async {
         saving = true; defer { saving = false }
         do {
             try await session.applyTemplate(template, to: selectedPlates.isEmpty ? nil : selectedPlates,
+                                            keepPlateMachine: !selectedPlates.isEmpty && keepPlateMachine,
                                             expectedRevision: session.document.revision)
             onApplied(); dismiss()
-        } catch { failure = error.localizedDescription }
+        } catch { failure = friendlyError(error) }
     }
 
     private func saveCurrent() async {
         saving = true; defer { saving = false }
         do {
-            let template = PrintPresetTemplate(name: templateName, settings: session.draftSettings)
+            let settings = try sourceSettings.validated()
+            let template = PrintPresetTemplate(name: templateName, settings: settings)
             try await session.saveTemplate(template, expectedRevision: session.document.revision)
             templateName = ""
             onApplied()
-        } catch { failure = error.localizedDescription }
+        } catch { failure = friendlyError(error) }
+    }
+
+    private func rename(_ template: PrintPresetTemplate) async {
+        saving = true; defer { saving = false }
+        do {
+            let updated = PrintPresetTemplate(id: template.id, name: renameText, settings: template.settings)
+            try await session.saveTemplate(updated, expectedRevision: session.document.revision)
+            renaming = nil; renameText = ""
+            onApplied()
+        } catch { failure = friendlyError(error) }
     }
 
     private func delete(_ template: PrintPresetTemplate) async {
@@ -565,7 +733,7 @@ private struct PrintBatchSettingsSheet: View {
         do {
             try await session.deleteTemplate(id: template.id, expectedRevision: session.document.revision)
             onApplied()
-        } catch { failure = error.localizedDescription }
+        } catch { failure = friendlyError(error) }
     }
 }
 #endif

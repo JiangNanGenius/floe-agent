@@ -107,6 +107,22 @@ public enum OrdinaryDocumentActionProfile {
             guard let path = arguments["path"] as? String, !path.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
                   Set(arguments.keys).isSubset(of:["path","startSeconds","endSeconds","bins"]) else { return nil }
             return .readOnly
+        case "studio.review":
+            guard Set(arguments.keys).isSubset(of: ["projectID", "area", "boardID", "variant"]),
+                  let id = arguments["projectID"] as? String, UUID(uuidString: id) != nil,
+                  let area = arguments["area"] as? String, ["cad", "cam", "pcb", "print"].contains(area) else { return nil }
+            if let board = arguments["boardID"] {
+                guard area == "pcb", let text = board as? String, UUID(uuidString: text) != nil else { return nil }
+            }
+            if let variant = arguments["variant"] {
+                guard area == "pcb", let text = variant as? String, text.utf8.count <= 128 else { return nil }
+            }
+            return .readOnly
+        case "studio.deliveryStatus":
+            guard Set(arguments.keys) == ["projectID", "batchID"],
+                  let project = arguments["projectID"] as? String, UUID(uuidString: project) != nil,
+                  let batch = arguments["batchID"] as? String, UUID(uuidString: batch) != nil else { return nil }
+            return .readOnly
         case "studio.list":
             return arguments.isEmpty ? .readOnly:nil
         case "studio.library":

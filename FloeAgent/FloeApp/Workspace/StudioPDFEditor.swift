@@ -194,6 +194,7 @@ struct StudioPDFSelection: Codable, Equatable, Sendable {
     static func capture(selection: PDFSelection, in document: PDFDocument,
                         sourceSHA256: String, revision: UUID = UUID()) throws -> StudioPDFSelection {
         guard let page = selection.pages.first else { throw StudioPDFError.emptySelection }
+        guard page.document === document else { throw StudioPDFError.revisionChanged }
         let pageIndex = document.index(for: page)
         guard pageIndex != NSNotFound else { throw StudioPDFError.invalidPage }
         let raw = selection.string ?? ""
@@ -213,6 +214,7 @@ struct StudioPDFSelection: Codable, Equatable, Sendable {
 
     static func capturePage(_ page: PDFPage, in document: PDFDocument,
                             sourceSHA256: String, revision: UUID = UUID()) throws -> StudioPDFSelection {
+        guard page.document === document else { throw StudioPDFError.revisionChanged }
         let pageIndex = document.index(for: page)
         guard pageIndex != NSNotFound else { throw StudioPDFError.invalidPage }
         let box = page.bounds(for: .mediaBox)
@@ -605,6 +607,25 @@ enum StudioPDFFormExpected: Equatable, Sendable {
 
 // MARK: - Reader / assistant host wiring
 
+/// Binds an annotation or form-fill request to the exact document revision the
+/// user was reading when the action started. Replacing the file at the same
+/// path (even with the same page count) invalidates the binding before any
+/// copy is written.
+struct StudioPDFCopyBinding: Equatable, Sendable {
+    var sourceSHA256: String
+    var revision: UUID
+    var pageCount: Int
+
+    func validate(currentSHA256: String, currentRevision: UUID, currentPageCount: Int?) throws {
+        guard !sourceSHA256.isEmpty, !currentSHA256.isEmpty,
+              sourceSHA256.lowercased() == currentSHA256.lowercased(),
+              revision == currentRevision,
+              let currentPageCount, currentPageCount == pageCount else {
+            throw StudioPDFError.revisionChanged
+        }
+    }
+}
+
 /// Where a newly created PDF copy lives so the host can reopen it.
 enum StudioPDFCopyDestination: Equatable, Sendable {
     case workspace(path: String)
@@ -797,41 +818,54 @@ enum StudioPDFReaderWorkflow {
     }
 
     static func createAnnotatedCopy(url: URL, host: StudioPDFHostContext, center: WorkspaceCenter,
-                                    environment: AppEnvironment, annotations: [StudioPDFAnnotationDraft]) async throws -> StudioPDFCopyDestination {
+                                    environment: AppEnvironment, annotations: [StudioPDFAnnotationDraft],
+                                    expectedSourceSHA256: String? = nil) async throws -> StudioPDFCopyDestination {
         try host.validateRead?()
         try host.validateWrite?()
         let data = try await readBounded(url, cancellation: nil)
         let sourceSHA = FloeDigest.sha256Hex(data)
+        try verifyExpectedSource(data: data, expectedSourceSHA256: expectedSourceSHA256)
         let built = try await StudioPDFAnnotationCopy.build(
-            input: data, annotations: annotations, isSigned: StudioPDFCopyService.isSignedPDF(data))
+            input: data, expectedSHA256: expectedSourceSHA256 ?? sourceSHA,
+            annotations: annotations, isSigned: StudioPDFCopyService.isSignedPDF(data))
         return try await commit(
             built.data, fileName: url.lastPathComponent, tag: StudioPDFText.t("批注副本", "Annotated copy"),
             sourceSHA256: sourceSHA, url: url, host: host, center: center, environment: environment)
     }
 
     static func createFilledCopy(url: URL, host: StudioPDFHostContext, center: WorkspaceCenter,
-                                 environment: AppEnvironment, fillsJSON: String) async throws -> StudioPDFCopyDestination {
+                                 environment: AppEnvironment, fillsJSON: String,
+                                 expectedSourceSHA256: String? = nil) async throws -> StudioPDFCopyDestination {
         try host.validateRead?()
         try host.validateWrite?()
-        if host.projectID != nil {
+        if host.projectID != nil || expectedSourceSHA256 != nil {
             let data = try await readBounded(url, cancellation: nil)
             let sourceSHA = FloeDigest.sha256Hex(data)
+            try verifyExpectedSource(data: data, expectedSourceSHA256: expectedSourceSHA256)
             guard !StudioPDFCopyService.isSignedPDF(data) else { throw StudioPDFError.signedDocument }
-            let conversationID = try await resolveAssistant(host: host, center: center, environment: environment)
+            // Fill the exact verified bytes in private staging instead of
+            // re-opening a workspace path that could be swapped mid-fill.
             let stage = try PortableWorkArchive.staging()
             defer { try? FileManager.default.removeItem(at: stage) }
             try data.write(to: stage.appendingPathComponent("Source.pdf"), options: .withoutOverwriting)
             let result = try await StudioPDFCopyService.runVerifiedFormFill(
                 inputPath: "Source.pdf", outputPath: "Filled.pdf", fillsJSON: fillsJSON,
                 root: stage, cancellation: CancellationToken())
-            try host.validateWrite?()
+            if host.projectID != nil {
+                let conversationID = try await resolveAssistant(host: host, center: center, environment: environment)
+                try host.validateWrite?()
+                return try await commit(
+                    result.data, fileName: url.lastPathComponent, tag: StudioPDFText.t("已填副本", "Filled copy"),
+                    sourceSHA256: sourceSHA, url: url, host: host, center: center,
+                    environment: environment, conversationID: conversationID)
+            }
             return try await commit(
                 result.data, fileName: url.lastPathComponent, tag: StudioPDFText.t("已填副本", "Filled copy"),
                 sourceSHA256: sourceSHA, url: url, host: host, center: center,
-                environment: environment, conversationID: conversationID)
+                environment: environment, workspaceTag: "filled")
         }
         guard let path = host.relativePath else { throw StudioPDFError.unsupportedSource }
-        let (scope, service) = try workspaceAuthority(path: path, url: url, host: host, center: center)
+        let (scope, _) = try workspaceAuthority(path: path, url: url, host: host, center: center)
         let context = ToolContext(runID: UUID(), workspaceRootURL: scope.root, cancellation: CancellationToken())
         let destination = try StudioPDFCopyService.workspaceDestination(
             inputPath: path, requested: nil, tag: "filled", root: scope.root, context: context)
@@ -842,6 +876,15 @@ enum StudioPDFReaderWorkflow {
         NotificationCenter.default.post(name: .floePDFDocumentDidChange, object: destination.url)
         await center.recordRecentFile(relativePath: destination.path, displayName: destination.url.lastPathComponent)
         return .workspace(path: destination.path)
+    }
+
+    /// Pure pre-write digest fence shared by annotation and form copy paths.
+    static func verifyExpectedSource(data: Data, expectedSourceSHA256: String?) throws {
+        guard let expectedSourceSHA256 else { return }
+        let actual = FloeDigest.sha256Hex(data)
+        guard !expectedSourceSHA256.isEmpty, actual.lowercased() == expectedSourceSHA256.lowercased() else {
+            throw StudioPDFError.revisionChanged
+        }
     }
 
     private static func readBounded(_ url: URL, cancellation: CancellationToken?) async throws -> Data {
@@ -871,7 +914,8 @@ enum StudioPDFReaderWorkflow {
 
     private static func commit(_ data: Data, fileName: String, tag: String, sourceSHA256: String, url: URL,
                                host: StudioPDFHostContext, center: WorkspaceCenter,
-                               environment: AppEnvironment, conversationID: UUID? = nil) async throws -> StudioPDFCopyDestination {
+                               environment: AppEnvironment, conversationID: UUID? = nil,
+                               workspaceTag: String = "annotated") async throws -> StudioPDFCopyDestination {
         try host.validateWrite?()
         if let projectID = host.projectID {
             let bound: UUID
@@ -892,7 +936,7 @@ enum StudioPDFReaderWorkflow {
         let context = ToolContext(runID: UUID(), workspaceRootURL: scope.root,
                                   cancellation: CancellationToken(), conversationID: conversationID)
         let destination = try StudioPDFCopyService.workspaceDestination(
-            inputPath: path, requested: nil, tag: "annotated", root: scope.root, context: context)
+            inputPath: path, requested: nil, tag: workspaceTag, root: scope.root, context: context)
         _ = try StudioPDFCopyService.commitWorkspaceCopy(data, to: destination.url, path: destination.path, context: context)
         try scope.validate(center)
         await center.recordRecentFile(relativePath: destination.path, displayName: destination.url.lastPathComponent)

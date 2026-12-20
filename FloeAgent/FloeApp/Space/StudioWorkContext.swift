@@ -130,6 +130,14 @@ enum StudioWorkGuidance {
             let lookup = has("studio.list") ? "Confirm activeProjectID with studio.list, then use" : "Use"
             hints.append("\(lookup) studio.read with this exact projectID. Read the saved state again after changes.")
         }
+        if [.cad2D, .cad3D, .electronics, .printing].contains(kind), has("studio.review") {
+            hints.append("Before handoff use studio.review with the exact projectID and area (cad, cam, print, pcb). Keep boardID and variant fixed.")
+            if editable && has("studio.deliver") {
+                hints.append("Use studio.deliver with expectedRevision from that review. It performs safe repairs and checks again. Only report a finished delivery for a non-draft batchID without blockers. Offer a labeled draft if blocked. Ask before changing geometry, replacing parts, overwriting files or sending externally.")
+                if has("studio.repair") { hints.append("For repair without export use studio.repair. Stop on unchanged findings. Never replay a saved edit.") }
+                if has("studio.deliveryStatus") { hints.append("Recheck a prior batch with studio.deliveryStatus and its batchID.") }
+            }
+        }
         let reader: String?
         switch kind {
         case .geography: reader = "gis.describe"

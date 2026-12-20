@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #if canImport(UIKit)
 import SwiftUI
+import UIKit
 import FloeToolboxCore
 import FloeToolboxUI
 import FloeToolboxRemoteFiles
@@ -30,6 +31,38 @@ struct ToolboxTerminalAssistantView: View {
             }
             if let captureFailure = session.captureFailure {
                 assistantNotice(captureFailure, symbol: "exclamationmark.triangle")
+            }
+            if let failure = session.inputFailure {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(failure.unconfirmed
+                         ? failure.message + IDELanguageRunText.t(
+                             " 发送结果未确认，请先查看终端输出，勿重复发送。",
+                             " Send outcome unconfirmed. Check terminal output first; do not resend."
+                         )
+                         : failure.message)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 16) {
+                        Button(IDELanguageRunText.t("复制命令", "Copy command"), systemImage: "doc.on.doc") {
+                            UIPasteboard.general.string = failure.text
+                        }
+                        .accessibilityIdentifier("toolbox.terminal.assistant.copyFailed")
+                        Button(IDELanguageRunText.t("关闭", "Dismiss")) {
+                            session.dismissInputFailure()
+                        }
+                        .accessibilityIdentifier("toolbox.terminal.assistant.dismissFailure")
+                    }
+                    .font(.caption)
+                    .buttonStyle(.borderless)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12).padding(.bottom, 8)
+                .background(FloeTheme.destructive.opacity(0.08))
+                .accessibilityIdentifier("toolbox.terminal.assistant.inputFailure")
+            } else if let inputNotice = session.inputNotice {
+                assistantNotice(inputNotice, symbol: "checkmark.circle")
+                    .accessibilityIdentifier("toolbox.terminal.assistant.inputNotice")
             }
             Divider()
             if let conversationID {

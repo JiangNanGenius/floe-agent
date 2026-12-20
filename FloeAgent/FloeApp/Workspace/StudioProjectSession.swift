@@ -313,6 +313,8 @@ final class StudioWriteGate: @unchecked Sendable {
     let sessionID = UUID()
     @Published private(set) var state: State = .saved
     @Published private(set) var detail: String?
+    /// Non-blocking recovery-point warning after the original itself saved.
+    @Published private(set) var historyNotice: String?
     @Published private(set) var savingCopy = false
     let project: WorkspaceProfessionalProject
     weak var center: WorkspaceCenter?
@@ -367,6 +369,16 @@ final class StudioWriteGate: @unchecked Sendable {
         state = .conflict
         detail = StudioSyncError.conflict.localizedDescription
     }
+    func reportRecoveryError(_ message: String) {
+        guard !retired else { return }
+        debounce?.cancel()
+        debounce = nil
+        queued = false
+        state = .failed
+        detail = IDELanguageRunText.t(
+            "无法核验空间工作副本的已保存修订（\(message)）。原件未被覆盖，可重新载入原件或另存副本。",
+            "Couldn't verify the Space working copy's saved revision (\(message)). The original was not overwritten; reload the original or save a copy.")
+    }
     func begin() {
         guard !retired else { return }
         presenting = true
@@ -404,10 +416,16 @@ final class StudioWriteGate: @unchecked Sendable {
               (try? project.request.scope.validate(center)) != nil else { return }
         checking = true
         defer { checking = false }
-        guard let current = try? await project.revision(), !Task.isCancelled, !retired, !busy,
-              current != project.binding.revision, current != observed else { return }
-        observed = current
-        schedule()
+        do {
+            let current = try await project.revision()
+            guard !Task.isCancelled, !retired, !busy,
+                  current != project.binding.revision, current != observed else { return }
+            observed = current
+            schedule()
+        } catch {
+            guard !Task.isCancelled, !retired, !busy, state == .saved else { return }
+            reportRecoveryError(StudioHistoryCaptureStatus.describe(error))
+        }
     }
 
     func schedule() {
@@ -476,6 +494,7 @@ final class StudioWriteGate: @unchecked Sendable {
                     } else {
                         self.dirtySinceSave = false
                         self.detail = nil
+                        self.historyNotice = self.project.lastHistoryCapture.notice
                         self.state = .saved
                     }
                 } catch {
@@ -532,10 +551,39 @@ final class StudioWriteGate: @unchecked Sendable {
         throw lastError
     }
 
+    /// Manually flushes pending edits and rebuilds a recovery point for the
+    /// project's last actually saved revision. Conflicted/unwritable originals
+    /// are never snapshotted as if they were ours; the caller can keep a copy.
+    @discardableResult
+    func rebuildRecoveryPoint() async throws -> StudioProjectHistory.CaptureResult {
+        guard !retired, let center else { throw PersonalFileActionError.busy }
+        await flush()
+        try Task.checkCancellation()
+        guard !retired, self.center === center else { throw CancellationError() }
+        if state == .conflict { throw StudioSyncError.conflict }
+        if state != .saved {
+            throw FloeError.validationFailed(detail ?? state.title)
+        }
+        let result = try await StudioProjectHistory.rebuild(project, center: center)
+        switch result {
+        case .captured:
+            historyNotice = nil
+        case .alreadySaved:
+            historyNotice = nil
+        case .overLimit(let size, let limit):
+            historyNotice = StudioHistoryCaptureStatus.overLimit(size: size, limit: limit).notice
+        }
+        return result
+    }
+
     /// Surfaces a failed recovery action (such as saving a copy) without
     /// discarding the underlying conflict/failure state.
     func reportActionError(_ error: Error) {
-        detail = StudioSaveDiagnostics.classify(error, isRemote: project.isRemote).detail
+        if state == .saved {
+            historyNotice = StudioHistoryCaptureStatus.failed(StudioHistoryCaptureStatus.describe(error)).notice
+        } else {
+            detail = StudioSaveDiagnostics.classify(error, isRemote: project.isRemote).detail
+        }
     }
 }
 
@@ -545,7 +593,8 @@ extension WorkspaceCenter {
         let path = project.request.relativePath
         if let existing = studioSessions[path] {
             if existing.project.record.id == project.record.id {
-                if project.openedWithConflict && !existing.busy { existing.reportConflict() }
+                if let recoveryError = project.recoveryError { existing.reportRecoveryError(recoveryError) }
+                else if project.openedWithConflict && !existing.busy { existing.reportConflict() }
                 else if project.recoveredChanges && existing.state == .saved { existing.schedule() }
                 return existing
             }
@@ -560,7 +609,8 @@ extension WorkspaceCenter {
         let session = StudioProjectSession(project, center: self)
         studioSessions[path] = session
         WorkspaceMoveBridge.shared.register(self, id: moveHandlerID, rootURL: project.request.scope.root)
-        if project.openedWithConflict { session.reportConflict() }
+        if let recoveryError = project.recoveryError { session.reportRecoveryError(recoveryError) }
+        else if project.openedWithConflict { session.reportConflict() }
         else if project.recoveredChanges { session.schedule() }
         return session
     }
@@ -596,86 +646,30 @@ struct StudioSaveLabel: View {
                 }
                 .disabled(session.savingCopy)
             }
+            if session.state == .saved, session.historyNotice != nil {
+                Button(IDELanguageRunText.t("重试恢复点", "Retry Recovery Point")) {
+                    Task {
+                        do { _ = try await session.rebuildRecoveryPoint() }
+                        catch { session.reportActionError(error) }
+                    }
+                }
+                Button(IDELanguageRunText.t("另存副本", "Save a Copy")) {
+                    Task {
+                        do { _ = try await session.saveWorkingCopy() }
+                        catch { session.reportActionError(error) }
+                    }
+                }
+                .disabled(session.savingCopy)
+            }
             Button(IDELanguageRunText.t("关闭", "Close"), role: .cancel) {}
         } message: {
-            Text(session.detail ?? session.project.request.name)
+            Text(session.detail ?? session.historyNotice ?? session.project.request.name)
         }
     }
 }
 #endif
 
 #if canImport(UIKit)
-/// Bounded local snapshots. Restoring always creates an independent project;
-/// history never silently replaces a newer file or grants access to another root.
-nonisolated enum StudioProjectHistory {
-    struct Version: Identifiable, Sendable {
-        let id: URL
-        let date: Date
-        let size: Int
-    }
-    private static func folder(_ id: UUID) throws -> URL {
-        try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask,
-                                    appropriateFor: nil, create: true).standardizedFileURL.resolvingSymlinksInPath()
-            .appendingPathComponent("StudioHistory", isDirectory: true)
-            .appendingPathComponent(id.uuidString, isDirectory: true)
-    }
-    static func purge(_ id: UUID) {
-        if let url = try? folder(id) { try? FileManager.default.removeItem(at: url) }
-    }
-    static func versions(_ id: UUID) throws -> [Version] {
-        let dir = try folder(id)
-        guard FileManager.default.fileExists(atPath: dir.path) else { return [] }
-        let urls = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
-        return try urls.compactMap { url -> Version? in
-            let meta = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey])
-            guard meta.isRegularFile == true, meta.isSymbolicLink != true, let date = meta.contentModificationDate, let size = meta.fileSize else { return nil }
-            return Version(id: url, date: date, size: size)
-        }.sorted { $0.date > $1.date }
-    }
-    static func capture(_ request: WorkspaceFileDeletionRequest, owner: UUID) throws {
-        guard request.metadata.size <= 128 << 20 else { return }
-        let dir = try folder(owner)
-        let fm = FileManager.default
-        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        let target = dir.appendingPathComponent(request.metadata.sha256).appendingPathExtension(request.resolvedURL.pathExtension)
-        guard !fm.fileExists(atPath: target.path) else { return }
-        let temp = dir.appendingPathComponent("." + UUID().uuidString)
-        defer { try? fm.removeItem(at: temp) }
-        let source = try PersonalPreviewFile(root: request.scope.root, url: request.resolvedURL, maximumBytes: 128 << 20)
-        guard try source.copy(to: temp, checkCancellation: { try Task.checkCancellation() }) == request.metadata.sha256 else { throw StudioSyncError.conflict }
-        try fm.moveItem(at: temp, to: target)
-        var bytes = 0
-        for (index, file) in try versions(owner).enumerated() {
-            bytes += file.size
-            if index >= 5 || bytes > 256 << 20 { try fm.removeItem(at: file.id) }
-        }
-    }
-
-    @MainActor static func recover(_ version: Version, project: WorkspaceProfessionalProject, center: WorkspaceCenter) async throws -> String {
-        let request = project.request
-        let owner = project.record.id
-        let file = version.id
-        let dir = try folder(owner)
-        guard !project.isRemote, file.deletingLastPathComponent().standardizedFileURL == dir.standardizedFileURL,
-              file.pathExtension == request.resolvedURL.pathExtension else { throw PersonalContentError.changedDocument }
-        let digest = file.deletingPathExtension().lastPathComponent
-        let name = (request.name as NSString).deletingPathExtension + "-" + UUID().uuidString.prefix(6) + "." + file.pathExtension
-        let parent = (request.relativePath as NSString).deletingLastPathComponent
-        let path = parent.isEmpty ? name : parent + "/" + name
-        try request.scope.validate(center)
-        guard let service = center.fileService, !center.isCloudWorkspacePath(path), !center.isNetworkWorkspacePath(path) else { throw WorkspaceFileDeletionError.external }
-        let token = CancellationToken()
-        let observation = center.$currentWorkspace.dropFirst().sink { _ in token.cancel() }
-        defer { observation.cancel() }
-        try await personalPreviewOffMain {
-            let source = try PersonalPreviewFile(root: dir, url: file, maximumBytes: 128 << 20)
-            try source.verifyHash(digest)
-            _ = try service.importUserFile(from: file, to: path, expectedSHA256: digest, cancellation: token)
-        }
-        return path
-    }
-}
-
 struct StudioFileWarning: View {
     @ObservedObject var session: StudioProjectSession
     var body: some View {

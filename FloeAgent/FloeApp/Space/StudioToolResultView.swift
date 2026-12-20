@@ -18,6 +18,7 @@ struct StudioToolResultView: View {
     @State private var destinations: [WorkspaceRecord] = []
     @State private var route: Route?
     @State private var error: String?
+    @State private var showingDelivery = false
     @State private var busy = false
     @State private var delivery: StudioDelivery.Outcome?
     @State private var exported: URL?
@@ -34,6 +35,10 @@ struct StudioToolResultView: View {
         let record: Record?
         let projectID: UUID?
         let title: String?
+        let area: StudioDeliveryArea?
+        let batchID: UUID?
+        let draft: Bool?
+        let totalFindings: Int?
         let changeFocus: StudioChangeFocus?
         let delivery: StudioDelivery.Outcome?
         var id: UUID? { projectID ?? record?.id }
@@ -79,6 +84,18 @@ struct StudioToolResultView: View {
                     }
                     if busy { ProgressView() }
                 }.buttonStyle(.bordered).disabled(busy)
+                if let work, !StudioDeliveryArea.choices(work.kind).isEmpty {
+                    Button {
+                        showingDelivery = true
+                    } label: {
+                        let title = result.batchID == nil ? t("检查与交付", "Review & deliver") :
+                            (result.draft == true ? t("查看草稿和报告", "Drafts & report") : t("交付文件与报告", "Files & report"))
+                        Label(title, systemImage: "shippingbox")
+                    }.accessibilityIdentifier("studio.result.delivery")
+                    .sheet(isPresented: $showingDelivery) {
+                        StudioDeliveryPanel(record: work, initialArea: result.area, batchID: result.batchID)
+                    }
+                }
                 if let error { Text(error).font(.caption).foregroundStyle(.secondary) }
             }
             .font(.subheadline)
@@ -193,6 +210,10 @@ struct StudioToolResultView: View {
         case "studio.list": IDELanguageRunText.t("查看作品", "List works")
         case "studio.read": IDELanguageRunText.t("读取作品", "Inspect work")
         case "studio.edit": IDELanguageRunText.t("编辑作品", "Edit work")
+        case "studio.review": IDELanguageRunText.t("检查工程", "Review project")
+        case "studio.repair": IDELanguageRunText.t("自动修复与复查", "Repair and recheck")
+        case "studio.deliver": IDELanguageRunText.t("生成交付文件", "Package files")
+        case "studio.deliveryStatus": IDELanguageRunText.t("查看交付状态", "Check delivery")
         case "studio.run": IDELanguageRunText.t("制作与导出", "Produce and export")
         case "studio.machining": IDELanguageRunText.t("CAD 加工", "CAD manufacturing")
         case "studio.simulation": IDELanguageRunText.t("仿真与动画", "Simulation & Animation")

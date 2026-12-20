@@ -277,11 +277,23 @@ import FloeElectronicsUI
         try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: stage) }
         var files: [RunOutputFile] = []
+        var names = Set<String>()
         for file in result.files {
+            guard names.insert(file.name.lowercased()).inserted, !file.data.isEmpty,
+                  file.data.count <= RunOutputCaps.standard.perFileBytes,
+                  RunOutputFile.isValidDisplayName(file.name) else { throw PersonalContentError.invalidProject }
             try await validate()
             guard !file.name.isEmpty, file.name == (file.name as NSString).lastPathComponent, file.name != ".", file.name != ".." else { throw PersonalContentError.invalidProject }
             let url = stage.appendingPathComponent(file.name)
             try await personalPreviewOffMain { try file.data.write(to: url, options: .withoutOverwriting) }
+            try await personalPreviewOffMain {
+                let staged = try PersonalPreviewFile(root: stage, url: url, maximumBytes: file.data.count)
+                try staged.verifyHash(FloeDigest.sha256Hex(file.data))
+            }
+        }
+        // No snapshot is attempted until every legacy export has passed staging.
+        for file in result.files {
+            let url = stage.appendingPathComponent(file.name)
             let output = try await StudioResultPublication.publish(file: url, projectRoot: directory, action: action, fileKey: file.name, context: context, validateSource: validate)
             files.append(output.file)
         }

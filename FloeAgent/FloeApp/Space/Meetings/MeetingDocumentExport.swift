@@ -97,6 +97,104 @@ struct MeetingSourceIndex: Codable, Sendable {
     var verification: MeetingExportVerification?
 }
 
+/// Identity of the meeting content captured by one export. Compared again
+/// after writing and whenever the UI offers sharing, so an export of A is
+/// never presented as the current export once the meeting has moved to B.
+struct MeetingExportContentStamp: Equatable, Sendable {
+    let meetingDigest: String
+    let notebookID: UUID?
+    let notebookRevision: Int?
+
+    func matches(meetingDigest: String, openNotebook: NoteDocument?, notebookPending: Bool) -> Bool {
+        guard self.meetingDigest == meetingDigest else { return false }
+        // Transcript, caption and source-index exports never embed the personal
+        // notebook, so notebook edits do not stale those files.
+        guard let notebookID else { return true }
+        guard let openNotebook else { return !notebookPending }
+        return openNotebook.id == notebookID
+            && openNotebook.revision == notebookRevision
+            && openNotebook.deletedAt == nil
+            && !notebookPending
+    }
+}
+
+struct MeetingExportReceipt: Equatable, Sendable, Identifiable {
+    let id: UUID
+    let format: MeetingDocumentFormat
+    let file: URL
+    let sourceIndex: URL
+    let verification: MeetingExportVerification?
+    let exportedAt: Date
+    let stamp: MeetingExportContentStamp
+}
+
+enum MeetingExportNotice: Equatable, Sendable {
+    case contentChanged
+    case cancelled
+    case failed
+}
+
+/// What the meeting share bar is allowed to present. Only `.current` offers
+/// the primary "Share exported file" action; an older export is collapsed
+/// under an explicit historical disclosure and never shared by default.
+enum MeetingExportPresentation: Equatable, Sendable {
+    case idle
+    case exporting(MeetingDocumentFormat)
+    case current(MeetingExportReceipt)
+    case historical(MeetingExportReceipt, MeetingExportNotice)
+
+    var shareableCurrent: MeetingExportReceipt? {
+        guard case .current(let receipt) = self else { return nil }
+        return receipt
+    }
+
+    static func refreshed(_ presentation: MeetingExportPresentation,
+                          isCurrent: (MeetingExportReceipt) -> Bool) -> MeetingExportPresentation {
+        switch presentation {
+        case .current(let receipt) where !isCurrent(receipt):
+            return .historical(receipt, .contentChanged)
+        case .historical(let receipt, _) where isCurrent(receipt):
+            return .current(receipt)
+        default:
+            return presentation
+        }
+    }
+
+    static func settledAfterUnsuccessfulExport(previous: MeetingExportReceipt?,
+                                               notice: MeetingExportNotice,
+                                               isCurrent: (MeetingExportReceipt) -> Bool) -> MeetingExportPresentation {
+        guard let previous else { return .idle }
+        // If the meeting still matches the previous export byte-for-byte,
+        // that file remains an exact export of the current content.
+        return isCurrent(previous) ? .current(previous) : .historical(previous, notice)
+    }
+}
+
+/// Only fields that actually appear in an exported meeting document or its
+/// source index participate in the export freshness digest. Live settings
+/// such as summary interval or the selected ASR service do not stale a file.
+private struct MeetingExportDigestPayload: Encodable {
+    struct Recording: Encodable {
+        let id: UUID
+        let displayName: String?
+        let sourceFile: String?
+        let state: CaptureSessionState
+    }
+    let meetingID: UUID
+    let title: String
+    let createdAt: Date
+    let template: String
+    let recordings: [Recording]
+    let transcript: [TranscriptSegment]
+    let speakers: [Speaker]
+    let notes: [NoteEntry]
+    let todos: [TodoItem]
+    let decisions: [MeetingDecision]
+    let summaries: [SummaryRecord]
+    let summarySourceIDs: [UUID: [UUID]]?
+    let answers: [MeetingIntelligenceState.Answer]
+}
+
 private struct MeetingDocumentSnapshot: Sendable {
     let title: String
     let paragraphs: [String]
@@ -104,9 +202,46 @@ private struct MeetingDocumentSnapshot: Sendable {
     let transcriptCueCount: Int
     var index: MeetingSourceIndex
     let notebook: NoteDocument?
+    let stamp: MeetingExportContentStamp
 }
 
 extension MeetingProjectSession {
+    /// Synchronous digest of the exported meeting fields. Runs only when saved
+    /// meeting state or exported intelligence settings change, never per frame.
+    func computeExportMeetingDigest() -> String {
+        let payload = MeetingExportDigestPayload(
+            meetingID: meeting.id.rawValue, title: meeting.title, createdAt: meeting.createdAt,
+            template: minutesTemplate.rawValue,
+            recordings: recordings.map { .init(id: $0.id.rawValue, displayName: $0.displayName,
+                                               sourceFile: $0.sourceFile, state: $0.state) },
+            transcript: transcript, speakers: speakers, notes: notes, todos: todos,
+            decisions: decisions, summaries: summaries,
+            summarySourceIDs: intelligence.summarySourceIDs, answers: intelligence.answers)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        if let data = try? encoder.encode(payload) {
+            return MeetingExportVerifier.sha256Hex(data)
+        }
+        return "fallback:\(meeting.updatedAt.timeIntervalSince1970):\(transcript.count):\(notes.count):\(todos.count):\(decisions.count):\(summaries.count)"
+    }
+
+    func isExportStampCurrent(_ stamp: MeetingExportContentStamp) -> Bool {
+        let pending = notebook.pendingWrites > 0
+            || notebook.unsavedDocumentIDs.contains(where: { stamp.notebookID == $0 })
+        return stamp.matches(meetingDigest: exportMeetingDigest,
+                             openNotebook: notebook.document,
+                             notebookPending: pending)
+    }
+
+    /// Re-evaluates whether the last successful export still matches the live
+    /// meeting. Called after refreshes, template/answer updates and notebook edits.
+    func refreshExportPresentation() {
+        exportPresentation = MeetingExportPresentation.refreshed(exportPresentation) { [self] receipt in
+            isExportStampCurrent(receipt.stamp)
+        }
+    }
+
     func meetingTime(_ seconds: Double) -> String {
         guard seconds.isFinite, seconds >= 0, seconds < 1_000_000_000 else { return "--:--" }
         let ms = Int64((seconds * 1000).rounded())
@@ -238,9 +373,13 @@ extension MeetingProjectSession {
                 notes: t("会议速记", "Meeting notes"),
                 transcript: t("逐字稿", "Transcript")),
             sourceLabels: sourceLabels)
+        // Still in the same synchronous MainActor read as the snapshot fields
+        // above, so the stamp cannot drift from the content written to disk.
+        let stamp = MeetingExportContentStamp(meetingDigest: computeExportMeetingDigest(),
+                                              notebookID: saved?.id, notebookRevision: saved?.revision)
         return MeetingDocumentSnapshot(title: meeting.title, paragraphs: paragraphs,
                                         minutesInput: minutesInput, transcriptCueCount: cues.count,
-                                        index: index, notebook: saved)
+                                        index: index, notebook: saved, stamp: stamp)
     }
     func startDocumentExport(_ format: MeetingDocumentFormat) {
         guard documentExportTask == nil, !isStoppingForFileAction else { return }
@@ -265,10 +404,20 @@ extension MeetingProjectSession {
 
     private func beginDocumentExport(_ format: MeetingDocumentFormat, checkedNote: CheckedMeetingNote?) -> Task<URL, Error> {
         let cancellation = CancellationToken()
+        let attempt = UUID()
+        let previousReceipt = lastExportReceipt
+        exportAttemptID = attempt
         documentExportCancellation = cancellation
         isExportingDocument = true; diagnostic = nil
+        // Hide any previous ShareLink as soon as a new export starts; a failed
+        // or cancelled attempt must never leave the old file looking current.
+        exportPresentation = .exporting(format)
         let task = Task { @MainActor [self] in
-            defer { documentExportTask = nil; documentExportCancellation = nil; isExportingDocument = false }
+            defer {
+                if exportAttemptID == attempt {
+                    documentExportTask = nil; documentExportCancellation = nil; isExportingDocument = false
+                }
+            }
             do {
                 if checkedNote == nil, format.requiresNotebook {
                     while !isRecording, intelligence.automaticSummary,
@@ -278,13 +427,34 @@ extension MeetingProjectSession {
                 }
                 try Task.checkCancellation()
                 let snapshot = try await documentSnapshot(checkedNote: checkedNote, includeNotebook: format.requiresNotebook)
+                #if DEBUG
+                if let onDidSnapshotExportForTesting { try await onDidSnapshotExportForTesting(format) }
+                #endif
+                try Task.checkCancellation(); try cancellation.throwIfCancelled()
                 let result = try await writeDocument(snapshot, format: format, cancellation: cancellation, checkedNote: checkedNote)
                 try Task.checkCancellation(); try cancellation.throwIfCancelled()
+                guard exportAttemptID == attempt, !isStoppingForFileAction else { throw CancellationError() }
                 export = result.file; exportSourceIndex = result.index
                 exportVerification = result.verification
+                let receipt = MeetingExportReceipt(id: attempt, format: format, file: result.file,
+                    sourceIndex: result.index, verification: result.verification,
+                    exportedAt: Date(), stamp: snapshot.stamp)
+                lastExportReceipt = receipt
+                // Concurrent edits while writing make this a historical file,
+                // preserved on disk but never offered as the current export.
+                exportPresentation = isExportStampCurrent(receipt.stamp)
+                    ? .current(receipt)
+                    : .historical(receipt, .contentChanged)
                 return result.file
             } catch {
-                if !(error is CancellationError), checkedNote == nil { diagnostic = error.localizedDescription }
+                let cancelled = error is CancellationError || cancellation.isCancelled || Task.isCancelled
+                if exportAttemptID == attempt {
+                    if !cancelled, checkedNote == nil { diagnostic = error.localizedDescription }
+                    exportPresentation = MeetingExportPresentation.settledAfterUnsuccessfulExport(
+                        previous: previousReceipt, notice: cancelled ? .cancelled : .failed) { [self] receipt in
+                            isExportStampCurrent(receipt.stamp)
+                        }
+                }
                 throw error
             }
         }
@@ -392,12 +562,13 @@ extension MeetingProjectSession {
                 try data.write(to: output, options: .atomic)
             case .transcriptMarkdown, .transcriptText:
                 guard let transcriptFormat = format.transcriptFormat else { throw PersonalContentError.invalidProject }
-                let data = try MeetingExport.documentData(segments: transcript, speakers: speakers, title: snapshot.title, format: transcriptFormat)
+                let data = try MeetingExport.documentData(segments: snapshot.minutesInput.segments,
+                    speakers: snapshot.minutesInput.speakers, title: snapshot.title, format: transcriptFormat)
                 output = staging.appendingPathComponent(stem).appendingPathExtension(transcriptFormat.fileExtension)
                 try data.write(to: output, options: .atomic)
             case .captionsSRT, .captionsVTT:
                 guard let captionFormat = format.transcriptFormat else { throw PersonalContentError.invalidProject }
-                let data = try MeetingExport.captionData(cues: MeetingExport.cues(segments: transcript), format: captionFormat)
+                let data = try MeetingExport.captionData(cues: MeetingExport.cues(segments: snapshot.minutesInput.segments), format: captionFormat)
                 output = staging.appendingPathComponent(stem).appendingPathExtension(captionFormat.fileExtension)
                 try data.write(to: output, options: .atomic)
             case .sources:

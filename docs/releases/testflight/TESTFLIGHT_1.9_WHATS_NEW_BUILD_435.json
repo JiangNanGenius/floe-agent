@@ -1,0 +1,4 @@
+{
+  "en-US": "Open a CAD or PCB project in the IDE and choose Review & deliver. Try correcting a finding, generating a package and comparing its files with the report. In a multi-plate print project, check the plate names and individual results. Try editing a queued message, reopening an Office file after an edit and exporting a revised meeting summary. Please include the last action and file type when reporting an issue.",
+  "zh-Hans": "请在 IDE 中打开 CAD 或电路工程，进入「检查与交付」。尝试处理问题、重新生成交付包，对照报告检查单个文件。多盘打印可核对盘名和每盘结果。也请试试编辑排队消息、重新打开修改过的 Office 文件，以及修改会议纪要后重新导出。反馈时请注明最后一步操作和文件类型。"
+}

@@ -47,4 +47,31 @@ nonisolated enum PersonalOfficeOriginalFactory {
             guard snapshot.kind.rawValue == format.rawValue else { throw CocoaError(.fileReadCorruptFile) }
         }
     }
+
+    /// Whether `url` is the structured Office original directly inside this
+    /// project's `Original/` folder (never a working copy or a symlink).
+    static func isOriginal(_ url: URL, in projectDirectory: URL) -> Bool {
+        guard url.deletingLastPathComponent().lastPathComponent == "Original" else { return false }
+        let root = url.deletingLastPathComponent().deletingLastPathComponent()
+        guard root.standardizedFileURL == projectDirectory.standardizedFileURL else { return false }
+        let allowed: Set<String> = [PersonalOfficeFormat.word.rawValue,
+                                    PersonalOfficeFormat.workbook.rawValue,
+                                    PersonalOfficeFormat.presentation.rawValue]
+        return allowed.contains(url.pathExtension.lowercased())
+    }
+
+    /// Locates `Original/Document.<docx|xlsx|pptx>` without following symlinks,
+    /// so history reconciliation only ever hashes the project's real original.
+    static func locateOriginal(in projectDirectory: URL) -> URL? {
+        let originals = projectDirectory.appendingPathComponent("Original", isDirectory: true)
+        guard let folder = try? originals.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+              folder.isDirectory == true, folder.isSymbolicLink != true else { return nil }
+        for format in [PersonalOfficeFormat.word, .workbook, .presentation] {
+            let candidate = originals.appendingPathComponent("Document").appendingPathExtension(format.rawValue)
+            guard let values = try? candidate.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                  values.isRegularFile == true, values.isSymbolicLink != true else { continue }
+            return candidate
+        }
+        return nil
+    }
 }

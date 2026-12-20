@@ -164,6 +164,9 @@ private final class StudioNoRedirect: NSObject, URLSessionTaskDelegate {
                                       cancellation: CancellationToken(), conversationID: assistant)
             context.frozenEffectiveCatalogNames = lane.names
             try await converse(record.id, context)
+            // Keep the provider trial scoped to its original tool list. The
+            // following native handoff verifies the provider's actual edits.
+            try await verifyDelivery(record.id, assistant)
             try await project.save(center: center)
             let saved = try Data(contentsOf: source)
             guard saved != before else { throw Failure.transfer }
@@ -187,6 +190,46 @@ private final class StudioNoRedirect: NSObject, URLSessionTaskDelegate {
             throw error
         }
         await cleanup()
+    }
+
+    private func verifyDelivery(_ id: UUID, _ assistant: UUID) async throws {
+        let area = lane == .slicing ? "print" : lane.rawValue
+        let names: Set<String> = ["studio.review", "studio.deliver", "studio.deliveryStatus"]
+        func invoke(_ name: String, _ extra: Object) async throws -> Object {
+            var args: Object = ["projectID": id.uuidString]
+            if name != "studio.deliveryStatus" {
+                args["area"] = area
+                if lane == .pcb { args["boardID"] = boardID }
+            }
+            args.merge(extra, uniquingKeysWith: { _, new in new })
+            var context = ToolContext(runID: runID, toolCallID: UUID().uuidString, allowedToolNames: names,
+                cancellation: CancellationToken(), conversationID: assistant)
+            context.frozenEffectiveCatalogNames = names
+            context.executionToolName = name
+            if name == "studio.deliver" { context.approvalGrantID = UUID() }
+            guard let runner = ToolRunnerRegistry.shared.runner(named: name) else { throw Failure.fixture }
+            let request = try json(args)
+            try runner.validateArguments(request)
+            let output = try await runner.execute(argumentsJSON: request, context: context)
+            return try object(Data(output.summary.utf8))
+        }
+        let review = try await invoke("studio.review", [:])
+        guard let revision = review["revision"] as? String, let blocked = review["blocked"] as? Bool else { throw Failure.readback }
+        // The synthetic PCB is intentionally only a via, not a complete board.
+        if blocked && lane != .pcb {
+            print("Delivery blocked \(area)", (review["findings"] as? [Object])?.compactMap { $0["code"] as? String } ?? [])
+            throw Failure.readback
+        }
+        let result = try await invoke("studio.deliver", ["expectedRevision": revision, "draft": blocked])
+        guard let batchString = result["batchID"] as? String, let batchID = UUID(uuidString: batchString),
+              result["draft"] as? Bool == blocked, result["zipAttached"] as? Bool == true else { throw Failure.readback }
+        let batch = try StudioDeliveryBatch.load(id, id: batchID)
+        defer { if let root = try? StudioDeliveryBatch.root(id) { try? FileManager.default.removeItem(at: root) } }
+        guard batch.members.contains(where: { $0.kind == .file }) else { throw Failure.readback }
+        for member in batch.members { _ = try batch.verified(member) }
+        let status = try await invoke("studio.deliveryStatus", ["batchID": batchString])
+        guard status["sourceChanged"] as? Bool == false else { throw Failure.readback }
+        print("Studio435 delivery \(area) draft=\(blocked) members=\(batch.members.count)")
     }
 
     private func seed(_ id: UUID, _ directory: URL) async throws {

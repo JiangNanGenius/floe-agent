@@ -165,7 +165,7 @@ public enum DeterministicLocalApprovalPolicy {
         if action.toolCall.toolName.hasPrefix("studio.") {
             guard nativeStudioReadTools.contains(action.toolCall.toolName),
                   nativeStudioContext(action) != nil,
-                  action.riskLabels == (action.toolCall.toolName == "studio.list" ? []:["persistsPersonalData"]) else { return false }
+                  action.riskLabels == (["studio.list", "studio.review", "studio.deliveryStatus"].contains(action.toolCall.toolName) ? []:["persistsPersonalData"]) else { return false }
         }
         guard let role = OrdinaryDocumentActionProfile.role(
             forToolName: action.toolCall.toolName,
@@ -227,8 +227,8 @@ public enum DeterministicLocalApprovalPolicy {
         return true
     }
 
-    private static let nativeStudioWriteTools:Set<String> = ["studio.create","studio.edit","studio.run","studio.media","studio.chemistry","studio.machining","studio.simulation"]
-    private static let nativeStudioReadTools:Set<String> = ["studio.list","studio.run","studio.chemistry","studio.machining","studio.simulation"]
+    private static let nativeStudioWriteTools:Set<String> = ["studio.create","studio.edit","studio.repair","studio.deliver","studio.run","studio.media","studio.chemistry","studio.machining","studio.simulation"]
+    private static let nativeStudioReadTools:Set<String> = ["studio.review","studio.deliveryStatus","studio.list","studio.run","studio.chemistry","studio.machining","studio.simulation"]
 
     /// A real service path is required; the typed resolver/action table still
     /// decides coverage. This does not grant access to an unbound record.

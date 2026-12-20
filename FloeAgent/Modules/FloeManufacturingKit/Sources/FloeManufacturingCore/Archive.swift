@@ -30,6 +30,8 @@ public enum ManufacturingArchive {
         var study: ManufacturingStudy
         var artifact: ManufacturingArtifact
         var artifactSHA256: String
+        var previousStudy: ManufacturingStudy?
+        var previousFingerprint: String?
     }
     public static func save(study: ManufacturingStudy, artifact: ManufacturingArtifact, to url: URL) throws {
         try writeVerified(prepare(study:study,artifact:artifact), to:url, limit:archiveByteLimit)
@@ -37,24 +39,42 @@ public enum ManufacturingArchive {
 
     /// Validate the encoded representation before publishing it. A caller
     /// may do this off the main actor, then recheck ownership before writing.
-    package static func prepare(study: ManufacturingStudy, artifact: ManufacturingArtifact) throws -> Data {
+    package static func prepare(study: ManufacturingStudy, artifact: ManufacturingArtifact, previous: ManufacturingStudy? = nil) throws -> Data {
+        try prepareWithHistory(study: study, artifact: artifact, previous: previous).0
+    }
+    package static func prepareWithHistory(study: ManufacturingStudy, artifact: ManufacturingArtifact,
+                                           previous: ManufacturingStudy?) throws -> (Data, ManufacturingStudy?) {
         try study.validate()
         guard artifact.studyID == study.id, artifact.inputSHA256 == (try study.fingerprint()) else { throw ManufacturingError.stale }
         guard artifact.startingStockSHA256 == nil else { throw ManufacturingError.archive("continued jobs must be saved in their complete cell archive") }
         try artifact.result.validate(for: study)
         let body = try ManufacturingStudy.encoder.encode(artifact)
         let envelope = Envelope(formatVersion:1,study:study,artifact:artifact,artifactSHA256:ManufacturingStudy.digest(body))
-        let data = try ManufacturingStudy.encoder.encode(envelope)
-        let (input, output) = try decode(data)
+        var data = try ManufacturingStudy.encoder.encode(envelope)
+        // The comparison is optional. A large history entry must not prevent
+        // saving a result that fits the existing archive limit.
+        if let previous, previous.id == study.id, previous.cam != nil, study.cam != nil,
+           previous != study, data.count < archiveByteLimit {
+            var history = envelope
+            history.previousStudy = previous
+            history.previousFingerprint = try previous.fingerprint()
+            let candidate = try ManufacturingStudy.encoder.encode(history)
+            if candidate.count <= archiveByteLimit { data = candidate }
+        }
+        let (input, output, retained) = try decode(data)
         guard input == study, output.inputSHA256 == artifact.inputSHA256 else { throw ManufacturingError.stale }
-        return data
+        return (data, retained)
     }
     public static func open(_ url: URL) throws -> (ManufacturingStudy,ManufacturingArtifact) {
+        let (study, result, _) = try openWithHistory(url)
+        return (study, result)
+    }
+    package static func openWithHistory(_ url: URL) throws -> (ManufacturingStudy, ManufacturingArtifact, ManufacturingStudy?) {
         let size = try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? Int.max
         guard size <= archiveByteLimit else { throw ManufacturingError.archive("file budget") }
         return try decode(Data(contentsOf:url))
     }
-    private static func decode(_ data:Data) throws -> (ManufacturingStudy,ManufacturingArtifact) {
+    private static func decode(_ data:Data) throws -> (ManufacturingStudy, ManufacturingArtifact, ManufacturingStudy?) {
         guard data.count <= archiveByteLimit else { throw ManufacturingError.archive("file budget") }
         let envelope = try JSONDecoder().decode(Envelope.self,from:data)
         guard envelope.formatVersion == 1 else { throw ManufacturingError.archive("unsupported version; original bytes retained") }
@@ -64,7 +84,13 @@ public enum ManufacturingArchive {
               artifact.inputSHA256 == (try envelope.study.fingerprint()),
               envelope.artifactSHA256 == ManufacturingStudy.digest(try ManufacturingStudy.encoder.encode(artifact)) else { throw ManufacturingError.archive("source/result digest mismatch") }
         try artifact.result.validate(for:envelope.study)
-        return (envelope.study,artifact)
+        if let previous = envelope.previousStudy {
+            try previous.validate()
+            guard previous.id == envelope.study.id, try previous.fingerprint() == envelope.previousFingerprint else {
+                throw ManufacturingError.archive("comparison study mismatch")
+            }
+        } else if envelope.previousFingerprint != nil { throw ManufacturingError.archive("missing comparison study") }
+        return (envelope.study, artifact, envelope.previousStudy)
     }
     public static func stl(_ result: ManufacturingResult) throws -> Data {
         guard (1...180_000).contains(result.triangles.count) else { throw ManufacturingError.archive("mesh budget") }

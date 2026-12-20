@@ -14,14 +14,32 @@ import FloeModels
 import FloePersistence
 import FloeSSH
 
+/// Minimal PTY channel seam so `SSHSessionOwner` write/lifecycle semantics are
+/// testable without a socket. `PTYSessionHandle` is the sole production impl.
+protocol TerminalPTYChannel: Sendable {
+    var output: AsyncThrowingStream<Data, Error> { get }
+    func write(_ data: Data) async throws
+    func resize(columns: Int, rows: Int) async throws
+    func close() async
+}
+
+extension PTYSessionHandle: TerminalPTYChannel {}
+
 /// Owns one SSH terminal session's live handles and output pump.
 @MainActor
 final class SSHSessionOwner {
+    static let maximumWriteBytes = 64 * 1024
+
     let sessionID: UUID
     let hostID: UUID
 
     private(set) var handle: SSHSessionHandle?
     private(set) var pty: PTYSessionHandle?
+    private var channel: (any TerminalPTYChannel)?
+    /// Monotonic identity of the attached PTY channel. A write that crosses a
+    /// detach/reattach boundary fails as unconfirmed and is never replayed.
+    private(set) var connectionGeneration = UUID()
+    private(set) var isChannelOpen = false
     private var pumpTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
     let presentation = TerminalPresentation()
@@ -45,17 +63,28 @@ final class SSHSessionOwner {
     /// Installs the connected handles and starts the output pump.
     func attach(handle: SSHSessionHandle, pty: PTYSessionHandle) {
         self.handle = handle
-        self.pty = pty
+        attachChannel(pty)
+    }
+
+    /// Testable channel installation sharing the exact pump/write path.
+    func attachChannel(_ channel: any TerminalPTYChannel) {
+        pumpTask?.cancel()
+        if let previous = detachChannel() {
+            Task { await previous.close() }
+        }
+        connectionGeneration = UUID()
+        self.channel = channel
+        if let pty = channel as? PTYSessionHandle { self.pty = pty }
+        isChannelOpen = true
         startPump()
     }
 
     private func startPump() {
-        guard let pty else { return }
-        pumpTask?.cancel()
+        guard let channel else { return }
         pumpTask = Task { [weak self] in
             guard let self else { return }
             do {
-                for try await chunk in pty.output {
+                for try await chunk in channel.output {
                     if Task.isCancelled { break }
                     self.append(chunk)
                 }
@@ -86,18 +115,49 @@ final class SSHSessionOwner {
     }
 
     private func handlePumpEnded() async {
+        // An explicit disconnect already closed the channel and recorded
+        // `.disconnected`; never overwrite that with `.unknown`.
+        guard isChannelOpen else { return }
+        let ended = detachChannel()
+        await ended?.close()
         // The PTY stream ended. If the app didn't drive this (suspend/
         // disconnect), the socket fate is unknown — never report paused.
         await markState(.unknown)
         onDisconnect?()
     }
 
+    @discardableResult
+    private func detachChannel() -> (any TerminalPTYChannel)? {
+        isChannelOpen = false
+        connectionGeneration = UUID()
+        let detached = channel
+        channel = nil
+        pty = nil
+        return detached
+    }
+
     func send(_ data: Data) async throws {
-        try await pty?.write(data)
+        guard data.count <= Self.maximumWriteBytes else {
+            throw TerminalInputError.tooLarge(limit: Self.maximumWriteBytes)
+        }
+        guard isChannelOpen, let channel else {
+            throw TerminalInputError.notConnected
+        }
+        let generation = connectionGeneration
+        try await channel.write(data)
+        guard connectionGeneration == generation, isChannelOpen else {
+            // Bytes may have reached the old PTY; report unconfirmed and
+            // never replay them onto a replacement channel.
+            throw TerminalInputError.generationChanged
+        }
     }
 
     func resize(columns: Int, rows: Int) async throws {
-        try await pty?.resize(columns: columns, rows: rows)
+        guard columns > 0, rows > 0 else { return }
+        guard isChannelOpen, let channel else {
+            throw TerminalInputError.notConnected
+        }
+        try await channel.resize(columns: columns, rows: rows)
     }
 
     /// Marks the session suspended (app backgrounding). The handle stays
@@ -111,9 +171,9 @@ final class SSHSessionOwner {
         pumpTask = nil
         refreshTask?.cancel()
         refreshTask = nil
-        await pty?.close()
+        let closingChannel = detachChannel()
+        await closingChannel?.close()
         await handle?.close()
-        pty = nil
         handle = nil
         await markState(.disconnected)
     }

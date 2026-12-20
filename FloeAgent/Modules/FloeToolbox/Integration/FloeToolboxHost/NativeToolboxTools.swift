@@ -191,7 +191,7 @@ public enum ToolboxTerminalRunAction: ToolboxNativeAction {
         guard let terminal = host.terminal else { throw ClientError.unsupported }
         let command = try args.validated()
         try await terminal.run(command: command, expected: host.lease)
-        return #"{"state":"sent","target":"boundLiveTerminal","singleLine":true,"outputVisibleInTerminal":true,"deviceStateConfirmed":false}"#
+        return #"{"state":"sent","target":"boundLiveTerminal","singleLine":true,"outputState":"awaitingReadback","readWith":"toolbox.capture.read","deviceStateConfirmed":false}"#
     }
 }
 public enum ToolboxSerialSendAction: ToolboxNativeAction {

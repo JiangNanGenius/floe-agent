@@ -65,6 +65,20 @@ struct ImportantFileShortcut: Identifiable, Equatable {
     let action: String
 }
 
+/// Stable identity and single-flight latch for one queued-message edit sheet.
+/// The sheet itself owns the live text; this token ensures a late completion
+/// from a dismissed/replaced sheet can never dismiss a newer editor.
+@MainActor
+final class PendingInputEditModel: Identifiable {
+    let id = UUID()
+    let input: PendingUserInput
+    fileprivate(set) var isSaving = false
+
+    init(input: PendingUserInput) {
+        self.input = input
+    }
+}
+
 /// View model for the canonical foldable thread of one conversation.
 @MainActor
 final class ThreadDetailViewModel: ObservableObject {
@@ -199,6 +213,9 @@ final class ThreadDetailViewModel: ObservableObject {
     @Published private(set) var taskTitle: String = ""
     @Published private(set) var taskPolicy: TaskPolicy
     @Published private(set) var pendingInputs: [PendingUserInput] = []
+    /// Active queued-message edit sheet, if any. Owned by the view model so
+    /// live snapshot refreshes (consume/delete elsewhere) never drop its text.
+    @Published private(set) var pendingInputEdit: PendingInputEditModel?
     /// Global default for sends while a run is active (steer vs queue). The
     /// value tracks `SettingsCenter` live — an already-open ordinary chat or
     /// file assistant follows a settings change immediately — until the user
@@ -2096,15 +2113,92 @@ final class ThreadDetailViewModel: ObservableObject {
     func editPendingInput(_ input: PendingUserInput, content: String) async {
         do {
             try await center.editPendingInput(id: input.id, content: content)
-            pendingInputs = try await center.runningInputStore(for: conversationID).pending(conversationID: conversationID)
-        } catch { actionError = error.localizedDescription }
+            await refreshPendingInputs()
+        } catch {
+            actionError = error.localizedDescription
+            await refreshPendingInputs()
+        }
+    }
+
+    // MARK: - Queued-message edit sheet
+
+    func beginEditingPendingInput(_ input: PendingUserInput) {
+        pendingInputEdit = PendingInputEditModel(input: input)
+    }
+
+    func dismissPendingInputEdit() {
+        pendingInputEdit = nil
+    }
+
+    /// Persists the active edit sheet's text. Returns `.saved` only after the
+    /// durable write committed; failures return a presentable message and
+    /// whether retrying the same row is still meaningful. Re-entrant calls
+    /// while a save is in flight return `.ignored` without a second write.
+    @discardableResult
+    func savePendingInputEdit(_ edit: PendingInputEditModel, text: String) async -> PendingInputSaveOutcome {
+        guard pendingInputEdit?.id == edit.id, !edit.isSaving else { return .ignored }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            let error = PendingInputEditError.empty
+            return .failed(message: error.localizedDescription, canRetry: false)
+        }
+        if trimmed == edit.input.content {
+            pendingInputEdit = nil
+            return .saved
+        }
+        edit.isSaving = true
+        do {
+            try await center.editPendingInput(
+                id: edit.input.id,
+                content: trimmed,
+                expectedUpdatedAt: edit.input.updatedAt
+            )
+        } catch {
+            edit.isSaving = false
+            guard pendingInputEdit?.id == edit.id else { return .ignored }
+            if error is CancellationError { return .ignored }
+            let mapped: PendingInputEditError
+            if let editError = error as? PendingInputEditError {
+                mapped = editError
+            } else {
+                mapped = .storageFailure(error.localizedDescription)
+            }
+            await refreshPendingInputs()
+            return .failed(message: mapped.localizedDescription, canRetry: mapped.allowsRetry)
+        }
+        edit.isSaving = false
+        // The write already committed; a follow-up read failure must not
+        // report the save as failed or invite a duplicate submission.
+        await refreshPendingInputs()
+        if pendingInputEdit?.id == edit.id { pendingInputEdit = nil }
+        return .saved
+    }
+
+    /// Moves a failed edit's text back into the ordinary composer without
+    /// overwriting any unsent composer draft. The user reviews and sends it
+    /// through the normal path.
+    func restorePendingInputEditToComposer(_ edit: PendingInputEditModel, text: String) {
+        guard pendingInputEdit?.id == edit.id,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        draft += (draft.isEmpty ? "" : "\n\n") + text
+        pendingInputEdit = nil
+    }
+
+    private func refreshPendingInputs() async {
+        if let rows = try? await center.runningInputStore(for: conversationID)
+            .pending(conversationID: conversationID) {
+            pendingInputs = rows
+        }
     }
 
     func removePendingInput(_ input: PendingUserInput) async {
         do {
             try await center.removePendingInput(id: input.id)
-            pendingInputs = try await center.runningInputStore(for: conversationID).pending(conversationID: conversationID)
-        } catch { actionError = error.localizedDescription }
+            await refreshPendingInputs()
+        } catch {
+            actionError = error.localizedDescription
+            await refreshPendingInputs()
+        }
     }
 
     func movePendingInput(_ input: PendingUserInput, offset: Int) async {
@@ -2118,17 +2212,22 @@ final class ThreadDetailViewModel: ObservableObject {
                 conversationID: conversationID,
                 orderedIDs: queued.map(\.id)
             )
-            pendingInputs = try await center.runningInputStore(for: conversationID).pending(conversationID: conversationID)
-        } catch { actionError = error.localizedDescription }
+            await refreshPendingInputs()
+        } catch {
+            actionError = error.localizedDescription
+            await refreshPendingInputs()
+        }
     }
 
     func promotePendingInput(_ input: PendingUserInput) async {
         guard let runID = selectedRun?.id, isRunning else { return }
         do {
             try await center.promoteToSteer(inputID: input.id, expectedRunID: runID)
-            pendingInputs = try await center.runningInputStore(for: conversationID)
-                .pending(conversationID: conversationID)
-        } catch { actionError = error.localizedDescription }
+            await refreshPendingInputs()
+        } catch {
+            actionError = error.localizedDescription
+            await refreshPendingInputs()
+        }
     }
 
     /// Three-dot "back to queue": withdraws a steer that the runtime has
@@ -2137,9 +2236,11 @@ final class ThreadDetailViewModel: ObservableObject {
     func demotePendingInput(_ input: PendingUserInput) async {
         do {
             try await center.demoteSteerToQueued(id: input.id)
-            pendingInputs = try await center.runningInputStore(for: conversationID)
-                .pending(conversationID: conversationID)
-        } catch { actionError = error.localizedDescription }
+            await refreshPendingInputs()
+        } catch {
+            actionError = error.localizedDescription
+            await refreshPendingInputs()
+        }
     }
 
     /// Resumes the selected durable run without duplicating its user message.

@@ -73,9 +73,20 @@ import FloeTools
     var export: URL?
     var exportSourceIndex: URL?
     var exportVerification: MeetingExportVerification?
+    /// Drives the meeting share UI so an export of an earlier state is never
+    /// offered as the current export after later edits, cancellation or failure.
+    var exportPresentation: MeetingExportPresentation = .idle
+    var exportMeetingDigest = ""
+    var lastExportReceipt: MeetingExportReceipt?
+    var exportAttemptID: UUID?
     var isExportingDocument = false
     var documentExportTask: Task<URL, Error>?
     var documentExportCancellation: CancellationToken?
+    #if DEBUG
+    /// Deterministic test seam invoked after an export snapshot is captured
+    /// and before staged writing starts, so tests can interleave real edits.
+    var onDidSnapshotExportForTesting: (@MainActor (MeetingDocumentFormat) async throws -> Void)?
+    #endif
     var followups: MeetingFollowupCenter?
     var player: AVPlayer?
     var playingSession: CaptureSessionID?
@@ -261,6 +272,8 @@ import FloeTools
         isPaused = !isRecording && pausedRecordingID != nil
         if !isRecording { releaseAudio() }
         if let failure = await service.capturePersistenceFailure { diagnostic = failure.localizedDescription }
+        exportMeetingDigest = computeExportMeetingDigest()
+        refreshExportPresentation()
     }
     private func refreshSourceReferences() async throws {
         var sources = notes.map(\.source)

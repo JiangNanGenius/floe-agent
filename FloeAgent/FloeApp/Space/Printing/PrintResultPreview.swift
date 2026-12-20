@@ -24,6 +24,7 @@ struct PrintResultPreview: View {
     @State private var showLower = true
     @State private var playing = false
     @State private var failed = false
+    @State private var failureDetail: String?
     @State private var showingFullScreen = false
     @State private var camera = PrintPreviewCamera()
     private var count: Int { gcode?.layers.count ?? resin?.header.layerCount ?? 1 }
@@ -43,7 +44,7 @@ struct PrintResultPreview: View {
         }
         .id(url.absoluteString)
         .task(id: "load-\(url.absoluteString)-\(selectedPlate)") {
-            gcode = nil; resin = nil; raster = nil; failed = false; playing = false
+            gcode = nil; resin = nil; raster = nil; failed = false; failureDetail = nil; playing = false
             let ext = url.pathExtension.lowercased()
             // Immutable workspace snapshot: the disk is never read when set.
             let snapshot = sourceData
@@ -61,14 +62,20 @@ struct PrintResultPreview: View {
                     }
                     if ext == "3mf" {
                         let entries = try PrintThreeMF.plateEntries(in: data)
-                        guard !entries.isEmpty else { return .noPlates }
+                        guard !entries.isEmpty else {
+                            return .unreadable(entries, IDELanguageRunText.t("这份 3MF 没有内嵌切片程序，只有模型几何。",
+                                "This 3MF contains model geometry only, with no embedded slice program."))
+                        }
                         let chosen = entries.contains(where: { $0.plateID == requestedPlate }) ? requestedPlate : entries[0].plateID
                         guard chosen == requestedPlate else { return .redirect(chosen) }
                         do {
                             let plate = try PrintThreeMF.plate(chosen, in: data)
                             return .gcode(try PrintGCodePreview.read(plate.data), plates: entries)
                         } catch is CancellationError { throw CancellationError() }
-                        catch { return .unreadablePlate(entries) }
+                        catch {
+                            let reason = IDELanguageRunText.t("盘 \(chosen) 无法读取：", "Plate \(chosen) cannot be read: ") + error.localizedDescription
+                            return .unreadable(entries, reason)
+                        }
                     }
                     return .resin(try PrintCTBPreview(data: data))
                 }
@@ -87,19 +94,21 @@ struct PrintResultPreview: View {
                 case .redirect(let plateID):
                     selectedPlate = plateID
                     return
-                case .unreadablePlate(let entries):
+                case .unreadable(let entries, let reason):
                     // Retain the picker even when the first plate is damaged.
                     plates = entries
-                    failed = true
-                    return
-                case .noPlates:
-                    plates = []
+                    failureDetail = reason
                     failed = true
                     return
                 }
                 layer = 1
             } catch is CancellationError {
-            } catch { if !Task.isCancelled, selectedPlate == requestedPlate { failed = true } }
+            } catch {
+                if !Task.isCancelled, selectedPlate == requestedPlate {
+                    failureDetail = error.localizedDescription
+                    failed = true
+                }
+            }
         }
         .task(id: "resin-\(url.absoluteString):\(index):\(resin != nil)") {
             guard let resin else { return }
@@ -134,7 +143,15 @@ struct PrintResultPreview: View {
                 } else if let raster {
                     ZStack { Color.black; Image(decorative: raster, scale: 1).resizable().interpolation(.none).scaledToFit().padding(20) }
                 } else if failed {
-                    ContentUnavailableView(IDELanguageRunText.t("未能读取切片预览", "Unable to read sliced preview"), systemImage: "square.stack.3d.up")
+                    ContentUnavailableView {
+                        Label(IDELanguageRunText.t("未能读取切片预览", "Unable to read sliced preview"), systemImage: "square.stack.3d.up")
+                    } description: {
+                        if let failureDetail {
+                            Text(failureDetail)
+                        } else if plates.count > 1 {
+                            Text(IDELanguageRunText.t("可在下方切换其他打印盘查看。", "Switch to another plate below to inspect it."))
+                        }
+                    }
                 } else { ProgressView() }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -240,8 +257,7 @@ private enum LoadResult {
     case gcode(PrintGCodePreview, plates: [PrintThreeMF.PlateEntry])
     case resin(PrintCTBPreview)
     case redirect(Int)
-    case unreadablePlate([PrintThreeMF.PlateEntry])
-    case noPlates
+    case unreadable([PrintThreeMF.PlateEntry], String)
 }
 
 /// Holds only the active viewport and the camera at a presentation change.
