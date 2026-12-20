@@ -1084,6 +1084,21 @@ extension SQLiteRunStore: ResumeActivationRunStore {
         return committed?.incarnation
     }
 
+    /// A separate admission for one specific length stop. A normal retry
+    /// can never reopen a completed answer.
+    public func beginLengthContinuation(runID: UUID, conversationID: UUID,
+        terminalSequence: Int, expectedIncarnation: String?,
+        observedSettlementSequence: Int?, expectedStatusSequence: Int
+    ) async throws -> RunIncarnation? {
+        try await commitUserResume(
+            runID: runID, conversationID: conversationID, expectedState: "completed",
+            expectedIncarnation: expectedIncarnation,
+            observedSettlementSequence: observedSettlementSequence,
+            expectedStatusSequence: expectedStatusSequence,
+            allowLegacyBootstrap: expectedIncarnation == nil,
+            lengthStop: terminalSequence)?.incarnation
+    }
+
     /// ONE writer transaction shared by both public overloads. It commits the
     /// ORIGINAL `preparing` resume transition, appends/dates the `userResume`
     /// marker, and (when requested) re-proves the caller's source incarnation
@@ -1096,7 +1111,8 @@ extension SQLiteRunStore: ResumeActivationRunStore {
         expectedIncarnation: String?,
         observedSettlementSequence: Int?,
         expectedStatusSequence: Int? = nil,
-        allowLegacyBootstrap: Bool = false
+        allowLegacyBootstrap: Bool = false,
+        lengthStop: Int? = nil
     ) async throws -> (activationProof: String, incarnation: RunIncarnation)? {
         // The ORIGINAL retry-admissible vocabulary (the same states the
         // original `run.retry` guard admits): every active state plus the
@@ -1108,7 +1124,7 @@ extension SQLiteRunStore: ResumeActivationRunStore {
             "compacting", "paused", "interrupted", "verifying", "cancelling",
             "failed", "checkpointed",
         ]
-        guard admissible.contains(expectedState) else { return nil }
+        guard admissible.contains(expectedState) || (expectedState == "completed" && lengthStop != nil) else { return nil }
         return try await database.writer { db in
             // Read the exact row identity + state in the writer. The state
             // pre-check is the same CAS condition; a foreign/advanced row
@@ -1120,6 +1136,26 @@ extension SQLiteRunStore: ResumeActivationRunStore {
             else { return nil }
             let state: String = row["state"]
             guard state == expectedState else { return nil }
+            if let lengthStop {
+                guard let last = try String.fetchOne(db, sql: """
+                    SELECT id FROM runs WHERE conversation_id = ? ORDER BY started_at DESC, id LIMIT 1
+                    """, arguments: [conversationID.uuidString]), last == runID.uuidString,
+                    let terminal = try Row.fetchOne(db, sql: """
+                    SELECT sequence, payload_json FROM run_events WHERE run_id = ? AND kind = 'terminal'
+                    ORDER BY sequence DESC LIMIT 1
+                    """, arguments: [runID.uuidString]),
+                    (terminal["sequence"] as Int) == lengthStop,
+                    let payload = RunStopSettlementStoreCore.jsonObject(terminal["payload_json"]),
+                    let reason = payload["stopReason"] as? String,
+                    reason == "maxTokens" || reason == "length" else { return nil }
+                let later = try String.fetchCursor(db, sql: """
+                    SELECT payload_json FROM run_events WHERE run_id = ? AND kind = 'status' AND sequence > ?
+                    """, arguments: [runID.uuidString, lengthStop])
+                while let json = try later.next() {
+                    guard let value = RunStopSettlementStoreCore.jsonObject(json),
+                          value["state"] == nil else { return nil }
+                }
+            }
             if let expectedStatusSequence {
                 let latest = try Int.fetchOne(db, sql: """
                     SELECT COALESCE(MAX(sequence), 0) FROM run_events

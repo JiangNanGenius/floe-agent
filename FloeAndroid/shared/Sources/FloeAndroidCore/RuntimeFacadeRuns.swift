@@ -2735,6 +2735,9 @@ public actor FacadeRunDomain {
         // incarnation/epoch bound to that conversation.
         if let route = await TemporaryLiveRouting.route(
             epoch: epoch, conversationID: query.conversationID) {
+            guard !query.continueTruncatedAnswer else {
+                return RunDomainReply(.rejected(RunDomainError(.invalidState, .runNotRetryable)))
+            }
             return await retryTemporary(query: query, route: route,
                                         receipt: receipt, envelope: envelope)
         }
@@ -2811,9 +2814,10 @@ public actor FacadeRunDomain {
                                 error: RunDomainError(.persistenceUnavailable,
                                                       .storeReadFailed))
         }
-        guard Self.activeRunStates.contains(record.state)
+        guard query.continueTruncatedAnswer ? record.state == "completed" :
+                (Self.activeRunStates.contains(record.state)
                 || record.state == "failed" || record.state == "interrupted"
-                || record.state == "checkpointed" else {
+                || record.state == "checkpointed") else {
             // completed is FINAL; retrying success would fabricate a new
             // answer turn on a closed thread. checkpointed is the ORIGINAL
             // recoverable resume source (cancel/pause park), never final.
@@ -2892,7 +2896,7 @@ public actor FacadeRunDomain {
         // and the durable-history fallback resumes the SAME run. No blind
         // stale resume; the model never chooses a file path.
         let loaded = try? await components.checkpoints.load(runID: record.id)
-        let checkpoint: AgentCheckpoint?
+        var checkpoint: AgentCheckpoint?
         if let loaded, loaded.runID == record.id,
            loaded.conversationID == record.conversationID {
             checkpoint = loaded
@@ -2981,6 +2985,17 @@ public actor FacadeRunDomain {
                                 error: RunDomainError(.persistenceUnavailable,
                                                       .storeWriteFailed))
         }
+        var lengthStop: Int?
+        if query.continueTruncatedAnswer {
+            do {
+                let prepared = try await service.prepareTruncatedAnswerContinuation()
+                checkpoint = prepared.checkpoint
+                lengthStop = prepared.terminalSequence
+            } catch {
+                return refuseLaunch(runID: record.id,
+                                    error: RunDomainError(.invalidState, .runNotRetryable))
+            }
+        }
         // C0 FINAL re-proof immediately before the atomic commit: still the
         // EXACT admission owner, no Stop, and every fence admits. Anything
         // else refuses with provable no durable effect.
@@ -3003,21 +3018,34 @@ public actor FacadeRunDomain {
         // enters the ORIGINAL activation fold (insert marker -> compute
         // proof -> update that marker). A foreign/advanced row returns nil
         // and writes NOTHING; nothing is inferred from untrusted content, no
-        // synthetic user message is written and the completed run stays
-        // NONRESUMABLE (the state guard above still refuses it).
+        // synthetic user message is written. Only a verified length stop
+        // may reopen a completed run through its separate writer.
         let resumedIncarnation: RunIncarnation
         do {
             guard let resumable = durable.runs as? any ResumeActivationRunStore else {
                 throw RunDomainError(.capabilityNotUsable, .intelligenceStoreUnbound)
             }
-            guard let committed = try await resumable.beginVerifiedUserResume(
-                runID: record.id,
-                conversationID: record.conversationID,
-                expectedState: record.state,
-                expectedIncarnation: resumeSourceIncarnation,
-                observedSettlementSequence:
-                    retryIdentity.latestSettlementSequence,
-                expectedStatusSequence: retryIdentity.latestStatusSequence) else {
+            let candidate: RunIncarnation?
+            if let lengthStop {
+                guard let store = durable.runs as? SQLiteRunStore else {
+                    throw RunDomainError(.invalidState, .runNotRetryable)
+                }
+                candidate = try await store.beginLengthContinuation(
+                    runID: record.id, conversationID: record.conversationID,
+                    terminalSequence: lengthStop, expectedIncarnation: resumeSourceIncarnation,
+                    observedSettlementSequence: retryIdentity.latestSettlementSequence,
+                    expectedStatusSequence: retryIdentity.latestStatusSequence)
+            } else {
+                candidate = try await resumable.beginVerifiedUserResume(
+                    runID: record.id,
+                    conversationID: record.conversationID,
+                    expectedState: record.state,
+                    expectedIncarnation: resumeSourceIncarnation,
+                    observedSettlementSequence:
+                        retryIdentity.latestSettlementSequence,
+                    expectedStatusSequence: retryIdentity.latestStatusSequence)
+            }
+            guard let committed = candidate else {
                 throw RunDomainError(.staleRevision, .revisionMismatch)
             }
             resumedIncarnation = committed
@@ -3414,10 +3442,19 @@ public actor FacadeRunDomain {
                 }
             }
             do {
+                let current: PendingUserInput
+                if row.status == .steerPending {
+                    guard let restored = try await self.durable.runningInputs.input(id: row.id),
+                          restored.status == .queued, restored.content == row.content else {
+                        throw FloeError.validationFailed("Pending input changed")
+                    }
+                    current = restored
+                } else {
+                    current = row
+                }
                 try await self.durable.runningInputs.updateContent(
-                    id: row.id,
-                    content: scanned.sanitizedText
-                        .trimmingCharacters(in: .whitespacesAndNewlines))
+                    id: row.id, content: scanned.sanitizedText.trimmingCharacters(in: .whitespacesAndNewlines),
+                    expectedUpdatedAt: current.updatedAt)
                 return .success(())
             } catch {
                 return .failure(.inputNotQueued)
@@ -3851,10 +3888,19 @@ public actor FacadeRunDomain {
                     return RunDomainReply(.rejected(RunDomainError(
                         .invalidState, .payloadInvalid)))
                 }
+                let current: PendingUserInput
+                if row.status == .steerPending {
+                    guard let restored = try await bundle.runningInputs.input(id: row.id),
+                          restored.status == .queued, restored.content == row.content else {
+                        throw FloeError.validationFailed("Pending input changed")
+                    }
+                    current = restored
+                } else {
+                    current = row
+                }
                 try await bundle.runningInputs.updateContent(
-                    id: row.id,
-                    content: scanned.sanitizedText
-                        .trimmingCharacters(in: .whitespacesAndNewlines))
+                    id: row.id, content: scanned.sanitizedText.trimmingCharacters(in: .whitespacesAndNewlines),
+                    expectedUpdatedAt: current.updatedAt)
             } else {
                 try await bundle.runningInputs.cancel(id: row.id)
             }

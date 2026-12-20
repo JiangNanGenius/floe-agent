@@ -1070,6 +1070,9 @@ data class ModelOptionUi(
     /** Enabled + configured + actually usable (SKL-DISCOVER-USABLE rule for
      * capability chips elsewhere reuses the same availability enum). */
     val isUsable: Boolean,
+    /** Real `ModelLimits.contextTokens` from `config.models.list`; 0 = the
+     * saved profile did not report a positive window (ring stays hidden). */
+    val contextWindowTokens: Int = 0,
 )
 
 /** ⇄ AgentExecutionMode. */
@@ -1129,6 +1132,69 @@ data class UsageUi(
             return if (cacheable <= 0) null else read.toDouble() / cacheable.toDouble()
         }
 }
+
+/* --------------------------- composer balance ---------------------------- */
+
+/** Closed display kind of the trailing composer balance chip (⇄ iOS 436
+ * ComposerBalanceSummary). The App host resolves the real opt-in account;
+ * the feature module only formats localized copy and never reads keys. */
+enum class ComposerBalanceBadgeKind {
+    PLAIN,
+    HIDDEN,
+    AMOUNT,
+    PERCENT,
+    UNLIMITED,
+    TEXT,
+    CHECKING,
+    FAILED,
+    UNAVAILABLE,
+}
+
+data class ComposerBalanceBadgeUi(
+    val kind: ComposerBalanceBadgeKind,
+    /** Preformatted currency amount / percentage / account headline, or null. */
+    val value: String? = null,
+    /** True when the amount is the last successful read (prefixed "Last "). */
+    val prefixLast: Boolean = false,
+    val warning: Boolean = false,
+    val busy: Boolean = false,
+    /** True only when this provider has an enabled opt-in balance query. */
+    val enabled: Boolean = false,
+)
+
+data class ComposerBalanceItemUi(
+    val label: String,
+    val headline: String,
+    val fraction: Float?,
+    val isLow: Boolean,
+    val resetAtLabel: String?,
+)
+
+/** Inline details panel state for the trailing composer balance control. */
+data class ComposerBalanceDetailsUi(
+    val enabled: Boolean,
+    val busy: Boolean,
+    val cooldownSeconds: Int,
+    /** Closed problem token (`KEY`/`DENIED`/`FORMAT`/`NETWORK`/`LIMITED`). */
+    val problemRaw: String? = null,
+    val isLow: Boolean = false,
+    val isEmpty: Boolean = true,
+    val items: List<ComposerBalanceItemUi> = emptyList(),
+    val checkedAtLabel: String? = null,
+    val stale: Boolean = false,
+)
+
+data class ComposerBalanceUi(
+    val providerId: String,
+    val providerName: String,
+    val badge: ComposerBalanceBadgeUi,
+    val expanded: Boolean,
+    val details: ComposerBalanceDetailsUi,
+    val onToggle: () -> Unit,
+    val onRefresh: () -> Unit,
+    val onManage: () -> Unit,
+    val onCollapse: () -> Unit,
+)
 
 /* -------------------------------- run rows --------------------------------- */
 
@@ -1355,6 +1421,16 @@ data class ThreadUiState(
     val compactionStatus: String?,
     /** ⇄ canContinue inputs: durable state + live ownership. */
     val canContinue: Boolean,
+    /** ⇄ ThreadDetailViewModel.canContinueTruncatedAnswer: the newest round's
+     * own durable terminal event proves a provider output-length cut that no
+     * newer status event or live owner has resumed past. */
+    val canContinueTruncatedAnswer: Boolean = false,
+    /** Synchronous one-tap latch while a truncated-answer continuation is in
+     * flight; the composer draft and staged attachments stay untouched. */
+    val isContinuingAnswer: Boolean = false,
+    /** Device-local frequent & recent usable model IDs (⇄ ComposerModelUsage
+     * .shortcuts): up to 2 models picked more than once, then recent picks. */
+    val shortcutModelIds: List<String> = emptyList(),
     val continuationTitle: String?,
     val continuationDetail: String?,
     val hasEarlierMessages: Boolean,

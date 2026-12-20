@@ -481,6 +481,11 @@ class ConversationFlowHolder(
     /** ⇄ selectedModelID (the host projection remains the durable truth). */
     val selectedModelId: MutableState<String?> = mutableStateOf(null)
 
+    /** Synchronous one-tap latch for a truncated-answer continuation (⇄ iOS
+     * `isContinuing`). Never touches [draft] or [stagedAttachments]. */
+    val isContinuingAnswer = mutableStateOf(false)
+    private var continuingAnswerRunId: String? = null
+
     /**
      * The Home launchpad's EXPLICIT draft-task approval mode for the FIRST
      * fresh launch of this (brand-new) conversation only (⇄
@@ -822,6 +827,8 @@ class ConversationFlowHolder(
         selectedModelId.value = null
         selectedProjectId.value = null
         selectedRunId.value = null
+        isContinuingAnswer.value = false
+        continuingAnswerRunId = null
         expandedGroups.value = emptySet()
         expandedToolCards.value = emptySet()
         expandedApprovalEvidence.value = emptySet()
@@ -951,6 +958,16 @@ class ConversationFlowHolder(
         // leaves Plan for Agent; an explicit Plan choice at the same revision
         // survives refresh/reopen. Showing a plan executes nothing.
         applyContinuityMode(next)
+
+        // Release the truncated-answer latch once the host projection proves
+        // the run moved past the cut (or the selection/task changed).
+        continuingAnswerRunId?.let { pendingRun ->
+            val state = next.runs.firstOrNull { it.id == pendingRun }?.stateName
+            if (next.selectedRunId != pendingRun || state !in setOf("completed", "truncated")) {
+                continuingAnswerRunId = null
+                isContinuingAnswer.value = false
+            }
+        }
 
         // Approvals that left the projection were resolved/expired
         // host-side; their dispatch latches are released with the card.
@@ -1436,13 +1453,17 @@ class ConversationFlowHolder(
     }
 
     /** ⇄ retry(): resume the durable selected run without duplicating its
-     * user message; job-parked runs are never resumed by Continue. */
+     * user message; job-parked runs are never resumed by Continue. A proven
+     * provider-length-truncated final answer routes to [continueTruncatedAnswer]. */
     fun retry(): ConversationFlowResult = retry(null)
 
     fun retry(runId: String?): ConversationFlowResult {
         val state = snapshot.value ?: return rejected(ConversationRejectedReason.NO_SESSION)
         val targetRunId = runId ?: state.selectedRunId
             ?: return rejected(ConversationRejectedReason.RUN_NOT_CONTINUABLE)
+        if (targetRunId == state.selectedRunId && state.canContinueTruncatedAnswer) {
+            return continueTruncatedAnswer()
+        }
         // A still-pending required dependency owns the continuation. Once
         // every edge is durably terminal, an explicit Continue may reopen the
         // same run (the automatic callback is tried first).
@@ -1454,6 +1475,32 @@ class ConversationFlowHolder(
         val started = host.retryRun(session, targetRunId)
         return if (started) { actionError = null; ConversationFlowResult.Accepted }
         else rejected(ConversationRejectedReason.HOST_UNAVAILABLE)
+    }
+
+    /**
+     * ⇄ ThreadDetailViewModel.continueTruncatedAnswer(): one-tap continuation
+     * of a provider-length-truncated final answer inside the SAME durable run.
+     * Latches synchronously before dispatch so a double-tap cannot fork the
+     * cut; the composer draft and staged attachments are NEVER read, cleared
+     * or re-sent, and settled tool calls are never replayed.
+     */
+    @Synchronized fun continueTruncatedAnswer(): ConversationFlowResult {
+        if (retired) return rejected(ConversationRejectedReason.NO_SESSION)
+        val state = snapshot.value ?: return rejected(ConversationRejectedReason.NO_SESSION)
+        val runId = state.selectedRunId ?: return rejected(ConversationRejectedReason.RUN_NOT_CONTINUABLE)
+        if (!state.canContinueTruncatedAnswer || isContinuingAnswer.value) {
+            return rejected(ConversationRejectedReason.RUN_NOT_CONTINUABLE)
+        }
+        isContinuingAnswer.value = true
+        continuingAnswerRunId = runId
+        actionError = null
+        val started = host.continueTruncatedAnswer(session, runId)
+        if (!started) {
+            isContinuingAnswer.value = false
+            continuingAnswerRunId = null
+            return rejected(ConversationRejectedReason.HOST_UNAVAILABLE)
+        }
+        return ConversationFlowResult.Accepted
     }
 
     @Synchronized fun selectRun(runId: String) {
@@ -1536,7 +1583,7 @@ class ConversationFlowHolder(
         if (card.toolName == "device.act" &&
             (deviceApprovalStopFor(card) != null || host.deviceApprovalRevoked(card))) return
         if (retired || card.key in approvalDispatched || !card.identityVerified || card.scopeVerified ||
-            card.toolName !in setOf("workspace.createFile", "workspace.writeFile", "workspace.applyPatch", "workspace.appendFile", "workspace.replaceText", "workspace.createDirectory", "workspace.moveFile", "workspace.copyFile", "workspace.deleteFile", "workspace.publishOutput", "jobs.submit", "exec.shell", "device.act", "task.schedule", "browser.tab", "browser.click", "browser.type", "browser.scroll", "browser.clickPoint") ||
+            card.toolName !in setOf("workspace.createFile", "workspace.writeFile", "workspace.applyPatch", "workspace.appendFile", "workspace.replaceText", "workspace.createDirectory", "workspace.moveFile", "workspace.copyFile", "workspace.deleteFile", "workspace.publishOutput", "workspace.importOutput", "jobs.submit", "exec.shell", "device.act", "task.schedule", "browser.tab", "browser.click", "browser.type", "browser.scroll", "browser.clickPoint") ||
             state.selectedRunId != card.runId || (selectedRunId.value != null && selectedRunId.value != card.runId) ||
             state.pendingApprovals.none { it == card }) return
         if (card.toolName == "device.act" || card.toolName in setOf("browser.tab", "browser.click", "browser.type", "browser.scroll", "browser.clickPoint")) {
@@ -1987,7 +2034,7 @@ class ConversationFlowHolder(
             approvalChecks[card.key]?.invoke()
         } else if (approvalDispatchStates.value[card.key] != ApprovalDispatchState.PROCESSING &&
             approvalDispatchStates.value[card.key] != ApprovalDispatchState.CHECKING) {
-            if (!card.scopeVerified && card.toolName in setOf("workspace.createFile", "workspace.writeFile", "workspace.applyPatch", "workspace.appendFile", "workspace.replaceText", "workspace.createDirectory", "workspace.moveFile", "workspace.copyFile", "workspace.deleteFile", "workspace.publishOutput", "jobs.submit", "exec.shell", "device.act")) {
+            if (!card.scopeVerified && card.toolName in setOf("workspace.createFile", "workspace.writeFile", "workspace.applyPatch", "workspace.appendFile", "workspace.replaceText", "workspace.createDirectory", "workspace.moveFile", "workspace.copyFile", "workspace.deleteFile", "workspace.publishOutput", "workspace.importOutput", "jobs.submit", "exec.shell", "device.act")) {
                 privateApprovals.value = privateApprovals.value.filterValues { it.card != card }
                 refreshPrivateApproval(card.key)
             }
@@ -2106,27 +2153,59 @@ class ConversationFlowHolder(
 
     /** ⇄ editPendingInput: the trimmed content replaces the queued row —
      * but ONLY when the projected slot is a PROVEN complete body (or a
-     * published Ready read at the row's current CAS version). A blank or
-     * bounded-preview editor NEVER overwrites the unread original; the
-     * host additionally re-proves the CAS against a fresh snapshot before
-     * the envelope leaves the App. */
-    fun editPendingInput(inputId: String, content: String): ConversationFlowResult {
+     * published Ready read at the row's current CAS version) AND the row's
+     * version has NOT moved since [expectedVersion] was opened in the editor.
+     * A blank, bounded-preview or version-conflicted editor NEVER overwrites
+     * the durable original; on conflict the editor stays open with the user's
+     * text intact so it can be restored to the composer or reloaded. */
+    fun editPendingInput(
+        inputId: String,
+        content: String,
+        expectedVersion: String? = null,
+    ): ConversationFlowResult {
         val state = snapshot.value ?: return rejected(ConversationRejectedReason.NO_SESSION)
         val input = state.pendingInputs.firstOrNull { it.id == inputId }
             ?: return ConversationFlowResult.Stale
         val body = state.pendingInputBodies[inputId]
-        val provenComplete = input.bodyState == PendingInputBodyStateUi.COMPLETE &&
-            (input.inputVersion == null || body == null ||
-                (body is PendingInputBodyUi.Ready && body.inputVersion == input.inputVersion))
-        if (!provenComplete && body !is PendingInputBodyUi.Ready) {
+        if (PendingInputQueueLogic.hasVersionConflict(expectedVersion, input.inputVersion)) {
+            return rejected(ConversationRejectedReason.INPUT_INSUFFICIENT)
+        }
+        val bodyVersion = (body as? PendingInputBodyUi.Ready)?.inputVersion ?: input.inputVersion
+        val provenComplete = (input.bodyState == PendingInputBodyStateUi.COMPLETE || body is PendingInputBodyUi.Ready) &&
+            (bodyVersion == null || expectedVersion == null || bodyVersion == expectedVersion)
+        if (!PendingInputQueueLogic.canSaveEditedBody(
+                openedVersion = expectedVersion,
+                currentVersion = input.inputVersion,
+                bodyProven = provenComplete,
+                text = content,
+            )
+        ) {
             return rejected(ConversationRejectedReason.INPUT_INSUFFICIENT)
         }
         val trimmed = content.trim()
-        if (trimmed.isEmpty()) return rejected(ConversationRejectedReason.INPUT_INSUFFICIENT)
         return if (host.editPendingInput(session, inputId, trimmed)) {
             editingPendingInputId.value = null
             ConversationFlowResult.Accepted
         } else rejected(ConversationRejectedReason.HOST_UNAVAILABLE)
+    }
+
+    /** Explicit user choice on a conflicted editor: discard the local edit
+     * and re-read the CURRENT durable row version through the bounded detail
+     * lane (never an automatic clobber of typed text). */
+    fun reloadPendingInputBody(inputId: String): Boolean {
+        if (retired) return false
+        val input = snapshot.value?.pendingInputs?.firstOrNull { it.id == inputId } ?: return false
+        if (input.status != PendingInputStatusUi.QUEUED) return false
+        return host.requestPendingInputBody(session, inputId)
+    }
+
+    /** Explicit conflict/failure recovery (⇄ PendingInputEditor "Restore to
+     * composer"): moves the user's edited text into THIS composer's draft and
+     * closes the sheet without touching the durable queue row. */
+    fun restorePendingInputToComposer(text: String) {
+        if (retired || text.isBlank()) return
+        onDraftChange(TextFieldValue(text))
+        editingPendingInputId.value = null
     }
 
     fun removePendingInput(inputId: String): ConversationFlowResult {

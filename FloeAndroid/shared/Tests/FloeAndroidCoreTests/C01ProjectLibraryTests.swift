@@ -711,3 +711,59 @@ final class C01ProjectLibraryTests: XCTestCase {
         }
     }
 }
+
+extension C01ProjectLibraryTests {
+    func testQueueEditUsesExactWireRevisionAcrossReopen() async throws {
+        try await withFixture { fixture in
+            let id = UUID()
+            try await fixture.cluster.conversationStore.saveConversation(ConversationRecord(
+                id: id, title: "Queued revision", createdAt: Date(), updatedAt: Date(), purpose: .ordinary))
+            let store = SQLiteRunningInputStore(database: fixture.database)
+            let pending = try await store.enqueue(PendingUserInput(conversationID: id, content: "original"))
+            let row = try await store.input(id: pending.id)
+            let version = RunWireRevision.inputVersion(updatedAt: try XCTUnwrap(row).updatedAt)
+            try await store.updateContent(id: pending.id, content: "first", expectedVersion: version)
+            let reopened = SQLiteRunningInputStore(database: fixture.database)
+            do {
+                try await reopened.updateContent(id: pending.id, content: "stale", expectedVersion: version)
+                XCTFail("An older composer must not overwrite newer input")
+            } catch FloeError.validationFailed { }
+            let retained = try await reopened.input(id: pending.id)
+            XCTAssertEqual(retained?.content, "first")
+            XCTAssertNotEqual(RunWireRevision.inputVersion(updatedAt: try XCTUnwrap(retained).updatedAt), version)
+        }
+    }
+}
+
+extension C01ProjectLibraryTests {
+    func testLengthStopAdmissionChecksTerminalAndRefusesDuplicateResume() async throws {
+        try await withFixture { fixture in
+            let id = UUID()
+            try await fixture.cluster.conversationStore.saveConversation(ConversationRecord(
+                id: id, title: "Length stop", createdAt: Date(), updatedAt: Date(), purpose: .ordinary))
+            let store = SQLiteRunStore(database: fixture.database)
+            let run = UUID()
+            try await store.saveRun(RunRecord(id: run, conversationID: id, state: "completed",
+                goal: "answer", startedAt: Date(), endedAt: Date()))
+            let normal = try await store.appendEvent(runID: run, kind: .terminal, payloadJSON: #"{"stopReason":"endTurn"}"#)
+            func attempt(_ seq: Int) async throws -> RunIncarnation? {
+                try await store.beginLengthContinuation(runID: run, conversationID: id,
+                    terminalSequence: seq, expectedIncarnation: nil,
+                    observedSettlementSequence: nil, expectedStatusSequence: 0)
+            }
+            let invalid = try await attempt(normal.sequence)
+            XCTAssertNil(invalid)
+            let cut = try await store.appendEvent(runID: run, kind: .terminal, payloadJSON: #"{"stopReason":"maxTokens"}"#)
+            let ordinary = try await store.beginVerifiedUserResume(runID: run, conversationID: id,
+                expectedState: "completed", expectedIncarnation: nil, observedSettlementSequence: nil,
+                expectedStatusSequence: 0)
+            XCTAssertNil(ordinary)
+            let stale = try await attempt(normal.sequence)
+            XCTAssertNil(stale)
+            let accepted = try await attempt(cut.sequence)
+            XCTAssertNotNil(accepted)
+            let duplicate = try await attempt(cut.sequence)
+            XCTAssertNil(duplicate)
+        }
+    }
+}

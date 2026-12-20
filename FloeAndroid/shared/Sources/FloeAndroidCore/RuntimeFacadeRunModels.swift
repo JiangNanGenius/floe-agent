@@ -875,7 +875,8 @@ public struct RunRetryQuery: Sendable, Equatable {
     public var runID: UUID
     public var expectedState: String
 
-    public static let allowedKeys: Set<String> = ["expectedState"]
+    public var continueTruncatedAnswer: Bool = false
+    public static let allowedKeys: Set<String> = ["expectedState", "continueTruncatedAnswer"]
 
     public init(conversationID: UUID, runID: UUID, expectedState: String) {
         self.conversationID = conversationID
@@ -887,8 +888,10 @@ public struct RunRetryQuery: Sendable, Equatable {
         -> RunRetryQuery {
         let object = try RunPayloadReader.Object(
             payload ?? .object([:]), allowed: allowedKeys)
-        return RunRetryQuery(conversationID: owner.taskID, runID: owner.runID,
-                             expectedState: try object.string("expectedState", maxBytes: 48))
+        var query = RunRetryQuery(conversationID: owner.taskID, runID: owner.runID,
+                                  expectedState: try object.string("expectedState", maxBytes: 48))
+        query.continueTruncatedAnswer = try object.optionalBool("continueTruncatedAnswer") ?? false
+        return query
     }
 }
 

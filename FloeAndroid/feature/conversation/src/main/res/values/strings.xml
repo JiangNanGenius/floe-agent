@@ -41,6 +41,10 @@
     <string name="role_user">You</string>
     <string name="role_assistant">Assistant</string>
     <string name="continuation_default">This task can continue from its last safe checkpoint.</string>
+    <string name="action_continue_answer">Continue answer</string>
+    <string name="continuation_answer_truncated_title">Answer reached the length limit</string>
+    <string name="continuation_answer_truncated_detail">Continue from where the answer stopped, keeping the existing context.</string>
+    <string name="run_notice_output_truncated">The answer reached the output length limit and was cut off.</string>
     <string name="continuation_read_issue">An additional error is available in details.</string>
     <string name="continuation_details">Details</string>
     <string name="continuation_hide_details">Hide details</string>
@@ -166,6 +170,7 @@
     <string name="approval_source_file">Source path within workspace</string>
     <string name="approval_source_patch">Source: submitted patch; its contents are not shown here.</string>
     <string name="approval_source_inline">Source: submitted text; its contents are not shown here.</string>
+    <string name="approval_source_saved_output">Source: verified task output; the original output is preserved.</string>
     <string name="approval_source_sha">The source must match the supplied SHA-256.</string>
     <string name="approval_workspace_scope_note">Paths are within this task’s workspace and remain subject to its existing permissions.</string>
     <string name="approval_processing">Processing your decision…</string>
@@ -221,6 +226,27 @@
     <string name="send_steer_hint">Steer the current run</string>
     <string name="send_method_while_running">How to send while running</string>
     <string name="model_persist_failed">Model “%1$s” is selected, but the default could not be saved.</string>
+    <string name="composer_model_shortcuts">Frequent &amp; recent</string>
+    <string name="composer_balance">Balance</string>
+    <string name="composer_balance_cd">Balances &amp; limits · %1$s</string>
+    <string name="composer_balance_unlimited">No limit</string>
+    <string name="composer_balance_checking">Checking…</string>
+    <string name="composer_balance_failed">Check failed</string>
+    <string name="composer_balance_last_prefix">Last </string>
+    <string name="composer_balance_refresh">Refresh balance</string>
+    <string name="composer_balance_manage">Manage</string>
+    <string name="composer_balance_configure">Configure</string>
+    <string name="composer_balance_collapse">Collapse</string>
+    <string name="composer_balance_low_warning">Balance low. Switch accounts in the model menu.</string>
+    <string name="composer_balance_resets">Resets %1$s</string>
+    <string name="composer_balance_updated">Updated %1$s</string>
+    <string name="composer_balance_last_success">Last success %1$s</string>
+    <string name="composer_balance_opt_in_hint">Balance checks are off for this provider. Open Manage to choose a query method using its saved key.</string>
+    <string name="composer_balance_problem_key">Check your saved key</string>
+    <string name="composer_balance_problem_denied">Access denied. Check your key and permissions.</string>
+    <string name="composer_balance_problem_format">Could not read the balance. Check the query method.</string>
+    <string name="composer_balance_problem_network">Could not connect. Try again later.</string>
+    <string name="composer_balance_problem_limited">Rate limited. Try again later.</string>
 
     <!-- pending input queue -->
     <string name="queue_title">Message queue</string>
@@ -240,6 +266,9 @@
     <string name="queue_status_waiting_insert">Waiting for a safe insertion point</string>
     <string name="queue_status_sent">Sent</string>
     <string name="queue_status_cancelled">Cancelled</string>
+    <string name="queue_edit_conflict">This queued message was updated. Your edits are kept — restore them to the composer or discard them and load the latest version.</string>
+    <string name="queue_edit_restore_composer">Restore to composer</string>
+    <string name="queue_edit_reload_latest">Discard edits &amp; load latest</string>
 
     <!-- checklist / plan / goal -->
     <string name="checklist_current_step">Current: %1$s</string>
@@ -525,6 +554,7 @@
     <string name="approval_workspace_copy">Copy a file or directory</string>
     <string name="approval_workspace_delete">Delete a file or directory</string>
     <string name="approval_workspace_publish">Save a copy as a task result</string>
+    <string name="approval_workspace_import">Copy a task output to the workspace</string>
     <string name="approval_workspace_output_name">Result name %1$s</string>
     <string name="approval_service_start">Start a local Linux service</string>
     <string name="approval_service_details">%1$s · Folder %2$s · Local port %3$d</string>

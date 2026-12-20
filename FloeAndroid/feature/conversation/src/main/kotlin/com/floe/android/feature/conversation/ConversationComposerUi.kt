@@ -50,9 +50,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -85,6 +87,14 @@ import com.floe.android.design.FloeIcons
 import com.floe.android.design.FloeLayout
 import com.floe.android.design.FloeText
 import com.floe.android.design.IconGlyph
+
+/**
+ * App-supplied trailing composer balance slot (⇄ iOS 436 ComposerBalanceButton
+ * + ComposerBalanceDetails). The App host resolves the REAL opt-in provider
+ * account, refresh throttle and credentials; this module renders display facts
+ * only. Null in fixtures/previews hides the trailing chip honestly.
+ */
+val LocalComposerBalance = staticCompositionLocalOf<(@Composable (String) -> ComposerBalanceUi?)?> { null }
 
 /* --------------------------------- the section -------------------------------- */
 
@@ -146,6 +156,15 @@ fun ConversationComposerSection(
         )
     }
 
+    // ⇄ ThreadComposerView.balanceProvider: ordinary tasks only, bound to the
+    // ACTUAL selected model's owning provider. Switching provider/session
+    // re-keys the slot so the previous account's balance never leaks across.
+    val balanceProviderId = state.models.firstOrNull { it.modelId == holder.selectedModelId.value }
+        ?.providerId?.takeIf { !state.isTemporary }
+    val composerBalance = balanceProviderId?.let { id ->
+        LocalComposerBalance.current?.invoke(id)
+    }
+
     Column(modifier = modifier.fillMaxWidth()) {
         if (state.pendingInputs.isNotEmpty()) {
             PendingInputQueueSection(holder)
@@ -172,6 +191,9 @@ fun ConversationComposerSection(
         }
         if (!state.isTemporary && holder.stagedAttachments.value.isNotEmpty()) {
             StagedAttachmentTray(holder)
+        }
+        if (composerBalance?.expanded == true) {
+            ComposerBalanceDetailsCard(composerBalance)
         }
         FloeComposer(
             value = holder.draft.value,
@@ -204,7 +226,10 @@ fun ConversationComposerSection(
             } else {
                 null
             },
-            chips = { ConversationContextChips(holder, state, offerFullEditor, onOpenExecutionTarget) },
+            chips = {
+                ConversationContextChips(
+                    holder, state, offerFullEditor, onOpenExecutionTarget, composerBalance)
+            },
         )
     }
 }
@@ -299,6 +324,7 @@ private fun RowScope.ConversationContextChips(
     state: ThreadUiState,
     offerFullEditor: Boolean,
     onOpenExecutionTarget: (() -> Unit)?,
+    composerBalance: ComposerBalanceUi?,
 ) {
     // ⇄ composer.expand entry: appears only while the draft no longer fits
     // the inline field's line cap (the iOS isInlineFieldOverflowing rule).
@@ -331,6 +357,33 @@ private fun RowScope.ConversationContextChips(
             description = stringResource(R.string.composer_model),
         )
         FloeChipMenu(expanded = modelMenuExpanded, onDismiss = { modelMenuExpanded = false }) {
+            // ⇄ ThreadComposerModelMenu (iOS 436): "Frequent & recent" section
+            // of up to 4 usable models from the device-local selection history,
+            // above the full provider-grouped catalog.
+            val shortcuts = state.shortcutModelIds.mapNotNull { id ->
+                state.models.firstOrNull { it.modelId == id && it.isUsable }
+            }
+            if (shortcuts.isNotEmpty()) {
+                FloeText(
+                    text = stringResource(R.string.composer_model_shortcuts),
+                    style = Floe.typography.metadata,
+                    color = Floe.colors.secondaryLabel,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                )
+                shortcuts.forEach { model ->
+                    CupertinoMenuEntry(
+                        title = listOfNotNull(
+                            "${model.providerName} · ${model.displayName}",
+                            com.floe.android.design.LocalProviderBalances.current?.summary?.invoke(model.providerId),
+                        ).joinToString(" · "),
+                        selected = model.modelId == holder.selectedModelId.value,
+                        onClick = {
+                            modelMenuExpanded = false
+                            holder.selectModel(model.modelId)
+                        },
+                    )
+                }
+            }
             state.models.groupBy { it.providerName }.toSortedMap().forEach { (provider, models) ->
                 models.filter { it.isUsable }.forEach { model ->
                     CupertinoMenuEntry(
@@ -479,7 +532,186 @@ private fun RowScope.ConversationContextChips(
             description = chip.label,
         )
     }
+
+    // ⇄ ComposerBalanceButton (iOS 436): ALWAYS the LAST chip in the
+    // composer's horizontal scroll, so amount/refresh changes never shift the
+    // model, mode, workspace or permission chips. Keyed by provider identity
+    // so switching accounts never renders the previous account's amount.
+    if (composerBalance != null) {
+        key(composerBalance.providerId) {
+            ComposerBalanceChip(composerBalance)
+        }
+    }
 }
+
+@Composable
+private fun RowScope.ComposerBalanceChip(balance: ComposerBalanceUi) {
+    val badge = balance.badge
+    val text = when (badge.kind) {
+        ComposerBalanceBadgeKind.HIDDEN -> "••••"
+        ComposerBalanceBadgeKind.UNLIMITED -> stringResource(R.string.composer_balance_unlimited)
+        ComposerBalanceBadgeKind.CHECKING -> stringResource(R.string.composer_balance_checking)
+        ComposerBalanceBadgeKind.FAILED -> stringResource(R.string.composer_balance_failed)
+        ComposerBalanceBadgeKind.PLAIN, ComposerBalanceBadgeKind.UNAVAILABLE ->
+            stringResource(R.string.composer_balance)
+        ComposerBalanceBadgeKind.AMOUNT, ComposerBalanceBadgeKind.PERCENT,
+        ComposerBalanceBadgeKind.TEXT -> buildString {
+            if (badge.prefixLast) append(stringResource(R.string.composer_balance_last_prefix))
+            append(badge.value.orEmpty())
+        }
+    }
+    FloeComposerChip(
+        icon = when {
+            badge.warning -> FloeIcons.WarningTriangle
+            badge.prefixLast -> FloeIcons.Clock
+            else -> FloeIcons.Gauge
+        },
+        text = text,
+        onClick = balance.onToggle,
+        tone = if (badge.warning) FloeChipTone.PENDING else FloeChipTone.SECONDARY,
+        description = stringResource(R.string.composer_balance_cd, balance.providerName) +
+            " · " + text + (if (badge.busy) " · " + stringResource(R.string.composer_balance_checking) else ""),
+    )
+}
+
+/** ⇄ ComposerBalanceDetails (iOS 436): inline breakdown + manual refresh above
+ * the input row; never opens a second editor and never exposes credentials. */
+@Composable
+private fun ComposerBalanceDetailsCard(balance: ComposerBalanceUi) {
+    val colors = Floe.colors
+    val details = balance.details
+    val shape = RoundedCornerShape(12.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .clip(shape)
+            .background(colors.groupedSurface)
+            .border(0.5.dp, colors.chromeHairline, shape)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            FloeText(
+                text = balance.providerName,
+                style = Floe.typography.bodyEmphasized,
+                color = colors.label,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (details.enabled) {
+                val refreshDescription = stringResource(R.string.composer_balance_refresh)
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = FloeLayout.MinimumTarget)
+                        .widthIn(min = FloeLayout.MinimumTarget)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(enabled = !details.busy && details.cooldownSeconds == 0, onClick = balance.onRefresh)
+                        .semantics { contentDescription = refreshDescription },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (details.busy) {
+                        FloeActivityIndicator(modifier = Modifier.size(16.dp))
+                    } else if (details.cooldownSeconds > 0) {
+                        FloeText("${details.cooldownSeconds}s", style = Floe.typography.metadata, color = colors.secondaryLabel)
+                    } else {
+                        IconGlyph(FloeIcons.Refresh, colors.accent, 16.dp)
+                    }
+                }
+            }
+            val manageLabel = stringResource(
+                if (details.enabled) R.string.composer_balance_manage else R.string.composer_balance_configure)
+            Box(
+                modifier = Modifier
+                    .heightIn(min = FloeLayout.MinimumTarget)
+                    .clickable(onClick = balance.onManage)
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) { FloeText(manageLabel, style = Floe.typography.metadata, color = colors.accent) }
+            val collapseLabel = stringResource(R.string.composer_balance_collapse)
+            Box(
+                modifier = Modifier
+                    .size(FloeLayout.MinimumTarget)
+                    .clickable(onClick = balance.onCollapse)
+                    .semantics { contentDescription = collapseLabel },
+                contentAlignment = Alignment.Center,
+            ) { IconGlyph(FloeIcons.Xmark, colors.secondaryLabel, 15.dp) }
+        }
+        if (details.enabled) {
+            details.problemRaw?.let { problem ->
+                FloeText(
+                    text = balanceProblemText(problem),
+                    style = Floe.typography.metadata,
+                    color = colors.pending,
+                )
+            }
+            if (details.isLow) {
+                FloeText(
+                    text = stringResource(R.string.composer_balance_low_warning),
+                    style = Floe.typography.metadata,
+                    color = colors.pending,
+                )
+            }
+            if (details.isEmpty && details.problemRaw == null) {
+                FloeText(
+                    text = stringResource(R.string.composer_balance_checking),
+                    style = Floe.typography.metadata,
+                    color = colors.secondaryLabel,
+                )
+            }
+            details.items.forEach { item ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    FloeText(
+                        text = item.label,
+                        style = Floe.typography.metadata,
+                        color = colors.secondaryLabel,
+                        modifier = Modifier.weight(1f),
+                    )
+                    FloeText(
+                        text = item.headline.ifEmpty { stringResource(R.string.composer_balance_unlimited) },
+                        style = Floe.typography.metadata,
+                        color = if (item.isLow) colors.pending else colors.label,
+                    )
+                }
+                item.resetAtLabel?.let { reset ->
+                    FloeText(
+                        text = stringResource(R.string.composer_balance_resets, reset),
+                        style = Floe.typography.evidence,
+                        color = colors.tertiaryLabel,
+                    )
+                }
+            }
+            details.checkedAtLabel?.let { checked ->
+                FloeText(
+                    text = stringResource(
+                        if (details.stale) R.string.composer_balance_last_success else R.string.composer_balance_updated,
+                        checked,
+                    ),
+                    style = Floe.typography.evidence,
+                    color = colors.tertiaryLabel,
+                )
+            }
+        } else {
+            FloeText(
+                text = stringResource(R.string.composer_balance_opt_in_hint),
+                style = Floe.typography.metadata,
+                color = colors.secondaryLabel,
+            )
+        }
+    }
+}
+
+@Composable
+private fun balanceProblemText(problemRaw: String): String = stringResource(
+    when (problemRaw) {
+        "KEY" -> R.string.composer_balance_problem_key
+        "DENIED" -> R.string.composer_balance_problem_denied
+        "FORMAT" -> R.string.composer_balance_problem_format
+        "LIMITED" -> R.string.composer_balance_problem_limited
+        else -> R.string.composer_balance_problem_network
+    },
+)
 
 fun chatReasoningLabel(preference: ChatReasoningUi): Int = when (preference) {
     ChatReasoningUi.FAST -> R.string.composer_chat_reasoning_fast

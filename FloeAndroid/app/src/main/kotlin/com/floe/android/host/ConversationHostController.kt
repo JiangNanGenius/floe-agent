@@ -670,6 +670,16 @@ class ConversationHostController internal constructor(
             .also { continuityPreferenceStore = it }
     }
 
+    /** Device-local ordered composer model usage history (⇄ ComposerModelUsage). */
+    @Volatile private var modelUsagePrefs: android.content.SharedPreferences? = null
+    private fun modelUsagePreferences(): android.content.SharedPreferences? {
+        modelUsagePrefs?.let { return it }
+        val context = host.appContextOrNull ?: return null
+        return context.getSharedPreferences(
+            ComposerModelUsage.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+            .also { modelUsagePrefs = it }
+    }
+
     /**
      * Root/workspace surface owner: Home draft attachments (client-ram
      * ownership through the FIRST launch — no durable row exists before
@@ -833,6 +843,7 @@ class ConversationHostController internal constructor(
          * counts, so the provider surface joins on this explicit signal.
          */
         val cacheGeneration: Long = 0,
+        val shortcutModelIds: List<String> = emptyList(),
     )
 
     /**
@@ -1097,6 +1108,7 @@ class ConversationHostController internal constructor(
                 providerName = provider.displayName,
                 isUsable = provider.enabled &&
                     provider.credentialState == ProviderCredentialStateUi.CONFIGURED,
+                contextWindowTokens = row.contextTokens,
             )
         }
         // iOS default-selection semantics: the saved default agent model (when
@@ -1109,6 +1121,10 @@ class ConversationHostController internal constructor(
             preferred + options.filterNot { it.modelId.uppercase() == defaultKey }
         }
         val usable = ordered.any { it.isUsable }
+        val shortcutIds = ComposerModelUsage.shortcuts(
+            eligible = ordered.filter { it.isUsable }.map { it.modelId }.toSet(),
+            prefs = modelUsagePreferences(),
+        )
         val projection = ModelProjection(
             models = ordered,
             // Honest "configure a provider": a completed read attempt proves
@@ -1117,11 +1133,15 @@ class ConversationHostController internal constructor(
             needsProvider = modelsReadAttempted && !usable,
             loaded = modelsReadOnce,
             cacheGeneration = modelCacheGeneration,
+            shortcutModelIds = shortcutIds,
         )
         modelProjection.value = projection
         // Republish every live thread so its composer sees the real options.
         for (entry in holders.values) {
-            entry.builder.applyModels(projection.models, projection.needsProvider)
+            entry.builder.applyModels(projection.models, projection.needsProvider, shortcutIds)
+            if (entry.builder.draftModelId == null) {
+                entry.builder.draftModelId = defaultAgentModelId
+            }
             entry.holder.applyHostSnapshot(entry.builder.build())
         }
     }
@@ -1218,7 +1238,8 @@ class ConversationHostController internal constructor(
         ).also {
             it.session = holder.session
             val projection = currentModels()
-            it.applyModels(projection.models, projection.needsProvider)
+            it.applyModels(projection.models, projection.needsProvider, projection.shortcutModelIds)
+            it.draftModelId = defaultAgentModelId
             // A RAM-only temporary session is a REAL conversation identity:
             // its builder must carry the exact hosted incarnation from the
             // first frame so the composer ceiling, Keep and End all observe
@@ -3111,6 +3132,7 @@ class ConversationHostController internal constructor(
             }
             launchOutcomeListeners.remove(correlation.launchGeneration)?.invoke(true, null)
             entry.builder.applyPrepared(prepared)
+            request.modelId?.let { entry.builder.noteRunModel(prepared.runID, it) }
             entry.holder.applyLaunchPrepared(correlation)
             clearDraftAfterSend(
                 ConversationSessionToken(request.conversationId, request.sessionEpoch),
@@ -4816,6 +4838,74 @@ class ConversationHostController internal constructor(
         return generation
     }
 
+    /**
+     * ⇄ iPadOS 436 `ConversationCenter.continueTruncatedAnswer(runID:)`.
+     * Continues a provider-length-truncated final answer inside the SAME
+     * durable run: no new user turn, no draft/attachment mutation, no settled
+     * tool replay. Admission is latched synchronously on the builder, CAS-bound
+     * to `run.<runID>/completed`, and NEVER blind-retried on rejection — a
+     * newer round/status event or live owner wins and the surface re-reads.
+     *
+     * Native host seam: `run.retry` carries `continueTruncatedAnswer: true`
+     * alongside `expectedState: "completed"` (see the returned handoff
+     * signature for `RunRetryQuery` / `RuntimeFacadeRuns.retry`).
+     */
+    override fun continueTruncatedAnswer(session: ConversationSessionToken, runId: String): Boolean {
+        if (!admitted()) return false
+        val entry = holders[session.conversationId] ?: return false
+        if (!ownCurrentEntry(entry, session.conversationId, session.sessionEpoch)) return false
+        if (!entry.builder.isTruncatedAnswerContinuable(runId)) return false
+        val rootEpoch = host.nativeRootEpoch() ?: return false
+        entry.builder.continuingAnswerRunId = runId
+        entry.holder.applyHostSnapshot(entry.builder.build())
+        fun stillOwns(): Boolean = host.nativeRootEpoch() == rootEpoch &&
+            ownCurrentEntry(entry, session.conversationId, session.sessionEpoch)
+        fun releaseLatch() {
+            if (entry.builder.continuingAnswerRunId == runId) {
+                entry.builder.continuingAnswerRunId = null
+                if (stillOwns()) {
+                    entry.holder.applyHostSnapshot(entry.builder.build())
+                }
+            }
+        }
+        dispatchRunStateControl(
+            entry = entry,
+            runID = runId,
+            command = "run.retry",
+            correlationPrefix = "rcontinue",
+            payloadFor = { state ->
+                JsonObject(
+                    mapOf(
+                        "expectedState" to JsonPrimitive(state),
+                        "continueTruncatedAnswer" to JsonPrimitive(true),
+                    ),
+                )
+            },
+            retryOnRejected = false,
+            mayDispatch = { stillOwns() && entry.builder.continuingAnswerRunId == runId },
+            onDefinitelyNotAdmitted = {
+                releaseLatch()
+                if (stillOwns()) surfaceError(entry, "answer_continuation_stale")
+            },
+            onUnconfirmed = { releaseLatch() },
+            onCompleted = {
+                if (!stillOwns()) return@dispatchRunStateControl
+                releaseLatch()
+                entry.builder.draftModelId?.let { entry.builder.noteRunModel(runId, it) }
+                val generation = rearmRunStreamAfterRetry(entry, runId)
+                eventPumps.remove(runId)?.close()
+                refreshRunSnapshot(entry, runId, streamGeneration = generation) {
+                    if (stillOwns() && currentRunStreamGeneration(session.conversationId, runId) == generation) {
+                        val after = runDurableWatermarks[streamKey(session.conversationId, runId)] ?: 0L
+                        openRunEventStream(
+                            entry.holder.session, entry, runId, generation, afterSequence = after)
+                    }
+                }
+            },
+        )
+        return true
+    }
+
     override fun promotePendingInput(
         session: ConversationSessionToken,
         inputId: String,
@@ -6171,7 +6261,7 @@ class ConversationHostController internal constructor(
                     ConversationWire.preparedFromEffect(frame.detail)?.let { prepared ->
                         if (acceptedRunID.compareAndSet(null, prepared.runID)) {
                             admitForegroundLaunch(foregroundLaunch, session.conversationId, prepared.runID)
-                            applyPlanAcceptPrepared(entry, prepared)
+                            applyPlanAcceptPrepared(entry, prepared, modelId)
                         }
                     }
                 }
@@ -6196,6 +6286,7 @@ class ConversationHostController internal constructor(
                                 resourceID = ConversationWire.runResourceID(runID),
                                 version = "",
                             ),
+                            modelId,
                         )
                     }
                     settlePlanAccept(
@@ -6390,8 +6481,10 @@ class ConversationHostController internal constructor(
     private fun applyPlanAcceptPrepared(
         entry: ConversationFlowHolderEntry,
         prepared: ConversationWire.Prepared,
+        modelId: String? = null,
     ) {
         entry.builder.applyPrepared(prepared)
+        modelId?.let { entry.builder.noteRunModel(prepared.runID, it) }
         entry.holder.applyHostSnapshot(entry.builder.build())
         openRunEventStream(entry.holder.session, entry, prepared.runID)
         refreshHistorySoon()
@@ -6812,6 +6905,7 @@ class ConversationHostController internal constructor(
      */
     fun selectDefaultModel(modelId: String): Boolean {
         if (!host.readiness.value.providerConfigurationAdmitted) return false
+        ComposerModelUsage.record(modelId, modelUsagePreferences())
         persistDefaultAgentModel(modelId, onSaved = { publishModelProjection() }, onError = { })
         return true
     }
@@ -6891,6 +6985,22 @@ class ConversationHostController internal constructor(
     override fun selectModel(session: ConversationSessionToken, modelId: String): Boolean {
         if (!host.readiness.value.providerConfigurationAdmitted) return false
         val entry = holders[session.conversationId]
+        // ⇄ iOS applyModelSelection: only an ordinary (non-temporary) explicit
+        // selection enters the device-local frequent/recent model history.
+        if (entry?.isTemporary == false) {
+            ComposerModelUsage.record(modelId, modelUsagePreferences())
+        }
+        entry?.builder?.draftModelId = modelId
+        entry?.let {
+            it.builder.applyModels(
+                currentModels().models, currentModels().needsProvider,
+                ComposerModelUsage.shortcuts(
+                    currentModels().models.filter { m -> m.isUsable }.map { m -> m.modelId }.toSet(),
+                    modelUsagePreferences(),
+                ),
+            )
+            it.holder.applyHostSnapshot(it.builder.build())
+        }
         persistDefaultAgentModel(
             modelId = modelId,
             onSaved = {

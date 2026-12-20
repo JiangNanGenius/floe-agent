@@ -99,6 +99,7 @@ import com.floe.android.host.spacefiles.SpaceFilesUiState
 import com.floe.android.host.spacefiles.SpaceRootAccess
 import com.floe.android.host.spacefiles.SpaceRootBrowse
 import com.floe.android.host.spacefiles.SpaceRootUi
+import com.floe.android.safgateway.SafDocumentRef
 import com.floe.android.safgateway.SafPickerIntents
 import com.floe.android.safgateway.SafUriRef
 import java.io.File
@@ -259,13 +260,30 @@ internal fun SpaceFilesDestination(onClose: () -> Unit) {
     var removeRootTarget by remember { mutableStateOf<SpaceRootUi?>(null) }
     var rootsSheet by remember { mutableStateOf(false) }
     var moveConfirm by remember { mutableStateOf(false) }
+    var deliveriesVisible by rememberSaveable { mutableStateOf(false) }
+    var deliveryInitialDoc by remember { mutableStateOf<SafDocumentRef?>(null) }
 
     ImeFirstBackHandler {
         when {
+            deliveriesVisible -> {
+                deliveriesVisible = false
+                deliveryInitialDoc = null
+            }
             state.preview != null -> controller.dismissPreview()
             state.browse?.canGoUp == true -> controller.goUp()
             else -> onClose()
         }
+    }
+
+    if (deliveriesVisible) {
+        StudioDeliverySheet(
+            onClose = {
+                deliveriesVisible = false
+                deliveryInitialDoc = null
+            },
+            initialDocument = deliveryInitialDoc,
+        )
+        return
     }
 
     BoxWithConstraints(
@@ -285,6 +303,10 @@ internal fun SpaceFilesDestination(onClose: () -> Unit) {
                     controller.requestAddFolder()
                 },
                 onManageRoots = { rootsSheet = true },
+                onOpenDeliveries = {
+                    deliveryInitialDoc = null
+                    deliveriesVisible = true
+                },
             )
             FloeDivider()
             SpaceFilesEditSessionsSection(
@@ -380,6 +402,11 @@ internal fun SpaceFilesDestination(onClose: () -> Unit) {
         onCopy = { selectedEntry = null; controller.beginCopy(it) },
         onMove = { selectedEntry = null; controller.beginMove(it) },
         onDelete = { selectedEntry = null; deleteTarget = it },
+        onOpenInDeliveries = { entry ->
+            selectedEntry = null
+            deliveryInitialDoc = entry.ref
+            deliveriesVisible = true
+        },
     )
 
     SpaceFilesNameSheet(
@@ -524,6 +551,7 @@ private fun SpaceFilesHeader(
     onClose: () -> Unit,
     onAddFolder: () -> Unit,
     onManageRoots: () -> Unit,
+    onOpenDeliveries: () -> Unit,
 ) {
     Column(
         Modifier
@@ -563,6 +591,12 @@ private fun SpaceFilesHeader(
                     stringResource(R.string.space_files_subtitle),
                     style = Floe.typography.metadata,
                     color = Floe.colors.secondaryLabel,
+                )
+            }
+            if (spaceDeliveriesEntryVisible()) {
+                TextAction(
+                    label = stringResource(R.string.delivery_title),
+                    onClick = onOpenDeliveries,
                 )
             }
             if (!wide && state.roots.isNotEmpty()) {
@@ -1274,6 +1308,7 @@ private fun SpaceFilesEntrySheet(
     onCopy: (SpaceFileEntry) -> Unit,
     onMove: (SpaceFileEntry) -> Unit,
     onDelete: (SpaceFileEntry) -> Unit,
+    onOpenInDeliveries: (SpaceFileEntry) -> Unit,
 ) {
     FloeActionSheet(
         visible = entry != null,
@@ -1317,6 +1352,14 @@ private fun SpaceFilesEntrySheet(
                         onClick = { onOpenWith(entry) },
                         enabled = !busy && !entry.isVirtual,
                     )
+                    if (isSpaceDeliveryCandidate(entry.name, entry.isDirectory, entry.isVirtual)) {
+                        FloeCapsuleButton(
+                            label = stringResource(R.string.delivery_open_in_deliveries),
+                            onClick = { onOpenInDeliveries(entry) },
+                            enabled = !busy,
+                            prominent = true,
+                        )
+                    }
                     // Native editing is offered only where the provider's own
                     // flags mark the exact document writable; the controller
                     // re-probes the grant before preparing the working copy.

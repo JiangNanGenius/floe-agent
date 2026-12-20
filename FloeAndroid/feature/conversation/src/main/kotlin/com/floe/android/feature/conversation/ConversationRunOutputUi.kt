@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -196,6 +197,14 @@ internal fun List<TimelineRowUi>.runOutputIsActionable(card: RunOutputCardUi): B
         ?.any { it.outputId == card.outputId && RunOutputCardPresentation.isActionable(it.availabilityRaw) &&
             RunOutputCardPresentation.permitsAction(it.actionStateRaw) } == true
 
+/**
+ * App-supplied "Add to Current Project" action for a verified, non-busy run
+ * output card. Null in fixtures/previews hides the entry honestly; the App
+ * host owns project admission, duplicate naming, receipt verification and the
+ * non-overwriting import. Never provided for temporary sessions.
+ */
+val LocalProjectImportAction = staticCompositionLocalOf<(@Composable (RunOutputCardUi) -> Unit)?> { null }
+
 /* --------------------------- timeline rows ---------------------------- */
 
 /** The per-run verified workspace file-change surface (⇄ iOS
@@ -309,99 +318,118 @@ private fun RunOutputCardRow(card: RunOutputCardUi, holder: ConversationFlowHold
     val colors = Floe.colors
     val actionable = RunOutputCardPresentation.isActionable(card.availabilityRaw)
     val busy = RunOutputCardPresentation.showsBusy(card.actionStateRaw)
-    Row(
+    val projectImport = LocalProjectImportAction.current
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(FloeLayout.BubbleCorner))
             .background(colors.sectionCardSurface)
             .border(0.5.dp, colors.chromeHairline, RoundedCornerShape(FloeLayout.BubbleCorner))
             .padding(horizontal = 12.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconGlyph(RunOutputCardPresentation.iconFor(card.mimeType), colors.secondaryLabel, 16.dp)
-        Column(modifier = Modifier.weight(1f)) {
-            FloeText(
-                text = card.displayName,
-                style = Floe.typography.metadata,
-                color = colors.label,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            val availabilityLabel = RunOutputCardPresentation.availabilityLabelRes(card.availabilityRaw)
-            val stateLabel = RunOutputCardPresentation.actionStateLabelRes(card.actionStateRaw)
-            val unsupportedLabel = RunOutputCardPresentation.previewUnsupportedLabelRes(
-                actionable = actionable, mimeType = card.mimeType, displayName = card.displayName,
-            )
-            when {
-                busy -> Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    FloeActivityIndicator()
-                    FloeText(stringResource(stateLabel!!), style = Floe.typography.evidence,
-                        color = colors.secondaryLabel)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconGlyph(RunOutputCardPresentation.iconFor(card.mimeType), colors.secondaryLabel, 16.dp)
+            Column(modifier = Modifier.weight(1f)) {
+                FloeText(
+                    text = card.displayName,
+                    style = Floe.typography.metadata,
+                    color = colors.label,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val availabilityLabel = RunOutputCardPresentation.availabilityLabelRes(card.availabilityRaw)
+                val stateLabel = RunOutputCardPresentation.actionStateLabelRes(card.actionStateRaw)
+                val unsupportedLabel = RunOutputCardPresentation.previewUnsupportedLabelRes(
+                    actionable = actionable, mimeType = card.mimeType, displayName = card.displayName,
+                )
+                when {
+                    busy -> Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        FloeActivityIndicator()
+                        FloeText(stringResource(stateLabel!!), style = Floe.typography.evidence,
+                            color = colors.secondaryLabel)
+                    }
+                    stateLabel != null -> FloeText(
+                        stringResource(stateLabel), style = Floe.typography.evidence,
+                        color = if (card.actionStateRaw == RunOutputCardPresentation.ACTION_SAVED)
+                            colors.success else colors.pending,
+                    )
+                    availabilityLabel != null -> FloeText(
+                        stringResource(availabilityLabel), style = Floe.typography.evidence,
+                        color = colors.pending,
+                    )
+                    unsupportedLabel != null -> FloeText(
+                        stringResource(unsupportedLabel), style = Floe.typography.evidence,
+                        color = colors.pending,
+                    )
+                    else -> FloeText(
+                        text = "${RunOutputCardPresentation.sizeLabel(card.byteCount)} · " +
+                            RunOutputCardPresentation.typeShortLabel(card.mimeType),
+                        style = Floe.typography.evidence,
+                        color = colors.secondaryLabel,
+                    )
                 }
-                stateLabel != null -> FloeText(
-                    stringResource(stateLabel), style = Floe.typography.evidence,
-                    color = if (card.actionStateRaw == RunOutputCardPresentation.ACTION_SAVED)
-                        colors.success else colors.pending,
-                )
-                availabilityLabel != null -> FloeText(
-                    stringResource(availabilityLabel), style = Floe.typography.evidence,
-                    color = colors.pending,
-                )
-                unsupportedLabel != null -> FloeText(
-                    stringResource(unsupportedLabel), style = Floe.typography.evidence,
-                    color = colors.pending,
-                )
-                else -> FloeText(
-                    text = "${RunOutputCardPresentation.sizeLabel(card.byteCount)} · " +
-                        RunOutputCardPresentation.typeShortLabel(card.mimeType),
-                    style = Floe.typography.evidence,
-                    color = colors.secondaryLabel,
+            }
+            if (actionable) {
+                if (busy) {
+                    if (card.actionStateRaw == RunOutputCardPresentation.ACTION_SAVING) RunOutputActionButton(
+                        label = stringResource(R.string.action_cancel),
+                        enabled = true,
+                        onClick = { holder.cancelRunOutputSave(card) },
+                    )
+                } else {
+                    if (RunOutputCardPresentation.supportsOpen(card.mimeType, card.displayName)) {
+                        RunOutputActionButton(
+                            label = stringResource(R.string.run_output_open),
+                            enabled = RunOutputCardPresentation.permitsAction(card.actionStateRaw),
+                            onClick = { holder.openRunOutput(card) },
+                        )
+                    }
+                    if (holder.canEditRunOutput(card)) {
+                        RunOutputActionButton(
+                            label = stringResource(R.string.run_output_edit_copy),
+                            enabled = RunOutputCardPresentation.permitsAction(card.actionStateRaw),
+                            onClick = { holder.editRunOutput(card) },
+                        )
+                    }
+                    RunOutputActionButton(
+                        label = stringResource(R.string.run_output_save),
+                        enabled = RunOutputCardPresentation.permitsAction(card.actionStateRaw),
+                        onClick = { holder.saveRunOutput(card) },
+                    )
+                }
+            } else if (card.availabilityRaw == RunOutputCardPresentation.MISSING ||
+                card.availabilityRaw == RunOutputCardPresentation.CHANGED ||
+                card.availabilityRaw == RunOutputCardPresentation.UNAVAILABLE ||
+                card.availabilityRaw == RunOutputCardPresentation.REJECTED
+            ) {
+                // Visible + actionable: re-checking is the honest recovery step.
+                RunOutputActionButton(
+                    label = stringResource(R.string.run_output_refresh),
+                    enabled = true,
+                    onClick = { holder.refreshRunOutputs(card.runId) },
                 )
             }
         }
-        if (actionable) {
-            if (busy) {
-                if (card.actionStateRaw == RunOutputCardPresentation.ACTION_SAVING) RunOutputActionButton(
-                    label = stringResource(R.string.action_cancel),
-                    enabled = true,
-                    onClick = { holder.cancelRunOutputSave(card) },
-                )
-            } else {
-                if (RunOutputCardPresentation.supportsOpen(card.mimeType, card.displayName)) {
-                    RunOutputActionButton(
-                        label = stringResource(R.string.run_output_open),
-                        enabled = RunOutputCardPresentation.permitsAction(card.actionStateRaw),
-                        onClick = { holder.openRunOutput(card) },
-                    )
-                }
-                if (holder.canEditRunOutput(card)) {
-                    RunOutputActionButton(
-                        label = stringResource(R.string.run_output_edit_copy),
-                        enabled = RunOutputCardPresentation.permitsAction(card.actionStateRaw),
-                        onClick = { holder.editRunOutput(card) },
-                    )
-                }
-                RunOutputActionButton(
-                    label = stringResource(R.string.run_output_save),
-                    enabled = RunOutputCardPresentation.permitsAction(card.actionStateRaw),
-                    onClick = { holder.saveRunOutput(card) },
-                )
-            }
-        } else if (card.availabilityRaw == RunOutputCardPresentation.MISSING ||
-            card.availabilityRaw == RunOutputCardPresentation.CHANGED ||
-            card.availabilityRaw == RunOutputCardPresentation.UNAVAILABLE ||
-            card.availabilityRaw == RunOutputCardPresentation.REJECTED
+        // "Add to Current Project" sits on its OWN second row so narrow phone
+        // cards never squeeze Open / Edit copy / Save horizontally. Offered
+        // only for an available, non-busy card whose action state permits it.
+        if (projectImport != null && actionable && !busy &&
+            RunOutputCardPresentation.permitsAction(card.actionStateRaw)
         ) {
-            // Visible + actionable: re-checking is the honest recovery step.
-            RunOutputActionButton(
-                label = stringResource(R.string.run_output_refresh),
-                enabled = true,
-                onClick = { holder.refreshRunOutputs(card.runId) },
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                projectImport(card)
+            }
         }
     }
 }

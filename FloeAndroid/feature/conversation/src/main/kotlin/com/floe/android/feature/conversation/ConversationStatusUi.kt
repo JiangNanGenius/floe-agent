@@ -532,8 +532,14 @@ fun ContextUsageDetails(usage: UsageUi, modifier: Modifier = Modifier) {
 fun ThreadContinuationBar(holder: ConversationFlowHolder, modifier: Modifier = Modifier) {
     val state = holder.snapshot.value ?: return
     if (!state.canContinue || state.selectedRunWaitingForJobs) return
-    val continueLabel = stringResource(R.string.action_continue)
-    val title = when (FloeContinuationPresentation.titleKey(state.liveStateName, state.continuationReasonRaw)) {
+    val truncatedAnswer = state.canContinueTruncatedAnswer
+    val continueLabel = stringResource(
+        if (truncatedAnswer) R.string.action_continue_answer else R.string.action_continue)
+    val title = when (
+        FloeContinuationPresentation.titleKey(
+            state.liveStateName, state.continuationReasonRaw, truncatedAnswer)
+    ) {
+        FloeContinuationPresentation.ANSWER_TRUNCATED_TITLE_KEY -> R.string.continuation_answer_truncated_title
         "state_stopped" -> R.string.state_stopped
         "state_waiting_background_work" -> R.string.state_waiting_background_work
         "state_failed" -> R.string.state_failed
@@ -544,6 +550,7 @@ fun ThreadContinuationBar(holder: ConversationFlowHolder, modifier: Modifier = M
     var showDetails by remember(state.selectedRunId, state.continuationReasonRaw, state.continuationDetail) {
         mutableStateOf(false)
     }
+    val actionEnabled = !state.needsProvider && !state.isContinuingAnswer
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -563,11 +570,18 @@ fun ThreadContinuationBar(holder: ConversationFlowHolder, modifier: Modifier = M
                 style = Floe.typography.metadata,
                 color = Floe.colors.label,
             )
+            if (truncatedAnswer) {
+                FloeText(
+                    stringResource(R.string.continuation_answer_truncated_detail),
+                    style = Floe.typography.metadata,
+                    color = Floe.colors.secondaryLabel,
+                )
+            }
             if (state.continuationDetail != null) {
                 FloeText(stringResource(R.string.continuation_read_issue),
                     style = Floe.typography.metadata, color = Floe.colors.secondaryLabel)
             }
-            if (state.continuationReasonRaw != null || state.continuationDetail != null) {
+            if (!truncatedAnswer && (state.continuationReasonRaw != null || state.continuationDetail != null)) {
                 FloeText(stringResource(if (showDetails) R.string.continuation_hide_details else R.string.continuation_details),
                     modifier = Modifier.clickable { showDetails = !showDetails }
                         .heightIn(min = FloeLayout.MinimumTarget)
@@ -589,13 +603,17 @@ fun ThreadContinuationBar(holder: ConversationFlowHolder, modifier: Modifier = M
             modifier = Modifier
                 .heightIn(min = FloeLayout.MinimumTarget)
                 .clip(RoundedCornerShape(9.dp))
-                .background(Floe.colors.accent)
-                .clickable(onClick = holder::retry)
+                .background(if (actionEnabled) Floe.colors.accent else Floe.colors.fillTertiary)
+                .clickable(enabled = actionEnabled, onClick = holder::retry)
                 .padding(horizontal = 14.dp, vertical = 8.dp)
                 .semantics { contentDescription = continueLabel },
             contentAlignment = Alignment.Center,
         ) {
-            FloeText(continueLabel, style = Floe.typography.bodyEmphasized, color = Floe.colors.readingSurface)
+            if (state.isContinuingAnswer) {
+                FloeActivityIndicator(modifier = Modifier.size(16.dp))
+            } else {
+                FloeText(continueLabel, style = Floe.typography.bodyEmphasized, color = Floe.colors.readingSurface)
+            }
         }
     }
 }

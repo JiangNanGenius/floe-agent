@@ -91,3 +91,16 @@ internal fun spaceCanCreateProject(
     runtimeUnavailable: Boolean,
     busy: Boolean,
 ): Boolean = hasRuntime && !runtimeUnavailable && !busy
+
+/**
+ * P04 Space → Engineering Deliveries: the entry is backed by the real local
+ * [com.floe.android.host.delivery.StudioDeliveryStore] and SAF gateway, so it
+ * is always reachable from Space Overview and Space Files without inventing a
+ * project or task identity. The four iOS Space sections above stay unchanged.
+ */
+internal fun spaceDeliveriesEntryVisible(): Boolean = true
+
+/** Exact candidate gate for the Space → Files "Open in Deliveries" action. */
+internal fun isSpaceDeliveryCandidate(name: String, isDirectory: Boolean, isVirtual: Boolean): Boolean =
+    !isDirectory && !isVirtual &&
+        com.floe.android.host.delivery.StudioDeliveryFileKinds.isSupportedImportName(name)

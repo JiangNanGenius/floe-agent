@@ -187,6 +187,7 @@ internal fun workspaceApprovalDetails(tool: String, value: JsonObject?): Workspa
             overwrite == "forbidden" && precondition == "sourceExists"
         "deleteFile" -> source == "none" && overwrite == "conditional" && precondition == "exists"
         "publishOutput", "startService" -> source == "none" && overwrite == "forbidden" && precondition == "fileExists"
+        "importOutput" -> source == "savedOutput" && overwrite == "forbidden" && precondition == "none"
         else -> false
     }
     if (!valid) return null
@@ -768,6 +769,29 @@ class ThreadProjectionBuilder internal constructor(
     var needsProvider: Boolean = false
         private set
 
+    /** Device-local frequent & recent usable model IDs (⇄ ComposerModelUsage). */
+    var shortcutModelIds: List<String> = emptyList()
+        private set
+
+    /** Composer's currently selected/default model UUID (host-projected), used
+     * for the pre-first-run context window ring and exact live-run routing. */
+    var draftModelId: String? = null
+
+    /** Exact model UUIDs proven for runs launched/retried in this session. */
+    private val runModelIds = LinkedHashMap<String, String>()
+    private val runProviderNames = LinkedHashMap<String, String?>()
+    private val usageByRun = LinkedHashMap<String, ConversationWire.SnapshotUsageWire>()
+    private val liveOwnerByRun = LinkedHashMap<String, Boolean>()
+    private var latestRunId: String? = null
+
+    /** True while a truncated-answer continuation for [runID] is in flight;
+     * latches synchronously so a second tap/reopen cannot fork the same cut. */
+    @Volatile var continuingAnswerRunId: String? = null
+
+    internal fun noteRunModel(runID: String, modelID: String) {
+        runModelIds[runID] = modelID
+    }
+
     /** Per-run CAS revision (`run.<UPPER uuid>` / native durable state). */
     private val runRevisions = LinkedHashMap<String, Revision>()
 
@@ -1070,9 +1094,15 @@ class ThreadProjectionBuilder internal constructor(
     fun runIds(): Set<String> = runRows.keys.toSet()
 
     /** Apply the host's real model projection (see [models] above). */
-    internal fun applyModels(options: List<ModelOptionUi>, needsProvider: Boolean) {
+    internal fun applyModels(
+        options: List<ModelOptionUi>,
+        needsProvider: Boolean,
+        shortcutModelIds: List<String> = emptyList(),
+    ) {
         models = options
         this.needsProvider = needsProvider
+        val usable = options.filter { it.isUsable }.map { it.modelId }.toSet()
+        this.shortcutModelIds = shortcutModelIds.filter { it in usable }.take(4)
     }
 
     /** The tracked durable state name of a run (native vocabulary). */
@@ -1122,6 +1152,9 @@ class ThreadProjectionBuilder internal constructor(
         ) {
             selectedRunId = reply.runs.firstOrNull()?.runID ?: retainedSelection
         }
+        if (reply.runs.isNotEmpty()) {
+            latestRunId = reply.runs.first().runID
+        }
         for (run in reply.runs) {
             runRows[run.runID] = RunRowUi(
                 id = run.runID,
@@ -1130,6 +1163,7 @@ class ThreadProjectionBuilder internal constructor(
                 startedAtLabel = run.startedAt,
                 conversationModeRaw = run.conversationModeRaw,
             )
+            runProviderNames[run.runID] = run.providerName
             if (run.state.isNotBlank() && run.state != "unknown") {
                 runRevisions[run.runID] =
                     Revision(ConversationWire.runResourceID(run.runID), run.state)
@@ -1197,6 +1231,8 @@ class ThreadProjectionBuilder internal constructor(
                     ?: runRows[page.runID]?.conversationModeRaw,
             )
         runRevisions[page.runID] = page.revision
+        liveOwnerByRun[page.runID] = page.liveOwner
+        page.usage?.let { usageByRun[page.runID] = it }
         recordRunReason(page.runID, page.durableState, page.checkpointReason,
             page.durableWatermark, preserveMissing = true)
         val approval = page.pendingApproval
@@ -1416,6 +1452,7 @@ class ThreadProjectionBuilder internal constructor(
             modelId = null,
             startedAtLabel = "",
         )
+        latestRunId = prepared.runID
         selectedRunId = prepared.runID
     }
 
@@ -2367,6 +2404,105 @@ class ThreadProjectionBuilder internal constructor(
         backgroundJobsActionErrorCode = null
     }
 
+    /**
+     * Resolves the selected run's real context window from the joined model
+     * catalog. An exact UUID (proven launch/retry or composer draft) wins; a
+     * cold `conversation.get` row carries only `modelName` + `providerName`,
+     * so it resolves ONLY when that pair matches exactly ONE catalog model.
+     * An ambiguous or missing match returns 0 (ring hidden), never a guessed
+     * window.
+     */
+    internal fun resolveContextWindowTokens(selectedRunID: String?): Int {
+        val explicit = selectedRunID?.let { runModelIds[it] } ?: draftModelId
+        if (explicit != null) {
+            models.firstOrNull { it.modelId.equals(explicit, ignoreCase = true) }
+                ?.let { return it.contextWindowTokens.coerceAtLeast(0) }
+        }
+        val modelName = selectedRunID?.let { runRows[it]?.modelId }
+        if (!modelName.isNullOrBlank()) {
+            val provider = selectedRunID?.let { runProviderNames[it] }
+            val matches = models.filter {
+                it.displayName == modelName && (provider == null || it.providerName == provider)
+            }
+            if (matches.size == 1) return matches.single().contextWindowTokens.coerceAtLeast(0)
+        }
+        return 0
+    }
+
+    /**
+     * ⇄ ThreadDetailViewModel.usageSummary / contextUsageSummary. Reads the
+     * run's OWN persisted provider usage (`run.snapshot.usage`) and the real
+     * model window. Unreported optional telemetry stays null ("not reported"),
+     * never 0; a budget-trimmed (>16 record) window never reports a partial
+     * optional sum as a complete total.
+     */
+    private fun usageSummaries(
+        selectedRunID: String?,
+        running: Boolean,
+        window: Int,
+        liveAnswer: String,
+    ): Pair<UsageUi?, UsageUi?> {
+        val wire = selectedRunID?.let { usageByRun[it] }
+        val liveEstimate = if (running && selectedRunID != null &&
+            liveTailRunId == selectedRunID && liveAnswer.isNotEmpty()
+        ) estimateTokens(liveAnswer) else 0
+        val persistedInput = wire?.totalInput ?: 0
+        val persistedOutput = wire?.totalOutput ?: 0
+        if (wire == null || persistedInput + persistedOutput + liveEstimate <= 0) {
+            val empty = if (window > 0) UsageUi(0, 0, 0, window, isEstimatedLive = false) else null
+            return null to empty
+        }
+        val last = wire.recent.lastOrNull()
+        val lastContext = last?.let {
+            it.inputTokens.toLong() + it.outputTokens + (it.cacheReadTokens ?: 0)
+        } ?: 0L
+        val liveContext = if (running) {
+            (last?.inputTokens ?: persistedInput).toLong() + liveEstimate + (last?.cacheReadTokens ?: 0)
+        } else 0L
+        val context = maxOf(lastContext, liveContext).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        val cacheRead = if (!wire.truncated) {
+            wire.recent.mapNotNull { it.cacheReadTokens }.takeIf { it.isNotEmpty() }?.sum()
+        } else null
+        val reasoning = if (!wire.truncated) {
+            wire.recent.mapNotNull { it.reasoningTokens }.takeIf { it.isNotEmpty() }?.sum()
+        } else null
+        val summary = UsageUi(
+            inputTokens = persistedInput,
+            outputTokens = (persistedOutput.toLong() + liveEstimate).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+            contextTokens = context,
+            contextWindowTokens = window,
+            isEstimatedLive = running && liveEstimate > (last?.outputTokens ?: 0),
+            cacheReadTokens = cacheRead,
+            reasoningTokens = reasoning,
+            totalDurationMs = last?.totalDurationMs,
+        )
+        return summary to summary
+    }
+
+    /**
+     * ⇄ ConversationRunService.truncatedAnswerContinuation (iPadOS 436):
+     * only the newest round's own durable terminal event with a provider
+     * length-limit stop reason qualifies. A newer status event (a resume
+     * already started/settled), a live owner, a parked dependency wait, a
+     * missing task or an in-flight continuation all refuse.
+     */
+    internal fun isTruncatedAnswerContinuable(runID: String?): Boolean {
+        if (runID == null || missing) return false
+        val newest = latestRunId ?: runRows.keys.firstOrNull()
+        if (runID != selectedRunId || runID != newest) return false
+        if (continuingAnswerRunId == runID) return false
+        if (runRows[runID]?.stateName != "completed") return false
+        if (liveOwnerByRun[runID] == true) return false
+        val reason = runReasons[runID]?.takeIf { it.state == "completed" }?.reason
+        if (FloeRunStateLocalizer.isAwaitingBackgroundJobs("completed", reason)) return false
+        val events = runEvents[runID].orEmpty()
+        val terminal = events.lastOrNull { it.kind == RunEventKindUi.TERMINAL } ?: return false
+        if (terminal.stopReason !in LENGTH_LIMIT_STOP_REASONS) return false
+        return events.none {
+            it.sequence > terminal.sequence && it.kind == RunEventKindUi.STATUS && it.stateName != null
+        }
+    }
+
     /** Build the complete immutable snapshot. */
     @Synchronized fun build(): ThreadUiState {
         val voice = voiceAvailability()
@@ -2488,6 +2624,10 @@ class ThreadProjectionBuilder internal constructor(
         // same run even if the automatic continuation was fenced.
         val retryable = selectedState != null && selectedState in RETRYABLE_STATES &&
             (!waitingForJobs || dependenciesSettled)
+        val canContinueTruncated = isTruncatedAnswerContinuable(selected)
+        val contextWindow = resolveContextWindowTokens(selected)
+        val (usageSummary, contextSummary) = usageSummaries(
+            selected, running, contextWindow, assistantTail)
         return ThreadUiState(
             session = session,
             taskTitle = taskTitle,
@@ -2522,11 +2662,14 @@ class ThreadProjectionBuilder internal constructor(
             projects = workspace?.let { listOf(ProjectOptionUi(it.id, it.name)) }.orEmpty(),
             boundWorkspaceId = workspace?.id,
             approvalMode = if (runRows.isEmpty()) draftApprovalMode ?: policyApprovalMode else policyApprovalMode,
-            usage = null,
-            contextUsage = null,
+            usage = usageSummary,
+            contextUsage = contextSummary,
             compactionStatus = compactionStatus,
-            canContinue = retryable,
-            continuationTitle = if (retryable) "Continue" else null,
+            canContinue = retryable || canContinueTruncated,
+            canContinueTruncatedAnswer = canContinueTruncated,
+            isContinuingAnswer = selected != null && continuingAnswerRunId == selected,
+            shortcutModelIds = shortcutModelIds,
+            continuationTitle = if (retryable || canContinueTruncated) "Continue" else null,
             continuationDetail = actionError ?: selected?.let { runStreamFailures[it] },
             continuationReasonRaw = continuationReason,
             hasEarlierMessages = hasEarlierMessages,
@@ -2581,6 +2724,23 @@ class ThreadProjectionBuilder internal constructor(
         internal val RETRYABLE_STATES = setOf(
             "failed", "checkpointed", "interrupted",
         )
+
+        /** ⇄ ConversationRunService.lengthLimitStopReasons (provider output cap). */
+        internal val LENGTH_LIMIT_STOP_REASONS = setOf("maxTokens", "length")
+
+        /** Same CJK-aware fallback estimator as ConversationRunService. */
+        internal fun estimateTokens(text: String): Int {
+            if (text.isEmpty()) return 0
+            var cjk = 0
+            var otherUtf8 = 0
+            text.codePoints().forEach { cp ->
+                when (cp) {
+                    in 0x3400..0x9FFF, in 0xF900..0xFAFF, in 0x3040..0x30FF, in 0xAC00..0xD7AF -> cjk += 1
+                    else -> otherUtf8 += String(Character.toChars(cp)).toByteArray(Charsets.UTF_8).size
+                }
+            }
+            return maxOf(1, cjk + kotlin.math.ceil(otherUtf8 / 4.0).toInt())
+        }
 
         /** Bounded live-tail segment window (answer + reasoning share it). */
         private const val LIVE_SEGMENT_LIMIT = 256
@@ -2696,6 +2856,9 @@ internal object ConversationWire {
          * launch recorded, or null when it was never recorded (legacy/
          * unlabeled). Null is honest absence — never default it to Agent. */
         val explicitExecutionModeRaw: String? = null,
+        /** Persisted provider display label for THIS run (disambiguates a
+         * shared model display name when resolving the real context window). */
+        val providerName: String? = null,
     )
 
     class MessagePage(
@@ -2794,6 +2957,29 @@ internal object ConversationWire {
         /** Current native ownership; absent or malformed is unknown. */
         val currentOwnerPhase: String? = null,
         val currentLiveProducer: Boolean? = null,
+        /** Native live presentation state (`ConversationRunService.Snapshot
+         * .stateName`, e.g. `truncated` for a maxTokens completion). Null on a
+         * cold ownerless page — never inferred into durableState. */
+        val liveStateName: String? = null,
+        /** Real persisted token usage from the run's OWN store (null when the
+         * page omitted or budget-dropped the member; never clears last-good). */
+        val usage: SnapshotUsageWire? = null,
+    )
+
+    class SnapshotUsageRecordWire(
+        val inputTokens: Int,
+        val outputTokens: Int,
+        val estimated: Boolean,
+        val cacheReadTokens: Int?,
+        val reasoningTokens: Int?,
+        val totalDurationMs: Int?,
+    )
+
+    class SnapshotUsageWire(
+        val totalInput: Int,
+        val totalOutput: Int,
+        val recent: List<SnapshotUsageRecordWire>,
+        val truncated: Boolean,
     )
 
     class PendingApprovalWire(
@@ -2855,6 +3041,7 @@ internal object ConversationWire {
                 startedAt = obj.string("startedAt") ?: "",
                 conversationModeRaw = obj.string("conversationMode"),
                 explicitExecutionModeRaw = obj.string("explicitExecutionMode"),
+                providerName = obj.string("providerName"),
             )
         } ?: emptyList()
         val pendingInputs = (root["pendingInputs"] as? JsonArray)?.mapNotNull { element ->
@@ -3361,6 +3548,39 @@ internal object ConversationWire {
                 ?.takeIf { it.isString }?.contentOrNull,
             currentLiveProducer = (root["currentLiveProducer"] as? JsonPrimitive)
                 ?.takeIf { !it.isString }?.booleanOrNull,
+            liveStateName = root.string("stateName"),
+            usage = decodeSnapshotUsage(root["usage"] as? JsonObject),
+        )
+    }
+
+    /** Decodes `RuntimeFacadeRunEvents`'s `usage{recent,totalInput,totalOutput,
+     * truncated}` object. Counts are non-negative and Int-bounded; a malformed
+     * required total drops the member (honest absence, never zero-filled). */
+    private fun decodeSnapshotUsage(obj: JsonObject?): SnapshotUsageWire? {
+        obj ?: return null
+        val totalInput = obj.long("totalInput")?.takeIf { it in 0..Int.MAX_VALUE.toLong() }?.toInt()
+            ?: return null
+        val totalOutput = obj.long("totalOutput")?.takeIf { it in 0..Int.MAX_VALUE.toLong() }?.toInt()
+            ?: return null
+        fun count(value: JsonElement?): Int? = (value as? JsonPrimitive)
+            ?.takeUnless { it.isString }?.longOrNull
+            ?.takeIf { it in 0..Int.MAX_VALUE.toLong() }?.toInt()
+        val recent = (obj["recent"] as? JsonArray).orEmpty().takeLast(16).mapNotNull { element ->
+            val row = element as? JsonObject ?: return@mapNotNull null
+            SnapshotUsageRecordWire(
+                inputTokens = count(row["inputTokens"]) ?: return@mapNotNull null,
+                outputTokens = count(row["outputTokens"]) ?: return@mapNotNull null,
+                estimated = row.bool("estimated") ?: false,
+                cacheReadTokens = count(row["cacheReadTokens"]),
+                reasoningTokens = count(row["reasoningTokens"]),
+                totalDurationMs = count(row["totalDurationMs"]),
+            )
+        }
+        return SnapshotUsageWire(
+            totalInput = totalInput,
+            totalOutput = totalOutput,
+            recent = recent,
+            truncated = obj.bool("truncated") ?: false,
         )
     }
 
@@ -4077,10 +4297,11 @@ internal object RunFileChangeReceipts {
     private const val TOOL_COPY = "workspace.copyFile"
     private const val TOOL_DELETE = "workspace.deleteFile"
     private const val TOOL_PUBLISH = "workspace.publishOutput"
+    private const val TOOL_IMPORT = "workspace.importOutput"
 
     private val CHANGE_TOOLS = setOf(
         TOOL_CREATE, TOOL_WRITE, TOOL_PATCH, TOOL_APPEND, TOOL_REPLACE,
-        TOOL_MOVE, TOOL_COPY, TOOL_DELETE, TOOL_PUBLISH,
+        TOOL_MOVE, TOOL_COPY, TOOL_DELETE, TOOL_PUBLISH, TOOL_IMPORT,
     )
 
     /** The explicit no-op write marker honored for shared/legacy receipts. */
@@ -4188,6 +4409,13 @@ internal object RunFileChangeReceipts {
                                 record(requested, RunFileChangeUi.ACTION_DELIVERED, TOOL_PUBLISH)
                             }
                         }
+                        TOOL_IMPORT -> {
+                            // A verified non-overwriting output import genuinely
+                            // ADDS a new workspace file; the source output is
+                            // preserved and never re-listed as a workspace path.
+                            val path = importOutputPath(summary) ?: continue
+                            record(path, RunFileChangeUi.ACTION_ADDED, TOOL_IMPORT)
+                        }
                     }
                 }
                 else -> Unit
@@ -4230,6 +4458,38 @@ internal object RunFileChangeReceipts {
 
     private fun receiptArguments(inputSummary: String?): JsonObject? = inputSummary?.let { raw ->
         runCatching { kotlinx.serialization.json.Json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
+    }
+
+    /**
+     * Strictly validates the `workspace.importOutput` JSON receipt
+     * (`{importedPath,sourceRunID,outputID,sha256,byteCount,sourcePreserved:true}`
+     * plus optional `mimeType`). Any missing/foreign/malformed proof refuses
+     * rather than rendering a fabricated file change.
+     */
+    private fun importOutputPath(summary: String): String? {
+        val obj = receiptArguments(summary) ?: return null
+        val allowed = setOf(
+            "importedPath", "sourceRunID", "outputID", "sha256",
+            "byteCount", "sourcePreserved", "mimeType",
+        )
+        if (!obj.keys.all { it in allowed }) return null
+        fun string(key: String): String? = (obj[key] as? JsonPrimitive)
+            ?.takeIf { it.isString }?.contentOrNull
+        val path = string("importedPath")?.takeIf {
+            it == it.trim() && '\\' !in it && !it.startsWith('/')
+        } ?: return null
+        string("sourceRunID")
+            ?.let { runCatching { java.util.UUID.fromString(it) }.getOrNull() } ?: return null
+        string("outputID")?.takeIf { it.matches(Regex("[0-9a-f]{64}")) } ?: return null
+        string("sha256")?.takeIf { it.matches(Regex("[0-9a-f]{64}")) } ?: return null
+        val bytes = (obj["byteCount"] as? JsonPrimitive)?.takeUnless { it.isString }
+            ?.longOrNull?.takeIf { it > 0 } ?: return null
+        val preserved = (obj["sourcePreserved"] as? JsonPrimitive)?.takeUnless { it.isString }
+            ?.booleanOrNull == true
+        if (!preserved) return null
+        val mime = obj["mimeType"]
+        if (mime != null && mime !is kotlinx.serialization.json.JsonNull && string("mimeType") == null) return null
+        return displayPath(path)
     }
 
     /** Defense-in-depth display validation (⇄ iOS RunFileChangeList

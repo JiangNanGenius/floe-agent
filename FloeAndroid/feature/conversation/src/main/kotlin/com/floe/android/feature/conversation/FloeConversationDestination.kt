@@ -268,16 +268,23 @@ private fun ThreadTopBar(
                         }
                     }
                 } else if (s.canContinue) {
-                    val continueCd = stringResource(R.string.action_continue)
+                    val continueCd = stringResource(
+                        if (s.canContinueTruncatedAnswer) R.string.action_continue_answer
+                        else R.string.action_continue)
+                    val continueEnabled = !s.needsProvider && !s.isContinuingAnswer
                     Box(
                         modifier = Modifier
                             .heightIn(min = FloeLayout.MinimumTarget)
-                            .clickable { holder.retry() }
+                            .clickable(enabled = continueEnabled) { holder.retry() }
                             .padding(horizontal = 8.dp)
                             .semantics { contentDescription = continueCd },
                         contentAlignment = Alignment.Center,
                     ) {
-                        FloeText(continueCd, style = Floe.typography.metadata, color = Floe.colors.accent)
+                        FloeText(
+                            continueCd,
+                            style = Floe.typography.metadata,
+                            color = if (continueEnabled) Floe.colors.accent else Floe.colors.tertiaryLabel,
+                        )
                     }
                 }
             }
@@ -646,8 +653,11 @@ private fun GoalBuilderSheet(holder: ConversationFlowHolder) {
 @Composable
 private fun PendingInputEditorSheet(holder: ConversationFlowHolder) {
     val inputId = holder.editingPendingInputId.value
-    val input = remember(inputId) { holder.snapshot.value?.pendingInputs?.firstOrNull { it.id == inputId } }
-    val body = inputId?.let { holder.snapshot.value?.pendingInputBodies?.get(it) }
+    val liveState = holder.snapshot.value
+    // Observe the LIVE row: a concurrent queue edit/consumption updates the
+    // CAS version while the sheet is open instead of leaving a stale capture.
+    val input = inputId?.let { id -> liveState?.pendingInputs?.firstOrNull { it.id == id } }
+    val body = inputId?.let { liveState?.pendingInputBodies?.get(it) }
     // The editor text is the proven body ONLY: Ready (detail read) or a
     // COMPLETE projection slot. PREVIEW/NOT_READ never seed the field.
     val provenText = when {
@@ -655,13 +665,34 @@ private fun PendingInputEditorSheet(holder: ConversationFlowHolder) {
         input?.bodyState == PendingInputBodyStateUi.COMPLETE -> input.content
         else -> null
     }
-    var text by remember(inputId) { mutableStateOf(TextFieldValue(provenText ?: "")) }
-    // Re-seed exactly once when the read publishes while the sheet is open
-    // (an already-typed edit is never clobbered by a late hydration).
-    LaunchedEffect(inputId, provenText) {
-        if (provenText != null && text.text.isEmpty()) text = TextFieldValue(provenText)
+    val provenVersion = (body as? PendingInputBodyUi.Ready)?.inputVersion ?: input?.inputVersion
+    var text by androidx.compose.runtime.saveable.rememberSaveable(
+        inputId, stateSaver = TextFieldValue.Saver,
+    ) { mutableStateOf(TextFieldValue(provenText ?: "")) }
+    var openedVersion by remember(inputId) { mutableStateOf(provenVersion) }
+    var seeded by remember(inputId) { mutableStateOf(provenText != null) }
+    // Seed exactly once when the read publishes while the sheet is open (an
+    // already-typed edit is NEVER clobbered by a late hydration or a row
+    // version change). Re-seeding after a conflict requires the explicit
+    // "Discard edits & load latest" gesture below.
+    LaunchedEffect(inputId, provenText, provenVersion) {
+        if (!seeded && provenText != null) {
+            text = TextFieldValue(provenText)
+            openedVersion = provenVersion
+            seeded = true
+        } else if (openedVersion == null && provenVersion != null) {
+            openedVersion = provenVersion
+        }
     }
-    val bodyPending = provenText == null
+    val liveVersion = input?.inputVersion
+    val conflict = PendingInputQueueLogic.hasVersionConflict(openedVersion, liveVersion)
+    val bodyPending = !seeded
+    val canSave = input != null && PendingInputQueueLogic.canSaveEditedBody(
+        openedVersion = openedVersion,
+        currentVersion = liveVersion,
+        bodyProven = seeded && provenText != null,
+        text = text.text,
+    )
     val previewText = if (bodyPending && input?.bodyState == PendingInputBodyStateUi.PREVIEW) {
         input.content + stringResource(R.string.queue_content_preview_suffix)
     } else {
@@ -691,21 +722,58 @@ private fun PendingInputEditorSheet(holder: ConversationFlowHolder) {
                 Box(
                     modifier = Modifier
                         .heightIn(min = FloeLayout.MinimumTarget)
-                        .clickable(enabled = !bodyPending && text.text.isNotBlank() && input != null) {
-                            input?.let { holder.editPendingInput(it.id, text.text) }
+                        .clickable(enabled = canSave) {
+                            input?.let { holder.editPendingInput(it.id, text.text, expectedVersion = openedVersion) }
                         }
                         .semantics { contentDescription = saveLabel },
-                ) { FloeText(saveLabel, style = Floe.typography.bodyEmphasized, color = if (!bodyPending && text.text.isNotBlank()) Floe.colors.accent else Floe.colors.tertiaryLabel) }
+                ) { FloeText(saveLabel, style = Floe.typography.bodyEmphasized, color = if (canSave) Floe.colors.accent else Floe.colors.tertiaryLabel) }
             }
             FloeText(stringResource(R.string.queue_edit_title), style = Floe.typography.section, color = Floe.colors.label)
+            if (conflict) {
+                // Version-conflict protection: NEVER overwrite the newer row
+                // and NEVER discard the user's typed edit. Offer explicit
+                // recovery into the composer draft or an explicit reload.
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FloeText(
+                        stringResource(R.string.queue_edit_conflict),
+                        style = Floe.typography.metadata,
+                        color = Floe.colors.pending,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        FloeText(
+                            stringResource(R.string.queue_edit_restore_composer),
+                            modifier = Modifier
+                                .heightIn(min = FloeLayout.MinimumTarget)
+                                .clickable(enabled = text.text.isNotBlank()) {
+                                    holder.restorePendingInputToComposer(text.text)
+                                }
+                                .padding(vertical = 8.dp),
+                            style = Floe.typography.metadata,
+                            color = if (text.text.isNotBlank()) Floe.colors.accent else Floe.colors.tertiaryLabel,
+                        )
+                        FloeText(
+                            stringResource(R.string.queue_edit_reload_latest),
+                            modifier = Modifier
+                                .heightIn(min = FloeLayout.MinimumTarget)
+                                .clickable {
+                                    if (provenText != null) {
+                                        text = TextFieldValue(provenText)
+                                        openedVersion = provenVersion
+                                        seeded = true
+                                    } else if (inputId != null) {
+                                        seeded = false
+                                        holder.reloadPendingInputBody(inputId)
+                                    }
+                                }
+                                .padding(vertical = 8.dp),
+                            style = Floe.typography.metadata,
+                            color = Floe.colors.accent,
+                        )
+                    }
+                }
+            }
             if (bodyPending) {
                 // Honest non-editable state while the full body is unread.
-                // The loading promise renders ONLY for an actually owned
-                // in-flight read (C04 cold-load repair): a null slot — the
-                // host refused to dispatch and no typed state exists — and a
-                // typed Failed both show the honest unread marker, never an
-                // endless spinner with no read behind it. A labelled preview
-                // still wins while the full body is unproven.
                 val notice = when (
                     PendingInputQueueLogic.editorNoticeKey(body, previewText != null)
                 ) {

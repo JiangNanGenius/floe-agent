@@ -222,6 +222,7 @@ fun FloeDetailColumn(
                 runtimeHost = runtimeHost,
                 onHolderBound = onConversationHolderBound,
                 onBackToOrigin = onConversationBack,
+                onOpenSettingsSection = onOpenSettingsSection,
             )
         }
     }
@@ -244,6 +245,7 @@ private fun ConversationDestination(
     runtimeHost: RuntimeHost?,
     onHolderBound: (String, com.floe.android.feature.conversation.ConversationFlowHolder) -> Unit,
     onBackToOrigin: (() -> Unit)? = null,
+    onOpenSettingsSection: (String) -> Unit = {},
 ) {
     val temporary = runtimeHost?.conversations?.activeTemporarySession()
         ?.takeIf { it.conversationId == conversationId }
@@ -378,12 +380,21 @@ private fun ConversationDestination(
             runtimeHost.taskContinuity.load(conversationId)
         }
     }
+    val composerBalanceSlot = com.floe.android.host.rememberComposerBalanceSlot(
+        store = if (temporary == null) runtimeHost.providers.balances else null,
+        onManage = { onOpenSettingsSection(com.floe.android.design.FloeSettingsSection.PROVIDERS.name) },
+    )
     Box(Modifier.fillMaxSize()) {
         // C02: the existing tool card's retained-result reader resolves its
         // source from the App-owned trusted client. No feature module opens
         // the bridge, a file or a tool executor.
         CompositionLocalProvider(
             LocalToolResultDetailSource provides runtimeHost.toolResults,
+            com.floe.android.feature.conversation.LocalProjectImportAction provides
+                if (temporary == null) {
+                    { card -> ProjectImportAction(runtimeHost, conversationId, card) }
+                } else null,
+            com.floe.android.feature.conversation.LocalComposerBalance provides composerBalanceSlot,
         ) {
             FloeConversationPaneHost(
                 holder = holder,

@@ -153,7 +153,7 @@ fun ConversationTimelineRow(
         is TimelineRowUi.StepGroup -> StepGroupRow(row, holder, modifier)
         is TimelineRowUi.RunOutputGroup -> RunOutputGroupRow(row, holder, modifier)
         is TimelineRowUi.RunFileChanges -> RunFileChangesRow(row, holder, modifier)
-        is TimelineRowUi.Terminal -> TerminalRow(row.event, modifier)
+        is TimelineRowUi.Terminal -> TerminalRow(row.event, holder, modifier)
         is TimelineRowUi.MissingFinal -> MissingFinalRow(modifier)
         TimelineRowUi.LiveReasoning -> {
             val state = holder.snapshot.value ?: return
@@ -667,7 +667,7 @@ private fun SharedToolResults(results: List<SharedToolResultUi>, total: Int) {
 private fun EventRow(event: RunEventUi, holder: ConversationFlowHolder, modifier: Modifier = Modifier) {
     when (event.kind) {
         RunEventKindUi.ERROR -> ErrorRow(event, holder, modifier)
-        RunEventKindUi.NOTICE -> NoticeRow(event, modifier)
+        RunEventKindUi.NOTICE -> NoticeRow(event, holder, modifier)
         RunEventKindUi.REASONING -> ConversationReasoningBlock(
             text = event.reasoningExcerpt.orEmpty(),
             isStreaming = false,
@@ -731,21 +731,34 @@ internal fun isInternalQueueRefreshNotice(event: RunEventUi): Boolean =
 
 /** ⇄ notice events: non-fatal information, never failure-styled. */
 @Composable
-private fun NoticeRow(event: RunEventUi, modifier: Modifier) {
+private fun NoticeRow(event: RunEventUi, holder: ConversationFlowHolder, modifier: Modifier) {
     if (isInternalQueueRefreshNotice(event)) return
-    val message = when (event.statusReason) {
-        "waitingForLinuxPreparation" -> stringResource(R.string.run_notice_linux_preparing)
-        "linuxPreparationInterrupted" -> stringResource(R.string.run_notice_linux_preparation_interrupted)
-        "resumeRefusedExecutionTargetChanged" -> stringResource(R.string.run_notice_execution_target_changed)
+    val message = when {
+        event.message == "outputTruncated" -> stringResource(R.string.run_notice_output_truncated)
+        event.statusReason == "waitingForLinuxPreparation" -> stringResource(R.string.run_notice_linux_preparing)
+        event.statusReason == "linuxPreparationInterrupted" ->
+            stringResource(R.string.run_notice_linux_preparation_interrupted)
+        event.statusReason == "resumeRefusedExecutionTargetChanged" ->
+            stringResource(R.string.run_notice_execution_target_changed)
         else -> event.message.orEmpty()
     }
+    val state = holder.snapshot.value
+    val offerContinue = event.message == "outputTruncated" &&
+        state?.canContinueTruncatedAnswer == true && state.selectedRunId == event.runId
     Row(
         modifier = modifier.fillMaxWidth().padding(vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconGlyph(FloeIcons.InfoCircle, Floe.colors.secondaryLabel, 15.dp)
-        FloeText(message, style = Floe.typography.metadata, color = Floe.colors.secondaryLabel)
+        FloeText(message, style = Floe.typography.metadata, color = Floe.colors.secondaryLabel,
+            modifier = Modifier.weight(1f))
+        if (offerContinue) {
+            ContinueAnswerInlineButton(
+                enabled = state?.isContinuingAnswer == false,
+                onClick = { holder.continueTruncatedAnswer() },
+            )
+        }
     }
 }
 
@@ -930,9 +943,13 @@ private fun EarlierEventsRow(row: TimelineRowUi.EarlierEvents, holder: Conversat
 
 /** ⇄ TerminalEventRow: a single quiet status line, never a big card. */
 @Composable
-private fun TerminalRow(event: RunEventUi, modifier: Modifier) {
+private fun TerminalRow(event: RunEventUi, holder: ConversationFlowHolder, modifier: Modifier) {
     val reason = event.stopReason ?: "completed"
     val isClean = reason == "completed" || reason == "endTurn"
+    val state = holder.snapshot.value
+    val isLengthTruncated = reason in setOf("maxTokens", "length")
+    val offerContinue = isLengthTruncated &&
+        state?.canContinueTruncatedAnswer == true && state.selectedRunId == event.runId
     Row(
         modifier = modifier.fillMaxWidth().padding(vertical = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -949,7 +966,37 @@ private fun TerminalRow(event: RunEventUi, modifier: Modifier) {
             color = Floe.colors.secondaryLabel,
         )
         Spacer(Modifier.weight(1f))
+        if (offerContinue) {
+            ContinueAnswerInlineButton(
+                enabled = state?.isContinuingAnswer == false,
+                onClick = { holder.continueTruncatedAnswer() },
+            )
+        }
         FloeText(event.timeLabel, style = Floe.typography.metadata, color = Floe.colors.tertiaryLabel)
+    }
+}
+
+/** ⇄ NoticeEventView / TerminalEventRow one-tap "Continue answer" action. */
+@Composable
+private fun ContinueAnswerInlineButton(enabled: Boolean, onClick: () -> Unit) {
+    val label = stringResource(R.string.action_continue_answer)
+    Row(
+        modifier = Modifier
+            .heightIn(min = FloeLayout.MinimumTarget)
+            .clip(RoundedCornerShape(8.dp))
+            .border(0.5.dp, Floe.colors.chromeHairline, RoundedCornerShape(8.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 10.dp)
+            .semantics { contentDescription = label },
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconGlyph(FloeIcons.PlusCircle, if (enabled) Floe.colors.accent else Floe.colors.tertiaryLabel, 13.dp)
+        FloeText(
+            label,
+            style = Floe.typography.metadata,
+            color = if (enabled) Floe.colors.accent else Floe.colors.tertiaryLabel,
+        )
     }
 }
 

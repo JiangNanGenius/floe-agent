@@ -317,6 +317,7 @@ fun ConversationApprovalRow(
                     "copyFile" -> stringResource(R.string.approval_workspace_copy)
                     "deleteFile" -> stringResource(R.string.approval_workspace_delete)
                     "publishOutput" -> stringResource(R.string.approval_workspace_publish)
+                    "importOutput" -> stringResource(R.string.approval_workspace_import)
                     "startService" -> stringResource(R.string.approval_service_start)
                     else -> ""
                 } else when (presentedCard.actionKind) {
@@ -459,7 +460,7 @@ fun ConversationApprovalRow(
                             }
                         }
                     }
-                    if (fileAction.operation in setOf("createFile", "writeFile", "moveFile", "copyFile", "createDirectory")) {
+                    if (fileAction.operation in setOf("createFile", "writeFile", "moveFile", "copyFile", "createDirectory", "importOutput")) {
                         FloeText(stringResource(when (fileAction.overwrite) {
                             "allowed" -> R.string.approval_overwrite_allowed
                             "forbidden" -> R.string.approval_overwrite_forbidden
@@ -495,6 +496,7 @@ fun ConversationApprovalRow(
                     if (fileAction.source != "none") FloeText(stringResource(when (fileAction.source) {
                         "workspaceFile" -> R.string.approval_source_file
                         "patch" -> R.string.approval_source_patch
+                        "savedOutput" -> R.string.approval_source_saved_output
                         else -> R.string.approval_source_inline
                     }), style = Floe.typography.metadata, color = colors.secondaryLabel)
                     fileAction.sourcePath?.let { sourcePath ->

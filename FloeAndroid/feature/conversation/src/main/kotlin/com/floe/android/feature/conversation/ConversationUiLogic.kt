@@ -14,7 +14,13 @@ enum class FloeStateColorRole { ACCENT, PENDING, DESTRUCTIVE, SUCCESS, UNKNOWN }
 
 /** Run causes and transport errors remain separate, including after recovery. */
 object FloeContinuationPresentation {
-    fun titleKey(stateName: String?, reason: String?): String = when {
+    const val ANSWER_TRUNCATED_TITLE_KEY = "answer_length_truncated"
+
+    fun titleKey(stateName: String?, reason: String?): String =
+        titleKey(stateName, reason, canContinueTruncatedAnswer = false)
+
+    fun titleKey(stateName: String?, reason: String?, canContinueTruncatedAnswer: Boolean): String = when {
+        canContinueTruncatedAnswer -> ANSWER_TRUNCATED_TITLE_KEY
         stateName == "checkpointed" &&
             reason == "runtime.agent_runtime.the_task_was_stopped_by_you" -> "state_stopped"
         stateName == "checkpointed" &&
@@ -580,6 +586,23 @@ object PendingInputQueueLogic {
     }
 
     enum class EditorNoticeKey { PREVIEW, LOADING, UNREAD }
+
+    /** True only when BOTH the version the editor opened at and the current
+     * durable row version are known and differ. Unknown legacy versions never
+     * fabricate a conflict; a proven move blocks a stale overwrite. */
+    fun hasVersionConflict(openedVersion: String?, currentVersion: String?): Boolean =
+        openedVersion != null && currentVersion != null && openedVersion != currentVersion
+
+    /** Queued-edit Save gate: a proven non-blank body whose CAS version has
+     * NOT moved since the editor bound it. On conflict the user's text stays
+     * in the editor (copy/restore/reload), never silently overwriting the row. */
+    fun canSaveEditedBody(
+        openedVersion: String?,
+        currentVersion: String?,
+        bodyProven: Boolean,
+        text: String,
+    ): Boolean = bodyProven && text.isNotBlank() &&
+        !hasVersionConflict(openedVersion, currentVersion)
 
     /** Marker vocabulary resolved by the queue view into localized copy
      * (kept out of pure logic so unit tests bind exact strings). */

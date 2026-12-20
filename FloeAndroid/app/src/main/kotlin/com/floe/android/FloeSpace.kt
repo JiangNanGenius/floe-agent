@@ -91,6 +91,9 @@ internal fun FloeSpaceDestination(
     /** Supplied only once the parallel meeting service exposes its real
      * entry. Until then the overview omits the row completely. */
     onOpenMeetings: (() -> Unit)? = null,
+    /** Optional shell-level route for Engineering Deliveries; when null,
+     * Space hosts [StudioDeliverySheet] directly in its content area. */
+    onOpenDeliveries: (() -> Unit)? = null,
     /** The REAL wired phone-access settings section. Its exact Compose
      * content and authorization callbacks render as the independent Phone
      * workspace; null removes the section entirely. BLE/USB communication
@@ -100,6 +103,8 @@ internal fun FloeSpaceDestination(
     var sectionKey by rememberSaveable {
         mutableStateOf(FloeSpaceSection.OVERVIEW.key)
     }
+    var deliveriesVisible by rememberSaveable { mutableStateOf(false) }
+    val openDeliveries: () -> Unit = onOpenDeliveries ?: { deliveriesVisible = true }
     val phoneAvailable = phoneAccessSection != null
     val sections = floeSpaceSections(phoneAvailable)
     val restoredSection = FloeSpaceSection.fromKey(sectionKey)
@@ -148,6 +153,10 @@ internal fun FloeSpaceDestination(
         )
         FloeDivider()
         Box(Modifier.weight(1f).fillMaxWidth()) {
+            if (deliveriesVisible && onOpenDeliveries == null) {
+                StudioDeliverySheet(onClose = { deliveriesVisible = false })
+                return@Box
+            }
             when (section) {
                 FloeSpaceSection.OVERVIEW -> FloeSpaceOverview(
                     projectsState = projectsState,
@@ -156,6 +165,7 @@ internal fun FloeSpaceDestination(
                     onOpenDocument = onOpenDocument,
                     onEditOfficeCopy = onEditOfficeCopy,
                     onOpenMeetings = onOpenMeetings,
+                    onOpenDeliveries = openDeliveries,
                     canCreateProject = canCreateProject,
                     onCreateProject = {
                         runtimeHost?.projects?.create(
@@ -185,6 +195,7 @@ internal fun FloeSpaceDestination(
                     onOpenDocument = onOpenDocument,
                     onEditOfficeCopy = onEditOfficeCopy,
                     onOpenFolderManager = onOpenFolderManager,
+                    onOpenDeliveries = openDeliveries,
                     onCreateProject = {
                         runtimeHost?.projects?.create(
                             name = defaultProjectName,
@@ -280,11 +291,20 @@ private fun FloeSpaceOverview(
     onOpenDocument: (() -> Unit)?,
     onEditOfficeCopy: (() -> Unit)?,
     onOpenMeetings: (() -> Unit)?,
+    onOpenDeliveries: () -> Unit,
     canCreateProject: Boolean,
     onCreateProject: () -> Unit,
     onRetryProjects: () -> Unit,
 ) {
     val entries = mutableListOf<SpaceEntry>()
+    if (spaceDeliveriesEntryVisible()) {
+        entries += SpaceEntry(
+            icon = FloeIcons.PlanList,
+            title = stringResource(R.string.delivery_title),
+            caption = stringResource(R.string.delivery_space_caption),
+            onClick = onOpenDeliveries,
+        )
+    }
     entries += SpaceEntry(
         icon = FloeIcons.BookPages,
         title = stringResource(R.string.space_section_notes),
@@ -388,10 +408,19 @@ private fun FloeSpaceFiles(
     onOpenDocument: (() -> Unit)?,
     onEditOfficeCopy: (() -> Unit)?,
     onOpenFolderManager: (() -> Unit)?,
+    onOpenDeliveries: () -> Unit,
     onCreateProject: () -> Unit,
     onRetryProjects: () -> Unit,
 ) {
     SpaceScrollPage {
+        if (spaceDeliveriesEntryVisible()) {
+            SpaceActionCard(
+                icon = FloeIcons.PlanList,
+                title = stringResource(R.string.delivery_title),
+                caption = stringResource(R.string.delivery_space_caption),
+                onClick = onOpenDeliveries,
+            )
+        }
         if (onOpenFolderManager != null) {
             SpaceActionCard(
                 icon = FloeIcons.Folder,

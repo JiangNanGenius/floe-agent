@@ -392,6 +392,12 @@ interface ConversationUiCallbacks {
      * user message. */
     fun retryRun(session: ConversationSessionToken, runId: String): Boolean
 
+    /** ⇄ center.continueTruncatedAnswer(runID:): continues a provider-length
+     * truncated final answer inside the SAME durable run without a new user
+     * turn or settled-tool replay. Never touches the composer draft. Default
+     * refuses so fixtures without the continuation lane stay honest. */
+    fun continueTruncatedAnswer(session: ConversationSessionToken, runId: String): Boolean = false
+
     /**
      * THIS task's durable finite background jobs (read-only, bounded). The
      * host resolves the exact task/run/epoch and never exposes payloads,
