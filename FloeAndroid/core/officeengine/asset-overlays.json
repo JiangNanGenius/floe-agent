@@ -546,7 +546,7 @@
       "originalSha256": null,
       "reason": "Machine-readable index of original notices, overlay operations, external pins, source access and unresolved items.",
       "source": "notices/source-index.json",
-      "sha256": "58a81e1032edac1c3243f71384650a3a527735671c42bf9cf7ad3f5b4f4b07f6"
+      "sha256": "10ab94dd45e58356f01b2e87ecd02ecc418054b0e9a9a9a21f92c4c77dd0afe4"
     },
     {
       "operation": "replace",
