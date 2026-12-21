@@ -171,15 +171,19 @@ struct ThreadTranscriptViewport<Rows: View>: View {
                         showsReturnToLatest = false
                     } label: {
                         Image(systemName: "arrow.down")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 32, height: 32)
+                            .background(Color.accentColor, in: Circle())
                             .frame(width: FloeTheme.minimumTarget, height: FloeTheme.minimumTarget)
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.circle)
+                    .buttonStyle(.plain)
                     .padding(.trailing, 14)
                     .padding(.bottom, 12)
                     .accessibilityLabel("chat.thread_detail_view.jump_to_latest")
                     .accessibilityHint("chat.thread_detail_view.scroll_to_the_latest_message_in")
+                    .accessibilityIdentifier("thread.messages.returnToLatest")
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }

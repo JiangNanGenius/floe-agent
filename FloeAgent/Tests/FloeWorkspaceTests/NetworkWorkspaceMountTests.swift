@@ -6,6 +6,27 @@ import FloeTools
 
 @Suite("FloeWorkspace.NetworkMounts", .serialized)
 struct NetworkWorkspaceMountTests {
+    @Test("Conditional writes pin the endpoint and reject weak or ambiguous revisions")
+    func conditionalWriteScope() throws {
+        var mount = NetworkWorkspaceMount(workspaceID: UUID(), name: "Team", transport: .webDAV,
+            endpoint: try #require(URL(string: "https://team.example.test/")), username: "", credentialRef: nil)
+        let identity = try #require(mount.conditionalWriteIdentity)
+        mount.rootPath = "another"
+        #expect(mount.conditionalWriteIdentity != identity)
+        mount.readOnly = true
+        #expect(mount.conditionalWriteIdentity == nil)
+        mount.readOnly = false
+        mount.transport = .smb
+        #expect(mount.conditionalWriteIdentity == nil)
+        var version = NetworkWorkspaceFileMetadata(path: "a", isDirectory: false, byteCount: 1,
+                                                   modifiedAt: nil, entityTag: "\"v1\"")
+        #expect(version.strongWriteTag == "\"v1\"")
+        for invalid in ["*", "v1", "W/\"v1\"", "\"a\",\"b\"", "\"a\nb\""] {
+            version.entityTag = invalid
+            #expect(version.strongWriteTag == nil)
+        }
+    }
+
     @Test("Independent workspace browsers cannot replace or unregister task mount routes")
     func isolatedRegistries() async throws {
         let root = URL(fileURLWithPath: "/tmp/workspace-route-fixture")

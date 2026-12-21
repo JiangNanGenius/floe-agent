@@ -32,6 +32,7 @@ struct PersonalRecentlyDeletedView: View {
     @State private var confirming = false
     @State private var task: Task<Void, Never>?
     @State private var generation = UUID()
+    @State private var libraryRefresh = SpaceLibraryRefresh()
 
     var body: some View {
         NavigationStack {
@@ -110,7 +111,7 @@ struct PersonalRecentlyDeletedView: View {
                 }
             }
             .interactiveDismissDisabled(busy)
-            .task { await refresh() }
+            .spaceRefresh(libraryRefresh) { await refresh() }
             .refreshable { if !busy { await refresh() } }
             .confirmationDialog(IDELanguageRunText.t("永久删除所选内容？", "Permanently delete the selected content?"),
                 isPresented: $confirming, titleVisibility: .visible) {
@@ -133,10 +134,14 @@ struct PersonalRecentlyDeletedView: View {
     private var allSelected: Bool { !entries.isEmpty && selected == Set(entries.map(\.id)) }
     @MainActor private func refresh() async {
         do {
-            let library = try await PersonalContentService.shared.library()
-            entries = try await library.recentlyDeleted(); pending = try await library.permanentDeletionPendingIDs()
+            guard let snapshot = try await libraryRefresh.read({
+                let library = try await PersonalContentService.shared.library()
+                let trash = try await library.recentlyDeleted()
+                return (trash, try await library.permanentDeletionPendingIDs())
+            }) else { return }
+            (entries, pending) = snapshot
             selected.formIntersection(Set(entries.map(\.id)))
-        } catch { notice = error.localizedDescription }
+        } catch { notice = SpaceLibraryRefresh.message(error, reading: true) }
     }
     @MainActor private func prepare(_ frozen: [PersonalLibraryTrashEntry]) {
         guard !busy, !frozen.isEmpty else { return }; busy = true
@@ -146,7 +151,7 @@ struct PersonalRecentlyDeletedView: View {
             do {
                 let plans = try await PersonalLibraryFileActions.permanentDeletionPlans(frozen, environment: environment)
                 guard !Task.isCancelled, generation == expected else { return }; confirmation = plans; confirming = true
-            } catch { if !Task.isCancelled, generation == expected { notice = error.localizedDescription } }
+            } catch { if !Task.isCancelled, generation == expected { notice = SpaceLibraryRefresh.message(error) } }
         }
     }
     @MainActor private func permanentlyDelete(_ frozen: [PersonalPermanentDeletePlan]) async {
@@ -181,7 +186,7 @@ struct PersonalRecentlyDeletedView: View {
             try await PersonalLibraryFileActions.restore(entry, environment: environment)
             NotificationCenter.default.post(name: .floeStudioDocumentDidChange, object: entry.projectID ?? entry.id)
             await refresh()
-        } catch { notice = error.localizedDescription }
+        } catch { notice = SpaceLibraryRefresh.message(error) }
     }
 }
 #endif

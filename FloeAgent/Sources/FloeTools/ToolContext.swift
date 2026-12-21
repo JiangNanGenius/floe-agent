@@ -101,6 +101,11 @@ public struct ToolContext: Sendable {
     public var toolIdempotencyKey: String
     /// Approval grant under which this execution proceeds. `nil` only for
     /// non-side-effecting tools.
+    /// Runtime-pinned file versions for recoverable task cleanup. These are
+    /// rechecked under the workspace mutation lock, not decoded from tool JSON.
+    public var expectedRemovalDigests: [String: String]? = nil
+    /// Pinned by the host for conditionally authorized WebDAV writes only.
+    public var remoteWriteIdentity: String? = nil
     public var approvalGrantID: UUID?
     /// Canonical scope from the approved `ToolCall`. Tools must authorize
     /// against this value instead of re-inferring authority from JSON.

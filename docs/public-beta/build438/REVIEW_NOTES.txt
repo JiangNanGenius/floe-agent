@@ -1,0 +1,3 @@
+Floe Agent opens without a Floe account. Open Space, switch to the Home Screen and return to see recent items. Local file browsing does not require an AI provider.
+The chat balance button opens account details or setup. Balance queries and AI tasks use a provider configured by the user. In a local test project, file actions stay within the authorized workspace. Removing a folder or deleting existing files in bulk presents a confirmation list. Saved approvals can be revoked in Settings.
+Proactive assistant (Beta) is off by default. Paired Mac features are optional. CarPlay voice conversations require prior setup on iPhone, microphone access and a configured voice provider. Use voice controls while parked. The app does not provide CarPlay navigation.

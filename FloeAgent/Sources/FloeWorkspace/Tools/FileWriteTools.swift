@@ -189,7 +189,14 @@ public struct WorkspaceWriteFileTool: AgentTool {
             }
         }
         let service = try environment.makeService(context: context)
-        if let route = try await environment.networkRoute(path: args.path, context: context) {
+        let networkTarget = try await environment.networkRoute(path: args.path, context: context)
+        if let identity = context.remoteWriteIdentity {
+            guard identity == networkTarget?.mount.conditionalWriteIdentity,
+                  args.expectedSHA256 != nil, args.sourcePath == nil else {
+                throw WorkspaceToolError.conflict(expected: "authorized mount", actual: "target changed")
+            }
+        }
+        if let route = networkTarget {
             let content: String
             if let source = args.sourcePath, let expected = args.expectedSourceSHA256 {
                 content = try service.verifiedSourceText(source, expectedSHA256: expected, cancellation: context.cancellation)
@@ -225,7 +232,24 @@ public struct WorkspaceWriteFileTool: AgentTool {
             }
             try context.cancellation.throwIfCancelled()
             try Task.checkCancellation()
+            if let identity = context.remoteWriteIdentity {
+                guard metadata.strongWriteTag != nil, !metadata.isDirectory else {
+                    throw WorkspaceToolError.conflict(expected: "strong revision", actual: "unavailable")
+                }
+                _ = try service.captureRemoteDeletion(identity: identity, replacingWith: WorkspaceFileService.sha256Hex(of: data),
+                    path: args.path, bytes: previous, isDirectory: false, recovery: nil,
+                    sequence: service.nextSequence(), cancellation: context.cancellation)
+                try context.cancellation.throwIfCancelled()
+                try Task.checkCancellation()
+            }
             let result = try await route.adapter.write(path: route.relativePath, data: data, expectedEntityTag: metadata.entityTag)
+            if context.remoteWriteIdentity != nil {
+                let saved = try await route.adapter.metadata(path: route.relativePath)
+                let bytes = data.isEmpty ? Data() : try await route.adapter.read(path: route.relativePath, offset: 0, limit: data.count)
+                guard !saved.isDirectory, saved.byteCount == data.count, bytes == data else {
+                    throw WorkspaceToolError.conflict(expected: "saved revision", actual: "read-back mismatch")
+                }
+            }
             let baseline = WorkspaceFileChangeEvidence.remoteChangeBaseline(bytes: previous, before: before, after: metadata)
             return WorkspaceFileChangeEvidence.savedOutput(
                 "written=\(args.path) bytes=\(data.count) sha256=\(WorkspaceFileService.sha256Hex(of: data)) mtime=\(result.modifiedAt?.timeIntervalSince1970 ?? 0) network=true",

@@ -1173,6 +1173,7 @@
 		6CFA2103ECEE00F5B297DD20 /* ToolboxGuideModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9681BF901AF3E141EF9D454 /* ToolboxGuideModel.swift */; };
 		6D221D2DE9AD513E8C07261F /* IDEMarkdownEditing.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6DAD33114C05214F40405AD /* IDEMarkdownEditing.swift */; };
 		6D5BEF5D0EB9C1BBD6BCD45E /* ChemistryDeletionLifecycleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB1274CE73C18F4D2BF4C2E4 /* ChemistryDeletionLifecycleTests.swift */; };
+		6D60261DD81324EE2C540808 /* StudioResultPresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FAE106847F18C1E0CD0E1E4 /* StudioResultPresentationTests.swift */; };
 		6D73096640452D83064E8A99 /* CADSketchTransferTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14AD8ECE0542E6C9D0E0FCC1 /* CADSketchTransferTests.swift */; };
 		6D826DAD2A8F7695301AC28B /* FloeSimulationAnimation in Frameworks */ = {isa = PBXBuildFile; productRef = 19671E5E8128360851563B35 /* FloeSimulationAnimation */; };
 		6D8D3A4B316D24919184AE3B /* TTSSettingsServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14280797DF191ECFA0C679D2 /* TTSSettingsServiceTests.swift */; };
@@ -3515,6 +3516,7 @@
 		4F956B0F4F5B3A2454E0E990 /* SpaceRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceRootView.swift; sourceTree = "<group>"; };
 		4F95D01A7D29D7631492C1BB /* EDBusDrawingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EDBusDrawingTests.swift; sourceTree = "<group>"; };
 		4FA68A6D1A215CEEAEAC96FB /* Studio19CanvasNavigationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Studio19CanvasNavigationTests.swift; sourceTree = "<group>"; };
+		4FAE106847F18C1E0CD0E1E4 /* StudioResultPresentationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioResultPresentationTests.swift; sourceTree = "<group>"; };
 		4FB0F65568FFE69B8BEACE23 /* UserQuestionDefaultsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserQuestionDefaultsTests.swift; sourceTree = "<group>"; };
 		4FD111E69AEF759144D21854 /* MediaV2ProviderBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaV2ProviderBridge.swift; sourceTree = "<group>"; };
 		4FD38D8A4EA530F6F99040A5 /* EDCustomPadDrawingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EDCustomPadDrawingTests.swift; sourceTree = "<group>"; };
@@ -6544,6 +6546,7 @@
 				7C4DE1C58D25BA0F319019EB /* StudioNativeSelectionContractTests.swift */,
 				3A9A1B4CE2B219F7BE4E5CA9 /* StudioOrdinaryBuildingTests.swift */,
 				CAABC4C1A3EA5F691B1317EF /* StudioRegisteredWorkflowTests.swift */,
+				4FAE106847F18C1E0CD0E1E4 /* StudioResultPresentationTests.swift */,
 				4E1ECBCAB7ECABC1DE9FF23E /* StudioResults436Tests.swift */,
 				DB409D791FDDE2D5DFCFE631 /* SubagentCoordinationRegressionTests.swift */,
 				3041BDC9EDFAE2D2785E5788 /* SubagentSimulatorExecutionTests.swift */,
@@ -12221,6 +12224,7 @@
 				1A7E797C606731661E30C300 /* StudioDeliveryVersionTests.swift in Sources */,
 				BED4D2FCA2F8A8B52CF56D82 /* StudioElectronicsLibraryDispatchTests.swift in Sources */,
 				CF1C28300899EB7FD0CD3959 /* StudioFocus436Tests.swift in Sources */,
+				6D60261DD81324EE2C540808 /* StudioResultPresentationTests.swift in Sources */,
 				60FB5EA3A2948AE84300FE19 /* StudioResults436Tests.swift in Sources */,
 				C917D3CABAE4AB1EBC15A055 /* SubagentCoordinationRegressionTests.swift in Sources */,
 				BCA28AA0FBA1CD013EA19608 /* SubagentExecutionTests.swift in Sources */,
@@ -12469,7 +12473,7 @@
 				CODE_SIGN_ENTITLEMENTS = FloeApp/Entitlements/Floe.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Distribution";
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 437;
+				CURRENT_PROJECT_VERSION = 438;
 				DEVELOPMENT_TEAM = QYL72C43K6;
 				ENABLE_DEBUG_DYLIB = NO;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
@@ -12497,7 +12501,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.9.9;
+				MARKETING_VERSION = 1.9.10;
 				"OTHER_LDFLAGS[sdk=iphoneos*]" = (
 					"-framework",
 					CPDFium,
@@ -12568,7 +12572,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = FloeWidgets/FloeWidgets.entitlements;
-				CURRENT_PROJECT_VERSION = 437;
+				CURRENT_PROJECT_VERSION = 438;
 				DEVELOPMENT_TEAM = QYL72C43K6;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -12579,7 +12583,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.9.9;
+				MARKETING_VERSION = 1.9.10;
 				PRODUCT_BUNDLE_IDENTIFIER = org.floeagent.ios.widgets;
 				PRODUCT_MODULE_NAME = FloeWidgets;
 				PRODUCT_NAME = "Floe Widgets";
@@ -12624,7 +12628,7 @@
 				CODE_SIGN_ENTITLEMENTS = FloeFileProvider/FloeFileProvider.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Distribution";
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 437;
+				CURRENT_PROJECT_VERSION = 438;
 				DEVELOPMENT_TEAM = QYL72C43K6;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -12635,7 +12639,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.9.9;
+				MARKETING_VERSION = 1.9.10;
 				PRODUCT_BUNDLE_IDENTIFIER = org.floeagent.ios.fileprovider;
 				PRODUCT_MODULE_NAME = FloeFileProvider;
 				PRODUCT_NAME = FloeFileProvider;
@@ -12709,7 +12713,7 @@
 				CODE_SIGN_ENTITLEMENTS = FloeShare/FloeShare.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Distribution";
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 437;
+				CURRENT_PROJECT_VERSION = 438;
 				DEVELOPMENT_TEAM = QYL72C43K6;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -12720,7 +12724,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.9.9;
+				MARKETING_VERSION = 1.9.10;
 				PRODUCT_BUNDLE_IDENTIFIER = org.floeagent.ios.share;
 				PRODUCT_MODULE_NAME = FloeShare;
 				PRODUCT_NAME = "Floe Share";
@@ -12755,7 +12759,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = FloeScreenShare/FloeScreenShare.entitlements;
-				CURRENT_PROJECT_VERSION = 437;
+				CURRENT_PROJECT_VERSION = 438;
 				DEVELOPMENT_TEAM = QYL72C43K6;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -12766,7 +12770,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.9.9;
+				MARKETING_VERSION = 1.9.10;
 				PRODUCT_BUNDLE_IDENTIFIER = org.floeagent.ios.screenshare;
 				PRODUCT_MODULE_NAME = FloeScreenShare;
 				PRODUCT_NAME = "Floe Screen Share";
@@ -12866,7 +12870,7 @@
 				CODE_SIGN_ENTITLEMENTS = FloeWidgets/FloeWidgets.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Distribution";
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 437;
+				CURRENT_PROJECT_VERSION = 438;
 				DEVELOPMENT_TEAM = QYL72C43K6;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -12877,7 +12881,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.9.9;
+				MARKETING_VERSION = 1.9.10;
 				PRODUCT_BUNDLE_IDENTIFIER = org.floeagent.ios.widgets;
 				PRODUCT_MODULE_NAME = FloeWidgets;
 				PRODUCT_NAME = "Floe Widgets";
@@ -12925,7 +12929,7 @@
 				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
 				CODE_SIGN_ENTITLEMENTS = FloeApp/Entitlements/Floe.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 437;
+				CURRENT_PROJECT_VERSION = 438;
 				DEVELOPMENT_TEAM = QYL72C43K6;
 				ENABLE_DEBUG_DYLIB = NO;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
@@ -12953,7 +12957,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.9.9;
+				MARKETING_VERSION = 1.9.10;
 				"OTHER_LDFLAGS[sdk=iphoneos*]" = (
 					"-framework",
 					CPDFium,
@@ -12983,7 +12987,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = FloeFileProvider/FloeFileProvider.entitlements;
-				CURRENT_PROJECT_VERSION = 437;
+				CURRENT_PROJECT_VERSION = 438;
 				DEVELOPMENT_TEAM = QYL72C43K6;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -12994,7 +12998,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.9.9;
+				MARKETING_VERSION = 1.9.10;
 				PRODUCT_BUNDLE_IDENTIFIER = org.floeagent.ios.fileprovider;
 				PRODUCT_MODULE_NAME = FloeFileProvider;
 				PRODUCT_NAME = FloeFileProvider;
@@ -13010,7 +13014,7 @@
 				CODE_SIGN_ENTITLEMENTS = FloeScreenShare/FloeScreenShare.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Distribution";
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 437;
+				CURRENT_PROJECT_VERSION = 438;
 				DEVELOPMENT_TEAM = QYL72C43K6;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -13021,7 +13025,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.9.9;
+				MARKETING_VERSION = 1.9.10;
 				PRODUCT_BUNDLE_IDENTIFIER = org.floeagent.ios.screenshare;
 				PRODUCT_MODULE_NAME = FloeScreenShare;
 				PRODUCT_NAME = "Floe Screen Share";
@@ -13065,7 +13069,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = FloeShare/FloeShare.entitlements;
-				CURRENT_PROJECT_VERSION = 437;
+				CURRENT_PROJECT_VERSION = 438;
 				DEVELOPMENT_TEAM = QYL72C43K6;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -13076,7 +13080,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.9.9;
+				MARKETING_VERSION = 1.9.10;
 				PRODUCT_BUNDLE_IDENTIFIER = org.floeagent.ios.share;
 				PRODUCT_MODULE_NAME = FloeShare;
 				PRODUCT_NAME = "Floe Share";

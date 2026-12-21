@@ -1077,6 +1077,11 @@ final class WorkspaceCenter: ObservableObject {
             throw PersonalFileActionError.busy
         }
         try service.move(from, to: to)
+        completeWorkspaceMove(from: from, to: to, scope: scope)
+    }
+
+    func completeWorkspaceMove(from: String, to: String, scope: WorkspaceFileActionScope) {
+        let root = scope.root
         if let id = currentWorkspace?.id, UserDefaults.standard.bool(forKey: ProactiveAssistantCenter.enabledKey) {
             environment.proactiveAssistant.pathsChanged(in: id, from: from, to: to)
         }

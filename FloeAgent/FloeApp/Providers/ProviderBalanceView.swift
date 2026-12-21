@@ -150,6 +150,13 @@ struct ComposerBalanceSummary: Equatable {
 }
 
 #if DEBUG
+/// Counts fixture queries so tests can verify refresh/coalescing without
+/// touching credentials, Keychain or the network.
+actor BalanceFixtureProbe {
+    private(set) var requestCount = 0
+    func record() { requestCount += 1 }
+}
+
 /// No credentials or application preferences are touched by the narrow-width UI fixture.
 @MainActor
 enum ComposerBalanceFixture {
@@ -157,19 +164,37 @@ enum ComposerBalanceFixture {
         ComposerDraftStore.isHomeComposerUITestEnabled &&
             ProcessInfo.processInfo.arguments.contains("--ui-test-balance-row")
     }
-    static let profile = ProviderProfile(kind: .custom, wireProtocol: .openAIChatCompletions,
-                                         baseURL: URL(string: "https://balance.invalid/v1")!)
-    static let store: ProviderBalanceStore = {
-        let defaults = UserDefaults(suiteName: "org.floeagent.uitests.balance")!
+    nonisolated static let probe = BalanceFixtureProbe()
+    /// Synthetic Keychain reference only: `store.read` below is injected and
+    /// never reads Keychain. A suggested DeepSeek origin lets the UI test
+    /// exercise disable → direct configure → enable-and-test in one tap.
+    nonisolated static let profile = ProviderProfile(
+        kind: .custom, wireProtocol: .openAIChatCompletions,
+        baseURL: URL(string: "https://api.deepseek.com/v1")!,
+        secretRef: SecretReference(keychainAccount: "ui-test-balance-fixture", synchronizable: false))
+    static let store = makeStore()
+
+    private static func makeStore() -> ProviderBalanceStore {
+        let suite = "org.floeagent.uitests.balance"
+        let defaults = UserDefaults(suiteName: suite)!
+        // Deterministic cold start on reused simulators: never inherit a
+        // previous run's mask or disable choice from this synthetic suite.
+        defaults.removePersistentDomain(forName: suite)
+        let probe = ComposerBalanceFixture.probe
         let result = ProviderBalanceStore(defaults: defaults, read: { _ in Data("fixture".utf8) },
-            request: { _, _, _ in [.init(label: "CNY", unit: "CNY", remaining: Decimal(12860) / 100)] })
+            request: { _, _, _ in
+                await probe.record()
+                return [.init(label: "CNY", unit: "CNY", remaining: Decimal(12860) / 100)]
+            })
         result.set(.deepSeek, for: profile)
         return result
-    }()
+    }
 }
 #endif
 
-private extension ProviderBalanceStore {
+extension ProviderBalanceStore {
+    /// One store shared by the composer chip, its direct detail sheet and the
+    /// all-accounts overview (including the DEBUG narrow-width UI fixture).
     static var composerStore: ProviderBalanceStore {
         #if DEBUG
         if ComposerBalanceFixture.active { return ComposerBalanceFixture.store }
@@ -181,8 +206,15 @@ private extension ProviderBalanceStore {
 struct ComposerBalanceButton: View {
     let provider: ProviderProfile
     @ObservedObject var center: ConversationCenter
-    @Binding var expandedAccount: UUID?
+    /// When supplied (main/new-task composers), the host owns presentation so
+    /// account and conversation switches dismiss the sheet before another
+    /// account can appear in it.
+    var onOpen: (() -> Void)? = nil
+    /// Retained for source compatibility with existing layout fixtures; the
+    /// intermediate inline expansion layer was removed.
+    var expandedAccount: Binding<UUID?>? = nil
     @ObservedObject private var store = ProviderBalanceStore.composerStore
+    @State private var presentsFallbackSheet = false
 
     var body: some View {
         let enabled = store.method(provider) != nil
@@ -190,7 +222,12 @@ struct ComposerBalanceButton: View {
             let entry = store.entries[provider.id] ?? .init()
             let badge = ComposerBalanceSummary(entry: entry, provider: provider, hidden: store.hidden, enabled: enabled)
             Button {
-                expandedAccount = expandedAccount == provider.id ? nil : provider.id
+                if let onOpen {
+                    onOpen()
+                } else {
+                    expandedAccount?.wrappedValue = provider.id
+                    presentsFallbackSheet = true
+                }
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: badge.symbol)
@@ -213,103 +250,47 @@ struct ComposerBalanceButton: View {
                 entry.issue?.title ?? (badge.warning ? bt("余额较低", "Low balance") : "")].joined(separator: " ")))
         }
         .modifier(BalanceWatch(providers: enabled ? [provider] : [], store: store))
+        .sheet(isPresented: $presentsFallbackSheet) {
+            ComposerBalanceSheet(provider: provider, center: center, store: store)
+                .id(provider.id)
+        }
     }
 }
 
-struct ComposerBalanceDetails: View {
+/// One-tap balance destination: the complete `BalanceDetail` for the tapped
+/// account (or its direct query configuration when not enabled yet), with
+/// same-page refresh, thresholds, query management, amount masking and the
+/// all-accounts overview.
+struct ComposerBalanceSheet: View {
     let provider: ProviderProfile
     @ObservedObject var center: ConversationCenter
-    let close: () -> Void
-    @ObservedObject private var store = ProviderBalanceStore.composerStore
-    @State private var showing = false
+    var store: ProviderBalanceStore = .composerStore
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        let enabled = store.method(provider) != nil
-        let entry = store.entries[provider.id] ?? .init()
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 0) {
-                Text(verbatim: provider.displayName ?? provider.baseURL.host ?? provider.kind.rawValue)
-                    .font(.subheadline.bold()).lineLimit(1)
-                Spacer(minLength: 4)
-                if enabled {
-                    TimelineView(.periodic(from: .now, by: 1)) { tick in
-                        let wait = max(entry.next, entry.last.addingTimeInterval(30)).timeIntervalSince(tick.date)
-                        Button {
-                            Task { await store.refresh(provider, manual: true) }
+        NavigationStack {
+            BalanceDetail(provider: provider, store: store)
+                .navigationTitle(bt("余额与额度", "Balances & limits"))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(bt("完成", "Done")) { dismiss() }
+                            .accessibilityIdentifier("composer.balance.done")
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        NavigationLink {
+                            BalanceOverview(center: center, store: store)
                         } label: {
-                            Group {
-                                if entry.busy { ProgressView().controlSize(.small) }
-                                else if wait > 0 { Text(verbatim: "\(Int(ceil(wait)))s").monospacedDigit() }
-                                else { Image(systemName: "arrow.clockwise") }
-                            }.frame(minWidth: 44, minHeight: 44)
+                            Text(bt("全部账户", "All accounts"))
                         }
-                        .disabled(entry.busy || wait > 0)
-                        .accessibilityLabel(bt("刷新余额", "Refresh balance"))
-                        .accessibilityIdentifier("composer.balance.refresh")
+                        .accessibilityIdentifier("composer.balance.all")
                     }
                 }
-                Button(enabled ? bt("管理", "Manage") : bt("设置查询", "Configure")) { showing = true }
-                    .frame(minHeight: 44)
-                Button(action: close) {
-                    Image(systemName: "xmark").frame(width: 44, height: 44)
-                }.accessibilityLabel(bt("收起", "Collapse"))
-                    .accessibilityIdentifier("composer.balance.close")
-            }
-            if enabled {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
-                        if let issue = entry.issue { Text(issue.title).foregroundStyle(.orange) }
-                        else if ComposerBalanceSummary(entry: entry, provider: provider, hidden: store.hidden, enabled: enabled).warning {
-                            Label(bt("余额较低，可从模型菜单切换账户", "Balance low. Switch accounts in the model menu."),
-                                  systemImage: "exclamationmark.circle").foregroundStyle(.orange)
-                        }
-                        if entry.items.isEmpty && entry.issue == nil {
-                            Text(bt("正在查询余额…", "Checking balance…"))
-                        }
-                        ForEach(Array(entry.items.enumerated()), id: \.offset) { _, item in
-                            LabeledContent(item.label, value: store.hidden ? "••••" : item.headline)
-                            if let date = item.resetAt {
-                                LabeledContent(bt("重置", "Resets"), value: date.formatted(date: .abbreviated, time: .shortened))
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        if let date = entry.observed {
-                            LabeledContent(entry.stale ? bt("上次成功", "Last successful") : bt("更新于", "Updated"),
-                                           value: date.formatted(date: .abbreviated, time: .shortened))
-                                .foregroundStyle(.secondary)
-                        }
-                    }.privacySensitive()
-                }
-                .scrollBounceBehavior(.basedOnSize)
-                .frame(maxHeight: 122)
-                .fixedSize(horizontal: false, vertical: true)
-            }
-            Divider()
         }
-        .font(.caption)
-        .padding(.horizontal, 12)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("composer.balance.details")
-        .sheet(isPresented: $showing) {
-            NavigationStack {
-                BalanceDetail(provider: provider)
-                    .navigationTitle(bt("余额与额度", "Balances & limits"))
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button(bt("完成", "Done")) { showing = false }
-                        }
-                        ToolbarItem(placement: .topBarTrailing) {
-                            NavigationLink {
-                                BalanceOverview(center: center)
-                            } label: {
-                                Text(bt("全部账户", "All accounts"))
-                            }.accessibilityIdentifier("composer.balance.all")
-                        }
-                    }
-            }
-            .presentationDetents([.medium, .large])
-        }
+        .accessibilityIdentifier("composer.balance.sheet")
     }
 }
 #endif
@@ -365,8 +346,12 @@ struct BalanceOverview: View {
     }
     #else
     @ObservedObject var center: ConversationCenter
-    @ObservedObject private var store = ProviderBalanceStore.shared
+    @ObservedObject var store: ProviderBalanceStore
     @Environment(\.horizontalSizeClass) private var size
+    init(center: ConversationCenter, store: ProviderBalanceStore = .composerStore) {
+        self.center = center
+        self.store = store
+    }
     #endif
     @State private var selected: UUID?
     @State private var refreshing = false
@@ -412,7 +397,7 @@ struct BalanceOverview: View {
                             .buttonStyle(.plain)
                             .listRowBackground(selected == p.id ? Color.accentColor.opacity(0.13) : Color(uiColor: .secondarySystemGroupedBackground))
                     } else {
-                        NavigationLink { BalanceDetail(provider: p) } label: { row(p) }
+                        NavigationLink { BalanceDetail(provider: p, store: store) } label: { row(p) }
                     }
                     #endif
                 }
@@ -451,7 +436,7 @@ struct BalanceOverview: View {
                         accounts.frame(minWidth: 210, idealWidth: 280, maxWidth: 320)
                         Divider()
                         if let p = selectedProfile {
-                            BalanceDetail(provider: p, embedded: true).id(p.id)
+                            BalanceDetail(provider: p, embedded: true, store: store).id(p.id)
                         }
                     }
                 } else { accounts }
@@ -526,10 +511,13 @@ private struct BalanceMaskButton: View {
 struct BalanceDetail: View {
     let provider: ProviderProfile
     var embedded = false
-    #if FLOE_UNIFIED_MAC
     @ObservedObject var store: ProviderBalanceStore
-    #else
-    @ObservedObject private var store = ProviderBalanceStore.shared
+    #if !FLOE_UNIFIED_MAC
+    init(provider: ProviderProfile, embedded: Bool = false, store: ProviderBalanceStore = .composerStore) {
+        self.provider = provider
+        self.embedded = embedded
+        self.store = store
+    }
     #endif
     @State private var custom: BalanceMethod?
     private var canQuery: Bool {
@@ -573,7 +561,12 @@ struct BalanceDetail: View {
                                 if entry.busy { ProgressView() }
                                 else if until > context.date { Text(until, style: .timer) }
                             }
-                        }.disabled(!provider.isEnabled || entry.busy || context.date < until)
+                        }
+                        .disabled(!provider.isEnabled || entry.busy || context.date < until)
+                        .accessibilityLabel(bt("刷新余额", "Refresh balance"))
+                        .accessibilityValue(entry.busy ? bt("刷新中", "Refreshing") :
+                            (until > context.date ? bt("请稍候", "Wait a moment") : ""))
+                        .balanceControl("composer.balance.refresh")
                     }
                 } header: { Text(selected.section) } footer: {
                     if selected == .openRouter {

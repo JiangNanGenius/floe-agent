@@ -30,7 +30,8 @@ import UIKit
            ProcessInfo.processInfo.environment["FLOE_QA_ENABLE_EDITOR_INPUT_OBSERVATION"] == "1" {
             app.launchArguments.append("--floe-editor-input-ownership-observation")
         }
-        if name.contains("testNewWordOriginalReachesNativeEditorAndReopens")
+        if name.contains("testSpaceResumesAfterBackground")
+            || name.contains("testNewWordOriginalReachesNativeEditorAndReopens")
             || name.contains("testOnlinePartsSheetShowsSourcesOnFirstOpenAndReturn")
             || name.contains("testDiagnosticsRefreshExpandAndFeedbackAreIndependent")
             || name.contains("testMusicTimbreWaveformWithoutRecordedClips") {
@@ -48,6 +49,34 @@ import UIKit
             }
         }
         app.launch()
+    }
+
+    func testSpaceResumesAfterBackground() {
+        let sidebar = app.collectionViews["sidebar.list"]
+        let space = sidebar.cells.containing(.staticText, identifier: "sidebar.notes").firstMatch
+        XCTAssertTrue(space.waitForExistence(timeout: 60))
+        if !space.isHittable { sidebar.swipeDown() }
+        space.tap()
+        let results = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@",
+                                                       "space.recentProjects.all", "成果与工程")).firstMatch
+        let overview = app.scrollViews["space.library"].firstMatch
+        XCTAssertTrue(overview.waitForExistence(timeout: 15))
+        for _ in 0..<3 where !results.isHittable { overview.swipeUp() }
+        XCTAssertTrue(results.isHittable)
+        for _ in 0..<2 {
+            XCUIDevice.shared.press(.home)
+            _ = app.wait(for: .runningBackground, timeout: 5)
+            XCTAssertNotEqual(app.state, .runningForeground)
+            app.activate()
+            XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+            XCTAssertTrue(results.waitForExistence(timeout: 10))
+            XCTAssertFalse(app.alerts["未能完成"].waitForExistence(timeout: 1))
+            XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Database is suspended")).firstMatch.exists)
+            XCTAssertTrue(results.isHittable)
+        }
+        results.tap()
+        XCTAssertTrue(app.navigationBars["成果与工程"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.alerts["未能完成"].waitForExistence(timeout: 1))
     }
 
     func testToolboxDirectionsOpensMapAndSelectsTravelMode() {

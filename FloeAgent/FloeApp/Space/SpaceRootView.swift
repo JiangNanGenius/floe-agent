@@ -5,7 +5,91 @@ import UIKit
 import FloeBuildingProject
 import FloeCore
 import FloeNotes
+import FloePersistence
+import GRDB
 import UniformTypeIdentifiers
+
+/// Only for read-only Space snapshots. Scene changes invalidate every outstanding
+/// read, including refreshes started by notifications outside the view task.
+@MainActor
+final class SpaceLibraryRefresh {
+    private var active = false
+    private var revision = 0
+
+    func setActive(_ value: Bool) {
+        active = value
+        revision &+= 1
+    }
+
+    func read<Value>(_ operation: @MainActor () async throws -> Value) async throws -> Value? {
+        guard active, !Task.isCancelled else { return nil }
+        revision &+= 1
+        let current = revision
+        func eligible() -> Bool {
+            active && revision == current && !Task.isCancelled &&
+                UIApplication.shared.applicationState != .background
+        }
+        guard eligible() else { return nil }
+        do {
+            // Use the normal process owner to reconcile a foreground admission
+            // racing a deferred fence. Never post a resume from a view.
+            let lease = try await StorageOperationBudget.begin()
+            defer { lease.finish() }
+            for attempt in 0...1 {
+                guard eligible(), !DatabaseManager.connectionsAreSuspended else { return nil }
+                try lease.check()
+                do {
+                    let value = try await operation()
+                    try lease.check()
+                    guard eligible() else { return nil }
+                    return value
+                } catch let error as DatabaseError where error.isInterruptionError {
+                    guard eligible(), !DatabaseManager.connectionsAreSuspended else { return nil }
+                    // A read started during the transition can report its old
+                    // interruption after foreground admission has reopened.
+                    guard attempt == 0 else { throw error }
+                    await Task.yield()
+                }
+            }
+            return nil
+        } catch is CancellationError {
+            return nil
+        } catch {
+            guard eligible() else { return nil }
+            throw error
+        }
+    }
+
+    static func message(_ error: Error, reading: Bool = false) -> String {
+        guard error is DatabaseError || error is CancellationError else { return error.localizedDescription }
+        if reading {
+            return IDELanguageRunText.t("暂时无法更新列表，请下拉刷新。", "Couldn’t update the list. Pull down to refresh.")
+        }
+        return IDELanguageRunText.t("操作未能确认，请先检查最新内容再重试。", "Check the latest contents before trying this action again.")
+    }
+}
+
+private struct SpaceRefreshLifecycle: ViewModifier {
+    @Environment(\.scenePhase) private var phase
+    let refresh: SpaceLibraryRefresh
+    let action: @MainActor () async -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .task(id: phase == .active) {
+                guard !Task.isCancelled else { return }
+                refresh.setActive(phase == .active)
+                if phase == .active { await action() }
+            }
+            .onDisappear { refresh.setActive(false) }
+    }
+}
+
+extension View {
+    func spaceRefresh(_ refresh: SpaceLibraryRefresh, action: @escaping @MainActor () async -> Void) -> some View {
+        modifier(SpaceRefreshLifecycle(refresh: refresh, action: action))
+    }
+}
 
 /// One personal library above the existing Notes editor. Visiting another
 /// location never changes the selected task's workspace or execution route.
@@ -57,7 +141,7 @@ struct SpaceRootView: View {
     @State private var fileActionEditor: PersonalContentRecord?
     @State private var shareArtifact: PersonalShareArtifact?
     @State private var shareCleanup: PersonalShareArtifact?
-    @State private var refreshGeneration = UUID()
+    @State private var libraryRefresh = SpaceLibraryRefresh()
     @State private var showingResults = false
     @State private var resultsProject: PersonalContentRecord?
     @State private var pendingResultsOpen: PersonalContentRecord?
@@ -181,7 +265,7 @@ struct SpaceRootView: View {
                 }
             }
         }
-        .task { await refresh() }
+        .spaceRefresh(libraryRefresh) { await refresh() }
 #if DEBUG
         .onChange(of: nativeInputObservationFlags, initial: true) { _, flags in
             SpaceNativeInputObservation.setLibraryFlags(flags)
@@ -348,7 +432,7 @@ struct SpaceRootView: View {
                         let document = try await store.create(NoteDocument(title: newTitle))
                         environment.documentIntakeCenter.presentSystemNote(documentID: document.id, title: document.title, sceneID: sceneID)
                         section = .notes
-                    } catch { notice = error.localizedDescription }
+                    } catch { notice = SpaceLibraryRefresh.message(error) }
                 }
             }
             Button(IDELanguageRunText.t("取消", "Cancel"), role: .cancel) {}
@@ -370,7 +454,7 @@ struct SpaceRootView: View {
                             try await PersonalContentService.shared.library().markChanged(value.id, title: name)
                         }
                         await refresh()
-                    } catch { notice = error.localizedDescription }
+                    } catch { notice = SpaceLibraryRefresh.message(error) }
                 }
             }
             Button(IDELanguageRunText.t("取消", "Cancel"), role: .cancel) { renaming = nil }
@@ -393,7 +477,7 @@ struct SpaceRootView: View {
                     } else {record=try await PersonalContentService.shared.importFile(file,folders:folders)}
                     await refresh()
                     presentWork(record)
-                } catch { notice = error.localizedDescription }
+                } catch { notice = SpaceLibraryRefresh.message(error) }
             }
         }
     }
@@ -499,7 +583,7 @@ struct SpaceRootView: View {
                 pendingLibraryOpen = nil; presentedLibraryOpen = nil
                 router.openConversation(link.conversationID)
             }
-        } catch { notice = error.localizedDescription }
+        } catch { notice = SpaceLibraryRefresh.message(error) }
     }
 
     private var matchingRecords: [PersonalContentRecord] {
@@ -1095,7 +1179,7 @@ struct SpaceRootView: View {
                         let library = try await PersonalContentService.shared.library()
                         try await library.pin(record.id, pinned: !record.isPinned)
                         await refresh()
-                    } catch { notice = error.localizedDescription }
+                    } catch { notice = SpaceLibraryRefresh.message(error) }
                 }
             }
             Divider()
@@ -1116,7 +1200,7 @@ struct SpaceRootView: View {
             busy = false
             await refresh()
             presentWork(copy)
-        } catch { busy = false; notice = error.localizedDescription }
+        } catch { busy = false; notice = SpaceLibraryRefresh.message(error) }
     }
 
     @MainActor private func share(_ record: PersonalContentRecord) async {
@@ -1124,7 +1208,7 @@ struct SpaceRootView: View {
         do {
             let artifact = try await PersonalLibraryFileActions.share(record)
             shareCleanup?.finish(); shareCleanup = artifact; shareArtifact = artifact
-        } catch { notice = error.localizedDescription }
+        } catch { notice = SpaceLibraryRefresh.message(error) }
     }
 
     private func noteRow(_ note: NoteDocument, wide: Bool, openedAt: Date) -> some View {
@@ -1175,24 +1259,23 @@ struct SpaceRootView: View {
     }
 
     @MainActor private func refresh() async {
-        let generation = UUID()
-        refreshGeneration = generation
         let requestedFolders = folders
         do {
-            let library = try await PersonalContentService.shared.library()
-            let updatedRecords = try await library.records()
-            let updatedFolders = try await library.folderSnapshots(in: requestedFolders)
-            let store = try await NotesRepository.shared.existingStore()
-            let updatedNotes = try await store?.documents() ?? []
-            let updatedVisits = try await store?.recentVisits(limit: 100) ?? []
-            guard generation == refreshGeneration, folders == requestedFolders, !Task.isCancelled else { return }
-            records = updatedRecords; childFolders = updatedFolders
-            notesStore = store; notes = updatedNotes; noteVisits = updatedVisits
+            guard let snapshot = try await libraryRefresh.read({
+                let library = try await PersonalContentService.shared.library()
+                let works = try await library.records()
+                let children = try await library.folderSnapshots(in: requestedFolders)
+                let store = try await NotesRepository.shared.existingStore()
+                let documents = try await store?.documents() ?? []
+                let visits = try await store?.recentVisits(limit: 100) ?? []
+                return (works, children, store, documents, visits)
+            }), folders == requestedFolders else { return }
+            (records, childFolders, notesStore, notes, noteVisits) = snapshot
         } catch {
-            guard generation == refreshGeneration, !Task.isCancelled else { return }
+            guard folders == requestedFolders else { return }
             if case PersonalContentError.deleted = error, !folders.isEmpty {
                 folders = []; await refresh()
-            } else { notice = error.localizedDescription }
+            } else { notice = SpaceLibraryRefresh.message(error, reading: true) }
         }
     }
     @MainActor private func delete(_ selection: PersonalLibraryDeleteSelection, usingTrash: Bool) async {
@@ -1200,7 +1283,7 @@ struct SpaceRootView: View {
         do {
             try await PersonalLibraryFileActions.deleteFromFiles(selection.item, usingTrash: usingTrash, environment: environment)
             await refresh()
-        } catch { await refresh(); notice = error.localizedDescription }
+        } catch { await refresh(); notice = SpaceLibraryRefresh.message(error) }
     }
     /// Batch delete keeps every guard of the single-item operations. Partial
     /// failure is reported with the survivors still listed; cancel never
@@ -1244,7 +1327,7 @@ struct SpaceRootView: View {
             searchFocused = false; query = ""; fileKind = .all
             folders = destination; section = .files
             await refresh()
-        } catch { notice = error.localizedDescription }
+        } catch { notice = SpaceLibraryRefresh.message(error) }
     }
 }
 #endif

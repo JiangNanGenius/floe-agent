@@ -6,6 +6,68 @@ import FloeCore
 import FloeModels
 import FloePersistence
 
+/// Pure visibility decision for one `studio.*` result card.
+///
+/// `editorWorkID` comes from the hosting editor's view environment, never
+/// from tool JSON. Inside the editor already showing this work, actions that
+/// would open a duplicate editor and redundant review entries are hidden;
+/// substantive delivery files, batch reports and findings keep their actions.
+nonisolated struct StudioResultPresentation: Equatable, Sendable {
+    let isCurrentEditorWork: Bool
+    let showsOpenWork: Bool
+    let showsOpenProject: Bool
+    let showsMoreActions: Bool
+    let showsDelivery: Bool
+    let openTitle: String
+    let deliveryTitle: String?
+
+    var hasPrimaryActions: Bool { showsOpenWork || showsOpenProject || showsMoreActions }
+
+    static func make(
+        workID: UUID,
+        editorWorkID: UUID?,
+        workKind: PersonalContentKind?,
+        hasOrigin: Bool,
+        hasChangeFocus: Bool,
+        hasBatchOutput: Bool,
+        isDraft: Bool,
+        hasFindings: Bool,
+        chinese: Bool = FloeL10n.isChinese
+    ) -> StudioResultPresentation {
+        let sameWork = editorWorkID == workID
+        let isEditableWork = workKind != .meeting && workKind != .game
+        let supportsDelivery = workKind.map { !StudioDeliveryArea.choices($0).isEmpty } ?? false
+        let showsDelivery = supportsDelivery && (!sameWork || hasBatchOutput || hasFindings)
+        let openTitle: String
+        if !isEditableWork {
+            openTitle = chinese ? "打开作品" : "Open work"
+        } else if hasChangeFocus {
+            openTitle = chinese ? "查看修改" : "View changes"
+        } else {
+            openTitle = chinese ? "继续编辑" : "Continue editing"
+        }
+        let deliveryTitle: String?
+        if !showsDelivery {
+            deliveryTitle = nil
+        } else if hasBatchOutput {
+            deliveryTitle = chinese
+                ? (isDraft ? "查看草稿和报告" : "交付文件与报告")
+                : (isDraft ? "Drafts & report" : "Files & report")
+        } else {
+            deliveryTitle = chinese ? "检查与交付" : "Review & deliver"
+        }
+        return StudioResultPresentation(
+            isCurrentEditorWork: sameWork,
+            showsOpenWork: !sameWork,
+            showsOpenProject: !sameWork && isEditableWork && hasOrigin,
+            showsMoreActions: !sameWork && isEditableWork && workKind != nil,
+            showsDelivery: showsDelivery,
+            openTitle: openTitle,
+            deliveryTitle: deliveryTitle
+        )
+    }
+}
+
 /// Summary IDs are navigation hints. The task's native authority and the
 /// user's chosen workspace are both required before offering file actions.
 struct StudioToolResultView: View {
@@ -13,6 +75,7 @@ struct StudioToolResultView: View {
     let summary: String
     var outputContext: RunOutputReceiptContext? = nil
     @EnvironmentObject private var environment: AppEnvironment
+    @Environment(\.studioEditorWorkID) private var editorWorkID
     @State private var work: PersonalContentRecord?
     @State private var origin: WorkspaceProfessionalProject.Origin?
     @State private var destinations: [WorkspaceRecord] = []
@@ -35,7 +98,7 @@ struct StudioToolResultView: View {
         var path: String?
         var file: URL?
     }
-    private struct Result: Decodable {
+    struct Result: Decodable {
         struct Record: Decodable { let id: UUID; let title: String? }
         let record: Record?
         let projectID: UUID?
@@ -45,10 +108,28 @@ struct StudioToolResultView: View {
         let findings: [StudioDeliveryFinding]?
         let batchID: UUID?
         let draft: Bool?
+        let fileCount: Int?
+        let publishedFile: String?
         let totalFindings: Int?
         let changeFocus: StudioChangeFocus?
         let delivery: StudioDelivery.Outcome?
         var id: UUID? { projectID ?? record?.id }
+        /// A packaged delivery batch (files/report/snapshot) or a published member.
+        var hasBatchOutput: Bool { batchID != nil || (fileCount ?? 0) > 0 || publishedFile != nil }
+        /// Findings that belong to a delivery area supported by this work.
+        func review(for work: PersonalContentRecord) -> StudioDeliveryReview? {
+            guard let area, let findings, !findings.isEmpty,
+                  StudioDeliveryArea.choices(work.kind).contains(area) else { return nil }
+            let request = StudioDeliveryRequest(projectID: work.id, area: area)
+            return StudioDeliveryReview(request: request, revision: revision ?? "", findings: findings)
+        }
+        func presentation(workID: UUID, work: PersonalContentRecord?, editorWorkID: UUID?,
+                          hasOrigin: Bool, chinese: Bool = FloeL10n.isChinese) -> StudioResultPresentation {
+            StudioResultPresentation.make(
+                workID: workID, editorWorkID: editorWorkID, workKind: work?.kind, hasOrigin: hasOrigin,
+                hasChangeFocus: changeFocus != nil, hasBatchOutput: hasBatchOutput, isDraft: draft == true,
+                hasFindings: work.flatMap { review(for: $0) } != nil, chinese: chinese)
+        }
     }
     private var result: Result? {
         guard summary.utf8.count <= 100 * 1024 else { return nil }
@@ -58,6 +139,8 @@ struct StudioToolResultView: View {
 
     var body: some View {
         if let result, let id = result.id {
+            let presentation = result.presentation(workID: id, work: work, editorWorkID: editorWorkID,
+                                                   hasOrigin: origin != nil)
             VStack(alignment: .leading, spacing: 6) {
                 Label(work?.title ?? result.title ?? result.record?.title ?? t("作品", "Work"),
                       systemImage: work?.kind.systemImage ?? "doc").lineLimit(2)
@@ -65,42 +148,58 @@ struct StudioToolResultView: View {
                     Text(state.title).font(.caption).foregroundStyle(.secondary)
                 }
                 if let focus = result.changeFocus { Text(focus.summaryText).font(.caption).lineLimit(3) }
-                HStack(spacing: 8) {
-                    if let work, work.kind != .meeting && work.kind != .game {
-                        Button(result.changeFocus == nil ? t("继续编辑", "Continue editing") : t("查看修改", "View changes")) {
-                            route = Route(work: work)
-                        }.accessibilityIdentifier("studio.result.open")
-                        if let origin {
-                            Button(t("打开工程", "Open project")) { open(origin) }
-                                .accessibilityIdentifier("studio.result.ide")
-                        }
-                        Menu {
-                            if origin == nil { destinationMenu(work, copy: false) }
-                            destinationMenu(work, copy: true)
-                            Button(t("导出工程", "Export project"), systemImage: "square.and.arrow.up") {
-                                perform { try await export(work) }
+                if presentation.hasPrimaryActions || busy {
+                    HStack(spacing: 8) {
+                        if let work, work.kind != .meeting && work.kind != .game {
+                            if presentation.showsOpenWork {
+                                Button(presentation.openTitle) {
+                                    route = Route(work: work)
+                                }.accessibilityIdentifier("studio.result.open")
                             }
-                        } label: {
-                            Label(t("更多操作", "More actions"), systemImage: "ellipsis.circle").labelStyle(.iconOnly)
-                                .frame(minWidth: 44, minHeight: 44)
-                        }.accessibilityIdentifier("studio.result.actions")
-                    } else {
-                        Link(destination: FloeAppEntryRoute.work(id).url) {
-                            Label(t("打开作品", "Open work"), systemImage: "arrow.up.forward.app")
-                        }.accessibilityIdentifier("studio.result.open")
-                    }
-                    if busy { ProgressView() }
-                }.buttonStyle(.bordered).disabled(busy)
-                if let work, !StudioDeliveryArea.choices(work.kind).isEmpty {
+                            if presentation.showsOpenProject, let origin {
+                                Button(t("打开工程", "Open project")) { open(origin) }
+                                    .accessibilityIdentifier("studio.result.ide")
+                            }
+                            if presentation.showsMoreActions {
+                                Menu {
+                                    if origin == nil { destinationMenu(work, copy: false) }
+                                    destinationMenu(work, copy: true)
+                                    Button(t("导出工程", "Export project"), systemImage: "square.and.arrow.up") {
+                                        perform { try await export(work) }
+                                    }
+                                } label: {
+                                    Label(t("更多操作", "More actions"), systemImage: "ellipsis")
+                                        .labelStyle(.iconOnly)
+                                        .font(.system(size: 16, weight: .medium))
+                                        .frame(width: 32, height: 32)
+                                        .background(Color.secondary.opacity(0.12), in: Circle())
+                                        .frame(width: FloeTheme.minimumTarget, height: FloeTheme.minimumTarget)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.borderless)
+                                .accessibilityIdentifier("studio.result.actions")
+                            }
+                        } else if presentation.showsOpenWork {
+                            Link(destination: FloeAppEntryRoute.work(id).url) {
+                                Label(t("打开作品", "Open work"), systemImage: "arrow.up.forward.app")
+                            }.accessibilityIdentifier("studio.result.open")
+                        }
+                        if busy { ProgressView() }
+                    }.buttonStyle(.bordered).disabled(busy)
+                }
+                if let work, presentation.showsDelivery {
                     Button {
                         showingDelivery = true
                     } label: {
-                        let title = result.batchID == nil ? t("检查与交付", "Review & deliver") :
-                            (result.draft == true ? t("查看草稿和报告", "Drafts & report") : t("交付文件与报告", "Files & report"))
-                        Label(title, systemImage: "shippingbox")
-                    }.accessibilityIdentifier("studio.result.delivery")
+                        Label(presentation.deliveryTitle ?? t("检查与交付", "Review & deliver"), systemImage: "shippingbox")
+                    }
+                    .frame(minHeight: StudioCompactControlMetrics.visualSize, alignment: .leading)
+                    .accessibilityIdentifier("studio.result.delivery")
                     .sheet(isPresented: $showingDelivery) {
                         StudioDeliveryPanel(record: work, initialArea: result.area, batchID: result.batchID)
+                            // Delivery is a separate surface: an assistant
+                            // opened from it must not inherit editor identity.
+                            .environment(\.studioEditorWorkID, nil)
                     }
                 }
                 if let work, let review = deliveryReview(for: work) {
@@ -156,10 +255,7 @@ struct StudioToolResultView: View {
     }
 
     private func deliveryReview(for work: PersonalContentRecord) -> StudioDeliveryReview? {
-        guard let result, let area = result.area, let findings = result.findings, !findings.isEmpty,
-              StudioDeliveryArea.choices(work.kind).contains(area) else { return nil }
-        let request = StudioDeliveryRequest(projectID: work.id, area: area)
-        return StudioDeliveryReview(request: request, revision: result.revision ?? "", findings: findings)
+        result?.review(for: work)
     }
 
     private func load(_ id: UUID) async {

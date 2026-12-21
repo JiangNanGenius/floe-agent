@@ -1792,6 +1792,7 @@ public actor ConversationRunService {
         }
         struct Paths: Decodable {
             let path, from, to, sourcePath, scope: String?
+            let paths: [String]?
         }
         guard let args = try? JSONDecoder().decode(Paths.self, from: call.argumentsJSON),
               args.scope == nil || args.scope == "local" else { return false }
@@ -1801,6 +1802,9 @@ public actor ConversationRunService {
             let parts = path.split(separator: "/").filter { $0 != "." }
             guard let first = parts.first, !parts.contains("..") else { return false }
             return first != "Mounts" && first != "Network"
+        }
+        if call.toolName == "workspace.deleteFile", let paths = args.paths {
+            return args.path == nil && !paths.isEmpty && paths.allSatisfy { isDirect($0) }
         }
         if usesTwoPaths { return isDirect(args.from) && isDirect(args.to) }
         if call.toolName == "workspace.writeFile", let source = args.sourcePath, !isDirect(source) { return false }

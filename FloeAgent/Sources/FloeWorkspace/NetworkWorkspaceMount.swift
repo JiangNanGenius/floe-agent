@@ -1,4 +1,5 @@
 import Foundation
+import FloeCore
 #if canImport(FoundationXML)
 import FoundationXML
 #endif
@@ -61,7 +62,25 @@ public struct NetworkWorkspaceMount: Codable, Hashable, Identifiable, Sendable {
         self.updatedAt = updatedAt
     }
 
+    /// Includes the workspace, account reference and endpoint. A remount
+    /// under the same visible name cannot inherit an earlier decision.
+    public var conditionalWriteIdentity: String? {
+        guard transport == .webDAV, !readOnly else { return nil }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(self) else { return nil }
+        return FloeDigest.sha256Hex(data)
+    }
+
     public var virtualRoot: String { "Network/\(name)" }
+}
+
+extension NetworkWorkspaceFileMetadata {
+    var strongWriteTag: String? {
+        guard let tag = entityTag, tag.utf8.count >= 2, tag.first == "\"", tag.last == "\"",
+              tag.utf8.dropFirst().dropLast().allSatisfy({ $0 == 33 || (35...126).contains($0) }) else { return nil }
+        return tag
+    }
 }
 
 public struct NetworkWorkspaceEntry: Codable, Hashable, Sendable {
@@ -336,6 +355,7 @@ public actor WebDAVWorkspaceMountAdapter: WorkspaceMountAdapter {
         request.httpBody = data
         request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         if let expectedEntityTag { request.setValue(expectedEntityTag, forHTTPHeaderField: "If-Match") }
+        else { request.setValue("*", forHTTPHeaderField: "If-None-Match") }
         let (_, response) = try await perform(request, stage: "write")
         try require(response, allowed: [200, 201, 204], stage: "write")
         return NetworkWorkspaceFileMetadata(path: path, isDirectory: false, byteCount: Int64(data.count), modifiedAt: Date(), entityTag: response.value(forHTTPHeaderField: "ETag"))

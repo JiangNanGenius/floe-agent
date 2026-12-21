@@ -7,6 +7,11 @@ import Foundation
 import FloeCore
 import FloeModels
 import FloeTools
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 // MARK: - Shared Studio-aware move coordination
 
@@ -100,6 +105,7 @@ public final class WorkspaceMoveBridge {
         from rawFrom: String,
         to rawTo: String,
         service: WorkspaceFileService,
+        recovery: WorkspaceRecoveryContext? = nil,
         cancellation: CancellationToken
     ) async throws -> ToolExecutionOutput? {
         try cancellation.throwIfCancelled()
@@ -127,7 +133,7 @@ public final class WorkspaceMoveBridge {
         }
         return try performClosedMove(
             workspaceID: workspaceID, root: root, service: service,
-            from: from, to: to, cancellation: cancellation
+            from: from, to: to, recovery: recovery, cancellation: cancellation
         )
     }
 
@@ -139,13 +145,14 @@ public final class WorkspaceMoveBridge {
         service: WorkspaceFileService,
         from: String,
         to: String,
+        recovery: WorkspaceRecoveryContext?,
         cancellation: CancellationToken
     ) throws -> ToolExecutionOutput {
         try WorkspaceMutationLocks.lock(for: root).withLock {
             let target = try service.guardResolver.resolve(to)
             let relativePath = service.receiptPath(to, resolved: target)
             let sourcePath = service.receiptPath(from)
-            try service.move(from, to: to, cancellation: cancellation)
+            try service.performMove(from, to: to, recovery: recovery, cancellation: cancellation)
             committer?(workspaceID, root, from, to)
             let summary = "moved=\(from) -> \(to)" + WorkspaceFileChangeEvidence.paths(
                 relativePath, from: sourcePath, kind: Self.kind(of: target))
@@ -276,7 +283,9 @@ public struct WorkspaceMoveFileTool: AgentTool {
         }
         let service = try environment.makeService(context: context)
         if let coordinated = try await WorkspaceMoveBridge.shared.performMove(
-            from: args.from, to: args.to, service: service, cancellation: context.cancellation
+            from: args.from, to: args.to, service: service,
+            recovery: WorkspaceRecoveryContext(taskID: context.conversationID, runID: context.runID),
+            cancellation: context.cancellation
         ) {
             return coordinated
         }
@@ -288,15 +297,19 @@ public struct WorkspaceMoveFileTool: AgentTool {
 
 // MARK: - workspace.deleteFile
 
-/// Deletes a file or directory.
+/// Deletes a file or directory recoverably, or an explicit list of paths as
+/// one batch. Approval policy and human confirmation stay in the runtime; the
+/// tool never accepts model-labelled danger levels or permanent-delete flags.
 public struct WorkspaceDeleteFileTool: AgentTool {
     public struct Arguments: Decodable, Sendable {
-        public var path: String
+        public var path: String?
+        public var paths: [String]?
         public var recursive: Bool?
         public var scope: String?
 
-        public init(path: String, recursive: Bool? = nil, scope: String? = nil) {
+        public init(path: String? = nil, paths: [String]? = nil, recursive: Bool? = nil, scope: String? = nil) {
             self.path = path
+            self.paths = paths
             self.recursive = recursive
             self.scope = scope
         }
@@ -304,15 +317,15 @@ public struct WorkspaceDeleteFileTool: AgentTool {
 
     public static let name = "workspace.deleteFile"
     public static let toolDescription =
-        "Delete a workspace file or directory. Non-empty directories require recursive=true. This cannot be undone."
+        "Delete workspace files or directories recoverably. For multiple local items always use one paths array instead of separate calls. Supply exactly one of path (single item) or paths (an explicit list confirmed as one batch; no folders mixed with their descendants). Non-empty directories require recursive=true. Prior contents are copied to private workspace recovery before removal so items can be restored individually or as a batch; deletion never silently falls back to permanent removal."
     public static let parametersJSON = #"""
     {
       "type": "object",
       "properties": {
-        "path": {"type": "string", "description": "Workspace-relative path to delete"},
+        "path": {"type": "string", "description": "Workspace-relative path to delete (mutually exclusive with paths)"},
+        "paths": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 1000, "description": "Explicit list of workspace-relative paths to delete together as one confirmed batch (mutually exclusive with path)"},
         "recursive": {"type": "boolean", "description": "Set true to remove a non-empty directory and its contents"}
       },
-      "required": ["path"],
       "additionalProperties": false
     }
     """#
@@ -325,42 +338,286 @@ public struct WorkspaceDeleteFileTool: AgentTool {
     }
 
     public func validate(_ args: Arguments) throws {
-        if args.path.trimmingCharacters(in: .whitespaces).isEmpty {
+        guard (args.path != nil) != (args.paths != nil) else {
+            throw WorkspaceToolError.invalidArguments("Supply exactly one of path or paths")
+        }
+        if let path = args.path, path.trimmingCharacters(in: .whitespaces).isEmpty {
             throw WorkspaceToolError.invalidArguments("path must not be empty")
+        }
+        if let paths = args.paths {
+            let limit = WorkspaceRecoveryPolicy.default.maxBatchItems
+            guard !paths.isEmpty, paths.count <= limit else {
+                throw WorkspaceToolError.invalidArguments("paths must contain 1...\(limit) entries")
+            }
+            guard paths.allSatisfy({ !$0.trimmingCharacters(in: .whitespaces).isEmpty }) else {
+                throw WorkspaceToolError.invalidArguments("paths must not contain empty entries")
+            }
+            let normalized = paths.map { WorkspaceFileService.normalizedRelativePath($0) }
+            guard Set(normalized).count == normalized.count else {
+                throw WorkspaceToolError.invalidArguments("paths must not contain duplicate entries")
+            }
+            for path in normalized where normalized.contains(where: { $0 != path && path.hasPrefix($0 + "/") }) {
+                throw WorkspaceToolError.invalidArguments("paths must not contain both a folder and its descendant: \(path)")
+            }
         }
     }
 
     public func execute(_ args: Arguments, context: ToolContext) async throws -> ToolExecutionOutput {
+        try validate(args)
         try context.cancellation.throwIfCancelled()
         try WorkspaceToolSupport.rejectHostScope(context.scope)
         if let scope = args.scope, scope != "local" {
             throw WorkspaceToolError.unsupportedScope(scope)
         }
-        try context.authorizeWorkspacePath(args.path)
-        if let route = try await environment.networkRoute(path: args.path, context: context) {
-            let metadata = try await route.adapter.metadata(path: route.relativePath)
-            if metadata.isDirectory, args.recursive == true {
-                throw NetworkWorkspaceError(code: .unsupported, stage: "delete", retryable: false, safeDetail: "Recursive network deletion is intentionally unsupported; delete children explicitly.")
-            }
-            try await route.adapter.delete(path: route.relativePath, expectedEntityTag: metadata.entityTag)
-            let summary = "deleted=\(args.path) recursive=false network=true"
-            // WebDAV accepts HTTP 202. Acknowledgment alone doesn't establish
-            // that this path has disappeared. Optional readback cannot turn
-            // an already accepted delete into a retryable mutation.
-            if route.mount.transport == .webDAV {
-                do {
-                    _ = try await route.adapter.metadata(path: route.relativePath)
-                    return WorkspaceToolSupport.output(summary + " paths={}")
-                } catch let error as NetworkWorkspaceError where error.code == .notFound {
-                    // The server confirms absence.
-                } catch { return WorkspaceToolSupport.output(summary + " paths={}") }
-            }
-            return WorkspaceToolSupport.output(summary + WorkspaceFileChangeEvidence.paths(
-                WorkspaceFileChangeEvidence.networkPath(route), kind: metadata.isDirectory ? "directory" : "file"))
+        let requestedPaths = args.path.map { [$0] } ?? args.paths ?? []
+        for path in requestedPaths {
+            try context.authorizeWorkspacePath(path)
         }
         let service = try environment.makeService(context: context)
-        return try service.managedFileOutput("deleted=\(args.path) recursive=\(args.recursive ?? false)", path: args.path) {
-            try service.delete(args.path, recursive: args.recursive ?? false, cancellation: context.cancellation)
+
+        // Runtime-bound removal proof (never model-minted): when present, the
+        // exact non-recursive regular-file set and every SHA-256 must match
+        // under the workspace mutation lock. Directories, changed versions,
+        // symlinks and network mounts are refused outright.
+        var verifiedMetadata: [String: WorkspaceFileMetadata]?
+        if let expectedDigests = context.expectedRemovalDigests {
+            verifiedMetadata = try await verifyRemovalProof(
+                expectedDigests, paths: requestedPaths, recursive: args.recursive == true,
+                environment: environment, service: service, context: context
+            )
+        }
+
+        var routes: [NetworkWorkspaceMountRegistry.Route?] = []
+        for path in requestedPaths {
+            routes.append(try await environment.networkRoute(path: path, context: context))
+        }
+        if routes.contains(where: { $0 != nil }) {
+            guard verifiedMetadata == nil, requestedPaths.count == 1, let route = routes[0] else {
+                throw NetworkWorkspaceError(
+                    code: .unsupported, stage: "delete", retryable: false,
+                    safeDetail: "Network deletion requires one explicit path at a time so a complete recovery copy can be verified first."
+                )
+            }
+            return try await deleteNetwork(
+                args, requestedPath: requestedPaths[0], route: route, service: service, context: context
+            )
+        }
+
+        if requestedPaths.count == 1, let path = requestedPaths.first {
+            let recursive = args.recursive ?? false
+            let batchID = service.recoveryContext?.batchID ?? UUID()
+            return try service.managedFileOutput(
+                "deleted=\(path) recursive=\(recursive) recoverable=true batch=\(batchID.uuidString.lowercased())",
+                path: path
+            ) {
+                try service.performDelete(
+                    path, recursive: recursive, expectedMetadata: verifiedMetadata?[path],
+                    recovery: nil, cancellation: context.cancellation
+                )
+            }
+        }
+
+        let entries = try service.deleteBatch(
+            requestedPaths, recursive: args.recursive ?? false,
+            expectedMetadata: verifiedMetadata, recovery: nil, cancellation: context.cancellation
+        )
+        let batchID = entries.first?.batchID ?? UUID()
+        let summary = "deleted=\(entries.count) recursive=\(args.recursive ?? false) recoverable=true batch=\(batchID.uuidString.lowercased())"
+        return WorkspaceToolSupport.output(summary + WorkspaceFileChangeEvidence.paths(nil))
+    }
+
+    /// Enforces the runtime-issued `expectedRemovalDigests` contract before a
+    /// routine (non-prompted) deletion can commit.
+    private func verifyRemovalProof(
+        _ expected: [String: String],
+        paths: [String],
+        recursive: Bool,
+        environment: WorkspaceToolEnvironment,
+        service: WorkspaceFileService,
+        context: ToolContext
+    ) async throws -> [String: WorkspaceFileMetadata] {
+        guard !expected.isEmpty, !recursive,
+              paths.count == expected.count, Set(paths) == Set(expected.keys) else {
+            throw WorkspaceToolError.invalidArguments(
+                "Removal proof requires a non-recursive delete of the exact approved regular-file paths"
+            )
+        }
+        var metadata: [String: WorkspaceFileMetadata] = [:]
+        for path in paths {
+            let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+            let first = trimmed.split(separator: "/").first.map { $0.lowercased() }
+            guard trimmed == path, !trimmed.hasPrefix("~"), !trimmed.contains("\\"),
+                  !trimmed.contains("\0"), !trimmed.contains("\n"),
+                  let first, !["network", "cloud", "mounts"].contains(first) else {
+                throw WorkspaceToolError.invalidArguments("Removal proof only covers plain local workspace files")
+            }
+            guard try await environment.networkRoute(path: path, context: context) == nil else {
+                throw NetworkWorkspaceError(
+                    code: .unsupported, stage: "delete", retryable: false,
+                    safeDetail: "Removal proofs do not apply to network mounts."
+                )
+            }
+            let url = try service.guardResolver.resolve(path)
+            let root = service.guardResolver.rootURL
+            var cursor = root
+            for component in (path as NSString).standardizingPath.split(separator: "/") {
+                cursor.appendPathComponent(String(component))
+                var componentInfo = stat()
+                guard lstat(cursor.path, &componentInfo) == 0,
+                      componentInfo.st_mode & mode_t(S_IFMT) != mode_t(S_IFLNK) else {
+                    throw WorkspaceToolError.escapesRoot(path)
+                }
+            }
+            var info = stat()
+            guard lstat(url.path, &info) == 0, info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else {
+                throw WorkspaceToolError.conflict(expected: "approved regular file", actual: "missing, linked or directory")
+            }
+            let snapshot = try service.deletionMetadata(path, cancellation: context.cancellation)
+            guard !snapshot.isDirectory, !snapshot.isSymlink,
+                  let expectedSHA = expected[path], snapshot.sha256.lowercased() == expectedSHA.lowercased() else {
+                throw WorkspaceToolError.conflict(expected: "approved file SHA-256", actual: "file changed")
+            }
+            metadata[path] = snapshot
+        }
+        return metadata
+    }
+
+    /// Remote deletion is allowed only after a complete, stable local recovery
+    /// copy has been persisted. Oversized, unmeasurable or unstable remote
+    /// files and non-empty directories fail closed without sending DELETE.
+    private func deleteNetwork(
+        _ args: Arguments,
+        requestedPath: String,
+        route: NetworkWorkspaceMountRegistry.Route,
+        service: WorkspaceFileService,
+        context: ToolContext
+    ) async throws -> ToolExecutionOutput {
+        let metadata = try await route.adapter.metadata(path: route.relativePath)
+        let recovery = WorkspaceRecoveryContext(taskID: context.conversationID, runID: context.runID)
+        let recoveryPath = WorkspaceFileChangeEvidence.networkPath(route) ?? WorkspaceFileService.normalizedRelativePath(requestedPath)
+        let entry: WorkspaceRecoveryEntry
+        if metadata.isDirectory {
+            guard args.recursive != true else {
+                throw NetworkWorkspaceError(code: .unsupported, stage: "delete", retryable: false, safeDetail: "Recursive network deletion is intentionally unsupported; delete children explicitly.")
+            }
+            let children = try await route.adapter.list(path: route.relativePath)
+            guard children.isEmpty else {
+                throw NetworkWorkspaceError(code: .unsupported, stage: "delete", retryable: false, safeDetail: "Refusing to delete a non-empty network directory without a recoverable tree backup.")
+            }
+            entry = try service.captureRemoteDeletion(
+                identity: route.mount.conditionalWriteIdentity,
+                path: recoveryPath, bytes: Data(), isDirectory: true,
+                recovery: recovery, sequence: service.nextSequence(), cancellation: context.cancellation
+            )
+        } else {
+            guard metadata.byteCount >= 0 else {
+                throw NetworkWorkspaceError(code: .unsupported, stage: "delete", retryable: false, safeDetail: "Remote file has no confirmed byte length; refusing unrecoverable deletion.")
+            }
+            let limit = min(Int64(environment.maxReadBytes), service.recoveryPolicy.maxEntryBytes)
+            guard metadata.byteCount <= limit else {
+                throw WorkspaceRecoveryError.limitExceeded(limit: Int(limit))
+            }
+            let count = Int(metadata.byteCount)
+            let bytes = count == 0 ? Data() : try await route.adapter.read(path: route.relativePath, offset: 0, limit: count)
+            guard bytes.count == count else {
+                throw NetworkWorkspaceError(code: .protocolFailure, stage: "delete", retryable: true, safeDetail: "Incomplete remote read; nothing was deleted.")
+            }
+            let confirmed = try await route.adapter.metadata(path: route.relativePath)
+            guard confirmed == metadata else {
+                throw WorkspaceToolError.conflict(expected: "stable remote file", actual: "remote file changed")
+            }
+            if metadata.entityTag?.isEmpty != false {
+                let reread = count == 0 ? Data() : try await route.adapter.read(path: route.relativePath, offset: 0, limit: count)
+                guard reread == bytes else {
+                    throw WorkspaceToolError.conflict(expected: "stable remote file", actual: "remote file changed")
+                }
+            }
+            entry = try service.captureRemoteDeletion(
+                identity: route.mount.conditionalWriteIdentity,
+                path: recoveryPath, bytes: bytes, isDirectory: false,
+                recovery: recovery, sequence: service.nextSequence(), cancellation: context.cancellation
+            )
+        }
+        try context.cancellation.throwIfCancelled()
+        try Task.checkCancellation()
+        try await route.adapter.delete(path: route.relativePath, expectedEntityTag: metadata.entityTag)
+        let batchToken = " recoverable=true batch=\(entry.batchID.uuidString.lowercased())"
+        let summary = "deleted=\(requestedPath) recursive=false network=true" + batchToken
+        // WebDAV accepts HTTP 202. Acknowledgment alone doesn't establish
+        // that this path has disappeared. Optional readback cannot turn
+        // an already accepted delete into a retryable mutation.
+        if route.mount.transport == .webDAV {
+            do {
+                _ = try await route.adapter.metadata(path: route.relativePath)
+                return WorkspaceToolSupport.output(summary + " paths={}")
+            } catch let error as NetworkWorkspaceError where error.code == .notFound {
+                // The server confirms absence.
+            } catch { return WorkspaceToolSupport.output(summary + " paths={}") }
+        }
+        return WorkspaceToolSupport.output(summary + WorkspaceFileChangeEvidence.paths(
+            WorkspaceFileChangeEvidence.networkPath(route), kind: metadata.isDirectory ? "directory" : "file"))
+    }
+}
+
+extension WorkspaceToolEnvironment {
+    /// Restores a verified remote (`Network/...`) recovery entry through its
+    /// mount adapter. The remote destination must still be absent (checked via
+    /// `metadata` immediately before writing) and the written bytes are read
+    /// back and hashed before the recovery receipt is marked restored.
+    public func restoreNetworkRecovery(_ id: UUID, context: ToolContext) async throws {
+        try context.cancellation.throwIfCancelled()
+        try Task.checkCancellation()
+        try WorkspaceToolSupport.rejectHostScope(context.scope)
+        let service = try makeService(context: context)
+        let entry = try service.recoveryEntry(id)
+        guard entry.isRemote, entry.kind == .deleted || entry.kind == .overwritten else {
+            throw WorkspaceRecoveryError.corrupted("Not a remote deletion recovery entry")
+        }
+        try context.authorizeWorkspacePath(entry.path)
+        guard let route = try await networkRoute(path: entry.path, context: context) else {
+            throw NetworkWorkspaceError(code: .invalidConfiguration, stage: "restore", retryable: false, safeDetail: "The original network mount is no longer configured for this workspace.")
+        }
+        guard let identity = entry.remoteIdentity, identity == route.mount.conditionalWriteIdentity else {
+            throw WorkspaceRecoveryError.conflict(path: entry.path, reason: "Original conditional storage unavailable")
+        }
+        try await service.withVerifiedRemoteRecoveryPayload(id) { data in
+            if entry.isDirectory {
+                guard data.isEmpty else { throw WorkspaceRecoveryError.corrupted("Remote directory marker is invalid") }
+                do {
+                    _ = try await route.adapter.metadata(path: route.relativePath)
+                    throw WorkspaceRecoveryError.conflict(path: entry.path, reason: "remote destination already exists")
+                } catch let error as NetworkWorkspaceError where error.code == .notFound {
+                    // Absent, safe to recreate.
+                }
+                try await route.adapter.createDirectory(path: route.relativePath)
+                return
+            }
+            let expectedTag: String?
+            if entry.kind == .overwritten {
+                let current = try await route.adapter.metadata(path: route.relativePath)
+                guard let tag = current.strongWriteTag, !current.isDirectory,
+                      current.byteCount >= 0, current.byteCount <= maxReadBytes else {
+                    throw WorkspaceRecoveryError.conflict(path: entry.path, reason: "Cannot verify the remote version")
+                }
+                let bytes = current.byteCount == 0 ? Data() : try await route.adapter.read(
+                    path: route.relativePath, offset: 0, limit: Int(current.byteCount))
+                guard bytes.count == current.byteCount, WorkspaceFileService.sha256Hex(of: bytes) == entry.resultingSHA256 else {
+                    throw WorkspaceRecoveryError.conflict(path: entry.path, reason: "The remote file has changed")
+                }
+                expectedTag = tag
+            } else {
+                // WebDAV uses If-None-Match: * for a create.
+                expectedTag = nil
+            }
+            try context.cancellation.throwIfCancelled()
+            let written = try await route.adapter.write(path: route.relativePath, data: data, expectedEntityTag: expectedTag)
+            guard !written.isDirectory, written.byteCount == data.count else {
+                throw NetworkWorkspaceError(code: .protocolFailure, stage: "restore", retryable: false, safeDetail: "Remote restore could not confirm the written byte count.")
+            }
+            let readBack = data.isEmpty ? Data() : try await route.adapter.read(path: route.relativePath, offset: 0, limit: data.count)
+            guard WorkspaceFileService.sha256Hex(of: readBack) == entry.sha256 else {
+                throw WorkspaceRecoveryError.corrupted("Remote restore read-back digest mismatch")
+            }
         }
     }
 }

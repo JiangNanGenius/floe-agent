@@ -1,5 +1,6 @@
 #if canImport(UIKit)
 import Foundation
+import GRDB
 import UIKit
 import Testing
 @testable import FloeApp
@@ -72,6 +73,62 @@ struct NextRoundStorageSuspensionTests {
         center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
         center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
         #expect(events.values == ["background", "foreground"])
+    }
+
+    @Test func spaceSkipsBackgroundAndRecoversInterruptedRead() async throws {
+        let refresh = SpaceLibraryRefresh()
+        var calls = 0
+        let ignored = try await refresh.read { calls += 1; return 0 }
+        #expect(ignored == nil && calls == 0)
+        refresh.setActive(true)
+        let result = try await refresh.read {
+            calls += 1
+            if calls == 1 {
+                throw DatabaseError(resultCode: .SQLITE_ABORT, message: "Database is suspended",
+                                    sql: "BEGIN DEFERRED TRANSACTION")
+            }
+            return 42
+        }
+        #expect(result == 42 && calls == 2)
+    }
+
+    @Test func spaceDiscardsReadsFromOldSceneOrOlderRequest() async throws {
+        let refresh = SpaceLibraryRefresh()
+        refresh.setActive(true)
+        let interrupted: Int? = try await refresh.read {
+            refresh.setActive(false)
+            throw DatabaseError(resultCode: .SQLITE_INTERRUPT)
+        }
+        #expect(interrupted == nil)
+        refresh.setActive(true)
+        var latest: Int?
+        let obsolete = try await refresh.read {
+            latest = try await refresh.read { 2 }
+            return 1
+        }
+        #expect(obsolete == nil && latest == 2)
+    }
+
+    @Test func spaceBoundsRetriesAndKeepsSQLPrivate() async throws {
+        let refresh = SpaceLibraryRefresh()
+        refresh.setActive(true)
+        for code in [ResultCode.SQLITE_ABORT, .SQLITE_CORRUPT] {
+            var attempts = 0
+            do {
+                let _: Int? = try await refresh.read {
+                    attempts += 1
+                    throw DatabaseError(resultCode: code, message: "private detail", sql: "BEGIN DEFERRED TRANSACTION")
+                }
+                Issue.record("A persistent storage error must be reported")
+            } catch let error as DatabaseError {
+                #expect(error.resultCode == code)
+                #expect(attempts == (code == .SQLITE_ABORT ? 2 : 1))
+                for reading in [true, false] {
+                    let message = SpaceLibraryRefresh.message(error, reading: reading)
+                    #expect(!message.contains("BEGIN") && !message.contains("private detail"))
+                }
+            }
+        }
     }
 }
 #endif

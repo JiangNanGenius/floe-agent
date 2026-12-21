@@ -107,7 +107,8 @@ struct AgentPermissionsView: View {
                         grantRow(
                             title: grant.toolName,
                             scope: describe(workspaceID: grant.workspaceID, hostID: grant.hostID, paths: grant.paths),
-                            detail: grant.policyName,
+                            detail: grant.policyName.hasPrefix("ios.task.") ? String(localized: "approval.scope.task") :
+                                (grant.policyName == "ios.project" ? String(localized: "approval.scope.project") : grant.policyName),
                             date: grant.decidedAt,
                             id: grant.id
                         )

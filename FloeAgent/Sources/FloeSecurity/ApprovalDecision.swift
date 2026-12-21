@@ -55,6 +55,11 @@ public struct RunCredentialAuthority: Sendable, Codable, Identifiable, Hashable 
 /// when every non-nil field matches the proposed action.
 public struct ApprovalScope: Sendable, Codable, Hashable {
     public var toolName: String
+    public var rememberForProject: Bool? = nil
+    public var removalDigests: [String: String]? = nil
+    /// Pinned by the host for conditionally authorized WebDAV writes only.
+    public var remoteWriteIdentity: String? = nil
+    public var consentIdentity: String? = nil
     public var hostID: UUID?
     /// Normalized absolute paths. Empty means no path constraint.
     public var paths: [String]

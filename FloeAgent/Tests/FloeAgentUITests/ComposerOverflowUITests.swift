@@ -133,14 +133,99 @@ final class ComposerOverflowUITests: XCTestCase {
         image.name = "compact-balance"
         image.lifetime = .keepAlways
         add(image)
+
+        // `/chat` states its real read-only capabilities instead of the old,
+        // false "不调用工具" claim, and switches mode in one tap.
+        let input = app.textViews["composer.input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 8))
+        input.tap()
+        input.typeText("/chat")
+        let palette = app.descendants(matching: .any).matching(identifier: "composer.slash.palette").firstMatch
+        XCTAssertTrue(palette.waitForExistence(timeout: 4))
+        XCTAssertFalse(app.staticTexts["不调用工具"].exists)
+        XCTAssertTrue(app.staticTexts["可联网搜索、读工作区文本、用记忆与提问"].waitForExistence(timeout: 2))
+        // With a single match SwiftUI exposes the palette as the button itself.
+        let chat = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "/chat")).firstMatch
+        XCTAssertTrue(chat.isHittable)
+        chat.tap()
+        XCTAssertEqual(input.value as? String ?? "", "")
+
+        // Keep an unsent draft in the synthetic Home slot while presenting,
+        // masking, disabling and re-enabling the account in the direct sheet.
+        let draft = "balance draft 2026"
+        input.tap()
+        input.typeText(draft)
+        XCTAssertEqual(input.value as? String, draft)
+        // XCTest can temporarily park the software keyboard for typeText.
+        // Do not target the row during the return animation.
+        var lastFrame = balance.frame
+        var stableSince = Date()
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline && Date().timeIntervalSince(stableSince) < 1.8 {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+            let next = balance.frame
+            if next != lastFrame {
+                lastFrame = next
+                stableSince = Date()
+            }
+        }
+        XCTAssertEqual(lastFrame, balance.frame)
+        for _ in 0..<4 where !balance.isHittable { row.swipeLeft() }
+        XCTAssertTrue(balance.isHittable)
         balance.tap()
-        let close = app.buttons["composer.balance.close"]
-        XCTAssertTrue(close.waitForExistence(timeout: 4))
-        XCTAssertEqual(app.sheets.count, 0)
-        close.tap()
+
+        // UIKit may expose an iPad form sheet as a window or a sheet.
+        let sheet = app
+        let doneButtons = app.buttons.matching(identifier: "composer.balance.done")
+        XCTAssertTrue(doneButtons.firstMatch.waitForExistence(timeout: 8))
+        XCTAssertEqual(doneButtons.count, 1)
+        XCTAssertLessThanOrEqual(app.sheets.count, 1)
+        XCTAssertFalse(app.buttons["composer.balance.close"].exists,
+                       "The intermediate inline expansion layer was removed")
+        let sheetAmount = sheet.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "128.6")).firstMatch
+        XCTAssertTrue(sheetAmount.waitForExistence(timeout: 4),
+                      "One tap opens the full BalanceDetail backed by the same fixture store")
+        XCTAssertTrue(sheet.buttons["composer.balance.refresh"].exists)
+        XCTAssertTrue(sheet.buttons["providers.balance.disable"].exists)
+        XCTAssertTrue(sheet.buttons["usage.balanceMask"].exists)
+        XCTAssertTrue(sheet.buttons["composer.balance.all"].exists)
+
+        // Masking stays inside the same sheet and hides every amount.
+        sheet.buttons["usage.balanceMask"].tap()
+        XCTAssertTrue(sheet.staticTexts["已隐藏"].firstMatch.waitForExistence(timeout: 3))
+        XCTAssertFalse(sheetAmount.exists)
+        sheet.buttons["usage.balanceMask"].tap()
+        XCTAssertTrue(sheetAmount.waitForExistence(timeout: 3))
+
+        // Disabling switches the SAME sheet to direct configuration; enabling
+        // and testing returns to the full detail without stacking a sheet.
+        sheet.buttons["providers.balance.disable"].tap()
+        let enable = sheet.buttons["providers.balance.enable"]
+        XCTAssertTrue(enable.waitForExistence(timeout: 4))
+        XCTAssertEqual(doneButtons.count, 1)
+        XCTAssertLessThanOrEqual(app.sheets.count, 1)
+        enable.tap()
+        XCTAssertTrue(sheetAmount.waitForExistence(timeout: 4))
+        XCTAssertTrue(sheet.buttons["providers.balance.disable"].waitForExistence(timeout: 4))
+
+        let sheetShot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        sheetShot.name = "compact-balance-direct-sheet"
+        sheetShot.lifetime = .keepAlways
+        add(sheetShot)
+
+        sheet.buttons["composer.balance.done"].tap()
+        let dismissDeadline = Date().addingTimeInterval(5)
+        while Date() < dismissDeadline, doneButtons.count > 0 {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        XCTAssertEqual(doneButtons.count, 0)
+        XCTAssertEqual(input.value as? String, draft, "Opening and using the balance sheet preserves the draft")
+        XCTAssertTrue((balance.value as? String)?.contains("128.60") == true)
+
         for _ in 0..<4 where !model.isHittable { row.swipeRight() }
         XCTAssertTrue(model.isHittable)
-        XCTAssertTrue(app.textViews["composer.input"].isHittable)
+        XCTAssertTrue(input.isHittable)
+        clearComposerDraftThroughNativeEditMenu(input, in: app)
     }
 
     func testLandscapeHomeContextControls() throws {

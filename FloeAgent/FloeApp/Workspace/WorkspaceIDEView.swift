@@ -3,6 +3,8 @@
 import SwiftUI
 import Combine
 import FloeDocuments
+import FloeCore
+import FloeTools
 import FloeGameIDEBridge
 import FloeWorkspace
 
@@ -50,6 +52,16 @@ struct WorkspaceIDEView: View {
     @Environment(\.gameIDERunExtensionProvider) private var gameRunProvider
     @State private var gameRunExtension: IDEProjectRunExtension?
     @State private var selectingMac = false
+    @State private var showingFileHistory = false
+
+    private var fileHistoryButton: some View {
+        Button { showingFileHistory = true } label: {
+            Label(IDELanguageRunText.t("文件恢复", "File recovery"), systemImage: "clock.arrow.circlepath")
+        }
+        .accessibilityIdentifier("workspace.ide.recovery")
+        .disabled(!pinnedWorkspaceIsCurrent || state.saving || hasOfficeEdits || state.nativeText.hasDirty)
+    }
+
     @State private var gameRunRequest: GameIDEGameRunRequest?
     /// Read-only game recognition of the pinned root; it only drives whether
     /// the Run affordance renders. `nil` until the bounded probe finishes
@@ -242,6 +254,7 @@ struct WorkspaceIDEView: View {
                             Divider()
                             routedEditorButton
                             pairedDraftButton
+                            fileHistoryButton
                         } label: {
                             Label(IDELanguageRunText.t("项目工具", "Project tools"), systemImage: "sidebar.left")
                         }
@@ -261,7 +274,7 @@ struct WorkspaceIDEView: View {
                     Button { Task { if await saveAllSurfaces() { onSaved() } } } label: {
                         Label("ide.save.all", systemImage: "square.and.arrow.down")
                     }.disabled(!state.canSave).accessibilityIdentifier("workspace.ide.save").keyboardShortcut("s", modifiers: .command)
-                    if sizeClass != .compact { pairedDraftButton; routedEditorButton }
+                    if sizeClass != .compact { pairedDraftButton; routedEditorButton; fileHistoryButton }
                 }
                 // The IDE text editor is native Swift/UIKit only; there is no
                 // Web/Monaco text kernel or kernel-switch entry, and no
@@ -277,12 +290,21 @@ struct WorkspaceIDEView: View {
                 gameLookupTask?.cancel()
             }
         }
+        .sheet(isPresented: $showingFileHistory) {
+            if pinnedWorkspaceIsCurrent, let scope = try? WorkspaceFileActionScope(center: center) {
+                IDEFileRecoverySheet(center: center, scope: scope) {
+                    await state.nativeText.refreshCleanBuffers()
+                    onSaved()
+                }
+            }
+        }
         .task(id: scenePhase) {
             guard scenePhase == .active, pinnedWorkspaceIsCurrent else { return }
             await state.nativeText.refreshCleanBuffers()
         }
         .onChange(of: center.currentWorkspace?.id) { _, _ in
             if !pinnedWorkspaceIsCurrent {
+                showingFileHistory = false
                 workspaceVideoRouteGeneration = UUID()
                 gameLookupGeneration &+= 1
                 gameLookupTask?.cancel()
@@ -1103,6 +1125,169 @@ private struct IDETabUnsavedBadge: View {
             Circle().fill(FloeTheme.primary).frame(width: 6, height: 6)
                 .accessibilityLabel(IDELanguageRunText.t("有未保存的修改", "Unsaved changes"))
         }
+    }
+}
+private struct IDEFileRecoverySheet: View {
+    @ObservedObject var center: WorkspaceCenter
+    let scope: WorkspaceFileActionScope
+    let didRestore: @MainActor () async -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var batches: [WorkspaceRecoveryBatch] = []
+    @State private var busy = false
+    @State private var problem: String?
+    @State private var selectedBatch: WorkspaceRecoveryBatch?
+    @State private var restoredPath: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let problem { Text(problem).foregroundStyle(.red) }
+                if let restoredPath {
+                    Text(IDELanguageRunText.t("已恢复到 \(restoredPath)", "Restored to \(restoredPath)")).textSelection(.enabled)
+                } else if batches.isEmpty && !busy && problem == nil {
+                    ContentUnavailableView(IDELanguageRunText.t("没有可恢复的文件", "No files to restore"),
+                                           systemImage: "clock.arrow.circlepath")
+                }
+                ForEach(batches) { batch in
+                    Section {
+                        ForEach(batch.pendingEntries) { item in
+                            HStack {
+                                VStack(alignment: .leading) {
+                                    Text(item.path).font(.body).lineLimit(2).truncationMode(.middle)
+                                    Text(detail(item)).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if item.isRemote {
+                                    Menu {
+                                        if item.remoteIdentity != nil {
+                                            Button(IDELanguageRunText.t("恢复到原位置", "Restore in place")) {
+                                                Task { await restore(batch, single: item) }
+                                            }
+                                        }
+                                        Button(IDELanguageRunText.t("恢复到本地项目", "Restore to local project")) {
+                                            Task { await restore(batch, single: item, localCopy: true) }
+                                        }
+                                    } label: {
+                                        Label(IDELanguageRunText.t("恢复", "Restore"), systemImage: "arrow.uturn.backward")
+                                    }
+                                } else {
+                                    Button(IDELanguageRunText.t("恢复", "Restore")) {
+                                        Task { await restore(batch, single: item) }
+                                    }.buttonStyle(.borderless)
+                                }
+                            }
+                        }
+                    } header: {
+                        HStack {
+                            Text(batch.createdAt, format: .dateTime.month().day().hour().minute())
+                            Spacer()
+                            if batch.pendingEntries.count > 1 && !batch.pendingEntries.contains(where: \.isRemote) {
+                                Button(IDELanguageRunText.t("整批恢复", "Restore batch")) { selectedBatch = batch }
+                            }
+                        }
+                    }
+                }
+            }
+            .disabled(busy)
+            .overlay { if busy { ProgressView() } }
+            .navigationTitle(IDELanguageRunText.t("文件恢复", "File recovery"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(IDELanguageRunText.t("完成", "Done")) { dismiss() }.disabled(busy)
+                }
+            }
+            .confirmationDialog(IDELanguageRunText.t("恢复这一批文件？", "Restore this batch?"),
+                                isPresented: Binding(get: { selectedBatch != nil },
+                                                     set: { if !$0 { selectedBatch = nil } }),
+                                titleVisibility: .visible, presenting: selectedBatch) { batch in
+                Button(IDELanguageRunText.t("恢复 \(batch.pendingEntries.count) 项", "Restore \(batch.pendingEntries.count) items")) {
+                    Task { await restore(batch, single: nil) }
+                }
+            }
+            .interactiveDismissDisabled(busy)
+            .task {
+                busy = true
+                defer { busy = false }
+                do { try await reload() } catch { problem = error.localizedDescription }
+            }
+        }
+    }
+
+    private func detail(_ entry: WorkspaceRecoveryEntry) -> String {
+        switch entry.kind {
+        case .deleted: IDELanguageRunText.t("已删除", "Deleted")
+        case .moved: "→ " + (entry.destinationPath ?? "")
+        case .overwritten, .patched: IDELanguageRunText.t("修改前的版本", "Previous version")
+        }
+    }
+
+    private func reload() async throws {
+        try scope.validate(center)
+        guard let service = center.fileService else { throw WorkspaceFileDeletionError.changed }
+        let loaded = try await Task.detached(priority: .userInitiated) {
+            try service.recoveryBatches().filter { !$0.isFullyRestored }
+        }.value
+        try scope.validate(center)
+        batches = loaded
+    }
+
+    private func restore(_ batch: WorkspaceRecoveryBatch, single: WorkspaceRecoveryEntry?, localCopy: Bool = false) async {
+        guard !busy else { return }
+        busy = true
+        problem = nil
+        defer { busy = false }
+        do {
+            try scope.validate(center)
+            guard let service = center.fileService else { throw WorkspaceFileDeletionError.changed }
+            let targets = single.map { [$0] } ?? batch.pendingEntries
+            for entry in targets {
+                if let from = entry.destinationPath, entry.kind == .moved {
+                    try WorkspaceMoveBridge.shared.ensureMoveAllowed(rootURL: scope.root, from: from, to: entry.path)
+                }
+                if center.studioSessions.contains(where: { path, _ in
+                    path == entry.path || path.hasPrefix(entry.path + "/")
+                }) { throw WorkspaceFileDeletionError.closeFirst }
+            }
+            let expected = Set(targets.map(\.id))
+            let batchID = batch.id
+            if let single, single.isRemote, localCopy {
+                let path = "Recovered/" + String(single.id.uuidString.prefix(8)) + "/" + (single.path as NSString).lastPathComponent
+                try await Task.detached(priority: .userInitiated) {
+                    try await service.withVerifiedRemoteRecoveryPayload(single.id) { data in
+                        if single.isDirectory {
+                            try service.createDirectory(path)
+                        } else {
+                            _ = try service.createBinaryFile(path, data: data, overwrite: false)
+                        }
+                    }
+                }.value
+                restoredPath = path
+            } else if let single, single.isRemote {
+                let root = scope.root
+                let environment = WorkspaceToolEnvironment(rootProvider: { root })
+                let context = ToolContext(runID: UUID(), workspaceRootURL: root, cancellation: CancellationToken())
+                try await environment.restoreNetworkRecovery(single.id, context: context)
+            } else {
+                try await Task.detached(priority: .userInitiated) {
+                    if let single {
+                        try service.restoreRecovery(single.id)
+                    } else {
+                        try service.restoreRecoveryBatch(batchID, expectedIDs: expected)
+                    }
+                }.value
+            }
+            try scope.validate(center)
+            for entry in targets where entry.kind == .moved {
+                guard let from = entry.destinationPath else { continue }
+                center.completeWorkspaceMove(from: from, to: entry.path, scope: scope)
+            }
+            NotificationCenter.default.post(name: .floeWorkspaceFilesDidSync, object: scope.workspaceID)
+            await didRestore()
+        } catch {
+            problem = error.localizedDescription
+        }
+        do { try await reload() } catch { problem = error.localizedDescription }
     }
 }
 #endif

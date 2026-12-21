@@ -144,6 +144,10 @@ public enum RepositoryBoundaryDetector {
 /// configuration, the approved call and the descriptor — never from model
 /// arguments or model-authored confirmation.
 public struct TrustedExecutionContext: Sendable, Hashable, Codable {
+    public var removalDigests: [String: String]? = nil
+    /// Pinned by the host for conditionally authorized WebDAV writes only.
+    public var remoteWriteIdentity: String? = nil
+    public var taskAutomation: Bool? = nil
     public var environmentClass: ApprovalEnvironmentClass
     /// Canonical absolute paths of EVERY target the typed mutable-target
     /// contract pinned as MUTABLE for this call (sorted, deduplicated).

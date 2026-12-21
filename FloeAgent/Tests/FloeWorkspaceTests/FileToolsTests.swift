@@ -25,12 +25,19 @@ struct FileToolsTests {
             root = FileManager.default.temporaryDirectory
                 .appendingPathComponent("floe-tools-tests-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-            environment = WorkspaceToolEnvironment(rootProvider: { [root] in root })
+            environment = WorkspaceToolEnvironment(
+                rootProvider: { [root] in root },
+                recoveryStoreBaseURL: root.deletingLastPathComponent()
+                    .appendingPathComponent("floe-tools-recovery-\(UUID().uuidString)", isDirectory: true)
+            )
             context = ToolContext(runID: UUID(), cancellation: CancellationToken())
         }
 
         deinit {
             try? FileManager.default.removeItem(at: root)
+            if let storeBase = environment.recoveryStoreBaseURL {
+                try? FileManager.default.removeItem(at: storeBase)
+            }
             if let support = try? FileManager.default.url(
                 for: .applicationSupportDirectory, in: .userDomainMask,
                 appropriateFor: nil, create: false
@@ -979,6 +986,53 @@ struct FileToolsTests {
             .init(path: "tree", recursive: true), context: fixture.context
         )
         #expect(!fixture.exists("tree"))
+    }
+
+    @Test("deleteFile paths: deletes one confirmed batch recoverably and restores after reopen")
+    func deleteFileBatchAndRestore() async throws {
+        let fixture = try makeFixture()
+        let paths = (0..<12).map { "batch/item\($0).txt" }
+        for (index, path) in paths.enumerated() { try fixture.write(path, "v\(index)") }
+        let tool = WorkspaceDeleteFileTool(environment: fixture.environment)
+        let output = try await tool.execute(.init(paths: paths), context: fixture.context)
+        #expect(output.summary.contains("deleted=12 recursive=false recoverable=true batch="))
+        for path in paths { #expect(!fixture.exists(path)) }
+
+        // A fresh service instance on the same root sees and restores the batch.
+        let reopened = try fixture.environment.makeService(context: fixture.context)
+        let batch = try #require(try reopened.recoveryBatches().first)
+        #expect(batch.entries.count == 12)
+        try reopened.restoreRecoveryBatch(batch.id, expectedIDs: Set(batch.entries.map(\.id)))
+        for (index, path) in paths.enumerated() { #expect(try fixture.read(path) == "v\(index)") }
+    }
+
+    @Test("deleteFile enforces runtime-pinned expectedRemovalDigests and refuses directories or changed bytes")
+    func deleteFilePinnedRemovalProof() async throws {
+        let fixture = try makeFixture()
+        try fixture.write("proof.txt", "approved")
+        try fixture.write("folder/child.txt", "child")
+        let service = try fixture.environment.makeService(context: fixture.context)
+        let digest = try service.deletionMetadata("proof.txt").sha256
+        let tool = WorkspaceDeleteFileTool(environment: fixture.environment)
+
+        var stale = fixture.context
+        stale.expectedRemovalDigests = ["proof.txt": String(repeating: "0", count: 64)]
+        await #expect(throws: WorkspaceToolError.self) {
+            _ = try await tool.execute(.init(path: "proof.txt"), context: stale)
+        }
+        #expect(fixture.exists("proof.txt"))
+
+        var directory = fixture.context
+        directory.expectedRemovalDigests = ["folder": digest]
+        await #expect(throws: (any Error).self) {
+            _ = try await tool.execute(.init(path: "folder", recursive: true), context: directory)
+        }
+        #expect(fixture.exists("folder/child.txt"))
+
+        var approved = fixture.context
+        approved.expectedRemovalDigests = ["proof.txt": digest]
+        _ = try await tool.execute(.init(path: "proof.txt"), context: approved)
+        #expect(!fixture.exists("proof.txt"))
     }
 
     @Test("Mounted delete receipts use the resolved virtual path and preserve version checks beyond the read budget")

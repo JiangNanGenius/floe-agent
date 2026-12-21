@@ -23,23 +23,29 @@ public struct WorkspaceToolEnvironment: Sendable {
     /// relative-only workspace contract; it is never a fallback for another
     /// execution backend.
     public var macAbsoluteReader: (any MacAbsoluteFileReading)?
+    /// Optional App-private recovery repository base (defaults to Application
+    /// Support/FloeAgent/WorkspaceRecovery/v1, outside the workspace).
+    public var recoveryStoreBaseURL: URL?
 
     public init(
         rootProvider: @escaping @Sendable () -> URL?,
         maxReadBytes: Int = 10 * 1024 * 1024,
         maxWriteBytes: Int = 4 * 1024 * 1024,
-        macAbsoluteReader: (any MacAbsoluteFileReading)? = nil
+        macAbsoluteReader: (any MacAbsoluteFileReading)? = nil,
+        recoveryStoreBaseURL: URL? = nil
     ) {
         self.rootProvider = rootProvider
         self.maxReadBytes = maxReadBytes
         self.maxWriteBytes = maxWriteBytes
         self.macAbsoluteReader = macAbsoluteReader
+        self.recoveryStoreBaseURL = recoveryStoreBaseURL
     }
 
     /// Builds a file service for the current workspace root. Agent
     /// executions carry the design freeze gate: ordinary model writes to a
     /// frozen design original are refused (with the recovery action) until
     /// the owning task adopts or rejects its candidate. Reads are unaffected.
+    /// Task/run provenance is forwarded to workspace recovery points.
     public func makeService(context: ToolContext) throws -> WorkspaceFileService {
         let root = try rootURL(context: context)
         let guardResolver = WorkspacePathGuard(
@@ -50,7 +56,9 @@ public struct WorkspaceToolEnvironment: Sendable {
         )
         return WorkspaceFileService(
             guard: guardResolver,
-            mutationGuard: Self.designFreezeGate(registry: DesignFreezeRegistry.shared))
+            mutationGuard: Self.designFreezeGate(registry: DesignFreezeRegistry.shared),
+            recoveryContext: WorkspaceRecoveryContext(taskID: context.conversationID, runID: context.runID),
+            recoveryStoreBaseURL: recoveryStoreBaseURL)
     }
 
     /// The design freeze gate. A mutation is rejected when its canonical
@@ -105,12 +113,15 @@ public struct WorkspaceToolEnvironment: Sendable {
         guard let root = rootProvider() else {
             throw WorkspaceToolError.notFound("workspace (no workspace is currently open)")
         }
-        return WorkspaceFileService(guard: WorkspacePathGuard(
-            rootURL: root,
-            maxReadBytes: maxReadBytes,
-            maxWriteBytes: maxWriteBytes,
-            mounts: WorkspaceMountRegistry.shared.mounts(for: root)
-        ))
+        return WorkspaceFileService(
+            guard: WorkspacePathGuard(
+                rootURL: root,
+                maxReadBytes: maxReadBytes,
+                maxWriteBytes: maxWriteBytes,
+                mounts: WorkspaceMountRegistry.shared.mounts(for: root)
+            ),
+            recoveryStoreBaseURL: recoveryStoreBaseURL
+        )
     }
 }
 

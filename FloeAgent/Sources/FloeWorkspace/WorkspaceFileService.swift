@@ -171,6 +171,17 @@ public struct WorkspaceFileService: Sendable {
     /// WITHOUT a gate (it is the verified adoption path).
     public let mutationGuard: (@Sendable (URL) throws -> Void)?
 
+    /// Optional trusted task/run provenance attached to recovery points
+    /// captured by this service. Never decoded from model arguments.
+    public let recoveryContext: WorkspaceRecoveryContext?
+    /// Bounds and retention for durable workspace recovery points.
+    public let recoveryPolicy: WorkspaceRecoveryPolicy
+    /// Optional App-private recovery repository base (defaults to
+    /// `Application Support/FloeAgent/WorkspaceRecovery/v1`, outside the
+    /// workspace so user folders are never polluted or exported).
+    public let recoveryStoreBaseURL: URL?
+    let sequenceCounter = WorkspaceRecoverySequenceCounter()
+
     /// `FileManager` is not Sendable; the shared instance is documented as
     /// safe to call from any thread (we never set a delegate), so we access
     /// it through this computed property instead of a stored one.
@@ -178,13 +189,39 @@ public struct WorkspaceFileService: Sendable {
 
     public init(
         guard guardResolver: WorkspacePathGuard,
-        mutationGuard: (@Sendable (URL) throws -> Void)? = nil
+        mutationGuard: (@Sendable (URL) throws -> Void)? = nil,
+        recoveryContext: WorkspaceRecoveryContext? = nil,
+        recoveryPolicy: WorkspaceRecoveryPolicy = .default,
+        recoveryStoreBaseURL: URL? = nil
     ) {
         self.guardResolver = guardResolver
         self.mutationGuard = mutationGuard
+        self.recoveryContext = recoveryContext
+        self.recoveryPolicy = recoveryPolicy
+        self.recoveryStoreBaseURL = recoveryStoreBaseURL
     }
 
-    private func assertNotFrozen(_ url: URL) throws {
+    var recoveryStore: WorkspaceRecoveryStore {
+        WorkspaceRecoveryStore(
+            rootURL: guardResolver.rootURL,
+            policy: recoveryPolicy,
+            baseURL: recoveryStoreBaseURL,
+            excludedWorkspaceRoots: guardResolver.mountRootURLs.map(\.path)
+        )
+    }
+
+    func rejectRecoveryStoreMutation(_ url: URL) throws {
+        let store = recoveryStore
+        if let repository = try? store.repositoryURL() {
+            let candidate = url.standardizedFileURL.resolvingSymlinksInPath().path.lowercased()
+            let root = repository.path.lowercased()
+            if candidate == root || candidate.hasPrefix(root + "/") {
+                throw WorkspaceToolError.secretFile(url.lastPathComponent)
+            }
+        }
+    }
+
+    func assertNotFrozen(_ url: URL) throws {
         try mutationGuard?(url)
     }
 
@@ -478,7 +515,7 @@ public struct WorkspaceFileService: Sendable {
         try assertNotFrozen(url)
         try cancellation?.throwIfCancelled()
         try Task.checkCancellation()
-        return try performWrite(url, path: path, content: content)
+        return try performWrite(url, path: path, content: content, recoveryKind: .overwritten, operation: "createFile", cancellation: cancellation)
     }
 
     /// Creates a new binary file (e.g. a verified DWG export), failing when the
@@ -518,8 +555,19 @@ public struct WorkspaceFileService: Sendable {
         try assertNotFrozen(url)
         try guardResolver.assertWritableSize(bytes: data.count)
         try guardResolver.assertWritable(url)
+        try rejectRecoveryStoreMutation(url)
         try fileManager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try data.write(to: url, options: .atomic)
+        let captured = try captureOverwriteIfNeeded(
+            at: url, path: Self.normalizedRelativePath(path), kind: .overwritten,
+            operation: "createBinaryFile", expectedNewSHA256: Self.sha256Hex(of: data),
+            recovery: nil, cancellation: cancellation
+        )
+        do {
+            try data.write(to: url, options: .atomic)
+        } catch {
+            if let captured { try? recoveryStore.discard(captured.id, batchID: captured.batchID) }
+            throw error
+        }
         // Wake observers after the commit without exposing paths or text.
         if ["md", "txt"].contains(url.pathExtension.lowercased()) {
             NotificationCenter.default.post(name: Notification.Name("FloeAssistantSourceDidCommit"), object: nil)
@@ -595,7 +643,7 @@ public struct WorkspaceFileService: Sendable {
         try assertNotFrozen(url)
         try cancellation?.throwIfCancelled()
         try Task.checkCancellation()
-        return try performWrite(url, path: path, content: content)
+        return try performWrite(url, path: path, content: content, recoveryKind: .overwritten, operation: "writeFile", cancellation: cancellation)
     }
 
     // MARK: - Patch
@@ -644,7 +692,7 @@ public struct WorkspaceFileService: Sendable {
             throw WorkspaceToolError.invalidPatch(error.reason)
         }
         let patched = application.text
-        let outcome = try performWrite(url, path: path, content: patched)
+        let outcome = try performWrite(url, path: path, content: patched, recoveryKind: .patched, operation: "applyPatch", cancellation: cancellation)
         let patchOutcome = PatchOutcome(
             hunksApplied: application.hunksApplied,
             linesAdded: application.linesAdded,
@@ -685,10 +733,22 @@ public struct WorkspaceFileService: Sendable {
     }
 
     /// Moves a file or directory. Both paths are resolved through the guard.
+    /// Every local move/rename records an undoable recovery entry; if that
+    /// record cannot be persisted the move is rolled back.
     public func move(
         _ from: String,
         to: String,
         cancellation: CancellationToken? = nil
+    ) throws {
+        try performMove(from, to: to, recovery: nil, cancellation: cancellation)
+    }
+
+    func performMove(
+        _ from: String,
+        to: String,
+        recovery: WorkspaceRecoveryContext?,
+        cancellation: CancellationToken? = nil,
+        recording: Bool = true
     ) throws {
         let mutationLock = WorkspaceMutationLocks.lock(for: guardResolver.rootURL)
         mutationLock.lock(); defer { mutationLock.unlock() }
@@ -697,21 +757,42 @@ public struct WorkspaceFileService: Sendable {
         try Self.validateStudioProjectMove(source: from, destination: to)
         let source = try guardResolver.resolve(from)
         try rejectWorkspaceRootMutation(source, operation: "move")
+        try rejectRecoveryStoreMutation(source)
         try assertNotFrozen(source)
         guard fileManager.fileExists(atPath: source.path) else {
             throw WorkspaceToolError.notFound(from)
         }
         let destination = try guardResolver.resolve(to)
+        try rejectRecoveryStoreMutation(destination)
         try rejectDescendantDestination(source: source, destination: destination, operation: "move")
         guard !fileManager.fileExists(atPath: destination.path) else {
             throw WorkspaceToolError.alreadyExists(to)
         }
         try assertNotFrozen(destination)
-        if try CADMachiningCompanion.transferIfPresent(source:source,destination:destination,copy:false,
-            guard:guardResolver,mutationGuard:mutationGuard,cancellation:cancellation) { return }
-        let parent = destination.deletingLastPathComponent()
-        try fileManager.createDirectory(at: parent, withIntermediateDirectories: true)
-        try fileManager.moveItem(at: source, to: destination)
+        let sourcePath = Self.normalizedRelativePath(from)
+        let destinationPath = Self.normalizedRelativePath(to)
+        if recording {
+            _ = try recoveryStore.ensureRepository()
+        }
+        if try !CADMachiningCompanion.transferIfPresent(source: source, destination: destination, copy: false,
+            guard: guardResolver, mutationGuard: mutationGuard, cancellation: cancellation) {
+            let parent = destination.deletingLastPathComponent()
+            try fileManager.createDirectory(at: parent, withIntermediateDirectories: true)
+            try fileManager.moveItem(at: source, to: destination)
+        }
+        guard recording else { return }
+        do {
+            try recordMove(from: sourcePath, to: destinationPath, destinationURL: destination, recovery: recovery, cancellation: cancellation)
+        } catch {
+            // Do not recurse into a failing recovery store or let a cancelled
+            // token prevent rollback. performMove still refuses collisions.
+            do {
+                try performMove(to, to: from, recovery: nil, cancellation: nil, recording: false)
+            } catch let rollback {
+                throw WorkspaceRecoveryError.storeUnavailable("Could not undo move: " + rollback.localizedDescription)
+            }
+            throw error
+        }
     }
 
     /// Copies a file or directory (recursively) within the workspace.
@@ -836,8 +917,19 @@ public struct WorkspaceFileService: Sendable {
                   try deletionMetadata(path, cancellation: cancellation) == selected else {
                 throw WorkspaceToolError.conflict(expected: "selected document", actual: "file changed")
             }
-            try cancellation?.throwIfCancelled()
-            guard rename(staging.path, destination.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+            let captured = try captureOverwriteIfNeeded(
+                at: destination, path: Self.normalizedRelativePath(path), kind: .overwritten,
+                operation: "importUserFile", expectedNewSHA256: digest,
+                recovery: nil, cancellation: cancellation
+            )
+            do {
+                try cancellation?.throwIfCancelled()
+                try assertNotFrozen(destination)
+                guard rename(staging.path, destination.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+            } catch {
+                if let captured { try? recoveryStore.discard(captured.id, batchID: captured.batchID) }
+                throw error
+            }
         } else {
             // FileManager.moveItem never overwrites a destination appearing late.
             try fileManager.moveItem(at: staging, to: destination)
@@ -846,9 +938,10 @@ public struct WorkspaceFileService: Sendable {
         return WriteOutcome(bytesWritten: count, sha256: digest, mtime: modified?.timeIntervalSince1970 ?? 0)
     }
 
-    /// Deletes a file or directory. Non-empty directories are only removed
-    /// when `recursive` is true; otherwise they are refused so a stray path
-    /// cannot wipe a subtree silently.
+    /// Deletes a file or directory recoverably. A verified recovery point is
+    /// persisted BEFORE the original is removed; if recovery storage fails,
+    /// the delete fails closed and the original stays untouched. Non-empty
+    /// directories are only removed when `recursive` is true.
     public func delete(
         _ path: String,
         recursive: Bool = false,
@@ -856,6 +949,22 @@ public struct WorkspaceFileService: Sendable {
         expectedResolvedURL: URL? = nil,
         cancellation: CancellationToken? = nil
     ) throws {
+        try performDelete(
+            path, recursive: recursive, expectedMetadata: expectedMetadata,
+            expectedResolvedURL: expectedResolvedURL, recovery: nil, cancellation: cancellation
+        )
+    }
+
+    @discardableResult
+    func performDelete(
+        _ path: String,
+        recursive: Bool = false,
+        expectedMetadata: WorkspaceFileMetadata? = nil,
+        expectedResolvedURL: URL? = nil,
+        recovery: WorkspaceRecoveryContext? = nil,
+        sequence: UInt64? = nil,
+        cancellation: CancellationToken? = nil
+    ) throws -> WorkspaceRecoveryEntry {
         let mutationLock = WorkspaceMutationLocks.lock(for: guardResolver.rootURL)
         mutationLock.lock(); defer { mutationLock.unlock() }
 
@@ -865,6 +974,7 @@ public struct WorkspaceFileService: Sendable {
             throw WorkspaceToolError.conflict(expected: "selected file location", actual: "file moved")
         }
         try rejectWorkspaceRootMutation(url, operation: "delete")
+        try rejectRecoveryStoreMutation(url)
         try assertNotFrozen(url)
         var isDirectory: ObjCBool = false
         guard fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
@@ -885,14 +995,191 @@ public struct WorkspaceFileService: Sendable {
                 )
             }
         }
-        if isDirectory.boolValue, recursive, try CADMachiningCompanion.deleteIfPresent(source: url,
-            guard: guardResolver, mutationGuard: mutationGuard, cancellation: cancellation,
-            verifySelection: { try verifySelection(includingCompanion: true) }) { return }
+        let canonicalPath = Self.normalizedRelativePath(path)
+        if isDirectory.boolValue {
+            try verifySelection(includingCompanion: false)
+            if let companion = try CADMachiningCompanion.existingCompanion(for: url, guard: guardResolver) {
+                try assertNotFrozen(companion)
+            }
+            let entry = try captureDeletion(
+                at: url, path: canonicalPath, isDirectory: true,
+                expectedSHA256: expectedMetadata?.sha256, recovery: recovery,
+                sequence: sequence ?? nextSequence(), cancellation: cancellation
+            )
+            do {
+                if try CADMachiningCompanion.deleteIfPresent(source: url,
+                    guard: guardResolver, mutationGuard: mutationGuard, cancellation: cancellation,
+                    verifySelection: { try verifySelection(includingCompanion: true) }) {
+                    return entry
+                }
+                try assertNotFrozen(url)
+                try cancellation?.throwIfCancelled()
+                try fileManager.removeItem(at: url)
+                return entry
+            } catch {
+                // removeItem can leave a partial tree. Preserve its only complete backup.
+                if (try? liveItemDigest(at: url, includeCompanion: entry.hasCompanion)) == entry.sha256 {
+                    try? recoveryStore.discard(entry.id, batchID: entry.batchID)
+                }
+                throw error
+            }
+        }
         try verifySelection(includingCompanion: false)
-        try fileManager.removeItem(at: url)
+        let entry = try captureDeletion(
+            at: url, path: canonicalPath, isDirectory: false,
+            expectedSHA256: expectedMetadata?.sha256, recovery: recovery,
+            sequence: sequence ?? nextSequence(), cancellation: cancellation
+        )
+        do {
+            try assertNotFrozen(url)
+            try cancellation?.throwIfCancelled()
+            try fileManager.removeItem(at: url)
+            return entry
+        } catch {
+            if fileManager.fileExists(atPath: url.path) {
+                try? recoveryStore.discard(entry.id, batchID: entry.batchID)
+            }
+            throw error
+        }
     }
 
-    private func rejectWorkspaceRootMutation(_ url: URL, operation: String) throws {
+    /// Two-phase recoverable batch delete grouped under one `batchID`.
+    /// Phase 1 validates every path (rejecting duplicates, nested descendants,
+    /// directories without `recursive`, frozen/secret paths and stale
+    /// `expectedMetadata`) and captures ALL recovery points within policy
+    /// budgets before anything is removed. Phase 2 removes the originals; if
+    /// an I/O failure interrupts phase 2, completed items remain restorable as
+    /// one batch. Never falls back to permanent deletion.
+    @discardableResult
+    public func deleteBatch(
+        _ paths: [String],
+        recursive: Bool = false,
+        expectedMetadata: [String: WorkspaceFileMetadata]? = nil,
+        recovery: WorkspaceRecoveryContext? = nil,
+        cancellation: CancellationToken? = nil
+    ) throws -> [WorkspaceRecoveryEntry] {
+        let mutationLock = WorkspaceMutationLocks.lock(for: guardResolver.rootURL)
+        mutationLock.lock(); defer { mutationLock.unlock() }
+
+        guard !paths.isEmpty, paths.count <= recoveryPolicy.maxBatchItems else {
+            throw WorkspaceToolError.invalidArguments("paths must contain 1...\(recoveryPolicy.maxBatchItems) entries")
+        }
+        let normalized = paths.map { Self.normalizedRelativePath($0) }
+        guard normalized.allSatisfy({ !$0.isEmpty }), Set(normalized).count == normalized.count else {
+            throw WorkspaceToolError.invalidArguments("paths must not contain empty or duplicate entries")
+        }
+        for path in normalized where normalized.contains(where: { $0 != path && path.hasPrefix($0 + "/") }) {
+            throw WorkspaceToolError.invalidArguments("paths must not contain both a folder and its descendant: \(path)")
+        }
+
+        struct PlannedDelete {
+            let raw: String
+            let canonical: String
+            let url: URL
+            let isDirectory: Bool
+            let expected: WorkspaceFileMetadata?
+        }
+        var plans: [PlannedDelete] = []
+        plans.reserveCapacity(paths.count)
+        // Phase 1a: validate every path and CAS precondition before capturing.
+        for (raw, canonical) in zip(paths, normalized) {
+            try cancellation?.throwIfCancelled()
+            let url = try guardResolver.resolve(raw)
+            try rejectWorkspaceRootMutation(url, operation: "delete")
+            try rejectRecoveryStoreMutation(url)
+            try assertNotFrozen(url)
+            var isDirectory: ObjCBool = false
+            guard fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
+                throw WorkspaceToolError.notFound(raw)
+            }
+            if isDirectory.boolValue && !recursive {
+                let children = try fileManager.contentsOfDirectory(atPath: url.path)
+                guard children.isEmpty else {
+                    throw WorkspaceToolError.invalidArguments(
+                        "directory is not empty; use recursive delete to remove it: \(raw)"
+                    )
+                }
+            }
+            if isDirectory.boolValue, recursive,
+               let companion = try CADMachiningCompanion.existingCompanion(for: url, guard: guardResolver) {
+                try assertNotFrozen(companion)
+            }
+            let expected = expectedMetadata?[raw] ?? expectedMetadata?[canonical]
+            if let expected {
+                let actual = try deletionMetadata(raw, cancellation: cancellation)
+                guard actual == expected else {
+                    throw WorkspaceToolError.conflict(expected: "selected file version", actual: "file changed")
+                }
+            }
+            plans.append(PlannedDelete(raw: raw, canonical: canonical, url: url, isDirectory: isDirectory.boolValue, expected: expected))
+        }
+
+        // Phase 1b: capture every recovery point before removing any original.
+        let batchContext = recovery ?? self.recoveryContext ?? WorkspaceRecoveryContext()
+        let grouped = WorkspaceRecoveryContext(taskID: batchContext.taskID, runID: batchContext.runID, batchID: batchContext.batchID)
+        var captured: [(PlannedDelete, WorkspaceRecoveryEntry)] = []
+        captured.reserveCapacity(plans.count)
+        var totalBytes: Int64 = 0
+        do {
+            for plan in plans {
+                try cancellation?.throwIfCancelled()
+                let entry = try captureDeletion(
+                    at: plan.url, path: plan.canonical, isDirectory: plan.isDirectory,
+                    expectedSHA256: plan.expected?.sha256, recovery: grouped,
+                    sequence: nextSequence(), cancellation: cancellation
+                )
+                captured.append((plan, entry))
+                totalBytes += entry.byteCount
+                guard totalBytes <= recoveryPolicy.maxBatchBytes else {
+                    throw WorkspaceRecoveryError.limitExceeded(limit: Int(recoveryPolicy.maxBatchBytes))
+                }
+            }
+        } catch {
+            for (_, entry) in captured { try? recoveryStore.discard(entry.id, batchID: entry.batchID) }
+            throw error
+        }
+
+        // Phase 2: remove originals; completed items stay restorable as a batch.
+        var completed: [WorkspaceRecoveryEntry] = []
+        completed.reserveCapacity(captured.count)
+        for (plan, entry) in captured {
+            do {
+                try cancellation?.throwIfCancelled()
+                try assertNotFrozen(plan.url)
+                if plan.isDirectory, recursive, try CADMachiningCompanion.deleteIfPresent(
+                    source: plan.url, guard: guardResolver, mutationGuard: mutationGuard, cancellation: cancellation,
+                    verifySelection: {
+                        if let expected = plan.expected {
+                            guard try deletionMetadata(plan.raw, cancellation: cancellation) == expected else {
+                                throw WorkspaceToolError.conflict(expected: "selected file version", actual: "file changed")
+                            }
+                        }
+                    }
+                ) {
+                    completed.append(entry)
+                    continue
+                }
+                if let expected = plan.expected {
+                    guard try deletionMetadata(plan.raw, cancellation: cancellation) == expected else {
+                        throw WorkspaceToolError.conflict(expected: "selected file version", actual: "file changed")
+                    }
+                }
+                try fileManager.removeItem(at: plan.url)
+                completed.append(entry)
+            } catch {
+                if (try? liveItemDigest(at: plan.url, includeCompanion: entry.hasCompanion)) == entry.sha256 {
+                    try? recoveryStore.discard(entry.id, batchID: entry.batchID)
+                }
+                for (_, pending) in captured.dropFirst(completed.count + 1) {
+                    try? recoveryStore.discard(pending.id, batchID: pending.batchID)
+                }
+                throw error
+            }
+        }
+        return completed
+    }
+
+    func rejectWorkspaceRootMutation(_ url: URL, operation: String) throws {
         guard url.standardizedFileURL != guardResolver.rootURL.standardizedFileURL else {
             throw WorkspaceToolError.invalidArguments(
                 "The workspace root cannot be the target of \(operation)"
@@ -996,7 +1283,14 @@ public struct WorkspaceFileService: Sendable {
 
     // MARK: - Private helpers
 
-    private func performWrite(_ url: URL, path: String, content: String) throws -> WriteOutcome {
+    private func performWrite(
+        _ url: URL,
+        path: String,
+        content: String,
+        recoveryKind: WorkspaceRecoveryKind = .overwritten,
+        operation: String = "writeFile",
+        cancellation: CancellationToken? = nil
+    ) throws -> WriteOutcome {
         let data = Data(content.utf8)
         // Text tools only write plain text. A NUL byte makes the result binary
         // and unreadable by the same tools, so refuse it before the atomic
@@ -1007,9 +1301,22 @@ public struct WorkspaceFileService: Sendable {
         }
         try guardResolver.assertWritableSize(bytes: data.count)
         try guardResolver.assertWritable(url)
+        try rejectRecoveryStoreMutation(url)
         let parent = url.deletingLastPathComponent()
         try fileManager.createDirectory(at: parent, withIntermediateDirectories: true)
-        try data.write(to: url, options: .atomic)
+        // Persist a verified recovery point BEFORE overwriting an existing
+        // regular file. Store failure aborts the write with the original intact.
+        let captured = try captureOverwriteIfNeeded(
+            at: url, path: Self.normalizedRelativePath(path), kind: recoveryKind,
+            operation: operation, expectedNewSHA256: Self.sha256Hex(of: data),
+            recovery: nil, cancellation: cancellation
+        )
+        do {
+            try data.write(to: url, options: .atomic)
+        } catch {
+            if let captured { try? recoveryStore.discard(captured.id, batchID: captured.batchID) }
+            throw error
+        }
         // Wake observers after the commit without exposing paths or text.
         if ["md", "txt"].contains(url.pathExtension.lowercased()) {
             NotificationCenter.default.post(name: Notification.Name("FloeAssistantSourceDidCommit"), object: nil)
@@ -1282,7 +1589,7 @@ enum WorkspaceDeletionScanError: Error, LocalizedError {
 #if canImport(Darwin) || canImport(Glibc)
 /// Descriptor-relative traversal never follows a child link. Both complete
 /// passes share ONE deadline; delete() invokes this under its existing lock.
-private enum WorkspaceDirectoryDeletionFingerprint {
+enum WorkspaceDirectoryDeletionFingerprint {
     static let maximumItems = 10_000
     static let maximumDepth = 64
     static let maximumBytes: Int64 = 256 * 1_024 * 1_024

@@ -460,6 +460,7 @@ struct PersonalLibraryView: View {
     @State private var results: [SpaceResultItem] = []
     @State private var projects: [SpaceProjectSummary] = []
     @State private var tasksByProject: [UUID: [SpaceTaskLink]] = [:]
+    @State private var libraryRefresh = SpaceLibraryRefresh()
     @State private var isLoading = true
     @State private var message: String?
     @State private var deliveryTarget: DeliveryTarget?
@@ -525,7 +526,7 @@ struct PersonalLibraryView: View {
                         .frame(minHeight: FloeTheme.minimumTarget)
                 }
             }
-            .task { await load() }
+            .spaceRefresh(libraryRefresh) { await load() }
             .refreshable { await load() }
             .sheet(item: $deliveryTarget) { target in
                 StudioDeliveryPanel(record: target.record, initialArea: target.area, batchID: target.batchID)
@@ -683,26 +684,28 @@ struct PersonalLibraryView: View {
         isLoading = results.isEmpty && projects.isEmpty
         defer { isLoading = false }
         do {
-            let library = try await PersonalContentService.shared.library()
-            let records: [PersonalContentRecord]
-            if let projectID {
-                records = [try await library.resolve(projectID).record]
-            } else {
-                records = try await library.records()
-            }
-            var links: [UUID: [SpaceTaskLink]] = [:]
-            for record in SpaceResultsProjection.recentProjects(from: records, limit: 12).map(\.record) {
-                let tasks = await SpaceResultBridge.authorizedTasks(for: record.id, environment: environment)
-                if !tasks.isEmpty { links[record.id] = tasks }
-            }
-            let loaded = try await SpaceResultBridge.loadResults(projectID: projectID, environment: environment)
-            guard !Task.isCancelled else { return }
+            guard let (records, links, loaded) = try await libraryRefresh.read({
+                let library = try await PersonalContentService.shared.library()
+                let records: [PersonalContentRecord]
+                if let projectID {
+                    records = [try await library.resolve(projectID).record]
+                } else {
+                    records = try await library.records()
+                }
+                var links: [UUID: [SpaceTaskLink]] = [:]
+                for record in SpaceResultsProjection.recentProjects(from: records, limit: 12).map(\.record) {
+                    let tasks = await SpaceResultBridge.authorizedTasks(for: record.id, environment: environment)
+                    if !tasks.isEmpty { links[record.id] = tasks }
+                }
+                let loaded = try await SpaceResultBridge.loadResults(projectID: projectID, environment: environment)
+                return (records, links, loaded)
+            }) else { return }
             tasksByProject = links
             projects = SpaceResultsProjection.recentProjects(from: records, tasksByProject: links, limit: 30)
             results = loaded
         } catch {
             guard !Task.isCancelled else { return }
-            message = error.localizedDescription
+            message = SpaceLibraryRefresh.message(error, reading: true)
         }
     }
 
@@ -720,7 +723,7 @@ struct PersonalLibraryView: View {
                     _ = try await personalPreviewOffMain { try StudioDeliveryBatch.load(projectID, id: batchID) }
                     deliveryTarget = DeliveryTarget(record: value.record, area: area, batchID: batchID)
                 } catch {
-                    message = error.localizedDescription
+                    message = SpaceLibraryRefresh.message(error)
                 }
             }
         case .runOutput(let receipt, let callID, let toolName):
@@ -755,7 +758,7 @@ struct PersonalLibraryView: View {
                 dismiss()
             }
         } catch {
-            message = error.localizedDescription
+            message = SpaceLibraryRefresh.message(error)
         }
     }
 }
@@ -846,7 +849,7 @@ private struct RunOutputResultDetailSheet: View {
                 target.receipt, context: target.context,
                 conversations: environment.conversationStore, runs: environment.runStore)
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = SpaceLibraryRefresh.message(error)
         }
     }
 
@@ -864,7 +867,7 @@ private struct RunOutputResultDetailSheet: View {
             let value = try await PersonalContentService.shared.library().resolve(projectID)
             openWork(value.record)
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = SpaceLibraryRefresh.message(error)
         }
     }
 
@@ -886,7 +889,7 @@ private struct RunOutputResultDetailSheet: View {
             router.openConversation(target.conversationID, runID: target.runID)
             dismiss()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = SpaceLibraryRefresh.message(error)
         }
     }
 

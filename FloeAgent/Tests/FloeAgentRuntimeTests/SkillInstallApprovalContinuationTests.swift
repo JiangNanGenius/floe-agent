@@ -291,7 +291,8 @@ struct SkillInstallApprovalContinuationTests {
         let result = toolResult(for: "call_nested_deny", in: sink)
         #expect(result?.status == .failed)
         #expect(result?.outputSummary == "declined:user denied")
-        #expect(await runtime.state.name == "completed")
+        let terminal = await runtime.state
+        #expect(terminal.name == "completed", "Final state: \(terminal)")
     }
 
     @Test("Cancelling during a nested wait releases the tool promptly with exactly one durable result")

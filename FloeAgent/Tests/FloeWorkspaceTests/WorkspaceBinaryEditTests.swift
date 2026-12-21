@@ -44,9 +44,13 @@ struct WorkspaceBinaryEditTests {
         }
     }
     private func withWorkspace(_ body: (URL, WorkspaceFileService) throws -> Void) throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = base.appendingPathComponent("workspace", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        try body(root, WorkspaceFileService(guard: WorkspacePathGuard(rootURL: root)))
+        defer { try? FileManager.default.removeItem(at: base) }
+        try body(root, WorkspaceFileService(
+            guard: WorkspacePathGuard(rootURL: root),
+            recoveryStoreBaseURL: base.appendingPathComponent("recovery", isDirectory: true)
+        ))
     }
 }

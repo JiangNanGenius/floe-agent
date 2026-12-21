@@ -109,6 +109,9 @@ struct PersonalContentEditor: View {
         }
         .editorLayoutObservation("presentation.viewport")
         .ignoresSafeArea(.keyboard, edges: canvasKeyboardEdges)
+        // Assistants hosted inside this editor (inspector or embedded surface)
+        // use the live editor's work identity to suppress duplicate open actions.
+        .environment(\.studioEditorWorkID, record.id)
     }
 
     private var canvasKeyboardEdges: Edge.Set {
@@ -460,11 +463,24 @@ struct PersonalContentEditor: View {
                 }
                 if content != nil {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button(record.kind == .meeting
-                               ? IDELanguageRunText.t("会议助手", "Meeting assistant")
-                               : IDELanguageRunText.t("作品助手", "Work assistant"), systemImage: "sparkles") {
-                            Task { await presentAssistant() }
-                        }.disabled(preparingAssistant || closing)
+                        let assistantShown = showingAssistant && record.kind != .meeting
+                        Button {
+                            if assistantShown {
+                                // Collapse to reveal the editor's changes; the
+                                // bound conversation stays persisted for reopen.
+                                showingAssistant = false
+                            } else {
+                                Task { await presentAssistant() }
+                            }
+                        } label: {
+                            Label(assistantShown
+                                  ? IDELanguageRunText.t("收起助手", "Hide assistant")
+                                  : (record.kind == .meeting
+                                     ? IDELanguageRunText.t("会议助手", "Meeting assistant")
+                                     : IDELanguageRunText.t("作品助手", "Work assistant")),
+                                  systemImage: "sparkles")
+                        }
+                        .disabled(preparingAssistant || closing)
                         .accessibilityIdentifier("space.editor.assistant")
                     }
                 }

@@ -708,6 +708,7 @@ public actor SQLiteWorkspaceStore: WorkspaceStore {
             let rows = try Row.fetchAll(db, sql: """
                 SELECT * FROM approval_grants
                 WHERE workspace_id = ? AND tool_name = ? AND authorization_identity IS NOT NULL AND host_id IS NULL
+                  AND policy_name NOT LIKE 'ios.%'
                 ORDER BY decided_at DESC, id
                 """, arguments: [workspaceID.uuidString, toolName])
             let now = Date()
@@ -748,6 +749,26 @@ public actor SQLiteWorkspaceStore: WorkspaceStore {
                     guard let expiresAt = grant.expiresAt else { return true }
                     return expiresAt > now
                 }
+        }
+    }
+
+    /// Mobile grants never match legacy, host-wide or desktop approval queries.
+    public func taskGrant(identity: String, policy: String) async throws -> StoredGrant? {
+        try await database.reader { db in
+            guard let row = try Row.fetchOne(db, sql: """
+                SELECT * FROM approval_grants WHERE authorization_identity = ?
+                AND policy_name = ? AND single_use = 0 AND host_id IS NULL
+                ORDER BY decided_at DESC LIMIT 1
+                """, arguments: [identity, policy]) else { return nil }
+            let value = try Self.grant(from: row)
+            return value.expiresAt.map { $0 <= Date() } == true ? nil : value
+        }
+    }
+
+    public func retireTaskGrants(runID: UUID) async throws {
+        try await database.writer { db in
+            try db.execute(sql: "DELETE FROM approval_grants WHERE policy_name = ?",
+                           arguments: ["ios.task." + runID.uuidString])
         }
     }
 

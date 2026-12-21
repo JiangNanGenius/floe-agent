@@ -2,6 +2,7 @@
 import Foundation
 import Crypto
 import Darwin
+import FloeCore
 import FloeTools
 
 /// The single CAD machining and printing sidecar shared by the native host and
@@ -424,13 +425,100 @@ public enum CADMachiningCompanion {
         while let data = try handle.read(upToCount:1_048_576), !data.isEmpty { hash.update(data:data) }
         return hash.finalize()
     }
-    private static func rejectLink(_ url:URL) throws {
+    static func rejectLink(_ url:URL) throws {
         do {
             if let type = try FileManager.default.attributesOfItem(atPath:url.path)[.type] as? FileAttributeType, type == .typeSymbolicLink {
                 throw WorkspaceToolError.invalidArguments(text("加工资料目录不能使用符号链接。","Machining storage cannot be a symbolic link."))
             }
         } catch let error as NSError where error.domain == NSCocoaErrorDomain && [NSFileNoSuchFileError,NSFileReadNoSuchFileError].contains(error.code) {
             return
+        }
+    }
+
+    /// Restores a previously captured CAD package and its machining/printing
+    /// sidecar to their original paths without overwriting any existing item.
+    /// Called under the workspace mutation lock after preflight verification;
+    /// a failed second move rolls back the first so no half-pair is published.
+    static func restoreDeletedPair(
+        cadPayload: URL,
+        companionPayload: URL?,
+        destinationCAD: URL,
+        expectedCombinedSHA256: String,
+        guard pathGuard: WorkspacePathGuard,
+        mutationGuard: (@Sendable (URL) throws -> Void)?,
+        cancellation: CancellationToken? = nil
+    ) throws {
+        let fm = FileManager.default
+        guard destinationCAD.pathExtension.lowercased() == "floecad" else {
+            throw WorkspaceRecoveryError.corrupted("CAD companion entry does not target a .floecad package")
+        }
+        let targetCompanion = directory(forCADURL: destinationCAD)
+        try pathGuard.assertWritable(destinationCAD)
+        try pathGuard.assertWritable(targetCompanion)
+        try rejectLink(targetCompanion.deletingLastPathComponent())
+        try rejectLink(targetCompanion)
+        try mutationGuard?(destinationCAD)
+        try mutationGuard?(targetCompanion)
+        var cadInfo = stat(), companionInfo = stat()
+        guard lstat(destinationCAD.path, &cadInfo) != 0, lstat(targetCompanion.path, &companionInfo) != 0 else {
+            throw WorkspaceRecoveryError.conflict(path: destinationCAD.lastPathComponent, reason: "CAD document or machining storage already exists")
+        }
+        // Hold the exclusive owner lease so an open machining workbench cannot
+        // race the pair restoration.
+        let lease = try Lease(directory: targetCompanion, exclusive: true)
+        let printLock = try lockPrinting(in: targetCompanion)
+        defer { withExtendedLifetime((lease, printLock)) {} }
+
+        let store = WorkspaceRecoveryStore(rootURL: pathGuard.rootURL)
+        let cadParent = destinationCAD.deletingLastPathComponent()
+        let companionParent = targetCompanion.deletingLastPathComponent()
+        try fm.createDirectory(at: cadParent, withIntermediateDirectories: true)
+        try fm.createDirectory(at: companionParent, withIntermediateDirectories: true)
+        let operationID = UUID().uuidString.lowercased()
+        let stagedCAD = cadParent.appendingPathComponent(".floe-restore-" + operationID, isDirectory: true)
+        let stagedCompanion = companionParent.appendingPathComponent(".floe-restore-" + operationID, isDirectory: true)
+        try pathGuard.assertWritable(stagedCAD)
+        try pathGuard.assertWritable(stagedCompanion)
+        try fm.createDirectory(at: stagedCAD, withIntermediateDirectories: false)
+        if companionPayload != nil {
+            try fm.createDirectory(at: stagedCompanion, withIntermediateDirectories: false)
+        }
+        defer {
+            try? fm.removeItem(at: stagedCAD)
+            try? fm.removeItem(at: stagedCompanion)
+        }
+        try store.copyTree(from: cadPayload, to: stagedCAD, maximumBytes: Int64.max, cancellation: cancellation)
+        if let companionPayload {
+            try store.copyTree(from: companionPayload, to: stagedCompanion, maximumBytes: Int64.max, cancellation: cancellation)
+        }
+        let cadDigest = try WorkspaceRecoveryTreeDigest.capture(of: stagedCAD, maximumBytes: Int64.max).digest
+        let combined: String
+        if companionPayload != nil {
+            let sidecarDigest = try WorkspaceRecoveryTreeDigest.capture(of: stagedCompanion, maximumBytes: Int64.max).digest
+            combined = FloeDigest.sha256Hex(Data("cad-pair\0\(cadDigest)\0\(sidecarDigest)".utf8))
+        } else {
+            combined = cadDigest
+        }
+        guard combined == expectedCombinedSHA256 else {
+            throw WorkspaceRecoveryError.corrupted("CAD pair staging digest mismatch")
+        }
+        try mutationGuard?(destinationCAD)
+        try mutationGuard?(targetCompanion)
+        guard lstat(destinationCAD.path, &cadInfo) != 0, lstat(targetCompanion.path, &companionInfo) != 0 else {
+            throw WorkspaceRecoveryError.conflict(path: destinationCAD.lastPathComponent, reason: "destination appeared during restore")
+        }
+        var companionPromoted = false
+        do {
+            if companionPayload != nil {
+                try fm.moveItem(at: stagedCompanion, to: targetCompanion)
+                companionPromoted = true
+            }
+            try fm.moveItem(at: stagedCAD, to: destinationCAD)
+        } catch {
+            if companionPromoted {
+                try? fm.moveItem(at: targetCompanion, to: stagedCompanion)
+            }
+            throw error
         }
     }
     private final class Lease {

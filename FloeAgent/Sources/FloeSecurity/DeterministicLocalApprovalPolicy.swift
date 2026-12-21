@@ -52,6 +52,7 @@
 // task, or an unresolved extent.
 
 import Foundation
+import FloeModels
 
 /// The deterministic local carve-outs consulted by the built-in policies
 /// BEFORE their normal decision path. A `nil` decision means "not covered":
@@ -74,6 +75,11 @@ public enum DeterministicLocalApprovalPolicy {
     static func allowedScope(for action: ProposedAction) -> ApprovalScope? {
         // Managed package acquisition keeps its dedicated source review.
         guard !action.isSoftwareInstallRequest else { return nil }
+        switch TaskFileApproval.route(action) {
+        case .routine: return AutomaticApprovalPolicyScope.scope(for: action.toolCall)
+        case .confirm: return nil
+        case .standard: break
+        }
         guard isOrdinaryNativeCADWork(action)
             || isOrdinaryDocumentEdit(action)
             || isOrdinaryDocumentReadOrDraft(action)
@@ -286,18 +292,25 @@ public enum DeterministicLocalApprovalPolicy {
         guard case .local = action.toolCall.scope else { return false }
         guard let context = action.trustedContext,
               context.environmentClass == .localLinuxVM else { return false }
-        switch action.toolCall.toolName {
-        case "exec.shell", "shell.open":
-            break
-        default:
-            // `shell.exchange` feeds raw stdin into an already-open session
-            // (possibly an interactive program), and background jobs carry a
-            // nested target tool; both keep the existing policy. Interactive
-            // `shell.open` without a command is not covered either.
-            return false
+        if action.toolCall.toolName == "jobs.submit", context.taskAutomation == true,
+           let payload = action.argumentObject, payload["tool"] as? String == "exec.shell",
+           let arguments = payload["arguments"] as? String,
+           let tool = try? ToolCall(id: action.toolCall.id, toolName: "exec.shell",
+                                    argumentsJSON: Data(arguments.utf8), scope: .local) {
+            var nested = action
+            nested.toolCall = tool
+            return !nested.isSoftwareInstallRequest && isLocalGuestRoutineCommand(nested)
         }
-        guard let object = action.argumentObject,
+        guard ["exec.shell", "shell.open"].contains(action.toolCall.toolName),
+              let object = action.argumentObject,
               let command = firstShellCommand(in: object) else { return false }
+        if context.taskAutomation == true {
+            guard object["env"] == nil, object["stdin"] == nil, object["skillID"] == nil,
+                  object["script"] == nil || object["command"] == nil,
+                  object["packages"] == nil else { return false }
+            if let cwd = object["cwd"] as? String, cwd != ".", cwd != "/workspace",
+               !TaskFileApproval.localPath(cwd, root: context.workspaceRootPath ?? "/workspace") { return false }
+        }
         switch LocalGuestCommandClassifier.classify(command) {
         case .readOnly:
             // Strictly non-mutating forms only; see the classifier.
@@ -308,9 +321,20 @@ public enum DeterministicLocalApprovalPolicy {
             // local guest, and only when the bounding workspace was positively
             // resolved outside a repository. This is neither a sandbox
             // guarantee nor a claim that the guest/data are disposable.
-            return context.workspaceRootOutsideRepository
+            return context.workspaceRootOutsideRepository ||
+                (context.taskAutomation == true && context.workspaceRootPath != nil)
         case .other:
-            return false
+            // Ordinary file-based scripts only. Inline interpreters, redirects,
+            // package acquisition and interactive input stay on the review path.
+            guard context.taskAutomation == true, action.toolCall.toolName == "exec.shell",
+                  let root = context.workspaceRootPath, let parts = LocalGuestCommandClassifier.splitClauses(command),
+                  parts.count == 1 else { return false }
+            let words = LocalGuestCommandClassifier.tokens(of: parts[0])
+            guard words.count == 2, let interpreter = words.first, let file = words.last,
+                  !file.hasPrefix("-"), file.range(of: #"^[a-zA-Z0-9_./-]+$"#, options: .regularExpression) != nil,
+                  TaskFileApproval.localPath(file, root: root) else { return false }
+            return (["python", "python3"].contains(interpreter) && file.hasSuffix(".py")) ||
+                (interpreter == "node" && (file.hasSuffix(".js") || file.hasSuffix(".mjs")))
         }
     }
 

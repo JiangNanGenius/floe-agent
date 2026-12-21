@@ -41,8 +41,9 @@ struct ComposerContextLayout<Content: View>: View {
 enum AgentExecutionMode: String, CaseIterable, Identifiable, Sendable {
     /// Chat plus approved tool calls (default agent behavior).
     case agent
-    /// Conversation with public web and associated-file reads. Runtime
-    /// policy enforces this ceiling independently of the selected model.
+    /// Conversation with public web, workspace text reads, durable memory
+    /// and user questions. Runtime policy enforces this ceiling independently
+    /// of the selected model.
     case chat
     /// Read-only discovery that produces a reviewable plan.
     case plan
@@ -149,6 +150,30 @@ extension EnvironmentValues {
     var composerHeightBudget: CGFloat? {
         get { self[ComposerHeightBudgetKey.self] }
         set { self[ComposerHeightBudgetKey.self] = newValue }
+    }
+}
+
+/// Truthful `/chat` capability copy. Explicit Chat mode in ordinary sessions
+/// keeps a scoped read-only tool catalog (public web, workspace text reads,
+/// durable memory and user questions), while a temporary session keeps its
+/// own RAM-only read-only ceiling.
+enum ComposerChatModeCopy {
+    static var slashSubtitle: String {
+        IDELanguageRunText.t(
+            "可联网搜索、读工作区文本、用记忆与提问",
+            "Web search, workspace text reads, memory & questions")
+    }
+
+    static var temporarySlashSubtitle: String {
+        IDELanguageRunText.t(
+            "临时聊天：仅联网、基础设备读取与本地提问",
+            "Temporary chat: public web, basic device reads & local questions")
+    }
+
+    static var temporaryNotice: String {
+        IDELanguageRunText.t(
+            "临时聊天仅支持联网、基础设备读取与本地提问，不可修改文件或执行代码。",
+            "Temporary chat only allows public web, basic device reads and local questions; files and code cannot be changed.")
     }
 }
 
@@ -346,16 +371,8 @@ struct ThreadComposerView: View {
                 // renders and the launch carries none.
                 attachmentChips
             }
-            if let provider = balanceProvider, expandedBalance == provider.id {
-                ComposerBalanceDetails(provider: provider, center: environment.conversationCenter) {
-                    expandedBalance = nil
-                }
-                .id(provider.id)
-            }
             inputRow
             contextRow
-                .onChange(of: balanceProvider?.id) { _, _ in expandedBalance = nil }
-                .onChange(of: chatPreferenceOwnerID) { _, _ in expandedBalance = nil }
         }
         // Preferences flow only through this mounted view's ancestors. A
         // host can distinguish its real composer input from another window
@@ -395,6 +412,28 @@ struct ThreadComposerView: View {
                         Button("action.done") { isWorkspacePickerPresented = false }
                     }
                 }
+            }
+        }
+        // One tap opens the full BalanceDetail (or direct query setup) in a
+        // stable sheet. The captured account + draft owner fence ensures a
+        // task or account switch dismisses it instead of swapping accounts
+        // underneath the presentation; the unsent draft is never touched.
+        .sheet(item: $balanceSheet) { presentation in
+            ComposerBalanceSheet(
+                provider: presentation.provider,
+                center: environment.conversationCenter,
+                store: .composerStore
+            )
+            .id(presentation.id)
+        }
+        .onChange(of: balanceProvider) { _, newProvider in
+            if let current = balanceSheet, !current.matches(provider: newProvider) {
+                balanceSheet = nil
+            }
+        }
+        .onChange(of: chatPreferenceOwnerID) { _, newOwnerID in
+            if let current = balanceSheet, current.ownerID != newOwnerID {
+                balanceSheet = nil
             }
         }
         .photosPicker(
@@ -471,6 +510,7 @@ struct ThreadComposerView: View {
             // so a large restored draft comes back with the control visible.
             overflowReportKey = newKey
             isInlineFieldExpandable = false
+            slashNotice = nil
         }
         .onChange(of: draft) { _, newValue in
             // A send consumed this draft; the store keeps the sent content
@@ -822,7 +862,7 @@ struct ThreadComposerView: View {
 
         var actions: [SlashAction] = temporary ? [
             SlashAction(
-                id: "chat", title: FloeL10n.l("chat.thread_composer_view.chat_mode"), subtitle: FloeL10n.l("chat.thread_composer_view.no_tool_calls"),
+                id: "chat", title: FloeL10n.l("chat.thread_composer_view.chat_mode"), subtitle: ComposerChatModeCopy.temporarySlashSubtitle,
                 systemImage: "text.bubble", kind: .mode(.chat)
             )
         ] : [
@@ -835,7 +875,7 @@ struct ThreadComposerView: View {
                 systemImage: "wand.and.sparkles", kind: .mode(.agent)
             ),
             SlashAction(
-                id: "chat", title: FloeL10n.l("chat.thread_composer_view.chat_mode"), subtitle: FloeL10n.l("chat.thread_composer_view.no_tool_calls"),
+                id: "chat", title: FloeL10n.l("chat.thread_composer_view.chat_mode"), subtitle: ComposerChatModeCopy.slashSubtitle,
                 systemImage: "text.bubble", kind: .mode(.chat)
             ),
             SlashAction(
@@ -898,8 +938,14 @@ struct ThreadComposerView: View {
             draft = ""
             router.openMore(.skills)
         case .mode(let mode):
-            agentMode = mode
             draft = ""
+            if temporary {
+                // A temporary session already runs under its immutable
+                // read-only ceiling; never claim a mode switch or "no tools".
+                slashNotice = ComposerChatModeCopy.temporaryNotice
+                return
+            }
+            agentMode = mode
             slashNotice = FloeL10n.l("chat.thread_composer_view.switched_to", mode.localizedTitle)
         case .skill(let id, _):
             draft = "Use $\(id) "
@@ -1250,7 +1296,26 @@ struct ThreadComposerView: View {
             .accessibilityIdentifier("composer.continuous_voice")
     }
 
-    @State private var expandedBalance: UUID?
+    /// Identity captured when the balance sheet was opened. Both the draft
+    /// owner (conversation / Home slot) and the provider must still match for
+    /// the sheet to stay on screen.
+    private struct BalanceSheetPresentation: Identifiable {
+        let id = UUID()
+        let ownerID: UUID
+        let provider: ProviderProfile
+
+        /// Same account identity AND same bound origin/key. A display-name
+        /// edit keeps the sheet open; disabling, rebinding or switching the
+        /// account closes it rather than reconfiguring another origin.
+        func matches(provider candidate: ProviderProfile?) -> Bool {
+            guard let candidate else { return false }
+            return provider.id == candidate.id
+                && provider.baseURL == candidate.baseURL
+                && provider.secretRef == candidate.secretRef
+        }
+    }
+
+    @State private var balanceSheet: BalanceSheetPresentation?
 
     private var balanceProvider: ProviderProfile? {
         #if DEBUG
@@ -1296,9 +1361,11 @@ struct ThreadComposerView: View {
                 .accessibilityIdentifier("composer.permissions")
             }
             if let provider = balanceProvider {
-                ComposerBalanceButton(provider: provider, center: environment.conversationCenter,
-                                      expandedAccount: $expandedBalance)
-                    .id(provider.id)
+                ComposerBalanceButton(provider: provider, center: environment.conversationCenter) {
+                    balanceSheet = BalanceSheetPresentation(
+                        ownerID: chatPreferenceOwnerID, provider: provider)
+                }
+                .id(provider.id)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

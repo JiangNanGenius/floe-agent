@@ -188,6 +188,8 @@ Downloaded MLX models are Beta. Download, load and inference are separate stages
 [↑ Back to contents](#contents)
 
 <!-- doc-anchor: section-7 -->
+Swipe horizontally across the controls below the message field. Tap the last button to see the current account balance, refresh it or manage queries. If queries are off, the button opens setup directly.
+
 ## 3. Tasks and workspace ownership
 
 On **New Task**, check the model, project, execution target, mode and permissions underneath the composer. Tap **Ask** to view task permissions. The speech bubble at the upper right starts a temporary chat. With no project, Floe uses a private task workspace. With a selected project, file actions belong to that project. Attach the material you need and describe the outcome, format, location and completion criteria.
@@ -229,6 +231,12 @@ Scroll up to read history without following new output; return to the bottom to 
 
 <!-- doc-anchor: section-9 -->
 ## 5. Permissions and verification
+
+On iPhone and iPad, Ask and Automatic both allow repeated moves, renames and recoverable overwrites in an authorized local workspace. You can name a single file directly, for example “delete report.txt”. Floe checks the path and file version. For a folder or a batch of existing files, review the list and confirm the batch once.
+
+Open **File recovery** in the IDE to restore one item or a batch. If a file now occupies the original path or someone has edited the replacement, keep the current contents before resolving the conflict. Automatic remote updates require an explicitly authorized project path and a verifiable server revision.
+
+Reusable permission lasts for the current task by default. You can also allow a single use or remember the decision for a project. Revoke saved decisions in permission settings. Sensitive actions still require individual confirmation.
 
 Tool cards show the progress and results of actions. Review the target and effects when a permission request appears. Earlier tool activity loads as you scroll, without a separate history expansion button. Individual tool cards still expand to show their details.
 

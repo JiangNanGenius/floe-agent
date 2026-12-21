@@ -96,7 +96,28 @@ struct ApprovalCardView: View {
     #endif
     let onResolve: (ApprovalDecision) -> Void
 
+    #if FLOE_UNIFIED_MAC
     @State private var scopeChoice: ApprovalScopeChoice = .once
+    private var requiresSingleUse: Bool { singleUseOnly }
+    private var choices: [ApprovalScopeChoice] { ApprovalScopeChoice.allCases }
+    #else
+    @State private var scopeChoice: ApprovalScopeChoice = .task
+    private var requiresSingleUse: Bool {
+        singleUseOnly || isGateStopped ||
+            !TaskFileApproval.canRemember(approval.toolCall, risks: approval.riskLabels)
+    }
+    private var choices: [ApprovalScopeChoice] {
+        approval.workspaceID == nil ? [.once, .task] : [.once, .task, .project]
+    }
+    #endif
+
+    private var deletionTargets: [String] {
+        guard approval.toolCall.toolName == "workspace.deleteFile",
+              let args = try? JSONSerialization.jsonObject(with: approval.toolCall.argumentsJSON) as? [String: Any]
+        else { return [] }
+        return args["paths"] as? [String] ?? [args["path"] as? String].compactMap { $0 }
+    }
+
     @State private var isEvidenceExpanded = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -112,7 +133,7 @@ struct ApprovalCardView: View {
             } else if requiresExactEvidence {
                 evidenceDisclosure
             }
-            if !singleUseOnly { scopePicker }
+            if !requiresSingleUse { scopePicker }
             actionButtons
         }
         .padding(12)
@@ -176,7 +197,15 @@ struct ApprovalCardView: View {
             } label: {
                 Text("approval.scope")
             }
-            if !approval.reason.isEmpty {
+            if !deletionTargets.isEmpty {
+                Text(FloeL10n.bilingual(chinese: "删除以下 \(deletionTargets.count) 项及其中的内容？",
+                                        english: "Delete these \(deletionTargets.count) items and their contents?"))
+                ScrollView {
+                    Text(deletionTargets.joined(separator: "\n"))
+                        .font(.callout).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxHeight: 140)
+            } else if !approval.reason.isEmpty {
                 Text(approval.reason)
                     .font(FloeTheme.Typography.metadata)
                     .foregroundStyle(isGateStopped ? FloeTheme.destructive : .secondary)
@@ -277,7 +306,7 @@ struct ApprovalCardView: View {
                 .font(FloeTheme.Typography.metadata)
                 .foregroundStyle(.secondary)
             Picker("approval.scope.choose", selection: $scopeChoice) {
-                ForEach(ApprovalScopeChoice.allCases) { choice in
+                ForEach(choices) { choice in
                     Text(choice.title).tag(choice)
                 }
             }
@@ -324,7 +353,7 @@ struct ApprovalCardView: View {
     }
 
     private var approveTitle: LocalizedStringKey {
-        approveTitleOverride ?? (singleUseOnly ? "approval.scope.once" : "action.approve")
+        approveTitleOverride ?? (requiresSingleUse ? "approval.scope.once" : "action.approve")
     }
 
     /// Maps the four-tier choice onto ApprovalScope. The catastrophic
@@ -333,14 +362,17 @@ struct ApprovalCardView: View {
     /// what the human's "allow" remembers.
     private var approvalScope: ApprovalScope {
         let toolName = approval.toolCall.toolName
-        let scopeChoice: ApprovalScopeChoice = singleUseOnly ? .once : self.scopeChoice
+        let scopeChoice: ApprovalScopeChoice = requiresSingleUse || !choices.contains(self.scopeChoice) ? .once : self.scopeChoice
         switch approval.toolCall.scope {
         case .local:
-            return ApprovalScope(
-                toolName: toolName,
-                paths: scopeChoice == .project ? [approval.scopeDescription] : [],
-                singleUse: scopeChoice == .once
-            )
+            #if FLOE_UNIFIED_MAC
+            return ApprovalScope(toolName: toolName, paths: scopeChoice == .project ? [approval.scopeDescription] : [],
+                                 singleUse: scopeChoice == .once)
+            #else
+            var scope = ApprovalScope(toolName: toolName, singleUse: scopeChoice == .once)
+            scope.rememberForProject = scopeChoice == .project
+            return scope
+            #endif
         case .host(let hostID):
             return ApprovalScope(
                 toolName: toolName,

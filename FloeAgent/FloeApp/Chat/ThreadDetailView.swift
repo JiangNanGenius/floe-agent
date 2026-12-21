@@ -214,6 +214,8 @@ struct ThreadDetailView: View {
     /// A pending scroll to an exact message (in-chat find or a global-search
     /// jump). A fresh token makes repeated requests to the same row real.
     @State private var scrollRequest: ThreadScrollRequest?
+    /// Explicit jump to a pending approval card in this run's timeline.
+    @State private var approvalJump: ThreadTranscriptJump?
     @State private var importedDeviceHistoryRevision: UInt64 = 0
     @State private var repeatRequest: TaskScheduleSheet.RepeatRequest?
     @State private var scheduleDetail: ScheduleDetailRequest?
@@ -326,101 +328,117 @@ struct ThreadDetailView: View {
         onInputConsumed(input.id)
     }
 
-    var body: some View {
-        GeometryReader { proxy in
-            VStack(spacing: 0) {
-                // The temporary state lives in the compact top-header entry
-                // (badge + action menu). There is deliberately no persistent
-                // banner: the ordinary chat layout is reused unchanged.
-                if horizontalSizeClass == .compact, !embedded,
-                   viewModel.selectedRunWaitingForJobs || viewModel.liveStateName != nil {
-                    HStack {
-                        runStateReadout.lineLimit(2)
-                        Spacer(minLength: 0)
+    private func threadContent(_ proxy: GeometryProxy) -> some View {
+        VStack(spacing: 0) {
+            // The temporary state lives in the compact top-header entry
+            // (badge + action menu). There is deliberately no persistent
+            // banner: the ordinary chat layout is reused unchanged.
+            if horizontalSizeClass == .compact, !embedded, showsRunStateReadout,
+               viewModel.selectedRunWaitingForJobs || effectiveRunState != nil {
+                HStack {
+                    runStateReadout.lineLimit(2)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, viewModel.pendingApprovals.isEmpty ? 4 : 0)
+                .background(.bar)
+            }
+            if let checklist = viewModel.presentedTaskChecklist {
+                checklistStatus(checklist)
+            }
+            if presentedPendingPlan != nil {
+                intelligenceStatus
+            }
+            Divider()
+            if !viewModel.importantFiles.isEmpty {
+                importantFilesStrip
+                Divider()
+            }
+            // Exactly one top row: find replaces the linked-schedule pill
+            // while active instead of stacking chrome.
+            if search.isActive {
+                ThreadSearchBar(model: search)
+                Divider()
+            } else if !embedded, let capsule = viewModel.linkedScheduleCapsule {
+                TaskScheduleCapsuleView(
+                    state: capsule,
+                    onOpenDetail: {
+                        scheduleDetail = ScheduleDetailRequest(scheduleID: capsule.scheduleID)
+                    },
+                    onChanged: {
+                        Task { await viewModel.loadLinkedSchedules() }
                     }
-                    .padding(.horizontal, 12).padding(.vertical, 4)
-                    .background(.bar)
-                }
-                if let checklist = viewModel.presentedTaskChecklist {
-                    checklistStatus(checklist)
-                }
-                if presentedPendingPlan != nil {
-                    intelligenceStatus
+                )
+                Divider()
+            }
+            #if canImport(UIKit) && canImport(MapKit)
+            if !documentAssistant, !embedded, !viewModel.isTemporary, !search.isActive {
+                ToolboxConversationRoutesBar(conversationID: viewModel.conversationID)
+            }
+            #endif
+            threadScroll
+            if !documentAssistant, !embedded, !viewModel.isTemporary, !search.isActive {
+                PendingQuestionMenu(questions: environment.userQuestions, center: viewModel.center,
+                                    excluding: viewModel.conversationID)
+            }
+            if let progress = parallelSubtaskProgress {
+                ParallelSubtaskProgressLine(active: progress.active, completed: progress.completed) {
+                    openParallelSubtasks(progress.children)
                 }
                 Divider()
-                if !viewModel.importantFiles.isEmpty {
-                    importantFilesStrip
-                    Divider()
-                }
-                // Exactly one top row: find replaces the linked-schedule pill
-                // while active instead of stacking chrome.
-                if search.isActive {
-                    ThreadSearchBar(model: search)
-                    Divider()
-                } else if !embedded, let capsule = viewModel.linkedScheduleCapsule {
-                    TaskScheduleCapsuleView(
-                        state: capsule,
-                        onOpenDetail: {
-                            scheduleDetail = ScheduleDetailRequest(scheduleID: capsule.scheduleID)
-                        },
-                        onChanged: {
-                            Task { await viewModel.loadLinkedSchedules() }
-                        }
-                    )
-                    Divider()
-                }
-                #if canImport(UIKit) && canImport(MapKit)
-                if !documentAssistant, !embedded, !viewModel.isTemporary, !search.isActive {
-                    ToolboxConversationRoutesBar(conversationID: viewModel.conversationID)
-                }
-                #endif
-                threadScroll
-                if !documentAssistant, !embedded, !viewModel.isTemporary, !search.isActive {
-                    PendingQuestionMenu(questions: environment.userQuestions, center: viewModel.center,
-                                        excluding: viewModel.conversationID)
-                }
-                if let progress = parallelSubtaskProgress {
-                    ParallelSubtaskProgressLine(active: progress.active, completed: progress.completed) {
-                        openParallelSubtasks(progress.children)
-                    }
-                    Divider()
-                }
-                UserQuestionPanel(
-                    questions: environment.userQuestions,
-                    conversationID: viewModel.conversationID,
-                    maximumHeight: proxy.size.height * 0.45
-                )
-                .padding(.horizontal)
-                TaskMacBridgeAvailability(conversationID: viewModel.conversationID, runID: viewModel.selectedRunID)
-                TaskRuntimePreparationBanner(runID: viewModel.selectedRunID)
-                Group {
-                    if let status = viewModel.compactionStatus {
-                        HStack(spacing: 8) {
-                            if viewModel.isCompacting { ProgressView().controlSize(.small) }
-                            Text(status).font(.caption).foregroundStyle(.secondary)
-                            Spacer()
-                        }
-                        .padding(.horizontal).padding(.vertical, 8)
-                        .accessibilityIdentifier("thread.compaction.status")
-                        .transition(.opacity)
-                    }
-                }
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: viewModel.compactionStatus)
-                if let error = viewModel.actionError {
-                    errorBanner(error)
-                }
-                Group {
-                    if viewModel.canContinue {
-                        continuationBar
-                            .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
-                    }
-                }
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: viewModel.canContinue)
-                if let goal = viewModel.activeGoal {
-                    goalStatusRow(goal)
-                }
-                composer
             }
+            UserQuestionPanel(
+                questions: environment.userQuestions,
+                conversationID: viewModel.conversationID,
+                maximumHeight: min(proxy.size.height * (horizontalSizeClass == .compact ? 0.35 : 0.45), 360)
+            )
+            .padding(.horizontal)
+            TaskMacBridgeAvailability(conversationID: viewModel.conversationID, runID: viewModel.selectedRunID)
+            TaskRuntimePreparationBanner(runID: viewModel.selectedRunID)
+            Group {
+                if let status = viewModel.compactionStatus {
+                    HStack(spacing: 8) {
+                        if viewModel.isCompacting { ProgressView().controlSize(.small) }
+                        Text(status).font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    .padding(.horizontal).padding(.vertical, 8)
+                    .accessibilityIdentifier("thread.compaction.status")
+                    .transition(.opacity)
+                }
+            }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: viewModel.compactionStatus)
+            if let error = viewModel.actionError {
+                errorBanner(error)
+            }
+            Group {
+                if viewModel.canContinue {
+                    continuationBar
+                        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: viewModel.canContinue)
+            if let goal = viewModel.activeGoal {
+                goalStatusRow(goal)
+            }
+            composer(availableHeight: proxy.size.height)
+        }
+    }
+
+    private func receiveVoiceDraft(_ returned: ContinuousVoiceReturnedDraft?) {
+        guard let returned, returned.windowID == voiceWindowID,
+              returned.ownerID == viewModel.conversationID else { return }
+        if viewModel.isTemporary {
+            viewModel.draft += (viewModel.draft.isEmpty || returned.text.isEmpty ? "" : "\n\n") + returned.text
+        } else {
+            viewModel.draft = returned.text
+            viewModel.attachments = returned.attachments
+        }
+        Task { @MainActor in environment.continuousVoicePresentation.consumeReturnedDraft(returned.id) }
+    }
+
+    private func observedContent(_ proxy: GeometryProxy) -> some View {
+        threadContent(proxy)
             .background(FloeTheme.readingSurface)
             // Hardware-keyboard find. The menu row carries the visible
             // shortcut too; this zero-size button makes ⌘F work while the
@@ -519,6 +537,8 @@ struct ThreadDetailView: View {
                 guard let id else { return }
                 scrollRequest = ThreadScrollRequest(messageID: id)
             }
+            .onChange(of: scrollRequest) { _, _ in approvalJump = nil }
+            .onChange(of: viewModel.conversationID) { _, _ in approvalJump = nil }
             .onChange(of: viewModel.isRunning) { _, running in
                 // A schedule can be created by a tool during this run; once
                 // the run settles, re-read the trusted linkage so the pill
@@ -555,17 +575,7 @@ struct ThreadDetailView: View {
                 automaticRead.cancel()
                 viewModel.stopLiveUpdates()
             }
-            .onReceive(environment.continuousVoicePresentation.$returnedDraft) { returned in
-                guard let returned, returned.windowID == voiceWindowID,
-                      returned.ownerID == viewModel.conversationID else { return }
-                if viewModel.isTemporary {
-                    viewModel.draft += (viewModel.draft.isEmpty || returned.text.isEmpty ? "" : "\n\n") + returned.text
-                } else {
-                    viewModel.draft = returned.text
-                    viewModel.attachments = returned.attachments
-                }
-                Task { @MainActor in environment.continuousVoicePresentation.consumeReturnedDraft(returned.id) }
-            }
+            .onReceive(environment.continuousVoicePresentation.$returnedDraft) { receiveVoiceDraft($0) }
             .onReceive(environment.settingsCenter.$defaultAgentMode) { globalApproval = $0 }
             .onReceive(environment.ttsSettingsService.$snapshot) { settings in
                 autoReadEnabled = settings.autoReadEnabled
@@ -574,6 +584,11 @@ struct ThreadDetailView: View {
                 refreshAutomaticRead()
             }
 
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            observedContent(proxy)
             .sheet(item: $structuredExport) { file in
                 TaskExportShareSheet(url: file.url, lease: file.lease)
             }
@@ -906,7 +921,7 @@ struct ThreadDetailView: View {
 
     private var threadScroll: some View {
         let timeline = viewModel.timeline
-        let jump = scrollRequest.flatMap { request in
+        let jump = approvalJump ?? scrollRequest.flatMap { request in
             viewModel.timelineID(forMessageID: request.messageID).map {
                 ThreadTranscriptJump(id: request.id, rowID: $0)
             }
@@ -1077,20 +1092,13 @@ struct ThreadDetailView: View {
             }
 
         case .event(let event):
+            // Continuation lives in the single pinned continuationBar above
+            // the composer; timeline rows keep the durable error/notice record
+            // without repeating the same Continue button.
             ThreadEventView(
                 event: event,
                 isLive: viewModel.isRunning,
                 hasError: viewModel.events.contains { $0.kind == .error },
-                onRetry: viewModel.canContinue && viewModel.selectedRun.map {
-                    $0.state == "failed" || $0.state == "interrupted"
-                } == true
-                    ? { viewModel.retry() }
-                    : nil,
-                onContinueAnswer: viewModel.canContinueTruncatedAnswer
-                    && event.runID == viewModel.selectedRunID
-                    ? { viewModel.continueTruncatedAnswer() }
-                    : nil,
-                isContinuingAnswer: viewModel.isContinuing,
                 decisionSummary: decisionSummary(for: event),
                 childRun: childRun(for: event),
                 onOpenChild: { openChild($0) },
@@ -1123,14 +1131,7 @@ struct ThreadDetailView: View {
             )
 
         case .terminal(let event):
-            TerminalEventRow(
-                event: event,
-                onContinueAnswer: viewModel.canContinueTruncatedAnswer
-                    && event.runID == viewModel.selectedRunID
-                    ? { viewModel.continueTruncatedAnswer() }
-                    : nil,
-                isContinuingAnswer: viewModel.isContinuing
-            )
+            TerminalEventRow(event: event)
 
         case .missingFinalMessage:
             MissingFinalMessageRow()
@@ -1463,6 +1464,9 @@ struct ThreadDetailView: View {
             )
             .pipAudioQuickSettings(center: environment.settingsCenter, audioService: environment.pipAudioService)
         }
+        // Stop stays available in the top bar while a run is active (including
+        // approval/question waits). Continue has ONE home: continuationBar
+        // above the composer, which also explains the stop reason and model.
         ToolbarItem(placement: .topBarTrailing) {
             if viewModel.isRunning {
                 Button(role: .destructive) {
@@ -1472,27 +1476,85 @@ struct ThreadDetailView: View {
                 }
                 .frame(minWidth: FloeTheme.minimumTarget, minHeight: FloeTheme.minimumTarget)
                 .accessibilityLabel("action.stop")
-            } else if viewModel.canContinue {
-                Button {
-                    viewModel.retry()
-                } label: {
-                    Label(viewModel.continueActionTitle,
-                          systemImage: viewModel.canContinueTruncatedAnswer ? "text.badge.plus" : "play.fill")
-                }
-                .frame(minWidth: FloeTheme.minimumTarget, minHeight: FloeTheme.minimumTarget)
-                .accessibilityLabel(viewModel.continueActionTitle)
-                .accessibilityIdentifier(viewModel.canContinueTruncatedAnswer
-                    ? "thread.toolbar.continue_answer" : "thread.toolbar.continue")
-                .disabled(viewModel.needsProvider || viewModel.isContinuing)
             }
         }
-        if horizontalSizeClass != .compact {
+        if horizontalSizeClass != .compact, showsRunStateReadout {
             ToolbarItem(placement: .topBarTrailing) { runStateReadout }
         }
     }
 
+    /// Effective run state for the top status, falling back to the durable
+    /// selected run before the first live snapshot arrives.
+    private var effectiveRunState: String? {
+        viewModel.displayedRunState ?? viewModel.selectedRun?.state
+    }
+
+    /// While `continuationBar` already presents a stopped/truncated run and
+    /// its recovery action, the top bar does not repeat that terminal status.
+    /// Pending approvals always keep the actionable status reachable.
+    private var showsRunStateReadout: Bool {
+        !viewModel.canContinue || !viewModel.pendingApprovals.isEmpty
+    }
+
+    /// Finds the realized timeline row hosting this pending approval: either
+    /// its standalone legacy row or the step group owning its tool request.
+    private func approvalRowID(for approval: PendingApproval, in timeline: [ThreadTimelineItem]) -> String? {
+        for item in timeline {
+            switch item {
+            case .approval(let candidate) where candidate.matches(runID: approval.runID, callID: approval.id):
+                return item.id
+            case .stepGroup(let events, _):
+                let ownsCall = events.contains { event in
+                    guard event.runID == approval.runID,
+                          event.kind == .toolRequest || event.kind == .toolResult else { return false }
+                    let payload = ConversationCenter.decodePayload(event.payloadJSON)
+                    return (payload["callID"] ?? payload["id"]) == approval.id
+                }
+                if ownsCall { return item.id }
+            default:
+                continue
+            }
+        }
+        return nil
+    }
+
+    private func jumpToPendingApproval() {
+        let approvals = viewModel.pendingApprovals
+        guard !approvals.isEmpty else { return }
+        let timeline = viewModel.timeline
+        let rowID = approvals.lazy.compactMap { approvalRowID(for: $0, in: timeline) }.first
+            ?? timeline.last?.id
+        guard let rowID else { return }
+        approvalJump = ThreadTranscriptJump(rowID: rowID)
+    }
+
     @ViewBuilder private var runStateReadout: some View {
-        if viewModel.selectedRunWaitingForJobs {
+        if !viewModel.pendingApprovals.isEmpty {
+            let approvals = viewModel.pendingApprovals
+            // An approval waiting off-screen (reader scrolled up) stays one
+            // tap away even while the keyboard or question panel is open.
+            Button(action: jumpToPendingApproval) {
+                HStack(spacing: 4) {
+                    Image(systemName: "hand.raised.circle.fill")
+                        .accessibilityHidden(true)
+                    Text(RunStateLocalizer.title(for: "waitingApproval"))
+                    if approvals.count > 1 {
+                        Text(verbatim: "· \(approvals.count)")
+                            .monospacedDigit()
+                    }
+                    Image(systemName: "arrow.down.circle")
+                        .accessibilityHidden(true)
+                }
+                .font(FloeTheme.Typography.metadata.weight(.semibold))
+                .foregroundStyle(FloeTheme.pending)
+                .frame(minHeight: FloeTheme.minimumTarget)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(String(localized: "approval.required") + " · " + approvals[0].toolCall.toolName))
+            .accessibilityHint(Text(IDELanguageRunText.t("跳转到审批卡片", "Jump to the approval card")))
+            .accessibilityIdentifier("thread.run_state.waitingApproval")
+        } else if viewModel.selectedRunWaitingForJobs {
             // A run parked for outstanding background jobs is WAITING, not
             // finished: the durable `checkpointed` reason says so.
             Text(ChatBilingualCatalog.localized(
@@ -1501,7 +1563,7 @@ struct ThreadDetailView: View {
                 .font(FloeTheme.Typography.metadata)
                 .foregroundStyle(FloeTheme.pending)
                 .accessibilityIdentifier("thread.run_state.awaitingDependency")
-        } else if let state = viewModel.displayedRunState {
+        } else if let state = effectiveRunState {
             Text(RunStateLocalizer.title(for: state))
                 .font(FloeTheme.Typography.metadata)
                 .foregroundStyle(RunStateLocalizer.color(for: state))
@@ -1699,11 +1761,35 @@ struct ThreadDetailView: View {
     }
 
     private var continuationBar: some View {
-        HStack(spacing: 10) {
+        let compact = horizontalSizeClass == .compact
+        return Group {
+            if compact {
+                VStack(alignment: .leading, spacing: 8) {
+                    continuationSummary
+                    continuationButton
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            } else {
+                HStack(spacing: 10) {
+                    continuationSummary
+                    Spacer(minLength: 4)
+                    continuationButton
+                }
+            }
+        }
+        .padding(.horizontal)
+        .padding(.vertical, 8)
+        .background(FloeTheme.pending.opacity(0.08))
+    }
+
+    private var continuationSummary: some View {
+        HStack(alignment: .top, spacing: 10) {
             Image(systemName: viewModel.canContinueTruncatedAnswer
                   ? "text.badge.plus"
                   : (viewModel.selectedRun?.state == "failed" ? "exclamationmark.circle" : "pause.circle"))
                 .foregroundStyle(FloeTheme.pending)
+                .padding(.top, 1)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(viewModel.continuationTitle)
                     .font(FloeTheme.Typography.metadata.weight(.semibold))
@@ -1716,33 +1802,36 @@ struct ThreadDetailView: View {
                         .foregroundStyle(viewModel.needsProvider ? FloeTheme.destructive : .secondary)
                 }
             }
-            Spacer()
-            Button {
-                viewModel.retry()
-            } label: {
-                HStack(spacing: 6) {
-                    if viewModel.isContinuing {
-                        ProgressView().controlSize(.small)
-                    }
-                    Label(viewModel.continueActionTitle,
-                          systemImage: viewModel.canContinueTruncatedAnswer ? "text.badge.plus" : "play.fill")
-                }
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(viewModel.needsProvider || viewModel.isContinuing)
-            .accessibilityLabel(viewModel.continueActionTitle)
-            .accessibilityIdentifier(viewModel.canContinueTruncatedAnswer
-                ? "thread.continue_answer" : "thread.continue")
+            .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.horizontal)
-        .padding(.vertical, 8)
-        .background(FloeTheme.pending.opacity(0.08))
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var continuationButton: some View {
+        Button {
+            viewModel.retry()
+        } label: {
+            HStack(spacing: 6) {
+                if viewModel.isContinuing {
+                    ProgressView().controlSize(.small)
+                }
+                Label(viewModel.continueActionTitle,
+                      systemImage: viewModel.canContinueTruncatedAnswer ? "text.badge.plus" : "play.fill")
+                    .lineLimit(1)
+            }
+        }
+        .buttonStyle(.borderedProminent)
+        .frame(minHeight: FloeTheme.minimumTarget)
+        .disabled(viewModel.needsProvider || viewModel.isContinuing)
+        .accessibilityLabel(viewModel.continueActionTitle)
+        .accessibilityIdentifier(viewModel.canContinueTruncatedAnswer
+            ? "thread.continue_answer" : "thread.continue")
     }
 
     // MARK: - Composer (glass; reading surfaces stay opaque)
 
     @ViewBuilder
-    private var composer: some View {
+    private func composer(availableHeight: CGFloat) -> some View {
         if viewModel.isConversationMissing {
             HStack(spacing: 8) {
                 Image(systemName: "bubble.left.and.exclamationmark.bubble.right")
@@ -1767,15 +1856,18 @@ struct ThreadDetailView: View {
                     $0.executionMode != BrowserControlNotice.executionMode && !["browserHandoff", "browserReturnComment"].contains($0.executionMode)
                 }
                 if !composerInputs.isEmpty {
-                    PendingInputQueueView(
-                        inputs: composerInputs,
-                        canSteer: viewModel.isRunning,
-                        onEdit: { viewModel.beginEditingPendingInput($0) },
-                        onDelete: { input in Task { await viewModel.removePendingInput(input) } },
-                        onMove: { input, offset in Task { await viewModel.movePendingInput(input, offset: offset) } },
-                        onSteer: { input in Task { await viewModel.promotePendingInput(input) } },
-                        onDemote: { input in Task { await viewModel.demotePendingInput(input) } }
-                    )
+                    // A long queue scrolls inside a bounded band instead of
+                    // pushing the composer, Stop and Send off the screen.
+                    let maxQueueHeight = min(180, max(96, availableHeight * 0.26))
+                    ViewThatFits(in: .vertical) {
+                        pendingInputQueue(composerInputs)
+                        ScrollView {
+                            pendingInputQueue(composerInputs)
+                        }
+                        .scrollBounceBehavior(.basedOnSize)
+                        .frame(maxHeight: maxQueueHeight)
+                    }
+                    .frame(maxHeight: maxQueueHeight)
                 }
                 if viewModel.needsProvider {
                     addProviderBar
@@ -1783,6 +1875,18 @@ struct ThreadDetailView: View {
                 inlineTaskComposer
             }
         }
+    }
+
+    private func pendingInputQueue(_ inputs: [PendingUserInput]) -> some View {
+        PendingInputQueueView(
+            inputs: inputs,
+            canSteer: viewModel.isRunning,
+            onEdit: { viewModel.beginEditingPendingInput($0) },
+            onDelete: { input in Task { await viewModel.removePendingInput(input) } },
+            onMove: { input, offset in Task { await viewModel.movePendingInput(input, offset: offset) } },
+            onSteer: { input in Task { await viewModel.promotePendingInput(input) } },
+            onDemote: { input in Task { await viewModel.demotePendingInput(input) } }
+        )
     }
 
     private var threadContinuousVoiceAction: (() -> Void)? {

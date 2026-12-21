@@ -627,6 +627,7 @@ public actor FloeAgentRuntime {
     // MARK: Configuration
 
     public struct Configuration: Sendable {
+        public var taskApprovalMemory: TaskApprovalMemory? = nil
         public var conversationID: UUID
         public var provider: ProviderProfile
         public var model: ModelProfile
@@ -1027,6 +1028,7 @@ public actor FloeAgentRuntime {
     /// batch on the provider's completion event.
     private var pendingToolBatch: [ToolCall] = []
     private var grants: [ApprovalGrant] = []
+    private var runCreatedFiles: [String: String] = [:]
     private var executedIdempotencyKeys: Set<String> = []
     private var totalInputTokens = 0
     private var totalOutputTokens = 0
@@ -1795,6 +1797,8 @@ public actor FloeAgentRuntime {
         // 1. Stop the model stream (URLSessionTask cancel → SSE terminates).
         // Do this before the transition's persistence/liveness awaits: those
         // sinks may be busy while a provider continues producing deltas.
+        cancellingNestedID = nestedApprovalCallID
+        defer { cancellingNestedID = nil; cancelledNestedResult = nil }
         let activeRunTask = streamTask
         activeRunTask?.cancel()
         streamTask = nil
@@ -1877,6 +1881,10 @@ public actor FloeAgentRuntime {
         default:
             do {
                 try await writeCheckpoint()
+                if let result = cancelledNestedResult {
+                    cancelledNestedResult = nil
+                    await emit(.toolResult(result))
+                }
                 if case .cancelling = state {
                     await transition(to: .checkpointed(AgentState.CheckpointRef(
                         reason: FloeL10n.l("runtime.agent_runtime.the_task_was_stopped_by_you")
@@ -4576,6 +4584,21 @@ public actor FloeAgentRuntime {
                     return
                 }
             }
+            // A declined follow-up is already a conclusive answer. If the
+            // provider returns an empty turn, acknowledge that exact decision
+            // instead of asking the model to complete the declined operation.
+            if let declined = declinedNestedID {
+                declinedNestedID = nil
+                if stopReason == .endTurn, !didVerifyFinalAnswer, !isFinalizingWithoutTools,
+                   streamText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   let last = replayableToolHistory.last, last.call.id == declined,
+                   last.result.status == .failed || last.result.status == .denied {
+                    streamText = FloeL10n.isChinese ? "你已拒绝授权，这一步未完成。" :
+                        "Permission was declined. This step was not completed."
+                    streamTextByteCount = streamText.utf8.count
+                    await emit(.textDelta(.init(text: streamText)))
+                }
+            }
             if stopReason == .endTurn,
                streamText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                !didVerifyFinalAnswer,
@@ -5001,7 +5024,7 @@ public actor FloeAgentRuntime {
             }
             return .remote
         }()
-        return TrustedExecutionContext(
+        var context = TrustedExecutionContext(
             environmentClass: environmentClass,
             mutableTargetPaths: mutableTargets,
             hasUnresolvedExtent: resolution.hasUnresolvedExtent,
@@ -5013,6 +5036,12 @@ public actor FloeAgentRuntime {
             nativeStudioContainerPath: TypedMutationContract.nativeStudioContainerPath(
                 serviceStorePaths:configuration.serviceStorePaths)
         )
+        context.taskAutomation = configuration.taskApprovalMemory != nil
+        if let memory = configuration.taskApprovalMemory {
+            context.remoteWriteIdentity = TaskFileApproval.remoteWriteIdentity(
+                for: call, mounts: memory.writableMounts, allowedPaths: configuration.allowedWorkspacePaths)
+        }
+        return context
     }
 
     /// Resolves a single tool call through the budget, catalog, catastrophic
@@ -5175,7 +5204,8 @@ public actor FloeAgentRuntime {
         // authority on every SSH/bootstrap step. The catastrophic gate above
         // still evaluates every concrete command, including reused grants.
         let authorizationIdentity = descriptor.authorizationIdentity
-        if !reopeningApproval, let reusableGrant = grants.last(where: {
+        let memory = configuration.taskApprovalMemory
+        if memory == nil, !reopeningApproval, let reusableGrant = grants.last(where: {
             !$0.scope.singleUse && !$0.isExpired()
                 && Self.scopePermits(
                     $0.scope,
@@ -5201,7 +5231,7 @@ public actor FloeAgentRuntime {
         // The validated temporary read can use its narrower classification
         // for policy while keeping its registered identity and executor.
         let approvalDescriptor = actionAwareApprovalDescriptor(for: call, descriptor: descriptor)
-        let action = ProposedAction(
+        var action = ProposedAction(
             toolCall: call,
             riskLabels: Set(approvalDescriptor.riskLabels.map(\.rawValue)),
             userGoal: statefulRouteGoal,
@@ -5216,6 +5246,21 @@ public actor FloeAgentRuntime {
                 configuration: configuration
             )
         )
+        if memory != nil, call.toolName == "workspace.deleteFile", let root = configuration.workspaceRootURL {
+            action.trustedContext?.removalDigests = TaskFileApproval.removalProof(
+                for: call, rootURL: root, allowedPaths: configuration.allowedWorkspacePaths,
+                request: statefulRouteGoal, created: runCreatedFiles)
+        }
+        let canReuse = approvalDescriptor.isSideEffecting && TaskFileApproval.route(action) == .standard
+        let request = canReuse ? memory?.request(call: call, descriptor: authorizationIdentity,
+                                      risks: Set(descriptor.riskLabels.map(\.rawValue)),
+                                      runID: runID, configuration: configuration,
+                                      generation: executionBinding?.generation) : nil
+        // Mobile grants are re-read from the revocable store. A checkpoint alone
+        // never re-enables a revoked grant or a legacy tool-wide authorization.
+        if !reopeningApproval, let request, let saved = await memory?.lookup(request) {
+            return .approved(grant: saved)
+        }
         let decision: ApprovalDecision
         let requiresModelReview = (policy as? any ApprovalReviewRouting)?
             .requiresModelReview(action) ?? (policy.policyName == "approval-model")
@@ -5267,8 +5312,11 @@ public actor FloeAgentRuntime {
         }
         switch effectiveDecision {
         case .allow(let scope, let expiresAt):
+            var bound = Self.bind(scope, to: authorizationIdentity)
+            bound.removalDigests = action.trustedContext?.removalDigests
+            bound.remoteWriteIdentity = action.trustedContext?.remoteWriteIdentity
             return .approved(grant: ApprovalGrant(
-                scope: Self.bind(scope, to: authorizationIdentity),
+                scope: bound,
                 expiresAt: expiresAt,
                 policyName: policy.policyName
             ))
@@ -5289,6 +5337,11 @@ public actor FloeAgentRuntime {
             guard !cancellationToken.isCancelled, !Self.isTerminalState(state) else {
                 return .denied(reason: "Cancelled while waiting for approval", decision: "deny:cancelled")
             }
+            // A sibling may have obtained a reusable decision while we waited
+            // for the presentation slot. Never share a single-use answer.
+            if !reopeningApproval, let request, let saved = await memory?.lookup(request) {
+                return .approved(grant: saved)
+            }
             let wait = await humanDecisionForCall(call, reason: reason, backgroundChildID: backgroundChildID)
             guard case .decision(let humanDecision) = wait else {
                 return .denied(reason: "Cancelled while waiting for approval", decision: "deny:cancelled")
@@ -5299,11 +5352,16 @@ public actor FloeAgentRuntime {
             }
             switch humanDecision {
             case .allow(let scope, let expiresAt):
-                return .approved(grant: ApprovalGrant(
-                    scope: Self.bind(scope, to: authorizationIdentity),
-                    expiresAt: expiresAt,
-                    policyName: "human"
-                ))
+                var grant = ApprovalGrant(scope: Self.bind(scope, to: authorizationIdentity),
+                                          expiresAt: expiresAt, policyName: "human")
+                if let memory, !scope.singleUse {
+                    guard let request, scope.toolName == call.toolName, scope.hostID == nil else {
+                        grant.scope.singleUse = true
+                        return .approved(grant: grant)
+                    }
+                    grant = await memory.record(grant, for: request)
+                }
+                return .approved(grant: grant)
             case .deny(let denyReason):
                 return .denied(reason: denyReason, decision: "deny:human:\(denyReason)")
             case .escalateToHuman, .stopped:
@@ -5450,6 +5508,11 @@ public actor FloeAgentRuntime {
     /// honest cancelled/denied tool result — a second durable result for the
     /// same call would corrupt the provider pairing.
     private var nestedApprovalCallID: String?
+    private var declinedNestedID: String?
+    // The cancelled consumer hands off publication to cancel(), which owns
+    // the final checkpoint. Only the executing nested call has a real result.
+    private var cancellingNestedID: String?
+    private var cancelledNestedResult: ToolResult?
 
     /// Mid-execution human decision for an already-dispatched, executing
     /// tool call — the nested exact-delta Skill install approval. Reuses the
@@ -5554,6 +5617,7 @@ public actor FloeAgentRuntime {
                 )
                 return .allowed
             case .deny(let denyReason):
+                if denyReason != "cancelled" { declinedNestedID = call.id }
                 return denyReason == "cancelled" ? .cancelled : .denied(reason: denyReason)
             case .escalateToHuman, .stopped:
                 return .denied(reason: "Approval not granted")
@@ -5641,6 +5705,20 @@ public actor FloeAgentRuntime {
         childExecution: ChildExecutionIdentity? = nil,
         delegatedContext: ToolContext? = nil
     ) async -> ToolResult {
+        if let identity = grant.scope.consentIdentity {
+            guard let memory = configuration.taskApprovalMemory,
+                  let descriptor = executor.descriptor(named: call.toolName),
+                  let request = memory.request(call: call, descriptor: descriptor.authorizationIdentity,
+                                               risks: Set(descriptor.riskLabels.map(\.rawValue)),
+                                               runID: runID, configuration: configuration,
+                                               generation: executionBinding?.generation),
+                  let saved = await memory.lookup(request), saved.scope.consentIdentity == identity,
+                  saved.id == grant.id else {
+                return ToolResult(callID: call.id, status: .denied,
+                                  outputSummary: FloeL10n.isChinese ? "授权已变更，请重试。" : "Permission changed. Try again.",
+                                  outputDigest: "")
+            }
+        }
         guard let descriptor = executor.descriptor(named: call.toolName),
               !grant.isExpired(),
               Self.scopePermits(
@@ -5886,6 +5964,8 @@ public actor FloeAgentRuntime {
                     return try await self.performRuntimeWait(call: call, request: request)
                 } : nil
         )
+        context.expectedRemovalDigests = grant.scope.removalDigests
+        context.remoteWriteIdentity = grant.scope.remoteWriteIdentity
         applyToolAccess(to: &context, call: call)
         // Parent + children on one workspace: a MAIN-run mutation takes the
         // same canonical target lease a child call takes, so concurrent
@@ -6322,6 +6402,14 @@ public actor FloeAgentRuntime {
         let batch = pendingToolBatch
         pendingToolBatch = []
         return batch
+    }
+
+    private func deferCancelledBatch(_ ordered: [(call: ToolCall, result: ToolResult)]) -> Bool {
+        guard case .cancelling = state else { return false }
+        if let id = cancellingNestedID {
+            cancelledNestedResult = ordered.first { $0.call.id == id }?.result
+        }
+        return true
     }
 
     /// Executes a batch of tool calls resolved from one model response.
@@ -6903,6 +6991,20 @@ public actor FloeAgentRuntime {
                 historyLookupAttemptedInRun = true
             }
             setToolLifecycle(call: call, phase: .resultCommitted)
+            if configuration.taskApprovalMemory != nil, result.status == .ok,
+               !suppressedCallIDs.contains(call.id), case .local = call.scope,
+               ["workspace.createFile", "workspace.writeFile", "workspace.moveFile", "workspace.copyFile",
+                "workspace.appendFile", "workspace.replaceText", "workspace.applyPatch", "workspace.deleteFile"].contains(call.toolName),
+               let args = try? JSONSerialization.jsonObject(with: call.argumentsJSON) as? [String: Any] {
+                for deleted in args["paths"] as? [String] ?? [] { runCreatedFiles[deleted] = nil }
+                for key in ["path", "from", "to"] {
+                    if let path = args[key] as? String { runCreatedFiles[path] = nil }
+                }
+                if call.toolName == "workspace.createFile", args["overwrite"] as? Bool != true,
+                   let path = args["path"] as? String, let text = args["content"] as? String {
+                    runCreatedFiles[path] = FloeDigest.sha256Hex(Data(text.utf8))
+                }
+            }
             orderedResults.append((call, result))
         }
         // Batch-level non-progress cycle check. A,B,A,B alternation against
@@ -6993,12 +7095,12 @@ public actor FloeAgentRuntime {
         )
         // cancel() joins the stream consumer before writing its final recovery point.
         // The cancelled consumer must leave that checkpoint and transition to the caller.
-        if case .cancelling = state { return }
+        if deferCancelledBatch(orderedResults) { return }
         let settlementStartedAt = Date()
         do {
             try await writeCheckpoint()
         } catch {
-            if case .cancelling = state { return }
+            if deferCancelledBatch(orderedResults) { return }
             await failRun(
                 message: "Unable to save the tool-batch settlement checkpoint: \(error.localizedDescription)",
                 recoverable: true
@@ -7007,7 +7109,7 @@ public actor FloeAgentRuntime {
         }
 
         // Publication follows persistence and preserves provider order.
-        if case .cancelling = state { return }
+        if deferCancelledBatch(orderedResults) { return }
         for item in orderedResults {
             await emit(.toolResult(item.result))
         }

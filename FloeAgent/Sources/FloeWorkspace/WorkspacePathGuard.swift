@@ -62,6 +62,9 @@ public struct WorkspacePathGuard: Sendable {
              maxWriteBytes: max(1, maximumBytes), mounts: mounts)
     }
 
+    /// Canonical external mount roots exposed through `Mounts/<name>`.
+    var mountRootURLs: [URL] { Array(mounts.values) }
+
     /// Basename denylist: exact matches and prefixes (case-insensitive).
     private static let secretExactNames: Set<String> = [
         ".netrc", ".npmrc", ".pypirc", ".git-credentials", ".htpasswd"

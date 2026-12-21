@@ -4638,6 +4638,22 @@ final class ConversationCenter: ObservableObject {
             }
         )
         let subagentRegistry = environment.subagentRunnerRegistry
+        #if !FLOE_UNIFIED_MAC
+        if !isTemporary, !isNotesAssistant, linuxCacheCleanupProfile == nil {
+            let isProject = canonicalWorkspace?.kind == .project && taskRootLease != nil
+            var writableMounts: [String: String] = [:]
+            if isProject, let root = runWorkspaceRoot, let workspaceID = canonicalWorkspaceID,
+               taskPolicy.filePaths.contains(where: { $0.hasPrefix("Network/") }) {
+                for mount in await NetworkWorkspaceMountRegistry.shared.mounts(rootURL: root)
+                    where mount.workspaceID == workspaceID {
+                    writableMounts[mount.virtualRoot] = mount.conditionalWriteIdentity
+                }
+            }
+            configuration.taskApprovalMemory = TaskApprovalMemory(
+                store: workspaceStore, workspaceID: canonicalWorkspaceID,
+                project: isProject, writableMounts: writableMounts)
+        }
+        #endif
         configuration.willExecuteToolBatch = { [weak environment] tools in
             guard !tools.contains(where: { $0.hasPrefix("browser.") || $0.hasPrefix("preview.") }) else { return }
             await environment?.browserCenter.releaseIdlePage(conversationID: conversationID, runID: runID)
@@ -4950,14 +4966,14 @@ final class ConversationCenter: ObservableObject {
         let packageBackend = reviewBackend(modelID: modelPreferences.packageReviewModelID
             ?? generalAuxiliaryProviderAndModel()?.1.id)
         let localBackend = environment.networkStatusMonitor.isOffline
-            && primaryModel.providerID != ProviderProfile.onDeviceProviderID && taskPolicy.resolvedApprovalMode != .ask
+            && primaryModel.providerID != ProviderProfile.onDeviceProviderID && mode != .ask
             ? await localApprovalBackend() : nil
         let primaryIsOnDevice = primaryModel.providerID == ProviderProfile.onDeviceProviderID
         let offline = environment.networkStatusMonitor.isOffline
-        let usesConfiguredReviewer = taskPolicy.resolvedApprovalMode == .automatic && !primaryIsOnDevice
+        let usesConfiguredReviewer = mode == .automatic && !primaryIsOnDevice
             && !(offline && localBackend != nil)
         let reviewer = usesConfiguredReviewer ? reviewBackend(modelID: modelPreferences.approvalModelID, kind: .action) : nil
-        return TaskApprovalPolicyFactory.make(mode: taskPolicy.resolvedApprovalMode, primaryIsOnDevice: primaryIsOnDevice,
+        return TaskApprovalPolicyFactory.make(mode: mode, primaryIsOnDevice: primaryIsOnDevice,
             isOffline: offline, reviewer: reviewer, localReviewer: localBackend?.backend, packageReviewer: packageBackend)
     }
 
@@ -11196,6 +11212,10 @@ final class ConversationCenter: ObservableObject {
         let existing = activeRuns[snapshot.runID]
         if snapshot.isTerminal {
             serviceModelInputProjections[snapshot.runID]?.close()
+            #if !FLOE_UNIFIED_MAC
+            let store = SQLiteWorkspaceStore(database: environment.database)
+            Task { try? await store.retireTaskGrants(runID: snapshot.runID) }
+            #endif
             // Durable history already owns terminal runs. Keeping them in the
             // live-owner projection made every failed launch look paused and
             // caused Continue to chase a run that had already ended.

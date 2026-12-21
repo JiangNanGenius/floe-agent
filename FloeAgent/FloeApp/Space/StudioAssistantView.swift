@@ -65,6 +65,33 @@ struct StudioSelectionSource: Sendable {
 
 extension EnvironmentValues {
     @Entry var studioSelectionSource: StudioSelectionSource? = nil
+    /// The work actually open in the hosting editor, when this assistant is
+    /// presented inside that editor. Delivery sheets and standalone chats
+    /// leave it nil (or reset it) so they never pose as the open editor.
+    @Entry var studioEditorWorkID: UUID? = nil
+}
+
+/// Shared compact chrome for assistant controls: a 30–34 pt visual surface,
+/// a 16–18 pt symbol and a full 44 pt accessibility hit target.
+enum StudioCompactControlMetrics {
+    static let visualSize: CGFloat = 32
+    static let touchTarget: CGFloat = FloeTheme.minimumTarget
+    static let iconSize: CGFloat = 17
+}
+
+/// Icon-only label that stays 32 pt visually even when a bordered style or a
+/// 44 pt outer hit frame is applied by the caller.
+struct StudioCompactIconLabel: View {
+    let systemName: String
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        Image(systemName: systemName)
+            .font(.system(size: StudioCompactControlMetrics.iconSize, weight: .medium))
+            .foregroundStyle(FloeTheme.primary.opacity(isEnabled ? 1 : 0.45))
+            .frame(width: StudioCompactControlMetrics.visualSize, height: StudioCompactControlMetrics.visualSize)
+            .background(FloeTheme.primary.opacity(isEnabled ? 0.10 : 0.04), in: Circle())
+    }
 }
 
 private struct StudioAssistantSession: View {
@@ -162,11 +189,20 @@ private struct StudioAssistantSession: View {
         if let selectionSource, selectionSource.ownerID == document.id {
             Button(selectionSource.title, systemImage: "quote.bubble") {
                 capturing = true
-            }.disabled(capturing || restarting || selectionInput != nil || composerInput != nil)
-                .accessibilityIdentifier("studio.assistant.quote")
-            if capturing { ProgressView() }
+            }
+            .font(.subheadline)
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .frame(minHeight: StudioCompactControlMetrics.touchTarget)
+            .disabled(capturing || restarting || selectionInput != nil || composerInput != nil)
+            .accessibilityIdentifier("studio.assistant.quote")
+            if capturing { ProgressView().controlSize(.small) }
             if referencePage != nil {
                 Button(IDELanguageRunText.t("预览", "Preview")) { previewing = true }
+                    .font(.subheadline)
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .frame(minHeight: StudioCompactControlMetrics.touchTarget)
             } else if let locate {
                 Button(IDELanguageRunText.t("定位", "Locate")) {
                     if locate() {
@@ -176,6 +212,10 @@ private struct StudioAssistantSession: View {
                                                          "The work or selection changed. Quote it again.")
                     }
                 }
+                .font(.subheadline)
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .frame(minHeight: StudioCompactControlMetrics.touchTarget)
             }
         }
     }
@@ -184,15 +224,18 @@ private struct StudioAssistantSession: View {
             if let conversationID {
                 HStack(spacing: 4) {
                     ScrollView(.horizontal) {
-                        HStack(spacing: 10) { quoteActions }.fixedSize()
+                        HStack(spacing: 8) { quoteActions }.fixedSize()
                     }
                     .scrollIndicators(.hidden)
                     .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                     .fixedSize(horizontal: false, vertical: true)
                     if case .personal(let record) = document, !StudioDeliveryArea.choices(record.kind).isEmpty {
                         Button { deliveryRecord = record } label: {
-                            Image(systemName: "shippingbox").frame(width: 44, height: 44)
+                            StudioCompactIconLabel(systemName: "shippingbox")
                         }
+                        .buttonStyle(.plain)
+                        .frame(width: StudioCompactControlMetrics.touchTarget, height: StudioCompactControlMetrics.touchTarget)
+                        .contentShape(Rectangle())
                         .accessibilityLabel(IDELanguageRunText.t("检查与交付", "Review & deliver"))
                         .accessibilityIdentifier("studio.assistant.delivery")
                         .disabled(restarting || capturing)
@@ -200,6 +243,7 @@ private struct StudioAssistantSession: View {
                     StudioBriefButton(document: document, conversationID: conversationID,
                                       canStageReview: canStageReview, onStageReview: stageReview)
                         .id(conversationID)
+                        .frame(maxWidth: 180)
                         .disabled(restarting)
                     Menu {
                         Button("notes.assistant.restart", systemImage: "arrow.counterclockwise") {
@@ -209,8 +253,11 @@ private struct StudioAssistantSession: View {
                             showingArchive = true
                         }
                     } label: {
-                        Image(systemName: "ellipsis.circle").frame(minWidth: 44, minHeight: 44)
+                        StudioCompactIconLabel(systemName: "ellipsis")
                     }
+                    .buttonStyle(.plain)
+                    .frame(width: StudioCompactControlMetrics.touchTarget, height: StudioCompactControlMetrics.touchTarget)
+                    .contentShape(Rectangle())
                     .accessibilityLabel(IDELanguageRunText.t("助手会话", "Assistant conversations"))
                     .accessibilityIdentifier("studio.assistant.sessions")
                     .sheet(item: $deliveryRecord) { record in
@@ -218,6 +265,9 @@ private struct StudioAssistantSession: View {
                             guard canStageReview else { return }
                             reviewInput = ThreadComposerInput(text: text, attachments: [], sendImmediately: false)
                         } : nil)
+                        // A standalone assistant opened from Delivery is not
+                        // the editor surface and must keep its open actions.
+                        .environment(\.studioEditorWorkID, nil)
                     }
                 }
                 .padding(.horizontal, 12)
@@ -312,13 +362,19 @@ private struct StudioBriefButton: View {
             ViewThatFits(in: .horizontal) {
                 if let opening {
                     Label(opening.compact, systemImage: "list.bullet.rectangle")
-                        .font(.subheadline).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                        .font(.subheadline)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 10)
+                        .frame(height: StudioCompactControlMetrics.visualSize)
+                        .background(FloeTheme.primary.opacity(0.10), in: Capsule())
                 }
-                Image(systemName: "list.bullet.rectangle")
+                StudioCompactIconLabel(systemName: "list.bullet.rectangle")
             }
-            .frame(minWidth: 44, minHeight: 44)
+            .frame(minWidth: StudioCompactControlMetrics.touchTarget, minHeight: StudioCompactControlMetrics.touchTarget)
             .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .accessibilityLabel(title)
         .accessibilityValue(opening?.compact ?? "")
         .accessibilityIdentifier("studio.assistant.brief")

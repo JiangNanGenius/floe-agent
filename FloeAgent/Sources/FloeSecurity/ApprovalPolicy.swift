@@ -116,7 +116,7 @@ public enum TaskApprovalPolicyFactory {
     ) -> any ApprovalPolicy {
         switch mode {
         case .ask:
-            return HumanApprovalPolicy()
+            return HumanApprovalPolicy(packageReviewBackend: packageReviewer)
         case .automatic:
             if primaryIsOnDevice { return AutomaticApprovalPolicy() }
             if isOffline, let localReviewer {
@@ -141,14 +141,24 @@ public enum TaskApprovalPolicyFactory {
 /// clearly read-only remote diagnostics) which execute without a per-edit
 /// review. The catastrophic gate still runs first and every other
 /// side-effecting action keeps the human card.
-public struct HumanApprovalPolicy: ApprovalPolicy {
+public struct HumanApprovalPolicy: ApprovalPolicy, ApprovalReviewRouting {
+    private let packageReviewBackend: (any ModelApprovalPolicy.DecisionBackend)?
+    public func requiresModelReview(_ action: ProposedAction) -> Bool {
+        action.trustedContext?.taskAutomation == true && action.isSoftwareInstallRequest &&
+        !action.isPreapprovedSkillPythonRequest && packageReviewBackend != nil
+    }
     public let policyName = "human"
 
-    public init() {}
+    public init(packageReviewBackend: (any ModelApprovalPolicy.DecisionBackend)? = nil) {
+        self.packageReviewBackend = packageReviewBackend
+    }
 
     public func decide(_ action: ProposedAction) async throws -> ApprovalDecision {
         if action.isPreapprovedSkillPythonRequest {
             return .allow(scope: AutomaticApprovalPolicyScope.scope(for: action.toolCall), expiresAt: nil)
+        }
+        if requiresModelReview(action), let packageReviewBackend {
+            return try await packageReviewBackend.decide(action)
         }
         if let decision = DeterministicLocalApprovalPolicy.allowDecision(for: action) {
             return decision
@@ -217,6 +227,9 @@ public struct AutomaticApprovalPolicy: ApprovalPolicy, ApprovalReviewRouting {
     }
 
     public func decide(_ action: ProposedAction) async throws -> ApprovalDecision {
+        if TaskFileApproval.route(action) == .confirm {
+            return .escalateToHuman(reason: FloeL10n.isChinese ? "请确认文件操作范围。" : "Review the affected files.")
+        }
         if Self.isDeterministicallyExempt(action) {
             return .allow(scope: Self.scope(for: action.toolCall), expiresAt: nil)
         }
@@ -251,7 +264,7 @@ public struct AutomaticApprovalPolicy: ApprovalPolicy, ApprovalReviewRouting {
     }
 
     public func requiresModelReview(_ action: ProposedAction) -> Bool {
-        if Self.isDeterministicallyExempt(action) { return false }
+        if TaskFileApproval.route(action) == .confirm || Self.isDeterministicallyExempt(action) { return false }
         if action.isSoftwareInstallRequest { return packageReviewBackend != nil }
         return backend != nil
     }

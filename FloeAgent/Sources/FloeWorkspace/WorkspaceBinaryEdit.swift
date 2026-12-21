@@ -43,9 +43,15 @@ extension WorkspaceFileService {
             throw WorkspaceBinaryEditConflict(originalPath: path, recoveryPath: recovery, currentSHA256: currentSHA)
         }
         let backup = try preserveBinaryVersion(path: path, data: previous)
+        let captured = try captureOverwriteIfNeeded(
+            at: destination, path: WorkspaceFileService.normalizedRelativePath(path),
+            kind: .overwritten, operation: "commitBinaryEdit",
+            expectedNewSHA256: FloeDigest.sha256Hex(data), recovery: nil, cancellation: nil
+        )
         do {
             try data.write(to: destination, options: .atomic)
         } catch {
+            if let captured { try? recoveryStore.discard(captured.id, batchID: captured.batchID) }
             // Preserve the draft when possible; never mask a storage failure as
             // a successful commit. The pre-edit original was already retained.
             if let recovery = try? preserveBinaryVersion(path: path, data: data) {

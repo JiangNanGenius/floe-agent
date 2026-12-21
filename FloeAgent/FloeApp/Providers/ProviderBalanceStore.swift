@@ -166,10 +166,23 @@ final class ProviderBalanceStore: ObservableObject {
         }
     }
 
+    /// True when this exact profile snapshot still owns the account's saved
+    /// origin and query method. A late response from a replaced endpoint or
+    /// template must never paint into the account that is configured now.
+    private func stillCurrent(_ p: ProviderProfile, generation: UUID, adapter: BalanceMethod, origin: String) -> Bool {
+        generations[p.id] == generation
+            && binding(p) == origin
+            && (currentBindings?[p.id] ?? origin) == origin
+            && method(p) == adapter
+    }
+
     func refresh(_ p: ProviderProfile, manual: Bool = false) async {
         guard let adapter = method(p), p.isEnabled, p.id != ProviderProfile.onDeviceProviderID else { return }
+        // Join an in-flight read/manual refresh for this account instead of
+        // issuing a second request (e.g. composer chip + open detail sheet).
         if let operation = operations[p.id] { await operation.value; return }
         let generation = UUID()
+        let origin = binding(p)
         generations[p.id] = generation
         let job = Task { [self] in
             defer {
@@ -181,7 +194,7 @@ final class ProviderBalanceStore: ObservableObject {
             do {
                 let bytes: Data
                 do { bytes = try await read(p) } catch { throw BalanceIssue.credentials }
-                guard generations[p.id] == generation else { return }
+                guard stillCurrent(p, generation: generation, adapter: adapter, origin: origin) else { return }
                 let fingerprint = SHA256.hash(data: bytes)
                 if fingerprints[p.id] != fingerprint {
                     entries[p.id] = nil
@@ -196,18 +209,20 @@ final class ProviderBalanceStore: ObservableObject {
                 entry.busy = true
                 entries[p.id] = entry
                 let rows = try await request(adapter, p.baseURL, key)
-                guard generations[p.id] == generation else { return }
+                guard stillCurrent(p, generation: generation, adapter: adapter, origin: origin) else { return }
                 guard let latest = try? await read(p), latest == bytes else {
                     if generations[p.id] == generation { invalidate(p.id) }
                     return
                 }
-                guard generations[p.id] == generation else { return }
+                guard stillCurrent(p, generation: generation, adapter: adapter, origin: origin) else { return }
                 entry.items = rows
                 entry.observed = Date()
                 entry.issue = nil
                 entries[p.id] = entry
             } catch {
                 guard generations[p.id] == generation else { return }
+                // A cancelled watch/sheet is not a connectivity failure.
+                if error is CancellationError || (error as? URLError)?.code == .cancelled { return }
                 let issue = error as? BalanceIssue ?? .offline
                 var entry = entries[p.id] ?? Entry()
                 if issue == .credentials || issue == .forbidden {
