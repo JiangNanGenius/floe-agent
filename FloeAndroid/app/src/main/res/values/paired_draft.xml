@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Paired Mac quote-draft handoff (English). -->
+    <string name="paired_draft_entry">Draft Quote on Mac</string>
+    <string name="paired_draft_title">Quote on Mac</string>
+    <string name="paired_draft_refresh">Refresh</string>
+    <string name="paired_draft_connecting">Connecting to %1$s…</string>
+    <string name="paired_draft_choose_mac">Choose a Paired Mac</string>
+    <string name="paired_draft_choose_mac_hint">Allow quote drafts for this device in the Mac’s device settings.</string>
+    <string name="paired_draft_sync_off_title">Device Sync Is Off</string>
+    <string name="paired_draft_sync_off_hint">Turn on Device Sync in Settings to connect to a paired Mac.</string>
+    <string name="paired_draft_no_macs_title">No Paired Mac</string>
+    <string name="paired_draft_no_macs_hint">Pair this device with a Mac in Settings → Device Sync first.</string>
+    <string name="paired_draft_update_title">Update Floe on This Mac</string>
+    <string name="paired_draft_update_hint">This Mac doesn’t support quote drafts yet. Update Floe on the Mac; local drafts still work.</string>
+    <string name="paired_draft_auth_title">Quote Drafts Are Off</string>
+    <string name="paired_draft_auth_hint">Allow quote drafts for this device in the Mac’s device settings.</string>
+    <string name="paired_draft_previous_mac_title">Another Mac Is Following This Project</string>
+    <string name="paired_draft_previous_mac_hint">Stop follow-ups on the previous computer or wait for its grant to expire.</string>
+    <string name="paired_draft_unpaired_title">Device Unpaired</string>
+    <string name="paired_draft_unpaired_hint">Pair the devices again in Settings → Device Sync.</string>
+    <string name="paired_draft_failed_title">Can’t Reach This Mac</string>
+    <string name="paired_draft_failed_hint">Check the network and Device Sync on both devices, then try again.</string>
+    <string name="paired_draft_switch_mac">Switch Mac</string>
+
+    <string name="paired_draft_send_section">Send a Checklist</string>
+    <string name="paired_draft_send_hint">Pick a Markdown checklist in this project. It is sent once to the selected Mac; local assistant settings are not changed.</string>
+    <string name="paired_draft_choose_file">Choose Markdown Checklist</string>
+    <string name="paired_draft_no_files">No Markdown (.md) checklist found in this project.</string>
+    <string name="paired_draft_confirm_send_title">Draft a Quote on %1$s?</string>
+    <string name="paired_draft_confirm_send_message">Send %1$s to %2$s to prepare a quote draft. Nothing is sent externally.</string>
+    <string name="paired_draft_send_action">Send Checklist</string>
+    <string name="paired_draft_outstanding_section">Unconfirmed Requests</string>
+    <string name="paired_draft_check_progress">Check Progress</string>
+    <string name="paired_draft_outstanding_hint">Check whether the Mac received this request before sending again. It will not be duplicated.</string>
+
+    <string name="paired_draft_tasks_section">Quote Drafts</string>
+    <string name="paired_draft_no_tasks">No quote drafts from this Mac yet.</string>
+    <string name="paired_draft_state_pending">Pending Confirmation</string>
+    <string name="paired_draft_state_ready">Draft Ready</string>
+    <string name="paired_draft_state_cancelled">Cancelled</string>
+    <string name="paired_draft_state_failed">Needs Review</string>
+    <string name="paired_draft_proactive_badge">Auto</string>
+    <string name="paired_draft_confirm_task">Confirm</string>
+    <string name="paired_draft_cancel_task">Cancel</string>
+    <string name="paired_draft_save_task">Save to Project</string>
+
+    <string name="paired_draft_auto_section">Automatic Follow-Up on Mac</string>
+    <string name="paired_draft_auto_toggle">Follow Up on This Mac</string>
+    <string name="paired_draft_auto_hint">Separate from the on-device assistant. The Mac checks only the folder you choose and saves drafts here for your review.</string>
+    <string name="paired_draft_auto_off_hint">Turn on to choose a folder, check interval and expiry for this project.</string>
+    <string name="paired_draft_watch_folder">Folder to Check</string>
+    <string name="paired_draft_root_folder">Whole project</string>
+    <string name="paired_draft_interval">Check Every</string>
+    <string name="paired_draft_interval_minutes">%1$d min</string>
+    <string name="paired_draft_interval_hours">%1$d hr</string>
+    <string name="paired_draft_expiry">Expires In</string>
+    <string name="paired_draft_expiry_days">%1$d days</string>
+    <string name="paired_draft_authorize_auto">Authorize Follow-Up</string>
+    <string name="paired_draft_confirm_auto_title">Allow Automatic Follow-Up?</string>
+    <string name="paired_draft_confirm_auto_message">%1$s will check “%2$s” in %3$s every %4$s until %5$s. Drafts require your confirmation and are never sent externally.</string>
+    <string name="paired_draft_rule_active">Active until %1$s</string>
+    <string name="paired_draft_rule_paused">Paused</string>
+    <string name="paired_draft_rule_expired">Expired</string>
+    <string name="paired_draft_rule_revoked">Revoked</string>
+    <string name="paired_draft_rule_pending_revoke">Waiting for Mac to confirm revocation</string>
+    <string name="paired_draft_pause_rule">Pause</string>
+    <string name="paired_draft_resume_rule">Resume</string>
+    <string name="paired_draft_revoke_rule">Revoke</string>
+    <string name="paired_draft_revoke_confirm_title">Revoke Automatic Follow-Up?</string>
+    <string name="paired_draft_revoke_confirm_message">The Mac will stop checking this project. Existing drafts are kept.</string>
+    <string name="paired_draft_pending_revocations">%1$d revocation(s) waiting for the Mac to confirm.</string>
+
+    <string name="paired_draft_notice_sent">Sent to the Mac.</string>
+    <string name="paired_draft_notice_unconfirmed">Connection ended before confirmation. Check progress to see whether the Mac received it.</string>
+    <string name="paired_draft_notice_confirmed">Draft confirmed.</string>
+    <string name="paired_draft_notice_cancelled">Draft cancelled.</string>
+    <string name="paired_draft_notice_saved">Saved to project · %1$s</string>
+    <string name="paired_draft_notice_rule_saved">Follow-up settings saved.</string>
+    <string name="paired_draft_notice_revoked">Revocation confirmed.</string>
+    <string name="paired_draft_notice_revoke_pending">Saved locally. Waiting for the Mac to confirm revocation.</string>
+
+    <string name="paired_draft_error_denied">Allow quote drafts for this device in the Mac’s device settings.</string>
+    <string name="paired_draft_error_old_version">Update Floe on this Mac and try again.</string>
+    <string name="paired_draft_error_disconnected">Can’t reach this Mac. Check the network and Device Sync.</string>
+    <string name="paired_draft_error_invalid">Couldn’t verify the Mac’s response. Refresh and check the existing task.</string>
+    <string name="paired_draft_error_unsafe_path">Choose a Markdown file inside this project (up to 256 KB).</string>
+    <string name="paired_draft_error_source_changed">The file or authorization changed. Refresh and check again.</string>
+    <string name="paired_draft_error_proactive_off">Turn on automatic follow-up for this project first.</string>
+    <string name="paired_draft_error_schedule_conflict">Revoke the current rule before changing its folder or interval.</string>
+    <string name="paired_draft_error_pending_revoke">The previous rule is still waiting for the Mac to confirm revocation.</string>
+    <string name="paired_draft_error_persistence">Couldn’t save local follow-up state. Check storage space and try again.</string>
+    <string name="paired_draft_error_remote">The Mac declined this request. Refresh and try again.</string>
+</resources>

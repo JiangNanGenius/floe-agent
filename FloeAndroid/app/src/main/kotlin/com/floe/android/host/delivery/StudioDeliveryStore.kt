@@ -115,7 +115,9 @@ internal class StudioDeliveryStore(
             throw StudioDeliveryException(StudioDeliveryProblem.SOURCE_CHANGED, "missing restored copy")
         }
         val copy = StudioDeliveryJson.decodeRestoredCopy(file.readBytes())
-        if (copy.id != canonical) throw StudioDeliveryException(StudioDeliveryProblem.SOURCE_CHANGED, "copy id")
+        if (copy.id != canonical || copy.id == copy.originalProjectId) {
+            throw StudioDeliveryException(StudioDeliveryProblem.SOURCE_CHANGED, "copy id")
+        }
         return copy
     }
 
@@ -338,6 +340,7 @@ internal class StudioDeliveryStore(
                 receiptDateMillis = receipt.dateMillis,
                 receiptBoardId = receipt.boardId,
                 receiptVariant = receipt.variant,
+                receiptArea = receipt.area,
             )
             writeBatchReceipt(staging, batch)
             checkCancelled()
@@ -364,13 +367,14 @@ internal class StudioDeliveryStore(
         }
         val payload = StudioDeliverySnapshotCodec.inspectStandalone(snapshotFile, displayName, checkCancelled)
         val snapshot = payload.snapshot
+        val sourceTitle = (payload.header?.title ?: payload.eda?.title)?.let(StudioDeliveryNames::validatedTitle)
         val existing = listBatches().firstOrNull {
             it.origin == StudioDeliveryOrigin.STANDALONE_SNAPSHOT && it.snapshot?.sha256 == snapshot.sha256
         }
         if (existing != null) {
             verifyAll(existing.id, checkCancelled)
             val existingCopy = listRestoredCopies().firstOrNull { it.sourceBatchId == existing.id }
-                ?: restoreSnapshot(existing.id, checkCancelled = checkCancelled)
+                ?: restoreSnapshot(existing.id, title = sourceTitle, checkCancelled = checkCancelled)
             return StudioDeliveryImportResult.SnapshotImported(existing, existingCopy, deduplicated = true)
         }
 
@@ -405,7 +409,7 @@ internal class StudioDeliveryStore(
             staging.deleteRecursively()
             throw e
         }
-        val copy = restoreSnapshot(batchId, checkCancelled = checkCancelled)
+        val copy = restoreSnapshot(batchId, title = sourceTitle, checkCancelled = checkCancelled)
         return StudioDeliveryImportResult.SnapshotImported(loadBatch(batchId), copy, deduplicated = false)
     }
 
@@ -458,9 +462,32 @@ internal class StudioDeliveryStore(
             }
         }
         val snapshot = batch.snapshot
-        if (snapshot != null) {
+        val verifiedSnapshot = if (snapshot != null) {
             val file = safeChild(safeChild(dir, StudioDeliveryLimits.SNAPSHOT_DIRECTORY), snapshot.name)
             StudioDeliverySnapshotCodec.verify(file, snapshot, checkCancelled)
+        } else {
+            null
+        }
+        if (batch.area == StudioDeliveryArea.PCB && batch.manifest != null) {
+            val productionMember = batch.fileMembers.firstOrNull {
+                it.name == "PCBProduction.json" || it.name == "Draft-Manifest.json"
+            }
+            if (productionMember != null) {
+                val productionFile = memberFile(dir, productionMember)
+                if (productionFile.length() > StudioDeliveryLimits.MAX_MANIFEST_BYTES) {
+                    throw StudioDeliveryException(StudioDeliveryProblem.TOO_LARGE, productionMember.name)
+                }
+                val production = StudioDeliveryEda.decodePcbProductionManifest(productionFile.readBytes())
+                if (production != null) {
+                    StudioDeliveryEda.verifyPcbProductionConsistency(
+                        production = production,
+                        projectId = batch.manifest.projectId,
+                        draft = batch.manifest.draft,
+                        snapshot = snapshot,
+                        eda = verifiedSnapshot?.eda,
+                    )
+                }
+            }
         }
         return batch
     }
@@ -482,25 +509,46 @@ internal class StudioDeliveryStore(
         while (copyId == snapshot.projectId) copyId = newUniqueId(restoredDir)
         val requestedTitle = title?.let { StudioDeliveryNames.validatedTitle(it) }
 
+        val now = clock()
+        val copyTitle = requestedTitle ?: batch.title
         val staging = newStagingDir(restoredDir)
         try {
-            val payload = StudioDeliverySnapshotCodec.restoreInto(source, snapshot, staging, checkCancelled)
+            val payload = StudioDeliverySnapshotCodec.restoreInto(
+                source = source,
+                snapshot = snapshot,
+                stagingDir = staging,
+                copyId = copyId,
+                copyTitle = copyTitle,
+                sourceBatchId = batch.id,
+                nowMillis = now,
+                checkCancelled = checkCancelled,
+            )
             val copy = StudioDeliveryRestoredCopy(
                 id = copyId,
                 sourceBatchId = batch.id,
                 originalProjectId = snapshot.projectId,
                 sourceId = snapshot.sourceId,
-                title = requestedTitle ?: payload.header?.title ?: payload.eda?.title ?: batch.title,
+                title = copyTitle,
                 kind = snapshot.kind,
                 format = snapshot.format,
                 archiveName = snapshot.name,
                 archiveBytes = snapshot.bytes,
                 archiveSha256 = snapshot.sha256,
                 savedRevision = snapshot.savedRevision,
-                restoredAtMillis = clock(),
+                restoredAtMillis = now,
                 files = payload.unpackedFiles,
+                lineage = StudioDeliveryCopyLineage(
+                    copyProjectId = copyId,
+                    sourceProjectId = snapshot.projectId,
+                    sourceTitle = payload.header?.title ?: payload.eda?.title ?: batch.title,
+                    sourceRevision = snapshot.savedRevision,
+                    sourceSnapshotSha256 = snapshot.sha256,
+                    sourceBatchId = batch.id,
+                ),
+                edaRevision = payload.eda?.revision,
+                modelReport = payload.eda?.modelReport,
             )
-            if (copy.id == copy.originalProjectId) {
+            if (copy.id == copy.originalProjectId || !copy.hasVerifiedLineage) {
                 throw StudioDeliveryException(StudioDeliveryProblem.FOREIGN_PROJECT, "copy id equals original")
             }
             writeBytesDurably(File(staging, RESTORED_METADATA), StudioDeliveryJson.encodeRestoredCopy(copy))

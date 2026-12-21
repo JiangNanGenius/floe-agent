@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="delivery_freshness_section">设计版本核对</string>
+    <string name="delivery_freshness_consistent">与当前设计一致</string>
+    <string name="delivery_freshness_stale">交付物已过期</string>
+    <string name="delivery_freshness_unverifiable">无法核对版本</string>
+    <string name="delivery_freshness_check_with_file">选取源文件核对…</string>
+    <string name="delivery_freshness_checking">正在核对源文件…</string>
+    <string name="delivery_freshness_delivery_rev">交付物保存修订</string>
+    <string name="delivery_freshness_source_rev">源文件保存修订</string>
+    <string name="delivery_freshness_source_file">核对来源</string>
+    <string name="delivery_freshness_none">未记录</string>
+    <string name="delivery_freshness_details">交付详情</string>
+    <string name="delivery_freshness_hide_details">收起详情</string>
+    <string name="delivery_freshness_project_id">工程 ID</string>
+    <string name="delivery_freshness_snapshot_digest">快照 SHA-256</string>
+    <string name="delivery_freshness_review_token">iPad 检查标识</string>
+    <string name="delivery_freshness_pcb_models">三维模型：已内嵌 %1$d / %2$d 个</string>
+    <string name="delivery_freshness_pcb_models_missing">%1$d 个未内嵌</string>
+    <string name="delivery_freshness_pcb_models_unpinned">%1$d 个未固定哈希</string>
+    <string name="delivery_freshness_pcb_models_none">无三维模型引用</string>
+    <string name="delivery_freshness_pcb_models_complete">所有引用的三维模型均已内嵌，可离线核对。</string>
+    <string name="delivery_freshness_pcb_model_state_embedded">已内嵌</string>
+    <string name="delivery_freshness_pcb_model_state_missing">未内嵌</string>
+    <string name="delivery_freshness_pcb_model_state_unpinned">未固定哈希</string>
+    <string name="delivery_freshness_pcb_model_state_ambiguous">匹配不唯一</string>
+    <string name="delivery_freshness_copy_independent">独立副本 · 原工程 %1$s… 未被修改</string>
+    <string name="delivery_freshness_source_check_title">源文件核对结果</string>
+    <string name="delivery_freshness_source_check_hint">请选取同一工程导出的 Source.floework 或 Source.floeeda 文件，核对本交付物是否与当前已保存设计一致。</string>
+    <string name="delivery_freshness_reverify_local">每次对比或恢复前都会按 SHA-256 摘要重新校验本地记录。</string>
+</resources>

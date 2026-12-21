@@ -339,7 +339,7 @@ internal class StudioDeliveryComparator(
     }
 
     private fun readPortableForCompare(file: File, checkCancelled: () -> Unit): Map<String, PortableEntry> {
-        val audits = StudioDeliverySnapshotCodec.inspectPortable(file, null, checkCancelled).second
+        val audits = StudioDeliverySnapshotCodec.inspectPortable(file, null, checkCancelled).audits
         val result = HashMap<String, PortableEntry>()
         var remaining = StudioDeliveryLimits.MAX_PACKAGE_UNCOMPRESSED_BYTES
         for (audit in audits) {
@@ -816,12 +816,44 @@ internal class StudioDeliveryComparator(
             param(t(chinese, "∆ 仿真设置已更改", "∆ Simulation setups changed"))
         }
 
-        val oldAssets = uniqueRowsBy(aRoot["assets"] as? JsonArray, "fileName")
-        val newAssets = uniqueRowsBy(bRoot["assets"] as? JsonArray, "fileName")
-        for (file in (oldAssets.keys + newAssets.keys).sorted()) {
-            val a = oldAssets[file]
-            val b = newAssets[file]
-            val size = formatBytes((b?.get("bytes") as? JsonPrimitive)?.doubleOrNull?.toLong() ?: (a?.get("bytes") as? JsonPrimitive)?.doubleOrNull?.toLong() ?: 0L)
+        val oldDefs = uniqueRowsBy(oldProject["footprints"] as? JsonArray, "name")
+        val newDefs = uniqueRowsBy(newProject["footprints"] as? JsonArray, "name")
+        for (name in (oldDefs.keys + newDefs.keys).sorted()) {
+            val a = oldDefs[name]
+            val b = newDefs[name]
+            when {
+                a == null && b != null -> param(t(chinese, "+ 封装定义 $name", "+ Footprint definition $name"))
+                a != null && b == null -> param(t(chinese, "− 封装定义 $name", "− Footprint definition $name"))
+                a != null && b != null && a != b -> {
+                    if (a["pads"] != b["pads"]) {
+                        param(t(chinese, "∆ 封装 $name 焊盘定义已更改", "∆ Footprint $name pad definitions changed"))
+                    }
+                    if (a["modelReferences"] != b["modelReferences"]) {
+                        val oldModels = (a["modelReferences"] as? JsonArray)?.size ?: 0
+                        val newModels = (b["modelReferences"] as? JsonArray)?.size ?: 0
+                        param(t(
+                            chinese,
+                            "∆ 封装 $name 三维模型引用已更改（$oldModels → $newModels）",
+                            "∆ Footprint $name 3D model references changed ($oldModels → $newModels)",
+                        ))
+                    }
+                    if (a["graphics"] != b["graphics"] || a["fields"] != b["fields"]) {
+                        param(t(chinese, "∆ 封装 $name 图形或属性已更改", "∆ Footprint $name graphics or fields changed"))
+                    }
+                }
+            }
+        }
+
+        val oldAssets = uniqueRowsBy(aRoot["assets"] as? JsonArray, "sha256")
+        val newAssets = uniqueRowsBy(bRoot["assets"] as? JsonArray, "sha256")
+        for (key in (oldAssets.keys + newAssets.keys).sorted()) {
+            val a = oldAssets[key]
+            val b = newAssets[key]
+            val file = (b ?: a)?.str("fileName") ?: key.take(12)
+            val size = formatBytes(
+                (b?.get("byteCount") as? JsonPrimitive)?.doubleOrNull?.toLong()
+                    ?: (a?.get("byteCount") as? JsonPrimitive)?.doubleOrNull?.toLong() ?: 0L,
+            )
             when {
                 a == null -> emit(StudioDeliveryComparison.Category.ASSETS, t(chinese, "+ 3D 模型 $file（$size）", "+ 3D model $file ($size)"))
                 b == null -> emit(StudioDeliveryComparison.Category.ASSETS, t(chinese, "− 3D 模型 $file", "− 3D model $file"))

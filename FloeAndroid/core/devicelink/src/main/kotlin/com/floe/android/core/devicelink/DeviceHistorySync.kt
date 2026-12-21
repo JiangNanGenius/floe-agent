@@ -70,7 +70,23 @@ data class DeviceHistoryCatalog(
      * validation, so this is only ever absent or `true`).
      */
     val attachmentTransfer: Boolean = false,
+    /**
+     * Remote-control capability from the v1 `offers` reply. [DeviceRemotePeerCapability.LEGACY]
+     * means the key was omitted (older build or no host); probing never sends a
+     * remote-control operation to a legacy peer.
+     */
+    val remoteControl: DeviceRemotePeerCapability = DeviceRemotePeerCapability.LEGACY,
 )
+
+/** Tri-state `remoteControl` capability negotiated from the v1 `offers` reply. */
+enum class DeviceRemotePeerCapability {
+    /** Key omitted: older Floe build or no remote-control host. */
+    LEGACY,
+    /** `remoteControl: false`: supported, but this device is not authorized. */
+    DISABLED,
+    /** `remoteControl: true`: authorized for this paired device. */
+    ENABLED,
+}
 
 /**
  * App-owned verified attachment byte provider for one native conversation
@@ -390,14 +406,98 @@ class DeviceHistorySync(
         catalog(peer)
     }
 
-    private suspend fun catalog(connection: FloeDeviceLinkConnection): DeviceHistoryCatalog {
+    internal suspend fun catalog(connection: FloeDeviceLinkConnection): DeviceHistoryCatalog {
         val reply = request(SyncRequest(Operation.OFFERS), connection)
         return DeviceHistoryCatalog(
             offers = validatedOffers(reply.offers),
             historyPages = reply.historyPages == true,
             attachmentTransfer = validatedAttachmentTransfer(reply.attachmentTransfer),
+            remoteControl = when (reply.remoteControl) {
+                true -> DeviceRemotePeerCapability.ENABLED
+                false -> DeviceRemotePeerCapability.DISABLED
+                null -> DeviceRemotePeerCapability.LEGACY
+            },
         )
     }
+
+    /**
+     * Requests one `projectDraft` exchange over an authenticated connection.
+     * Matches Swift's `requestProjectDraft(from:payload:)`: the payload is
+     * carried in `remotePayload` with no `taskID`, bounded to 600 KiB on the
+     * request and 700 KiB on the reply. A write request is sent at most once;
+     * disconnects are surfaced without automatic replay.
+     */
+    suspend fun requestProjectDraft(peer: FloeDeviceLinkAddress, payload: ByteArray): ByteArray {
+        if (payload.size > MAXIMUM_PROJECT_DRAFT_REQUEST_BYTES) {
+            throw DeviceHistorySyncException(DeviceHistorySyncError.NOT_SHARED)
+        }
+        return withConnection(peer) { connection ->
+            if (stopped) throw DeviceHistorySyncException(DeviceHistorySyncError.DISCONNECTED)
+            val reply = withRequestTimeout(REQUEST_TIMEOUT_MILLIS) {
+                request(SyncRequest(Operation.PROJECT_DRAFT, remotePayload = payload), connection)
+            }
+            if (stopped) throw DeviceHistorySyncException(DeviceHistorySyncError.DISCONNECTED)
+            val bytes = reply.remotePayload
+                ?: throw DeviceHistorySyncException(DeviceHistorySyncError.INVALID_RESPONSE)
+            if (bytes.size > MAXIMUM_PROJECT_DRAFT_REPLY_BYTES) {
+                throw DeviceHistorySyncException(DeviceHistorySyncError.INVALID_RESPONSE)
+            }
+            bytes
+        }
+    }
+
+    /**
+     * Opens an authenticated connection for a [DeviceRemoteControlClient].
+     * Uses the same pre-stream hint recovery as history transfers, then leaves
+     * stream lifetime to the caller. Never replays a request after opening.
+     */
+    internal suspend fun openRemoteControlConnection(peer: FloeDeviceLinkAddress): FloeDeviceLinkConnection {
+        if (stopped) throw DeviceHistorySyncException(DeviceHistorySyncError.DISCONNECTED)
+        val connection = withRequestTimeout(REQUEST_TIMEOUT_MILLIS) { transport { connectBeforeTransfer(peer) } }
+        if (stopped) {
+            runCatching { connection.close() }
+            throw DeviceHistorySyncException(DeviceHistorySyncError.DISCONNECTED)
+        }
+        return connection
+    }
+
+    /** Sends one inner remote-control request inside the v1 outer envelope. */
+    internal suspend fun sendRemoteControl(
+        connection: FloeDeviceLinkConnection,
+        remote: DeviceRemoteControlRequest,
+    ): DeviceRemoteControlResponse {
+        val payload = remote.encode()
+        val reply = withRequestTimeout(REQUEST_TIMEOUT_MILLIS) {
+            request(SyncRequest(Operation.REMOTE_CONTROL, remotePayload = payload), connection)
+        }
+        val bytes = reply.remotePayload
+            ?: throw DeviceHistorySyncException(DeviceHistorySyncError.INVALID_RESPONSE)
+        if (bytes.size > DeviceRemoteControlLimits.MAXIMUM_RESPONSE_BYTES) {
+            throw DeviceHistorySyncException(DeviceHistorySyncError.TOO_LARGE)
+        }
+        return DeviceRemoteControlResponse.decode(bytes)
+    }
+
+    /** Factory binding one peer address to authenticated remote-control sessions. */
+    fun remoteSessionFactory(peer: FloeDeviceLinkAddress): DeviceRemoteSessionFactory =
+        object : DeviceRemoteSessionFactory {
+            override suspend fun open(): DeviceRemoteSession {
+                val connection = openRemoteControlConnection(peer)
+                return object : DeviceRemoteSession {
+                    override val peerEndpointId: String get() = connection.peerEndpointId
+
+                    override suspend fun catalog(): DeviceHistoryCatalog =
+                        this@DeviceHistorySync.catalog(connection)
+
+                    override suspend fun send(request: DeviceRemoteControlRequest): DeviceRemoteControlResponse =
+                        sendRemoteControl(connection, request)
+
+                    override fun close() {
+                        runCatching { connection.close() }
+                    }
+                }
+            }
+        }
 
     /** A short-lived authenticated connection for one user-selected transfer. */
     class ReceiveSession internal constructor(
@@ -923,11 +1023,27 @@ class DeviceHistorySync(
             // supports them; false stays omitted on the wire.
             val historyPages = (source as? DeviceHistoryPagedSource)?.let { true }
             val attachmentTransfer = attachmentSource?.let { true }
+            // Android has no Mac remote-control or draft host, so `remoteControl`
+            // stays omitted on our offers reply (matching a host-less peer).
             return SyncReply(
                 offers = safe,
                 historyPages = historyPages,
                 attachmentTransfer = attachmentTransfer,
             ) to null
+        }
+        if (request.operation == Operation.REMOTE_CONTROL) {
+            if (request.taskID != null || request.remotePayload == null) {
+                throw DeviceHistorySyncException(DeviceHistorySyncError.INVALID_RESPONSE)
+            }
+            // No local remote-control host is installed on Android; refuse
+            // closed exactly like a Swift peer whose broker has no host.
+            throw DeviceHistorySyncException(DeviceHistorySyncError.NOT_SHARED)
+        }
+        if (request.operation == Operation.PROJECT_DRAFT) {
+            if (request.taskID != null || request.remotePayload == null) {
+                throw DeviceHistorySyncException(DeviceHistorySyncError.INVALID_RESPONSE)
+            }
+            throw DeviceHistorySyncException(DeviceHistorySyncError.UNSUPPORTED_VERSION)
         }
         val taskID = request.taskID ?: throw DeviceHistorySyncException(DeviceHistorySyncError.NOT_SHARED)
         if (taskID !in allowed) throw DeviceHistorySyncException(DeviceHistorySyncError.NOT_SHARED)
@@ -1216,6 +1332,8 @@ class DeviceHistorySync(
         WORKSPACE_FILE("workspaceFile"),
         CONFIRM_WORKSPACE("confirmWorkspace"),
         ATTACHMENT_FILE("attachmentFile"),
+        REMOTE_CONTROL("remoteControl"),
+        PROJECT_DRAFT("projectDraft"),
         ;
 
         val isWorkspace: Boolean get() = when (this) {
@@ -1254,6 +1372,8 @@ class DeviceHistorySync(
         /** Baseline removals/renames the receiver converged locally. */
         val removals: List<String>? = null,
         val renames: List<DeviceWorkspaceMove>? = null,
+        /** Typed inner request bytes for `remoteControl` / `projectDraft`. */
+        val remotePayload: ByteArray? = null,
     )
 
     /** One decoded wire reply; see [SyncRequest] for the omission rules. */
@@ -1268,11 +1388,16 @@ class DeviceHistorySync(
         val nextCursor: String? = null,
         val through: Long? = null,
         val hasMore: Boolean? = null,
+        /** `true` = granted, `false` = supported but not granted, null = legacy. */
+        val remoteControl: Boolean? = null,
+        val remotePayload: ByteArray? = null,
     )
 
     companion object {
         const val MAXIMUM_ARCHIVE_BYTES = 32 * 1024 * 1024
         const val MAXIMUM_SHARED_TASKS = 200
+        const val MAXIMUM_PROJECT_DRAFT_REQUEST_BYTES = 600 * 1024
+        const val MAXIMUM_PROJECT_DRAFT_REPLY_BYTES = 700 * 1024
         private const val CHUNK_SIZE = 384 * 1024
         private const val MAXIMUM_SESSIONS = 4
         private const val MAXIMUM_TITLE_BYTES = 1_024
@@ -1358,6 +1483,7 @@ class DeviceHistorySync(
                         })
                     },
                 )
+                .putOptional("remotePayload", request.remotePayload?.let { Base64.getEncoder().encodeToString(it) })
                 .toString()
                 .encodeToByteArray()
 
@@ -1387,6 +1513,10 @@ class DeviceHistorySync(
                 .putOptional("nextCursor", reply.nextCursor)
                 .putOptional("through", reply.through)
                 .putOptional("hasMore", reply.hasMore)
+                // Unlike attachmentTransfer, an explicit `false` is meaningful:
+                // the peer supports remote control but has not granted this device.
+                .putOptional("remoteControl", reply.remoteControl)
+                .putOptional("remotePayload", reply.remotePayload?.let { Base64.getEncoder().encodeToString(it) })
                 .toString()
                 .encodeToByteArray()
 
@@ -1476,9 +1606,10 @@ class DeviceHistorySync(
                     )
                 }
             }
+            val remotePayload = decodeOptionalBase64(json, "remotePayload") { RequestDecodeException() }
             return SyncRequest(
                 operation, taskID, offset, after, through, version, index, indexes,
-                historyVersion, attachmentID, count, removals, renames,
+                historyVersion, attachmentID, count, removals, renames, remotePayload,
             )
         }
 
@@ -1565,7 +1696,25 @@ class DeviceHistorySync(
                 nextCursor = nextCursor,
                 through = through,
                 hasMore = optionalBoolean("hasMore"),
+                remoteControl = optionalBoolean("remoteControl"),
+                remotePayload = decodeOptionalBase64(json, "remotePayload") {
+                    DeviceHistorySyncException(DeviceHistorySyncError.INVALID_RESPONSE)
+                },
             )
+        }
+
+        private fun <E : Throwable> decodeOptionalBase64(
+            json: JSONObject,
+            field: String,
+            onError: () -> E,
+        ): ByteArray? = when (val raw = if (json.isNull(field)) null else json.get(field)) {
+            null -> null
+            is String -> try {
+                Base64.getDecoder().decode(raw)
+            } catch (failure: IllegalArgumentException) {
+                throw onError()
+            }
+            else -> throw onError()
         }
     }
 }

@@ -19,7 +19,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 data class C06CalendarRoute(
     val requestID: String,
-    val todoID: String,
+    val todoID: String?,
     val revision: Int,
     val submittedAtElapsedMillis: Long,
 )
@@ -53,6 +53,16 @@ object C06CalendarNavigation {
             submittedAtElapsedMillis = nowElapsedMillis,
         )
         return true
+    }
+
+    /** In-app request to open the Calendar root (no specific todo selected). */
+    fun submitOpenCalendar(nowElapsedMillis: Long = SystemClock.elapsedRealtime()) {
+        _pending.value = C06CalendarRoute(
+            requestID = UUID.randomUUID().toString(),
+            todoID = null,
+            revision = 0,
+            submittedAtElapsedMillis = nowElapsedMillis,
+        )
     }
 
     fun isExpired(route: C06CalendarRoute, nowElapsedMillis: Long = SystemClock.elapsedRealtime()): Boolean =

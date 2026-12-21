@@ -33,6 +33,11 @@ internal data class EdaProjectSummary(
     val boardCount: Int,
     val sheetCount: Int,
     val variants: List<String>,
+    /** SHA-256 of the exact canonical `project` value bytes (`ElectronicsSavedSnapshot.digest`). */
+    val canonicalProjectSha256: String? = null,
+    val rawProjectSha256: String? = null,
+    val rawProjectSize: Long? = null,
+    val modelReport: StudioDeliveryEdaModelReport = StudioDeliveryEdaModelReport.EMPTY,
 )
 
 internal data class IpadReceiptData(
@@ -378,6 +383,7 @@ internal object StudioDeliveryJson {
         put("receiptDateMillis", batch.receiptDateMillis?.let { JsonPrimitive(it) } ?: JsonNull)
         put("receiptBoardId", batch.receiptBoardId?.let { JsonPrimitive(it) } ?: JsonNull)
         put("receiptVariant", batch.receiptVariant?.let { JsonPrimitive(it) } ?: JsonNull)
+        put("receiptArea", batch.receiptArea?.wire?.let { JsonPrimitive(it) } ?: JsonNull)
     }.toString().toByteArray(Charsets.UTF_8)
 
     fun decodeBatch(bytes: ByteArray): StudioDeliveryBatch {
@@ -431,6 +437,7 @@ internal object StudioDeliveryJson {
             receiptDateMillis = root.optLong("receiptDateMillis"),
             receiptBoardId = root.optUuid("receiptBoardId"),
             receiptVariant = root.optString("receiptVariant", 128),
+            receiptArea = root.optString("receiptArea", 32)?.let { StudioDeliveryArea.fromWire(it) },
         )
     }
 
@@ -442,65 +449,53 @@ internal object StudioDeliveryJson {
         if (bytes.isEmpty() || bytes.size > StudioDeliveryLimits.MAX_PORTABLE_HEADER_BYTES) {
             throw StudioDeliveryException(StudioDeliveryProblem.SNAPSHOT_INVALID, "Project.json size")
         }
-        val root = parseObject(bytes, StudioDeliveryProblem.SNAPSHOT_INVALID)
-        val schema = root.reqInt("schema")
-        val kind = root.reqString("kind", 64)
+        val root = parseSnapshotObject(bytes)
+        val schema = root.snapshotInt("schema")
+        val kind = root.snapshotString("kind", 64)
         if (schema != 1 || kind !in PERSONAL_CONTENT_KINDS) {
             throw StudioDeliveryException(StudioDeliveryProblem.SNAPSHOT_INVALID, "Project.json header")
         }
-        val title = root.reqString("title", 4_096)
-        if (title.isEmpty() || title.toByteArray(Charsets.UTF_8).size > 1_024) {
+        val title = root.snapshotString("title", 4_096)
+        if (title.isEmpty() || title.toByteArray(Charsets.UTF_8).size > 1_024 || StudioDeliveryNames.hasControlCharacters(title)) {
             throw StudioDeliveryException(StudioDeliveryProblem.SNAPSHOT_INVALID, "Project.json title")
         }
         return FloeworkHeader(
             schema = schema,
             kind = kind,
-            sourceId = root.reqUuid("sourceID"),
-            contentId = root.reqUuid("contentID"),
+            sourceId = root.snapshotUuid("sourceID"),
+            contentId = root.snapshotUuid("contentID"),
             title = title,
         )
     }
 
-    fun decodeEdaEnvelope(bytes: ByteArray, expectedSourceId: String? = null): EdaProjectSummary {
-        if (bytes.isEmpty() || bytes.size > StudioDeliveryLimits.MAX_SNAPSHOT_BYTES) {
-            throw StudioDeliveryException(StudioDeliveryProblem.SNAPSHOT_TOO_LARGE, "floeeda size")
-        }
-        val root = parseObject(bytes, StudioDeliveryProblem.SNAPSHOT_INVALID)
-        if (root.reqString("format", 128) != "org.floe.electronics.project" || root.reqInt("version") != 1) {
-            throw StudioDeliveryException(StudioDeliveryProblem.SNAPSHOT_INVALID, "floeeda format")
-        }
-        val project = root.reqObj("project")
-        val id = project.reqUuid("id")
-        if (expectedSourceId != null && id != expectedSourceId) {
-            throw StudioDeliveryException(StudioDeliveryProblem.SNAPSHOT_INVALID, "floeeda sourceID")
-        }
-        val schemaVersion = project.optInt("schemaVersion") ?: 1
-        val title = project.reqString("title", 4_096)
-        val revision = project.reqLong("revision")
-        if (schemaVersion != 1 || revision < 0) {
-            throw StudioDeliveryException(StudioDeliveryProblem.SNAPSHOT_INVALID, "floeeda schema/revision")
-        }
-        val boards = project.reqArray("boards", 100)
-        val components = project.reqArray("components", 100_000)
-        project.reqArray("footprints", 100_000)
-        project.optArray("symbols", 100_000)
-        val sheets = project.reqArray("sheets", 1_000)
-        if (sheets.isEmpty()) throw StudioDeliveryException(StudioDeliveryProblem.SNAPSHOT_INVALID, "floeeda sheets")
-        val variants = project.optArray("variants", 10_000)?.map { el ->
-            val p = el as? JsonPrimitive ?: throw StudioDeliveryException(StudioDeliveryProblem.SNAPSHOT_INVALID)
-            if (!p.isString) throw StudioDeliveryException(StudioDeliveryProblem.SNAPSHOT_INVALID)
-            p.content
-        }.orEmpty()
-        return EdaProjectSummary(
-            projectId = id,
-            title = title,
-            revision = revision,
-            componentCount = components.size,
-            boardCount = boards.size,
-            sheetCount = sheets.size,
-            variants = variants,
-        )
+    /** Parses untrusted snapshot JSON, failing with [StudioDeliveryProblem.SNAPSHOT_INVALID]. */
+    fun parseSnapshotObject(bytes: ByteArray): JsonObject = try {
+        json.parseToJsonElement(bytes.toString(Charsets.UTF_8)) as? JsonObject
+            ?: throw StudioDeliveryException(StudioDeliveryProblem.SNAPSHOT_INVALID, "expected object")
+    } catch (e: StudioDeliveryException) {
+        throw e
+    } catch (e: Exception) {
+        throw StudioDeliveryException(StudioDeliveryProblem.SNAPSHOT_INVALID, "malformed snapshot JSON", e)
     }
+
+    private fun JsonObject.snapshotString(key: String, maxChars: Int): String {
+        val p = this[key] as? JsonPrimitive ?: throw StudioDeliveryException(StudioDeliveryProblem.SNAPSHOT_INVALID, key)
+        if (!p.isString || p.content.length > maxChars) throw StudioDeliveryException(StudioDeliveryProblem.SNAPSHOT_INVALID, key)
+        return p.content
+    }
+
+    private fun JsonObject.snapshotUuid(key: String): String =
+        StudioDeliveryNames.canonicalUuid(snapshotString(key, 64))
+            ?: throw StudioDeliveryException(StudioDeliveryProblem.SNAPSHOT_INVALID, key)
+
+    private fun JsonObject.snapshotInt(key: String): Int {
+        val p = this[key] as? JsonPrimitive ?: throw StudioDeliveryException(StudioDeliveryProblem.SNAPSHOT_INVALID, key)
+        if (p.isString) throw StudioDeliveryException(StudioDeliveryProblem.SNAPSHOT_INVALID, key)
+        return p.intOrNull ?: throw StudioDeliveryException(StudioDeliveryProblem.SNAPSHOT_INVALID, key)
+    }
+
+    fun decodeEdaEnvelope(bytes: ByteArray, expectedSourceId: String? = null): EdaProjectSummary =
+        StudioDeliveryEda.decodeEnvelope(bytes, expectedSourceId).summary
 
     fun encodeRestoredCopy(copy: StudioDeliveryRestoredCopy): ByteArray = buildJsonObject {
         put("schema", 1)
@@ -525,33 +520,119 @@ internal object StudioDeliveryJson {
                 })
             }
         })
+        copy.lineage?.let { lineage ->
+            put("lineage", buildJsonObject {
+                put("copyProjectId", lineage.copyProjectId)
+                put("sourceProjectId", lineage.sourceProjectId)
+                put("sourceTitle", lineage.sourceTitle)
+                put("sourceRevision", lineage.sourceRevision)
+                put("sourceSnapshotSha256", lineage.sourceSnapshotSha256)
+                put("sourceBatchId", lineage.sourceBatchId?.let { JsonPrimitive(it) } ?: JsonNull)
+            })
+        }
+        copy.edaRevision?.let { put("edaRevision", it) }
+        copy.modelReport?.let { report ->
+            put("modelReport", buildJsonObject {
+                put("referencedCount", report.referencedCount)
+                put("embeddedCount", report.embeddedCount)
+                put("missingCount", report.missingCount)
+                put("unpinnedCount", report.unpinnedCount)
+                put("embeddedBytes", report.embeddedBytes)
+                put("models", buildJsonArray {
+                    report.models.forEach { model ->
+                        add(buildJsonObject {
+                            put("fileName", model.fileName)
+                            put("format", model.format)
+                            put("state", model.state.name)
+                            model.byteCount?.let { put("byteCount", it) } ?: put("byteCount", JsonNull)
+                            put("usedBy", buildJsonArray { model.usedBy.forEach { add(JsonPrimitive(it)) } })
+                        })
+                    }
+                })
+            })
+        }
     }.toString().toByteArray(Charsets.UTF_8)
 
+    private fun decodeLineage(obj: JsonObject): StudioDeliveryCopyLineage = StudioDeliveryCopyLineage(
+        copyProjectId = obj.snapshotUuid("copyProjectId"),
+        sourceProjectId = obj.snapshotUuid("sourceProjectId"),
+        sourceTitle = obj.snapshotString("sourceTitle", 4_096),
+        sourceRevision = obj.snapshotString("sourceRevision", 256),
+        sourceSnapshotSha256 = obj.snapshotString("sourceSnapshotSha256", 64),
+        sourceBatchId = obj.optSnapshotString("sourceBatchId", 64)?.let { obj.snapshotUuid("sourceBatchId") },
+    )
+
+    private fun decodeModelReport(obj: JsonObject): StudioDeliveryEdaModelReport {
+        fun reqInt(key: String) = (obj[key] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+            ?: throw StudioDeliveryException(StudioDeliveryProblem.SNAPSHOT_INVALID, key)
+        val modelsEl = obj["models"] as? JsonArray ?: throw StudioDeliveryException(StudioDeliveryProblem.SNAPSHOT_INVALID, "models")
+        val models = modelsEl.take(StudioDeliveryLimits.MAX_EDA_MODELS * 4).mapNotNull { el ->
+            val m = el as? JsonObject ?: return@mapNotNull null
+            val state = runCatching {
+                StudioDeliveryEdaModelState.valueOf((m["state"] as? JsonPrimitive)?.content.orEmpty())
+            }.getOrNull() ?: return@mapNotNull null
+            StudioDeliveryEdaModel(
+                fileName = m.snapshotString("fileName", 1_024),
+                format = m.snapshotString("format", 32),
+                state = state,
+                byteCount = (m["byteCount"] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull,
+                usedBy = (m["usedBy"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }.orEmpty(),
+            )
+        }
+        return StudioDeliveryEdaModelReport(
+            referencedCount = reqInt("referencedCount"),
+            embeddedCount = reqInt("embeddedCount"),
+            missingCount = reqInt("missingCount"),
+            unpinnedCount = reqInt("unpinnedCount"),
+            embeddedBytes = (obj["embeddedBytes"] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull ?: 0L,
+            models = models,
+        )
+    }
+
+    private fun JsonObject.optSnapshotString(key: String, maxChars: Int): String? {
+        val el = this[key] ?: return null
+        if (el is JsonNull) return null
+        val p = el as? JsonPrimitive ?: throw StudioDeliveryException(StudioDeliveryProblem.SNAPSHOT_INVALID, key)
+        if (!p.isString || p.content.length > maxChars) throw StudioDeliveryException(StudioDeliveryProblem.SNAPSHOT_INVALID, key)
+        return p.content
+    }
+
     fun decodeRestoredCopy(bytes: ByteArray): StudioDeliveryRestoredCopy {
-        val root = parseObject(bytes, StudioDeliveryProblem.SNAPSHOT_INVALID)
-        if (root.reqInt("schema") != 1) throw StudioDeliveryException(StudioDeliveryProblem.UNSUPPORTED_SCHEMA)
-        val files = root.reqArray("files", StudioDeliveryLimits.MAX_PORTABLE_ENTRIES).map { el ->
-            val obj = el.asObject(StudioDeliveryProblem.SNAPSHOT_INVALID)
+        val root = parseSnapshotObject(bytes)
+        if (root.snapshotInt("schema") != 1) throw StudioDeliveryException(StudioDeliveryProblem.UNSUPPORTED_SCHEMA)
+        val filesEl = root["files"] as? JsonArray
+            ?: throw StudioDeliveryException(StudioDeliveryProblem.SNAPSHOT_INVALID, "files")
+        if (filesEl.size > StudioDeliveryLimits.MAX_PORTABLE_ENTRIES) {
+            throw StudioDeliveryException(StudioDeliveryProblem.SNAPSHOT_TOO_LARGE, "files")
+        }
+        val files = filesEl.map { el ->
+            val obj = el as? JsonObject ?: throw StudioDeliveryException(StudioDeliveryProblem.SNAPSHOT_INVALID, "file")
             StudioDeliveryRestoredFile(
-                relativePath = obj.reqString("relativePath", 2_048),
-                bytes = obj.reqLong("bytes"),
-                sha256 = obj.reqString("sha256", 64),
+                relativePath = obj.snapshotString("relativePath", 2_048),
+                bytes = (obj["bytes"] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull
+                    ?: throw StudioDeliveryException(StudioDeliveryProblem.SNAPSHOT_INVALID, "bytes"),
+                sha256 = obj.snapshotString("sha256", 64),
             )
         }
         return StudioDeliveryRestoredCopy(
-            id = root.reqUuid("id"),
-            sourceBatchId = root.optUuid("sourceBatchId"),
-            originalProjectId = root.reqUuid("originalProjectId"),
-            sourceId = root.reqUuid("sourceId"),
-            title = root.reqString("title", 4_096),
-            kind = root.reqString("kind", 64),
-            format = root.reqString("format", 32),
-            archiveName = root.reqString("archiveName", 1_024),
-            archiveBytes = root.reqLong("archiveBytes"),
-            archiveSha256 = root.reqString("archiveSha256", 64),
-            savedRevision = root.reqString("savedRevision", 256),
-            restoredAtMillis = root.reqLong("restoredAtMillis"),
+            id = root.snapshotUuid("id"),
+            sourceBatchId = root.optSnapshotString("sourceBatchId", 64)?.let { root.snapshotUuid("sourceBatchId") },
+            originalProjectId = root.snapshotUuid("originalProjectId"),
+            sourceId = root.snapshotUuid("sourceId"),
+            title = root.snapshotString("title", 4_096),
+            kind = root.snapshotString("kind", 64),
+            format = root.snapshotString("format", 32),
+            archiveName = root.snapshotString("archiveName", 1_024),
+            archiveBytes = (root["archiveBytes"] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull
+                ?: throw StudioDeliveryException(StudioDeliveryProblem.SNAPSHOT_INVALID, "archiveBytes"),
+            archiveSha256 = root.snapshotString("archiveSha256", 64),
+            savedRevision = root.snapshotString("savedRevision", 256),
+            restoredAtMillis = (root["restoredAtMillis"] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull
+                ?: throw StudioDeliveryException(StudioDeliveryProblem.SNAPSHOT_INVALID, "restoredAtMillis"),
             files = files,
+            lineage = (root["lineage"] as? JsonObject)?.let { decodeLineage(it) },
+            edaRevision = (root["edaRevision"] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull,
+            modelReport = (root["modelReport"] as? JsonObject)?.let { decodeModelReport(it) },
         )
     }
 

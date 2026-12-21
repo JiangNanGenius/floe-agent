@@ -105,6 +105,7 @@ fun CalendarDestinationUi(
     onOpenExactAlarmSettings: () -> Unit,
     onDismissNotice: () -> Unit,
     sheetNavigation: (@Composable () -> Unit)? = null,
+    calendarHeader: (@Composable () -> Unit)? = null,
 ) {
     Column(Modifier.fillMaxSize().background(Floe.colors.readingSurface)) {
         FloeToolbar(
@@ -209,6 +210,7 @@ fun CalendarDestinationUi(
                     onLoadMoreEvents = onLoadMoreEvents,
                     onEditEvent = onEditEvent,
                     onNewEvent = onNewEvent,
+                    header = calendarHeader,
                 )
             }
         }
@@ -273,6 +275,7 @@ private fun CalendarTab(
     onLoadMoreEvents: () -> Unit,
     onEditEvent: (CalendarEventRowUi) -> Unit,
     onNewEvent: () -> Unit,
+    header: (@Composable () -> Unit)? = null,
 ) {
     var calendarMenu by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
@@ -336,16 +339,25 @@ private fun CalendarTab(
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { FloeActivityIndicator() }
             return@Column
         }
-        if (state.events.isEmpty()) {
-            EmptyState(
-                title = stringResource(R.string.calendar_no_events_title),
-                body = stringResource(R.string.calendar_no_events_body),
-                action = null,
-                onAction = {},
-            )
-            return@Column
-        }
         LazyColumn(Modifier.fillMaxSize()) {
+            if (header != null) {
+                item(key = "calendar-header") {
+                    Box(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp)) {
+                        header()
+                    }
+                }
+            }
+            if (state.events.isEmpty()) {
+                item(key = "calendar-empty") {
+                    EmptyState(
+                        title = stringResource(R.string.calendar_no_events_title),
+                        body = stringResource(R.string.calendar_no_events_body),
+                        action = null,
+                        onAction = {},
+                    )
+                }
+                return@LazyColumn
+            }
             var currentDay: String? = null
             state.events.forEach { event ->
                 val zone = event.timeZone.ifBlank { ZoneId.systemDefault().id }

@@ -92,8 +92,12 @@ import com.floe.android.host.delivery.StudioDeliveryBatch
 import com.floe.android.host.delivery.StudioDeliveryBusy
 import com.floe.android.host.delivery.StudioDeliveryComparison
 import com.floe.android.host.delivery.StudioDeliveryController
+import com.floe.android.host.delivery.StudioDeliveryEdaModelReport
+import com.floe.android.host.delivery.StudioDeliveryEdaModelState
 import com.floe.android.host.delivery.StudioDeliveryExportSource
 import com.floe.android.host.delivery.StudioDeliveryFileKinds
+import com.floe.android.host.delivery.StudioDeliveryFreshnessResult
+import com.floe.android.host.delivery.StudioDeliveryFreshnessStatus
 import com.floe.android.host.delivery.StudioDeliveryHost
 import com.floe.android.host.delivery.StudioDeliveryMember
 import com.floe.android.host.delivery.StudioDeliveryMemberKind
@@ -103,6 +107,7 @@ import com.floe.android.host.delivery.StudioDeliveryPreview
 import com.floe.android.host.delivery.StudioDeliveryProblem
 import com.floe.android.host.delivery.StudioDeliveryRestoredCopy
 import com.floe.android.host.delivery.StudioDeliverySeverity
+import com.floe.android.host.delivery.StudioDeliverySourceCheckResult
 import com.floe.android.host.delivery.StudioDeliveryWorkspaceImporter
 import com.floe.android.safgateway.SafDocumentRef
 import com.floe.android.safgateway.SafPickerIntents
@@ -230,11 +235,46 @@ internal fun StudioDeliverySheet(
         }
     }
 
+    // ---- source-file consistency picker (read-only check) ----------------
+    val sourceCheckLedger = remember(controller) { PlatformLaunchOwnership.LaneLedger(controller.launchNamespace + ":source-check") }
+    var sourceCheckIssuedKey by rememberSaveable(controller) { mutableStateOf<String?>(null) }
+    val sourceCheckPicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val accepted = result.resultCode == android.app.Activity.RESULT_OK
+        val uriString = if (accepted) SafPickerIntents.resultUriString(result.data) else null
+        val flags = if (accepted) SafPickerIntents.resultFlags(result.data) else 0
+        when (val decision = sourceCheckLedger.onCallback(controller.state.value.sourceCheckPick?.incarnation)) {
+            is PlatformLaunchOwnership.CallbackDecision.Dispatch ->
+                controller.onSourceCheckPickerResult(decision.incarnation, uriString, flags)
+            PlatformLaunchOwnership.CallbackDecision.Drop -> Unit
+        }
+        sourceCheckIssuedKey = null
+    }
+    val pendingSourceCheck = state.sourceCheckPick
+    LaunchedEffect(controller, pendingSourceCheck?.incarnation, sourceCheckIssuedKey) {
+        if (sourceCheckIssuedKey != null) {
+            sourceCheckLedger.restore(PlatformLaunchOwnership.LaunchKey.decode(sourceCheckIssuedKey))
+        }
+        val pick = pendingSourceCheck ?: return@LaunchedEffect
+        when (val decision = sourceCheckLedger.onPending(pick.incarnation)) {
+            is PlatformLaunchOwnership.PendingDecision.Launch -> {
+                sourceCheckIssuedKey = decision.savedKey.encode()
+                runCatching { sourceCheckPicker.launch(SafPickerIntents.from(pick.spec)) }
+                    .onFailure {
+                        sourceCheckLedger.release()
+                        sourceCheckIssuedKey = null
+                        controller.cancelSourceCheckPicker(pick.incarnation)
+                    }
+            }
+            PlatformLaunchOwnership.PendingDecision.Hold -> Unit
+        }
+    }
+
     // ---- local presentation state ---------------------------------------
     var restoreTarget by remember { mutableStateOf<StudioDeliveryBatch?>(null) }
     var keepTarget by remember { mutableStateOf<StudioDeliveryBatch?>(null) }
     var keepNote by remember { mutableStateOf("") }
     var expandedFindings by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var expandedDetails by remember { mutableStateOf<Set<String>>(emptySet()) }
     var expandedCopies by remember { mutableStateOf<Set<String>>(emptySet()) }
     var shareError by remember { mutableStateOf<String?>(null) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -294,6 +334,7 @@ internal fun StudioDeliverySheet(
 
     ImeFirstBackHandler {
         when {
+            state.sourceCheckResult != null -> controller.dismissSourceCheckResult()
             state.preview != null || state.previewLoading -> controller.dismissPreview()
             state.comparison != null -> controller.dismissComparison()
             state.compareBaseId != null -> controller.cancelComparisonSelection()
@@ -329,7 +370,7 @@ internal fun StudioDeliverySheet(
                 },
             )
         }
-        if (state.busy == StudioDeliveryBusy.IMPORT) {
+        if (state.busy == StudioDeliveryBusy.IMPORT || state.busy == StudioDeliveryBusy.SOURCE_CHECK) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -337,7 +378,13 @@ internal fun StudioDeliverySheet(
             ) {
                 FloeActivityIndicator()
                 FloeText(
-                    stringResource(R.string.delivery_importing),
+                    stringResource(
+                        if (state.busy == StudioDeliveryBusy.SOURCE_CHECK) {
+                            R.string.delivery_freshness_checking
+                        } else {
+                            R.string.delivery_importing
+                        },
+                    ),
                     style = Floe.typography.metadata,
                     color = Floe.colors.secondaryLabel,
                 )
@@ -389,6 +436,17 @@ internal fun StudioDeliverySheet(
                             highlighted = highlightedBatchId == batch.id,
                             busy = state.busy != null,
                             compareBaseId = state.compareBaseId,
+                            freshness = state.freshness[batch.id],
+                            modelReport = state.batchModels[batch.id],
+                            detailsExpanded = batch.id in expandedDetails,
+                            onToggleDetails = {
+                                expandedDetails = if (batch.id in expandedDetails) {
+                                    expandedDetails - batch.id
+                                } else {
+                                    expandedDetails + batch.id
+                                }
+                            },
+                            onCheckSource = { controller.requestSourceCheck(batch.id) },
                             findingsExpanded = batch.id in expandedFindings,
                             onToggleFindings = {
                                 expandedFindings = if (batch.id in expandedFindings) {
@@ -525,6 +583,12 @@ internal fun StudioDeliverySheet(
         comparison = state.comparison,
         batches = state.batches,
         onDismiss = controller::dismissComparison,
+    )
+
+    StudioDeliverySourceCheckSheet(
+        check = state.sourceCheckResult,
+        batches = state.batches,
+        onDismiss = controller::dismissSourceCheckResult,
     )
 
     StudioDeliveryPreviewSheet(
@@ -713,6 +777,11 @@ private fun StudioDeliveryBatchCard(
     highlighted: Boolean,
     busy: Boolean,
     compareBaseId: String?,
+    freshness: StudioDeliveryFreshnessResult?,
+    modelReport: StudioDeliveryEdaModelReport?,
+    detailsExpanded: Boolean,
+    onToggleDetails: () -> Unit,
+    onCheckSource: () -> Unit,
     findingsExpanded: Boolean,
     onToggleFindings: () -> Unit,
     onPreview: (StudioDeliveryMember) -> Unit,
@@ -759,6 +828,22 @@ private fun StudioDeliveryBatchCard(
             style = Floe.typography.metadata,
             color = Floe.colors.secondaryLabel,
         )
+        if (freshness != null) {
+            val chinese = LocalConfiguration.current.locales.let { it.size() > 0 && it[0].language == "zh" }
+            val (statusRes, tone) = freshnessBadge(freshness.status)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                FloeBadgePill(stringResource(statusRes), tone)
+                FloeText(
+                    text = freshness.localized(chinese),
+                    style = Floe.typography.metadata,
+                    color = when (freshness.status) {
+                        StudioDeliveryFreshnessStatus.STALE -> Floe.colors.pending
+                        StudioDeliveryFreshnessStatus.CONSISTENT -> Floe.colors.success
+                        StudioDeliveryFreshnessStatus.UNVERIFIABLE -> Floe.colors.secondaryLabel
+                    },
+                )
+            }
+        }
         if (batch.manifest != null) {
             if (batch.findings.isEmpty()) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -812,6 +897,13 @@ private fun StudioDeliveryBatchCard(
             style = Floe.typography.metadata,
             color = Floe.colors.secondaryLabel,
         )
+        if (batch.area == StudioDeliveryArea.PCB && modelReport != null) {
+            StudioDeliveryPcbModelSection(modelReport)
+        }
+        if (detailsExpanded) {
+            FloeDivider()
+            StudioDeliveryBatchDetails(batch = batch, freshness = freshness)
+        }
         FloeDivider()
         batch.members.forEach { member ->
             Row(
@@ -880,6 +972,20 @@ private fun StudioDeliveryBatchCard(
                     enabled = !busy,
                 )
             }
+            if (batch.projectId != null) {
+                DeliveryTextAction(
+                    label = stringResource(R.string.delivery_freshness_check_with_file),
+                    onClick = onCheckSource,
+                    enabled = !busy,
+                )
+            }
+            DeliveryTextAction(
+                label = stringResource(
+                    if (detailsExpanded) R.string.delivery_freshness_hide_details else R.string.delivery_freshness_details,
+                ),
+                onClick = onToggleDetails,
+                enabled = !busy,
+            )
             if (compareBaseId != batch.id) {
                 DeliveryTextAction(
                     label = stringResource(
@@ -916,14 +1022,27 @@ private fun StudioDeliveryRestoredCopyCard(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             IconGlyph(FloeIcons.ShieldCheck, Floe.colors.success, 20.dp)
-            Column(Modifier.weight(1f)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 FloeText(copy.title, style = Floe.typography.bodyEmphasized, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 FloeText(
-                    "${copy.format} · ${stringResource(R.string.delivery_copy_files, copy.files.size)} · ${formatDeliveryDate(copy.restoredAtMillis)}",
+                    listOfNotNull(
+                        "${copy.format} · ${stringResource(R.string.delivery_copy_files, copy.files.size)} · ${formatDeliveryDate(copy.restoredAtMillis)}",
+                        copy.edaRevision?.let { "r$it · ${copy.savedRevision.take(10)}…" },
+                    ).joinToString(" · "),
                     style = Floe.typography.metadata,
                     color = Floe.colors.secondaryLabel,
                 )
+                if (copy.hasVerifiedLineage) {
+                    FloeText(
+                        stringResource(R.string.delivery_freshness_copy_independent, copy.originalProjectId.take(8)),
+                        style = Floe.typography.metadata,
+                        color = Floe.colors.success,
+                    )
+                }
             }
+        }
+        if (copy.format == "floeeda" && copy.modelReport != null) {
+            StudioDeliveryPcbModelSection(copy.modelReport)
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             DeliveryTextAction(stringResource(R.string.delivery_preview), onPreviewArchive)
@@ -1052,6 +1171,149 @@ private fun ComparisonMetaLine(label: String, batch: StudioDeliveryBatch) {
             "${formatDeliveryDate(batch.sortDateMillis)} · ${batch.revision?.take(10).orEmpty()}",
             style = Floe.typography.metadata,
         )
+    }
+}
+
+private fun freshnessBadge(status: StudioDeliveryFreshnessStatus): Pair<Int, FloeBadgeTone> = when (status) {
+    StudioDeliveryFreshnessStatus.CONSISTENT -> R.string.delivery_freshness_consistent to FloeBadgeTone.SUCCESS
+    StudioDeliveryFreshnessStatus.STALE -> R.string.delivery_freshness_stale to FloeBadgeTone.PENDING
+    StudioDeliveryFreshnessStatus.UNVERIFIABLE -> R.string.delivery_freshness_unverifiable to FloeBadgeTone.SECONDARY
+}
+
+@Composable
+private fun DeliveryDetailRow(label: String, value: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        FloeText(label, style = Floe.typography.metadata, color = Floe.colors.secondaryLabel)
+        SelectionContainer {
+            FloeText(value, style = Floe.typography.metadata.copy(fontFamily = FontFamily.Monospace), color = Floe.colors.label)
+        }
+    }
+}
+
+@Composable
+private fun StudioDeliveryBatchDetails(
+    batch: StudioDeliveryBatch,
+    freshness: StudioDeliveryFreshnessResult?,
+) {
+    val none = stringResource(R.string.delivery_freshness_none)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        batch.projectId?.let { DeliveryDetailRow(stringResource(R.string.delivery_freshness_project_id), it) }
+        DeliveryDetailRow(stringResource(R.string.delivery_freshness_review_token), batch.revision ?: none)
+        batch.snapshot?.let { snapshot ->
+            DeliveryDetailRow(stringResource(R.string.delivery_freshness_delivery_rev), snapshot.savedRevision)
+            DeliveryDetailRow(stringResource(R.string.delivery_freshness_snapshot_digest), snapshot.sha256)
+        }
+        freshness?.sourceLabel?.let { DeliveryDetailRow(stringResource(R.string.delivery_freshness_source_file), it) }
+        freshness?.sourceRevisionLabel?.let { DeliveryDetailRow(stringResource(R.string.delivery_freshness_source_rev), it) }
+        FloeText(
+            stringResource(R.string.delivery_freshness_reverify_local),
+            style = Floe.typography.metadata,
+            color = Floe.colors.secondaryLabel,
+        )
+    }
+}
+
+@Composable
+private fun StudioDeliveryPcbModelSection(report: StudioDeliveryEdaModelReport) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (report.referencedCount == 0) {
+            FloeText(
+                stringResource(R.string.delivery_freshness_pcb_models_none),
+                style = Floe.typography.metadata,
+                color = Floe.colors.secondaryLabel,
+            )
+            return@Column
+        }
+        val complete = report.missingCount == 0 && report.unpinnedCount == 0 && !report.hasBlockingAmbiguity
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            IconGlyph(
+                icon = if (complete) FloeIcons.CheckCircle else FloeIcons.WarningTriangle,
+                tint = if (complete) Floe.colors.success else Floe.colors.pending,
+                size = 15.dp,
+            )
+            FloeText(
+                text = buildString {
+                    append(stringResource(R.string.delivery_freshness_pcb_models, report.embeddedCount, report.referencedCount))
+                    if (report.missingCount > 0) {
+                        append(" · ").append(stringResource(R.string.delivery_freshness_pcb_models_missing, report.missingCount))
+                    }
+                    if (report.unpinnedCount > 0) {
+                        append(" · ").append(stringResource(R.string.delivery_freshness_pcb_models_unpinned, report.unpinnedCount))
+                    }
+                },
+                style = Floe.typography.metadata,
+                color = if (complete) Floe.colors.success else Floe.colors.label,
+            )
+        }
+        if (complete) {
+            FloeText(
+                stringResource(R.string.delivery_freshness_pcb_models_complete),
+                style = Floe.typography.metadata,
+                color = Floe.colors.secondaryLabel,
+            )
+        } else {
+            report.models.take(12).forEach { model ->
+                val stateRes = when (model.state) {
+                    StudioDeliveryEdaModelState.EMBEDDED -> R.string.delivery_freshness_pcb_model_state_embedded
+                    StudioDeliveryEdaModelState.MISSING -> R.string.delivery_freshness_pcb_model_state_missing
+                    StudioDeliveryEdaModelState.UNPINNED -> R.string.delivery_freshness_pcb_model_state_unpinned
+                    StudioDeliveryEdaModelState.AMBIGUOUS -> R.string.delivery_freshness_pcb_model_state_ambiguous
+                }
+                val users = model.usedBy.take(4).joinToString(", ")
+                FloeText(
+                    text = "${model.fileName} · ${stringResource(stateRes)}" + if (users.isEmpty()) "" else " ($users)",
+                    style = Floe.typography.metadata,
+                    color = if (model.state == StudioDeliveryEdaModelState.EMBEDDED) {
+                        Floe.colors.secondaryLabel
+                    } else {
+                        Floe.colors.label
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StudioDeliverySourceCheckSheet(
+    check: StudioDeliverySourceCheckResult?,
+    batches: List<StudioDeliveryBatch>,
+    onDismiss: () -> Unit,
+) {
+    FloeActionSheet(
+        visible = check != null,
+        onDismiss = onDismiss,
+        maxCardWidth = 560.dp,
+    ) {
+        if (check != null) {
+            val batch = batches.firstOrNull { it.id == check.batchId }
+            val chinese = LocalConfiguration.current.locales.let { it.size() > 0 && it[0].language == "zh" }
+            val (statusRes, tone) = freshnessBadge(check.result.status)
+            val none = stringResource(R.string.delivery_freshness_none)
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                FloeText(stringResource(R.string.delivery_freshness_source_check_title), style = Floe.typography.toolbarTitle)
+                if (batch != null) {
+                    FloeText(batch.title, style = Floe.typography.bodyEmphasized, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                FloeBadgePill(stringResource(statusRes), tone)
+                FloeText(check.result.localized(chinese), style = Floe.typography.body, color = Floe.colors.label)
+                FloeDivider()
+                DeliveryDetailRow(stringResource(R.string.delivery_freshness_source_file), check.source.label)
+                DeliveryDetailRow(
+                    stringResource(R.string.delivery_freshness_delivery_rev),
+                    check.result.deliveryRevisionLabel ?: none,
+                )
+                DeliveryDetailRow(
+                    stringResource(R.string.delivery_freshness_source_rev),
+                    check.result.sourceRevisionLabel ?: none,
+                )
+                check.source.modelReport?.let { StudioDeliveryPcbModelSection(it) }
+                FloeCapsuleButton(label = stringResource(R.string.close), onClick = onDismiss)
+            }
+        }
     }
 }
 

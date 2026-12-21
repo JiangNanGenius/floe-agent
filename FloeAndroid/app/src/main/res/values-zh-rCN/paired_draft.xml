@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 已配对 Mac 报价草稿交办（简体中文）。 -->
+    <string name="paired_draft_entry">交给 Mac 生成报价</string>
+    <string name="paired_draft_title">Mac 报价草稿</string>
+    <string name="paired_draft_refresh">刷新</string>
+    <string name="paired_draft_connecting">正在连接 %1$s…</string>
+    <string name="paired_draft_choose_mac">选择已配对电脑</string>
+    <string name="paired_draft_choose_mac_hint">请在 Mac 的设备设置中允许此设备接续报价草稿。</string>
+    <string name="paired_draft_sync_off_title">设备同步未开启</string>
+    <string name="paired_draft_sync_off_hint">请在“设置 → 设备同步”中开启同步后连接已配对的 Mac。</string>
+    <string name="paired_draft_no_macs_title">暂无已配对电脑</string>
+    <string name="paired_draft_no_macs_hint">请先在“设置 → 设备同步”中将此设备与 Mac 配对。</string>
+    <string name="paired_draft_update_title">请更新此 Mac 上的 Floe</string>
+    <string name="paired_draft_update_hint">此 Mac 暂不支持报价草稿。请更新 Mac 上的 Floe；本机草稿仍可正常使用。</string>
+    <string name="paired_draft_auth_title">未开启报价草稿授权</string>
+    <string name="paired_draft_auth_hint">请在 Mac 的设备设置中允许此设备接续报价草稿。</string>
+    <string name="paired_draft_previous_mac_title">另一台电脑正在跟进此项目</string>
+    <string name="paired_draft_previous_mac_hint">请先在原电脑停止这个项目的跟进，或等待授权到期。</string>
+    <string name="paired_draft_unpaired_title">设备已解除配对</string>
+    <string name="paired_draft_unpaired_hint">请在“设置 → 设备同步”中重新配对后再试。</string>
+    <string name="paired_draft_failed_title">暂时无法连接此 Mac</string>
+    <string name="paired_draft_failed_hint">请检查两台设备的网络和设备同步后重试。</string>
+    <string name="paired_draft_switch_mac">切换电脑</string>
+
+    <string name="paired_draft_send_section">交办清单</string>
+    <string name="paired_draft_send_hint">选择本项目中的一份 Markdown 清单，仅发送给当前选择的 Mac 一次，不会改变本机助理设置。</string>
+    <string name="paired_draft_choose_file">选择 Markdown 清单</string>
+    <string name="paired_draft_no_files">本项目中没有可交办的 Markdown（.md）清单。</string>
+    <string name="paired_draft_confirm_send_title">交给 %1$s 生成报价？</string>
+    <string name="paired_draft_confirm_send_message">将 %1$s 发送到 %2$s 生成报价草稿，不会对外发送任何内容。</string>
+    <string name="paired_draft_send_action">发送清单</string>
+    <string name="paired_draft_outstanding_section">待核对请求</string>
+    <string name="paired_draft_check_progress">核对进度</string>
+    <string name="paired_draft_outstanding_hint">重新发送前请先核对 Mac 是否已收到该请求，不会重复创建任务。</string>
+
+    <string name="paired_draft_tasks_section">报价草稿</string>
+    <string name="paired_draft_no_tasks">此 Mac 暂无报价草稿。</string>
+    <string name="paired_draft_state_pending">待确认</string>
+    <string name="paired_draft_state_ready">草稿已就绪</string>
+    <string name="paired_draft_state_cancelled">已取消</string>
+    <string name="paired_draft_state_failed">需核对</string>
+    <string name="paired_draft_proactive_badge">自动</string>
+    <string name="paired_draft_confirm_task">确认</string>
+    <string name="paired_draft_cancel_task">取消</string>
+    <string name="paired_draft_save_task">保存到项目</string>
+
+    <string name="paired_draft_auto_section">Mac 自动跟进</string>
+    <string name="paired_draft_auto_toggle">在此 Mac 上自动跟进</string>
+    <string name="paired_draft_auto_hint">独立于本机助理。Mac 只检查你选择的文件夹，并将草稿保存在此处供你核对。</string>
+    <string name="paired_draft_auto_off_hint">开启后可选择跟进文件夹、检查频率和有效期。</string>
+    <string name="paired_draft_watch_folder">跟进文件夹</string>
+    <string name="paired_draft_root_folder">整个项目</string>
+    <string name="paired_draft_interval">检查频率</string>
+    <string name="paired_draft_interval_minutes">%1$d 分钟</string>
+    <string name="paired_draft_interval_hours">%1$d 小时</string>
+    <string name="paired_draft_expiry">有效期</string>
+    <string name="paired_draft_expiry_days">%1$d 天</string>
+    <string name="paired_draft_authorize_auto">授权自动跟进</string>
+    <string name="paired_draft_confirm_auto_title">允许自动跟进？</string>
+    <string name="paired_draft_confirm_auto_message">%1$s 将每 %4$s 检查一次“%2$s”（位于 %3$s），有效期至 %5$s。草稿需经你确认，不会对外发送。</string>
+    <string name="paired_draft_rule_active">有效期至 %1$s</string>
+    <string name="paired_draft_rule_paused">已暂停</string>
+    <string name="paired_draft_rule_expired">已过期</string>
+    <string name="paired_draft_rule_revoked">已撤回</string>
+    <string name="paired_draft_rule_pending_revoke">等待 Mac 确认撤回</string>
+    <string name="paired_draft_pause_rule">暂停</string>
+    <string name="paired_draft_resume_rule">恢复</string>
+    <string name="paired_draft_revoke_rule">撤回</string>
+    <string name="paired_draft_revoke_confirm_title">撤回自动跟进？</string>
+    <string name="paired_draft_revoke_confirm_message">Mac 将停止检查此项目，已有草稿会保留。</string>
+    <string name="paired_draft_pending_revocations">%1$d 项撤回正等待 Mac 确认。</string>
+
+    <string name="paired_draft_notice_sent">已交给 Mac。</string>
+    <string name="paired_draft_notice_unconfirmed">连接在确认前中断，请核对进度以确认 Mac 是否已收到，不会盲目重发。</string>
+    <string name="paired_draft_notice_confirmed">草稿已确认。</string>
+    <string name="paired_draft_notice_cancelled">草稿已取消。</string>
+    <string name="paired_draft_notice_saved">已保存到项目 · %1$s</string>
+    <string name="paired_draft_notice_rule_saved">跟进设置已保存。</string>
+    <string name="paired_draft_notice_revoked">撤回已确认。</string>
+    <string name="paired_draft_notice_revoke_pending">已在本地保存，等待 Mac 确认撤回。</string>
+
+    <string name="paired_draft_error_denied">请在 Mac 的设备设置中允许此设备接续报价草稿。</string>
+    <string name="paired_draft_error_old_version">请更新此 Mac 上的 Floe 后重试。</string>
+    <string name="paired_draft_error_disconnected">无法连接此 Mac，请检查网络和设备同步。</string>
+    <string name="paired_draft_error_invalid">无法核对 Mac 返回的数据，请刷新并检查原任务。</string>
+    <string name="paired_draft_error_unsafe_path">请选择本项目内不超过 256 KB 的 Markdown 文件。</string>
+    <string name="paired_draft_error_source_changed">文件或授权已变更，请刷新后重新核对。</string>
+    <string name="paired_draft_error_proactive_off">请先为此项目开启自动跟进。</string>
+    <string name="paired_draft_error_schedule_conflict">请先撤回当前规则，再修改跟进文件夹或频率。</string>
+    <string name="paired_draft_error_pending_revoke">旧规则仍在等待 Mac 确认撤回，请稍后重试。</string>
+    <string name="paired_draft_error_persistence">无法保存本地跟进状态，请检查存储空间后重试。</string>
+    <string name="paired_draft_error_remote">Mac 拒绝了此请求，请刷新后重试。</string>
+</resources>

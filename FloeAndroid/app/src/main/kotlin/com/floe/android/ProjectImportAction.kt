@@ -66,6 +66,7 @@ private fun ProjectImportDialog(host: RuntimeHost, task: String, card: RunOutput
     var problem by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
     var saved by remember { mutableStateOf<String?>(null) }
+    var recovered by remember { mutableStateOf(false) }
     var entries by remember { mutableStateOf<Map<String,Boolean>>(emptyMap()) }
     var page by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
@@ -116,11 +117,24 @@ private fun ProjectImportDialog(host: RuntimeHost, task: String, card: RunOutput
             FloeText(stringResource(R.string.project_add_output))
             val result = saved
             if (result != null) {
-                FloeText(stringResource(R.string.project_output_saved, result), color = Floe.colors.success)
+                FloeText(
+                    stringResource(if (recovered) R.string.project_output_recovered else R.string.project_output_saved, result),
+                    color = Floe.colors.success,
+                )
+                FloeCapsuleButton(stringResource(R.string.project_output_continue_editing), {
+                    if (current() && host.conversations.openWorkspaceFile(session, result)) close()
+                    else if (current()) { holder.requestWorkspaceFilesInspector(); close() }
+                }, prominent = true)
+                FloeCapsuleButton(stringResource(R.string.project_output_save_copy), {
+                    name = ProjectImportPath.suggest(name, entries.keys)
+                    recovered = false
+                    saved = null
+                    problem = 0
+                }, enabled = !busy)
                 FloeCapsuleButton(stringResource(R.string.project_output_locate), {
                     if (current() && host.conversations.openWorkspaceFile(session, result)) close()
                     else if (current()) { holder.requestWorkspaceFilesInspector(); close() }
-                })
+                }, enabled = !busy)
             } else {
                 FloeText("/$folder", color = Floe.colors.secondaryLabel)
                 if (folder.isNotEmpty()) FloeCapsuleButton(stringResource(R.string.project_output_up),
@@ -135,8 +149,11 @@ private fun ProjectImportDialog(host: RuntimeHost, task: String, card: RunOutput
                         { reload++ }, enabled = !busy)
                 }
                 FloePlainFormField(stringResource(R.string.project_output_name), name,
-                    { name = it; if (problem == R.string.project_output_failed) problem = 0 }, enabled = !busy,
-                    isError = path == null || name in entries)
+                    {
+                        name = it
+                        if (problem == R.string.project_output_failed || problem == R.string.project_output_exists ||
+                            problem == R.string.project_output_replaced) problem = 0
+                    }, enabled = !busy, isError = path == null)
                 if (name in entries) {
                     val alternate = ProjectImportPath.suggest(name, entries.keys)
                     FloeCapsuleButton(stringResource(R.string.project_output_duplicate, alternate),
@@ -146,32 +163,48 @@ private fun ProjectImportDialog(host: RuntimeHost, task: String, card: RunOutput
                 if (busy) FloeText(stringResource(R.string.project_output_working))
                 if (problem == R.string.project_output_unavailable || problem == R.string.project_output_required) {
                     FloeCapsuleButton(stringResource(R.string.project_output_reload), { reload++ }, enabled = !busy)
-                } else FloeCapsuleButton(stringResource(R.string.project_output_save), {
+                } else FloeCapsuleButton(stringResource(R.string.project_output_add), {
                     if (client == null || path == null || busy || !current()) return@FloeCapsuleButton
                     busy = true
                     problem = 0
                     scope.launch {
                         try {
-                            withContext(host.ioDispatcher) {
+                            val reused = withContext(host.ioDispatcher) {
                                 host.workspaceEditors.withExternalMutation(task) {
                                     check(current())
                                     val receipt = client.request("importOutput", buildJsonObject {
                                         put("runID", card.runId); put("outputID", card.outputId); put("path", path)
                                     })
-                                    check(receipt["relativePath"]?.jsonPrimitive?.content == path &&
-                                        receipt["bytesWritten"]?.jsonPrimitive?.longOrNull == card.byteCount)
+                                    val recoveredImport = receipt["recovered"]?.jsonPrimitive?.booleanOrNull == true
+                                    check(receipt["relativePath"]?.jsonPrimitive?.content == path)
                                     val actual = client.request("metadata", buildJsonObject { put("path", path) })
                                     check(actual["isSymlink"]?.jsonPrimitive?.booleanOrNull == false &&
-                                        actual.getValue("sha256") == receipt.getValue("sha256") &&
-                                        actual["size"]?.jsonPrimitive?.longOrNull == card.byteCount)
+                                        actual["isDirectory"]?.jsonPrimitive?.booleanOrNull == false &&
+                                        actual.getValue("sha256") == receipt.getValue("currentSha256") &&
+                                        (actual["size"]?.jsonPrimitive?.longOrNull ?: 0L) > 0L)
+                                    if (!recoveredImport) {
+                                        check(receipt["bytesWritten"]?.jsonPrimitive?.longOrNull == card.byteCount &&
+                                            actual["size"]?.jsonPrimitive?.longOrNull == card.byteCount)
+                                    }
+                                    recoveredImport
                                 }
                             }
-                            if (current()) saved = path
+                            if (current()) {
+                                entries = entries + (name to false)
+                                recovered = reused
+                                saved = path
+                            }
                         } catch (e: CancellationException) { throw e }
-                        catch (_: Exception) { problem = R.string.project_output_failed }
-                        finally { busy = false }
+                        catch (failure: Exception) {
+                            val code = (failure as? G04WorkspaceBridgeClient.Failure)?.code
+                            problem = when {
+                                code == "alreadyExists" -> R.string.project_output_exists
+                                code == "conflict" && name in entries -> R.string.project_output_replaced
+                                else -> R.string.project_output_failed
+                            }
+                        } finally { busy = false }
                     }
-                }, enabled = !busy && path != null && client != null && name !in entries, prominent = true)
+                }, enabled = !busy && path != null && client != null, prominent = true)
             }
             FloeCapsuleButton(stringResource(R.string.project_output_close), close, enabled = !busy)
         }

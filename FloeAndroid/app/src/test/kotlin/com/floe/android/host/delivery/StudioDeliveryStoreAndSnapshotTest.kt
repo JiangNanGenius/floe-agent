@@ -101,11 +101,14 @@ class StudioDeliveryStoreAndSnapshotTest {
             sourceId = project,
             title = "支架",
             kind = "cad3D",
-            entries = mapOf(
-                "Document.floecad/document.json" to StudioDeliveryTestFixtures.cadDocumentJson(8.0, null),
-                "Document.floecad/blobs/mat.bin" to byteArrayOf(1, 2, 3, 4),
+            entries = StudioDeliveryTestFixtures.cadPackageEntries(
+                distance = 8.0,
+                wall = null,
+                storeRevision = 1,
+                extraBlobs = mapOf("blobs/mat.bin" to byteArrayOf(1, 2, 3, 4)),
+            ) + mapOf(
                 "Manufacturing/draft.json" to StudioDeliveryTestFixtures.camDraftJson(8.0, 200.0),
-                "Printing/print.json" to StudioDeliveryTestFixtures.printJson(0.2),
+                "Printing/print.json" to StudioDeliveryTestFixtures.printJson(0.2, project, 1L),
             ),
         )
         val ipadFolder = StudioDeliveryTestFixtures.buildIpadBatchFolder(
@@ -162,7 +165,7 @@ class StudioDeliveryStoreAndSnapshotTest {
             sourceId = project,
             title = "Solo CAD",
             kind = "cad2D",
-            entries = mapOf("Document.floecad/document.json" to StudioDeliveryTestFixtures.cadDocumentJson(5.0, 1.0)),
+            entries = StudioDeliveryTestFixtures.cadPackageEntries(5.0, 1.0),
         )
         val cadResult = store.importStandaloneSnapshot(floework, "Source.floework")
         assertEquals(StudioDeliveryOrigin.STANDALONE_SNAPSHOT, cadResult.batch.origin)

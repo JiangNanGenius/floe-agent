@@ -191,6 +191,10 @@ fun ProjectDetailPage(
                 Spacer(Modifier.height(8.dp))
                 FloeText(it, style = Floe.typography.metadata, color = colors.secondaryLabel)
             }
+            if (detail.rootState == "available") {
+                ProjectFollowUpEntry(project = projectId)
+                PairedDraftEntry(projectId, detail.project.name)
+            }
             if (detail.recentImports.isNotEmpty()) {
                 Spacer(Modifier.height(18.dp))
                 FloeText(stringResource(R.string.project_recent_imports), style = Floe.typography.section)

@@ -6,7 +6,7 @@ import java.util.Locale
 import java.util.UUID
 
 /**
- * Android reader/history model for iPadOS 436 Studio engineering deliveries.
+ * Android reader/history model for iPadOS 436–437 Studio engineering deliveries.
  *
  * Format authority (read-only reference):
  *  - `FloeAgent/FloeApp/Space/StudioDeliveryPackage.swift` (`manifest.json` +
@@ -57,6 +57,14 @@ internal object StudioDeliveryLimits {
     const val MAX_PACKAGE_UNCOMPRESSED_BYTES = 512L * 1024 * 1024
     const val MAX_PORTABLE_ENTRIES = 20_000
     const val MAX_PORTABLE_HEADER_BYTES = 8_192L
+
+    /** iPadOS `EDAPortableAssets` / `EDBoard3DModelBudget` v1 envelope bounds. */
+    const val MAX_EDA_ENVELOPE_BYTES = 192L * 1024 * 1024
+    const val MAX_EDA_LEGACY_BYTES = 64L * 1024 * 1024
+    const val MAX_EDA_MODELS = 48
+    const val MAX_EDA_MODEL_BYTES = 64L * 1024 * 1024
+    const val MAX_EDA_ASSET_TOTAL_BYTES = 128L * 1024 * 1024
+    const val MAX_EDA_LIBRARY_SNAPSHOT_BYTES = 8L * 1024 * 1024
 
     const val TEXT_PREVIEW_LIMIT = 256 * 1024
     const val COMPARE_TEXT_LIMIT = 256 * 1024
@@ -212,6 +220,8 @@ internal data class StudioDeliveryBatch(
     /** iPad `review.request` scope when a receipt was imported. */
     val receiptBoardId: String? = null,
     val receiptVariant: String? = null,
+    /** iPad `review.request.area` when a receipt was imported (defaults to [area]). */
+    val receiptArea: StudioDeliveryArea? = null,
 ) {
     val title: String get() = manifest?.title ?: snapshot?.let { sourceDisplayName } ?: sourceDisplayName
     val projectId: String? get() = manifest?.projectId ?: snapshot?.projectId
@@ -237,6 +247,16 @@ internal data class StudioDeliveryRestoredFile(
     val sha256: String,
 )
 
+/** Provenance recorded inside a restored independent copy; never an authorization token. */
+internal data class StudioDeliveryCopyLineage(
+    val copyProjectId: String,
+    val sourceProjectId: String,
+    val sourceTitle: String,
+    val sourceRevision: String,
+    val sourceSnapshotSha256: String,
+    val sourceBatchId: String?,
+)
+
 /** An independent copy restored from a verified snapshot; never overwrites its source. */
 internal data class StudioDeliveryRestoredCopy(
     val id: String,
@@ -252,7 +272,13 @@ internal data class StudioDeliveryRestoredCopy(
     val savedRevision: String,
     val restoredAtMillis: Long,
     val files: List<StudioDeliveryRestoredFile>,
-)
+    val lineage: StudioDeliveryCopyLineage? = null,
+    val edaRevision: Long? = null,
+    val modelReport: StudioDeliveryEdaModelReport? = null,
+) {
+    val hasVerifiedLineage: Boolean
+        get() = lineage != null && lineage.copyProjectId == id && lineage.sourceProjectId != id
+}
 
 internal enum class StudioDeliveryProblem {
     UNSUPPORTED_FILE,

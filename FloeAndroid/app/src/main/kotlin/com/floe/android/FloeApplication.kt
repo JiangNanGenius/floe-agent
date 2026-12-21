@@ -448,6 +448,8 @@ class FloeApplication : Application() {
 
     internal val fontSettings by lazy { com.floe.android.host.fonts.FontSettingsHost(this, hostScope) }
 
+    internal val followUp by lazy { com.floe.android.host.ProjectFollowUpHost(this, hostScope) }
+
     internal val deviceHistorySync by lazy {
         com.floe.android.host.devicesync.DeviceHistorySyncHost(
             this, hostScope, com.floe.android.host.devicesync.AndroidNativeDeviceHistoryStore(),
@@ -797,6 +799,7 @@ class FloeApplication : Application() {
                 // idempotent for the same live host and performs a bounded
                 // schedule.rearm; it starts no UI and no Agent run.
                 runtimeHost?.let {
+                    followUp.bind(it)
                     com.floe.android.schedule.TaskSchedulePlatform.bindHost(it)
                 }
                 kotlinx.coroutines.withContext(Dispatchers.IO) {

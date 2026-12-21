@@ -482,6 +482,28 @@ internal object StudioDeliveryZip {
         return out.toByteArray()
     }
 
+    /** Writes a brand-new file durably inside a private staging directory; never overwrites. */
+    fun writeNewFile(destination: File, bytes: ByteArray) {
+        require(!destination.exists()) { "destination must not exist" }
+        destination.parentFile?.let { parent ->
+            if (!parent.isDirectory && !parent.mkdirs()) {
+                throw StudioDeliveryException(StudioDeliveryProblem.STORAGE_UNAVAILABLE, parent.path)
+            }
+        }
+        try {
+            java.io.FileOutputStream(destination).use { output ->
+                output.write(bytes)
+                output.fd.sync()
+            }
+            if (destination.length() != bytes.size.toLong()) {
+                throw StudioDeliveryException(StudioDeliveryProblem.SOURCE_CHANGED, destination.name)
+            }
+        } catch (e: Throwable) {
+            destination.delete()
+            throw e
+        }
+    }
+
     fun sha256File(file: File, maxBytes: Long, checkCancelled: () -> Unit = {}): Pair<Long, String> {
         checkCancelled()
         if (!file.isFile || file.length() <= 0 || file.length() > maxBytes) {

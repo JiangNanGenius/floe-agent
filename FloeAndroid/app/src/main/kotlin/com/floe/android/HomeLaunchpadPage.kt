@@ -357,6 +357,7 @@ fun HomeLaunchpadPage(
                 )
             }
         }
+        if (runtimeHost != null) ProjectFollowUpEntry(home = true)
         // Compact real schedule summary (next enabled task). Tapping it asks
         // the SHELL to navigate to Task Center/schedules through the same
         // temporary-session fence as every other route; this page owns no

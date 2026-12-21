@@ -134,6 +134,7 @@ class MainActivity : ComponentActivity() {
         admitOwnedNotification(intent)
         PacketCaptureNavigation.submitFromIntent(intent, packageName)
         admitCalendarRoute(intent)
+        (application as FloeApplication).followUp.admit(intent)
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 (application as FloeApplication).runtimeHost
@@ -198,6 +199,7 @@ class MainActivity : ComponentActivity() {
         admitOwnedNotification(intent)
         PacketCaptureNavigation.submitFromIntent(intent, packageName)
         admitCalendarRoute(intent)
+        (application as FloeApplication).followUp.admit(intent)
     }
 
     /**

@@ -50,6 +50,7 @@ import com.floe.android.design.FloeSectionRow
 import com.floe.android.design.FloeSettingsSectionCard
 import com.floe.android.design.FloeText
 import com.floe.android.design.FloeToolbarIconButton
+import com.floe.android.design.IconGlyph
 import com.floe.android.host.LocalNetworkAccessBroker
 import com.floe.android.host.devicesync.DeviceHistoryPeer
 import com.floe.android.host.devicesync.DeviceHistoryReceiveStage
@@ -249,6 +250,7 @@ private fun PeerSheet(host: DeviceHistorySyncHost, state: DeviceHistorySyncState
     val canReceive = canManage && state.fingerprint != null
     var confirmingRemove by remember(peer.id) { mutableStateOf(false) }
     var refreshingAddress by remember(peer.id) { mutableStateOf(false) }
+    var showingRemoteTasks by remember(peer.id) { mutableStateOf(false) }
     LaunchedEffect(peer.id) { host.showLocalOffers(peer.id) }
     DeviceSyncSheet(peer.name, onDismiss) {
         SyncStatus(state)
@@ -321,6 +323,20 @@ private fun PeerSheet(host: DeviceHistorySyncHost, state: DeviceHistorySyncState
                     { host.showLocalOffers(peer.id) }, enabled = canManage)
             }
         }
+        // Android is a remote-control client only (no Mac host toggle here):
+        // history and workspace shares above stay completely independent.
+        FloeSettingsSectionCard(
+            stringResource(R.string.device_remote_tasks_title),
+            caption = { SyncCaption(stringResource(R.string.device_remote_tasks_entry_hint)) },
+        ) {
+            FloeSectionRow(
+                modifier = Modifier.testTag("deviceHistorySync.remoteTasks.${peer.id}"),
+                title = { FloeText(stringResource(R.string.device_remote_tasks_title)) },
+                trailing = { IconGlyph(FloeIcons.ChevronForward, Floe.colors.tertiaryLabel, 14.dp) },
+                onClick = { showingRemoteTasks = true },
+                enabled = canReceive,
+            )
+        }
         FloeSettingsSectionCard(
             copy.refreshPeerAddressTitle,
             caption = { SyncCaption(copy.refreshPeerAddressHint) },
@@ -352,6 +368,9 @@ private fun PeerSheet(host: DeviceHistorySyncHost, state: DeviceHistorySyncState
                 host.refreshPeerAddress(peer.id, ticket, connectAfter)
             },
         )
+    }
+    if (showingRemoteTasks) {
+        RemoteTaskListSheet(host, peer) { showingRemoteTasks = false }
     }
     if (confirmingRemove) {
         FloeConfirmDialog(

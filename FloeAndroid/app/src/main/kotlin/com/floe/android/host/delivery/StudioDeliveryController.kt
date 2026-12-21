@@ -56,7 +56,13 @@ internal data class StudioDeliveryExportPick(
     val source: StudioDeliveryExportSource,
 )
 
-internal enum class StudioDeliveryBusy { IMPORT, PIN, COMPARE, RESTORE, EXPORT }
+internal enum class StudioDeliveryBusy { IMPORT, PIN, COMPARE, RESTORE, EXPORT, SOURCE_CHECK }
+
+internal data class StudioDeliverySourceCheckResult(
+    val batchId: String,
+    val source: StudioDeliverySourceRevision,
+    val result: StudioDeliveryFreshnessResult,
+)
 
 internal sealed interface StudioDeliveryNotice {
     data class Imported(
@@ -121,12 +127,17 @@ internal data class StudioDeliveryUiState(
     val areaFilter: StudioDeliveryArea? = null,
     val pick: StudioDeliveryPick? = null,
     val exportPick: StudioDeliveryExportPick? = null,
+    val sourceCheckPick: StudioDeliveryPick? = null,
+    val sourceCheckBatchId: String? = null,
+    val sourceCheckResult: StudioDeliverySourceCheckResult? = null,
     val busy: StudioDeliveryBusy? = null,
     val notice: StudioDeliveryNotice? = null,
     val compareBaseId: String? = null,
     val comparison: StudioDeliveryComparison? = null,
     val preview: StudioDeliveryPreview? = null,
     val previewLoading: Boolean = false,
+    val freshness: Map<String, StudioDeliveryFreshnessResult> = emptyMap(),
+    val batchModels: Map<String, StudioDeliveryEdaModelReport> = emptyMap(),
 ) {
     val visibleBatches: List<StudioDeliveryBatch>
         get() = if (areaFilter == null) batches else batches.filter { it.area == areaFilter }
@@ -148,6 +159,7 @@ internal class StudioDeliveryController(
     val launchNamespace: String,
 ) {
     private val comparator = StudioDeliveryComparator(store)
+    private val freshnessInspector = StudioDeliveryFreshnessInspector(store)
     private val _state = MutableStateFlow(StudioDeliveryUiState())
     val state: StateFlow<StudioDeliveryUiState> = _state
 
@@ -183,7 +195,17 @@ internal class StudioDeliveryController(
 
     fun viewDetached() {
         previewGeneration.incrementAndGet()
-        _state.update { it.copy(pick = null, exportPick = null, preview = null, previewLoading = false) }
+        _state.update {
+            it.copy(
+                pick = null,
+                exportPick = null,
+                sourceCheckPick = null,
+                sourceCheckBatchId = null,
+                sourceCheckResult = null,
+                preview = null,
+                previewLoading = false,
+            )
+        }
     }
 
     fun close() {
@@ -607,18 +629,169 @@ internal class StudioDeliveryController(
     }
 
     // ------------------------------------------------------------------
+    // Design-source freshness check (read-only; never mutates history)
+    // ------------------------------------------------------------------
+
+    fun requestSourceCheck(batchId: String) {
+        if (_state.value.busy != null || _state.value.pick != null || _state.value.sourceCheckPick != null) return
+        val batch = _state.value.batches.firstOrNull { it.id == batchId } ?: return
+        if (batch.projectId == null) return
+        val spec = service.grants.pickerForOpenDocument(StudioDeliveryFileKinds.pickerMimeTypes)
+        _state.update {
+            it.copy(
+                sourceCheckPick = StudioDeliveryPick(pickIncarnation.incrementAndGet(), spec),
+                sourceCheckBatchId = batchId,
+                sourceCheckResult = null,
+                notice = null,
+            )
+        }
+    }
+
+    fun cancelSourceCheckPicker(incarnation: Long) {
+        _state.update { current ->
+            if (current.sourceCheckPick?.incarnation == incarnation) {
+                current.copy(sourceCheckPick = null, sourceCheckBatchId = null)
+            } else {
+                current
+            }
+        }
+    }
+
+    fun onSourceCheckPickerResult(incarnation: Long, uriString: String?, flags: Int) {
+        val current = _state.value
+        val pending = current.sourceCheckPick?.takeIf { it.incarnation == incarnation } ?: return
+        val batchId = current.sourceCheckBatchId ?: return
+        _state.update { it.copy(sourceCheckPick = null, sourceCheckBatchId = null) }
+        if (uriString.isNullOrBlank()) {
+            _state.update { it.copy(notice = StudioDeliveryNotice.PickCancelled) }
+            return
+        }
+        scope.launch(ioDispatcher) {
+            if (!operationMutex.tryLock()) {
+                _state.update { it.copy(notice = StudioDeliveryNotice.Failed(StudioDeliveryProblem.IO, "busy")) }
+                return@launch
+            }
+            var stagedFile: File? = null
+            try {
+                _state.update { it.copy(busy = StudioDeliveryBusy.SOURCE_CHECK, notice = null) }
+                val accepted = service.grants.acceptPickResult(pending.spec, uriString, flags)
+                if (accepted !is com.floe.android.safgateway.PickAcceptResult.Accepted) {
+                    _state.update {
+                        it.copy(
+                            notice = if (accepted is com.floe.android.safgateway.PickAcceptResult.Cancelled) {
+                                StudioDeliveryNotice.PickCancelled
+                            } else {
+                                StudioDeliveryNotice.Failed(StudioDeliveryProblem.GRANT_REVOKED)
+                            },
+                        )
+                    }
+                    return@launch
+                }
+                val ref = SafDocumentRef(
+                    tree = null,
+                    documentId = backend.documentIdOf(accepted.uri),
+                    parentDocumentId = null,
+                    uri = accepted.uri,
+                )
+                val meta = awaitProvider { cancel -> service.operations.metadata(ref, cancel) }
+                val document = when (meta) {
+                    is SafOutcome.Success -> meta.value
+                    is SafOutcome.Failure -> {
+                        publishFailure(meta)
+                        return@launch
+                    }
+                }
+                if (document.isVirtual || !StudioDeliveryFileKinds.isSnapshotName(document.displayName)) {
+                    _state.update {
+                        it.copy(notice = StudioDeliveryNotice.Failed(StudioDeliveryProblem.UNSUPPORTED_FILE, document.displayName))
+                    }
+                    return@launch
+                }
+                val staged = when (val outcome = awaitProvider { cancel ->
+                    service.operations.stageToWorkingCopy(ref, transientDir, StudioDeliveryLimits.MAX_SNAPSHOT_BYTES, cancel)
+                }) {
+                    is SafOutcome.Success -> outcome.value
+                    is SafOutcome.Failure -> {
+                        publishFailure(outcome)
+                        return@launch
+                    }
+                }
+                stagedFile = staged.local.file
+                val currentCoroutine = currentCoroutineContext()
+                val outcome = withContext(ioDispatcher) {
+                    val targetBatch = store.loadBatch(batchId)
+                    val inspection = freshnessInspector.inspectBatch(targetBatch, currentCoroutine::ensureActive)
+                    val target = inspection.target
+                        ?: throw StudioDeliveryException(StudioDeliveryProblem.SNAPSHOT_INVALID, "unreadable delivery")
+                    val source = freshnessInspector.inspectSourceFile(staged.local.file, staged.displayName, currentCoroutine::ensureActive)
+                    if (source.projectId != target.projectId) {
+                        throw StudioDeliveryException(StudioDeliveryProblem.FOREIGN_PROJECT, "source project mismatch")
+                    }
+                    val result = StudioDeliveryFreshness.evaluate(target, source)
+                    StudioDeliverySourceCheckResult(batchId, source, result)
+                }
+                _state.update {
+                    it.copy(
+                        sourceCheckResult = outcome,
+                        freshness = it.freshness + (batchId to outcome.result),
+                        batchModels = if (outcome.result.status == StudioDeliveryFreshnessStatus.CONSISTENT && outcome.source.modelReport != null) {
+                            it.batchModels + (batchId to outcome.source.modelReport)
+                        } else {
+                            it.batchModels
+                        },
+                    )
+                }
+            } catch (e: StudioDeliveryException) {
+                _state.update { it.copy(notice = StudioDeliveryNotice.Failed(e.problem, e.detail)) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(notice = StudioDeliveryNotice.Failed(StudioDeliveryProblem.IO, e.message)) }
+            } finally {
+                stagedFile?.delete()
+                operationMutex.unlock()
+                _state.update { it.copy(busy = null) }
+            }
+        }
+    }
+
+    fun dismissSourceCheckResult() {
+        _state.update { it.copy(sourceCheckResult = null) }
+    }
+
+    // ------------------------------------------------------------------
     // Shared internals
     // ------------------------------------------------------------------
 
     private fun reloadInternal() {
         val batches = store.listBatches()
         val copies = store.listRestoredCopies()
+        val inspections = HashMap<String, StudioDeliveryBatchInspection>()
+        val batchModels = HashMap<String, StudioDeliveryEdaModelReport>()
+        for (batch in batches) {
+            val inspection = runCatching { freshnessInspector.inspectBatch(batch) }.getOrNull() ?: continue
+            inspections[batch.id] = inspection
+            inspection.target?.modelReport?.let { report -> batchModels[batch.id] = report }
+        }
+        val copySources = copies.mapNotNull { copy ->
+            runCatching { freshnessInspector.inspectRestoredCopy(copy) }.getOrNull()
+        }
+        val batchSources = inspections.values.mapNotNull { it.ownSource }
+        val allSources = copySources + batchSources
+        val freshness = HashMap<String, StudioDeliveryFreshnessResult>()
+        for ((id, inspection) in inspections) {
+            val target = inspection.target ?: continue
+            freshness[id] = freshnessInspector.bestLocalFreshness(target, allSources).second
+        }
         _state.update {
             it.copy(
                 loaded = true,
                 batches = batches,
                 restoredCopies = copies,
                 compareBaseId = it.compareBaseId?.takeIf { id -> batches.any { b -> b.id == id } },
+                sourceCheckResult = it.sourceCheckResult?.takeIf { r -> batches.any { b -> b.id == r.batchId } },
+                freshness = freshness + (it.sourceCheckResult?.let { r -> mapOf(r.batchId to r.result) } ?: emptyMap()),
+                batchModels = batchModels,
             )
         }
     }

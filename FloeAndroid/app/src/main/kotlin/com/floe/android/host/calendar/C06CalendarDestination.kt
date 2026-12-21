@@ -58,6 +58,7 @@ internal fun C06CalendarDestination(
     }
     val controller = host.c06Calendar
     val rawState by controller.state.collectAsState()
+    val agendaState by controller.agendaState.collectAsState()
     val permissionRequest by controller.permissionRequests.collectAsState()
     val route by C06CalendarNavigation.pending.collectAsState()
     val context = LocalContext.current
@@ -114,12 +115,47 @@ internal fun C06CalendarDestination(
             C06CalendarNavigation.dismiss(request.requestID)
             return@LaunchedEffect
         }
-        controller.openTodoFromRoute(request.todoID)
+        request.todoID?.let { controller.openTodoFromRoute(it) }
         C06CalendarNavigation.consume(request.requestID)
     }
 
     CalendarDestinationUi(
         sheetNavigation = sheetNavigation,
+        calendarHeader = {
+            AssistantAgendaSection(
+                agenda = agendaState,
+                calendarState = rawState,
+                onRefresh = { controller.refreshAgenda() },
+                onRequestReadPermission = { controller.requestPermission(write = false) },
+                onRequestWritePermission = { controller.requestPermission(write = true) },
+                onOpenNotificationSettings = {
+                    if (Build.VERSION.SDK_INT >= 33 &&
+                        context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                        android.content.pm.PackageManager.PERMISSION_GRANTED
+                    ) {
+                        notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        controller.openNotificationSettings()
+                    }
+                },
+                onSchedule = { title, start, calendarID ->
+                    controller.scheduleAgenda(title, start, calendarID)
+                },
+                onResume = { controller.resumeAgenda(it) },
+                onDelay = { controller.delayAgenda(it) },
+                onConfirmNotCreated = { controller.confirmAgendaNotCreated(it) },
+                onDismissIssue = { controller.dismissAgendaIssue() },
+                onPickStartTime = { current, onPicked ->
+                    pickDateTime(
+                        context = context,
+                        currentMillis = current,
+                        allDay = false,
+                        zoneId = java.time.ZoneId.systemDefault().id,
+                        onPicked = onPicked,
+                    )
+                },
+            )
+        },
         state = state,
         compact = compact,
         showSidebarToggle = showSidebarToggle,
@@ -224,7 +260,7 @@ private fun noticeText(key: String, todoError: String?): String = when (key) {
     else -> todoError ?: key
 }
 
-private fun pickDateTime(
+internal fun pickDateTime(
     context: android.content.Context,
     currentMillis: Long,
     allDay: Boolean,

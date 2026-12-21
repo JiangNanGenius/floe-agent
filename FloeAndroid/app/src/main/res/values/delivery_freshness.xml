@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="delivery_freshness_section">Design consistency</string>
+    <string name="delivery_freshness_consistent">Matches current design</string>
+    <string name="delivery_freshness_stale">Out of date</string>
+    <string name="delivery_freshness_unverifiable">Can\'t verify version</string>
+    <string name="delivery_freshness_check_with_file">Check with source file…</string>
+    <string name="delivery_freshness_checking">Verifying source file…</string>
+    <string name="delivery_freshness_delivery_rev">Delivery saved revision</string>
+    <string name="delivery_freshness_source_rev">Source saved revision</string>
+    <string name="delivery_freshness_source_file">Compared source</string>
+    <string name="delivery_freshness_none">Not recorded</string>
+    <string name="delivery_freshness_details">Delivery details</string>
+    <string name="delivery_freshness_hide_details">Hide details</string>
+    <string name="delivery_freshness_project_id">Project ID</string>
+    <string name="delivery_freshness_snapshot_digest">Snapshot SHA-256</string>
+    <string name="delivery_freshness_review_token">iPad review token</string>
+    <string name="delivery_freshness_pcb_models">3D models: %1$d of %2$d embedded</string>
+    <string name="delivery_freshness_pcb_models_missing">%1$d missing offline</string>
+    <string name="delivery_freshness_pcb_models_unpinned">%1$d unpinned</string>
+    <string name="delivery_freshness_pcb_models_none">No 3D model references</string>
+    <string name="delivery_freshness_pcb_models_complete">All referenced 3D models are embedded offline.</string>
+    <string name="delivery_freshness_pcb_model_state_embedded">Embedded</string>
+    <string name="delivery_freshness_pcb_model_state_missing">Missing offline</string>
+    <string name="delivery_freshness_pcb_model_state_unpinned">No pinned hash</string>
+    <string name="delivery_freshness_pcb_model_state_ambiguous">Ambiguous match</string>
+    <string name="delivery_freshness_copy_independent">Independent copy · Original %1$s… untouched</string>
+    <string name="delivery_freshness_source_check_title">Source File Check</string>
+    <string name="delivery_freshness_source_check_hint">Choose a Source.floework or Source.floeeda file exported from the same project to verify whether this delivery matches the current saved design.</string>
+    <string name="delivery_freshness_reverify_local">Local history is re-verified against SHA-256 digests before every comparison or restore.</string>
+</resources>

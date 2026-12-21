@@ -1,0 +1,6 @@
+<resources>
+    <string name="follow_title">主动助理 · Beta</string>
+    <string name="follow_activity">项目活动</string>
+    <string name="follow_count">活动 · %1$d</string>
+    <string name="follow_notice">打开 Floe 查看项目活动。</string>
+</resources>

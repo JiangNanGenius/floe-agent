@@ -74,6 +74,10 @@ import com.floe.android.design.FloeToolbarIconButton
 import com.floe.android.design.FloeUnavailableView
 import com.floe.android.design.FloeVerticalDivider
 import com.floe.android.design.IconGlyph
+import com.floe.android.host.calendar.AssistantAgendaSection
+import com.floe.android.host.calendar.AssistantAgendaSnapshot
+import com.floe.android.host.calendar.C06CalendarNavigation
+import com.floe.android.host.calendar.pickDateTime
 import com.floe.android.host.meeting.MeetingDetail
 import com.floe.android.host.meeting.MeetingError
 import com.floe.android.host.meeting.MeetingErrorCode
@@ -117,6 +121,12 @@ import com.floe.android.host.meetingassistant.MeetingAssistantState
 import com.floe.android.host.meetingassistant.MeetingAssistantStore
 import com.floe.android.host.meetingassistant.MeetingAssistantTurnPhase
 import com.floe.android.host.meetingassistant.MeetingAssistantTurnView
+import com.floe.android.host.meetingassistant.MeetingTodoController
+import com.floe.android.host.meetingassistant.MeetingTodoItem
+import com.floe.android.host.meetingassistant.MeetingTodoSource
+import com.floe.android.host.meetingassistant.MeetingTodoState
+import com.floe.android.host.meetingassistant.MeetingTodoStatus
+import com.floe.android.host.meetingassistant.MeetingTodoStore
 import com.floe.android.host.meetingtranscription.MeetingTranscriptionCleanupFailure
 import com.floe.android.host.meetingtranscription.MeetingTranscriptionFailure
 import com.floe.android.host.meetingtranscription.MeetingTranscriptionFailureCode
@@ -255,6 +265,42 @@ internal fun MeetingDestination(
     }
     val assistantRawState by assistantStateFlow.collectAsState()
     val assistantState = if (assistantHost != null) assistantRawState else null
+
+    // App-owned per-meeting follow-up controller over the EXISTING C06
+    // calendar/todo seams. Meeting rows stay isolated per meeting id, and an
+    // in-flight reminder write survives page reconstruction on runtime.scope.
+    val calendarController = assistantRuntime?.c06Calendar
+    val todoController = remember(assistantApplication, assistantRuntime, calendarController) {
+        val app = assistantApplication
+        val runtime = assistantRuntime
+        val calendar = calendarController
+        if (app != null && runtime != null && calendar != null) {
+            MeetingTodoController(
+                store = MeetingTodoStore.instance(File(app.filesDir, "meeting-assistant")),
+                scope = runtime.scope,
+                ioDispatcher = runtime.ioDispatcher,
+                owner = { calendar.ownerRef() },
+                client = calendar.todoClient(),
+                reminders = calendar.reminderTransport(),
+            )
+        } else {
+            null
+        }
+    }
+    val todoStateFlow = remember(todoController) {
+        todoController?.state ?: MutableStateFlow(MeetingTodoState())
+    }
+    val todoRawState by todoStateFlow.collectAsState()
+    val todoState = if (todoController != null) todoRawState else null
+    val agendaFlow = remember(calendarController) {
+        calendarController?.agendaState ?: MutableStateFlow(AssistantAgendaSnapshot())
+    }
+    val agendaState by agendaFlow.collectAsState()
+    val calendarStateFlow = remember(calendarController) {
+        calendarController?.state
+            ?: MutableStateFlow(com.floe.android.feature.calendar.CalendarScreenState())
+    }
+    val calendarState by calendarStateFlow.collectAsState()
 
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
     var assistantDrainPending by remember(selectedId) { mutableStateOf(false) }
@@ -685,6 +731,17 @@ internal fun MeetingDestination(
     LaunchedEffect(assistantHost, selectedId) {
         assistantHost?.selectMeeting(selectedId)
     }
+    LaunchedEffect(todoController, selectedId) {
+        if (todoController != null) {
+            todoController.selectMeeting(selectedId, assistantState?.entries.orEmpty(), detail)
+        }
+        if (selectedId != null) calendarController?.refreshAgenda()
+    }
+    LaunchedEffect(todoController, selectedId, assistantState?.entries, detail) {
+        val id = selectedId ?: return@LaunchedEffect
+        todoController?.syncAssistantEntries(id, assistantState?.entries.orEmpty(), detail)
+    }
+    var openCalendarOnLeave by remember { mutableStateOf(false) }
     var pendingNotesLeave by remember { mutableStateOf<MeetingLeaveTarget?>(null) }
     var pendingRecordingLeave by remember { mutableStateOf<MeetingLeaveTarget?>(null) }
     var stoppingToLeave by remember { mutableStateOf(false) }
@@ -1110,13 +1167,16 @@ internal fun MeetingDestination(
                 val assistantCleared = runCatching {
                     assistantHost?.onMeetingDeleted(id) ?: true
                 }.getOrDefault(false)
+                val todosCleared = runCatching {
+                    todoController?.onMeetingDeleted(id) ?: true
+                }.getOrDefault(false)
                 // A deleted meeting can never be rebuilt by a late follow-up.
                 transcriptionManager.dropRecordingFollowup(id)
                 if (selectedId == id) selectedId = null
                 listRetainedTake = null
                 // A failed assistant cleanup is reported instead of a plain
                 // success notice; the history is preserved on the device.
-                listNoticeRes = if (assistantCleared) {
+                listNoticeRes = if (assistantCleared && todosCleared) {
                     R.string.meeting_ui_deleted
                 } else {
                     R.string.meeting_ui_deleted_assistant_cleanup_failed
@@ -1138,9 +1198,24 @@ internal fun MeetingDestination(
         listNoticeRes = null
         listRetainedTake = null
         when (target) {
-            MeetingLeaveTarget.Page -> onExit()
-            MeetingLeaveTarget.ClearSelection -> selectedId = null
-            is MeetingLeaveTarget.Select -> selectedId = target.id
+            MeetingLeaveTarget.Page -> {
+                // Submit the calendar route ONLY once leaving is actually
+                // committed, so cancelling an unsaved-notes prompt never
+                // changes the underlying shell destination behind the dialog.
+                if (openCalendarOnLeave) {
+                    openCalendarOnLeave = false
+                    C06CalendarNavigation.submitOpenCalendar()
+                }
+                onExit()
+            }
+            MeetingLeaveTarget.ClearSelection -> {
+                openCalendarOnLeave = false
+                selectedId = null
+            }
+            is MeetingLeaveTarget.Select -> {
+                openCalendarOnLeave = false
+                selectedId = target.id
+            }
         }
     }
 
@@ -1164,11 +1239,17 @@ internal fun MeetingDestination(
     }
 
     fun requestNavigation(target: MeetingLeaveTarget) {
+        if (target !is MeetingLeaveTarget.Page) openCalendarOnLeave = false
         if (notesState.dirty || notesState.conflict) {
             pendingNotesLeave = target
         } else {
             continueNavigation(target)
         }
+    }
+
+    fun openCalendarFromMeeting() {
+        openCalendarOnLeave = true
+        requestNavigation(MeetingLeaveTarget.Page)
     }
 
     fun submitCreateMeeting() {
@@ -1245,9 +1326,12 @@ internal fun MeetingDestination(
         }
     }
 
-    DisposableEffect(lifecycleOwner, manager) {
+    DisposableEffect(lifecycleOwner, manager, calendarController) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) manager.refreshPermissionState()
+            if (event == Lifecycle.Event.ON_RESUME) {
+                manager.refreshPermissionState()
+                calendarController?.onAppForeground()
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -1449,6 +1533,36 @@ internal fun MeetingDestination(
                             assistantNotesConflict = notesState.conflict,
                             assistantNotesBusy = notesBusy,
                             onAssistantExportSavedNotes = { startAssistantNotesExport() },
+                            todoState = todoState,
+                            agendaState = agendaState,
+                            calendarState = calendarState,
+                            onConfirmProposal = { todoController?.confirmProposal(it) },
+                            onDismissProposal = { todoController?.dismissProposal(it) },
+                            onAddTodo = { text, source -> todoController?.addTodo(text, source) },
+                            onSetTodoStatus = { item, status -> todoController?.setTodoStatus(item.id, status) },
+                            onEditTodoText = { item, text -> todoController?.updateTodoText(item.id, text) },
+                            onSaveTodoReminder = { item, title, notes, due, lead ->
+                                todoController?.saveReminder(item.id, title, notes, due, lead)
+                            },
+                            onUpdateTodoReminder = { item, title, notes, due, lead ->
+                                todoController?.updateReminder(item.id, title, notes, due, lead)
+                            },
+                            onRemoveTodoReminder = { todoController?.removeReminder(it.id) },
+                            onConfirmUnconfirmedReminder = { todoController?.confirmUnconfirmedMissing(it.id) },
+                            onClearTodoMessage = { todoController?.clearError() },
+                            onOpenCalendar = { openCalendarFromMeeting() },
+                            onScheduleAgenda = { title, start, calendarID ->
+                                calendarController?.scheduleAgenda(title, start, calendarID)
+                            },
+                            onResumeAgenda = { calendarController?.resumeAgenda(it) },
+                            onDelayAgenda = { calendarController?.delayAgenda(it) },
+                            onConfirmAgendaNotCreated = { calendarController?.confirmAgendaNotCreated(it) },
+                            onDismissAgendaIssue = { calendarController?.dismissAgendaIssue() },
+                            onCalendarPermissionResult = { write, granted ->
+                                calendarController?.onPermissionResult(write, granted)
+                            },
+                            onRefreshAgenda = { calendarController?.refreshAgenda() },
+                            onOpenNotificationSettings = { calendarController?.openNotificationSettings() },
                             twoPane = true,
                             onBack = { requestNavigation(MeetingLeaveTarget.ClearSelection) },
                             onRefresh = {
@@ -1629,6 +1743,36 @@ internal fun MeetingDestination(
                 assistantNotesConflict = notesState.conflict,
                 assistantNotesBusy = notesBusy,
                 onAssistantExportSavedNotes = { startAssistantNotesExport() },
+                todoState = todoState,
+                agendaState = agendaState,
+                calendarState = calendarState,
+                onConfirmProposal = { todoController?.confirmProposal(it) },
+                onDismissProposal = { todoController?.dismissProposal(it) },
+                onAddTodo = { text, source -> todoController?.addTodo(text, source) },
+                onSetTodoStatus = { item, status -> todoController?.setTodoStatus(item.id, status) },
+                onEditTodoText = { item, text -> todoController?.updateTodoText(item.id, text) },
+                onSaveTodoReminder = { item, title, notes, due, lead ->
+                    todoController?.saveReminder(item.id, title, notes, due, lead)
+                },
+                onUpdateTodoReminder = { item, title, notes, due, lead ->
+                    todoController?.updateReminder(item.id, title, notes, due, lead)
+                },
+                onRemoveTodoReminder = { todoController?.removeReminder(it.id) },
+                onConfirmUnconfirmedReminder = { todoController?.confirmUnconfirmedMissing(it.id) },
+                onClearTodoMessage = { todoController?.clearError() },
+                onOpenCalendar = { openCalendarFromMeeting() },
+                onScheduleAgenda = { title, start, calendarID ->
+                    calendarController?.scheduleAgenda(title, start, calendarID)
+                },
+                onResumeAgenda = { calendarController?.resumeAgenda(it) },
+                onDelayAgenda = { calendarController?.delayAgenda(it) },
+                onConfirmAgendaNotCreated = { calendarController?.confirmAgendaNotCreated(it) },
+                onDismissAgendaIssue = { calendarController?.dismissAgendaIssue() },
+                onCalendarPermissionResult = { write, granted ->
+                    calendarController?.onPermissionResult(write, granted)
+                },
+                onRefreshAgenda = { calendarController?.refreshAgenda() },
+                onOpenNotificationSettings = { calendarController?.openNotificationSettings() },
                 twoPane = false,
                 onBack = { requestNavigation(MeetingLeaveTarget.ClearSelection) },
                 onRefresh = {
@@ -2152,6 +2296,28 @@ private fun MeetingDetailHost(
     assistantNotesConflict: Boolean,
     assistantNotesBusy: Boolean,
     onAssistantExportSavedNotes: () -> Unit,
+    todoState: MeetingTodoState?,
+    agendaState: AssistantAgendaSnapshot,
+    calendarState: com.floe.android.feature.calendar.CalendarScreenState,
+    onConfirmProposal: (String) -> Unit,
+    onDismissProposal: (String) -> Unit,
+    onAddTodo: (String, MeetingTodoSource) -> Unit,
+    onSetTodoStatus: (MeetingTodoItem, MeetingTodoStatus) -> Unit,
+    onEditTodoText: (MeetingTodoItem, String) -> Unit,
+    onSaveTodoReminder: (MeetingTodoItem, String, String, Long?, Int?) -> Unit,
+    onUpdateTodoReminder: (MeetingTodoItem, String, String, Long?, Int?) -> Unit,
+    onRemoveTodoReminder: (MeetingTodoItem) -> Unit,
+    onConfirmUnconfirmedReminder: (MeetingTodoItem) -> Unit,
+    onClearTodoMessage: () -> Unit,
+    onOpenCalendar: () -> Unit,
+    onScheduleAgenda: (String, Long, Long?) -> Unit,
+    onResumeAgenda: (String) -> Unit,
+    onDelayAgenda: (String) -> Unit,
+    onConfirmAgendaNotCreated: (String) -> Unit,
+    onDismissAgendaIssue: () -> Unit,
+    onCalendarPermissionResult: (write: Boolean, granted: Boolean) -> Unit,
+    onRefreshAgenda: () -> Unit,
+    onOpenNotificationSettings: () -> Unit,
     twoPane: Boolean,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
@@ -2169,6 +2335,51 @@ private fun MeetingDetailHost(
     onDelete: () -> Unit,
     onOpenOtherMeeting: (String) -> Unit,
 ) {
+    val playback = rememberMeetingPlayback(
+        manager = manager,
+        meetingId = meetingId,
+        materials = detail?.materials.orEmpty(),
+    )
+    val context = LocalContext.current
+    var pendingCalendarWrite by remember { mutableStateOf(false) }
+    val calendarPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { result ->
+        val write = pendingCalendarWrite
+        val granted = if (write) {
+            result[android.Manifest.permission.READ_CALENDAR] == true &&
+                result[android.Manifest.permission.WRITE_CALENDAR] == true
+        } else {
+            result[android.Manifest.permission.READ_CALENDAR] == true
+        }
+        onCalendarPermissionResult(write, granted)
+    }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        onRefreshAgenda()
+        if (!granted) onOpenNotificationSettings()
+    }
+    val requestCalendarPermission: (Boolean) -> Unit = { write ->
+        pendingCalendarWrite = write
+        val permissions = if (write) {
+            arrayOf(android.Manifest.permission.READ_CALENDAR, android.Manifest.permission.WRITE_CALENDAR)
+        } else {
+            arrayOf(android.Manifest.permission.READ_CALENDAR)
+        }
+        calendarPermissionLauncher.launch(permissions)
+    }
+    val openNotifications: () -> Unit = {
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            onOpenNotificationSettings()
+        }
+    }
+
     Column(Modifier.fillMaxSize().background(Floe.colors.readingSurface)) {
         FloeToolbar(
             title = detail?.title ?: summary?.title ?: stringResource(R.string.meeting_ui_detail_title),
@@ -2287,6 +2498,68 @@ private fun MeetingDetailHost(
                             )
                         }
                     }
+                    todoState?.let { todo ->
+                        item(key = "todos") {
+                            MeetingTodoSection(
+                                meetingId = meetingId,
+                                meetingTitle = detail.title,
+                                state = todo,
+                                materials = detail.materials,
+                                defaultMaterialId = meetingTranscriptionDefaultMaterial(detail, transcriptionMaterialId),
+                                recordingActive = meetingRecordingActive(recorderState.phase) &&
+                                    recorderState.meetingId == meetingId,
+                                currentPlaybackPositionMillis = { playback.currentPositionMillis() },
+                                onConfirmProposal = onConfirmProposal,
+                                onDismissProposal = onDismissProposal,
+                                onAddTodo = onAddTodo,
+                                onSetStatus = onSetTodoStatus,
+                                onEditText = onEditTodoText,
+                                onPlaySource = { materialId, startMillis ->
+                                    playback.playFrom(materialId, startMillis)
+                                },
+                                onSaveReminder = onSaveTodoReminder,
+                                onUpdateReminder = onUpdateTodoReminder,
+                                onRemoveReminder = onRemoveTodoReminder,
+                                onConfirmUnconfirmedMissing = onConfirmUnconfirmedReminder,
+                                onOpenCalendar = onOpenCalendar,
+                                onPickReminderTime = { current, onPicked ->
+                                    pickDateTime(
+                                        context = context,
+                                        currentMillis = current,
+                                        allDay = false,
+                                        zoneId = java.time.ZoneId.systemDefault().id,
+                                        onPicked = onPicked,
+                                    )
+                                },
+                                onOpenNotificationSettings = openNotifications,
+                                onClearMessage = onClearTodoMessage,
+                            )
+                        }
+                    }
+                    item(key = "agenda") {
+                        AssistantAgendaSection(
+                            agenda = agendaState,
+                            calendarState = calendarState,
+                            onRefresh = onRefreshAgenda,
+                            onRequestReadPermission = { requestCalendarPermission(false) },
+                            onRequestWritePermission = { requestCalendarPermission(true) },
+                            onOpenNotificationSettings = openNotifications,
+                            onSchedule = onScheduleAgenda,
+                            onResume = onResumeAgenda,
+                            onDelay = onDelayAgenda,
+                            onConfirmNotCreated = onConfirmAgendaNotCreated,
+                            onDismissIssue = onDismissAgendaIssue,
+                            onPickStartTime = { current, onPicked ->
+                                pickDateTime(
+                                    context = context,
+                                    currentMillis = current,
+                                    allDay = false,
+                                    zoneId = java.time.ZoneId.systemDefault().id,
+                                    onPicked = onPicked,
+                                )
+                            },
+                        )
+                    }
                     item(key = "recording") {
                         MeetingRecordingSection(
                             meetingId = meetingId,
@@ -2314,9 +2587,9 @@ private fun MeetingDetailHost(
                     }
                     item(key = "media") {
                         MeetingMediaSection(
-                            manager = manager,
                             meetingId = meetingId,
                             materials = detail.materials,
+                            playback = playback,
                             importBusy = importBusy,
                             importError = importError,
                             importNotice = importNotice,
@@ -3336,9 +3609,9 @@ private fun MeetingRecordingSection(
 
 @Composable
 private fun MeetingMediaSection(
-    manager: MeetingManager,
     meetingId: String,
     materials: List<MeetingMaterial>,
+    playback: MeetingPlaybackHandle,
     importBusy: Boolean,
     importError: MeetingError?,
     importNotice: String?,
@@ -3350,159 +3623,16 @@ private fun MeetingMediaSection(
         if (uri != null) onImport(uri)
     }
 
-    var playbackMaterialId by rememberSaveable(meetingId) { mutableStateOf<String?>(null) }
-    var resumePosition by rememberSaveable(meetingId) { mutableStateOf(0L) }
-    var playbackRequested by remember(meetingId) { mutableStateOf(false) }
-    var openNonce by remember(meetingId) { mutableStateOf(0) }
-    var playbackSession by remember(meetingId) { mutableStateOf<MeetingPlaybackSession?>(null) }
-    var playbackState by remember(meetingId) { mutableStateOf<MeetingPlayerState?>(null) }
-    var playbackError by remember(meetingId) { mutableStateOf<MeetingError?>(null) }
-    var playbackLoading by remember(meetingId) { mutableStateOf(false) }
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val latestPlaybackState by rememberUpdatedState(playbackState)
-    val latestPlaybackSession by rememberUpdatedState(playbackSession)
-
-    LaunchedEffect(playbackMaterialId, openNonce, meetingId) {
-        val requestedId = playbackMaterialId ?: return@LaunchedEffect
-        val material = materials.firstOrNull { it.id == requestedId }
-        if (material == null || !material.isPlayable) {
-            playbackMaterialId = null
-            return@LaunchedEffect
-        }
-        playbackLoading = true
-        playbackError = null
-        try {
-            val player = manager.playerFor(meetingId, requestedId)
-            if (playbackMaterialId != requestedId) {
-                player.release()
-                return@LaunchedEffect
-            }
-            if (resumePosition > 0L) player.seekTo(resumePosition)
-            playbackSession = MeetingPlaybackSession(requestedId, player)
-            if (playbackRequested) {
-                playbackRequested = false
-                player.play()
-            }
-        } catch (error: MeetingException) {
-            if (playbackMaterialId == requestedId) {
-                playbackError = error.error
-                playbackSession = null
-            }
-        } catch (error: CancellationException) {
-            throw error
-        } finally {
-            playbackLoading = false
-        }
-    }
-
-    LaunchedEffect(playbackSession) {
-        val session = playbackSession ?: return@LaunchedEffect
-        session.player.state.collect { state ->
-            if (playbackSession?.materialId != session.materialId) return@collect
-            playbackState = state
-            if (state.status == MeetingPlayerStatus.PLAYING ||
-                state.status == MeetingPlayerStatus.PAUSED
-            ) {
-                resumePosition = state.positionMillis
-            }
-            if (state.status == MeetingPlayerStatus.ERROR) {
-                playbackError = state.error ?: MeetingError(
-                    code = MeetingErrorCode.PLAYBACK_FAILED,
-                    message = "Playback failed.",
-                    retryable = false,
-                )
-            }
-        }
-    }
-
-    DisposableEffect(playbackSession) {
-        val session = playbackSession
-        onDispose {
-            latestPlaybackState?.let { state ->
-                if (state.status == MeetingPlayerStatus.PLAYING ||
-                    state.status == MeetingPlayerStatus.PAUSED
-                ) {
-                    resumePosition = state.positionMillis
-                }
-            }
-            session?.player?.release()
-        }
-    }
-
-    fun closePlayback() {
-        playbackSession?.player?.release()
-        playbackSession = null
-        playbackState = null
-        playbackError = null
-        playbackLoading = false
-        playbackRequested = false
-        playbackMaterialId = null
-        resumePosition = 0L
-    }
-
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
-                latestPlaybackState?.let { state ->
-                    if (state.status == MeetingPlayerStatus.PLAYING ||
-                        state.status == MeetingPlayerStatus.PAUSED
-                    ) {
-                        resumePosition = state.positionMillis
-                    }
-                }
-                latestPlaybackSession?.player?.pause()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    LaunchedEffect(materials) {
-        val selected = playbackMaterialId ?: return@LaunchedEffect
-        if (materials.none { it.id == selected }) {
-            closePlayback()
-        }
-    }
-
-    fun togglePlayback(material: MeetingMaterial) {
-        if (!material.isPlayable || playbackLoading) return
-        val session = playbackSession
-        if (playbackMaterialId == material.id && session != null) {
-            when (playbackState?.status) {
-                MeetingPlayerStatus.PLAYING -> {
-                    resumePosition = playbackState?.positionMillis ?: resumePosition
-                    session.player.pause()
-                }
-                MeetingPlayerStatus.PAUSED -> session.player.play()
-                MeetingPlayerStatus.ENDED -> {
-                    session.player.seekTo(0L)
-                    session.player.play()
-                }
-                MeetingPlayerStatus.ERROR -> {
-                    closePlayback()
-                    playbackMaterialId = material.id
-                    playbackRequested = true
-                    openNonce += 1
-                }
-                MeetingPlayerStatus.PREPARING -> Unit
-                else -> session.player.play()
-            }
-        } else {
-            resumePosition = playbackState?.positionMillis ?: resumePosition
-            session?.player?.release()
-            playbackSession = null
-            playbackState = null
-            playbackError = null
-            playbackMaterialId = material.id
-            resumePosition = 0L
-            playbackRequested = true
-            openNonce += 1
-        }
-    }
+    val playbackMaterialId = playback.materialId
+    val playbackLoading = playback.loading
+    val playbackState = playback.playerState
+    val playbackError = playback.error
+    val togglePlayback: (MeetingMaterial) -> Unit = { playback.toggle(it) }
+    val closePlayback: () -> Unit = { playback.close() }
 
     val currentMaterial = materials.firstOrNull { it.id == playbackMaterialId }
     val playbackVisible = currentMaterial != null &&
-        (playbackSession != null || playbackLoading || playbackError != null)
+        (playback.session != null || playbackLoading || playbackError != null)
 
     FloeSettingsSectionCard(title = stringResource(R.string.meeting_ui_media_section)) {
         Column(
@@ -5153,6 +5283,218 @@ private sealed interface MeetingLeaveTarget {
     data object Page : MeetingLeaveTarget
     data object ClearSelection : MeetingLeaveTarget
     data class Select(val id: String) : MeetingLeaveTarget
+}
+
+/**
+ * Page-scoped playback owner shared by [MeetingMediaSection] and
+ * [MeetingTodoSection]. Hoisting it into [MeetingDetailHost] lets a to-do's
+ * source anchor open/seek/play the exact recording even when the media card
+ * is scrolled off-screen, while keeping the original page-lifetime release,
+ * background pause and rotation position restore.
+ */
+@androidx.compose.runtime.Stable
+private class MeetingPlaybackHandle(
+    initialMaterialId: String?,
+    initialResumePosition: Long,
+) {
+    var materialId by mutableStateOf(initialMaterialId)
+    var resumePosition by mutableStateOf(initialResumePosition)
+    var playRequested by mutableStateOf(false)
+    var openNonce by mutableStateOf(0)
+    var session by mutableStateOf<MeetingPlaybackSession?>(null)
+    var playerState by mutableStateOf<MeetingPlayerState?>(null)
+    var error by mutableStateOf<MeetingError?>(null)
+    var loading by mutableStateOf(false)
+
+    fun currentPositionMillis(): Long? {
+        val state = playerState
+        return when {
+            state != null && (state.status == MeetingPlayerStatus.PLAYING ||
+                state.status == MeetingPlayerStatus.PAUSED) -> state.positionMillis
+            materialId != null -> resumePosition
+            else -> null
+        }
+    }
+
+    fun playFrom(materialId: String, startMillis: Long) {
+        if (loading) return
+        val target = startMillis.coerceAtLeast(0L)
+        val active = session
+        if (this.materialId == materialId && active != null) {
+            resumePosition = target
+            active.player.seekTo(target)
+            active.player.play()
+        } else {
+            session?.player?.release()
+            session = null
+            playerState = null
+            error = null
+            resumePosition = target
+            this.materialId = materialId
+            playRequested = true
+            openNonce += 1
+        }
+    }
+
+    fun toggle(material: MeetingMaterial) {
+        if (!material.isPlayable || loading) return
+        val active = session
+        if (materialId == material.id && active != null) {
+            when (playerState?.status) {
+                MeetingPlayerStatus.PLAYING -> {
+                    resumePosition = playerState?.positionMillis ?: resumePosition
+                    active.player.pause()
+                }
+                MeetingPlayerStatus.PAUSED -> active.player.play()
+                MeetingPlayerStatus.ENDED -> {
+                    active.player.seekTo(0L)
+                    active.player.play()
+                }
+                MeetingPlayerStatus.ERROR -> {
+                    close()
+                    materialId = material.id
+                    playRequested = true
+                    openNonce += 1
+                }
+                MeetingPlayerStatus.PREPARING -> Unit
+                else -> active.player.play()
+            }
+        } else {
+            val previousPosition = playerState?.positionMillis ?: resumePosition
+            active?.player?.release()
+            session = null
+            playerState = null
+            error = null
+            materialId = material.id
+            resumePosition = if (materialId == material.id && previousPosition > 0L) previousPosition else 0L
+            playRequested = true
+            openNonce += 1
+        }
+    }
+
+    fun close() {
+        session?.player?.release()
+        session = null
+        playerState = null
+        error = null
+        loading = false
+        playRequested = false
+        materialId = null
+        resumePosition = 0L
+    }
+}
+
+@Composable
+private fun rememberMeetingPlayback(
+    manager: MeetingManager,
+    meetingId: String,
+    materials: List<MeetingMaterial>,
+): MeetingPlaybackHandle {
+    var savedMaterialId by rememberSaveable(meetingId) { mutableStateOf<String?>(null) }
+    var savedResumePosition by rememberSaveable(meetingId) { mutableStateOf(0L) }
+    val handle = remember(meetingId) {
+        MeetingPlaybackHandle(savedMaterialId, savedResumePosition)
+    }
+    androidx.compose.runtime.SideEffect {
+        savedMaterialId = handle.materialId
+        savedResumePosition = handle.resumePosition
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val latestMaterials by rememberUpdatedState(materials)
+    val latestManager by rememberUpdatedState(manager)
+
+    LaunchedEffect(handle.materialId, handle.openNonce, meetingId) {
+        val requestedId = handle.materialId ?: return@LaunchedEffect
+        val material = latestMaterials.firstOrNull { it.id == requestedId }
+        if (material == null || !material.isPlayable) {
+            handle.materialId = null
+            return@LaunchedEffect
+        }
+        handle.loading = true
+        handle.error = null
+        try {
+            val player = latestManager.playerFor(meetingId, requestedId)
+            if (handle.materialId != requestedId) {
+                player.release()
+                return@LaunchedEffect
+            }
+            if (handle.resumePosition > 0L) player.seekTo(handle.resumePosition)
+            handle.session = MeetingPlaybackSession(requestedId, player)
+            if (handle.playRequested) {
+                handle.playRequested = false
+                player.play()
+            }
+        } catch (error: MeetingException) {
+            if (handle.materialId == requestedId) {
+                handle.error = error.error
+                handle.session = null
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } finally {
+            handle.loading = false
+        }
+    }
+
+    LaunchedEffect(handle.session) {
+        val active = handle.session ?: return@LaunchedEffect
+        active.player.state.collect { state ->
+            if (handle.session?.materialId != active.materialId) return@collect
+            handle.playerState = state
+            if (state.status == MeetingPlayerStatus.PLAYING ||
+                state.status == MeetingPlayerStatus.PAUSED
+            ) {
+                handle.resumePosition = state.positionMillis
+            }
+            if (state.status == MeetingPlayerStatus.ERROR) {
+                handle.error = state.error ?: MeetingError(
+                    code = MeetingErrorCode.PLAYBACK_FAILED,
+                    message = "Playback failed.",
+                    retryable = false,
+                )
+            }
+        }
+    }
+
+    DisposableEffect(handle.session) {
+        val active = handle.session
+        onDispose {
+            handle.playerState?.let { state ->
+                if (state.status == MeetingPlayerStatus.PLAYING ||
+                    state.status == MeetingPlayerStatus.PAUSED
+                ) {
+                    handle.resumePosition = state.positionMillis
+                }
+            }
+            active?.player?.release()
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                handle.playerState?.let { state ->
+                    if (state.status == MeetingPlayerStatus.PLAYING ||
+                        state.status == MeetingPlayerStatus.PAUSED
+                    ) {
+                        handle.resumePosition = state.positionMillis
+                    }
+                }
+                handle.session?.player?.pause()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(materials) {
+        val selected = handle.materialId ?: return@LaunchedEffect
+        if (materials.none { it.id == selected }) {
+            handle.close()
+        }
+    }
+
+    return handle
 }
 
 private class MeetingPlaybackSession(

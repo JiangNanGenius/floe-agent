@@ -45,5 +45,6 @@ fun FloeApp() {
                 store.mode = next
             },
         )
+        FollowUpNotificationPage()
     }
 }

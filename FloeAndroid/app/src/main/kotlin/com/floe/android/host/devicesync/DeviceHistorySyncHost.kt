@@ -15,6 +15,20 @@ import com.floe.android.core.devicelink.DeviceHistorySync
 import com.floe.android.core.devicelink.DeviceHistorySyncError
 import com.floe.android.core.devicelink.DeviceHistorySyncException
 import com.floe.android.core.devicelink.DeviceLinkAddressRecovery
+import com.floe.android.core.devicelink.DeviceRemoteApproval
+import com.floe.android.core.devicelink.DeviceRemoteApprovalDecision
+import com.floe.android.core.devicelink.DeviceRemoteApprovalReceipt
+import com.floe.android.core.devicelink.DeviceRemoteControlClient
+import com.floe.android.core.devicelink.DeviceRemoteControlRequest
+import com.floe.android.core.devicelink.DeviceRemoteControlResponse
+import com.floe.android.core.devicelink.DeviceRemoteQuestion
+import com.floe.android.core.devicelink.DeviceRemoteQuestionAnswer
+import com.floe.android.core.devicelink.DeviceRemoteQuestionItem
+import com.floe.android.core.devicelink.DeviceRemoteQuestionReceipt
+import com.floe.android.core.devicelink.DeviceRemoteSteerReceipt
+import com.floe.android.core.devicelink.DeviceRemoteStopReceipt
+import com.floe.android.core.devicelink.DeviceRemoteTaskDetail
+import com.floe.android.core.devicelink.DeviceRemoteTaskPage
 import com.floe.android.core.devicelink.DeviceWorkspaceConvergence
 import com.floe.android.core.devicelink.DeviceWorkspaceReceipt
 import com.floe.android.core.devicelink.FloeDeviceLink
@@ -23,6 +37,9 @@ import com.floe.android.core.devicelink.FloeDeviceLinkException
 import com.floe.android.core.devicelink.FloeDeviceLinkIdentity
 import com.floe.android.core.devicelink.FloeDeviceLinkRelay
 import com.floe.android.credentials.AndroidKeystoreCredentialStore
+import com.floe.android.host.paireddraft.FilePairedDraftStore
+import com.floe.android.host.paireddraft.PairedDraftGateway
+import com.floe.android.host.paireddraft.PairedDraftStore
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -175,9 +192,12 @@ internal class DeviceHistorySyncHost(
     private val local: DeviceHistoryLocalStore,
     editors: () -> com.floe.android.host.G04WorkspaceEditorController?,
     private val onImport: (Long, UUID) -> Unit,
-) {
+) : DeviceRemoteTaskGateway, PairedDraftGateway {
     private val context = context.applicationContext
     private val settings = DeviceHistoryPreferenceStore(this.context)
+    private val draftJournal: PairedDraftStore by lazy {
+        FilePairedDraftStore(java.io.File(this.context.noBackupFilesDir, "paired-drafts"))
+    }
     private val workspaces = AndroidDeviceWorkspaceStore(this.context, editors)
     private val keys = AndroidKeystoreCredentialStore(this.context, "device-history")
     private val bridge = AndroidHostBridgeClient()
@@ -210,6 +230,18 @@ internal class DeviceHistorySyncHost(
     private var receiveTracker: DeviceHistoryReceiveTracker? = null
     /** Closed on every stop; one attachment ticket cache per serving build. */
     private var attachmentSession: AttachmentTicketSession? = null
+
+    private data class RemoteClientEntry(
+        val epoch: Long,
+        val generation: Long,
+        val address: FloeDeviceLinkAddress,
+        val token: Long,
+        val client: DeviceRemoteControlClient,
+    )
+    /** Per-peer live remote-control clients, fenced by store epoch, endpoint generation and token. */
+    private val remoteClientLock = Any()
+    private val remoteClients = HashMap<String, RemoteClientEntry>()
+    private var remoteClientTokenCounter = 0L
 
     /**
      * Proactively dials paired peers (v1 `offers` only) after restart or a
@@ -393,6 +425,8 @@ internal class DeviceHistorySyncHost(
         val label = name.trim().take(100)
         val id = ticket.address.endpointId
         require(label.isNotEmpty() && id != current.link.address().endpointId)
+        // Re-pairing revokes the previous remote-control session immediately.
+        closeRemoteClient(id)
         val saved = previous.peers.firstOrNull { it.id == id }
         replacePeers(previous, previous.peers.filterNot { it.id == id } +
             DeviceHistoryPeer(
@@ -404,6 +438,7 @@ internal class DeviceHistorySyncHost(
 
     fun remove(peerId: String) = run {
         peerRecovery.cancelPeer(peerId)
+        closeRemoteClient(peerId)
         val previous = requirePreferences()
         replacePeers(previous, previous.peers.filterNot { it.id == peerId })
         workspaces.forget(peerId)
@@ -852,6 +887,12 @@ internal class DeviceHistorySyncHost(
 
     private suspend fun replacePeers(previous: DeviceHistoryPreferences, peers: List<DeviceHistoryPeer>) {
         val next = previous.copy(peers = peers)
+        // Unpaired or re-addressed peers must never reuse an older live session.
+        val nextById = peers.associateBy { it.id }
+        for (old in previous.peers) {
+            val updated = nextById[old.id]
+            if (updated == null || updated.address != old.address) closeRemoteClient(old.id)
+        }
         save(next)
         val current = active ?: return
         try {
@@ -904,6 +945,185 @@ internal class DeviceHistorySyncHost(
         }
     }
 
+    // MARK: - Remote task control & project drafts (independent of history shares)
+
+    override fun isPaired(peerId: String): Boolean {
+        val current = active ?: return false
+        if (requestedEpoch.get() != current.epoch) return false
+        val config = preferences ?: return false
+        return config.enabled && config.peers.any { it.id == peerId }
+    }
+
+    private fun remoteControlClient(peerId: String): DeviceRemoteControlClient {
+        val current = requireActive()
+        val peer = requiredPeer(peerId)
+        synchronized(remoteClientLock) {
+            val existing = remoteClients[peerId]
+            if (existing != null && existing.epoch == current.epoch &&
+                existing.generation == current.generation && existing.address == peer.address
+            ) {
+                return existing.client
+            }
+            remoteClients.remove(peerId)?.let { runCatching { it.client.close() } }
+            val token = ++remoteClientTokenCounter
+            val client = DeviceRemoteControlClient(
+                sync = current.sync,
+                peer = peer.address,
+                isStillPaired = { isRemoteSessionValid(peerId, current, token) },
+            )
+            remoteClients[peerId] = RemoteClientEntry(
+                epoch = current.epoch,
+                generation = current.generation,
+                address = peer.address,
+                token = token,
+                client = client,
+            )
+            return client
+        }
+    }
+
+    private fun isRemoteSessionValid(peerId: String, expected: Active, token: Long): Boolean {
+        val live = active ?: return false
+        if (live !== expected || live.generation != expected.generation ||
+            requestedEpoch.get() != expected.epoch
+        ) {
+            return false
+        }
+        val config = preferences ?: return false
+        if (!config.enabled || config.peers.none { it.id == peerId }) return false
+        return synchronized(remoteClientLock) {
+            val entry = remoteClients[peerId]
+            entry != null && entry.token == token &&
+                entry.epoch == expected.epoch && entry.generation == expected.generation
+        }
+    }
+
+    private fun closeRemoteClient(peerId: String) {
+        val removed = synchronized(remoteClientLock) { remoteClients.remove(peerId) }
+        removed?.let { runCatching { it.client.close() } }
+    }
+
+    private fun closeAllRemoteClients() {
+        val removed = synchronized(remoteClientLock) {
+            val values = remoteClients.values.toList()
+            remoteClients.clear()
+            values
+        }
+        removed.forEach { runCatching { it.client.close() } }
+    }
+
+    override suspend fun remoteTaskPage(peerId: String, offset: Int): DeviceRemoteTaskPage {
+        val client = remoteControlClient(peerId)
+        return withInteractivePeer(peerId) { client.listTaskPage(offset) }
+    }
+
+    override suspend fun remoteTaskDetail(peerId: String, taskId: UUID): DeviceRemoteTaskDetail {
+        val client = remoteControlClient(peerId)
+        return withInteractivePeer(peerId) { client.taskDetail(taskId) }
+    }
+
+    override suspend fun resolveRemoteApproval(
+        peerId: String,
+        approval: DeviceRemoteApproval,
+        decision: DeviceRemoteApprovalDecision,
+    ): DeviceRemoteApprovalReceipt {
+        val validated = decision.validated(approval)
+        val client = remoteControlClient(peerId)
+        val response = withInteractivePeer(peerId) {
+            client.perform(
+                DeviceRemoteControlRequest.ResolveApproval(
+                    operationID = UUID.randomUUID(),
+                    conversationID = approval.conversationID,
+                    runID = approval.runID,
+                    callID = approval.callID,
+                    decision = validated,
+                ),
+            )
+        }
+        return (response as? DeviceRemoteControlResponse.Approval)?.approval
+            ?: throw DeviceHistorySyncException(DeviceHistorySyncError.INVALID_RESPONSE)
+    }
+
+    override suspend fun answerRemoteQuestion(
+        peerId: String,
+        question: DeviceRemoteQuestion,
+        item: DeviceRemoteQuestionItem,
+        answer: DeviceRemoteQuestionAnswer,
+    ): DeviceRemoteQuestionReceipt {
+        val validated = item.validated(answer)
+        val client = remoteControlClient(peerId)
+        val response = withInteractivePeer(peerId) {
+            client.perform(
+                DeviceRemoteControlRequest.AnswerQuestion(
+                    operationID = UUID.randomUUID(),
+                    target = question.target(item),
+                    answer = validated,
+                ),
+            )
+        }
+        return (response as? DeviceRemoteControlResponse.Question)?.question
+            ?: throw DeviceHistorySyncException(DeviceHistorySyncError.INVALID_RESPONSE)
+    }
+
+    override suspend fun cancelRemoteQuestion(peerId: String, question: DeviceRemoteQuestion): DeviceRemoteQuestionReceipt {
+        val client = remoteControlClient(peerId)
+        val response = withInteractivePeer(peerId) {
+            client.perform(
+                DeviceRemoteControlRequest.CancelQuestion(
+                    operationID = UUID.randomUUID(),
+                    conversationID = question.conversationID,
+                    runID = question.runID,
+                    requestID = question.requestID,
+                ),
+            )
+        }
+        return (response as? DeviceRemoteControlResponse.Question)?.question
+            ?: throw DeviceHistorySyncException(DeviceHistorySyncError.INVALID_RESPONSE)
+    }
+
+    override suspend fun steerRemoteTask(peerId: String, taskId: UUID, runID: UUID, text: String): DeviceRemoteSteerReceipt {
+        val client = remoteControlClient(peerId)
+        val response = withInteractivePeer(peerId) {
+            client.perform(DeviceRemoteControlRequest.Steer(UUID.randomUUID(), taskId, runID, text))
+        }
+        return (response as? DeviceRemoteControlResponse.Steer)?.steer
+            ?: throw DeviceHistorySyncException(DeviceHistorySyncError.INVALID_RESPONSE)
+    }
+
+    override suspend fun stopRemoteTask(peerId: String, taskId: UUID, runID: UUID): DeviceRemoteStopReceipt {
+        val client = remoteControlClient(peerId)
+        val response = withInteractivePeer(peerId) {
+            client.perform(DeviceRemoteControlRequest.Stop(UUID.randomUUID(), taskId, runID))
+        }
+        return (response as? DeviceRemoteControlResponse.Stop)?.stop
+            ?: throw DeviceHistorySyncException(DeviceHistorySyncError.INVALID_RESPONSE)
+    }
+
+    /** Pairing-scoped durable journal for quote-draft handoffs and revocations. */
+    fun pairedDraftStore(): PairedDraftStore = draftJournal
+
+    /**
+     * Wire entry for the follow-up project-draft package: sends one opaque
+     * `projectDraft` payload to [peerId] over the authenticated Iroh link and
+     * returns the verified reply bytes. Never retried automatically; disabled
+     * sync, an unpaired peer or a stopped endpoint fail with typed wire errors.
+     */
+    override suspend fun requestProjectDraft(peerId: String, payload: ByteArray): ByteArray {
+        if (payload.size > DeviceHistorySync.MAXIMUM_PROJECT_DRAFT_REQUEST_BYTES) {
+            throw DeviceHistorySyncException(DeviceHistorySyncError.NOT_SHARED)
+        }
+        if (!isPaired(peerId)) throw DeviceHistorySyncException(DeviceHistorySyncError.NOT_SHARED)
+        val current = active ?: throw DeviceHistorySyncException(DeviceHistorySyncError.DISCONNECTED)
+        ensureEpoch(current.epoch)
+        val peer = requiredPeer(peerId)
+        val bytes = withInteractivePeer(peerId) {
+            current.sync.requestProjectDraft(peer.address, payload)
+        }
+        ensureEpoch(current.epoch)
+        if (!isPaired(peerId)) throw DeviceHistorySyncException(DeviceHistorySyncError.NOT_SHARED)
+        return bytes
+    }
+
     private fun requireActive(): Active = checkNotNull(active).also { ensureEpoch(it.epoch) }
 
     private fun ensureEpoch(epoch: Long) {
@@ -915,6 +1135,7 @@ internal class DeviceHistorySyncHost(
         directPathJob = null
         peerRecovery.stop()
         unregisterNetworkCallback()
+        closeAllRemoteClients()
         val previous = active
         active = null
         generation += 1

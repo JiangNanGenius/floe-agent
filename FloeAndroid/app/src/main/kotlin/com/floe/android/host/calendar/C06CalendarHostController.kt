@@ -37,6 +37,7 @@ import com.floe.android.feature.calendar.CalendarRowUi
 import com.floe.android.feature.calendar.CalendarScreenState
 import com.floe.android.feature.calendar.TodoDraftUi
 import com.floe.android.feature.calendar.TodoRowUi
+import java.io.File
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -65,13 +66,25 @@ internal class C06CalendarHostController(
     private val backend: CalendarProviderBackend = AndroidCalendarProvider(context.applicationContext),
     private val client: C06CalendarClient = C06CalendarClient(),
     private val scheduler: TodoReminderScheduler = TodoReminderScheduler(context.applicationContext),
+    private val clock: () -> Long = System::currentTimeMillis,
 ) : TodoReminderTransport, TodoReminderPlatform {
     private val appContext = context.applicationContext
     private val ownerToken = UUID.randomUUID().toString()
     private val lane = CalendarProviderLane(scope, backend, this, ioDispatcher = ioDispatcher)
     private val preferences = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val agendaPlanner = AssistantAgendaPlanner(
+        backend = backend,
+        client = client,
+        reminders = this,
+        notificationsUsable = { scheduler.notificationsUsable() },
+        owner = { owner() },
+        store = FileAssistantAgendaStore(File(appContext.filesDir, AGENDA_DIR), clock),
+        clock = clock,
+    )
     private val _state = MutableStateFlow(CalendarScreenState(rangeStartMillis = todayStart(), rangeEndMillis = todayStart() + DAY))
     val state: StateFlow<CalendarScreenState> = _state.asStateFlow()
+    private val _agendaState = MutableStateFlow(AssistantAgendaSnapshot())
+    val agendaState: StateFlow<AssistantAgendaSnapshot> = _agendaState.asStateFlow()
     private val _permissionRequests = MutableStateFlow<CalendarPermissionRequest?>(null)
     val permissionRequests: StateFlow<CalendarPermissionRequest?> = _permissionRequests.asStateFlow()
 
@@ -116,6 +129,7 @@ internal class C06CalendarHostController(
                 onOwnedStoreReady()
             }
             rearmTodosInternal()
+            withContext(ioDispatcher) { refreshAgendaInternal() }
         }
     }
 
@@ -135,6 +149,7 @@ internal class C06CalendarHostController(
             rangeStartMillis = todayStart(),
             rangeEndMillis = todayStart() + DAY,
         )
+        _agendaState.value = AssistantAgendaSnapshot()
     }
 
     // MARK: Refresh
@@ -193,6 +208,7 @@ internal class C06CalendarHostController(
                 // Todos are independent App-local data: a calendar permission
                 // denial or absent provider never hides or disables them.
                 loadTodosInternal(reset = true)
+                refreshAgendaInternal()
             } catch (failure: CalendarProviderFailure) {
                 _state.update {
                     it.copy(
@@ -254,6 +270,7 @@ internal class C06CalendarHostController(
                     if (!granted) {
                         _state.update { it.copy(calendarError = if (write) "writePermissionDenied" else "permissionDenied") }
                     }
+                    refreshAgendaInternal()
                 } catch (failure: CalendarProviderFailure) {
                     _state.update { it.copy(calendarError = failure.wireCode()) }
                 }
@@ -874,6 +891,74 @@ internal class C06CalendarHostController(
         return true
     }
 
+    // MARK: Agenda pairs (event + App reminder)
+
+    fun refreshAgenda() {
+        scope.launch { withContext(ioDispatcher) { refreshAgendaInternal() } }
+    }
+
+    private suspend fun refreshAgendaInternal() {
+        val snapshot = agendaPlanner.refresh(ZoneId.systemDefault().id)
+        _agendaState.value = snapshot
+    }
+
+    fun scheduleAgenda(title: String, startMillis: Long, calendarID: Long? = null) {
+        if (_agendaState.value.busy) return
+        scope.launch {
+            _agendaState.update { it.copy(busy = true, issue = null) }
+            val snapshot = withContext(ioDispatcher) {
+                agendaPlanner.newAppointment(title, startMillis, calendarID, ZoneId.systemDefault().id)
+            }
+            _agendaState.value = snapshot
+            if (snapshot.issue == AssistantAgendaErrorCode.PERMISSION_DENIED ||
+                snapshot.issue == AssistantAgendaErrorCode.WRITE_PERMISSION_DENIED
+            ) {
+                loadNotificationState()
+            }
+        }
+    }
+
+    fun resumeAgenda(planID: String) {
+        if (_agendaState.value.busy) return
+        scope.launch {
+            _agendaState.update { it.copy(busy = true, issue = null) }
+            _agendaState.value = withContext(ioDispatcher) {
+                agendaPlanner.resume(planID, ZoneId.systemDefault().id)
+            }
+        }
+    }
+
+    fun delayAgenda(planID: String) {
+        if (_agendaState.value.busy) return
+        scope.launch {
+            _agendaState.update { it.copy(busy = true, issue = null) }
+            _agendaState.value = withContext(ioDispatcher) {
+                agendaPlanner.delay(planID, ZoneId.systemDefault().id)
+            }
+        }
+    }
+
+    fun confirmAgendaNotCreated(planID: String) {
+        if (_agendaState.value.busy) return
+        scope.launch {
+            _agendaState.update { it.copy(busy = true, issue = null) }
+            _agendaState.value = withContext(ioDispatcher) {
+                agendaPlanner.confirmNotCreated(planID, ZoneId.systemDefault().id)
+            }
+        }
+    }
+
+    fun dismissAgendaIssue() {
+        _agendaState.update { it.copy(issue = null) }
+    }
+
+    /** Shared trusted C06 seams for the meeting follow-up controller. */
+    internal fun ownerRef(): C06CalendarOwnerRef? = owner()
+
+    internal fun todoClient(): C06CalendarClient = client
+
+    internal fun reminderTransport(): TodoReminderTransport = this
+
     // MARK: Route
 
     fun openTodoFromRoute(todoID: String) {
@@ -1068,6 +1153,7 @@ internal class C06CalendarHostController(
         const val KEY_SELECTED_CALENDAR = "selectedCalendarID"
         const val REQUESTED_READ = "requestedRead"
         const val REQUESTED_WRITE = "requestedWrite"
+        const val AGENDA_DIR = "floe-agenda"
         const val PAGE = 100
         const val DAY = 86_400_000L
     }

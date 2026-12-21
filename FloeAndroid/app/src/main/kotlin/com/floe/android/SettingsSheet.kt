@@ -791,6 +791,7 @@ private fun SettingsSectionContent(
 ) {
     when (section) {
         FloeSettingsSection.GENERAL -> {
+            if (runtimeHost != null) ProjectFollowUpEntry()
             GeneralSettingsPage(themeMode, onThemeModeChange, onOpenSetupGuide)
             C03VoiceSettingsLinks(
                 runtimeHost?.voiceOrNull(), onOpenVoice,

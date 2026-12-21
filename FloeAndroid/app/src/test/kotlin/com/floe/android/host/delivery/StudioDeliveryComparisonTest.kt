@@ -171,6 +171,8 @@ class StudioDeliveryComparisonTest {
         }
         val manifest = StudioDeliveryTestFixtures.buildManifest("Part", project, rev, false, files, pdf, findings = findings)
         val zip = StudioDeliveryTestFixtures.buildDeliveryZip(File(root, "pkg-$seed.zip"), manifest, pdf, files)
+        val storeRevision = if (seed == "v1") 1 else 2
+        val printRevision = if (seed == "v1") 1L else 2L
         val floework = StudioDeliveryTestFixtures.buildFloework(
             File(root, "Source-$seed.floework"),
             sourceId = project,
@@ -178,9 +180,15 @@ class StudioDeliveryComparisonTest {
             kind = "cad3D",
             entries = mapOf(
                 "Document.floecad/document.json" to cad,
+                "Document.floecad/manifest.json" to StudioDeliveryTestFixtures.cadManifestJson(
+                    cad,
+                    mapOf("blobs/body.mesh" to StudioDeliveryTestFixtures.cadMeshBytes(if (seed == "v1") 8.0 else 14.0), "blobs/mat.bin" to blob),
+                    storeRevision,
+                ),
+                "Document.floecad/blobs/body.mesh" to StudioDeliveryTestFixtures.cadMeshBytes(if (seed == "v1") 8.0 else 14.0),
                 "Document.floecad/blobs/mat.bin" to blob,
                 "Manufacturing/draft.json" to cam,
-                "Printing/print.json" to print,
+                "Printing/print.json" to StudioDeliveryTestFixtures.printJson(if (seed == "v1") 0.2 else 0.12, project, printRevision),
             ),
         )
         val folder = StudioDeliveryTestFixtures.buildIpadBatchFolder(
@@ -218,7 +226,11 @@ class StudioDeliveryComparisonTest {
         val manifest = StudioDeliveryTestFixtures.buildManifest("PCB", project, rev, false, files, pdf)
         val zip = StudioDeliveryTestFixtures.buildDeliveryZip(File(root, "$seed.zip"), manifest, pdf, files)
         val floeeda = File(root, "Source-$seed.floeeda").apply {
-            writeBytes(StudioDeliveryTestFixtures.buildEdaEnvelope(project, "Board", 1, resistor, vias))
+            writeBytes(
+                StudioDeliveryTestFixtures.buildEdaEnvelope(
+                    project, "Board", if (seed == "eda-v1") 1L else 2L, resistor, vias,
+                ),
+            )
         }
         val folder = StudioDeliveryTestFixtures.buildIpadBatchFolder(
             folder = File(root, "inbox-$seed/$project/${java.util.UUID.randomUUID()}"),

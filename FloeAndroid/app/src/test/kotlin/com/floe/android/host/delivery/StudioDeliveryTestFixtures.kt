@@ -9,6 +9,7 @@ import java.util.zip.DeflaterOutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -45,7 +46,6 @@ internal object StudioDeliveryTestFixtures {
                 "${prefix}Gerber-manifest.json" to """{"output":"gerber"}""".toByteArray(),
                 "${prefix}BOM.csv" to "\"Reference\",\"Value\"\n\"R1\",\"10k $marker\"\n".toByteArray(),
                 "${prefix}Positions.csv" to "\"Reference\",\"X_mm\"\n\"R1\",\"5.0\"\n".toByteArray(),
-                "${prefix}PCBProduction.json" to """{"variant":"Default"}""".toByteArray(),
             )
             StudioDeliveryArea.UNKNOWN -> error("no sample for UNKNOWN")
         }
@@ -283,12 +283,15 @@ internal object StudioDeliveryTestFixtures {
         return target
     }
 
+    fun cadMeshBytes(distance: Double): ByteArray = "mesh-for-distance-$distance".toByteArray()
+
     fun cadDocumentJson(distance: Double, wall: Double?): ByteArray {
         val variables = if (wall == null) {
             "[]"
         } else {
             """[{"variableID":"11111111-1111-1111-1111-111111111111","orderIndex":0,"name":"wall","expression":"$wall","value":$wall}]"""
         }
+        val meshSha = sha(cadMeshBytes(distance))
         return """
             {
               "variables": $variables,
@@ -297,11 +300,27 @@ internal object StudioDeliveryTestFixtures {
                  "kind":{"extrude":{"kind":"extrude","distance":$distance,"symmetric":false}}}
               ],
               "bodies": [
-                {"bodyID":"33333333-3333-3333-3333-333333333333","name":"Body","isHidden":false,"meshSHA256":"abc","brepSHA256":"def"}
+                {"bodyID":"33333333-3333-3333-3333-333333333333","name":"Body","isHidden":false,
+                 "meshBlob":"blobs/body.mesh","meshSHA256":"$meshSha"}
               ],
-              "sketches": [], "planes": [], "axes": []
+              "sketches": [], "planes": [], "axes": [], "images": [], "symbols": []
             }
         """.trimIndent().toByteArray()
+    }
+
+    /** Complete verified `Document.floecad/` entries for a `.floework` fixture. */
+    fun cadPackageEntries(
+        distance: Double,
+        wall: Double?,
+        storeRevision: Int = 1,
+        extraBlobs: Map<String, ByteArray> = emptyMap(),
+    ): Map<String, ByteArray> {
+        val doc = cadDocumentJson(distance, wall)
+        val blobs = mapOf("blobs/body.mesh" to cadMeshBytes(distance)) + extraBlobs
+        return mapOf(
+            "Document.floecad/document.json" to doc,
+            "Document.floecad/manifest.json" to cadManifestJson(doc, blobs, storeRevision),
+        ) + blobs.mapKeys { "Document.floecad/" + it.key }
     }
 
     fun camDraftJson(depth: Double, feed: Double): ByteArray = """
@@ -315,43 +334,295 @@ internal object StudioDeliveryTestFixtures {
         }
     """.trimIndent().toByteArray()
 
-    fun printJson(layerHeight: Double): ByteArray = """
-        {"projectID":"${projectId()}","layerHeight":$layerHeight,"preset":"genericMarlinPLA","processSettings":{"nozzleTemperature":210}}
+    fun printJson(layerHeight: Double, projectId: String = "11111111-2222-3333-4444-555555555555", revision: Long = 1): ByteArray = """
+        {"projectID":"$projectId","revision":$revision,"layerHeight":$layerHeight,"preset":"genericMarlinPLA","processSettings":{"nozzleTemperature":210}}
     """.trimIndent().toByteArray()
 
+    /**
+     * Builds `Document.floecad/manifest.json` using `FileCADDocumentStore`'s
+     * exact `contentSHA256` formula over `document.json` + sorted blobs.
+     */
+    fun cadManifestJson(
+        documentBytes: ByteArray,
+        blobs: Map<String, ByteArray>,
+        revision: Int = 1,
+        thumbnail: ByteArray? = null,
+    ): ByteArray {
+        val hasher = java.security.MessageDigest.getInstance("SHA-256")
+        hasher.update(documentBytes)
+        for ((path, bytes) in blobs.entries.sortedBy { it.key }) {
+            if (path == "blobs/thumbnail.img") continue
+            hasher.update(path.toByteArray(Charsets.UTF_8))
+            hasher.update(sha(bytes).toByteArray(Charsets.UTF_8))
+        }
+        if (thumbnail != null) hasher.update(sha(thumbnail).toByteArray(Charsets.UTF_8))
+        val contentSha = with(StudioDeliveryZip) { hasher.digest().toHex() }
+        return buildJsonObject {
+            put("schemaVersion", 1)
+            put("revision", revision)
+            put("name", "Fixture")
+            put("createdAt", 819_514_143.5)
+            put("modifiedAt", 819_514_143.5)
+            put("unit", "mm")
+            put("tolerance", 0.001)
+            put("contentSHA256", contentSha)
+            if (thumbnail != null) put("thumbnailSHA256", sha(thumbnail))
+            put("appBuild", "437")
+            put("counts", buildJsonObject {})
+        }.toString().toByteArray(Charsets.UTF_8)
+    }
+
+    fun cadContentSha256(documentBytes: ByteArray, blobs: Map<String, ByteArray>, thumbnail: ByteArray? = null): String {
+        val manifest = StudioDeliveryJson.parseSnapshotObject(cadManifestJson(documentBytes, blobs, 1, thumbnail))
+        return manifest["contentSHA256"]!!.toString().trim('"')
+    }
+
+    /**
+     * Real iPadOS v1.9.9 `EDAExchange` v1 envelope encoded with Swift sorted-key
+     * JSON (uppercase UUIDs, escaped slashes, Apple reference-date seconds).
+     */
     fun buildEdaEnvelope(
         projectId: String,
         title: String = "Power Board",
         revision: Long = 1,
         resistorValue: String = "10k",
         vias: Int = 0,
+        embedModel: Boolean = false,
+        includeMissingModel: Boolean = false,
     ): ByteArray {
-        val viaRows = (1..vias).joinToString(",") {
-            """{"id":"${UUID.randomUUID()}","netID":"GND","position":{"x":5,"y":5},"diameter":0.6,"drill":0.3,"startLayer":"F.Cu","endLayer":"B.Cu"}"""
-        }
-        return """
-            {
-              "format": "org.floe.electronics.project",
-              "version": 1,
-              "project": {
-                "schemaVersion": 1,
-                "id": "$projectId",
-                "title": "$title",
-                "revision": $revision,
-                "createdAt": "2026-01-01T00:00:00Z",
-                "modifiedAt": "2026-01-01T00:00:00Z",
-                "sheets": [{"id":"${UUID.randomUUID()}","name":"Main","wires":[],"labels":[],"children":[]}],
-                "components": [{"id":"${UUID.randomUUID()}","reference":"R1","value":"$resistorValue","footprintID":null,"fields":{}}],
-                "symbols": [],
-                "footprints": [],
-                "boards": [{"id":"${UUID.randomUUID()}","name":"Main","outline":[],"cutouts":[],"layers":[],"footprints":[],"tracks":[],"vias":[$viaRows],"zones":[],"keepouts":[],"holes":[],"graphics":[],"netClasses":[]}],
-                "simulations": [],
-                "variants": ["Default"],
-                "preservedSource": {}
-              }
+        val symbolId = "aaaaaaaa-0000-4000-8000-000000000002"
+        val footprintId = "aaaaaaaa-0000-4000-8000-000000000003"
+        val componentId = "aaaaaaaa-0000-4000-8000-000000000004"
+        val boardId = "aaaaaaaa-0000-4000-8000-000000000005"
+        val sheetId = "aaaaaaaa-0000-4000-8000-000000000001"
+        val modelBytes = "ISO-10303-21;\nHEADER;\nENDSEC;\nEND-ISO-10303-21;\n".toByteArray()
+        val refs = buildJsonArray {
+            if (embedModel || includeMissingModel) {
+                add(buildJsonObject {
+                    put("modelID", "model:kicad-packages3d:Resistor_SMD.3dshapes/R_0603_1608Metric.step")
+                    put("sourceID", "kicad-packages3d")
+                    put("sourcePath", "Resistor_SMD.3dshapes/R_0603_1608Metric.step")
+                    put("fileName", "R_0603_1608Metric.step")
+                    put("format", "step")
+                    put("repository", "https://gitlab.com/kicad/libraries/kicad-packages3D")
+                    put("revision", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+                    put("gitBlobSHA1", StudioDeliveryEda.gitBlobSha1(modelBytes))
+                    put("sha256", sha(modelBytes))
+                    put("byteCount", modelBytes.size)
+                    put("licenseSourceID", "kicad-footprints")
+                    put("licenseAttribution", "KiCad library contributors")
+                })
             }
-        """.trimIndent().toByteArray(Charsets.UTF_8)
+            if (includeMissingModel) {
+                add(buildJsonObject {
+                    put("modelID", "model:kicad-packages3d:Capacitor_SMD.3dshapes/C_0603_1608Metric.wrl")
+                    put("sourceID", "kicad-packages3d")
+                    put("sourcePath", "Capacitor_SMD.3dshapes/C_0603_1608Metric.wrl")
+                    put("fileName", "C_0603_1608Metric.wrl")
+                    put("format", "wrl")
+                    put("gitBlobSHA1", "cccccccccccccccccccccccccccccccccccccccc")
+                    put("sha256", "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd")
+                    put("byteCount", 1234)
+                })
+            }
+        }
+        val projectObj = buildJsonObject {
+            put("schemaVersion", 1)
+            put("id", projectId.uppercase())
+            put("title", title)
+            put("revision", revision)
+            put("createdAt", 819_514_143.5)
+            put("modifiedAt", 819_514_143.5 + revision)
+            put("sheets", buildJsonArray {
+                add(buildJsonObject {
+                    put("id", sheetId.uppercase())
+                    put("name", "Main")
+                    put("symbols", buildJsonArray {
+                        add(buildJsonObject {
+                            put("id", "aaaaaaaa-0000-4000-8000-000000000006".uppercase())
+                            put("componentID", componentId.uppercase())
+                            put("unit", 1)
+                            put("position", buildJsonObject { put("x", 20); put("y", 20) })
+                            put("angle", 0)
+                            put("mirrored", false)
+                        })
+                    })
+                    put("wires", buildJsonArray {})
+                    put("junctions", buildJsonArray {})
+                    put("labels", buildJsonArray {})
+                    put("noConnects", buildJsonArray {})
+                    put("buses", buildJsonArray {})
+                    put("children", buildJsonArray {})
+                    put("graphics", buildJsonArray {})
+                })
+            })
+            put("components", buildJsonArray {
+                add(buildJsonObject {
+                    put("id", componentId.uppercase())
+                    put("symbolID", symbolId.uppercase())
+                    put("footprintID", footprintId.uppercase())
+                    put("reference", "R1")
+                    put("value", resistorValue)
+                    put("fields", buildJsonObject {})
+                    put("excludedVariants", buildJsonArray {})
+                })
+            })
+            put("symbols", buildJsonArray {
+                add(buildJsonObject {
+                    put("id", symbolId.uppercase())
+                    put("name", "R")
+                    put("referencePrefix", "R")
+                    put("pins", buildJsonArray {
+                        add(buildJsonObject {
+                            put("id", "aaaaaaaa-0000-4000-8000-000000000009".uppercase())
+                            put("number", "1"); put("name", "")
+                            put("position", buildJsonObject { put("x", -5.08); put("y", 0) })
+                            put("type", "passive"); put("unit", 1)
+                        })
+                        add(buildJsonObject {
+                            put("id", "aaaaaaaa-0000-4000-8000-00000000000A".uppercase())
+                            put("number", "2"); put("name", "")
+                            put("position", buildJsonObject { put("x", 5.08); put("y", 0) })
+                            put("type", "passive"); put("unit", 1)
+                        })
+                    })
+                    put("graphics", buildJsonArray {})
+                    put("fields", buildJsonObject {})
+                })
+            })
+            put("footprints", buildJsonArray {
+                add(buildJsonObject {
+                    put("id", footprintId.uppercase())
+                    put("name", "R_0603")
+                    put("pads", buildJsonArray {
+                        add(buildJsonObject {
+                            put("id", "aaaaaaaa-0000-4000-8000-000000000008".uppercase())
+                            put("number", "1")
+                            put("position", buildJsonObject { put("x", -0.8); put("y", 0) })
+                            put("size", buildJsonObject { put("x", 0.8); put("y", 0.9) })
+                            put("angle", 0); put("shape", "rectangle")
+                            put("layers", buildJsonArray { add(JsonPrimitive("F.Cu")); add(JsonPrimitive("F.Mask")) })
+                        })
+                    })
+                    put("graphics", buildJsonArray {})
+                    put("fields", buildJsonObject {})
+                    if (embedModel || includeMissingModel) put("modelReferences", refs)
+                })
+            })
+            put("boards", buildJsonArray {
+                add(buildJsonObject {
+                    put("id", boardId.uppercase())
+                    put("name", "Main")
+                    put("layers", buildJsonArray {
+                        add(buildJsonObject { put("id", "F.Cu"); put("kind", "copper"); put("thickness", 0.035); put("material", "") })
+                        add(buildJsonObject { put("id", "core"); put("kind", "dielectric"); put("thickness", 1.53); put("material", "FR4") })
+                        add(buildJsonObject { put("id", "B.Cu"); put("kind", "copper"); put("thickness", 0.035); put("material", "") })
+                    })
+                    put("outline", buildJsonArray {
+                        add(buildJsonObject { put("x", 0); put("y", 0) })
+                        add(buildJsonObject { put("x", 100); put("y", 0) })
+                        add(buildJsonObject { put("x", 100); put("y", 80) })
+                        add(buildJsonObject { put("x", 0); put("y", 80) })
+                    })
+                    put("cutouts", buildJsonArray {})
+                    put("holes", buildJsonArray {})
+                    put("footprints", buildJsonArray {
+                        add(buildJsonObject {
+                            put("id", "aaaaaaaa-0000-4000-8000-000000000007".uppercase())
+                            put("definitionID", footprintId.uppercase())
+                            put("componentID", componentId.uppercase())
+                            put("reference", "R1"); put("value", resistorValue)
+                            put("position", buildJsonObject { put("x", 30); put("y", 30) })
+                            put("angle", 0); put("side", "F.Cu")
+                            put("padNets", buildJsonObject {}); put("locked", false)
+                        })
+                    })
+                    put("tracks", buildJsonArray {})
+                    put("vias", buildJsonArray {
+                        repeat(vias) { index ->
+                            add(buildJsonObject {
+                                put("id", "bbbbbbbb-0000-4000-8000-${index.toString().padStart(12, '0')}".uppercase())
+                                put("netID", "GND")
+                                put("position", buildJsonObject { put("x", 5 + index); put("y", 5) })
+                                put("diameter", 0.6); put("drill", 0.3)
+                                put("startLayer", "F.Cu"); put("endLayer", "B.Cu")
+                            })
+                        }
+                    })
+                    put("zones", buildJsonArray {})
+                    put("keepouts", buildJsonArray {})
+                    put("graphics", buildJsonArray {})
+                    put("netClasses", buildJsonArray {
+                        add(buildJsonObject {
+                            put("id", "aaaaaaaa-0000-4000-8000-00000000000B".uppercase())
+                            put("name", "Default"); put("netNames", buildJsonArray {})
+                            put("clearance", 0.2); put("trackWidth", 0.25)
+                            put("viaDiameter", 0.6); put("viaDrill", 0.3); put("differentialGap", 0.2)
+                        })
+                    })
+                    put("boardEdgeClearance", 0.25)
+                })
+            })
+            put("simulations", buildJsonArray {})
+            put("variants", buildJsonArray { add(JsonPrimitive("Default")) })
+            put("preservedSource", buildJsonObject {})
+        }
+        val envelope = buildJsonObject {
+            if (embedModel) {
+                put("assets", buildJsonArray {
+                    add(buildJsonObject {
+                        put("sha256", sha(modelBytes))
+                        put("gitBlobSHA1", StudioDeliveryEda.gitBlobSha1(modelBytes))
+                        put("byteCount", modelBytes.size)
+                        put("fileName", "R_0603_1608Metric.step")
+                        put("format", "step")
+                        put("sourcePath", "Resistor_SMD.3dshapes/R_0603_1608Metric.step")
+                        put("repository", "https://gitlab.com/kicad/libraries/kicad-packages3D")
+                        put("revision", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+                        put("modelID", "model:kicad-packages3d:Resistor_SMD.3dshapes/R_0603_1608Metric.step")
+                        put("sourceID", "kicad-packages3d")
+                        put("licenseID", "CC-BY-SA-4.0")
+                        put("licenseAttribution", "KiCad library contributors")
+                        put("licenseURL", "https://www.kicad.org/libraries/license/")
+                        put("data", java.util.Base64.getEncoder().encodeToString(modelBytes))
+                    })
+                })
+            }
+            put("format", JsonPrimitive("org.floe.electronics.project"))
+            put("project", projectObj)
+            put("version", JsonPrimitive(1))
+        }
+        return StudioDeliveryEda.encodeSwiftSortedJson(envelope).toByteArray(Charsets.UTF_8)
     }
+
+    fun edaProjectSha256(envelopeBytes: ByteArray): String {
+        val raw = StudioDeliveryEda.extractRawMember(envelopeBytes, "project")!!
+        return sha(raw)
+    }
+
+    fun pcbProductionJson(
+        projectId: String,
+        edaRevision: Long,
+        sourceSha256: String,
+        draft: Boolean,
+        boardId: String = "aaaaaaaa-0000-4000-8000-000000000005",
+        variant: String = "Default",
+    ): ByteArray = buildJsonObject {
+        put("format", "org.floe.electronics.delivery")
+        put("version", 1)
+        put("draft", draft)
+        put("projectID", projectId.uppercase())
+        put("revision", edaRevision)
+        put("sourceSHA256", sourceSha256)
+        put("boardID", boardId.uppercase())
+        put("boardName", "Main")
+        put("variant", variant)
+        put("ercIssueCount", 0)
+        put("ercErrorCount", 0)
+        put("files", buildJsonArray {})
+        put("skipped", buildJsonArray {})
+        put("limitations", buildJsonArray {})
+    }.toString().toByteArray(Charsets.UTF_8)
 
     /** Writes an iPadOS 436 `StudioDeliveries/<project>/<batch>` folder. */
     fun buildIpadBatchFolder(
@@ -406,6 +677,15 @@ internal object StudioDeliveryTestFixtures {
             val format = snap.extension.lowercase()
             val bytes = snap.readBytes()
             File(folder, "snapshot/Source.$format").apply { parentFile?.mkdirs(); writeBytes(bytes) }
+            val realSavedRevision = when (format) {
+                "floeeda" -> edaProjectSha256(bytes)
+                "floework" -> {
+                    val info = StudioDeliverySnapshotCodec.inspectPortable(snap, null).revision
+                    val cad = info.cadContentSha256 ?: sha(bytes)
+                    if (info.printRevision != null) "$cad:print:${info.printRevision}" else cad
+                }
+                else -> manifest.revision
+            }
             buildJsonObject {
                 put("name", "Source.$format")
                 put("format", format)
@@ -414,7 +694,7 @@ internal object StudioDeliveryTestFixtures {
                 put("sha256", sha(bytes))
                 put("projectID", manifest.projectId)
                 put("sourceID", manifest.projectId)
-                put("savedRevision", manifest.revision)
+                put("savedRevision", realSavedRevision)
                 put("includesUnsaved", true)
             }
         }
