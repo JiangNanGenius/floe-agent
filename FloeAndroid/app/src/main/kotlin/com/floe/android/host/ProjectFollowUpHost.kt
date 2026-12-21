@@ -94,7 +94,7 @@ internal class ProjectFollowUpHost(private val app: FloeApplication, private val
             currentCoroutineContext().ensureActive()
             if (!authorized() || app.runtimeHost?.nativeRootEpoch() != root) return@withLock null
             val page = request("pairedRead", mapOf("project" to project, "path" to path, "digest" to digest,
-                "offset" to bytes.size().toString())) ?: return@withLock null
+                "offset" to bytes.size().toString()), authorized) ?: return@withLock null
             val count = page.followField("size").toIntOrNull() ?: return@withLock null
             if (bytes.size() == 0) { size = count; digest = page.followField("digest") }
             if (size !in 1..262144 || count != size || digest != page.followField("digest")) return@withLock null

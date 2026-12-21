@@ -339,7 +339,12 @@ class PairedDraftCoordinatorTest {
         committed.setVisible(true)
         committed.refresh()
         assertEquals(PairedDraftAvailability.READY, committed.state.value.availability)
-        committed.sendNote("notes/job.md") { _, _ -> notes }
+        committed.sendNote("notes/job.md") { projectID, path, authorized ->
+            assertEquals(project, projectID)
+            assertEquals("notes/job.md", path)
+            assertTrue(authorized())
+            notes
+        }
         assertEquals(1, committedMac.submitCount)
         assertEquals(PairedDraftNotice.UnconfirmedSubmit, committed.state.value.notice)
         assertTrue(committed.state.value.outstanding.isEmpty())
@@ -359,7 +364,12 @@ class PairedDraftCoordinatorTest {
         dropped.setForeground(true)
         dropped.setVisible(true)
         dropped.refresh()
-        dropped.sendNote("notes/job.md") { _, _ -> notes }
+        dropped.sendNote("notes/job.md") { projectID, path, authorized ->
+            assertEquals(project, projectID)
+            assertEquals("notes/job.md", path)
+            assertTrue(authorized())
+            notes
+        }
         assertEquals(1, droppedMac.submitCount)
         assertEquals(PairedDraftNotice.UnconfirmedSubmit, dropped.state.value.notice)
         val outstanding = dropped.state.value.outstanding.single()

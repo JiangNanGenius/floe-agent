@@ -357,9 +357,7 @@ private fun PairedDraftPeerWorkspace(
                             confirmSendPath = null
                             pickingFile = false
                             scope.launch {
-                                controller.sendNote(path) { project, authorized ->
-                                    followUpHost.pairedRead(project, path, authorized)
-                                }
+                                controller.sendNote(path, followUpHost::pairedRead)
                             }
                         }
                     },
@@ -547,7 +545,7 @@ private fun PairedDraftReadyContent(
                                     taskId = task.id,
                                     authorized = {
                                         app.deviceHistorySync.isPaired(controller.route.remotePeerId) &&
-                                            app.runtimeHost?.projects?.state?.value?.selected?.project?.id == projectId
+                                            app.runtimeHost?.projects?.state?.value?.selected?.project?.id?.equals(projectId, ignoreCase = true) == true
                                     },
                                     save = { project, id, digest, body, check ->
                                         app.followUp.pairedSave(project, id, digest, body, check)

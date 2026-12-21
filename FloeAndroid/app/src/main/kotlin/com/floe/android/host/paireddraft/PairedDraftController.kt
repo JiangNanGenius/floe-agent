@@ -220,14 +220,14 @@ internal class PairedDraftController(
         }
     }
 
-    suspend fun sendNote(sourcePath: String, readNote: suspend (String, () -> Boolean) -> ByteArray?) {
+    suspend fun sendNote(sourcePath: String, readNote: suspend (project: String, path: String, authorized: () -> Boolean) -> ByteArray?) {
         if (!PairedDraftWire.isMarkdownPath(sourcePath)) {
             mutable.update { it.copy(notice = PairedDraftNotice.Failed(PairedDraftFailure.UnsafePath)) }
             return
         }
         runMutation { token ->
             val authorized = { token == sessionToken && gateway.isPaired(route.remotePeerId) }
-            val bytes = readNote(sourcePath, authorized)
+            val bytes = readNote(route.projectId, sourcePath, authorized)
             if (token != sessionToken) return@runMutation
             if (bytes == null) throw PairedDraftFailure.SourceChanged
             try {
