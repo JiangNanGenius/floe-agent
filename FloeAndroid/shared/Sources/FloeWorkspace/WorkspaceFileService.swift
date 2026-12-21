@@ -6,9 +6,67 @@
 // detection, unified-diff subset for patches).
 
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Android)
+import Android
+#endif
 import Crypto
 import FloeCore
 import FloeTools
+
+/// One committed filesystem mutation emitted synchronously while the
+/// workspace mutation lock is still held. Observers (such as the project
+/// output import journal) keep file-identity lineage aligned with explicit
+/// workspace edits, moves and deletes. Observing grants no file authority.
+public enum WorkspaceFileMutation: Sendable, Equatable {
+    /// `continuesExistingFile` is true when an existing file was edited or
+    /// atomically saved in place, and false when a brand-new directory entry
+    /// was created at a previously vacant path.
+    case wrote(path: String, identity: String?, sha256: String, continuesExistingFile: Bool)
+    case moved(from: String, to: String)
+    case deleted(path: String)
+    /// A copy or fresh create landed at a path; any stale binding there is
+    /// displaced rather than inherited by the new bytes.
+    case displaced(path: String)
+}
+
+public protocol WorkspaceFileMutationObserver: Sendable {
+    func workspaceFileService(rootURL: URL, didPerform mutation: WorkspaceFileMutation)
+}
+
+/// Process-wide mutation fan-out. Every `WorkspaceFileService` write path
+/// already serializes on `ManagedFileMutationLock.shared`, so notifications
+/// reach observers in the exact order the filesystem commits occurred.
+public final class WorkspaceFileMutationHub: @unchecked Sendable {
+    public static let shared = WorkspaceFileMutationHub()
+    private let lock = NSLock()
+    private var observers: [UUID: any WorkspaceFileMutationObserver] = [:]
+
+    private init() {}
+
+    @discardableResult
+    public func register(_ observer: any WorkspaceFileMutationObserver) -> UUID {
+        let id = UUID()
+        lock.lock(); observers[id] = observer; lock.unlock()
+        return id
+    }
+
+    public func unregister(_ id: UUID) {
+        lock.lock(); observers.removeValue(forKey: id); lock.unlock()
+    }
+
+    func notify(rootURL: URL, mutation: WorkspaceFileMutation) {
+        lock.lock()
+        let current = Array(observers.values)
+        lock.unlock()
+        for observer in current {
+            observer.workspaceFileService(rootURL: rootURL, didPerform: mutation)
+        }
+    }
+}
 
 /// One entry in a directory listing.
 public struct FileNode: Sendable, Equatable {
@@ -209,7 +267,8 @@ public struct WorkspaceFileService: Sendable {
         cancellation: CancellationToken? = nil
     ) throws -> DirectoryPage {
         try cancellation?.throwIfCancelled()
-        let url = try guardResolver.resolve(path)
+        // The workspace root is represented by an empty relative path in the file browser.
+        let url = try guardResolver.resolve(path.isEmpty ? "." : path)
         var isDirectory: ObjCBool = false
         guard fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
             throw WorkspaceToolError.notFound(path)
@@ -495,7 +554,8 @@ public struct WorkspaceFileService: Sendable {
         try cancellation?.throwIfCancelled()
         let url = try guardResolver.resolve(path)
         var isDirectory: ObjCBool = false
-        if fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory) {
+        let existed = fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory)
+        if existed {
             guard overwrite, !isDirectory.boolValue else {
                 throw isDirectory.boolValue
                     ? WorkspaceToolError.alreadyExists(path)
@@ -503,7 +563,7 @@ public struct WorkspaceFileService: Sendable {
             }
         }
         try assertNotFrozen(url)
-        return try performWrite(url, path: path, content: content)
+        return try performWrite(url, path: path, content: content, continuesExistingFile: existed)
     }
 
     /// Creates a new binary file (e.g. a verified DWG export), failing when the
@@ -522,7 +582,8 @@ public struct WorkspaceFileService: Sendable {
         try cancellation?.throwIfCancelled()
         let url = try guardResolver.resolve(path)
         var isDirectory: ObjCBool = false
-        if fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory) {
+        let existed = fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory)
+        if existed {
             guard overwrite, !isDirectory.boolValue else {
                 throw isDirectory.boolValue
                     ? WorkspaceToolError.alreadyExists(path)
@@ -536,7 +597,10 @@ public struct WorkspaceFileService: Sendable {
         try data.write(to: url, options: .atomic)
         let mtime = (try? fileManager.attributesOfItem(atPath: url.path)[.modificationDate] as? Date)?
             .timeIntervalSince1970 ?? Date().timeIntervalSince1970
-        return WriteOutcome(bytesWritten: data.count, sha256: Self.sha256Hex(of: data), mtime: mtime)
+        let digest = Self.sha256Hex(of: data)
+        notifyMutation(.wrote(path: Self.normalizedRelativePath(path), identity: Self.fileIdentity(url),
+                              sha256: digest, continuesExistingFile: existed))
+        return WriteOutcome(bytesWritten: data.count, sha256: digest, mtime: mtime)
     }
 
     /// Creates a directory (and any missing intermediate parents). Fails when
@@ -603,7 +667,7 @@ public struct WorkspaceFileService: Sendable {
             )
         }
         try assertNotFrozen(url)
-        return try performWrite(url, path: path, content: content)
+        return try performWrite(url, path: path, content: content, continuesExistingFile: exists)
     }
 
     /// Verify a real local/mounted draft before source finalization: the
@@ -738,7 +802,7 @@ public struct WorkspaceFileService: Sendable {
         }
 
         let patched = lines.joined(separator: "\n")
-        let outcome = try performWrite(url, path: path, content: patched)
+        let outcome = try performWrite(url, path: path, content: patched, continuesExistingFile: true)
         return PatchOutcome(
             hunksApplied: applied,
             linesAdded: added,
@@ -774,6 +838,7 @@ public struct WorkspaceFileService: Sendable {
         let parent = destination.deletingLastPathComponent()
         try fileManager.createDirectory(at: parent, withIntermediateDirectories: true)
         try fileManager.moveItem(at: source, to: destination)
+        notifyMutation(.moved(from: Self.normalizedRelativePath(from), to: Self.normalizedRelativePath(to)))
     }
 
     /// Copies a file or directory (recursively) within the workspace.
@@ -800,6 +865,7 @@ public struct WorkspaceFileService: Sendable {
         let parent = destination.deletingLastPathComponent()
         try fileManager.createDirectory(at: parent, withIntermediateDirectories: true)
         try fileManager.copyItem(at: source, to: destination)
+        notifyMutation(.displaced(path: Self.normalizedRelativePath(to)))
     }
 
     /// Imports an already user-selected file without applying the model payload
@@ -807,10 +873,14 @@ public struct WorkspaceFileService: Sendable {
     /// attachment/task ownership and hold any security-scoped source access.
     /// Streams into a same-directory temporary file, validates before a
     /// no-overwrite move, and preserves both the source and existing edits.
+    /// `recordStagedFile` runs under the mutation lock after the staged bytes
+    /// are verified and immediately before the no-overwrite commit, so a
+    /// durable journal can bind the exact staged inode before it lands.
     @discardableResult
     public func importUserFile(
         from source: URL, to path: String, expectedSHA256: String?,
         cancellation: CancellationToken? = nil,
+        recordStagedFile: (@Sendable (URL) throws -> Void)? = nil,
         validateBeforeCommit: (@Sendable () throws -> Void)? = nil
     ) throws -> WriteOutcome {
         let lock = WorkspaceMutationLocks.lock(for: guardResolver.rootURL)
@@ -879,6 +949,7 @@ public struct WorkspaceFileService: Sendable {
         try cancellation?.throwIfCancelled()
         try guardResolver.assertWritable(destination)
         try assertNotFrozen(destination)
+        try recordStagedFile?(staging)
         try validateBeforeCommit?()
         try cancellation?.throwIfCancelled()
         // FileManager.moveItem never overwrites a destination appearing late.
@@ -1162,6 +1233,8 @@ public struct WorkspaceFileService: Sendable {
             )
         }
         let modified = try destination.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        notifyMutation(.wrote(path: Self.normalizedRelativePath(path), identity: Self.fileIdentity(destination),
+                              sha256: receipt.sha256, continuesExistingFile: true))
         return WriteOutcome(
             bytesWritten: receipt.byteCount,
             sha256: receipt.sha256,
@@ -1200,6 +1273,7 @@ public struct WorkspaceFileService: Sendable {
         try preserveBeforeRemoval?()
         try cancellation?.throwIfCancelled()
         try fileManager.removeItem(at: url)
+        notifyMutation(.deleted(path: Self.normalizedRelativePath(path)))
     }
 
     private func rejectWorkspaceRootMutation(_ url: URL, operation: String) throws {
@@ -1279,7 +1353,8 @@ public struct WorkspaceFileService: Sendable {
 
     // MARK: - Private helpers
 
-    private func performWrite(_ url: URL, path: String, content: String) throws -> WriteOutcome {
+    private func performWrite(_ url: URL, path: String, content: String,
+                              continuesExistingFile: Bool) throws -> WriteOutcome {
         let data = Data(content.utf8)
         try guardResolver.assertWritableSize(bytes: data.count)
         try guardResolver.assertWritable(url)
@@ -1288,7 +1363,28 @@ public struct WorkspaceFileService: Sendable {
         try data.write(to: url, options: .atomic)
         let mtime = (try? fileManager.attributesOfItem(atPath: url.path)[.modificationDate] as? Date)?
             .timeIntervalSince1970 ?? Date().timeIntervalSince1970
-        return WriteOutcome(bytesWritten: data.count, sha256: Self.sha256Hex(of: data), mtime: mtime)
+        let digest = Self.sha256Hex(of: data)
+        let normalized = Self.normalizedRelativePath(path)
+        if continuesExistingFile {
+            notifyMutation(.wrote(path: normalized, identity: Self.fileIdentity(url),
+                                  sha256: digest, continuesExistingFile: true))
+        } else {
+            notifyMutation(.displaced(path: normalized))
+        }
+        return WriteOutcome(bytesWritten: data.count, sha256: digest, mtime: mtime)
+    }
+
+    private func notifyMutation(_ mutation: WorkspaceFileMutation) {
+        WorkspaceFileMutationHub.shared.notify(rootURL: guardResolver.rootURL, mutation: mutation)
+    }
+
+    /// No-follow regular-file identity (`device:inode`) used by the import
+    /// journal. Symlinks, directories and special entries return nil.
+    public static func fileIdentity(_ url: URL) -> String? {
+        var info = stat()
+        guard lstat(url.path, &info) == 0,
+              (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG) else { return nil }
+        return "\(info.st_dev):\(info.st_ino)"
     }
 
     private func enumerateTextFiles(under root: URL, cancellation: CancellationToken?) throws -> [URL] {

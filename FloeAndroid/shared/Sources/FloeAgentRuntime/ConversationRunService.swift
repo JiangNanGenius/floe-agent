@@ -179,6 +179,17 @@ public actor ConversationRunService {
     /// The runtime may already have reached `.completed`, but the service
     /// projects a recoverable failure instead of publishing a false success.
     private var durabilityFailure: String?
+    /// Unique-request usage accounting for parent + delegated child requests
+    /// (including child wrap-up). Keyed by logical `requestID` in memory and
+    /// by deterministic `RunUsageRecord.id` on disk, so neither a relayed
+    /// frame nor a relaunched child replay can double-bill a request.
+    private var usageHubToken: UUID?
+    private var didLoadPersistedUsageIDs = false
+    private var recordedUsageRequestIDs: Set<String> = []
+    private var recordedUsagePersistenceIDs: Set<UUID> = []
+    private var recordedParentUsageRequestIDs: Set<String> = []
+    private var recordedChildUsageRequestIDs: Set<String> = []
+    private var lastHandledUsageReport: AgentEvent.UsageReport?
     private var hasProviderActivity = false
     private var liveness = AgentLivenessSnapshot(
         phase: .preparing,
@@ -404,6 +415,9 @@ public actor ConversationRunService {
         forwarder.onEvent = { [weak self] event in
             await self?.handleEvent(event)
         }
+        forwarder.onRequestUsage = { [weak self] usage in
+            await self?.handleRequestUsage(usage)
+        }
         forwarder.onToolDispatch = { [weak self] call, stamp in
             await self?.handleToolDispatch(callID: call.id, at: stamp)
         }
@@ -572,6 +586,7 @@ public actor ConversationRunService {
             hasImageAttachments: !currentUserImages.isEmpty,
             localContextTokens: usesLocalPrompt ? primaryModel.limits.contextTokens : nil
         ))
+        await attachUsageHubIfNeeded()
         try await runtime.start(goal: goal, images: currentUserImages)
     }
 
@@ -597,6 +612,7 @@ public actor ConversationRunService {
             hasImageAttachments: !currentUserImages.isEmpty,
             localContextTokens: usesLocalPrompt ? primaryModel.limits.contextTokens : nil
         ))
+        await attachUsageHubIfNeeded()
         try await runtime.start(goal: goal, images: currentUserImages)
     }
 
@@ -630,7 +646,57 @@ public actor ConversationRunService {
                 images: resumption.images
             ))
         }
+        await attachUsageHubIfNeeded()
         try await runtime.resume(from: restored)
+    }
+
+    // MARK: - Unique-request usage accounting
+
+    private func attachUsageHubIfNeeded() async {
+        guard usageHubToken == nil else { return }
+        let token = await HarnessUsageHub.shared.attach(runID: runID) { [weak self] usage in
+            await self?.handleRequestUsage(usage)
+        }
+        usageHubToken = token
+    }
+
+    private func detachUsageHub() async {
+        guard let token = usageHubToken else { return }
+        usageHubToken = nil
+        await HarnessUsageHub.shared.detach(runID: runID, token: token)
+    }
+
+    /// Persists and publishes real usage exactly once per logical provider
+    /// request across parent turns, foreground/relaunched children and their
+    /// wrap-up passes. Presentation/accounting only: never grants authority
+    /// and never writes outside the run's own `RunStore` (which is RAM-only
+    /// for temporary conversations).
+    private func handleRequestUsage(_ record: HarnessRequestUsage) async {
+        guard record.runID == runID else { return }
+        if !didLoadPersistedUsageIDs {
+            didLoadPersistedUsageIDs = true
+            let existing = (try? await runStore.usage(runID: runID)) ?? []
+            recordedUsagePersistenceIDs.formUnion(existing.map(\.id))
+        }
+        guard recordedUsageRequestIDs.insert(record.requestID).inserted else { return }
+        if record.childRunID == nil {
+            recordedParentUsageRequestIDs.insert(record.requestID)
+        } else {
+            recordedChildUsageRequestIDs.insert(record.requestID)
+        }
+        guard recordedUsagePersistenceIDs.insert(record.persistenceID).inserted else {
+            // Already durable from an earlier activation or relayed settle.
+            return
+        }
+        if record.childRunID == nil {
+            lastHandledUsageReport = record.report
+        }
+        do {
+            try await runStore.recordUsage(record.runUsageRecord())
+        } catch {
+            logger.warning("requestUsagePersistFailed run=\(runID.uuidString) child=\(record.childRunID != nil) error=\(error.localizedDescription)")
+        }
+        eventChannel.yield(.usageChanged(record.usageSnapshot(modelCalls: 1)))
     }
 
     // MARK: - Truncated answer continuation
@@ -1392,12 +1458,15 @@ public actor ConversationRunService {
         }
         switch projectedState {
         case .completed:
+            await detachUsageHub()
             eventChannel.yield(.terminal(.completed))
             eventChannel.finish()
         case .failed(let failure):
+            await detachUsageHub()
             eventChannel.yield(.terminal(.failed(message: failure.message, recoverable: failure.isRecoverable)))
             eventChannel.finish()
         case .checkpointed(let reference):
+            await detachUsageHub()
             eventChannel.yield(.terminal(.interrupted(
                 reason: reference.reason ?? FloeL10n.l("runtime.conversation_run_service.task_checkpoint_saved")
             )))
@@ -1586,31 +1655,26 @@ public actor ConversationRunService {
                 completionCritical: true
             )
         case .usage(let report):
-            eventChannel.yield(.usageChanged(UsageSnapshot(
-                inputTokens: report.inputTokens,
-                outputTokens: report.outputTokens,
-                modelCalls: 1,
-                cacheReadTokens: report.cacheReadTokens,
-                cacheWriteTokens: report.cacheWriteTokens,
-                reasoningTokens: report.reasoningTokens,
-                totalDurationMs: report.totalDurationMs,
-                timeToFirstTokenMs: report.timeToFirstTokenMs,
-                tokensPerSecond: report.tokensPerSecond,
-                costEstimate: report.costEstimate
-            )))
-            try? await runStore.recordUsage(RunUsageRecord(
-                runID: runID,
-                inputTokens: report.inputTokens,
-                outputTokens: report.outputTokens,
-                cacheReadTokens: report.cacheReadTokens,
-                cacheMissTokens: report.cacheMissTokens,
-                cacheWriteTokens: report.cacheWriteTokens,
-                reasoningTokens: report.reasoningTokens,
-                totalDurationMs: report.totalDurationMs,
-                timeToFirstTokenMs: report.timeToFirstTokenMs,
-                tokensPerSecond: report.tokensPerSecond,
-                costEstimate: report.costEstimate.map { "\($0)" }
-            ))
+            if report == lastHandledUsageReport {
+                // Already persisted and published by `didRecordRequestUsage`
+                // for this exact parent request frame.
+                lastHandledUsageReport = nil
+            } else {
+                // Fallback for sinks/adapters that emit `.usage` without the
+                // keyed callback; still deduplicated per unique request ID.
+                let requestID = await runtime.currentParentUsageRequestID()
+                    ?? "parent:\(runID.uuidString.lowercased()):legacy:\(UUID().uuidString.lowercased())"
+                await handleRequestUsage(HarnessRequestUsage(
+                    requestID: requestID,
+                    runID: runID,
+                    childRunID: nil,
+                    isWrapUp: false,
+                    providerID: primaryModel.providerID,
+                    modelID: primaryModel.id,
+                    remoteModelID: primaryModel.remoteModelID,
+                    report: report
+                ))
+            }
         case .error(let error):
             // Retryable provider errors do not close an assistant step. Any
             // partial stream is discarded when the liveness layer announces
@@ -1656,7 +1720,7 @@ public actor ConversationRunService {
             // usage chunk even when `include_usage` was requested. Keep the
             // statistics page useful with a clearly conservative local
             // estimate instead of reporting zero runs forever.
-            if usageRecords.isEmpty {
+            if recordedParentUsageRequestIDs.isEmpty {
                 let goal = (try? await runStore.run(id: runID))?.goal ?? ""
                 let inputText = (conversationHistory.map(\.content) + [goal])
                     .joined(separator: "\n")
@@ -2205,7 +2269,7 @@ public actor ConversationRunService {
                   let fields = try? JSONDecoder().decode([String: String].self, from: Data(event.payloadJSON.utf8)) else { return false }
             return fields["kind"] == "providerAttempt" && fields["status"] == "started"
         }.count
-        goal.progress.modelCallCount += dispatchedCalls
+        goal.progress.modelCallCount += dispatchedCalls + recordedChildUsageRequestIDs.count
         goal.progress.totalIterationCount += runEvents.filter { $0.kind == .toolRequest }.count
         goal.progress.lastCheckpointAt = Date()
         goal.updatedAt = Date()
@@ -2668,6 +2732,11 @@ private final class SinkForwarder: AgentEventSink, @unchecked Sendable {
     var onApprovalDecisionRecorded: (@Sendable (ApprovalDecisionReceipt) async -> Void)?
     var onToolDispatch: (@Sendable (ToolCall, ToolTimingStamp) async -> Void)?
     var onToolFinish: (@Sendable (ToolCall, ToolTimingStamp) async -> Void)?
+    var onRequestUsage: (@Sendable (HarnessRequestUsage) async -> Void)?
+
+    func agentRuntime(_ runtime: FloeAgentRuntime, didRecordRequestUsage usage: HarnessRequestUsage) async {
+        await onRequestUsage?(usage)
+    }
 
     func agentRuntime(_ runtime: FloeAgentRuntime, didTransitionTo state: AgentState) async {
         await onTransition?(state)

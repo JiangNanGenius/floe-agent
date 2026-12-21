@@ -457,8 +457,13 @@ public actor G04WorkspaceFacade {
             let args = try G04ImportOutput.Arguments(runID: source, outputID: request.digest("outputID"),
                                                      path: request.text("path"))
             let saved = try await G04ImportOutput.copy(args, owner: owner, access: access)
-            return .completed(.object(["relativePath": .string(args.path),
-                "bytesWritten": .integer(Int64(saved.bytesWritten)), "sha256": .string(saved.sha256)]))
+            return .completed(.object([
+                "relativePath": .string(args.path),
+                "bytesWritten": .integer(Int64(saved.bytesWritten)),
+                "sha256": .string(saved.sha256),
+                "currentSha256": .string(saved.currentSha256),
+                "recovered": .bool(saved.recovered),
+            ]))
         case .createFile:
             let path = try request.text("path")
             guard Self.isRelative(path) else { throw G04WorkspaceWireRequest.Failure.invalidField("path") }
@@ -1078,6 +1083,14 @@ public actor G04WorkspaceFacade {
         if let streaming = error as? GitHubActionsStreamingError {
             return .refused(code: "gitActionsRemote",
                             reason: String(SecretRedactor.redact(streaming.localizedDescription).prefix(256)))
+        }
+        if let importError = error as? ProjectOutputImportError {
+            switch importError {
+            case .replaced: return .refused(code: "conflict", reason: "importedFileReplaced")
+            }
+        }
+        if error is ProjectOutputJournalError {
+            return .refused(code: "conflict", reason: "importedFileIdentityChanged")
         }
         if let tool = error as? WorkspaceToolError { return .refused(code: tool.code, reason: nil) }
         if let failure = error as? G04WorkspaceWireRequest.Failure {

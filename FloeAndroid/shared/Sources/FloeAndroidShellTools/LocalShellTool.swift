@@ -234,6 +234,10 @@ public struct LocalShellTool: AgentTool {
             // this command ran, so there is no exit code and no output to
             // report: say so instead of returning a timeout with empty stdout.
             return Self.output("exit=75 status=notStarted cwd=\(cwd)\n\(reason)", exitStatus: 75)
+        case .unconfirmed(let operation):
+            return ToolExecutionOutput(
+                digesting: "status=outcomeUnknown reference=\(operation)\nRemote receipt missing. Reconnect and check the existing operation before any further action. Do not submit it again.",
+                exitStatus: 125, outcomeUnknown: true)
         case .failed(let message):
             return Self.output("exit=125 status=engineUnavailable\n\(message)", exitStatus: 125)
         }

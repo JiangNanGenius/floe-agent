@@ -113,8 +113,8 @@ final class BridgeEnvelopeV3Tests: XCTestCase {
         // G07.3B appends thirteen schedule configuration tuples to the
         // preserved Alpha20 matrix. Existing role counts and mailbox bounds
         // are unchanged; the new label grants no execution role by itself.
-        XCTAssertEqual(rules.count, 117)
-        XCTAssertEqual(rules.filter { $0.scope == .applicationConfiguration }.count, 75)
+        XCTAssertEqual(rules.count, 118)
+        XCTAssertEqual(rules.filter { $0.scope == .applicationConfiguration }.count, 76)
         XCTAssertEqual(rules.filter { $0.scope == .conversationLifecycle }.count, 21)
         XCTAssertEqual(rules.filter { $0.scope == .launch }.count, 5)
         XCTAssertEqual(rules.filter { $0.scope == .taskExecution }.count, 16)
@@ -313,15 +313,16 @@ final class BridgeEnvelopeV3Tests: XCTestCase {
             ("applicationConfiguration", "projects", "project.assign"),
             ("applicationConfiguration", "projects", "project.delete"),
             ("applicationConfiguration", "schedule", "schedule.systemEvent"),
+            ("applicationConfiguration", "projects", "assistant.activity"),
         ]
-        XCTAssertEqual(goldenPairs.count, 116)
+        XCTAssertEqual(goldenPairs.count, 118)
         // The uniqueness key includes configurationScope: the third
         // content.read entry intentionally shares scope+command with the
         // conversations entry. The 57 legacy tuples remain unchanged.
         let goldenKeys = goldenPairs.map {
             "\($0.scope)|\($0.configurationScope ?? "")|\($0.command)"
         }
-        XCTAssertEqual(Set(goldenKeys).count, 116)
+        XCTAssertEqual(Set(goldenKeys).count, 118)
         XCTAssertEqual(Set(goldenPairs.prefix(57).map {
             "\($0.scope)|\($0.configurationScope ?? "")|\($0.command)"
         }).count, 57)
@@ -329,12 +330,12 @@ final class BridgeEnvelopeV3Tests: XCTestCase {
         // workspace.read + workspace.write + workspace.activate (all three
         // are new distinct commands) => 89 (86+3); distinct COMMAND names are
         // 88 (85+3).
-        XCTAssertEqual(Set(goldenPairs.map { "\($0.scope)|\($0.command)" }).count, 115)
-        XCTAssertEqual(Set(goldenPairs.map { "\($0.command)" }).count, 114)
+        XCTAssertEqual(Set(goldenPairs.map { "\($0.scope)|\($0.command)" }).count, 117)
+        XCTAssertEqual(Set(goldenPairs.map { "\($0.command)" }).count, 116)
         XCTAssertEqual(Set(rules.map {
             "\($0.scope.rawValue)|\($0.configurationScope ?? "")|\($0.command)"
         }), Set(goldenKeys),
-                       "Swift matrix must equal the approved 116-entry golden matrix")
+                       "Swift matrix must equal the approved 118-entry golden matrix")
     }
 
     func testScheduleWritesRetainCASAndTheClosedConfigurationRole() {

@@ -72,13 +72,15 @@ struct G04ImportOutput: AgentTool {
             root: root, caller: context.runID, cancellation: context.cancellation)
         let data = try JSONSerialization.data(withJSONObject: [
             "importedPath": args.path, "sourceRunID": args.runID.uuidString, "outputID": args.outputID,
-            "sha256": saved.sha256, "byteCount": saved.bytesWritten, "sourcePreserved": true
+            "sha256": saved.sha256, "currentSha256": saved.currentSha256,
+            "byteCount": saved.bytesWritten, "recovered": saved.recovered, "sourcePreserved": true
         ], options: [.sortedKeys])
         return ToolExecutionOutput(digesting: String(decoding: data, as: UTF8.self), exitStatus: 0)
     }
 
     static func copy(_ args: Arguments, owner: G04WorkspaceOwner, access: any G04WorkspaceAccessPort,
-                     root: URL? = nil, caller: UUID? = nil, cancellation: CancellationToken? = nil) async throws -> WriteOutcome {
+                     root: URL? = nil, caller: UUID? = nil,
+                     cancellation: CancellationToken? = nil) async throws -> G04ImportCopyOutcome {
         try args.check()
         let authority = RuntimeFacadeRunOutput.shared
         guard let (domain, _) = RunDomainFacade.current(epoch: owner.epoch),
@@ -106,26 +108,91 @@ struct G04ImportOutput: AgentTool {
                         service.guardResolver.rootURL.standardizedFileURL.resolvingSymlinksInPath()
                 else { throw G04DocumentError.ownerChanged }
             }
+            guard let live = G02RuntimeComposition.shared.installedComposition, live.epoch == owner.epoch,
+                  let record = try await live.cluster.workspaceStore.workspace(id: owner.workspaceID),
+                  record.kind == .privateTask || C01ProjectRootLayout.isManagedProject(record)
+            else { throw G04DocumentError.ownerChanged }
+            let isProject = C01ProjectRootLayout.isManagedProject(record)
+            let ledger = try ProjectOutputImportLedger(
+                journalURL: live.cluster.identity.root.artifactStoreURL
+                    .appendingPathComponent(ProjectOutputImportLedger.journalFileName),
+                workspaceID: owner.workspaceID, taskID: owner.taskID, rootURL: service.guardResolver.rootURL)
+            let isCancelled: @Sendable () -> Bool = {
+                lease.cancellation.isCancelled || cancellation?.isCancelled == true || Task.isCancelled
+            }
+            @Sendable func requireLiveAuthority() throws {
+                try Task.checkCancellation()
+                try lease.cancellation.throwIfCancelled()
+                try cancellation?.throwIfCancelled()
+                guard authority.currentBinding() == binding, G02NativeRootEpoch.readback() == owner.epoch
+                else { throw G04DocumentError.retired }
+            }
+
+            // Idempotent retry: a staged or confirmed binding for THIS exact
+            // output+path recovers the existing file (including user edits)
+            // and repairs an interrupted source-index write without recopying.
+            if let prior = try ledger.lookup(path: args.path, outputID: args.outputID,
+                                             digest: result.receipt.sha256, service: service,
+                                             isCancelled: isCancelled) {
+                try requireLiveAuthority()
+                let currentSha = try ledger.currentDigest(of: prior, path: args.path,
+                                                          service: service, isCancelled: isCancelled)
+                try await ledger.repairOrigin(database: live.cluster.database, runID: args.runID,
+                                              path: args.path, isProject: isProject)
+                try requireLiveAuthority()
+                let mtime = (try? service.metadata(args.path).mtime) ?? 0
+                await lease.release()
+                return G04ImportCopyOutcome(bytesWritten: result.receipt.byteCount,
+                    sha256: result.receipt.sha256, currentSha256: currentSha,
+                    mtime: mtime, recovered: true)
+            }
+
             try WorkspaceToolEnvironment.designFreezeGate()(service.guardResolver.resolve(args.path))
-            let saved = try service.importUserFile(from: url, to: args.path, expectedSHA256: result.receipt.sha256,
-                cancellation: lease.cancellation, validateBeforeCommit: {
-                    try Task.checkCancellation()
-                    try cancellation?.throwIfCancelled()
-                    guard authority.currentBinding() == binding, G02NativeRootEpoch.readback() == owner.epoch
-                    else { throw G04DocumentError.retired }
+            let stagedBox = G04StagedImportBox()
+            let saved = try service.importUserFile(
+                from: url, to: args.path, expectedSHA256: result.receipt.sha256,
+                cancellation: lease.cancellation,
+                recordStagedFile: { staged in
+                    let binding = try ledger.stage(outputID: args.outputID, digest: result.receipt.sha256,
+                                                   path: args.path, stagedFile: staged)
+                    stagedBox.set(binding)
+                },
+                validateBeforeCommit: {
+                    try requireLiveAuthority()
                     try WorkspaceToolEnvironment.designFreezeGate()(service.guardResolver.resolve(args.path))
                 })
-            // The copy has committed. A navigation-index failure must never
-            // report that it failed and invite an accidental duplicate import.
-            if let live = G02RuntimeComposition.shared.installedComposition, live.epoch == owner.epoch {
-                try? await ProjectOutputOrigin.record(database: live.cluster.database, workspaceID: owner.workspaceID,
-                    taskID: owner.taskID, runID: args.runID, path: args.path)
-            }
+            guard let staged = stagedBox.get() else { throw G04DocumentError.invalidTransfer }
+            let currentSha = try ledger.confirm(staged, path: args.path, service: service,
+                                                isCancelled: isCancelled)
+            try await ledger.repairOrigin(database: live.cluster.database, runID: args.runID,
+                                          path: args.path, isProject: isProject)
+            try requireLiveAuthority()
             await lease.release()
-            return saved
+            return G04ImportCopyOutcome(bytesWritten: saved.bytesWritten, sha256: saved.sha256,
+                                        currentSha256: currentSha, mtime: saved.mtime, recovered: false)
         } catch {
             await lease.release()
             throw error
         }
     }
+}
+
+struct G04ImportCopyOutcome: Sendable, Equatable {
+    let bytesWritten: Int
+    /// Immutable source snapshot digest from the sealed output receipt.
+    let sha256: String
+    /// Actual committed/recovered file digest (differs from `sha256` when the
+    /// user edited the imported file before retrying).
+    let currentSha256: String
+    let mtime: Double
+    let recovered: Bool
+}
+
+/// Lock-protected handoff from `importUserFile`'s synchronous `@Sendable`
+/// `recordStagedFile` hook back to its caller on the same mutation lock.
+private final class G04StagedImportBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var binding: ProjectOutputJournal.Binding?
+    func set(_ value: ProjectOutputJournal.Binding) { lock.withLock { binding = value } }
+    func get() -> ProjectOutputJournal.Binding? { lock.withLock { binding } }
 }

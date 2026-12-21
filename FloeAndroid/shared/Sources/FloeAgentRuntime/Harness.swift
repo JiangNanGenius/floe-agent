@@ -413,10 +413,21 @@ public actor HarnessBudgetLedger {
     public let rootRunID: UUID
     public let budgets: HarnessBudgets
 
+    private struct ChildSlotWaiter: Sendable {
+        var waiterID: UUID
+        var childID: UUID
+        var continuation: CheckedContinuation<Void, Error>
+    }
+
     private var parentIterations = 0
     private var totalIterations = 0
     private var activeChildren: Set<UUID> = []
     private var childIterations: [UUID: Int] = [:]
+    /// FIFO waiters for a momentarily full child-concurrency cap. Dynamic
+    /// balancing keeps at most `maxConcurrentChildren` children executing
+    /// while letting an independent batch queue for the next free slot
+    /// instead of failing spuriously.
+    private var slotWaiters: [ChildSlotWaiter] = []
 
     public init(rootRunID: UUID, budgets: HarnessBudgets = HarnessBudgets()) {
         self.rootRunID = rootRunID
@@ -445,6 +456,83 @@ public actor HarnessBudgetLedger {
         childIterations[id] = 0
     }
 
+    /// Acquires a child slot immediately when one is free, or waits in FIFO
+    /// order for a running sibling to finish. The concurrency ceiling is never
+    /// exceeded; cancellation removes the waiter without consuming a slot.
+    public func acquireChildSlot(id: UUID, requestedByRunID: UUID) async throws {
+        guard requestedByRunID == rootRunID else {
+            try startChild(id: id, requestedByRunID: requestedByRunID)
+            return
+        }
+        guard budgets.maxConcurrentChildren > 0 else {
+            throw HarnessBudgetError.childConcurrencyLimit
+        }
+        try Task.checkCancellation()
+        if activeChildren.count < budgets.maxConcurrentChildren {
+            try startChild(id: id, requestedByRunID: requestedByRunID)
+            return
+        }
+        let waiterID = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                if !Task.isCancelled, activeChildren.count < budgets.maxConcurrentChildren {
+                    do {
+                        try Task.checkCancellation()
+                        try startChild(id: id, requestedByRunID: requestedByRunID)
+                        continuation.resume()
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
+                } else if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                } else {
+                    slotWaiters.append(ChildSlotWaiter(
+                        waiterID: waiterID,
+                        childID: id,
+                        continuation: continuation
+                    ))
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelSlotWaiter(waiterID) }
+        }
+    }
+
+    /// Read-only FIFO snapshot of queued child IDs for `@testable`
+    /// deterministic enqueue synchronization. Exposes no continuations.
+    var queuedChildSlotIDs: [UUID] {
+        slotWaiters.map(\.childID)
+    }
+
+    private func cancelSlotWaiter(_ waiterID: UUID) {
+        guard let index = slotWaiters.firstIndex(where: { $0.waiterID == waiterID }) else { return }
+        let waiter = slotWaiters.remove(at: index)
+        waiter.continuation.resume(throwing: CancellationError())
+    }
+
+    /// Removes any queued slot waiter for `childID` without affecting active
+    /// children. Used when a deferred delegation is coalesced or abandoned
+    /// before its first iteration.
+    public func cancelQueuedChildSlot(id: UUID) {
+        let matching = slotWaiters.filter { $0.childID == id }
+        slotWaiters.removeAll { $0.childID == id }
+        for waiter in matching {
+            waiter.continuation.resume(throwing: CancellationError())
+        }
+    }
+
+    private func drainSlotWaiters() {
+        while !slotWaiters.isEmpty, activeChildren.count < budgets.maxConcurrentChildren {
+            let next = slotWaiters.removeFirst()
+            do {
+                try startChild(id: next.childID, requestedByRunID: rootRunID)
+                next.continuation.resume()
+            } catch {
+                next.continuation.resume(throwing: error)
+            }
+        }
+    }
+
     public func reserveChildIteration(id: UUID) throws {
         guard activeChildren.contains(id), let count = childIterations[id] else {
             throw HarnessBudgetError.unknownChild(id)
@@ -458,6 +546,7 @@ public actor HarnessBudgetLedger {
 
     public func finishChild(id: UUID) {
         activeChildren.remove(id)
+        drainSlotWaiters()
     }
 
     /// Best-effort read of one child's remaining iteration allowance. The

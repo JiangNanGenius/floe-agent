@@ -97,6 +97,7 @@ public struct DelegateTool: AgentTool {
             runID: context.runID,
             callID: context.toolCallID
         ) == true else {
+            await context.childBudget?.finish()
             return Self.output(
                 "status=denied reason=delegate may only run as the main run's own approved tool call; a delegated child or wrapper context cannot delegate",
                 exitStatus: 1
@@ -169,7 +170,19 @@ public struct DelegateTool: AgentTool {
 /// by parent run ID, so concurrent conversations never overwrite each
 /// other's provider, model, credentials, or task ceiling.
 public actor SubagentRunnerRegistry {
+    /// One IN-FLIGHT delegation of a subtask within a parent run. Only
+    /// concurrent duplicates of the exact same subtask share this record;
+    /// the entry is removed as soon as the child finishes so a later turn
+    /// can legitimately run the same task again (e.g. re-running tests after
+    /// an edit or applying a user correction).
+    private struct InFlightDelegation: Sendable {
+        var childID: UUID
+        var task: Task<Result<SubagentOutcome, Error>, Never>
+    }
+
     private var runners: [UUID: SubagentRunner] = [:]
+    private var usageObservers: [UUID: @Sendable (HarnessRequestUsage) async -> Void] = [:]
+    private var inFlightDelegations: [UUID: [String: InFlightDelegation]] = [:]
 
     public init() {}
 
@@ -177,8 +190,63 @@ public actor SubagentRunnerRegistry {
         runners[runID] = runner
     }
 
+    /// Optional run-scoped observer for real child request usage (in addition
+    /// to the automatic `HarnessUsageHub.shared` publication).
+    public func setUsageObserver(
+        for runID: UUID,
+        _ observer: (@Sendable (HarnessRequestUsage) async -> Void)?
+    ) {
+        usageObservers[runID] = observer
+    }
+
+    /// `SubagentRunner` already publishes each live frame to
+    /// `HarnessUsageHub.shared`; registry forwarding only notifies an
+    /// explicitly installed observer unless replaying persisted child usage
+    /// after relaunch (`publishToHub: true`). Downstream dedup by `requestID`
+    /// and deterministic `persistenceID` makes either path exact-once.
+    private func forwardChildUsage(_ usage: HarnessRequestUsage, publishToHub: Bool = false) async {
+        if publishToHub {
+            await HarnessUsageHub.shared.publish(usage)
+        }
+        if let observer = usageObservers[usage.runID] {
+            await observer(usage)
+        }
+    }
+
+    /// Exact, byte-preserving identity of one delegated subtask: length-prefixed
+    /// UTF-8 `task`, explicit nil-vs-value `context`, and `kind`. Case,
+    /// whitespace, paths, code and quotes are NEVER folded, so `/A` vs `/a`
+    /// or two different snippets stay distinct work items. `maxIterations`
+    /// only bounds the attempt, not the work item's identity.
+    static func delegationKey(for request: SubagentRequest) -> String {
+        var data = Data()
+        func appendField(_ value: String) {
+            var length = UInt64(value.utf8.count).bigEndian
+            withUnsafeBytes(of: &length) { data.append(contentsOf: $0) }
+            data.append(contentsOf: value.utf8)
+        }
+        appendField(request.task)
+        if let context = request.context {
+            appendField("context")
+            appendField(context)
+        } else {
+            appendField("no-context")
+        }
+        appendField(request.kind.rawValue)
+        return FloeDigest.sha256Hex(data)
+    }
+
+    private func clearInFlightDelegation(runID: UUID, key: String) {
+        inFlightDelegations[runID]?[key] = nil
+        if inFlightDelegations[runID]?.isEmpty == true {
+            inFlightDelegations[runID] = nil
+        }
+    }
+
     public func remove(runID: UUID) {
         runners[runID] = nil
+        usageObservers[runID] = nil
+        inFlightDelegations[runID] = nil
     }
 
     /// The runner bound to one live parent run. The durable child resume
@@ -189,15 +257,77 @@ public actor SubagentRunnerRegistry {
         runners[runID]
     }
 
-    /// Runs the structured subagent loop for one delegated subtask.
+    /// Replays persisted child `.result` usage for `runID` after process
+    /// relaunch. Every record carries its original deterministic request
+    /// identity, so `ConversationRunService` ignores rows already durable
+    /// while recovering any child usage lost before the parent settled.
+    @discardableResult
+    public func republishPersistedChildUsage(runID: UUID) async -> Int {
+        guard let runner = runners[runID],
+              let store = runner.childRunStore,
+              let children = try? await store.children(parentRunID: runID) else { return 0 }
+        var replayed = 0
+        for child in children {
+            guard let page = try? await store.entries(childRunID: child.id, afterSequence: 0, limit: 200)
+            else { continue }
+            for entry in page.entries where entry.kind == .result {
+                guard let outcome = SubagentRunner.decodeResultPayload(
+                    entry.payloadJSON,
+                    parentRunID: runID,
+                    fallbackIterations: child.iterationCount,
+                    provider: runner.provider,
+                    model: runner.model,
+                    recordedAt: child.endedAt ?? child.startedAt
+                ) else { continue }
+                for usage in outcome.usageRecords {
+                    await forwardChildUsage(usage, publishToHub: true)
+                    replayed += 1
+                }
+            }
+        }
+        return replayed
+    }
+
+    /// Runs the structured subagent loop for one delegated subtask. Only
+    /// concurrent duplicates of the exact same subtask (same byte-exact task,
+    /// context and kind) share the in-flight child; once it settles, the
+    /// record is removed so a later turn always executes fresh work.
     public func runSubagent(
         _ request: SubagentRequest,
         context: ToolContext
     ) async throws -> SubagentOutcome {
         guard let runner = runners[context.runID] else {
+            await context.childBudget?.finish()
             throw FloeError.invalidConfiguration("No subagent runner is bound to this run")
         }
-        return try await runner.runStructured(request, context: context)
+        let runID = context.runID
+        let workKey = Self.delegationKey(for: request)
+        if let existing = inFlightDelegations[runID]?[workKey] {
+            // An identical child is already in flight for this run: release
+            // this duplicate's unused slot and share the real child outcome.
+            await context.childBudget?.finish()
+            return try await existing.task.value.get()
+        }
+        let task = Task { [weak self] () -> Result<SubagentOutcome, Error> in
+            do {
+                let outcome = try await runner.runStructured(
+                    request,
+                    context: context,
+                    onUsage: { [weak self] usage in
+                        await self?.forwardChildUsage(usage)
+                    }
+                )
+                return .success(outcome)
+            } catch {
+                return .failure(error)
+            }
+        }
+        inFlightDelegations[runID, default: [:]][workKey] = InFlightDelegation(
+            childID: context.childExecution?.identity.childID ?? UUID(),
+            task: task
+        )
+        defer { clearInFlightDelegation(runID: runID, key: workKey) }
+        return try await task.value.get()
     }
 
     /// Legacy plain-summary entry point kept for existing callers; new callers

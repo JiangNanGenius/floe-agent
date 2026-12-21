@@ -1108,7 +1108,7 @@ public final class C02RemoteShellBridge: @unchecked Sendable {
                     // A local channel close or a transport failure is NOT
                     // proof that the remote command stopped. Surface the
                     // unknown outcome instead of a fake clean cancellation.
-                    return .failed(message: result.summary)
+                    return .unconfirmed(operation: FloeDigest.sha256Hex(Data(operationID.utf8)))
                 }
             } catch let error as C02ExecutionTargetError {
                 return .failed(message: "transport=ssh status=targetRefused code=\(error.code)\n\(error.message)")

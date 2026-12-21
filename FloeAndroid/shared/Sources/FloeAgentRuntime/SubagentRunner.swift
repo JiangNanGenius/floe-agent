@@ -84,6 +84,13 @@ public struct SubagentOutcome: Sendable, Equatable {
     public var unfinished: [String]
     /// True when `findings` exceeded the summary cap and was truncated.
     public var truncated: Bool
+    /// Real provider usage for every model request this child issued (normal
+    /// tool-loop turns AND the reserved wrap-up pass), keyed by unique
+    /// request identity so parent accounting never double-counts a frame.
+    public var usageRecords: [HarnessRequestUsage]
+    /// When an identical delegation in the same parent run was reused, this
+    /// names the original child that produced the evidence.
+    public var reusedFromChildID: UUID?
 
     public init(
         status: Status,
@@ -91,7 +98,9 @@ public struct SubagentOutcome: Sendable, Equatable {
         findings: String,
         evidence: [String] = [],
         unfinished: [String] = [],
-        truncated: Bool = false
+        truncated: Bool = false,
+        usageRecords: [HarnessRequestUsage] = [],
+        reusedFromChildID: UUID? = nil
     ) {
         self.status = status
         self.iterationsUsed = iterationsUsed
@@ -99,6 +108,8 @@ public struct SubagentOutcome: Sendable, Equatable {
         self.evidence = evidence
         self.unfinished = unfinished
         self.truncated = truncated
+        self.usageRecords = usageRecords
+        self.reusedFromChildID = reusedFromChildID
     }
 }
 
@@ -165,8 +176,8 @@ public struct SubagentRunner: Sendable {
     /// allowance.
     static let wireEnvelopeAllowanceBytes = 8 * 1024
 
-    private let provider: ProviderProfile
-    private let model: ModelProfile
+    let provider: ProviderProfile
+    let model: ModelProfile
     private let adapter: any ProviderAdapter
     private let credentials: ProviderCredentials
     private let executor: any ToolExecutor
@@ -174,10 +185,13 @@ public struct SubagentRunner: Sendable {
     /// historical in-memory-only child (focused unit tests and legacy
     /// callers); production wires the SQLite store so the child survives
     /// process death, UI close and app relaunch.
-    private let childRunStore: (any ChildRunStoring)?
+    let childRunStore: (any ChildRunStoring)?
     /// Durable-child-change observer (the app refreshes the child panel from
     /// the store). Never a permission channel: it cannot authorize anything.
     private let onChildStateChange: (@Sendable (ChildRunSnapshot) async -> Void)?
+    /// Live per-request usage observer for child turns and wrap-up. Never a
+    /// permission channel; every record is keyed by its unique request ID.
+    private let onUsage: (@Sendable (HarnessRequestUsage) async -> Void)?
 
     public init(
         provider: ProviderProfile,
@@ -186,7 +200,8 @@ public struct SubagentRunner: Sendable {
         credentials: ProviderCredentials,
         executor: any ToolExecutor,
         childRunStore: (any ChildRunStoring)? = nil,
-        onChildStateChange: (@Sendable (ChildRunSnapshot) async -> Void)? = nil
+        onChildStateChange: (@Sendable (ChildRunSnapshot) async -> Void)? = nil,
+        onUsage: (@Sendable (HarnessRequestUsage) async -> Void)? = nil
     ) {
         self.provider = provider
         self.model = model
@@ -195,6 +210,7 @@ public struct SubagentRunner: Sendable {
         self.executor = executor
         self.childRunStore = childRunStore
         self.onChildStateChange = onChildStateChange
+        self.onUsage = onUsage
     }
 
     /// Legacy plain-text entry point: renders the structured outcome into the
@@ -214,7 +230,8 @@ public struct SubagentRunner: Sendable {
     /// as structured statuses, never as wrapped success.
     public func runStructured(
         _ request: SubagentRequest,
-        context: ToolContext
+        context: ToolContext,
+        onUsage usageObserver: (@Sendable (HarnessRequestUsage) async -> Void)? = nil
     ) async throws -> SubagentOutcome {
         guard let childBudget = context.childBudget else {
             throw FloeError.validationFailed("Subagent budget is unavailable")
@@ -235,7 +252,8 @@ public struct SubagentRunner: Sendable {
         }
         do {
             let outcome = try await runLoop(
-                request, context: context, childBudget: childBudget, persistence: persistence
+                request, context: context, childBudget: childBudget, persistence: persistence,
+                onUsage: usageObserver ?? onUsage
             )
             await childBudget.finish()
             if let persistence { return await persistence.finish(outcome) }
@@ -573,26 +591,74 @@ public struct SubagentRunner: Sendable {
         /// is always valid JSON and `status` can never be clipped away even
         /// when the findings contain CJK text or many JSON escapes.
         static func resultPayload(_ outcome: SubagentOutcome) throws -> String {
-            try ChildRunPayload.boundedObject(
-                [
-                    "status": outcome.status.rawValue,
-                    "iterationsUsed": outcome.iterationsUsed,
-                    "findings": outcome.findings,
-                    "evidence": Array(outcome.evidence.prefix(SubagentRunner.maximumReferenceItems)),
-                    "unfinished": Array(outcome.unfinished.prefix(SubagentRunner.maximumReferenceItems)),
-                    "truncated": outcome.truncated,
-                ],
+            var object: [String: Any] = [
+                "status": outcome.status.rawValue,
+                "iterationsUsed": outcome.iterationsUsed,
+                "findings": outcome.findings,
+                "evidence": Array(outcome.evidence.prefix(SubagentRunner.maximumReferenceItems)),
+                "unfinished": Array(outcome.unfinished.prefix(SubagentRunner.maximumReferenceItems)),
+                "truncated": outcome.truncated,
+            ]
+            if !outcome.usageRecords.isEmpty {
+                // At most 20 tool turns + 1 wrap-up (~2 KiB compact); kept as a
+                // non-string array so the 8 KiB codec clips prose before it,
+                // preserving exact child usage for relaunch settle.
+                object["usageRecords"] = outcome.usageRecords.map { $0.compactPayload() }
+            }
+            if let reusedFromChildID = outcome.reusedFromChildID {
+                object["reusedFromChildID"] = reusedFromChildID.uuidString
+            }
+            return try ChildRunPayload.boundedObject(
+                object,
                 requiredKeys: ["status"],
                 limit: ChildRunPayload.maximumEntryBytes
             )
         }
     }
 
+    /// Decodes one durable `.result` transcript payload back into a structured
+    /// outcome, restoring compact per-request usage so a relaunched parent
+    /// can replay it through `HarnessUsageHub` (deduplicated by `requestID`
+    /// and deterministic `persistenceID` in `ConversationRunService`).
+    static func decodeResultPayload(
+        _ payloadJSON: String,
+        parentRunID: UUID,
+        fallbackIterations: Int,
+        provider: ProviderProfile,
+        model: ModelProfile,
+        recordedAt: Date = Date()
+    ) -> SubagentOutcome? {
+        guard let json = ChildRunPayload.decodedObject(payloadJSON),
+              let name = json["status"] as? String,
+              let status = SubagentOutcome.Status(rawValue: name) else { return nil }
+        let compactUsage = (json["usageRecords"] as? [[String: Any]] ?? []).compactMap {
+            HarnessRequestUsage.fromCompactPayload(
+                $0,
+                runID: parentRunID,
+                providerID: provider.id,
+                modelID: model.id,
+                remoteModelID: model.remoteModelID,
+                recordedAt: recordedAt
+            )
+        }
+        return SubagentOutcome(
+            status: status,
+            iterationsUsed: json["iterationsUsed"] as? Int ?? fallbackIterations,
+            findings: json["findings"] as? String ?? "",
+            evidence: json["evidence"] as? [String] ?? [],
+            unfinished: json["unfinished"] as? [String] ?? [],
+            truncated: json["truncated"] as? Bool ?? false,
+            usageRecords: compactUsage,
+            reusedFromChildID: (json["reusedFromChildID"] as? String).flatMap(UUID.init(uuidString:))
+        )
+    }
+
     private func runLoop(
         _ request: SubagentRequest,
         context: ToolContext,
         childBudget: ChildBudgetContext,
-        persistence: ChildRunPersistence?
+        persistence: ChildRunPersistence?,
+        onUsage: (@Sendable (HarnessRequestUsage) async -> Void)? = nil
     ) async throws -> SubagentOutcome {
         let iterationCeiling = min(request.maxIterations, childBudget.maximumIterations)
         let hardCeiling = max(1, min(iterationCeiling, 20))
@@ -693,6 +759,16 @@ public struct SubagentRunner: Sendable {
         /// unfinished.
         var pendingRoutes: [String] = []
         var peerMessagesDelivered = 0
+        let childRunID = context.childExecution?.identity.childID ?? request.runID
+        // Unique-request usage ledger for THIS child: normal turns are keyed
+        // `child:<id>:turn:<n>` and the wrap-up pass `child:<id>:wrapup`.
+        var usageAccumulator = UsageAccumulator()
+        // Child-local replay/no-progress guards. Unknown-outcome side effects
+        // are never replayed; provably idempotent versioned writes are not
+        // executed twice; unchanged tool loops pause honestly at the saved
+        // transcript boundary instead of burning the remaining child turns.
+        var childLedger = HarnessExecutionLedger()
+        var childLoopGuard = ToolLoopGuard()
 
         do {
             for _ in 0..<toolCeiling {
@@ -707,7 +783,8 @@ public struct SubagentRunner: Sendable {
                         pendingRoutes: pendingRoutes,
                         droppedReplayedPairs: droppedSettledPairs,
                         droppedAssistantMessages: droppedAssistantMessages,
-                        truncatedResultOutputs: truncatedResultOutputs
+                        truncatedResultOutputs: truncatedResultOutputs,
+                        usageRecords: usageAccumulator.records
                     )
                 }
                 iterationsUsed += 1
@@ -772,6 +849,8 @@ public struct SubagentRunner: Sendable {
                 var text = ""
                 var turnReasoning = ""
                 var calls: [ToolCall] = []
+                let turnUsageRequestID = HarnessRequestUsage.childTurnRequestID(
+                    childID: childRunID, turn: iterationsUsed)
                 try await providerStreamBoundary {
                     for try await event in adapter.stream(request: streamRequest, credentials: credentials) {
                         switch event {
@@ -803,6 +882,18 @@ public struct SubagentRunner: Sendable {
                                 )
                             }
                             calls.append(call)
+                        case .usage(let report):
+                            let record = usageAccumulator.merge(
+                                report,
+                                requestID: turnUsageRequestID,
+                                runID: context.runID,
+                                childID: childRunID,
+                                isWrapUp: false,
+                                provider: provider,
+                                model: model
+                            )
+                            await onUsage?(record)
+                            await HarnessUsageHub.shared.publish(record)
                         case .error(let error):
                             throw ProviderStreamAbort(message: error.providerMessage)
                         default:
@@ -836,6 +927,10 @@ public struct SubagentRunner: Sendable {
                     // the parent's real permission path.
                     var resultsByCallID: [String: ToolResult] = [:]
                     var dispatchedCalls: [ToolCall] = []
+                    var actuallyDispatchedIDs = Set<String>()
+                    var suppressedCallIDs = Set<String>()
+                    var firstCallIDByRoute: [String: String] = [:]
+                    var childNoProgressStop: String?
                     for call in calls {
                         switch call.toolName {
                         case ToolDiscovery.listName:
@@ -847,6 +942,44 @@ public struct SubagentRunner: Sendable {
                                 call, discovery: &discovery, provider: provider
                             )
                         default:
+                            let route = ToolLoopGuard.canonicalRoute(for: call)
+                            if let firstID = firstCallIDByRoute[route] {
+                                let duplicate = ToolResult(
+                                    callID: call.id, status: .failed,
+                                    outputSummary: "Harness suppression: duplicate tool request in the same child batch. Call \(firstID) is the single authoritative execution.",
+                                    outputDigest: ""
+                                )
+                                resultsByCallID[call.id] = duplicate
+                                suppressedCallIDs.insert(call.id)
+                                continue
+                            }
+                            firstCallIDByRoute[route] = call.id
+                            let descriptor = executor.descriptor(named: call.toolName)
+                            if let protected = childLedger.completedMutationResult(
+                                for: call,
+                                isSideEffecting: descriptor?.isSideEffecting ?? false,
+                                descriptorEffect: descriptor?.effect,
+                                idempotencyKey: call.idempotencyKey.isEmpty
+                                    ? nil : "child:\(childRunID.uuidString):\(call.idempotencyKey)",
+                                baseRevision: RuntimeAuthorityDigest.baseRevision(in: call.argumentsJSON)
+                            ) {
+                                resultsByCallID[call.id] = protected
+                                if protected.status == .ok { suppressedCallIDs.insert(call.id) }
+                                continue
+                            }
+                            if let guardrail = childLoopGuard.blockDecision(for: call) {
+                                resultsByCallID[call.id] = ToolResult(
+                                    callID: call.id, status: .failed,
+                                    outputSummary: "Harness suppression: " + guardrail.message,
+                                    outputDigest: ""
+                                )
+                                suppressedCallIDs.insert(call.id)
+                                if guardrail.shouldStop {
+                                    childNoProgressStop = guardrail.message
+                                }
+                                continue
+                            }
+                            actuallyDispatchedIDs.insert(call.id)
                             dispatchedCalls.append(call)
                         }
                     }
@@ -901,9 +1034,32 @@ public struct SubagentRunner: Sendable {
                     // result (ok/denied/failed/cancelled). Only a call that
                     // was never executed may be reported as unfinished.
                     pendingRoutes.removeAll(keepingCapacity: true)
+                    childLoopGuard.beginSettleBatch()
                     for item in executed {
                         let statusSuffix = item.result.status == .ok ? "" : " [\(item.result.status.rawValue)]"
                         evidence.append("\(item.call.toolName) \(Self.argumentsDigest(item.call))\(statusSuffix)")
+                        if item.call.toolName != ToolDiscovery.listName,
+                           item.call.toolName != ToolDiscovery.name,
+                           !suppressedCallIDs.contains(item.call.id) {
+                            let descriptor = executor.descriptor(named: item.call.toolName)
+                            let isSideEffecting = descriptor?.isSideEffecting ?? false
+                            childLedger.record(
+                                call: item.call,
+                                result: item.result,
+                                isSideEffecting: isSideEffecting,
+                                outcomeUnknown: item.result.outcomeUnknown,
+                                wasDispatched: actuallyDispatchedIDs.contains(item.call.id),
+                                baseRevision: RuntimeAuthorityDigest.baseRevision(in: item.call.argumentsJSON)
+                            )
+                            if let guardrail = childLoopGuard.record(
+                                call: item.call,
+                                result: item.result,
+                                isSideEffecting: isSideEffecting,
+                                countsAsProgress: actuallyDispatchedIDs.contains(item.call.id)
+                            ), guardrail.shouldStop {
+                                childNoProgressStop = guardrail.message
+                            }
+                        }
                         // Skill-read dependency activation runs in the CHILD:
                         // a guide's declared required tools are loaded into
                         // this child's own discovery state (revision recorded
@@ -948,6 +1104,28 @@ public struct SubagentRunner: Sendable {
                     // The reasoning immediately before these calls is the one
                     // the protocol needs on the follow-up tool-bearing turn.
                     pendingAssistantReasoning = turnReasoning.isEmpty ? nil : turnReasoning
+                    if let cycleDecision = childLoopGuard.endSettleBatch(), cycleDecision.shouldStop {
+                        childNoProgressStop = cycleDecision.message
+                    }
+                    if let childNoProgressStop {
+                        // The bounded per-iteration transcript above is already
+                        // persisted. Pause this child honestly instead of
+                        // spending remaining turns (or an extra wrap-up
+                        // request) on an unchanged loop.
+                        return Self.cappedOutcome(
+                            status: .partial,
+                            request: request,
+                            iterationsUsed: iterationsUsed,
+                            lastText: lastAssistantText,
+                            evidence: evidence,
+                            pendingRoutes: pendingRoutes,
+                            droppedReplayedPairs: droppedSettledPairs,
+                            droppedAssistantMessages: droppedAssistantMessages,
+                            truncatedResultOutputs: truncatedResultOutputs,
+                            usageRecords: usageAccumulator.records,
+                            extraUnfinished: childNoProgressStop
+                        )
+                    }
                     continue
                 }
 
@@ -959,7 +1137,8 @@ public struct SubagentRunner: Sendable {
                         evidence: evidence,
                         droppedReplayedPairs: droppedSettledPairs,
                         droppedAssistantMessages: droppedAssistantMessages,
-                        truncatedResultOutputs: truncatedResultOutputs
+                        truncatedResultOutputs: truncatedResultOutputs,
+                        usageRecords: usageAccumulator.records
                     )
                 }
             }
@@ -979,7 +1158,8 @@ public struct SubagentRunner: Sendable {
                     ?? error.localizedDescription,
                 droppedReplayPairs: droppedSettledPairs,
                 droppedAssistantMessages: droppedAssistantMessages,
-                truncatedResultOutputs: truncatedResultOutputs
+                truncatedResultOutputs: truncatedResultOutputs,
+                usageRecords: usageAccumulator.records
             )
         }
 
@@ -1033,6 +1213,7 @@ public struct SubagentRunner: Sendable {
                 droppedAssistantMessages += boundedWrapUp.droppedAssistantMessages
                 truncatedResultOutputs += boundedWrapUp.truncatedResultOutputs
                 let wrapUpRequest = boundedWrapUp.request
+                let wrapUpUsageRequestID = HarnessRequestUsage.childWrapUpRequestID(childID: childRunID)
                 // The wrap-up is tool-free by design: a tool request emitted
                 // anyway is NEVER executed. Record its route as the real
                 // unfinished work instead of reusing the last executed batch
@@ -1050,6 +1231,18 @@ public struct SubagentRunner: Sendable {
                             wrapUpRequestedRoutes.append(
                                 "\(call.toolName) \(Self.argumentsDigest(call))")
                             pendingRoutes = wrapUpRequestedRoutes
+                        case .usage(let report):
+                            let record = usageAccumulator.merge(
+                                report,
+                                requestID: wrapUpUsageRequestID,
+                                runID: context.runID,
+                                childID: childRunID,
+                                isWrapUp: true,
+                                provider: provider,
+                                model: model
+                            )
+                            await onUsage?(record)
+                            await HarnessUsageHub.shared.publish(record)
                         case .error(let error):
                             throw ProviderStreamAbort(message: error.providerMessage)
                         default:
@@ -1070,7 +1263,8 @@ public struct SubagentRunner: Sendable {
                         ?? error.localizedDescription,
                     droppedReplayPairs: droppedSettledPairs,
                     droppedAssistantMessages: droppedAssistantMessages,
-                    truncatedResultOutputs: truncatedResultOutputs
+                    truncatedResultOutputs: truncatedResultOutputs,
+                    usageRecords: usageAccumulator.records
                 )
             }
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1086,7 +1280,8 @@ public struct SubagentRunner: Sendable {
                 finalizationTextEmpty: trimmed.isEmpty,
                 droppedReplayedPairs: droppedSettledPairs,
                 droppedAssistantMessages: droppedAssistantMessages,
-                truncatedResultOutputs: truncatedResultOutputs
+                truncatedResultOutputs: truncatedResultOutputs,
+                usageRecords: usageAccumulator.records
             )
         }
         if childCancellation.isCancelled {
@@ -1099,7 +1294,8 @@ public struct SubagentRunner: Sendable {
                 detail: nil,
                 droppedReplayPairs: droppedSettledPairs,
                 droppedAssistantMessages: droppedAssistantMessages,
-                truncatedResultOutputs: truncatedResultOutputs
+                truncatedResultOutputs: truncatedResultOutputs,
+                usageRecords: usageAccumulator.records
             )
         }
         // Either the shared budget refused the extra slot (genuinely
@@ -1116,7 +1312,8 @@ public struct SubagentRunner: Sendable {
             pendingRoutes: pendingRoutes,
             droppedReplayedPairs: droppedSettledPairs,
             droppedAssistantMessages: droppedAssistantMessages,
-            truncatedResultOutputs: truncatedResultOutputs
+            truncatedResultOutputs: truncatedResultOutputs,
+            usageRecords: usageAccumulator.records
         )
     }
 
@@ -1133,6 +1330,49 @@ public struct SubagentRunner: Sendable {
         var droppedReplayPairs: Int = 0
         var droppedAssistantMessages: Int = 0
         var truncatedResultOutputs: Int = 0
+        var usageRecords: [HarnessRequestUsage] = []
+    }
+
+    /// Synchronous per-child accumulator: provider usage frames for one
+    /// request are cumulative snapshots, so merging by unique request ID is
+    /// idempotent even when an adapter emits an input frame and an output
+    /// frame separately.
+    private struct UsageAccumulator: Sendable {
+        private var byID: [String: HarnessRequestUsage] = [:]
+        private var order: [String] = []
+
+        mutating func merge(
+            _ report: AgentEvent.UsageReport,
+            requestID: String,
+            runID: UUID,
+            childID: UUID,
+            isWrapUp: Bool,
+            provider: ProviderProfile,
+            model: ModelProfile
+        ) -> HarnessRequestUsage {
+            if let existing = byID[requestID] {
+                let merged = existing.merged(with: report)
+                byID[requestID] = merged
+                return merged
+            }
+            let record = HarnessRequestUsage(
+                requestID: requestID,
+                runID: runID,
+                childRunID: childID,
+                isWrapUp: isWrapUp,
+                providerID: provider.id,
+                modelID: model.id,
+                remoteModelID: model.remoteModelID,
+                report: report
+            )
+            byID[requestID] = record
+            order.append(requestID)
+            return record
+        }
+
+        var records: [HarnessRequestUsage] {
+            order.compactMap { byID[$0] }
+        }
     }
 
     private static func classify(_ error: Error) -> SubagentOutcome.Status {
@@ -1199,7 +1439,8 @@ public struct SubagentRunner: Sendable {
         evidence: [String],
         droppedReplayedPairs: Int = 0,
         droppedAssistantMessages: Int = 0,
-        truncatedResultOutputs: Int = 0
+        truncatedResultOutputs: Int = 0,
+        usageRecords: [HarnessRequestUsage] = []
     ) -> SubagentOutcome {
         let truncation = truncationSuffix(
             droppedReplayPairs: droppedReplayedPairs,
@@ -1213,7 +1454,8 @@ public struct SubagentRunner: Sendable {
             findings: summary,
             evidence: boundReferences(evidence),
             unfinished: [],
-            truncated: truncated || truncation.truncated
+            truncated: truncated || truncation.truncated,
+            usageRecords: usageRecords
         )
     }
 
@@ -1261,7 +1503,8 @@ public struct SubagentRunner: Sendable {
             findings: summary,
             evidence: boundReferences(termination.evidence),
             unfinished: unfinished,
-            truncated: truncated || truncation.truncated
+            truncated: truncated || truncation.truncated,
+            usageRecords: termination.usageRecords
         )
     }
 
@@ -1276,10 +1519,16 @@ public struct SubagentRunner: Sendable {
         finalizationTextEmpty: Bool = false,
         droppedReplayedPairs: Int = 0,
         droppedAssistantMessages: Int = 0,
-        truncatedResultOutputs: Int = 0
+        truncatedResultOutputs: Int = 0,
+        usageRecords: [HarnessRequestUsage] = [],
+        extraUnfinished: String? = nil
     ) -> SubagentOutcome {
         let base = lastText.trimmingCharacters(in: .whitespacesAndNewlines)
         var unfinished = boundReferences(pendingRoutes)
+        if let extraUnfinished {
+            unfinished.append(String(extraUnfinished.prefix(maximumReferenceItemBytes)))
+            unfinished = boundReferences(unfinished)
+        }
         if unfinished.isEmpty, finalizationUsed, finalizationTextEmpty {
             unfinished = ["the subtask '\(Self.brief(request.task))' did not produce a final wrap-up summary"]
         } else if unfinished.isEmpty, !finalizationUsed {
@@ -1290,7 +1539,9 @@ public struct SubagentRunner: Sendable {
         case .budgetExhausted:
             prefix = "Subagent iteration/shared budget exhausted before a final answer."
         default:
-            if finalizationUsed {
+            if extraUnfinished != nil {
+                prefix = "Subagent paused on a repeated no-progress loop; its recovery point is saved."
+            } else if finalizationUsed {
                 prefix = finalizationTextEmpty
                     ? "Subagent reached its iteration limit; the reserved wrap-up produced no final text. Last assistant text before the limit:"
                     : "Subagent reached its iteration limit; this is the reserved wrap-up summary."
@@ -1311,7 +1562,8 @@ public struct SubagentRunner: Sendable {
             findings: summary,
             evidence: boundReferences(evidence),
             unfinished: unfinished,
-            truncated: truncated || truncation.truncated
+            truncated: truncated || truncation.truncated,
+            usageRecords: usageRecords
         )
     }
 

@@ -350,6 +350,7 @@ object BridgeV3CommandMatrix {
         // System conditions use the existing schedule CAS, never a task role.
         // Append after the preserved 114 tuples to keep their order stable.
         rule("schedule.systemEvent", BridgeV3Scope.Kind.APPLICATION_CONFIGURATION, "schedule", revision = true),
+        rule("assistant.activity", BridgeV3Scope.Kind.APPLICATION_CONFIGURATION, "projects"),
     )
 
     fun entry(command: String, scope: BridgeV3Scope.Kind): BridgeV3CommandRule? =

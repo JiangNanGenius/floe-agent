@@ -26,6 +26,26 @@ struct HarnessExecutionLedger: Sendable {
         var occurrenceCount: Int
         var isSideEffecting: Bool
 
+        /// Whether this call provably crossed the executor boundary. False
+        /// is a trusted pre-execution rejection (runtime gates, suppression,
+        /// budget, recovery synthesis): no external action could have
+        /// started. In-memory evidence only: restored checkpoint rows keep
+        /// the conservative default and never gain fresh-run write dedup.
+        var wasDispatched: Bool = true
+
+        /// Trusted same-operation identity proving which concrete NEW
+        /// output file this receipt's work produced (typed `outputWrite`
+        /// target arguments + resolved paths). Nil when unprovable; fresh-run
+        /// duplicate-write suppression then never applies.
+        var operationIdentity: String? = nil
+
+        /// Client-scoped idempotency identity and CAS base revision captured
+        /// at settlement. In-memory evidence only (restored checkpoint rows
+        /// decode as nil): fresh-run duplicate-write suppression requires BOTH
+        /// plus a trusted operation identity, never toolName + args alone.
+        var idempotencyKey: String? = nil
+        var baseRevision: String? = nil
+
         /// True when this dispatch was marked by the runtime as having an
         /// unknown real-world outcome. The flag travels inside the persisted
         /// result fingerprint so the existing checkpoint record carries it
@@ -287,6 +307,65 @@ struct HarnessExecutionLedger: Sendable {
         "memory.remember", "memory.update", "memory.forget", "memory.batchApply"
     ]
 
+    /// Narrow fresh-activation replay guard for PROVABLY idempotent versioned
+    /// mutations only. Unknown-outcome side effects stay suppressed
+    /// unconditionally. Ordinary writes, shell commands, terminal keystrokes
+    /// and GUI input are NEVER skipped merely because toolName + args match:
+    /// re-running tests, sending the same key twice, advancing a GUI twice,
+    /// or writing the same value after an external/user edit are distinct
+    /// actions whose real outcome must be observed.
+    ///
+    /// A fresh-run completed write is suppressed ONLY when ALL hold:
+    ///   1. The call carries a non-empty client-scoped idempotency key AND an
+    ///      explicit CAS base revision (`expectedSHA256` / `baseRevision`).
+    ///   2. The earlier entry succeeded, crossed the executor, has a known
+    ///      outcome, and recorded the SAME idempotency key + base revision +
+    ///      canonical arguments.
+    ///   3. The target has a trusted operation identity (a concrete new output
+    ///      file or Floe-owned `internalState` record).
+    ///   4. No later successful write to the same target/tool intervened.
+    func completedMutationResult(
+        for call: ToolCall,
+        isSideEffecting: Bool,
+        descriptorEffect: ToolEffect? = nil,
+        idempotencyKey: String? = nil,
+        baseRevision: String? = nil
+    ) -> ToolResult? {
+        if let suppressed = suppressedUnknownOutcomeResult(for: call, isSideEffecting: isSideEffecting) {
+            return suppressed
+        }
+        guard isSideEffecting,
+              let idempotencyKey, !idempotencyKey.isEmpty,
+              let baseRevision, !baseRevision.isEmpty else { return nil }
+        let callFingerprint = Self.fingerprint(call.argumentsJSON)
+        let identity = Self.toolIdentity(call.toolName)
+        guard let entryIndex = entries.lastIndex(where: {
+            Self.toolIdentity($0.toolName) == identity
+                && $0.callFingerprint == callFingerprint
+                && $0.idempotencyKey == idempotencyKey
+                && $0.baseRevision == baseRevision
+        }) else { return nil }
+        let entry = entries[entryIndex]
+        guard entry.status == .ok, entry.wasDispatched, !entry.outcomeUnknown,
+              entry.operationIdentity != nil || descriptorEffect == .internalState else { return nil }
+        let invalidated = entries.indices.contains { index in
+            guard index > entryIndex else { return false }
+            let later = entries[index]
+            guard later.status == .ok, later.isSideEffecting, !later.outcomeUnknown else { return false }
+            if let identity = entry.operationIdentity, let laterIdentity = later.operationIdentity {
+                return identity == laterIdentity
+            }
+            return Self.toolIdentity(later.toolName) == identity
+        }
+        guard !invalidated else { return nil }
+        return ToolResult(
+            callID: call.id,
+            status: .ok,
+            outputSummary: "Skipped duplicate idempotent write: this idempotency key and base revision already completed in this run and were not executed again. Prior receipt (does not prove state after external edits): " + entry.excerpt,
+            outputDigest: ""
+        )
+    }
+
     /// Returns a terminal result that is safe to feed back to the provider
     /// when a recovered model emits the same call again. Successful mutations
     /// are never re-run; observations must be refreshed because the user or
@@ -370,7 +449,11 @@ struct HarnessExecutionLedger: Sendable {
         result: ToolResult,
         isSideEffecting: Bool = false,
         outcomeUnknown: Bool = false,
-        outcomeUnknownReason: UnknownOutcomeReason = .unattributed
+        outcomeUnknownReason: UnknownOutcomeReason = .unattributed,
+        wasDispatched: Bool = true,
+        operationIdentity: String? = nil,
+        idempotencyKey: String? = nil,
+        baseRevision: String? = nil
     ) {
         let callFingerprint = Self.fingerprint(call.argumentsJSON)
         let resultData = result.outputDigest.isEmpty
@@ -399,6 +482,12 @@ struct HarnessExecutionLedger: Sendable {
             entry.occurrenceCount += 1
             entry.excerpt = excerpt
             entry.isSideEffecting = entry.isSideEffecting || isSideEffecting
+            // Dispatch evidence is sticky: a synthesized replay never
+            // rewrites whether the ORIGINAL attempt crossed the executor.
+            entry.wasDispatched = entry.wasDispatched || wasDispatched
+            entry.operationIdentity = entry.operationIdentity ?? operationIdentity
+            entry.idempotencyKey = entry.idempotencyKey ?? idempotencyKey
+            entry.baseRevision = entry.baseRevision ?? baseRevision
             entries.append(entry)
         } else {
             entries.append(Entry(
@@ -408,7 +497,11 @@ struct HarnessExecutionLedger: Sendable {
                 resultFingerprint: resultFingerprint,
                 excerpt: excerpt,
                 occurrenceCount: 1,
-                isSideEffecting: isSideEffecting
+                isSideEffecting: isSideEffecting,
+                wasDispatched: wasDispatched,
+                operationIdentity: operationIdentity,
+                idempotencyKey: idempotencyKey,
+                baseRevision: baseRevision
             ))
         }
         if entries.count > maximumEntries {

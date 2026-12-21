@@ -121,6 +121,8 @@ public struct C05LinuxShellOCRCommandRunner: C05LinuxOCRCommandRunning {
                 return .timedOut(output: stdout + (stderr.isEmpty ? "" : "\n" + stderr))
             case .cancelled:
                 return .cancelled
+            case .unconfirmed:
+                return .failed("Remote receipt missing. Check the previous operation before continuing.")
             case .notStarted(let reason):
                 return .notStarted(reason)
             case .failed(let message):

@@ -185,6 +185,8 @@ public enum ShellRunOutcome: Sendable, Equatable {
     /// owns the process-wide runtime gate. Distinct from `timedOut`: nothing
     /// of this command ran, and no partial output exists.
     case notStarted(reason: String)
+    /// A remote execution was submitted but no authoritative exit receipt arrived.
+    case unconfirmed(operation: String)
     /// The backend could not start the command (missing engine, session
     /// bookkeeping failure). Distinct from a non-zero command exit.
     case failed(message: String)

@@ -351,6 +351,14 @@ public actor LocalShellService {
                 approvalGrantID: context.approvalGrantID?.uuidString,
                 phaseTimings: phaseTimings
             )
+        case .unconfirmed(let operation):
+            entry = ShellOperationJournal.Entry(
+                runID: context.runID.uuidString, toolCallID: context.toolCallID,
+                sessionID: context.clientScopedSessionToken,
+                commandSHA256: FloeDigest.sha256Hex(Data(command.utf8)), cwd: cwd,
+                exitCode: nil, stdoutBytes: 0, stderrBytes: 0, truncated: false, durationMs: durationMs,
+                outcome: "outcomeUnknown:\(operation)",
+                approvalGrantID: context.approvalGrantID?.uuidString, phaseTimings: phaseTimings)
         case .failed(let message):
             entry = ShellOperationJournal.Entry(
                 runID: context.runID.uuidString,

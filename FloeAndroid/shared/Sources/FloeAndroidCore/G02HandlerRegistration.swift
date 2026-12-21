@@ -57,6 +57,13 @@ extension G02InstalledComposition {
             C01ProjectBindings.install(epoch: gen.epoch,
                                        library: projectLibrary,
                                        registry: gen.registry))
+        let followUp = FollowUpSession()
+        bind(gen, scope: .applicationConfiguration, command: "assistant.activity",
+             configurationScope: "projects") { [weak self] job in
+            guard let self, let args = G02DomainBinder.parseObject(job.envelope)?["payload"] as? [String:String]
+            else { return G02DomainBinder.wireError("invalidPayload", reason: nil) }
+            return await followUp.handle(args, composition: self)
+        }
         return registeredHandlerKeys
     }
 

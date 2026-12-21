@@ -122,6 +122,17 @@ public extension AgentTool {
     static var supportsConcurrentBatchDispatch: Bool { false }
 }
 
+/// A dispatch was admitted but the transport lost the authoritative receipt.
+public struct ToolExecutionOutcomeUnknownError: Error, Sendable, LocalizedError {
+    public let reference: String
+    public let message: String
+    public init(reference: String, message: String) {
+        self.reference = reference
+        self.message = message
+    }
+    public var errorDescription: String? { message }
+}
+
 /// Bounded execution output; the digest covers the full pre-truncation bytes.
 public struct ToolExecutionOutput: Sendable {
     public var summary: String
@@ -153,6 +164,7 @@ public struct ToolExecutionOutput: Sendable {
     public var outputFiles: [RunOutputFile]
     /// The tool reached a stable boundary that requires the user to interact
     /// with a visible system surface before the same run can continue.
+    public var outcomeUnknown: Bool
     public var requiresUserAction: Bool
 
     public init(
@@ -162,6 +174,7 @@ public struct ToolExecutionOutput: Sendable {
         artifacts: [ToolArtifactReference] = [],
         outputFiles: [RunOutputFile] = [],
         requiresUserAction: Bool = false,
+        outcomeUnknown: Bool = false,
         maximumSummaryCharacters: Int = 4096,
         capturedOutput: String? = nil,
         capturedOutputTruncated: Bool = false
@@ -186,7 +199,8 @@ public struct ToolExecutionOutput: Sendable {
         self.exitStatus = exitStatus
         self.artifacts = artifacts
         self.outputFiles = outputFiles
-        self.requiresUserAction = requiresUserAction
+        self.outcomeUnknown = outcomeUnknown
+        self.requiresUserAction = requiresUserAction || outcomeUnknown
     }
 
     /// Convenience factory for the common "digest the summary" case, so tools
@@ -197,6 +211,7 @@ public struct ToolExecutionOutput: Sendable {
         artifacts: [ToolArtifactReference] = [],
         outputFiles: [RunOutputFile] = [],
         requiresUserAction: Bool = false,
+        outcomeUnknown: Bool = false,
         maximumSummaryCharacters: Int = 4096,
         capturedOutput: String? = nil,
         capturedOutputTruncated: Bool = false
@@ -208,6 +223,7 @@ public struct ToolExecutionOutput: Sendable {
             artifacts: artifacts,
             outputFiles: outputFiles,
             requiresUserAction: requiresUserAction,
+            outcomeUnknown: outcomeUnknown,
             maximumSummaryCharacters: maximumSummaryCharacters,
             capturedOutput: capturedOutput,
             capturedOutputTruncated: capturedOutputTruncated

@@ -511,8 +511,13 @@ struct ProjectOutputOrigin: Sendable, Equatable {
     let task: String
     let run: String
 
+    /// Idempotently records (or repairs) one committed project import.
+    /// Returns false when the task no longer owns this managed project as an
+    /// ordinary conversation, so a revoked/rebound import cannot be reported
+    /// as indexed.
+    @discardableResult
     static func record(database: DatabaseManager, workspaceID: UUID, taskID: UUID,
-                       runID: UUID, path: String) async throws {
+                       runID: UUID, path: String) async throws -> Bool {
         try await database.writer { db in
             try db.execute(sql: """
                 INSERT OR REPLACE INTO android_project_output_origins
@@ -522,11 +527,15 @@ struct ProjectOutputOrigin: Sendable, Equatable {
                   JOIN conversations c ON c.id = o.conversation_id
                 WHERE w.id = ? AND c.id = ? AND w.kind = 'project' AND c.purpose = 'ordinary'
                 """, arguments: [runID.uuidString, path, workspaceID.uuidString, taskID.uuidString])
-            try db.execute(sql: """
-                DELETE FROM android_project_output_origins WHERE rowid IN
-                (SELECT rowid FROM android_project_output_origins
-                 WHERE workspace_id = ? ORDER BY rowid DESC LIMIT -1 OFFSET 24)
-                """, arguments: [workspaceID.uuidString])
+            let recorded = db.changesCount > 0
+            if recorded {
+                try db.execute(sql: """
+                    DELETE FROM android_project_output_origins WHERE rowid IN
+                    (SELECT rowid FROM android_project_output_origins
+                     WHERE workspace_id = ? ORDER BY rowid DESC LIMIT -1 OFFSET 24)
+                    """, arguments: [workspaceID.uuidString])
+            }
+            return recorded
         }
     }
 }
@@ -1020,7 +1029,8 @@ public actor C01ProjectLibrary {
                 expectedConversationIDs: conversations)
             switch outcome {
             case .deleted:
-                break
+                ProjectOutputImportLedger.removeWorkspace(
+                    storageRoot: cluster.identity.root, workspaceID: projectID)
             case .notFound:
                 throw C01ProjectError.notFound
             case .staleRevision:

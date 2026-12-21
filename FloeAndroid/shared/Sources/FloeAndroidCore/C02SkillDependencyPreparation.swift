@@ -1660,6 +1660,8 @@ public actor C02SkillDependencyPreparation {
                                timedOut: true, failure: nil)
         case .cancelled:
             return ShellResult(exit: 130, text: "cancelled", timedOut: false, failure: nil)
+        case .unconfirmed:
+            return ShellResult(exit: nil, text: "Remote receipt missing", timedOut: false, failure: "outcomeUnknown")
         case .notStarted(let reason):
             return ShellResult(exit: 75, text: reason, timedOut: false, failure: nil)
         case .failed(let message):

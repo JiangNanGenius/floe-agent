@@ -416,6 +416,8 @@ public enum BridgeV3 {
         // Append after the preserved 114 tuples; no new execution role.
         CommandRule(command: "schedule.systemEvent", scope: .applicationConfiguration,
                     configurationScope: "schedule", revisionRequired: true),
+    CommandRule(command: "assistant.activity", scope: .applicationConfiguration,
+                    configurationScope: "projects", revisionRequired: false),
     ]
 
     public enum BinderChannel: String, Sendable {
