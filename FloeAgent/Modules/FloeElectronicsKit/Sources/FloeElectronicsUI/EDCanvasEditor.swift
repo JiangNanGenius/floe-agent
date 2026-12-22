@@ -9,6 +9,8 @@ struct EDCanvasEditor:View {
     let symbolID:UUID?
     let footprintID:UUID?
     let labelName:String
+    let labelScope:EDALabelScope
+    let pendingPort:EDPendingPort?
     let layer:String
     let width:Double
     let netID:String
@@ -164,7 +166,7 @@ struct EDCanvasEditor:View {
         case .via:return edText("选择网络，在画布上放置过孔","Choose a net, then place a via")
         case .hole:return edText("在画布上点按放置安装孔","Tap the canvas to place a mounting hole")
         case .junction:return edText("在连线上放置连接点","Place a junction on a wire")
-        case .label:return edText("输入网络名称，再点按放置","Enter a net name, then tap to place")
+        case .label:if let pendingPort { return pendingPort.name }; return edText("输入网络名称，再点按放置","Enter a net name, then tap to place")
         case .erase:return edText("点按要移除的对象","Tap an object to remove it")
         }
     }
@@ -417,8 +419,16 @@ struct EDCanvasEditor:View {
         case .junction:if case .schematic(let sheet)=context{apply([.putJunction(sheet:sheet,.init(position:p))])}
         case .label:
             if case .schematic(let sheet)=context{
+                if let port = pendingPort {
+                    guard sheet == port.parentID else { onCancel(); return }
+                    do {
+                        let edit = try port.edit(in: session.project, at: connectionPoint(raw, tolerance: tolerance))
+                        apply([edit], expectedRevision: port.revision, onSuccess: onCancel)
+                    } catch { session.report(error); onCancel() }
+                    return
+                }
                 guard !labelName.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{session.report(EDAError.invalid("net label"));return}
-                apply([.putLabel(sheet:sheet,.init(name:labelName,position:p))])
+                apply([.putLabel(sheet:sheet,.init(name:labelName.trimmingCharacters(in:.whitespacesAndNewlines),position:connectionPoint(raw,tolerance:tolerance),scope:labelScope))])
             }
         case .outline,.zone:
             if draftRevision == nil{draftRevision=session.revision};if polygon.last != p{polygon.append(p)}
@@ -460,6 +470,8 @@ struct EDCanvasEditor:View {
     private func connectionPoint(_ raw:EDAPoint,tolerance:Double)->EDAPoint{
         guard case .schematic(let id)=context,let sheet=session.project.sheets.first(where:{$0.id==id}) else{return snapped(raw)}
         var points=sheet.wires.flatMap(\.points)+sheet.junctions.map(\.position)
+        points += sheet.children.flatMap { $0.ports.map(\.position) }
+        points += sheet.labels.map(\.position)
         for placed in sheet.symbols{
             guard let component=session.project.components.first(where:{$0.id==placed.componentID}),let symbol=session.project.symbols.first(where:{$0.id==component.symbolID}) else{continue}
             points += symbol.pins.filter{$0.unit==0 || $0.unit==placed.unit}.map{$0.position.transformed(origin:placed.position,angle:placed.angle,mirrored:placed.mirrored)}

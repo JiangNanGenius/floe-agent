@@ -101,6 +101,11 @@ public struct AssistantFollowUpStore: Sendable {
                 table.add(column: "correctedFrom", .blob)
             }
         }
+        migrator.registerMigration("floe_assistant_plan_task_v6") { db in
+            try db.alter(table: AssistantWork.databaseTableName) { table in
+                table.add(column: "conversationID", .blob)
+            }
+        }
         try migrator.migrate(database)
         self.database = database
     }

@@ -423,6 +423,34 @@ func prefersChinese() -> Bool { L("中文", "en") == "中文" }
         return true
     }
 
+    /// Block moves keep the selection's internal order. Like single reorders
+    /// they persist through `replaceStudy`, which synchronously invalidates
+    /// any in-flight or completed output; reopening the saved result undoes
+    /// the draft change.
+    @discardableResult
+    public func moveCAMOperations(ids: Set<String>, by offset: Int, expectedFingerprint: String) throws -> Bool {
+        guard !isBusy, !verifyingResult else { throw ManufacturingError.invalid("calculation is running") }
+        guard try study.fingerprint() == expectedFingerprint else { throw ManufacturingError.stale }
+        let edited = try CAMSequenceEdit.moving(study, operationIDs: ids, by: offset)
+        guard edited != study else { return false }
+        try replaceStudy(edited, expectedFingerprint: expectedFingerprint)
+        notice = L("已整体移动 \(ids.count) 道工序，原刀路已失效。","Moved \(ids.count) operations together; previous toolpaths were invalidated.")
+        return true
+    }
+
+    /// Copies land in one adjacent block with fresh identities; the same
+    /// replace-and-invalidate boundary applies, and the returned IDs let the
+    /// caller select the copies for immediate review or removal.
+    @discardableResult
+    public func duplicateCAMOperations(ids: Set<String>, expectedFingerprint: String) throws -> [String] {
+        guard !isBusy, !verifyingResult else { throw ManufacturingError.invalid("calculation is running") }
+        guard try study.fingerprint() == expectedFingerprint else { throw ManufacturingError.stale }
+        let result = try CAMSequenceEdit.duplicating(study, operationIDs: ids)
+        try replaceStudy(result.study, expectedFingerprint: expectedFingerprint)
+        notice = L("已复制 \(ids.count) 道工序，原刀路已失效。","Duplicated \(ids.count) operations; previous toolpaths were invalidated.")
+        return result.newOperationIDs
+    }
+
     public func loadCAMTemplates() throws -> CAMOperationTemplateLibrary {
         try CAMOperationTemplateLibrary.load(from: CAMOperationTemplateLibrary.fileURL(in: directory))
     }

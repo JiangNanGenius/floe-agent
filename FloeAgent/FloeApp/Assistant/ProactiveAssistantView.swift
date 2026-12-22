@@ -98,6 +98,12 @@ struct ProactiveAssistantView: View {
     @AppStorage("floe.proactiveAssistant.agenda") private var calendarEnabled = false
     @State private var picker: WorkspaceRecord?
     @State private var opened: Document?
+    @State private var planTask: PlanTask?
+    private struct PlanTask: Identifiable {
+        let plan: AssistantWork
+        var id: UUID { plan.id }
+        let prompt: String
+    }
     @State private var schedule: TaskScheduleRecord?
     @State private var selection: UUID?
     @State private var category = 0
@@ -164,6 +170,23 @@ struct ProactiveAssistantView: View {
             .sheet(item: $picker) { record in
                 AssistantSourcePicker(project: record, assistant: assistant, model: conversations.generalAuxiliaryModelLabel)
             }
+            .fullScreenCover(item: $planTask) { task in
+                NavigationStack {
+                    HomeLaunchpadView(center: conversations, workspaceID: task.plan.workspaceID,
+                                      draftStorageID: task.id, initialDraft: task.prompt, onTaskCreated: { id in
+                        Task { await assistant.rememberTask(id, for: task.plan) }
+                        planTask = nil
+                        openTask(id)
+                    })
+                    .navigationTitle(copyForAssistant("按计划新建任务", "New task from plan"))
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button(copyForAssistant("返回", "Back")) { planTask = nil }
+                        }
+                    }
+                }
+            }
             .fullScreenCover(item: $opened, onDismiss: { Task { await assistant.refresh() } }) { document in
                 if workspace.currentWorkspace?.id == document.workspaceID {
                     WorkspaceIDEView(initialRelativePath: document.path, center: workspace)
@@ -181,8 +204,10 @@ struct ProactiveAssistantView: View {
             .confirmationDialog(copyForAssistant("准备草稿", "Prepare draft"),
                                 isPresented: Binding(get: { pendingDecision != nil }, set: { if !$0 { pendingDecision = nil } }),
                                 presenting: pendingDecision) { item in
-                Button(copyForAssistant("本次及以后自动处理", "This time and automatically in future")) {
-                    approve(item, remember: true)
+                if AssistantWork.Kind.automaticKind(for: item.addedItems) != nil {
+                    Button(copyForAssistant("本次及以后自动处理", "This time and automatically in future")) {
+                        approve(item, remember: true)
+                    }
                 }
                 Button(copyForAssistant("仅这一次", "Just once")) {
                     approve(item, remember: false)
@@ -193,8 +218,11 @@ struct ProactiveAssistantView: View {
             } message: { item in
                 let kind = draftName(.classify(item.addedItems))
                 let model = conversations.generalAuxiliaryModelLabel
-                Text(copyForAssistant("使用 \(model) 读取「\(item.sourceTitle)」并生成\(kind)。自动处理仅适用于这份资料中的同类待办。",
-                                      "Use \(model) to read “\(item.sourceTitle)” and create a \(kind). Automation applies only to similar items in this file."))
+                let scope = AssistantWork.Kind.automaticKind(for: item.addedItems) == nil
+                    ? copyForAssistant("待办类型不同，仅处理这一次。", "These items differ, so this applies just once.")
+                    : copyForAssistant("自动处理仅适用于这份资料中的同类待办。", "Automation applies only to similar items in this file.")
+                Text(copyForAssistant("使用 \(model) 读取「\(item.sourceTitle)」并生成\(kind)。\(scope)",
+                                      "Use \(model) to read “\(item.sourceTitle)” and create a \(kind). \(scope)"))
             }
         }
         .task { await assistant.refresh() }
@@ -314,7 +342,11 @@ struct ProactiveAssistantView: View {
     }
 
     private func draftName(_ kind: AssistantWork.Kind) -> String {
-        kind == .quotation ? copyForAssistant("报价草稿", "Quote draft") : copyForAssistant("项目简报", "Project brief")
+        switch kind {
+        case .quotation: copyForAssistant("报价草稿", "Quote draft")
+        case .summary: copyForAssistant("项目简报", "Project brief")
+        case .actionPlan: copyForAssistant("行动计划", "Action plan")
+        }
     }
 
     @ViewBuilder private var following: some View {
@@ -346,8 +378,13 @@ struct ProactiveAssistantView: View {
                         }
                         HStack {
                             Menu(copyForAssistant("生成草稿", "Create draft")) {
-                                ForEach([AssistantWork.Kind.summary, .quotation], id: \.rawValue) { kind in
-                                    Button(draftName(kind)) { perform { try await assistant.prepare(rule, kind: kind) } }
+                                ForEach([AssistantWork.Kind.summary, .quotation, .actionPlan], id: \.rawValue) { kind in
+                                    Button(draftName(kind)) {
+                                        perform {
+                                            try await assistant.prepare(rule, kind: kind)
+                                            category = 2
+                                        }
+                                    }
                                 }
                             }
                             Button(copyForAssistant("打开", "Open")) { open(rule.source) }
@@ -368,6 +405,12 @@ struct ProactiveAssistantView: View {
         }
     }
 
+    private func openTask(_ id: UUID) {
+        router.openConversation(id)
+        router.presentedSettings = false
+        dismiss()
+    }
+
     private func open(_ key: AssistantSourceKey) {
         perform {
             guard enabled, projects.contains(where: { $0.id == key.workspaceID }) else { throw AssistantError.sourceUnavailable }
@@ -384,14 +427,38 @@ struct ProactiveAssistantView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(draftName(job.kind) + " · " + name(job.workspaceID))
                     Text(job.sourceID).lineLimit(1).foregroundStyle(.secondary).font(.caption)
+                    let rule = assistant.rules.first { $0.id == job.ruleID && $0.enabled }
+                    if let id = job.conversationID,
+                       workspace.projectWorkspaceID(for: id) == job.workspaceID,
+                       let row = conversations.conversations.first(where: { $0.id == id && $0.archivedAt == nil }) {
+                        Button {
+                            perform { openTask(try await assistant.linkedTask(for: job)) }
+                        } label: {
+                            Label(copyForAssistant("继续任务 · ", "Continue task · ") + row.title,
+                                  systemImage: "arrow.right.circle").lineLimit(2)
+                        }.buttonStyle(.borderless)
+                    }
                     if job.state == .complete && job.filename.isEmpty {
                         Text(copyForAssistant("文件已删除", "File deleted")).foregroundStyle(.secondary)
+                        if let rule, job.correctedFrom == nil {
+                            Button(copyForAssistant("按最新资料重新生成", "Recreate from latest source")) {
+                                perform { try await assistant.prepare(rule, kind: job.kind) }
+                            }.buttonStyle(.bordered)
+                        }
                     } else if job.state == .complete {
                         HStack {
                             Button(copyForAssistant("在 IDE 中打开", "Open in IDE")) {
                                 open(.init(workspaceID: job.workspaceID, sourceID: job.filename))
                             }
-                            if job.kind == .quotation, assistant.rules.contains(where: { $0.id == job.ruleID && $0.enabled }) {
+                            if job.kind == .actionPlan {
+                                Button(copyForAssistant("按计划新建任务", "New task from plan")) {
+                                    perform {
+                                        let prompt = try await assistant.taskPrompt(for: job)
+                                        planTask = PlanTask(plan: job, prompt: prompt)
+                                    }
+                                }
+                            }
+                            if job.kind == .quotation, rule != nil {
                                 Button(copyForAssistant("复算报价", "Recalculate")) {
                                     perform {
                                         do {
@@ -416,6 +483,14 @@ struct ProactiveAssistantView: View {
                         }.buttonStyle(.bordered)
                     } else if job.state == .stopped {
                         Text(copyForAssistant("已停止", "Stopped")).foregroundStyle(.secondary)
+                    } else if let rule, job.correctedFrom == nil, rule.revision != job.revision {
+                        Text(copyForAssistant("原资料有更新", "Source updated")).foregroundStyle(.secondary)
+                        HStack {
+                            Button(copyForAssistant("按最新资料重新生成", "Recreate from latest source")) {
+                                perform { try await assistant.prepare(rule, kind: job.kind, replacing: job) }
+                            }
+                            Button(copyForAssistant("停止", "Stop")) { perform { try assistant.stop(job) } }
+                        }.buttonStyle(.bordered)
                     } else {
                         HStack {
                             Button(copyForAssistant("核对并继续", "Check and resume")) {

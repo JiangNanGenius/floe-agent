@@ -387,7 +387,12 @@ public enum EDAProductionReview {
         let ref = reference ?? "?"
         let pin = issue.details["pin"] ?? ""
         let net = netNames.first { $0.id == issue.netID }?.name ?? issue.netID ?? ""
+        let port = issue.details["port"] ?? ""
         switch issue.code {
+        case "subsheet_label_missing":
+            return ("子图缺少层级端口「\(port)」。", "The subsheet is missing hierarchical port “\(port)”.")
+        case "subsheet_pin_missing":
+            return ("请在上级图页放置「\(port)」端口。", "Place the “\(port)” pin on the parent sheet.")
         case "duplicate_reference":
             let name = issue.details["reference"] ?? ref
             return ("元件编号 \(name) 重复。", "Duplicate component reference \(name).")

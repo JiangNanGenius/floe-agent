@@ -86,9 +86,45 @@ struct TaskClosureGate: Sendable {
         }
         var hasSuccessfulWork:Bool { latestReceipts.contains { $0.supportsMutationClaim && $0.status == "ok" && !$0.outcomeUnknown } }
     }
+    /// A second handoff is useful only when the previous one advanced
+    /// the same plan and produced new execution evidence. A checklist
+    /// update, a replayed receipt or a new promise alone cannot extend it.
+    struct Progress: Sendable {
+        private var outstanding = Set<String>()
+        private var finished = Set<String>()
+        private var previousCalls = Set<String>()
+
+        private static func identity(_ receipt: Receipt) -> String {
+            receipt.toolName + "|" + receipt.callFingerprint
+        }
+
+        mutating func record(_ facts: Facts) {
+            outstanding = Set(facts.steps.filter { ["pending", "inProgress"].contains($0.status) }.map(\.id))
+            finished.formUnion(facts.steps.filter { $0.status == "completed" }.map(\.id))
+            previousCalls.formUnion(facts.receipts.map(Self.identity))
+        }
+
+        func canContinue(_ facts: Facts) -> Bool {
+            guard !facts.availableToolNames.isEmpty, !facts.hasNonSuccessfulWork,
+                  !facts.steps.contains(where: { $0.status == "blocked" }),
+                  facts.steps.contains(where: { outstanding.contains($0.id) && !finished.contains($0.id)
+                      && $0.status == "completed" }),
+                  facts.steps.contains(where: { outstanding.contains($0.id) && !finished.contains($0.id)
+                      && ["pending", "inProgress"].contains($0.status) }) else { return false }
+            return facts.receipts.contains { receipt in
+                receipt.wasDispatched && receipt.status == "ok" && !receipt.outcomeUnknown
+                    && !receipt.callFingerprint.isEmpty && !previousCalls.contains(Self.identity(receipt))
+                    && !receipt.toolName.hasPrefix("checklist.") && !receipt.toolName.hasPrefix("goal.")
+                    && !receipt.toolName.hasPrefix("tools.") && !receipt.toolName.hasPrefix("skill.")
+                    && receipt.toolName != "user.ask"
+                    && (receipt.remoteTaskState == nil || receipt.remoteTaskState == "succeeded")
+            }
+        }
+    }
+
     enum Directive: Equatable { case allow, reconcileOnce, reportUnfinished }
 
-    func evaluate(answer:String,facts:Facts,corrections:Int,isVerification:Bool) -> Directive {
+    func evaluate(answer:String,facts:Facts,corrections:Int,isVerification:Bool, progress: Progress? = nil) -> Directive {
         let promise = Self.promisesExecution(answer,knownWork:facts.hasUnsettledSteps || facts.hasNonSuccessfulWork,
             tools:facts.availableToolNames)
         let needsAccounting = facts.hasUnsettledSteps || facts.hasNonSuccessfulWork
@@ -102,10 +138,11 @@ struct TaskClosureGate: Sendable {
             if promise || (needsAccounting && !Self.acknowledgesUnfinished(answer)) { return .reportUnfinished }
             return .allow
         }
-        // One reconciliation may continue real work, fix the progress record,
-        // or report a blocker. The existing executor/approvals/loop limits
-        // remain the only authority over any proposed tool calls.
-        if corrections == 0 { return .reconcileOnce }
+        // The initial reconciliation can fix accounting. Two further
+        // handoffs may advance existing steps within the same run budget.
+        if corrections == 0 || (corrections < 3 && progress?.canContinue(facts) == true) {
+            return .reconcileOnce
+        }
         if promise { return .reportUnfinished }
         if needsAccounting && !Self.acknowledgesUnfinished(answer) { return .reportUnfinished }
         return .allow

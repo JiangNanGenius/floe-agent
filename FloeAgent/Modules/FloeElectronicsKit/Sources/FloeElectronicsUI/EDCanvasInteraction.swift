@@ -90,7 +90,7 @@ enum EDCanvasInteraction {
                    item.oriented || items.count > 1 || reverse != item { allowed.insert(.flip) }
             case .schematic:
                 if item.oriented || items.count > 1 { allowed.insert(.flip) }
-                if case .link = item { allowed.remove(.duplicate) }
+                if case .link = item { allowed.remove(.duplicate); allowed.remove(.delete) }
             case .footprint:
                 if case .pad(let pad) = item, pad.shape == .polygon { allowed.insert(.flip) }
             case .symbol: break // No symbol-library mirror field exists.

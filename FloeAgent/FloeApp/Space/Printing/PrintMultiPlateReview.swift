@@ -340,8 +340,8 @@ struct PrintMultiPlateReview: View {
                 showingBatchSettings = true
             }.disabled(disabled)
                 .accessibilityIdentifier("printing.review.batchSettings")
-            Text(t("勾选打印盘可批量应用模板或恢复项目默认；不勾选时模板应用于整个项目。",
-                   "Select plates to apply a template or restore project defaults; with none selected, templates apply project-wide."))
+            Text(t("勾选打印盘可批量应用模板、恢复默认，或仅切片所选盘；不勾选时操作作用于整个项目。",
+                   "Select plates to apply templates, restore defaults or slice just those plates; with none selected, actions apply project-wide."))
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -479,36 +479,100 @@ struct PrintMultiPlateReview: View {
                 }
                 Button(t("停止切片", "Stop slicing"), role: .destructive) { session.cancel() }
                     .buttonStyle(.bordered).disabled(session.isCancelling).frame(minHeight: 44)
+            } else if selection.isEmpty {
+                allPlatesSliceButtons
             } else {
-                let outdated = session.outdatedPopulatedPlates.count
-                let total = session.populatedPlates.count
-                if outdated > 0 && outdated < total {
-                    Button {
-                        session.slice(allPlates: true, onlyOutdated: true)
-                    } label: {
-                        Label(t("切片需更新的盘", "Slice outdated plates") + " (\(outdated))", systemImage: "square.stack.3d.up")
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                    }.buttonStyle(.borderedProminent)
-                        .disabled(disabled || session.cadSourceNeedsUpdate || invalidProjectLayer)
-                        .accessibilityIdentifier("printing.review.sliceOutdated")
-                    Button(t("重新切片所有非空盘", "Re-slice all populated plates")) {
-                        session.slice(allPlates: true)
-                    }.buttonStyle(.bordered)
-                        .disabled(disabled || session.cadSourceNeedsUpdate || invalidProjectLayer)
-                        .frame(minHeight: 44).accessibilityIdentifier("printing.review.sliceAll")
-                } else {
-                    Button {
-                        session.slice(allPlates: true)
-                    } label: {
-                        Label(outdated == 0 && total > 0 ? t("重新切片所有非空盘", "Re-slice all populated plates") : t("切片所有非空盘", "Slice all populated plates"),
-                              systemImage: "square.stack.3d.up")
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                    }.buttonStyle(.borderedProminent)
-                        .disabled(disabled || session.cadSourceNeedsUpdate || total == 0 || invalidProjectLayer)
-                        .accessibilityIdentifier("printing.review.sliceAll")
-                }
+                selectedSliceButtons
             }
         }.padding(.horizontal).padding(.vertical, 8).background(.bar)
+    }
+
+    private var allPlatesSliceButtons: some View {
+        let outdated = session.outdatedPopulatedPlates.count
+        let total = session.populatedPlates.count
+        return Group {
+            if outdated > 0 && outdated < total {
+                Button {
+                    session.slice(allPlates: true, onlyOutdated: true)
+                } label: {
+                    Label(t("切片需更新的盘", "Slice outdated plates") + " (\(outdated))", systemImage: "square.stack.3d.up")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }.buttonStyle(.borderedProminent)
+                    .disabled(disabled || session.cadSourceNeedsUpdate || invalidProjectLayer)
+                    .accessibilityIdentifier("printing.review.sliceOutdated")
+                Button(t("重新切片所有非空盘", "Re-slice all populated plates")) {
+                    session.slice(allPlates: true)
+                }.buttonStyle(.bordered)
+                    .disabled(disabled || session.cadSourceNeedsUpdate || invalidProjectLayer)
+                    .frame(minHeight: 44).accessibilityIdentifier("printing.review.sliceAll")
+            } else {
+                Button {
+                    session.slice(allPlates: true)
+                } label: {
+                    Label(outdated == 0 && total > 0 ? t("重新切片所有非空盘", "Re-slice all populated plates") : t("切片所有非空盘", "Slice all populated plates"),
+                          systemImage: "square.stack.3d.up")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }.buttonStyle(.borderedProminent)
+                    .disabled(disabled || session.cadSourceNeedsUpdate || total == 0 || invalidProjectLayer)
+                    .accessibilityIdentifier("printing.review.sliceAll")
+            }
+        }
+    }
+
+    /// Selection-scoped slicing: only the selected populated plates are queued,
+    /// with counts matching the plan exactly. Unselected plates keep their
+    /// settings and results; empty or removed selections surface as skipped.
+    @ViewBuilder private var selectedSliceButtons: some View {
+        let plan = session.slicePlan(for: selection)
+        if plan.populated.isEmpty {
+            Label(t("所选打印盘均为空或已失效，没有可切片的内容。", "Selected plates are empty or no longer available."),
+                  systemImage: "info.circle")
+                .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 44)
+        } else if plan.outdated.isEmpty {
+            Button {
+                session.slice(allPlates: true, requestedPlates: selection)
+            } label: {
+                Label(t("重新切片选中盘 (\(plan.populated.count))", "Re-slice selected plates (\(plan.populated.count))"),
+                      systemImage: "square.stack.3d.up")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }.buttonStyle(.borderedProminent)
+                .disabled(disabled || session.cadSourceNeedsUpdate || invalidProjectLayer)
+                .accessibilityIdentifier("printing.review.sliceSelected")
+        } else {
+            Button {
+                session.slice(allPlates: true, onlyOutdated: true, requestedPlates: selection)
+            } label: {
+                Label(t("切片选中过期盘 (\(plan.outdated.count))", "Slice outdated selected plates (\(plan.outdated.count))"),
+                      systemImage: "square.stack.3d.up")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }.buttonStyle(.borderedProminent)
+                .disabled(disabled || session.cadSourceNeedsUpdate || invalidProjectLayer)
+                .accessibilityIdentifier("printing.review.sliceSelectedOutdated")
+            if plan.outdated.count < plan.populated.count {
+                Button(t("重新切片所有选中盘 (\(plan.populated.count))", "Re-slice all selected plates (\(plan.populated.count))")) {
+                    session.slice(allPlates: true, requestedPlates: selection)
+                }.buttonStyle(.bordered)
+                    .disabled(disabled || session.cadSourceNeedsUpdate || invalidProjectLayer)
+                    .frame(minHeight: 44).accessibilityIdentifier("printing.review.sliceSelectedAll")
+            }
+        }
+        HStack(spacing: 12) {
+            Text(selectedSliceCaption(plan))
+                .font(.caption).foregroundStyle(.secondary)
+            Spacer(minLength: 4)
+            Button(t("清除选择", "Clear selection")) { selection.removeAll() }
+                .font(.caption).frame(minHeight: 44)
+                .accessibilityIdentifier("printing.review.clearSelection")
+        }
+    }
+
+    private func selectedSliceCaption(_ plan: PrintSliceSelection) -> String {
+        let scope = plan.populated.isEmpty ? ""
+            : t("仅处理所选 \(plan.populated.count) 个非空盘；", "Only the \(plan.populated.count) selected populated plates are processed; ")
+        let skipped = plan.skipped > 0
+            ? t("已跳过 \(plan.skipped) 个空盘或失效盘；", "Skipped \(plan.skipped) empty or unavailable plates; ")
+            : ""
+        return scope + skipped + t("未选中盘的设置与结果保持不变。", "Unselected plates keep their settings and results.")
     }
 
     private var invalidProjectLayer: Bool { !session.preset.layerHeightRange.contains(session.layerHeight) }

@@ -4,6 +4,7 @@ import Foundation
 import Testing
 import FloeManufacturingCore
 @testable import FloeManufacturingUI
+@testable import FloeApp
 
 /// Behavioral coverage for Studio 19 CAM templates, diff review, geometry and
 /// toolpath validity, batch edits, reorder invalidation and report export.
@@ -308,6 +309,120 @@ struct Studio19CAMTests {
         #expect(empty.operations.isEmpty && empty.diff.hasBaseline)
         #expect(empty.diff.operationDiffs.count == 3 && empty.diff.operationDiffs.allSatisfy { $0.kind == .removed })
         #expect(empty.validity.findings.contains { $0.code == "staleArtifact" })
+    }
+
+    @Test func camSequencePatchListsSelectableRowsInMachiningOrder() throws {
+        var study = ManufacturingStudy.featureCAM()
+        study.cam?.operations[1].enabled = false
+        let rows = StudioCAMSequencePatch.summary(study)
+        #expect(rows.count == 3)
+        #expect(rows.map { $0["id"] as? String } == ["face-1", "pocket-1", "holes-1"])
+        #expect(rows.map { $0["order"] as? Int } == [1, 2, 3])
+        #expect(rows.map { $0["name"] as? String } == ["端面", "圆形型腔", "停留双孔"])
+        #expect(rows.map { $0["toolID"] as? String } == ["mill-4", "mill-4", "drill-2"])
+        #expect(rows.map { $0["toolName"] as? String } == ["Ø4 end mill", "Ø4 end mill", "Ø2 drill"])
+        #expect(rows.map { $0["enabled"] as? Bool } == [true, false, true])
+
+        var plain = ManufacturingStudy.shaft()
+        plain.cam = nil
+        #expect(StudioCAMSequencePatch.summary(plain).isEmpty)
+    }
+
+    @Test func camSequencePatchMovesDuplicatesAndRenamesAgainstTheRealDraft() throws {
+        let root = scratch(); defer { try? FileManager.default.removeItem(at: root) }
+        let model = ManufacturingModel(directory: root, initialStudy: .featureCAM())
+        try model.saveDraft()
+        let draftURL = root.appendingPathComponent("draft.json")
+        let committed = try Data(contentsOf: draftURL)
+
+        // A batch move keeps the selection's internal order as one block.
+        let epoch = try model.study.fingerprint()
+        let moved = try StudioCAMSequencePatch.applying(
+            Data(#"{"sequenceAction":"moveLater","operationIDs":["face-1","pocket-1"]}"#.utf8), to: model.study)
+        #expect(moved.cam?.operations.map(\.id) == ["holes-1", "face-1", "pocket-1"])
+        #expect(try moved.fingerprint() != epoch)
+        try model.replaceStudy(moved, expectedFingerprint: epoch)
+        #expect(try Data(contentsOf: draftURL) != committed)
+
+        // Duplication lands adjacent with a fresh identity and the stored
+        // configuration carried over verbatim, then reopens from the draft.
+        let epoch2 = try model.study.fingerprint()
+        let duplicated = try StudioCAMSequencePatch.applying(
+            Data(#"{"sequenceAction":"duplicate","operationIDs":["holes-1"]}"#.utf8), to: model.study)
+        #expect(duplicated.cam?.operations.count == 4)
+        #expect(duplicated.cam?.operations.map(\.name) == ["停留双孔", "停留双孔", "端面", "圆形型腔"])
+        #expect(duplicated.cam?.operations[0].id == "holes-1" && duplicated.cam?.operations[2].id == "face-1")
+        let inserted = try #require(duplicated.cam?.operations[1])
+        #expect(inserted.id != "holes-1", "The copy receives a fresh identity")
+        #expect(inserted.holesUVMM == [[5, -4], [5, 4]] && inserted.toolID == "drill-2")
+        try model.replaceStudy(duplicated, expectedFingerprint: epoch2)
+
+        // Rename is exact, single-target, and leaves every other field alone.
+        let epoch3 = try model.study.fingerprint()
+        let copyID = try #require(duplicated.cam?.operations[1].id)
+        let renamed = try StudioCAMSequencePatch.applying(
+            Data(#"{"sequenceAction":"rename","operationIDs":["\#(copyID)"],"name":"精修双孔"}"#.utf8), to: model.study)
+        #expect(renamed.cam?.operations[1].name == "精修双孔" && renamed.cam?.operations[1].id == copyID)
+        var untouched = renamed
+        untouched.cam?.operations[1].name = "停留双孔"
+        #expect(untouched == model.study, "Rename must change only the operation name")
+        try model.replaceStudy(renamed, expectedFingerprint: epoch3)
+
+        let reopened = ManufacturingModel(directory: root)
+        #expect(reopened.study == model.study)
+        #expect(reopened.study.cam?.operations.map(\.name) == ["停留双孔", "精修双孔", "端面", "圆形型腔"])
+    }
+
+    @Test func camSequencePatchRefusesMalformedStaleAndOverBudgetRequestsWithoutWritingBack() throws {
+        let root = scratch(); defer { try? FileManager.default.removeItem(at: root) }
+        let model = ManufacturingModel(directory: root, initialStudy: .featureCAM())
+        try model.saveDraft()
+        let draftURL = root.appendingPathComponent("draft.json")
+        let committed = try Data(contentsOf: draftURL)
+        let study = model.study
+        let epoch = try study.fingerprint()
+
+        func expectRefused(_ json: String) throws {
+            expectInvalid { _ = try StudioCAMSequencePatch.applying(Data(json.utf8), to: study) }
+            #expect(try study.fingerprint() == epoch, "A refused request must leave the study unchanged")
+            #expect(try Data(contentsOf: draftURL) == committed, "A refused request must not write back to the draft")
+        }
+
+        try expectRefused("[\"face-1\"]")
+        try expectRefused(#"{"sequenceAction":"moveLater","operationIDs":["face-1"],"extra":true}"#)
+        try expectRefused(#"{"sequenceAction":"delete","operationIDs":["face-1"]}"#)
+        try expectRefused(#"{"sequenceAction":"moveLater","operationIDs":"face-1"}"#)
+        try expectRefused(#"{"sequenceAction":"moveLater","operationIDs":[]}"#)
+        try expectRefused(#"{"sequenceAction":"moveLater","operationIDs":["face-1","pocket-1","face-1"]}"#)
+        try expectRefused(#"{"sequenceAction":"moveLater","operationIDs":["face-1"],"name":"nope"}"#)
+        try expectRefused(#"{"sequenceAction":"rename","operationIDs":["face-1","pocket-1"],"name":"nope"}"#)
+        try expectRefused(#"{"sequenceAction":"rename","operationIDs":["face-1"]}"#)
+        try expectRefused(#"{"sequenceAction":"rename","operationIDs":["face-1"],"name":"   "}"#)
+        try expectRefused("{\"sequenceAction\":\"rename\",\"operationIDs\":[\"face-1\"],\"name\":\""
+                          + String(repeating: "x", count: 600) + "\"}")
+        try expectRefused(#"{"sequenceAction":"duplicate","operationIDs":["face-1","missing"]}"#)
+
+        // Boundary moves are no-ops rather than errors and stay unpersisted.
+        let boundary = try StudioCAMSequencePatch.applying(
+            Data(#"{"sequenceAction":"moveEarlier","operationIDs":["face-1"]}"#.utf8), to: study)
+        #expect(boundary == study)
+        #expect(try Data(contentsOf: draftURL) == committed)
+
+        // The twelve-operation budget refuses an otherwise valid duplicate.
+        var full = study
+        let originalIDs = try #require(full.cam?.operations.map(\.id))
+        try #require(!originalIDs.isEmpty)
+        for index in originalIDs.count..<12 {
+            let id = originalIDs[index % originalIDs.count]
+            full = try CAMSequenceEdit.duplicating(full, operationIDs: [id]).study
+        }
+        #expect(full.cam?.operations.count == 12)
+        expectInvalid { _ = try StudioCAMSequencePatch.applying(
+            Data(#"{"sequenceAction":"duplicate","operationIDs":["face-1"]}"#.utf8), to: full) }
+        let lastID = try #require(full.cam?.operations.last?.id)
+        let fullBoundary = try StudioCAMSequencePatch.applying(
+            Data(#"{"sequenceAction":"moveLater","operationIDs":["\#(lastID)"]}"#.utf8), to: full)
+        #expect(fullBoundary == full, "Moving the last row down is a no-op even at the budget")
     }
 }
 #endif

@@ -22,6 +22,32 @@ import FloeExecution
 
 @Suite("FloeApp.ThreadTimeline")
 struct ThreadTimelineTests {
+    @MainActor @Test("Identical live snapshots keep the same timeline until new rows arrive")
+    func unchangedSessionSnapshot() async throws {
+        let environment = AppEnvironment.preview()
+        try await environment.database.migrate()
+        let conversation = try await environment.conversationCenter.createConversation(title: "Snapshot")
+        let model = ThreadDetailViewModel(conversationID: conversation.id, center: environment.conversationCenter)
+        let run = makeRun(state: "completed", conversationID: conversation.id)
+        let page = ConversationMessagePage(messages: [
+            .init(id: UUID(), conversationID: conversation.id, role: "user", content: "Read", createdAt: Date())
+        ], earlierCursor: nil, hasEarlier: false)
+        var events = [RunEventRecord(runID: run.id, sequence: 1, kind: .assistantText)]
+        model.mergeLiveHistory(page: page, steers: [], headers: [run], pages: [run.id: events])
+        _ = model.timeline
+        let builds = model.timelineBuildCount
+        for _ in 0..<100 {
+            model.mergeLiveHistory(page: page, steers: [], headers: [run], pages: [run.id: events])
+            _ = model.timeline
+        }
+        #expect(model.timelineBuildCount == builds)
+        events.append(.init(runID: run.id, sequence: 2, kind: .terminal))
+        model.mergeLiveHistory(page: page, steers: [], headers: [run], pages: [run.id: events])
+        _ = model.timeline
+        #expect(model.eventsByRun[run.id] == events)
+        #expect(model.timelineBuildCount == builds + 1)
+    }
+
     @Test("Legacy messages claimed by a run render just once during a burst")
     func legacyBurstHasUniqueRowIDs() {
         let conversation = UUID()

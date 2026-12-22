@@ -505,6 +505,107 @@ private struct CADManufacturingHandoffError: LocalizedError {
     }
 }
 
+/// Assistant-facing CAM sequence edits, dispatched from the machining
+/// configure route. The payload is one strict JSON object
+/// `{sequenceAction: moveEarlier|moveLater|duplicate|rename, operationIDs: [...], name?}`;
+/// any unknown field, wrong type, stale selection or budget overrun is
+/// refused before the study is touched, so a rejected request never writes
+/// back to the draft. Moves and duplicates reuse the workbench's own
+/// `CAMSequenceEdit` primitives, keeping boundary no-ops and the
+/// twelve-operation budget identical to the UI swipe actions.
+@MainActor enum StudioCAMSequencePatch {
+    enum SequenceAction: String {
+        case moveEarlier, moveLater, duplicate, rename
+    }
+
+    /// Compact per-operation selection hints in machining order, so the model
+    /// can name exact operationIDs. An empty list means there is no CAM setup
+    /// to sequence; disabled rows stay listed and flagged.
+    static func summary(_ study: ManufacturingStudy) -> [[String: Any]] {
+        guard let cam = study.cam else { return [] }
+        return cam.operations.enumerated().map { offset, operation in
+            var row: [String: Any] = [
+                "order": offset + 1,
+                "id": operation.id,
+                "name": operation.name,
+                "toolID": operation.toolID,
+                "enabled": operation.enabled,
+            ]
+            if let tool = cam.tools.first(where: { $0.id == operation.toolID }) {
+                row["toolName"] = tool.name
+            }
+            return row
+        }
+    }
+
+    static func applying(_ data: Data, to study: ManufacturingStudy) throws -> ManufacturingStudy {
+        let request = try parse(data)
+        switch request.action {
+        case .moveEarlier:
+            return try CAMSequenceEdit.moving(study, operationIDs: Set(request.operationIDs), by: -1)
+        case .moveLater:
+            return try CAMSequenceEdit.moving(study, operationIDs: Set(request.operationIDs), by: 1)
+        case .duplicate:
+            return try CAMSequenceEdit.duplicating(study, operationIDs: Set(request.operationIDs)).study
+        case .rename:
+            return try renaming(study, operationID: request.operationIDs[0], name: request.name ?? "")
+        }
+    }
+
+    private struct Request {
+        let action: SequenceAction
+        let operationIDs: [String]
+        let name: String?
+    }
+
+    private static func parse(_ data: Data) throws -> Request {
+        func refuse(_ reason: String) -> ManufacturingError { .invalid("CAM sequence: " + reason) }
+        guard data.count <= 64 * 1_024 else { throw refuse("payload exceeds the 64 KB budget") }
+        let object: Any
+        do { object = try JSONSerialization.jsonObject(with: data) }
+        catch { throw refuse("payload must be a JSON object") }
+        guard let body = object as? [String: Any] else { throw refuse("payload must be a JSON object") }
+        let unknown = Set(body.keys).subtracting(["sequenceAction", "operationIDs", "name"])
+        guard unknown.isEmpty else {
+            throw refuse("unsupported fields: \(unknown.sorted().joined(separator: ", "))")
+        }
+        guard let rawAction = body["sequenceAction"] as? String, let action = SequenceAction(rawValue: rawAction) else {
+            throw refuse("sequenceAction must be moveEarlier, moveLater, duplicate or rename")
+        }
+        guard let ids = body["operationIDs"] as? [String] else {
+            throw refuse("operationIDs must be an array of operation id strings")
+        }
+        guard !ids.isEmpty else { throw refuse("operationIDs must not be empty") }
+        guard ids.allSatisfy({ !$0.isEmpty }) else { throw refuse("operationIDs must not contain empty strings") }
+        guard Set(ids).count == ids.count else { throw refuse("operationIDs must not repeat an id") }
+        let rawName = body["name"]
+        guard rawName == nil || rawName is String else { throw refuse("name must be a string") }
+        switch action {
+        case .rename:
+            guard ids.count == 1 else { throw refuse("rename requires exactly one operationID") }
+            guard let trimmed = (rawName as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !trimmed.isEmpty else { throw refuse("rename requires a non-empty name") }
+            guard trimmed.utf8.count <= 512 else { throw refuse("name exceeds the 512-byte budget") }
+            return Request(action: action, operationIDs: ids, name: trimmed)
+        case .moveEarlier, .moveLater, .duplicate:
+            guard rawName == nil else { throw refuse("name is only supported for rename") }
+            return Request(action: action, operationIDs: ids, name: nil)
+        }
+    }
+
+    private static func renaming(_ study: ManufacturingStudy, operationID: String, name: String) throws -> ManufacturingStudy {
+        guard var cam = study.cam else { throw ManufacturingError.invalid("CAM sequence: no CAM setup") }
+        guard let index = cam.operations.firstIndex(where: { $0.id == operationID }) else {
+            throw ManufacturingError.invalid("CAM sequence: operation no longer exists")
+        }
+        cam.operations[index].name = name
+        var draft = study
+        draft.cam = cam
+        try draft.validate(requireOperations: false)
+        return draft
+    }
+}
+
 /// A cell is an independent saved program in this CAD work's companion. Its
 /// schedule/material results do not imply the ordinary CAM study was computed
 /// or that the cell program uses the current CAD geometry.

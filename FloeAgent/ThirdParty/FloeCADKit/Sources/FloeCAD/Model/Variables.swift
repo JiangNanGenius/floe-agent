@@ -102,6 +102,70 @@ nonisolated enum VariableTable {
         return (resolved, values, errors)
     }
 
+    /// A commit-free preview of changing one variable's expression. Purely
+    /// arithmetical: re-resolves the ordered list with the edited expression
+    /// substituted and reports the would-be values, so the Variables panel can
+    /// show the blast radius BEFORE the shared service transaction runs. Never
+    /// mutates the document, never touches geometry.
+    struct ImpactPreview: Equatable, Sendable {
+        struct VariableChange: Equatable, Identifiable, Sendable {
+            let variableID: VariableID
+            let name: String
+            let oldValue: Double
+            let newValue: Double
+            var id: VariableID { variableID }
+        }
+
+        /// The edited variable's would-be value; nil when the new expression
+        /// does not resolve (see `editedError`).
+        let editedValue: Double?
+        /// Resolution error of the edited expression itself, same wording
+        /// family as `VariableTable.resolve`.
+        let editedError: String?
+        /// Every variable whose resolved value would change (excluding the
+        /// edited one), in document order.
+        let dependentChanges: [VariableChange]
+
+        var hasChanges: Bool { !dependentChanges.isEmpty }
+    }
+
+    /// Preview the effect of setting `targetID`'s expression to `expression`
+    /// without mutating `variables`. Unknown ids and empty lists preview as
+    /// nothing changing.
+    static func previewImpact(
+        ofChanging targetID: VariableID,
+        to expression: String,
+        in variables: [Variable]
+    ) -> ImpactPreview {
+        guard variables.contains(where: { $0.id == targetID }) else {
+            return ImpactPreview(editedValue: nil, editedError: nil, dependentChanges: [])
+        }
+        let baseline = resolve(variables)
+        var prospective = variables
+        if let index = prospective.firstIndex(where: { $0.id == targetID }) {
+            prospective[index].expression = expression
+        }
+        let updated = resolve(prospective)
+
+        let edited = updated.resolved.first { $0.id == targetID }
+        let editedError = updated.errors[targetID]
+        // A failed edited variable keeps value 0 in the resolver; surface nil
+        // instead so the panel can show the error without a bogus "0".
+        let editedValue = editedError == nil ? edited?.value : nil
+
+        let baselineValues = Dictionary(uniqueKeysWithValues: baseline.resolved.map { ($0.id, $0.value) })
+        let changes: [ImpactPreview.VariableChange] = updated.resolved.compactMap { variable in
+            guard variable.id != targetID,
+                  let oldValue = baselineValues[variable.id],
+                  oldValue != variable.value else { return nil }
+            return ImpactPreview.VariableChange(
+                variableID: variable.id, name: variable.name,
+                oldValue: oldValue, newValue: variable.value)
+        }
+        return ImpactPreview(editedValue: editedValue, editedError: editedError,
+                             dependentChanges: changes)
+    }
+
     /// A valid variable name: alphanumerics + underscore, no leading digit,
     /// no leading "__" (reserved), 1...100 characters.
     static func isValidName(_ name: String) -> Bool {

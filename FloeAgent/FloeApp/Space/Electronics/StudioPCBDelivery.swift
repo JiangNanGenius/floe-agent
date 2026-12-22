@@ -450,6 +450,14 @@ nonisolated enum StudioPCBDeliveryError: Error, Equatable, LocalizedError {
                       let symbol = sheet.symbols.first(where: { $0.id == objectID }) {
                 kind = .symbol; containerID = sheet.id; componentID = symbol.componentID
                 label = label ?? project.components.first { $0.id == symbol.componentID }?.reference
+            } else if item.code == "subsheet_pin_missing" || item.code == "subsheet_label_missing",
+                      let sheet = project.sheets.first(where: { page in
+                          page.labels.contains { $0.id == objectID } ||
+                          page.children.contains { link in link.ports.contains { $0.id == objectID } }
+                      }) {
+                kind = .sheet; id = sheet.id; containerID = sheet.id
+                label = sheet.name
+                linkedIDs = [objectID]
             } else if let sheet = project.sheets.first(where: { s in s.wires.contains { $0.id == objectID } }) {
                 kind = .track; containerID = sheet.id
             } else if let def = project.footprints.first(where: { $0.id == objectID }) {

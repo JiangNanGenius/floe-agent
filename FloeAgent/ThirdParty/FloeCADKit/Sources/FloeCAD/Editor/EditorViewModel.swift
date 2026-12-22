@@ -20567,6 +20567,21 @@ final class EditorViewModel {
         var value: Double
         var hasError: Bool
         var errorText: String?
+
+        /// Case-insensitive filter for the panel's search field: matches the
+        /// name, the expression source, the formatted value and any error
+        /// text. An empty/whitespace query matches everything.
+        func matches(query: String) -> Bool {
+            let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !needle.isEmpty else { return true }
+            if name.lowercased().contains(needle) { return true }
+            if expression.lowercased().contains(needle) { return true }
+            if errorText?.lowercased().contains(needle) == true { return true }
+            // Same "%g" rounding the panel displays, so a searched number
+            // finds the exact visible row.
+            return String(format: "%g", (value * 1000).rounded() / 1000)
+                .lowercased().contains(needle)
+        }
     }
 
     /// Whether the Variables panel is shown.
@@ -20589,6 +20604,114 @@ final class EditorViewModel {
             )
         }
     }
+
+    /// Everything that references the given variable, as display rows with the
+    /// typed identity each one navigates with. Computed from the shared
+    /// dependency list the assistant query and the delete refusal use, so the
+    /// panel can never disagree with the service.
+    var variablePanelDependencies: [String: [VariableDependentRow]] {
+        _ = session.changeCount
+        return CADParameterService.variableDependencyIndex(in: session.document)
+            .mapValues { $0.map(VariableDependentRow.init) }
+    }
+
+    func variableDependents(of id: VariableID) -> [VariableDependentRow] {
+        guard let variable = session.document.variables.first(where: { $0.id == id }) else { return [] }
+        return variablePanelDependencies[variable.name.trimmingCharacters(in: .whitespaces)] ?? []
+    }
+
+    /// Commit-free preview of changing a variable's expression, for the
+    /// panel's before/after hint. Pure arithmetic over the shared resolver;
+    /// the service transaction remains the only writer.
+    func variableImpactPreview(
+        of id: VariableID,
+        expression: String
+    ) -> VariableTable.ImpactPreview {
+        _ = session.changeCount // re-derive when the document changes
+        return VariableTable.previewImpact(ofChanging: id, to: expression, in: session.document.variables)
+    }
+
+    /// One dependent of a variable, ready for the panel's reference list:
+    /// label/detail text plus the identity a tap navigates with.
+    struct VariableDependentRow: Identifiable, Equatable {
+        enum Kind: String {
+            case variable, feature, sketchDimension, plane
+        }
+        let kind: Kind
+        /// Headline: variable/feature/sketch name.
+        let label: String
+        /// Subline: parameter/dimension source of the reference.
+        let detail: String
+        let variableID: VariableID?
+        let featureID: FeatureID?
+        let sketchID: SketchID?
+        let planeID: ConstructionPlaneID?
+        /// Stable per-row identity, also used by tests.
+        let dimensionID: UUID?
+
+        var id: String {
+            switch kind {
+            case .variable: return "variable:\(variableID?.raw.uuidString ?? "")"
+            case .feature: return "feature:\(featureID?.raw.uuidString ?? "")"
+            case .sketchDimension:
+                return "sketchDimension:\(sketchID?.raw.uuidString ?? ""):\(dimensionID?.uuidString ?? "")"
+            case .plane: return "plane:\(planeID?.raw.uuidString ?? "")"
+            }
+        }
+
+        init(dependency: CADParameterService.VariableDependency) {
+            switch dependency.kind {
+            case .variable:
+                kind = .variable
+                label = dependency.variableName ?? ""
+                detail = dependency.formula
+            case .feature:
+                kind = .feature
+                label = dependency.featureName ?? ""
+                detail = [dependency.parameter, dependency.formula].compactMap { $0 }.joined(separator: " = ")
+            case .sketchDimension:
+                kind = .sketchDimension
+                label = dependency.sketchName ?? ""
+                detail = [dependency.dimensionKind, dependency.formula].compactMap { $0 }.joined(separator: " = ")
+            case .plane:
+                kind = .plane
+                label = FloeCADStrings.text("cad.ui.variables.dependentPlane", "Reference plane")
+                detail = [dependency.parameter, dependency.formula].compactMap { $0 }.joined(separator: " = ")
+            }
+            variableID = dependency.variableID
+            featureID = dependency.featureID
+            sketchID = dependency.sketchID
+            planeID = dependency.planeID
+            dimensionID = dependency.dimensionID
+        }
+    }
+
+    /// Locate the source of a dependent row: features select in the History
+    /// panel, sketches open for editing, planes highlight in Items, variables
+    /// filter the panel to their name. No-ops on stale rows.
+    func revealVariableDependent(_ row: VariableDependentRow) {
+        switch row.kind {
+        case .variable:
+            if let variableID = row.variableID,
+               let variable = session.document.variables.first(where: { $0.id == variableID }) {
+                variablePanelSearchText = variable.name
+            }
+        case .feature:
+            if let featureID = row.featureID { selectFeature(featureID) }
+        case .sketchDimension:
+            guard let sketchID = row.sketchID, let dimensionID = row.dimensionID,
+                  let sketch = session.document.sketches.first(where: { $0.id == sketchID }),
+                  sketch.dimensions.contains(where: { $0.id == dimensionID }) else { return }
+            selectItemSketch(sketchID)
+        case .plane:
+            guard let planeID = row.planeID, session.document.planes.contains(where: { $0.id == planeID }) else { return }
+            selectItemPlane(planeID)
+        }
+    }
+
+    /// The Variables panel's filter text, owned here (not in the view) so a
+    /// "reveal this variable" dependent can drive it without view plumbing.
+    var variablePanelSearchText = ""
 
     /// Bound by the facade to the same parameter service as assistant edits.
     @ObservationIgnored var datumActionHandler: (@MainActor (String, [String: Any]) -> [String: Any])?

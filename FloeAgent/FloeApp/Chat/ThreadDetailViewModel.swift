@@ -131,7 +131,13 @@ final class ThreadDetailViewModel: ObservableObject {
     @Published private(set) var liveStreamedText: String = ""
     @Published private(set) var hasProviderActivity = false
     /// Persisted messages of the conversation (user goals, final answers).
-    @Published private(set) var messages: [PersistedMessage] = [] { didSet { timelineRevision &+= 1 } }
+    private var messageRunIDs = Set<UUID>()
+    @Published private(set) var messages: [PersistedMessage] = [] {
+        didSet {
+            timelineRevision &+= 1
+            messageRunIDs = Set(messages.compactMap(\.runID))
+        }
+    }
     @Published private(set) var hasLoaded = false
     @Published private(set) var hasLoadedSpeechHistory = false
     @Published private(set) var earlierEventRunIDs = Set<UUID>() { didSet { if oldValue != earlierEventRunIDs { timelineRevision &+= 1 } } }
@@ -938,7 +944,7 @@ final class ThreadDetailViewModel: ObservableObject {
     /// Resolve headers only for the visible message window. Tool bodies stay
     /// lazy, including when the user pages beyond the recent run directory.
     private func hydrateVisibleRunDetails() async throws {
-        var visibleRunIDs = Set(messages.compactMap(\.runID))
+        var visibleRunIDs = messageRunIDs
         if let selectedRunID { visibleRunIDs.insert(selectedRunID) }
         let known = Set(runs.map(\.id))
         for id in visibleRunIDs.subtracting(known) {
@@ -1196,15 +1202,6 @@ final class ThreadDetailViewModel: ObservableObject {
     /// loses the cursor for gaps after reconnecting to a bounded live snapshot.
     /// (Both merge implementations live in the shared `ThreadHistoryPaging`
     /// extractor; the view model mirrors the results into its published rows.)
-    private func mergeEventPage(_ page: [RunEventRecord], runID: UUID, before: Int? = nil) {
-        paging.mergeEventPage(page, runID: runID, before: before)
-        #if canImport(AlarmKit)
-        if eventsByRun[runID] != paging.eventsByRun[runID] { timerAssignmentsByRun[runID] = nil }
-        #endif
-        eventsByRun = paging.eventsByRun
-        earlierEventRunIDs = paging.earlierEventRunIDs
-    }
-
     #if canImport(AlarmKit)
     func timerSources(runID: UUID, answerID: UUID? = nil, legacyAnswerID: UUID? = nil,
                       isStreaming: Bool = false) -> [InlineTimerCardSource] {
@@ -1222,9 +1219,8 @@ final class ThreadDetailViewModel: ObservableObject {
     }
 
     private func mergeMessagePage(_ page: ConversationMessagePage, before: ConversationMessageCursor? = nil) {
-        paging.mergeMessagePage(page, before: before)
-        messages = paging.messages
-        hasEarlierMessages = paging.hasEarlierMessages
+        if paging.mergeMessagePage(page, before: before) { messages = paging.messages }
+        if hasEarlierMessages != paging.hasEarlierMessages { hasEarlierMessages = paging.hasEarlierMessages }
     }
 
     func dismissActionError() {
@@ -1258,7 +1254,7 @@ final class ThreadDetailViewModel: ObservableObject {
             hasText: !liveStreamedText.isEmpty, hasReasoning: !liveReasoningText.isEmpty,
             approvals: approvals)
         if cachedTimelineKey == key { return cachedTimeline }
-        let visibleRunIDs = Set(messages.compactMap(\.runID))
+        let visibleRunIDs = messageRunIDs
             .union(selectedRunID.map { [$0] } ?? [])
         // Decision notices are projected from the same revision as the
         // timeline: a validated automatic tool decision becomes an annotation
@@ -2768,6 +2764,26 @@ final class ThreadDetailViewModel: ObservableObject {
         }
     }
 
+    /// The snapshot may contain the same bounded windows on every update.
+    /// Publish each collection at most once, including consumed steer rows.
+    func mergeLiveHistory(page: ConversationMessagePage, steers: [PersistedMessage],
+                          headers: [RunRecord], pages: [UUID: [RunEventRecord]]) {
+        let added = paging.mergeMessagePage(page)
+        let addedSteers = paging.mergeSearchWindow(steers)
+        if added || addedSteers { messages = paging.messages }
+        if hasEarlierMessages != paging.hasEarlierMessages { hasEarlierMessages = paging.hasEarlierMessages }
+        mergeRunHeaders(headers)
+        let changedRuns = paging.mergeLiveEvents(pages)
+        if !changedRuns.isEmpty {
+            #if canImport(AlarmKit)
+            for runID in changedRuns { timerAssignmentsByRun[runID] = nil }
+            #endif
+            eventsByRun = paging.eventsByRun
+        }
+        paging.markRunsWithEarlierEvents(messageRunIDs)
+        if earlierEventRunIDs != paging.earlierEventRunIDs { earlierEventRunIDs = paging.earlierEventRunIDs }
+    }
+
     private func startSessionUpdates() {
         sessionEventTask?.cancel()
         let stream = center.sessionEvents(conversationID: conversationID)
@@ -2779,21 +2795,9 @@ final class ThreadDetailViewModel: ObservableObject {
                 let previousRunID = self.selectedRunID
                 let wasFollowingLatest = self.selectedRunID == self.runs.first?.id
                 if self.taskTitle != snapshot.conversation.title { self.taskTitle = snapshot.conversation.title }
-                self.mergeMessagePage(ConversationMessagePage(
-                    messages: snapshot.messages, earlierCursor: snapshot.earlierMessageCursor,
-                    hasEarlier: snapshot.hasEarlierMessages
-                ))
-                if self.paging.mergeSearchWindow(snapshot.consumedSteers) {
-                    self.messages = self.paging.messages
-                }
-                self.mergeRunHeaders(snapshot.runs)
-                for (runID, incoming) in snapshot.eventsByRun {
-                    self.mergeEventPage(incoming, runID: runID)
-                }
-                self.paging.markRunsWithEarlierEvents(Set(self.paging.messages.compactMap(\.runID)))
-                if self.earlierEventRunIDs != self.paging.earlierEventRunIDs {
-                    self.earlierEventRunIDs = self.paging.earlierEventRunIDs
-                }
+                self.mergeLiveHistory(page: .init(messages: snapshot.messages,
+                    earlierCursor: snapshot.earlierMessageCursor, hasEarlier: snapshot.hasEarlierMessages),
+                    steers: snapshot.consumedSteers, headers: snapshot.runs, pages: snapshot.eventsByRun)
                 if wasFollowingLatest || self.selectedRunID.flatMap({ id in
                     self.runs.first(where: { $0.id == id })
                 }) == nil {

@@ -89,7 +89,42 @@ final class Studio19GameUITests: XCTestCase {
         field.typeText(name)
         tap(app.buttons["studio.project.add"])
         if kind == "电路设计" {
+            let addSheet = app.buttons["添加原理图页"].firstMatch
+            let first = app.buttons["electronics.sheet.tab.0"].firstMatch
+            let second = app.buttons["electronics.sheet.tab.1"].firstMatch
+            tap(addSheet, timeout: 30)
+            XCTAssertTrue(second.wait(for: \.isSelected, toEqual: true, timeout: 10))
+            tap(app.buttons["管理当前图页"].firstMatch)
+            tap(app.buttons["重命名"].firstMatch)
+            let pageName = app.alerts.firstMatch.textFields.firstMatch
+            tap(pageName)
+            pageName.typeText("-PWM")
+            tap(app.alerts.firstMatch.buttons["保存"])
+            XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "electronics.sheet.tab.1", "PWM")).firstMatch.waitForExistence(timeout: 8))
+            tap(first)
+            XCTAssertTrue(first.wait(for: \.isSelected, toEqual: true, timeout: 5))
+            tap(second)
+            XCTAssertTrue(second.wait(for: \.isSelected, toEqual: true, timeout: 5))
+            // IDE file details can remain in the AX tree behind the full-screen cover.
+            // The visible status bar must not share space with a floating save badge.
+            let status = app.descendants(matching: .any)["electronics.status"].firstMatch
+            XCTAssertTrue(status.waitForExistence(timeout: 8))
+            let bar = status.frame
+            XCTAssertFalse(bar.isEmpty)
+            for badge in app.buttons.matching(identifier: "studio.save.status").allElementsBoundByIndex {
+                XCTAssertFalse(badge.frame.intersects(bar), "Save badge overlaps PCB grid readout")
+            }
+            let pages = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            pages.name = "Schematic sheets"
+            pages.lifetime = .keepAlways
+            add(pages)
             tap(app.buttons["space.editor.done"], timeout: 30)
+            XCTAssertTrue(app.buttons["studio.project.open"].waitForExistence(timeout: 30))
+            tap(app.buttons["workspace.ide.tab.close"].firstMatch)
+            tap(app.buttons["fileTree.row." + name + ".floeeda"])
+            XCTAssertTrue(second.waitForExistence(timeout: 30))
+            XCTAssertTrue(second.label.contains("PWM"), "The renamed page must survive reopening the original")
+            tap(app.buttons["space.editor.done"])
             tap(app.buttons["studio.project.delivery"])
             tap(app.buttons["重新检查"].firstMatch)
             XCTAssertTrue(app.navigationBars["检查与交付"].waitForExistence(timeout: 15))

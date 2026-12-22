@@ -225,3 +225,51 @@ struct DeviceHistoryPagingTests {
         #expect(try await sink.messages(conversationID: id).map(\.content) == ["Original"])
     }
 }
+
+extension DeviceHistoryPagingTests {
+    @Test("Repeated snapshots preserve coverage without changing the timeline")
+    func repeatedSnapshot() {
+        let conversation = UUID()
+        let runs = (0..<10).map { _ in UUID() }
+        let messages = (0..<4000).map { i in
+            PersistedMessage(id: UUID(), conversationID: conversation, role: "user",
+                             content: "Message \(i)", createdAt: Date(timeIntervalSince1970: Double(i)))
+        }
+        let pages = Dictionary(uniqueKeysWithValues: runs.map { id in
+            (id, (0...50).map { RunEventRecord(runID: id, sequence: $0, kind: .assistantText) })
+        })
+        var paging = ThreadHistoryPaging()
+        paging.mergeMessagePage(.init(messages: messages, earlierCursor: nil, hasEarlier: false))
+        for (id, page) in pages { paging.mergeEventPage(page, runID: id) }
+        let recent = ConversationMessagePage(messages: Array(messages.suffix(50)), earlierCursor: nil, hasEarlier: true)
+        var changes = 0
+        let elapsed = ContinuousClock().measure {
+            for _ in 0..<100 {
+                if paging.mergeMessagePage(recent) { changes += 1 }
+                if paging.mergeSearchWindow([]) { changes += 1 }
+                for (id, page) in pages {
+                    if paging.mergeEventPage(page, runID: id) { changes += 1 }
+                }
+            }
+        }
+        print("snapshot benchmark 100 x 4000 messages + 10 event pages: \(elapsed)")
+        #expect(changes == 0)
+        #expect(paging.messages == messages)
+        #expect(paging.earlierEventRunIDs == Set(runs))
+        #expect(paging.eventsByRun.values.allSatisfy { $0.count == 50 })
+        let unchanged = paging.mergeLiveEvents(pages)
+        #expect(unchanged.isEmpty)
+        var changed = pages
+        for id in runs.prefix(2) {
+            changed[id]?.append(.init(runID: id, sequence: 51, kind: .assistantText))
+        }
+        let delta = paging.mergeLiveEvents(changed)
+        #expect(delta == Set(runs.prefix(2)))
+        let steer = PersistedMessage(id: UUID(), conversationID: conversation, role: "user",
+                                     content: "Continue", createdAt: Date())
+        let first = paging.mergeSearchWindow([steer, steer])
+        let second = paging.mergeSearchWindow([steer])
+        #expect(first && !second)
+        #expect(paging.messages.count == 4001)
+    }
+}

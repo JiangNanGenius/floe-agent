@@ -408,6 +408,18 @@ private struct ElectronicsFocusNotice: Identifiable, Equatable {
             return sheetRequest(sheet, ids: [item.id], bounds: viewBounds(points: [item.position], minimumHalfExtent: 3))
         case .sheet:
             guard let sheet = project.sheets.first(where: { $0.id == target.id }) else { return nil }
+            if !target.linkedIDs.isEmpty {
+                let linked = Set(target.linkedIDs)
+                if let label = sheet.labels.first(where: { linked.contains($0.id) }) {
+                    return sheetRequest(sheet, ids: [label.id], bounds: viewBounds(points: [label.position], minimumHalfExtent: 4))
+                }
+                for link in sheet.children {
+                    if let port = link.ports.first(where: { linked.contains($0.id) }) {
+                        return sheetRequest(sheet, ids: [link.id], bounds: viewBounds(points: [port.position], minimumHalfExtent: 4))
+                    }
+                }
+                return nil
+            }
             return sheetRequest(sheet, ids: [], bounds: nil)
         default:
             return nil

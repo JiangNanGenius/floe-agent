@@ -99,29 +99,7 @@ struct EDProjectNavigator: View {
     var body: some View {
         List {
             if tab == .schematic {
-                Section(edText("图页", "Sheets")) {
-                    ForEach(session.project.sheets) { sheet in
-                        Button { sheetID = sheet.id; session.selection = .none; didChoose() } label: {
-                            Label(sheet.name, systemImage: "doc")
-                        }
-                    }
-                    Button(edText("添加图页", "Add sheet"), systemImage: "plus") {
-                        let sheet = EDASheet(name: edText("图页 ", "Sheet ") + String(session.project.sheets.count + 1))
-                        apply([.putSheet(sheet)]) { sheetID = sheet.id }; didChoose()
-                    }
-                }
-                if let sheet = session.project.sheets.first(where: { $0.id == sheetID }) ?? session.project.sheets.first {
-                    Section(edText("元件", "Components")) {
-                        ForEach(sheet.symbols) { placement in
-                            if let component = session.project.components.first(where: { $0.id == placement.componentID }),
-                               query.isEmpty || (component.reference + " " + component.value).localizedCaseInsensitiveContains(query) {
-                                Button {
-                                    session.requestFocus(.init(context: .schematic(sheetID: sheet.id), positionMillimetres: placement.position, objectIDs: [placement.id])); didChoose()
-                                } label: { Label(component.reference + " " + component.value, systemImage: "cpu") }
-                            }
-                        }
-                    }
-                }
+                EDSheetNavigator(session: session, selected: $sheetID, didChoose: didChoose)
             } else if tab == .board {
                 Section("PCB") {
                     ForEach(session.project.boards) { board in
@@ -158,10 +136,19 @@ struct EDProjectNavigator: View {
                     }
                 }
             }
-        }.listStyle(.sidebar).searchable(text: $query, prompt: edText("搜索项目", "Search project"))
+        }.listStyle(.sidebar).modifier(EDNavigatorSearch(enabled: tab != .schematic, query: $query))
     }
     private func apply(_ edits: [EDAEdit], after: @escaping @MainActor () -> Void) {
         let revision = session.revision
         Task { do { try await session.apply(edits, expectedRevision: revision); after() } catch { session.report(error) } }
+    }
+}
+
+private struct EDNavigatorSearch: ViewModifier {
+    let enabled: Bool
+    @Binding var query: String
+    func body(content: Content) -> some View {
+        if enabled { content.searchable(text: $query, prompt: edText("搜索项目", "Search project")) }
+        else { content }
     }
 }

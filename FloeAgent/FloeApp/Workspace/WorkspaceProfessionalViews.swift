@@ -2,6 +2,20 @@
 #if canImport(UIKit)
 import SwiftUI
 
+/// The electronics editor already shows its local save state beside the
+/// grid readout. Reserve space only when the original needs attention.
+private struct ElectronicsOriginalStatus: View {
+    @ObservedObject var session: StudioProjectSession
+
+    var body: some View {
+        if session.state != .saved || session.historyNotice != nil {
+            StudioSaveLabel(session: session)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 44)
+        }
+    }
+}
+
 struct WorkspaceProfessionalComposer: View {
     @ObservedObject var center: WorkspaceCenter
     let parent: String
@@ -298,8 +312,13 @@ struct WorkspaceProfessionalView: View {
                 }
             }
             .interactiveDismissDisabled()
+            .safeAreaInset(edge: .bottom, alignment: .trailing, spacing: 0) {
+                if record.kind == .electronics, let session {
+                    ElectronicsOriginalStatus(session: session)
+                }
+            }
             .overlay(alignment: .bottomTrailing) {
-                if let session {
+                if record.kind != .electronics, let session {
                     StudioSaveLabel(session: session).padding(.trailing, 12)
                         .padding(.bottom, session.state == .saved ? 4 : 12)
                         .opacity(session.state == .saved ? 0.78 : 1)

@@ -94,6 +94,48 @@ final class MachiningWorkflowTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf:model.export(stl:false)),try ManufacturingArchive.toolpath(result.result))
     }
 
+    func testBatchMoveAndDuplicateInvalidateOutputsAndReopenRestoresSavedOrder() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let model = ManufacturingModel(directory:root,initialStudy:.featureCAM())
+        let saved = try await model.calculateAndWait()
+        XCTAssertFalse(saved.result.paths.isEmpty)
+        _ = try model.exportResult()
+        XCTAssertNotNil(model.artifact)
+        let originalOrder = model.study.cam!.operations.map(\.id)
+
+        // A stale fingerprint is rejected and leaves the draft untouched.
+        XCTAssertThrowsError(try model.moveCAMOperations(ids:["pocket-1","holes-1"],by:-1,expectedFingerprint:"stale")) { error in
+            guard case ManufacturingError.stale = error else { return XCTFail("expected stale, got \(error)") }
+        }
+
+        // The selected block moves as one ordered unit; persisting the draft
+        // synchronously invalidates the artifact and says so explicitly.
+        let fingerprint = try model.study.fingerprint()
+        XCTAssertTrue(try model.moveCAMOperations(ids:["pocket-1","holes-1"],by:-1,expectedFingerprint:fingerprint))
+        XCTAssertEqual(model.study.cam!.operations.map(\.id),["pocket-1","holes-1","face-1"])
+        XCTAssertNil(model.artifact)
+        XCTAssertTrue(model.notice.contains("原刀路已失效"))
+        let persisted = ManufacturingModel(directory:root)
+        XCTAssertEqual(persisted.study.cam!.operations.map(\.id),["pocket-1","holes-1","face-1"])
+
+        // Copies land in an adjacent block with fresh identities under the same
+        // replace-and-invalidate boundary.
+        let movedFingerprint = try model.study.fingerprint()
+        let copies = try model.duplicateCAMOperations(ids:["pocket-1"],expectedFingerprint:movedFingerprint)
+        XCTAssertEqual(copies.count,1)
+        XCTAssertEqual(model.study.cam!.operations.count,4)
+        XCTAssertEqual(model.study.cam!.operations[1].id,copies[0])
+        XCTAssertEqual(Set(model.study.cam!.operations.map(\.id)).count,4)
+        XCTAssertNil(model.artifact)
+        XCTAssertFalse(model.notice.isEmpty)
+
+        // Reopening the saved result undoes both draft changes and restores output.
+        model.reopen()
+        XCTAssertEqual(model.study.cam!.operations.map(\.id),originalOrder)
+        XCTAssertNotNil(model.artifact)
+    }
+
     func testAssistantCellTwinAndAnalysisCalculateSaveHydrateAndExport() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }

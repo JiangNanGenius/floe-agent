@@ -236,3 +236,37 @@ public struct EDAEditingSession: Sendable {
         }
     }
 }
+
+/// Shared by the inspector and the revision-checked project tools. A link
+/// belongs to the parent, while the matching labels belong to the child.
+public enum EDASheetPorts {
+    public static func rename(_ old: String, to new: String, childID: UUID,
+                              in project: EDAProject) throws -> [EDAEdit] {
+        guard let child = project.sheets.first(where: { $0.id == childID }),
+              !new.isEmpty, new != old, new == new.trimmingCharacters(in: .whitespacesAndNewlines),
+              !child.labels.contains(where: { $0.name == new }) else {
+            throw EDAError.invalid("port name")
+        }
+        let matching = child.labels.filter { $0.name == old }
+        // Renaming a local/global alias implicitly would change its other connections.
+        guard !matching.isEmpty, matching.allSatisfy({ $0.scope == .hierarchical }) else {
+            throw EDAError.invalid("ambiguous port")
+        }
+        var edits = [EDAEdit]()
+        for page in project.sheets {
+            for var link in page.children where link.childSheetID == childID {
+                guard !link.ports.contains(where: { $0.name == new }) else { throw EDAError.invalid("port exists") }
+                let indices = link.ports.indices.filter { link.ports[$0].name == old }
+                guard indices.count == 1, let i = indices.first else { throw EDAError.missing("matching pin") }
+                link.ports[i].name = new
+                edits.append(.putSheetLink(sheet: page.id, link))
+            }
+        }
+        guard !edits.isEmpty else { throw EDAError.missing("parent sheet") }
+        for var label in matching {
+            label.name = new
+            edits.append(.putLabel(sheet: childID, label))
+        }
+        return edits
+    }
+}

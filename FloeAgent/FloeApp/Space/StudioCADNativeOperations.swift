@@ -49,6 +49,14 @@ import FloeWorkbench
             return value
         }
     }
+    /// On-demand preview of one variable expression edit. Nothing here writes:
+    /// the reply reports the current vs would-be values of the edited
+    /// variable, its dependent variables and every affected dimension,
+    /// feature parameter and plane, plus the errors the change would add.
+    struct VariableImpactQuery: Codable, Sendable {
+        var variableID: UUID
+        var expression: String
+    }
     struct ReadQuery: Codable, Sendable {
         var sketchID: UUID? = nil
         var sketchOffset: Int = 0
@@ -58,6 +66,8 @@ import FloeWorkbench
         var constraintOffset: Int = 0
         var constraintLimit: Int = 120
         var measure: MeasureQuery? = nil
+        var variables: Bool? = nil
+        var variablesImpact: VariableImpactQuery? = nil
         init() {}
         init(from decoder: any Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -69,6 +79,8 @@ import FloeWorkbench
             constraintOffset = try container.decodeIfPresent(Int.self, forKey: .constraintOffset) ?? 0
             constraintLimit = try container.decodeIfPresent(Int.self, forKey: .constraintLimit) ?? 120
             measure = try container.decodeIfPresent(MeasureQuery.self, forKey: .measure)
+            variables = try container.decodeIfPresent(Bool.self, forKey: .variables)
+            variablesImpact = try container.decodeIfPresent(VariableImpactQuery.self, forKey: .variablesImpact)
         }
     }
 
@@ -314,6 +326,23 @@ import FloeWorkbench
             if let error = reply.errorCode { object["error"] = error }
             if let message = reply.message { object["message"] = message }
             result["measureResult"] = object
+        }
+        if query.variables == true {
+            try context.cancellation.throwIfCancelled(); try Task.checkCancellation()
+            result["variables"] = CADParameterService.variableRoster(in: document)
+        }
+        if let impact = query.variablesImpact {
+            try context.cancellation.throwIfCancelled(); try Task.checkCancellation()
+            guard impact.expression.trimmingCharacters(in: .whitespacesAndNewlines).count <= 4_096 else {
+                throw invalid("cad.variablesImpact.expression exceeds 4096 characters; nothing was previewed.")
+            }
+            let preview = CADParameterService.variableImpactPreview(
+                ofVariableWithID: impact.variableID, to: impact.expression, in: document)
+            guard preview["ok"] as? Bool == true else {
+                throw invalid(preview["message"] as? String
+                    ?? "The variable impact preview could not be computed; nothing was previewed.")
+            }
+            result["variablesImpact"] = preview
         }
         let encoded = try JSONSerialization.data(withJSONObject: result)
         guard encoded.count <= 192 * 1_024 else {

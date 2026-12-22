@@ -1,0 +1,3 @@
+Floe Agent opens without a Floe account. In Space, create a PCB project and open the schematic sheet list. Add a sheet, switch sheets, save and reopen the project. Local editing does not require an AI provider.
+Project assistants use a provider configured by the user. CAD, slicing and CAM can be reviewed locally without connecting hardware. Sending print files is optional and does not start a print.
+Proactive Assistant (Beta) is off by default. Paired Mac features are optional. CarPlay voice conversations require prior setup on iPhone, microphone access and a configured voice provider. Use voice controls while parked. The app does not provide CarPlay navigation.

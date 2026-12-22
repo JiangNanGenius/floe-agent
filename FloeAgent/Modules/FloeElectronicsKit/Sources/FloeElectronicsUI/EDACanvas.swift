@@ -36,6 +36,7 @@ enum EDAPlot {
         case .schematic(let id):
             if let sheet=project.sheets.first(where:{$0.id==id}) {
                 points=sheet.wires.flatMap(\.points)+sheet.symbols.flatMap { [$0.position + .init(-10,-10),$0.position + .init(10,10)] }+sheet.labels.map(\.position)
+                points += sheet.children.flatMap { $0.ports.map(\.position) }
                 points += sheet.buses.flatMap(\.points)
                 points += sheet.buses.flatMap { ($0.entries ?? []).flatMap { [$0.busPosition,$0.wirePosition] } }
             }
@@ -164,7 +165,18 @@ enum EDAPlot {
                 for pin in definition.pins where pin.unit==0 || pin.unit==item.unit{circle(transform(pin.position),0.2,color);label(pin.number,transform(pin.position + .init(0,0.5)),color,0.9)}
                 label(component.reference+" "+component.value,item.position + .init(0,4),color)
             }
-            for item in sheet.labels.prefix(10_000){label(item.name,item.position+offset(item.id),selected.contains(item.id) ? .cyan:.red)}
+            for link in sheet.children {
+                for port in link.ports {
+                    let point = port.position + offset(link.id)
+                    let color: Color = selected.contains(link.id) ? .cyan : .purple
+                    circle(point, 0.45, color)
+                    label(link.name + " ▸ " + port.name, point + .init(0.8, 0), color)
+                }
+            }
+            for item in sheet.labels.prefix(10_000) {
+                let title = (item.scope == .global ? "↔ " : item.scope == .hierarchical ? "↑ " : "") + item.name
+                label(title, item.position + offset(item.id), selected.contains(item.id) ? .cyan : .red)
+            }
             for item in sheet.noConnects.prefix(10_000){line([item.position + .init(-0.6,-0.6),item.position + .init(0.6,0.6)],.blue);line([item.position + .init(-0.6,0.6),item.position + .init(0.6,-0.6)],.blue)}
             for bus in sheet.buses.prefix(10_000){
                 let busOffset=offset(bus.id)

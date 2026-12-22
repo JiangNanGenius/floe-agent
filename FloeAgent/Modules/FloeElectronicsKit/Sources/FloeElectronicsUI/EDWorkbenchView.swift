@@ -143,6 +143,8 @@ public struct EDWorkbenchView: View {
     @State private var tool = EDCanvasTool.select
     @State private var libraryTool = EDLibraryTool.select
     @State private var labelName = "NET"
+    @State private var labelScope = EDALabelScope.local
+    @State private var pendingPort: EDPendingPort?
     @State private var activeLayer = "F.Cu"
     @State private var graphicStroke = 0.2
     @State private var graphicLayerID = "F.Fab"
@@ -188,7 +190,7 @@ public struct EDWorkbenchView: View {
     private var currentFootprint: EDAFootprintDefinition? { session.project.footprints.first { $0.id == footprintID } ?? session.project.footprints.first }
     private var context: EDADocumentContext? {
         switch tab {
-        case .schematic: (sheetID ?? session.project.sheets.first?.id).map { .schematic(sheetID: $0) }
+        case .schematic: currentSheet.map { .schematic(sheetID: $0.id) }
         case .board, .threeD: currentBoard.map { .board(boardID: $0.id) }
         case .symbols: (symbolID ?? session.project.symbols.first?.id).map { .symbol(definitionID: $0) }
         case .footprints: (footprintID ?? session.project.footprints.first?.id).map { .footprint(definitionID: $0) }
@@ -299,6 +301,7 @@ public struct EDWorkbenchView: View {
             EDWorkbenchStatusBar(session: session, tab: tab, activeLayer: activeLayer,
                                  selectionSummary: selectionSummary, compact: layout.isCompact)
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("electronics.workbench")
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { viewportWidth = $0 }
         .toolbar {
@@ -383,6 +386,21 @@ public struct EDWorkbenchView: View {
             case .board(let id): boardID = id;if tab != .board {focusNavigationToken=request.token;tab = .board}
             default: break
             }
+        }
+        .onChange(of: tool) { _, next in
+            if next != .label { pendingPort = nil; labelScope = .local }
+        }
+        .onChange(of: currentSheet?.id, initial: true) { _, id in
+            // Undo, external edits or a reload can remove the active sheet.
+            if sheetID != id { sheetID = id }
+            guard tab == .schematic else { return }
+            if session.selection.context != context { session.selection = .none }
+            pendingPort = nil
+            tool = .select
+            labelScope = .local
+            libraryPlacement = nil
+            placementAngle = 0
+            placementFlipped = false
         }
         .onChange(of: currentBoard?.id, initial: true) { _, _ in normalizeActiveLayer() }
         .onChange(of: session.project.id) { _, _ in inspectorDrafts.removeAll() }
@@ -481,7 +499,7 @@ public struct EDWorkbenchView: View {
     @ViewBuilder private var canvasArea: some View {
         if let context {
             EDCanvasEditor(session: session, context: context, mode: mode,
-                           symbolID: symbolID, footprintID: footprintID, labelName: labelName,
+                           symbolID: symbolID, footprintID: footprintID, labelName: labelName, labelScope: labelScope, pendingPort: pendingPort,
                            layer: activeLayer, width: wireWidth, netID: netID, holeDiameter: holeDiameter,
                            showGrid: showGrid, placementAngle: $placementAngle, placementFlipped: $placementFlipped,
                            onCancel: { tool = .select; libraryTool = .select }, onProperties: showProperties,
@@ -531,6 +549,7 @@ public struct EDWorkbenchView: View {
         .padding(.horizontal, 4)
         .frame(minHeight: 44)
         .background(.bar)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("electronics.editorHeader")
     }
     private func takeImportedChoice() {
@@ -616,7 +635,13 @@ public struct EDWorkbenchView: View {
         .accessibilityIdentifier("electronics.options")
     }
     @ViewBuilder private var contextBar: some View {
-        if tab == .schematic || tab == .board || tab == .symbols || tab == .footprints {
+        if tab == .schematic {
+            EDSheetStrip(session: session, selected: $sheetID) { port in
+                pendingPort = port
+                tool = .label
+            }
+        }
+        if (tab == .schematic && (tool == .label || tool == .place)) || tab == .board || tab == .symbols || tab == .footprints {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) { contextControls; Spacer(minLength: 0) }
                 ScrollView(.horizontal) { HStack(spacing: 8) { contextControls } }.scrollIndicators(.hidden)
@@ -648,10 +673,22 @@ public struct EDWorkbenchView: View {
             Button { placementFlipped.toggle() } label: { Image(systemName: "arrow.left.and.right.righttriangle.left.righttriangle.right") }
                 .frame(minWidth: 44, minHeight: 44).accessibilityLabel(tab == .board ? edText("翻到另一面", "Flip board side") : edText("镜像", "Mirror"))
             if tab == .board { Text(placementFlipped ? "B.Cu" : "F.Cu").font(.caption).foregroundStyle(.secondary) }
+        } else if tool == .label, let port = pendingPort {
+            Label(edText("点按放置端口 ", "Tap to place pin ") + port.name, systemImage: "point.topleft.down.to.point.bottomright.curvepath")
+                .lineLimit(1).frame(maxWidth: 260)
+            Button(edText("取消", "Cancel")) { tool = .select }
         } else if tool == .label {
             TextField(edText("网络名称", "Net name"), text: $labelName)
                 .textFieldStyle(.roundedBorder).frame(width: 150).frame(minHeight: 36)
                 .accessibilityIdentifier("electronics.label.name")
+            Picker(edText("连接范围", "Connectivity"), selection: $labelScope) {
+                Text(edText("本页", "Local")).tag(EDALabelScope.local)
+                Text(edText("全局", "Global")).tag(EDALabelScope.global)
+                if session.project.sheets.contains(where: { $0.children.contains { $0.childSheetID == sheetID } }) {
+                    Text(edText("层级端口", "Port")).tag(EDALabelScope.hierarchical)
+                }
+            }.pickerStyle(.segmented).frame(width: 218)
+                .accessibilityIdentifier("electronics.label.scope")
         } else if tool == .hole {
             Text(edText("孔径", "Diameter")).font(.caption)
             TextField("mm", value: $holeDiameter, format: .number).textFieldStyle(.roundedBorder)

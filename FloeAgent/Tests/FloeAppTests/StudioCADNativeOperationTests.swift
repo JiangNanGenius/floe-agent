@@ -16,7 +16,12 @@ import FloePersistence
     private struct Page { let revision: String; let state: [String: Any] }
     private func call(_ name: String, _ args: [String: Any], _ context: ToolContext) async throws -> [String: Any] {
         let runner = try #require(registry.runner(named: name))
-        let output = try await runner.execute(argumentsJSON: JSONSerialization.data(withJSONObject: args), context: context)
+        // studio.edit dedups committed work by runID/toolCallID; the fixture
+        // reuses one conversation context, so every invocation needs its own
+        // call id or a repeated edit would be acknowledged as a replay.
+        var invocation = context
+        invocation.toolCallID = "native-cad-\(UUID().uuidString)"
+        let output = try await runner.execute(argumentsJSON: JSONSerialization.data(withJSONObject: args), context: invocation)
         let bytes = Data((output.capturedOutput ?? output.summary).utf8)
         #expect(StudioToolOutput.hash(bytes) == output.fullOutputSHA256)
         return try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
@@ -482,6 +487,240 @@ import FloePersistence
                 #expect(model.cameraBeforeSketchNavigation?.distance == navigationCamera.distance)
                 #expect(document.session.document.sceneSettingsData == beforeSettings)
             }
+        }
+    }
+
+    @Test func cadVariableImpactPreviewShowsBeforeAndAfterForEveryDependentKind() async throws {
+        try await withWork { id, _, document, context, _ in
+            let service = CADParameterService(document: document)
+            @MainActor func makeVariable(_ name: String, _ expression: String) throws -> String {
+                let reply = service.handle(action: "variable.create", args: ["name": name, "expression": expression])
+                try #require(reply["ok"] as? Bool == true, "\(reply)")
+                return try #require((reply["variable"] as? [String: Any])?["id"] as? String)
+            }
+            let baseID = try makeVariable("base", "10")
+            _ = try makeVariable("derived", "base * 2")
+            _ = try makeVariable("far", "derived + 1")
+
+            // Extruded plate whose distance is authored in `base`.
+            let plateSketch = try await edit(id, try await read(id, context), "sketch.create", ["name": "Plate"], context)
+            let plateSketchID = try #require((plateSketch["operationResult"] as? [String: Any])?["sketchID"] as? String)
+            _ = try await edit(id, try await read(id, context), "sketch.addEntities", ["sketchID": plateSketchID,
+                "entities": [["kind": "rect", "min": [0, 0], "max": [40, 20]]]], context)
+            _ = try await edit(id, try await read(id, context), "feature.extrude",
+                ["sketchID": plateSketchID, "seedPoint": [5, 5], "distance": 10], context)
+            let extrudeID = try #require(document.session.document.features.nodes.last?.id.raw.uuidString)
+            let bound = service.handle(action: "feature.setExpression", args: [
+                "feature_id": extrudeID, "parameter": "distance", "expression": "base"])
+            try #require(bound["ok"] as? Bool == true, "\(bound)")
+
+            // Driving length dimension on a second sketch, authored in `base`.
+            let rodSketch = try await edit(id, try await read(id, context), "sketch.create", ["name": "Rod"], context)
+            let rodSketchID = try #require((rodSketch["operationResult"] as? [String: Any])?["sketchID"] as? String)
+            _ = try await edit(id, try await read(id, context), "sketch.addEntities", ["sketchID": rodSketchID,
+                "entities": [["kind": "line", "a": [0, 0], "b": [30, 0]]]], context)
+            let rodEntityID = try #require(document.session.document.sketches
+                .first { $0.id.raw.uuidString == rodSketchID }?.entities.first?.id.uuidString)
+            let dimension = service.handle(action: "setSketchDimension", args: [
+                "sketch_id": rodSketchID, "entity_id": rodEntityID, "kind": "length", "expression": "derived + base"])
+            try #require(dimension["ok"] as? Bool == true, "\(dimension)")
+
+            // Offset plane on the first planar face of the plate, offset in `base`.
+            let faces = document.nativeQueryJSON(["scope": "faces", "limit": 500])
+            try #require(faces.isOK)
+            let faceObject = try #require(JSONSerialization.jsonObject(with: faces.payload) as? [String: Any])
+            let faceRows = try #require(faceObject["rows"] as? [[String: Any]])
+            let planarFace = try #require(faceRows.first { $0["kind"] as? String == "planar" })
+            let plane = service.handle(action: "datum.offsetPlane.create", args: [
+                "body_id": planarFace["bodyID"] as? String ?? "",
+                "face_index": planarFace["index"] as? Int ?? 0,
+                "query_token": planarFace["query_token"] as? String ?? "",
+                "expression": "base"])
+            try #require(plane["ok"] as? Bool == true, "\(plane)")
+            let planeID = try #require(plane["plane_id"] as? String)
+
+            let revision = document.revision, changeCount = document.exchangeChangeCount
+
+            // Roster discovery lists the named variables with dependency counts.
+            let rosterPage = try await read(id, context, cad: ["variables": true])
+            let roster = try #require((rosterPage.state["nativeCAD"] as? [String: Any])?["variables"] as? [String: Any])
+            #expect(roster["ok"] as? Bool == true && roster["readOnly"] as? Bool == true)
+            let rosterRows = try #require(roster["rows"] as? [[String: Any]])
+            #expect(rosterRows.count == 3 && roster["total"] as? Int == 3 && roster["truncated"] as? Bool == false)
+            let baseRow = try #require(rosterRows.first { $0["name"] as? String == "base" })
+            #expect(baseRow["referenced_by_count"] as? Int == 4)
+            #expect(baseRow["value"] as? Double == 10)
+            let farRow = try #require(rosterRows.first { $0["name"] as? String == "far" })
+            #expect(farRow["status"] as? String == "ok")
+
+            // The impact preview: base 10 -> 20 ripples through every dependent.
+            let page = try await read(id, context, cad: [
+                "variablesImpact": ["variableID": baseID, "expression": "20"]])
+            let preview = try #require((page.state["nativeCAD"] as? [String: Any])?["variablesImpact"] as? [String: Any])
+            #expect(preview["ok"] as? Bool == true && preview["readOnly"] as? Bool == true)
+            #expect(preview["variable_id"] as? String == baseID)
+            #expect(preview["current_expression"] as? String == "10")
+            #expect(preview["prospective_expression"] as? String == "20")
+            let edited = try #require(preview["edited"] as? [String: Any])
+            #expect(edited["current_value"] as? Double == 10)
+            #expect(edited["preview_value"] as? Double == 20)
+            #expect(edited["current_error"] == nil && edited["preview_error"] == nil)
+
+            let dependent = try #require(preview["dependent_variables"] as? [[String: Any]])
+            #expect(dependent.count == 2)
+            let derivedChange = try #require(dependent.first { $0["name"] as? String == "derived" })
+            #expect(derivedChange["current_value"] as? Double == 20)
+            #expect(derivedChange["preview_value"] as? Double == 40)
+            let farChange = try #require(dependent.first { $0["name"] as? String == "far" })
+            #expect(farChange["current_value"] as? Double == 21)
+            #expect(farChange["preview_value"] as? Double == 41)
+            #expect((preview["dependent_variable_errors"] as? [[String: Any]])?.isEmpty == true)
+
+            let featureRows = try #require(preview["feature_parameters"] as? [[String: Any]])
+            #expect(featureRows.count == 1)
+            #expect(featureRows[0]["feature_id"] as? String == extrudeID)
+            #expect(featureRows[0]["parameter"] as? String == "distance")
+            #expect(featureRows[0]["unit"] as? String == "mm")
+            #expect(featureRows[0]["formula"] as? String == "base")
+            #expect(featureRows[0]["current_value"] as? Double == 10)
+            #expect(featureRows[0]["preview_value"] as? Double == 20)
+
+            let dimensionRows = try #require(preview["sketch_dimensions"] as? [[String: Any]])
+            #expect(dimensionRows.count == 1)
+            #expect(dimensionRows[0]["sketch_id"] as? String == rodSketchID)
+            #expect(dimensionRows[0]["dimension_id"] != nil)
+            #expect(dimensionRows[0]["kind"] as? String == "distance")
+            #expect(dimensionRows[0]["formula"] as? String == "derived + base")
+            #expect(dimensionRows[0]["current_value"] as? Double == 30)
+            #expect(dimensionRows[0]["preview_value"] as? Double == 60)
+
+            let planeRows = try #require(preview["plane_parameters"] as? [[String: Any]])
+            #expect(planeRows.count == 1)
+            #expect(planeRows[0]["plane_id"] as? String == planeID)
+            #expect(planeRows[0]["parameter"] as? String == "distance")
+            #expect(planeRows[0]["formula"] as? String == "base")
+            #expect(planeRows[0]["current_value"] as? Double == 10)
+            #expect(planeRows[0]["preview_value"] as? Double == 20)
+
+            #expect(preview["affected_count"] as? Int == 5)
+            #expect(preview["truncated"] as? Bool == false)
+            let counts = try #require(preview["counts"] as? [String: Any])
+            #expect(counts["dependents_total"] as? Int == 5)
+
+            // Both reads were strictly read-only.
+            #expect(document.revision == revision && document.exchangeChangeCount == changeCount)
+
+            // A broken prospective expression surfaces the edited error, the
+            // downstream variables that newly fail, and every would-not-resolve
+            // dependent formula — still without writing anything.
+            let broken = try await read(id, context, cad: [
+                "variablesImpact": ["variableID": baseID, "expression": "missing + 1"]])
+            let brokenPreview = try #require((broken.state["nativeCAD"] as? [String: Any])?["variablesImpact"] as? [String: Any])
+            let brokenEdited = try #require(brokenPreview["edited"] as? [String: Any])
+            #expect(brokenEdited["preview_value"] is NSNull)
+            #expect(brokenEdited["preview_error"] != nil)
+            let newErrors = try #require(brokenPreview["dependent_variable_errors"] as? [[String: Any]])
+            #expect(newErrors.count == 2)
+            #expect(Set(newErrors.compactMap { $0["name"] as? String }) == ["derived", "far"])
+            let brokenFeatures = try #require(brokenPreview["feature_parameters"] as? [[String: Any]])
+            #expect(brokenFeatures.count == 1)
+            #expect(brokenFeatures[0]["preview_value"] is NSNull)
+            #expect(brokenFeatures[0]["preview_error"] as? String == "would_not_resolve")
+            let brokenDimensions = try #require(brokenPreview["sketch_dimensions"] as? [[String: Any]])
+            #expect(brokenDimensions[0]["preview_error"] as? String == "would_not_resolve")
+            let brokenPlanes = try #require(brokenPreview["plane_parameters"] as? [[String: Any]])
+            #expect(brokenPlanes[0]["preview_error"] as? String == "would_not_resolve")
+            #expect(document.revision == revision && document.exchangeChangeCount == changeCount)
+
+            // Applying the SAME edit through the parameter service lands
+            // exactly on the previewed values: the preview is truthful.
+            let applied = service.handle(action: "variable.update", args: [
+                "variable_id": baseID, "expression": "20"])
+            try #require(applied["ok"] as? Bool == true, "\(applied)")
+            #expect(document.session.document.variables.first { $0.name == "derived" }?.value == 40)
+            #expect(document.session.document.variables.first { $0.name == "far" }?.value == 41)
+            let extrudeNode = try #require(document.session.document.features.nodes
+                .first { $0.id.raw.uuidString == extrudeID })
+            let distanceSlot = try #require(DocumentSession.expressionSlots(in: extrudeNode.kind)
+                .first { $0.name == "distance" })
+            #expect(distanceSlot.expr.value == 20)
+            let solvedDimension = try #require(document.session.document.sketches
+                .first { $0.id.raw.uuidString == rodSketchID }?.dimensions.first)
+            #expect(solvedDimension.value == 60)
+            let solvedPlane = try #require(document.session.document.planes
+                .first { $0.id.raw.uuidString == planeID })
+            guard case .offset(let definition) = solvedPlane.definition else {
+                Issue.record("The offset plane must keep its offset definition"); return
+            }
+            #expect(definition.distance.value == 20)
+        }
+    }
+
+    @Test func cadVariableImpactPreviewRefusesUnknownVariableAndEmptyExpression() async throws {
+        try await withWork { id, _, document, context, _ in
+            let service = CADParameterService(document: document)
+            let created = service.handle(action: "variable.create", args: ["name": "solo", "expression": "5"])
+            let soloID = try #require((created["variable"] as? [String: Any])?["id"] as? String)
+            await refuses("does not exist") {
+                _ = try await read(id, context, cad: [
+                    "variablesImpact": ["variableID": UUID().uuidString, "expression": "1"]])
+            }
+            await refuses("non-empty expression") {
+                _ = try await read(id, context, cad: [
+                    "variablesImpact": ["variableID": soloID, "expression": "   "]])
+            }
+        }
+    }
+
+    @Test func cadVariableQueriesStayBoundedOnLargeDocuments() async throws {
+        try await withWork { id, _, document, context, _ in
+            let service = CADParameterService(document: document)
+            let hub = service.handle(action: "variable.create", args: ["name": "hub", "expression": "1"])
+            let hubID = try #require((hub["variable"] as? [String: Any])?["id"] as? String)
+            for index in 0..<150 {
+                let reply = service.handle(action: "variable.create", args: [
+                    "name": "spoke\(index)", "expression": "hub + \(index)"])
+                try #require(reply["ok"] as? Bool == true, "\(reply)")
+            }
+            for index in 0..<140 {
+                let reply = service.handle(action: "variable.create", args: [
+                    "name": "leaf\(index)", "expression": "\(index)"])
+                try #require(reply["ok"] as? Bool == true, "\(reply)")
+            }
+            // The roster is capped at 256 rows and reports the real total.
+            let rosterPage = try await read(id, context, cad: ["variables": true])
+            let roster = try #require((rosterPage.state["nativeCAD"] as? [String: Any])?["variables"] as? [String: Any])
+            #expect(roster["total"] as? Int == 291)
+            #expect((roster["rows"] as? [[String: Any]])?.count == 256)
+            #expect(roster["truncated"] as? Bool == true)
+            // The dependent section is capped at 128 rows with the true count.
+            let page = try await read(id, context, cad: [
+                "variablesImpact": ["variableID": hubID, "expression": "2"]])
+            let preview = try #require((page.state["nativeCAD"] as? [String: Any])?["variablesImpact"] as? [String: Any])
+            #expect((preview["dependent_variables"] as? [[String: Any]])?.count == 128)
+            #expect(preview["truncated"] as? Bool == true)
+            let counts = try #require(preview["counts"] as? [String: Any])
+            #expect(counts["dependents_total"] as? Int == 150)
+            #expect(counts["dependent_variables"] as? Int == 128)
+        }
+    }
+
+    @Test func standalone2DServesTheSameVariableQueries() async throws {
+        try await withWork(kind: "cad2D") { id, _, document, context, _ in
+            let service = CADParameterService(document: document)
+            let created = service.handle(action: "variable.create", args: ["name": "width", "expression": "12"])
+            let widthID = try #require((created["variable"] as? [String: Any])?["id"] as? String)
+            let rosterPage = try await read(id, context, cad: ["variables": true])
+            let roster = try #require((rosterPage.state["nativeCAD"] as? [String: Any])?["variables"] as? [String: Any])
+            #expect((roster["rows"] as? [[String: Any]])?.count == 1)
+            let page = try await read(id, context, cad: [
+                "variablesImpact": ["variableID": widthID, "expression": "24"]])
+            let preview = try #require((page.state["nativeCAD"] as? [String: Any])?["variablesImpact"] as? [String: Any])
+            let edited = try #require(preview["edited"] as? [String: Any])
+            #expect(edited["current_value"] as? Double == 12)
+            #expect(edited["preview_value"] as? Double == 24)
+            #expect(preview["affected_count"] as? Int == 0)
+            #expect(document.hasUnsavedChanges == true)
         }
     }
 

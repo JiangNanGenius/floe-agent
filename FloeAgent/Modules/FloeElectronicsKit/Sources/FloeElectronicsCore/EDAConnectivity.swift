@@ -102,12 +102,17 @@ public enum EDAConnectivity {
             }
         }
         var names: [String: Int] = [:]
+        var hierarchical: [UUID: [String: Int]] = [:]
         for (label, sheet, index) in labelNodes {
             // Every label type participates in the sheet-local name first.
             // A global label additionally bridges that name across sheets;
             // it does not exclude same-named local/hierarchical labels here.
             let localKey = sheet.uuidString + ":" + label.name
             if let other = names[localKey] { graph.join(index, other) } else { names[localKey] = index }
+            if label.scope == .hierarchical {
+                // Equal names have already joined locally. One node per sheet/name suffices.
+                hierarchical[sheet, default: [:]][label.name] = index
+            }
             if label.scope == .global {
                 let globalKey = "global:" + label.name
                 if let other = names[globalKey] { graph.join(index, other) } else { names[globalKey] = index }
@@ -117,9 +122,7 @@ public enum EDAConnectivity {
             for link in sheet.children {
                 for port in link.ports {
                     guard let parent = nodes[NodeKey(sheet.id, port.position)] else { continue }
-                    for (label, childID, index) in labelNodes where childID == link.childSheetID && label.scope == .hierarchical && label.name == port.name {
-                        graph.join(parent, index)
-                    }
+                    if let child = hierarchical[link.childSheetID]?[port.name] { graph.join(parent, child) }
                 }
             }
         }

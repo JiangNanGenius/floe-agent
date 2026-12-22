@@ -1110,9 +1110,10 @@ public actor FloeAgentRuntime {
     private var verifiedFinalAnswerDraft = ""
     /// A provider can occasionally end a turn with prose such as “I will now
     /// call the tool” without emitting a structured call. Repair that broken
-    /// action boundary once; a hard cap keeps weak models from turning the
-    /// harness correction itself into a loop.
+    /// action boundary once. Additional attempts require new evidence of
+    /// progress on the same checklist and remain bounded by the gate.
     private var deferredActionRepairCount = 0
+    private var closureProgress = TaskClosureGate.Progress()
     private var attemptedAlternateRoute = false
     private var stalledRoutes: Set<String> = []
     /// Counts distinct no-progress episodes without intervening real work.
@@ -4643,7 +4644,7 @@ public actor FloeAgentRuntime {
                     let answer = didVerifyFinalAnswer && Self.isBareVerificationResponse(streamText)
                         ? verifiedFinalAnswerDraft : streamText
                     switch TaskClosureGate().evaluate(answer:answer,facts:facts,
-                        corrections:deferredActionRepairCount,isVerification:didVerifyFinalAnswer) {
+                        corrections:deferredActionRepairCount,isVerification:didVerifyFinalAnswer, progress: closureProgress) {
                     case .allow: break
                     case .reconcileOnce:
                         await beginDeferredActionRepair(facts:facts)
@@ -4857,6 +4858,7 @@ public actor FloeAgentRuntime {
     /// catalog, permissions, execution ledger and no-progress boundaries.
     private func beginDeferredActionRepair(facts:TaskClosureGate.Facts) async {
         deferredActionRepairCount += 1
+        closureProgress.record(facts)
         messages.append(ConversationMessage(role:"assistant",content:modelInputProjection?.redacted(streamText) ?? streamText,
             reasoningContent:modelInputProjection?.redacted(responseReasoning) ?? responseReasoning))
         await sink?.agentRuntime(self,didCompleteAssistantStep:streamText)

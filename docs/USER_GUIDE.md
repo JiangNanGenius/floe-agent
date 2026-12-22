@@ -271,6 +271,8 @@ Several task clients — the parent run and its children — may share one Linux
 
 Browse the task/project file panel, open text in the editor and save before running or sharing. Review conflicts: non-overlapping changes may merge; overlapping edits need a decision. A recovery copy does not mean the original was saved.
 
+**Proactive assistant.** Turn on Proactive assistant · Beta in Settings, open the assistant and follow a Markdown or text file in a local project. Add a checklist item such as `- [ ] Prepare a release action plan` or choose Create draft → Action plan. In Activity, open the plan to review the dependencies and acceptance checks. Choose New task from plan, review the project and request, then send. Return to the linked task from the same card. Automation only prepares drafts for similar new items in the same file.
+
 **File assistants.** Open the assistant inside a file to continue that file's existing conversation. Collapsing the panel keeps the draft. Later, find it by file type under **File Tasks** in the task centre; running work, approvals and pending work remain reachable from the global task entries. Send directly when idle. While a run is active, steer the current work or queue a follow-up; switch when needed.
 
 Moving a file to Recently Deleted, restoring it or permanently deleting it first handles its associated assistant runs. If Floe says work is still stopping or finishing, follow the prompt and retry shortly; keep recovery copies. Check the associated conversation and file scope before permanent deletion. The operation affects the selected file and its assistant, leaving other tasks intact.

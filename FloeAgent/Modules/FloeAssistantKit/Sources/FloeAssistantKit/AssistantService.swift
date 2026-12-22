@@ -82,8 +82,8 @@ public actor AssistantService {
         for record in try store.pending(workspaceID: workspaceID) {
             do {
                 let snapshot = try await read(record.source)
-                let digests = Set(record.addedItemDigests)
-                let additions = checklist(in: snapshot).filter { digests.contains($0.digest) }.map(\.text)
+                guard !snapshot.isAssistantOutput else { continue }
+                let additions = additions(record, in: snapshot)
                 result.append(AssistantSuggestion(
                     id: record.id, ruleID: record.ruleID, source: record.source,
                     sourceTitle: snapshot.title, addedItems: additions
@@ -112,10 +112,19 @@ public actor AssistantService {
     }
 
     public func schedule(_ item: AssistantSuggestion, remember: Bool = false, automatic: Bool = false) async throws -> AssistantWork {
-        guard let live = try await pendingSuggestions(in: item.source.key.workspaceID).first(where: { $0.id == item.id }),
-              live == item else { throw AssistantError.suggestionUnavailable }
+        // Revalidate just the selected file. Scanning every other pending
+        // source for every consent was quadratic for a busy workspace.
+        let record = try store.suggestion(id: item.id, workspaceID: item.source.key.workspaceID)
+        guard record.decision == .pending, record.source == item.source, record.ruleID == item.ruleID,
+              let rule = try store.rule(id: item.ruleID), rule.enabled, rule.key == record.source.key,
+              rule.generation == record.generation, rule.sourceRevision == record.source.revision else {
+            throw AssistantError.suggestionUnavailable
+        }
+        let snapshot = try await read(record.source)
+        guard !snapshot.isAssistantOutput, snapshot.title == item.sourceTitle,
+              additions(record, in: snapshot) == item.addedItems else { throw AssistantError.suggestionUnavailable }
         try Task.checkCancellation()
-        return try store.enqueue(live, remember: remember, automatic: automatic)
+        return try store.enqueue(item, remember: remember, automatic: automatic)
     }
 
     public func dismissSuggestion(id: UUID, workspaceID: UUID) throws {
@@ -130,6 +139,28 @@ public actor AssistantService {
         guard value.version.revision == expected.revision else { throw AssistantError.sourceChanged }
         guard value.title.utf8.count + value.markdown.utf8.count <= inputByteLimit else { throw AssistantError.inputTooLarge }
         return value
+    }
+
+    private func additions(_ record: SuggestionRecord, in snapshot: AssistantSourceSnapshot) -> [String] {
+        let digests = Set(record.addedItemDigests)
+        return checklist(in: snapshot).filter { digests.contains($0.digest) }.map(\.text)
+    }
+
+    /// Resolve only the items covered by this decision, including after a
+    /// restart. A manual whole-file draft has no associated suggestion.
+    public func focus(for job: AssistantWork, in snapshot: AssistantSourceSnapshot) throws -> [String] {
+        guard snapshot.version == job.version, !snapshot.isAssistantOutput,
+              let rule = try store.rule(id: job.ruleID), rule.enabled,
+              rule.generation == job.generation, rule.key == job.version.key,
+              rule.sourceRevision == job.revision else { throw AssistantError.sourceChanged }
+        let record: SuggestionRecord?
+        do { record = try store.suggestion(id: job.id, workspaceID: job.workspaceID) }
+        catch AssistantError.suggestionUnavailable { return [] }
+        guard let record, record.decision == .accepted, record.source == job.version,
+              record.generation == job.generation else { throw AssistantError.ruleChanged }
+        let result = additions(record, in: snapshot)
+        guard !result.isEmpty, result.count == record.addedItemDigests.count else { throw AssistantError.sourceChanged }
+        return result
     }
 
     private func checklist(in snapshot: AssistantSourceSnapshot) -> [(text: String, digest: String)] {

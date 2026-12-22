@@ -133,8 +133,15 @@ public enum EDAExchange {
             if board.zones.contains(where:{$0.fillRevision != project.revision}){limitations.append("Unfilled or stale copper zones are shown as boundaries only.")}
             if board.footprints.contains(where:{instance in project.footprints.first{$0.id==instance.definitionID}?.pads.contains{$0.shape == .roundRectangle && $0.roundRectangleRadius == nil} == true}){limitations.append("Round-rectangle pads without an explicit radius retain only their measured outer extent.")}
         case .schematicSVG:
-            for sheet in project.sheets {
-                files.append(.init(name:"Sheet-"+sheet.id.uuidString+".svg",mimeType:"image/svg+xml",data:Data(try svg(project,sheet:sheet,cancelled:cancelled).utf8)))
+            for (index, sheet) in project.sheets.enumerated() {
+                guard !cancelled() else { throw EDAError.cancelled }
+                // Include the ordered page number, never use a drawing title as a path.
+                let safe = sheet.name.unicodeScalars.prefix(40).map {
+                    CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_" ? String($0) : "_"
+                }.joined()
+                let ordinal = String(format: "%03d", index + 1)
+                let name = "Sheet-" + ordinal + (safe.isEmpty ? "" : "-" + safe) + ".svg"
+                files.append(.init(name:name,mimeType:"image/svg+xml",data:Data(try svg(project,sheet:sheet,cancelled:cancelled).utf8)))
             }
         }
         guard files.count<=500,files.reduce(0,{$0+$1.data.count})<=128*1024*1024 else{throw EDAError.invalid("export byte budget")}
@@ -244,7 +251,16 @@ public enum EDAExchange {
                 for pin in definition.pins where pin.unit==0 || pin.unit==placement.unit{try circle(t(pin.position),radius:0.15,color:"black");try text(pin.number,t(pin.position),height:0.9)}
                 try text(component.reference+" "+component.value,placement.position + .init(0,4))
             }
-            for label in sheet.labels{try text(label.name,label.position)}
+            for label in sheet.labels {
+                let prefix = label.scope == .global ? "↔ " : label.scope == .hierarchical ? "↑ " : ""
+                try text(prefix + label.name, label.position)
+            }
+            for child in sheet.children {
+                for port in child.ports {
+                    try circle(port.position, radius: 0.45, color: "purple")
+                    try text(child.name + " ▸ " + port.name, port.position + .init(0.8, 0))
+                }
+            }
             for bus in sheet.buses{
                 try line(bus.points,color:"blue",width:0.5);if let p=bus.points.first{try text(bus.name,p)}
                 for entry in bus.entries ?? [] {try line([entry.busPosition,entry.wirePosition],color:"blue",width:0.25)}
@@ -253,6 +269,7 @@ public enum EDAExchange {
             try graphics(sheet.graphics)
         }
         let minX=(points.map(\.x).min() ?? 0)-5,maxX=(points.map(\.x).max() ?? 100)+5,minY=(points.map(\.y).min() ?? 0)-5,maxY=(points.map(\.y).max() ?? 80)+5
-        return "<?xml version=\"1.0\" encoding=\"UTF-8\"?><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"\(number(maxX-minX))mm\" height=\"\(number(maxY-minY))mm\" viewBox=\"\(number(minX)) \(number(-maxY)) \(number(maxX-minX)) \(number(maxY-minY))\"><title>\(xml(project.title))</title>"+body.joined()+"</svg>"
+        let title = sheet.map { project.title + " — " + $0.name } ?? project.title
+        return "<?xml version=\"1.0\" encoding=\"UTF-8\"?><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"\(number(maxX-minX))mm\" height=\"\(number(maxY-minY))mm\" viewBox=\"\(number(minX)) \(number(-maxY)) \(number(maxX-minX)) \(number(maxY-minY))\"><title>\(xml(title))</title>"+body.joined()+"</svg>"
     }
 }

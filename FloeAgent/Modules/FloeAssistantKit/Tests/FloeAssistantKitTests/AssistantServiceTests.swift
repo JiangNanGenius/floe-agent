@@ -554,3 +554,106 @@ private func withFixture(_ run: (Fixture) async throws -> Void) async throws {
     try plan.verified(id: "reminder", time: first.addingTimeInterval(1800))
     #expect(plan.step == .done && plan.previous == nil)
 }
+
+@Test func planFocusSurvivesReopenAndNeverInheritsBriefConsent() async throws {
+    try await withFixture { f in
+        let (service, workspace) = try f.open()
+        let store = try AssistantFollowUpStore(url: f.databaseURL)
+        let id = UUID()
+        await workspace.set(f.snapshot(1, "- [ ] Keep this original"))
+        try await service.enableFollowUp(id: id, source: f.version(1))
+        await workspace.set(f.snapshot(2, "- [ ] Keep this original\n- [ ] Summarize"))
+        try await service.observeChange(ruleID: id, source: f.version(2))
+        let brief = try #require(try await service.pendingSuggestions(in: f.workspaceID).first)
+        _ = try await service.schedule(brief, remember: true)
+        let current = f.snapshot(3, "- [ ] Keep this original\n- [ ] Prepare an action plan for publishing")
+        await workspace.set(current)
+        try await service.observeChange(ruleID: id, source: f.version(3))
+        let item = try #require(try await service.pendingSuggestions(in: f.workspaceID).first)
+        await #expect(throws: AssistantError.ruleUnavailable) { try await service.schedule(item, automatic: true) }
+        let job = try await service.schedule(item, remember: true)
+        #expect(job.kind == .actionPlan)
+        let opened = try AssistantFollowUpStore(url: f.databaseURL)
+        let next = AssistantService(store: opened, reader: workspace)
+        let focus = try await next.focus(for: job, in: current)
+        #expect(focus == ["Prepare an action plan for publishing"])
+        let active = try store.advance(job, to: .generating)
+        let content = try AssistantActionPlan.markdown(from:
+            #"{"title":"Publish","steps":[{"action":"Build","dependsOn":[],"check":"package exists"},{"action":"Review","dependsOn":[1],"check":"archive opens"}]}"#, chinese: false)
+        let staged = try store.advance(active, to: .staged, body: content)
+        let file = f.databaseURL.deletingLastPathComponent().appendingPathComponent(job.filename)
+        let readback = try AssistantDraftFile.publish(content, to: file)
+        let done = try opened.advance(staged, to: .complete, body: readback)
+        #expect(try String(contentsOf: file, encoding: .utf8).contains("After step 1"))
+        #expect(done.digest == AssistantWork.hash(content))
+        let task = UUID()
+        #expect(throws: AssistantError.sourceChanged) { try store.linkTask(task, workspaceID: UUID(), to: done) }
+        #expect(throws: AssistantError.sourceChanged) { try store.linkTask(task, workspaceID: f.workspaceID, to: staged) }
+        try store.linkTask(task, workspaceID: f.workspaceID, to: done)
+        #expect(try AssistantFollowUpStore(url: f.databaseURL).job(done.id)?.conversationID == task)
+        #expect(throws: AssistantError.sourceChanged) { try opened.linkTask(UUID(), workspaceID: f.workspaceID, to: done) }
+        #expect(!readback.contains(task.uuidString))
+        _ = try opened.updatePaths(in: f.workspaceID, from: done.filename, to: nil)
+        let replacement = try opened.requestDraft(ruleID: id, version: f.version(3), kind: .actionPlan)
+        #expect(replacement.id != done.id)
+        let same = try opened.requestDraft(ruleID: id, version: f.version(3), kind: .actionPlan)
+        #expect(replacement.id == same.id)
+    }
+}
+
+@Test func changedSourceReplansAtomicallyAndRejectsLateResults() async throws {
+    try await withFixture { f in
+        let (service, workspace) = try f.open()
+        let store = try AssistantFollowUpStore(url: f.databaseURL)
+        let id = UUID()
+        await workspace.set(f.snapshot(1, "Old"))
+        try await service.enableFollowUp(id: id, source: f.version(1))
+        let job = try store.requestDraft(ruleID: id, version: f.version(1), kind: .summary)
+        let old = try store.advance(job, to: .generating)
+        await workspace.set(f.snapshot(2, "Revised"))
+        try await service.observeChange(ruleID: id, source: f.version(2))
+        let saved = try #require(try store.job(old.id))
+        let current = try store.requestDraft(ruleID: id, version: f.version(2), kind: .summary, replacing: saved)
+        #expect(current.id != old.id && current.state == .ready)
+        #expect(try store.job(old.id)?.state == .stopped)
+        #expect(throws: AssistantError.ruleChanged) { try store.advance(old, to: .staged, body: "Late") }
+        #expect(throws: AssistantError.ruleChanged) {
+            try store.requestDraft(ruleID: id, version: f.version(2), kind: .summary, replacing: saved)
+        }
+        #expect(try store.jobs().count == 2)
+    }
+}
+
+@Test func invalidActionPlansCannotBePresentedAsCompletedWork() throws {
+    for bad in [
+        #"{"title":"x","steps":[]}"#,
+        #"{"title":"x","steps":[{"action":"A","check":"ok","dependsOn":[1]}]}"#,
+        #"{"title":"x","steps":[{"action":"A","check":" ","dependsOn":[]}]}"#,
+        #"{"title":"x","steps":[{"action":"A","check":"ok","dependsOn":[]},{"action":"a","check":"ok","dependsOn":[]}]}"#
+    ] {
+        #expect(throws: AssistantError.invalidDraft) { try AssistantActionPlan.markdown(from: bad, chinese: true) }
+    }
+}
+
+@Test func mixedRequestsNeverInheritOrCreateAutomation() async throws {
+    try await withFixture { f in
+        let (service, workspace) = try f.open()
+        let store = try AssistantFollowUpStore(url: f.databaseURL)
+        let id = UUID()
+        await workspace.set(f.snapshot(1, "Start"))
+        try await service.enableFollowUp(id: id, source: f.version(1))
+        await workspace.set(f.snapshot(2, "- [ ] Review minutes"))
+        try await service.observeChange(ruleID: id, source: f.version(2))
+        let first = try #require(try await service.pendingSuggestions(in: f.workspaceID).first)
+        _ = try await service.schedule(first, remember: true)
+        await workspace.set(f.snapshot(3, "- [ ] Review invoices\n- [ ] Create an action plan"))
+        try await service.observeChange(ruleID: id, source: f.version(3))
+        let mixed = try #require(try await service.pendingSuggestions(in: f.workspaceID).first)
+        await #expect(throws: AssistantError.ruleUnavailable) { try await service.schedule(mixed, automatic: true) }
+        await #expect(throws: AssistantError.ruleUnavailable) { try await service.schedule(mixed, remember: true) }
+        #expect(try store.jobs().count == 1)
+        let manual = try await service.schedule(mixed)
+        #expect(manual.kind == .summary)
+        #expect(AssistantWork.Kind.automaticKind(for: ["规划报价行动计划"]) == nil)
+    }
+}

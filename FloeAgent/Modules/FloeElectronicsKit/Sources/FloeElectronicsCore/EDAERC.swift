@@ -37,7 +37,8 @@ public enum EDAERC {
         let netlist = try EDAConnectivity.derive(project, cancelled: cancelled)
         let symbols = Dictionary(uniqueKeysWithValues: project.symbols.map { ($0.id, $0) })
         let components = Dictionary(uniqueKeysWithValues: project.components.map { ($0.id, $0) })
-        let placements = project.sheets.flatMap(\.symbols)
+        let placements = Dictionary(grouping: project.sheets.lazy.flatMap(\.symbols), by: \.componentID)
+        let sheets = Dictionary(uniqueKeysWithValues: project.sheets.map { ($0.id, $0) })
         var issues: [EDAIssue] = [], pins: [EDAPinReference: [Pin]] = [:]
         for group in Dictionary(grouping: project.components.filter { !$0.reference.isEmpty }, by: \.reference).values where group.count > 1 {
             issues.append(.init(code: "duplicate_reference", severity: .error, objectIDs: group.map(\.id), details: ["reference": group[0].reference]))
@@ -46,14 +47,30 @@ public enum EDAERC {
             if cancelled() { throw EDAError.cancelled }
             if component.reference.isEmpty { issues.append(.init(code: "unannotated_component", severity: .warning, objectIDs: [component.id])) }
             if symbols[component.symbolID] == nil { issues.append(.init(code: "missing_symbol", severity: .error, objectIDs: [component.id, component.symbolID])) }
-            if !placements.contains(where: { $0.componentID == component.id }) {
+            let instances = placements[component.id] ?? []
+            if instances.isEmpty {
                 issues.append(.init(code: "unplaced_component", severity: .warning, objectIDs: [component.id]))
             }
-            for unit in Dictionary(grouping: placements.filter { $0.componentID == component.id }, by: \.unit).values where unit.count > 1 {
+            for unit in Dictionary(grouping: instances, by: \.unit).values where unit.count > 1 {
                 issues.append(.init(code: "duplicate_symbol_unit", severity: .error, objectIDs: unit.map(\.id)))
             }
         }
         for sheet in project.sheets {
+            if cancelled() { throw EDAError.cancelled }
+            for link in sheet.children {
+                guard let child = sheets[link.childSheetID] else { continue }
+                let pins = Set(link.ports.map(\.name))
+                let labels = child.labels.filter { $0.scope == .hierarchical }
+                let names = Set(labels.map(\.name))
+                for port in link.ports where !names.contains(port.name) {
+                    issues.append(.init(code: "subsheet_label_missing", severity: .warning, objectIDs: [port.id, link.id],
+                                        position: port.position, details: ["sheetID": sheet.id.uuidString, "port": port.name]))
+                }
+                for label in labels where !pins.contains(label.name) {
+                    issues.append(.init(code: "subsheet_pin_missing", severity: .warning, objectIDs: [label.id],
+                                        position: label.position, details: ["sheetID": child.id.uuidString, "port": label.name]))
+                }
+            }
             for placement in sheet.symbols {
                 guard let component = components[placement.componentID], let symbol = symbols[component.symbolID] else { continue }
                 for definition in symbol.pins where definition.unit == 0 || definition.unit == placement.unit {

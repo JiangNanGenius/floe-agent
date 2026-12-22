@@ -138,6 +138,7 @@ final class ThreadSearchModel: ObservableObject {
     private var provider: Provider?
     private var reveal: Reveal?
     private var searchGeneration = 0
+    private var revealGeneration = 0
 
     init(provider: Provider? = nil, reveal: Reveal? = nil) {
         self.provider = provider
@@ -165,6 +166,8 @@ final class ThreadSearchModel: ObservableObject {
     }
 
     func begin() {
+        // Re-arm the scroll request even when the same hit is found again.
+        if !isActive { focusedMessageID = nil }
         isActive = true
         errorText = nil
     }
@@ -178,7 +181,6 @@ final class ThreadSearchModel: ObservableObject {
         query = ""
         hits = []
         currentIndex = 0
-        focusedMessageID = nil
         searchedDurableHistory = false
         errorText = nil
     }
@@ -232,10 +234,12 @@ final class ThreadSearchModel: ObservableObject {
     func focusCurrent() async {
         guard let hit = currentHit, let reveal else { return }
         let generation = searchGeneration
+        revealGeneration += 1
+        let selection = revealGeneration
         let visible = await reveal(hit)
-        // A newer query may have started while the hit was being revealed;
-        // its selection is authoritative.
-        guard generation == searchGeneration, !Task.isCancelled else { return }
+        // A new query or a faster next/previous action owns the selection.
+        guard generation == searchGeneration, selection == revealGeneration,
+              !Task.isCancelled else { return }
         if visible {
             focusedMessageID = hit.messageID
             errorText = nil

@@ -243,4 +243,83 @@ extension CAMIntegrationTests {
         cam.operations[2].enabled = false
         XCTAssertNoThrow(try cam.nativeInput())
     }
+
+    private func sequenceFixture() throws -> ManufacturingStudy {
+        var study = ManufacturingStudy.featureCAM()
+        let mill = try XCTUnwrap(study.cam?.tools.first { $0.kind == "flatEndMill" }).id
+        let drill = try XCTUnwrap(study.cam?.tools.first { $0.kind == "drill" }).id
+        func make(_ id:String,_ name:String,_ strategy:String,_ tool:String) -> ManufacturingCAM.Operation {
+            var op = ManufacturingCAM.Operation(id:id,name:name,strategy:strategy,toolID:tool)
+            op.frame.originMM = [0,0,8]
+            switch strategy {
+            case "face": op.minUVMM = [-10,-8]; op.maxUVMM = [10,8]; op.depthMM = 1; op.stepDownMM = 1; op.stepOverMM = 2
+            case "pocket": op.centerUVMM = [-4,0]; op.radiusMM = 4; op.depthMM = 2
+            case "drill": op.holesUVMM = [[5,-4]]; op.depthMM = 3
+            default: break
+            }
+            return op
+        }
+        study.cam?.operations = [
+            make("seq-a","A","face",mill), make("seq-b","B","pocket",mill), make("seq-c","C","face",mill),
+            make("seq-d","D","drill",drill), make("seq-e","E","pocket",mill)
+        ]
+        try study.validate()
+        return study
+    }
+
+    func testSequenceEditMovesSelectedOperationsAsOrderedBlock() throws {
+        let study = try sequenceFixture()
+        let forward = try CAMSequenceEdit.moving(study,operationIDs:["seq-b","seq-c"],by:1)
+        XCTAssertEqual(forward.cam?.operations.map(\.id),["seq-a","seq-d","seq-b","seq-c","seq-e"])
+        let backward = try CAMSequenceEdit.moving(forward,operationIDs:["seq-b","seq-c"],by:-1)
+        XCTAssertEqual(backward,study)
+        // A scattered selection still travels as one unit, keeping its order.
+        // Stepping back past the same neighbour restores the block but not the
+        // items it overtook, so the exact one-step inverse is asserted.
+        let spread = try CAMSequenceEdit.moving(study,operationIDs:["seq-b","seq-d"],by:1)
+        XCTAssertEqual(spread.cam?.operations.map(\.id),["seq-a","seq-c","seq-e","seq-b","seq-d"])
+        let regrouped = try CAMSequenceEdit.moving(spread,operationIDs:["seq-b","seq-d"],by:-1)
+        XCTAssertEqual(regrouped.cam?.operations.map(\.id),["seq-a","seq-c","seq-b","seq-d","seq-e"])
+        // Multi-slot steps land exactly past the requested number of neighbours.
+        let two = try CAMSequenceEdit.moving(study,operationIDs:["seq-b"],by:2)
+        XCTAssertEqual(two.cam?.operations.map(\.id),["seq-a","seq-c","seq-d","seq-b","seq-e"])
+        // A block at the boundary cannot move and is a no-op, not an error.
+        XCTAssertEqual(try CAMSequenceEdit.moving(study,operationIDs:["seq-a","seq-b"],by:-1),study)
+        XCTAssertEqual(try CAMSequenceEdit.moving(study,operationIDs:["seq-d","seq-e"],by:1),study)
+        XCTAssertThrowsError(try CAMSequenceEdit.moving(study,operationIDs:["seq-b","missing"],by:1))
+        XCTAssertThrowsError(try CAMSequenceEdit.moving(study,operationIDs:[],by:1))
+    }
+
+    func testSequenceEditDuplicateBuildsAdjacentBlockWithFreshIDsAndPreservedConfiguration() throws {
+        var study = ManufacturingStudy.featureCAM()
+        var bound = study.parameterSnapshot(scope:.operation("face-1"))
+        bound.set("cam.operation.depthMM",.number(1.5))
+        study = try study.applyingParameters(bound,scope:.operation("face-1"))
+        let original = try XCTUnwrap(study.cam?.operations.first { $0.id == "face-1" })
+        let result = try CAMSequenceEdit.duplicating(study,operationIDs:["face-1","holes-1"])
+        XCTAssertEqual(result.study.cam?.operations.map(\.id),
+                       ["face-1","pocket-1","holes-1",result.newOperationIDs[0],result.newOperationIDs[1]])
+        XCTAssertEqual(result.newOperationIDs.count,2)
+        XCTAssertEqual(Set(result.study.cam!.operations.map(\.id)).count,5,"fresh IDs must never collide with existing operations")
+        let copy = result.study.cam!.operations[3]
+        XCTAssertEqual(copy.name,original.name)
+        XCTAssertEqual(copy.strategy,original.strategy)
+        XCTAssertEqual(copy.toolID,original.toolID)
+        XCTAssertEqual(copy.frame,original.frame)
+        XCTAssertEqual(copy.cutting,original.cutting)
+        XCTAssertEqual(copy.parameters,original.parameters)
+        XCTAssertEqual(copy.depthMM,1.5,accuracy:1e-12)
+        XCTAssertEqual(copy.holesUVMM,original.holesUVMM)
+        XCTAssertNoThrow(try result.study.validate())
+        // The copy carries its own identity, so editing it cannot alias the original.
+        var editedCopy = result.study
+        editedCopy.cam!.operations[3].depthMM = 2.5
+        XCTAssertEqual(editedCopy.cam!.operations[0].depthMM,1.5,accuracy:1e-12)
+        // The twelve-operation budget is enforced before anything is inserted.
+        let ten = try CAMSequenceEdit.duplicating(result.study,operationIDs:Set(result.study.cam!.operations.map(\.id)))
+        XCTAssertEqual(ten.study.cam?.operations.count,10)
+        XCTAssertThrowsError(try CAMSequenceEdit.duplicating(
+            ten.study,operationIDs:Set(ten.study.cam!.operations.map(\.id))))
+        XCTAssertThrowsError(try CAMSequenceEdit.duplicating(study,operationIDs:["nope"]))
+    }
 }

@@ -14,14 +14,26 @@ public struct AssistantRule: Identifiable, Equatable, Sendable {
 public struct AssistantWork: Identifiable, Equatable, Sendable, Codable, FetchableRecord, PersistableRecord {
     public static let databaseTableName = "floe_assistant_work"
     public enum Kind: String, Codable, Sendable {
-        case quotation, summary
+        case quotation, summary, actionPlan
 
         public static func classify(_ items: [String]) -> Self {
-            guard !items.isEmpty else { return .summary }
-            return items.allSatisfy {
-                $0.contains("报价") || $0.localizedCaseInsensitiveContains("quotation")
-                    || $0.localizedCaseInsensitiveContains("quote ")
-            } ? .quotation : .summary
+            automaticKind(for: items) ?? .summary
+        }
+
+        /// Mixed requests can be summarized once but cannot inherit or create a grant.
+        public static func automaticKind(for items: [String]) -> Self? {
+            var kind: Self?
+            for text in items {
+                let plan = text.contains("行动计划") || text.contains("执行计划") ||
+                    text.localizedCaseInsensitiveContains("action plan")
+                let quote = text.contains("报价") || text.localizedCaseInsensitiveContains("quotation") ||
+                    text.localizedCaseInsensitiveContains("quote ")
+                guard !(plan && quote) else { return nil }
+                let next: Self = plan ? .actionPlan : (quote ? .quotation : .summary)
+                guard kind == nil || kind == next else { return nil }
+                kind = next
+            }
+            return kind
         }
     }
     public enum State: String, Codable, Sendable {
@@ -34,6 +46,7 @@ public struct AssistantWork: Identifiable, Equatable, Sendable, Codable, Fetchab
     public internal(set) var sourceID: String
     var outputPath: String?
     public internal(set) var correctedFrom: UUID?
+    public internal(set) var conversationID: UUID?
     public let revision: String
     public let kind: Kind
     public private(set) var state: State
@@ -94,18 +107,42 @@ extension AssistantFollowUpStore {
         }
     }
 
-    public func requestDraft(ruleID: UUID, version: AssistantSourceVersion, kind: AssistantWork.Kind) throws -> AssistantWork {
+    /// Explicit refresh after a source edit. Retire only this unfinished
+    /// attempt in the same transaction as selecting its successor.
+    public func requestDraft(ruleID: UUID, version: AssistantSourceVersion, kind: AssistantWork.Kind,
+                             replacing stale: AssistantWork? = nil) throws -> AssistantWork {
         try database.write { db in
             guard let rule = try FollowUpRecord.fetchOne(db, key: ruleID), rule.enabled,
                   rule.key == version.key, rule.sourceRevision == version.revision else { throw AssistantError.ruleChanged }
+            if let stale {
+                guard var old = try AssistantWork.fetchOne(db, key: stale.id),
+                      old == stale, old.ruleID == ruleID, old.generation == rule.generation,
+                      old.kind == kind, old.correctedFrom == nil, old.version.key == version.key,
+                      old.revision != version.revision else { throw AssistantError.ruleChanged }
+                try old.transition(to: .stopped, body: nil)
+                try old.update(db)
+            }
             if let job = try AssistantWork.filter(Column("ruleID") == ruleID && Column("generation") == rule.generation)
                 .filter(Column("revision") == version.revision && Column("kind") == kind.rawValue)
-                .filter(Column("correctedFrom") == nil && Column("state") != AssistantWork.State.stopped.rawValue).fetchOne(db) {
+                .filter(Column("correctedFrom") == nil && Column("state") != AssistantWork.State.stopped.rawValue)
+                .filter(Column("outputPath") == nil || Column("outputPath") != "").fetchOne(db) {
                 return job
             }
             let job = AssistantWork.planned(id: UUID(), rule: rule, kind: kind)
             try job.insert(db)
             return job
+        }
+    }
+
+    /// Local navigation only. This link is never included in the plan file.
+    public func linkTask(_ id: UUID, workspaceID: UUID, to plan: AssistantWork) throws {
+        try database.write { db in
+            guard var current = try AssistantWork.fetchOne(db, key: plan.id),
+                  current == plan, current.workspaceID == workspaceID,
+                  current.kind == .actionPlan, current.state == .complete,
+                  !current.filename.isEmpty else { throw AssistantError.sourceChanged }
+            current.conversationID = id
+            try current.update(db)
         }
     }
 
@@ -129,7 +166,9 @@ extension AssistantFollowUpStore {
                   suggestion.decision == .pending, suggestion.ruleID == rule.id,
                   suggestion.generation == rule.generation, suggestion.source == item.source,
                   !item.addedItems.isEmpty else { throw AssistantError.ruleChanged }
-            let kind = AssistantWork.Kind.classify(item.addedItems)
+            let eligible = AssistantWork.Kind.automaticKind(for: item.addedItems)
+            if (automatic || remember) && eligible == nil { throw AssistantError.ruleUnavailable }
+            let kind = eligible ?? .summary
             if automatic {
                 guard rule.automaticKind == kind, !remember else { throw AssistantError.ruleUnavailable }
             }
@@ -143,7 +182,8 @@ extension AssistantFollowUpStore {
             // Following while the Today card was still visible.
             if let prior = try AssistantWork.filter(Column("ruleID") == rule.id && Column("generation") == rule.generation)
                 .filter(Column("revision") == item.source.revision && Column("kind") == kind.rawValue)
-                .filter(Column("correctedFrom") == nil && Column("state") != AssistantWork.State.stopped.rawValue).fetchOne(db) {
+                .filter(Column("correctedFrom") == nil && Column("state") != AssistantWork.State.stopped.rawValue)
+                .filter(Column("outputPath") == nil || Column("outputPath") != "").fetchOne(db) {
                 return prior
             }
             let job = AssistantWork.planned(id: item.id, rule: rule, kind: kind)

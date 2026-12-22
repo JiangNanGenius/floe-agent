@@ -54,7 +54,9 @@ struct StudioCADSaveCommand: Encodable {
         var native = try StudioCADNativeOperations.state(document, kind: kind, query: query, context: context)
         let sketches = (native["sketchQuery"] as? [String: Any])?["sketches"] as? [[String: Any]] ?? []
         let complete = (native["sketchQuery"] as? [String: Any])?["sketchesComplete"] as? Bool ?? false
-        native["route"] = "studio.read / studio.edit with this SAME projectID; use cad paging fields from sketchQuery/entities/constraints"
+        native["route"] = "studio.read / studio.edit with this SAME projectID; use cad paging fields from sketchQuery/entities/constraints, "
+            + "cad.variables:true for the named-variable roster and cad.variablesImpact {variableID, expression} "
+            + "for a commit-free before/after preview of one variable edit"
         native["hostOperations"] = hostOperations
         native["geometryOperations"] = geometryOperations(for: kind)
         native["nativeOperations"] = StudioCADNativeOperations.operationNames(for: kind)

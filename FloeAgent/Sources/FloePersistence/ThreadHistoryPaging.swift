@@ -166,10 +166,9 @@ public struct ThreadHistoryPaging: Sendable {
     /// keeps its real cursor. Returns true when new rows were added.
     @discardableResult
     public mutating func mergeSearchWindow(_ rows: [PersistedMessage]) -> Bool {
-        let existing = Set(messages.map(\.id))
-        let added = rows.filter { !existing.contains($0.id) }
+        guard !rows.isEmpty else { return false }
+        let added = rows.filter { messageIDs.insert($0.id).inserted }
         guard !added.isEmpty else { return false }
-        for message in added { messageIDs.insert(message.id) }
         messages = (messages + added).sorted {
             ($0.createdAt, $0.id.uuidString) < ($1.createdAt, $1.id.uuidString)
         }
@@ -207,6 +206,16 @@ public struct ThreadHistoryPaging: Sendable {
         return true
     }
 
+    /// Apply all pages before publishing any rows. Even duplicate-only pages
+    /// must update coverage, so cursor changes are observed separately.
+    public mutating func mergeLiveEvents(_ pages: [UUID: [RunEventRecord]]) -> Set<UUID> {
+        var changed = Set<UUID>()
+        for (runID, page) in pages where mergeEventPage(page, runID: runID) {
+            changed.insert(runID)
+        }
+        return changed
+    }
+
     /// Merges one run event page (51 rows: 50 displayed plus one boundary
     /// probe). The 51st row answers `hasEarlier` and never renders. Returns
     /// true when new event rows were added; `earlierEventRunIDs` membership is
@@ -218,7 +227,7 @@ public struct ThreadHistoryPaging: Sendable {
         runID: UUID,
         before: Int? = nil
     ) -> Bool {
-        let tail = Array(page.suffix(50))
+        let tail = page.suffix(50)
         eventCoverage[runID, default: .init()].record(
             first: tail.first?.sequence,
             last: tail.last?.sequence,
@@ -226,17 +235,14 @@ public struct ThreadHistoryPaging: Sendable {
             hasEarlier: page.count > 50
         )
         let existing = eventsByRun[runID, default: []]
-        let known = eventIDsByRun[runID, default: []]
         var added: [RunEventRecord] = []
-        var knownUpdated = known
-        for event in tail where knownUpdated.insert(event.id).inserted {
+        for event in tail where eventIDsByRun[runID, default: []].insert(event.id).inserted {
             added.append(event)
         }
         guard !added.isEmpty else {
             updateEarlierEventMembership(runID)
             return false
         }
-        eventIDsByRun[runID] = knownUpdated
         let merged: [RunEventRecord]
         if existing.isEmpty {
             merged = added

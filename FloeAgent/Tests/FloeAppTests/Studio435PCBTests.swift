@@ -427,6 +427,91 @@ struct Studio435PCBTests {
         #expect(manifest.boardID == second.id && manifest.boardName == "Board 2")
     }
 
+    @Test("Sheet commands pair ports in a single reversible edit and never replace unrelated contents")
+    func sheetAssistantTransactions() throws {
+        let source = productionProject()
+        let parent = source.sheets[0].id, child = UUID()
+        typealias Op = [String:Any]
+        func edits(_ commands: [Op], in project: EDAProject) throws -> [EDAEdit] {
+            let text = String(decoding: try JSONSerialization.data(withJSONObject: commands), as: UTF8.self)
+            guard case let .edits(batch) = try StudioElectronicsContract.decode(text, project: project) else {
+                throw EDAError.invalid("batch")
+            }
+            return batch
+        }
+        let pair: Op = ["op":"sheet.connect", "sheetID":child.uuidString, "parentSheetID":parent.uuidString,
+                        "name":"EN", "x":40, "y":30, "childX":5, "childY":6]
+        let create: Op = ["op":"sheet.create","parentSheetID":parent.uuidString,"id":child.uuidString,"name":"Driver"]
+        var work = try EDAEditingSession(project: source)
+        let batch = try edits([create, pair], in: source)
+        try work.apply(batch, expectedRevision: source.revision)
+        let paired = work.project
+        #expect(paired.revision == source.revision + 1)
+        #expect(paired.sheets[0].symbols == source.sheets[0].symbols)
+        #expect(try StudioSheetInspection.page(in: paired, id: nil, offset: 0).sheets.last?.parentSheetID == parent)
+        let pin = try #require(StudioSheetInspection.page(in: paired, id: parent, offset: 0).signals.first { $0.scope == "pin" })
+        #expect(pin.paired == true)
+        let changes: [Op] = [
+            ["op":"sheet.rename","sheetID":child.uuidString,"name":"Motor"],
+            ["op":"sheet.renamePort","sheetID":child.uuidString,"name":"EN","newName":"PWM"]
+        ]
+        try work.apply(edits(changes, in: paired), expectedRevision: paired.revision)
+        let updated = work.project
+        let link = try #require(updated.sheets[0].children.first)
+        #expect(link.name == "Motor" && link.ports.first?.name == "PWM" && link.ports.first?.id == pin.id)
+        let label = try #require(StudioSheetInspection.page(in: updated, id: child, offset: 0).signals.first)
+        #expect(label.paired == true && label.name == "PWM" && label.relatedSheetID == parent)
+        #expect(throws: (any Error).self) { try work.apply(batch, expectedRevision: source.revision) }
+        #expect(throws: (any Error).self) { try edits([pair], in: paired) }
+        #expect(throws: (any Error).self) { try edits([create, pair, pair], in: source) }
+        #expect(throws: (any Error).self) { try edits([["op":"sheet.rename","sheetID":child.uuidString,"name":source.sheets[0].name]], in: paired) }
+        #expect(throws: (any Error).self) { try StudioSheetInspection.page(in: updated, id: UUID(), offset: 0) }
+        #expect(throws: (any Error).self) { try StudioSheetInspection.page(in: updated, id: nil, offset: Int.max) }
+        try work.undo(expectedRevision: updated.revision)
+        #expect(work.project.sheets == paired.sheets)
+        let undoRevision = work.project.revision
+        try work.undo(expectedRevision: undoRevision)
+        #expect(work.project.sheets == source.sheets)
+        let beforeRedo = work.project.revision
+        try work.redo(expectedRevision: beforeRedo)
+        #expect(work.project.sheets == paired.sheets)
+    }
+
+    @Test("Delivery issues reopen the exact sheet and distinguish pins on the same link")
+    func missingPortsResolveToSchematicPositions() async throws {
+        let directory = try scratch("ports")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var project = productionProject()
+        let signal = EDANetLabel(name: "PWM", position: .init(45, 30), scope: .hierarchical)
+        let child = EDASheet(name: "Motor", labels: [signal])
+        let pins = [EDASheetPort(name: "EN", position: .init(30, 45)),
+                    EDASheetPort(name: "DIR", position: .init(30, 55))]
+        let link = EDASheetLink(childSheetID: child.id, name: child.name, ports: pins)
+        project.sheets.append(child)
+        project.sheets[0].children.append(link)
+        _ = try await EDAProjectStore.create(root: directory.appendingPathComponent("Electronics"), project: project)
+        let findings = try await StudioPCBDelivery.inspect(record: record(for: project), directory: directory,
+                                                           boardID: nil, variant: nil)
+        let review = StudioDeliveryReview(request: .init(projectID: project.id, area: .pcb),
+                                          revision: String(project.revision), findings: findings)
+        func locate(_ id: UUID) throws -> EDAFocusRequest {
+            let issue = try #require(findings.first { $0.objectID == id })
+            let focus = try #require(StudioChangeFocus.delivery(issue: issue, review: review))
+            guard case .focus(let request) = ElectronicsEditorSurface.resolveStudioFocus(
+                focus, projectID: project.id, in: project) else { throw EDAError.missing("focus") }
+            return request
+        }
+        let labelFocus = try locate(signal.id)
+        #expect(labelFocus.context == .schematic(sheetID: child.id))
+        #expect(labelFocus.objectIDs == [signal.id])
+        for pin in pins {
+            let focus = try locate(pin.id)
+            #expect(focus.context == .schematic(sheetID: project.sheets[0].id))
+            #expect(focus.objectIDs == [link.id])
+            #expect(focus.positionMillimetres == pin.position)
+        }
+    }
+
     @Test("Focus resolution locates schematic-only components and board objects from delivery findings")
     func focusResolutionCoversSchematicAndBoardObjects() {
         var project = productionProject()

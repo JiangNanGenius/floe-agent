@@ -861,6 +861,72 @@ public enum CAMSequenceEdit {
         guard operations.indices.contains(target) else { return study }
         return try moving(study, from: IndexSet(integer: index), to: offset > 0 ? target + 1 : target)
     }
+
+    /// Moves the selected operations as one ordered block: the whole selection
+    /// steps past the nearest unselected neighbour, keeping its internal order.
+    /// `offset` counts whole slots, so `by: -1` is "one step earlier". A block
+    /// already at the boundary is a no-op; an empty or stale selection throws.
+    public static func moving(_ study: ManufacturingStudy, operationIDs: Set<String>, by offset: Int) throws -> ManufacturingStudy {
+        guard offset != 0 else { return study }
+        var draft = study
+        for _ in 0..<offset.magnitude {
+            let moved = try moveOneSlot(draft, operationIDs: operationIDs, forward: offset > 0)
+            if moved == draft { break }
+            draft = moved
+        }
+        return draft
+    }
+
+    public struct DuplicateResult: Equatable, Sendable {
+        public var study: ManufacturingStudy
+        public var newOperationIDs: [String]
+    }
+
+    /// Duplicates the selected operations into one adjacent block placed right
+    /// after the last selected operation, in the original selection order. Each
+    /// copy receives a fresh identity while every stored configuration —
+    /// frame, cutting record, bound parameters and tool assignment — is carried
+    /// over verbatim, so validation never sees conflicting owned fields. The
+    /// twelve-operation budget is enforced before anything is inserted.
+    public static func duplicating(_ study: ManufacturingStudy, operationIDs: Set<String>) throws -> DuplicateResult {
+        guard var cam = study.cam else { throw ManufacturingError.invalid("CAM sequence: no CAM setup") }
+        guard !operationIDs.isEmpty else { throw ManufacturingError.invalid("CAM sequence: no operations selected") }
+        let originals = cam.operations.filter { operationIDs.contains($0.id) }
+        guard originals.count == operationIDs.count else {
+            throw ManufacturingError.invalid("CAM sequence: operation selection changed")
+        }
+        try CAMCheck.require(cam.operations.count + originals.count <= 12, "operation budget")
+        var taken = Set(cam.operations.map(\.id))
+        var copies: [ManufacturingCAM.Operation] = []
+        var newIDs: [String] = []
+        for original in originals {
+            var copy = original
+            var freshID = UUID().uuidString.lowercased()
+            while taken.contains(freshID) { freshID = UUID().uuidString.lowercased() }
+            taken.insert(freshID)
+            copy.id = freshID
+            copies.append(copy)
+            newIDs.append(freshID)
+        }
+        let anchor = cam.operations.enumerated().filter { operationIDs.contains($1.id) }.map(\.offset).last ?? -1
+        cam.operations.insert(contentsOf: copies, at: anchor + 1)
+        var draft = study; draft.cam = cam
+        try draft.validate(requireOperations: false)
+        return DuplicateResult(study: draft, newOperationIDs: newIDs)
+    }
+
+    private static func moveOneSlot(_ study: ManufacturingStudy, operationIDs: Set<String>, forward: Bool) throws -> ManufacturingStudy {
+        guard let cam = study.cam else { throw ManufacturingError.invalid("CAM sequence: no CAM setup") }
+        guard !operationIDs.isEmpty else { throw ManufacturingError.invalid("CAM sequence: no operations selected") }
+        let picked = cam.operations.enumerated().filter { operationIDs.contains($0.element.id) }.map(\.offset)
+        guard picked.count == operationIDs.count else {
+            throw ManufacturingError.invalid("CAM sequence: operation selection changed")
+        }
+        guard let first = picked.first, let last = picked.last,
+              forward ? last + 1 < cam.operations.count : first > 0 else { return study }
+        let destination = forward ? last + 2 : first - 1
+        return try moving(study, from: IndexSet(picked), to: destination)
+    }
 }
 
 // MARK: - Exportable review report

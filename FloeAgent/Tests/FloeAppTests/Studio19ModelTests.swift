@@ -36,14 +36,16 @@ private final class StudioNoRedirect: NSObject, URLSessionTaskDelegate {
         case cad, slicing, cam, pcb
         var steps: [String] {
             switch self {
-            case .cad, .pcb: ["read", "edit", "read"]
+            case .cad: ["read", "edit", "read"]
+            case .pcb: ["read", "edit", "eda.inspect", "read"]
             case .slicing: ["inspect", "print.inspect", "print.edit", "print.slice", "print.inspect"]
             case .cam: ["inspect", "configure", "inspect", "calculate", "inspect", "exportToolpath", "inspect"]
             }
         }
         var names: Set<String> {
             switch self {
-            case .cad, .pcb: ["studio.read", "studio.edit"]
+            case .cad: ["studio.read", "studio.edit"]
+            case .pcb: ["studio.read", "studio.edit", "studio.run"]
             case .slicing, .cam: ["studio.machining"]
             }
         }
@@ -52,11 +54,20 @@ private final class StudioNoRedirect: NSObject, URLSessionTaskDelegate {
             case .cad:
                 "Read the saved rectangular sketch, extrude it 4 mm at its centre [0,0], then read back the saved solid. Use operationsJSON encoding one object with op feature.extrude and args {sketchID, seedPoint, distance}."
             case .pcb:
-                "Read the board. Move the existing via to x=22 and y=12 mm, retaining its ID and every other field. Use operationsJSON encoding a one-element array of {op: native.put, kind: via, boardID, value: complete via}. Read back and confirm its position."
+                """
+                Read the board and the three sheets. Repair the unpaired PWM port between Controller and Driver.
+                Use studio_edit with operationsJSON encoding exactly three objects in order:
+                {op:"sheet.rename",sheetID:Driver ID,name:"Motor"},
+                {op:"sheet.connect",parentSheetID:Controller ID,sheetID:Driver ID,name:"PWM",x:10,y:10,childX:20,childY:20},
+                {op:"native.put",kind:"via",boardID:board ID,value:complete original via with position x=22 and y=12}.
+                Keep all IDs, other via fields and Isolation unchanged. Next use studio_run with action eda.inspect and
+                inputJSON encoding {expectedRevision:revision string from edit,sheetID:Motor ID}. Finally read the
+                project to verify both endpoints, the via and Isolation. Return the verificationCode.
+                """
             case .slicing:
-                "Inspect CAD to get revision. Inspect its attached print project, set the layer height to 0.25 mm via editsJSON encoding an array of one {action: settings, layerHeight: number}. Slice locally using the NEW printRevision. Inspect the result again. Report layer count. Do not send it."
+                "Inspect CAD to get revision. Inspect its attached print project, set the layer height to 0.25 mm via editsJSON encoding an array of one {action: settings, layerHeight: number}. Slice locally using the NEW printRevision and the exact plateID from print.inspect. Inspect the result again. Report layer count. Do not send it."
             case .cam:
-                "Inspect the saved CAM calculation. Rename only face-01 to Review face using configure and the returned complete study as studyJSON. Inspect the changed draft, calculate locally, then inspect and export the current toolpath as local JSON. Inspect again to confirm the operation name and ID. Never send to a machine."
+                #"Inspect the saved CAM calculation. Rename only face-01 to Review face using configure with studyJSON encoding exactly {"sequenceAction":"rename","operationIDs":["face-01"],"name":"Review face"}. Inspect the changed draft, calculate locally, then inspect and export the current toolpath as local JSON. Inspect again to confirm the operation name and ID. Never send to a machine."#
             }
         }
     }
@@ -77,6 +88,13 @@ private final class StudioNoRedirect: NSObject, URLSessionTaskDelegate {
     private var outputHash = ""
     private var sketchID = ""
     private var boardID = ""
+    private var plateID = ""
+    private var parentID = ""
+    private var changedRevision = ""
+    private let driver = UUID(), isolation = UUID()
+    private let inputWire = EDAWire(points: [.init(10,10), .init(15,10)])
+    private let outputWire = EDAWire(points: [.init(20,20), .init(25,20)])
+    private let isolatedWire = EDAWire(points: [.init(10,10), .init(15,10)])
     private var reviewedFingerprint = ""
     private var expectedStudy: Data?
     private var configured = false
@@ -215,7 +233,7 @@ private final class StudioNoRedirect: NSObject, URLSessionTaskDelegate {
         }
         let review = try await invoke("studio.review", [:])
         guard let revision = review["revision"] as? String, let blocked = review["blocked"] as? Bool else { throw Failure.readback }
-        // The synthetic PCB is intentionally only a via, not a complete board.
+        // The synthetic three-sheet connectivity fixture is not a production board.
         if blocked && lane != .pcb {
             print("Delivery blocked \(area)", (review["findings"] as? [Object])?.compactMap { $0["code"] as? String } ?? [])
             throw Failure.readback
@@ -239,7 +257,17 @@ private final class StudioNoRedirect: NSObject, URLSessionTaskDelegate {
             let original = try await store.load().project
             guard let board = original.boards.first else { throw Failure.fixture }
             boardID = board.id.uuidString
-            try await session.workbench.apply([.putVia(board: board.id, via)], expectedRevision: original.revision)
+            guard var root = original.sheets.first else { throw Failure.fixture }
+            parentID = root.id.uuidString
+            root.name = "Controller"
+            root.wires = [inputWire]
+            root.children = [.init(childSheetID: driver, name: "Driver")]
+            let sub = EDASheet(id: driver, name: "Driver", wires: [outputWire],
+                               labels: [.init(name: "PWM", position: .init(20,20), scope: .hierarchical)])
+            let other = EDASheet(id: isolation, name: "Isolation", wires: [isolatedWire],
+                                 labels: [.init(name: "PWM", position: .init(10,10), scope: .local)])
+            try await session.workbench.apply([.putVia(board: board.id, via), .putSheet(root),
+                                               .putSheet(sub), .putSheet(other)], expectedRevision: original.revision)
             await session.awaitPublication()
             return
         }
@@ -367,6 +395,14 @@ private final class StudioNoRedirect: NSObject, URLSessionTaskDelegate {
     // eligible. Never accept unrelated commands, extra operations or paths.
     private func validate(_ args: Object, _ name: String, _ step: String, _ id: UUID) throws {
         let invalid = Failure.unexpectedCall(step: step)
+        if step == "eda.inspect" {
+            guard lane == .pcb, name == "studio.run", args["projectID"] as? String == id.uuidString,
+                  args.count == 3, args["action"] as? String == step, !changedRevision.isEmpty,
+                  let raw = args["inputJSON"] as? String,
+                  try json(object(Data(raw.utf8))) == json(["expectedRevision": changedRevision, "sheetID": driver.uuidString])
+            else { throw invalid }
+            return
+        }
         let expected = step == "read" || step == "edit" ? "studio." + step : "studio.machining"
         guard name == expected, args["projectID"] as? String == id.uuidString else { throw invalid }
         var allowed: Set<String> = ["projectID"]
@@ -384,10 +420,15 @@ private final class StudioNoRedirect: NSObject, URLSessionTaskDelegate {
                 allowed.insert("printRevision")
                 guard !printRevision.isEmpty, args["printRevision"] as? String == printRevision else { throw invalid }
             }
+            if step == "print.slice" {
+                allowed.insert("plateID")
+                guard !plateID.isEmpty, args["plateID"] as? String == plateID else { throw invalid }
+            }
             if step == "configure" {
                 allowed.insert("studyJSON")
-                guard let raw = args["studyJSON"] as? String, let expectedStudy,
-                      try json(object(Data(raw.utf8))) == expectedStudy else { throw invalid }
+                guard let raw = args["studyJSON"] as? String, expectedStudy != nil,
+                      try json(object(Data(raw.utf8))) == json(["sequenceAction":"rename", "operationIDs":["face-01"],
+                                                                "name":"Review face"] as Object) else { throw invalid }
             }
             if step == "edit" || step == "print.edit" {
                 let key = step == "edit" ? "operationsJSON" : "editsJSON"
@@ -403,7 +444,12 @@ private final class StudioNoRedirect: NSObject, URLSessionTaskDelegate {
                     var target = via
                     target.position = .init(22, 12)
                     let value = try object(JSONEncoder().encode(target))
-                    required = [["op": "native.put", "kind": "via", "boardID": boardID, "value": value] as Object]
+                    required = [
+                        ["op":"sheet.rename", "sheetID":driver.uuidString, "name":"Motor"],
+                        ["op":"sheet.connect", "parentSheetID":parentID, "sheetID":driver.uuidString, "name":"PWM",
+                         "x":10, "y":10, "childX":20, "childY":20],
+                        ["op":"native.put", "kind":"via", "boardID":boardID, "value":value]
+                    ] as [Object]
                 case .slicing:
                     required = [["action": "settings", "layerHeight": 0.25] as Object]
                 case .cam: throw invalid
@@ -416,7 +462,7 @@ private final class StudioNoRedirect: NSObject, URLSessionTaskDelegate {
 
     private func perform(_ step: String, _ runner: AnyAgentTool, _ raw: Data, _ args: Object,
                          _ initial: ToolContext, last: Bool) async throws -> Object {
-        let reading = ["read", "inspect", "print.inspect"].contains(step)
+        let reading = ["read", "inspect", "print.inspect", "eda.inspect"].contains(step)
         var request = raw, arguments = args, text = "", token = "", digest = ""
         let printing = step == "print.inspect"
         for _ in 0..<128 {
@@ -424,13 +470,23 @@ private final class StudioNoRedirect: NSObject, URLSessionTaskDelegate {
             var context = initial
             context.toolCallID = UUID().uuidString
             context.executionToolName = runner.descriptor.name
-            if !reading { context.approvalGrantID = UUID() }
+            // studio.run requires a task grant even for an inspection. The
+            // trial validates the exact project, revision and sheet above.
+            if !reading || step == "eda.inspect" { context.approvalGrantID = UUID() }
             try runner.validateArguments(request)
             let output = try await runner.execute(argumentsJSON: request, context: context)
             let page = try object(Data((output.capturedOutput ?? output.summary).utf8))
             if step == "edit" {
                 guard let changed = page["revision"] as? String, changed != revision else { throw Failure.readback }
+                changedRevision = changed
                 return ["revision": changed]
+            }
+            if step == "eda.inspect" {
+                guard page["revision"] as? String == changedRevision, let result = page["result"] as? Object,
+                      let pins = result["signals"] as? [Object], pins.count == 1,
+                      pins[0]["paired"] as? Bool == true, pins[0]["relatedSheetID"] as? String == parentID,
+                      pins[0]["name"] as? String == "PWM" else { throw Failure.readback }
+                return result
             }
             if step == "print.edit" {
                 guard let changed = page["printRevision"] as? String, changed != printRevision,
@@ -486,8 +542,10 @@ private final class StudioNoRedirect: NSObject, URLSessionTaskDelegate {
             } else {
                 guard !current, height != 0.25 else { throw Failure.fixture }
             }
+            guard let active = state["plateID"] as? String, UUID(uuidString: active) != nil else { throw Failure.readback }
+            plateID = active
             printRevision = token
-            return ["printRevision": token, "layerHeight": height, "resultLayerCount": layers,
+            return ["plateID": active, "printRevision": token, "layerHeight": height, "resultLayerCount": layers,
                     "resultIsCurrent": current, "needsUpdate": false]
         }
         let previous = revision
@@ -500,7 +558,10 @@ private final class StudioNoRedirect: NSObject, URLSessionTaskDelegate {
                 guard token != previous else { throw Failure.readback }
                 try checkBoard(project)
             } else if actual != via { throw Failure.fixture }
-            return ["revision": token, "boardID": boardID, "via": try object(JSONEncoder().encode(actual))]
+            let sheets = project.sheets.map { StudioModelTrial.Object(dictionaryLiteral:
+                ("sheetID", $0.id.uuidString), ("name", $0.name), ("ports", $0.children.flatMap { $0.ports.map(\.name) }),
+                ("labels", $0.labels.map(\.name))) }
+            return ["revision": token, "sheets": sheets, "boardID": boardID, "via": try object(JSONEncoder().encode(actual))]
         }
         guard let native = state["nativeCAD"] as? Object, native["hasUnsavedChanges"] as? Bool == false,
               let bodies = state["bodies"] as? [Object] else { throw Failure.readback }
@@ -528,7 +589,7 @@ private final class StudioNoRedirect: NSObject, URLSessionTaskDelegate {
                                  "toolID": operation.toolID]
         if !configured {
             guard saved, operation.name == "Face" else { throw Failure.fixture }
-            observed["study"] = study
+            observed["operationSequence"] = machining["operationSequence"]
             setup.cam?.operations[0].name = "Review face"
             expectedStudy = try json(object(setup.encoded()))
         } else {
@@ -549,7 +610,18 @@ private final class StudioNoRedirect: NSObject, URLSessionTaskDelegate {
     private func checkBoard(_ project: EDAProject) throws {
         var target = via
         target.position = .init(22, 12)
-        guard let board = project.boards.first, board.id.uuidString == boardID, board.vias == [target] else {
+        let nets = try EDAConnectivity.derive(project).nets
+        guard project.sheets.count == 3,
+              let root = project.sheets.first(where: { $0.id.uuidString == parentID }),
+              let link = root.children.first, link.childSheetID == driver, link.name == "Motor",
+              link.ports.count == 1, link.ports.first?.name == "PWM", link.ports.first?.position == .init(10,10),
+              project.sheets.first(where: { $0.id == driver })?.name == "Motor",
+              project.sheets.first(where: { $0.id == isolation })?.labels.first?.scope == .local,
+              let signal = nets.first(where: { $0.wireIDs.contains(inputWire.id) }),
+              Set(signal.wireIDs) == [inputWire.id, outputWire.id],
+              nets.contains(where: { $0.wireIDs.contains(isolatedWire.id) && $0.id != signal.id }),
+              try !EDAERC.check(project).issues.contains(where: { $0.code.hasPrefix("subsheet_") }),
+              let board = project.boards.first, board.id.uuidString == boardID, board.vias == [target] else {
             throw Failure.readback
         }
     }

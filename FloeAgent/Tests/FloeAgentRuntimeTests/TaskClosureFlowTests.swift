@@ -74,6 +74,60 @@ struct TaskClosureFlowTests {
         #expect(await subject.state.name == "completed")
     }
 
+    @Test("A fresh tool result and a completed step allow the next step without replay")
+    func continueAfterProgress() async throws {
+        let run = UUID(), adapter = MockAdapter(), calls = executor()
+        let plan = checklist(run)
+        adapter.script = [
+            [.textDelta(.init(text:"接下来继续编辑图示。")), .completed(.init(stopReason:.endTurn))],
+            [.toolRequest(try TestFixtures.toolCall(id:"first",toolName:"studio.edit",arguments:#"{"projectID":"owned","expectedRevision":"1","editsJSON":"[]"}"#)), .completed(.init(stopReason:.toolUse))],
+            [.textDelta(.init(text:"接下来继续编辑第二张图示。")), .completed(.init(stopReason:.endTurn))],
+            [.toolRequest(try TestFixtures.toolCall(id:"second",toolName:"studio.edit",arguments:#"{"projectID":"owned","expectedRevision":"2","editsJSON":"[]"}"#)), .completed(.init(stopReason:.toolUse))],
+            [.textDelta(.init(text:"两张图示均已编辑完成。")), .completed(.init(stopReason:.endTurn))]
+        ]
+        let subject = runtime(adapter, calls, runID: run, checklist: {
+            var value = plan
+            let count = calls.executedCalls.count
+            value.steps.append(.init(id: "second", title: "Second diagram"))
+            for i in value.steps.indices where i < count { value.steps[i].status = .completed }
+            value.revision += count
+            return value
+        })
+        try await subject.start(goal: "依次编辑两张图示")
+        #expect(calls.executedCalls.map(\.id) == ["first", "second"])
+        #expect(await subject.state.name == "completed")
+    }
+
+    @Test("Repeated, denied and bookkeeping calls cannot extend the run")
+    func boundedProgress() {
+        let gate = TaskClosureGate()
+        var progress = TaskClosureGate.Progress()
+        var facts = TaskClosureGate.Facts(steps: [
+            .init(id:"a", title:"Read", status:"pending"), .init(id:"b", title:"Export", status:"pending")
+        ], receipts: [], availableToolNames:["workspace.readFile"])
+        progress.record(facts)
+        facts.steps[0].status = "completed"
+        #expect(!progress.canContinue(facts))
+        facts.receipts = [.init(toolName:"checklist.updatePlan", callFingerprint:"plan", status:"ok",
+                               isSideEffecting:false, outcomeUnknown:false)]
+        #expect(!progress.canContinue(facts))
+        for name in ["goal.read", "tools.discover", "skill.read", "user.ask"] {
+            facts.receipts[0].toolName = name
+            #expect(!progress.canContinue(facts))
+        }
+        facts.receipts[0].toolName = "workspace.readFile"
+        facts.receipts[0].wasDispatched = false
+        #expect(!progress.canContinue(facts))
+        facts.receipts[0].wasDispatched = true
+        #expect(progress.canContinue(facts))
+        #expect(gate.evaluate(answer:"Done", facts:facts, corrections:3, isVerification:false, progress:progress) == .reportUnfinished)
+        #expect(gate.evaluate(answer:"Done", facts:facts, corrections:1, isVerification:true, progress:progress) == .reportUnfinished)
+        facts.steps[0].status = "pending"
+        progress.record(facts)
+        facts.steps[0].status = "completed"
+        #expect(!progress.canContinue(facts))
+    }
+
     @Test("A second future promise cannot become a completed run")
     func repeatedPromiseFailsRecoverably() async throws {
         let run = UUID(), adapter = MockAdapter(), calls = executor(), sink = MockSink()

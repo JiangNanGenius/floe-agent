@@ -130,12 +130,24 @@ struct CAMEditor: View {
                         selectedIDs.subtract(removed)
                     }
                     if selecting {
-                        HStack {
-                            Button(L("全选","Select all")) { selectedIDs = Set(draft.cam?.operations.map(\.id) ?? []) }.font(.footnote)
-                            Button(L("全不选","Select none")) { selectedIDs.removeAll() }.font(.footnote).disabled(selectedIDs.isEmpty)
-                            Spacer()
-                            Button(L("批量修改（\(selectedIDs.count)）","Batch edit (\(selectedIDs.count))")) { reviewRoute = .batch }
-                                .font(.footnote.weight(.semibold)).disabled(selectedIDs.isEmpty).accessibilityIdentifier("cam.batchEdit")
+                        VStack(spacing:6) {
+                            HStack {
+                                Button(L("全选","Select all")) { selectedIDs = Set(draft.cam?.operations.map(\.id) ?? []) }.font(.footnote)
+                                Button(L("全不选","Select none")) { selectedIDs.removeAll() }.font(.footnote).disabled(selectedIDs.isEmpty)
+                                Spacer()
+                                Button(L("批量修改（\(selectedIDs.count)）","Batch edit (\(selectedIDs.count))")) { reviewRoute = .batch }
+                                    .font(.footnote.weight(.semibold)).disabled(selectedIDs.isEmpty).accessibilityIdentifier("cam.batchEdit")
+                            }
+                            HStack(spacing:12) {
+                                Button { batchMoveSelection(by:-1) } label: { Label(L("上移所选","Move up"),systemImage:"chevron.up") }
+                                    .font(.footnote).disabled(!canMoveSelection(by:-1)).accessibilityIdentifier("cam.batchMoveUp")
+                                Button { batchMoveSelection(by:1) } label: { Label(L("下移所选","Move down"),systemImage:"chevron.down") }
+                                    .font(.footnote).disabled(!canMoveSelection(by:1)).accessibilityIdentifier("cam.batchMoveDown")
+                                Button { duplicateSelected() } label: { Label(L("复制所选","Duplicate"),systemImage:"plus.square.on.square") }
+                                    .font(.footnote).disabled(!canDuplicateSelection).accessibilityIdentifier("cam.batchDuplicate")
+                            }
+                            Text(L("移动与复制只改草稿：取消可放弃全部更改；点按“应用”保存后旧刀路失效。","Moves and copies only edit the draft: Cancel discards them; Apply saves and invalidates old toolpaths."))
+                                .font(.caption).foregroundStyle(.secondary)
                         }.frame(minHeight:36)
                     } else {
                         HStack {
@@ -330,6 +342,35 @@ struct CAMEditor: View {
     }
     private func toggleSelection(_ id:String) {
         if selectedIDs.contains(id) { selectedIDs.remove(id) } else { selectedIDs.insert(id) }
+    }
+    private var orderedSelectedIndices:[Int] {
+        (draft.cam?.operations ?? []).enumerated().filter { selectedIDs.contains($0.element.id) }.map(\.offset)
+    }
+    private func canMoveSelection(by offset:Int) -> Bool {
+        let indices = orderedSelectedIndices
+        guard let count = draft.cam?.operations.count, indices.count == selectedIDs.count,
+              let first = indices.first, let last = indices.last else { return false }
+        return offset < 0 ? first > 0 : last + 1 < count
+    }
+    private var canDuplicateSelection:Bool {
+        !selectedIDs.isEmpty && ((draft.cam?.operations.count ?? 0) + selectedIDs.count) <= 12
+    }
+    private func batchMoveSelection(by offset:Int) {
+        do { draft = try CAMSequenceEdit.moving(draft,operationIDs:selectedIDs,by:offset) }
+        catch { problem = error.localizedDescription }
+    }
+    private func duplicateSelected() {
+        do {
+            let result = try CAMSequenceEdit.duplicating(draft,operationIDs:selectedIDs)
+            var edited = result.study
+            for id in result.newOperationIDs {
+                if let index = edited.cam?.operations.firstIndex(where:{ $0.id == id }) {
+                    edited.cam?.operations[index].name += L(" 副本"," copy")
+                }
+            }
+            draft = edited
+            selectedIDs = Set(result.newOperationIDs)
+        } catch { problem = error.localizedDescription }
     }
     private func moveOperation(_ id:String,by offset:Int) {
         do { draft = try CAMSequenceEdit.moving(draft,operationID:id,by:offset) }

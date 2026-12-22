@@ -120,6 +120,31 @@ struct ThreadSearchTests {
         #expect(model.hits.isEmpty)
         // Done stays at the hit: the focused identity is not reset.
         #expect(model.focusedMessageID == hits.last?.messageID)
+        model.begin()
+        #expect(model.focusedMessageID == nil)
+        model.query = "hit"
+        await model.search()
+        #expect(model.focusedMessageID == hits.last?.messageID)
+        #expect(revealed.count == 4)
+    }
+
+    @MainActor @Test("A late reveal cannot move focus back after Next")
+    func newerSelectionWins() async {
+        let hits = ["a", "b"].map {
+            ThreadSearchHit(messageID: UUID(), role: "assistant", createdAt: Date(), snippet: $0)
+        }
+        let model = ThreadSearchModel()
+        model.connect(provider: { _ in
+            ThreadSearchResult(hits: hits, includesDurableHistory: true)
+        }, reveal: { [weak model] hit in
+            if hit.messageID == hits.last?.messageID { await model?.next() }
+            return true
+        })
+        model.begin()
+        model.query = "hit"
+        await model.search()
+        #expect(model.currentIndex == 0)
+        #expect(model.focusedMessageID == hits.first?.messageID)
     }
 
     @Test("Empty query clears results and a failed reveal is explicit")

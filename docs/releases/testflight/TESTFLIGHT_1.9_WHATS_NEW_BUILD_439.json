@@ -1,0 +1,4 @@
+{
+  "en-US": "Create a PCB project with a parent sheet and two subsheets. Connect one signal to the parent, leave a same-named label local to the other subsheet, rename the pair, undo, then reopen and export. Try the project assistant on the same sheets. Preview a CAD formula, slice one plate and reorder CAM operations. Please include the step and sheet or plate name when reporting a problem.",
+  "zh-Hans": "试建一张 PCB 父图和两张子图。将其中一张子图的信号接到父图，另一张保留同名的本页标签。试试配对改名、撤销、重开和导出，再让作品助手检查这些图。也请试用 CAD 公式预览、指定盘切片和 CAM 工序排序。反馈时请注明操作步骤和图纸或打印盘名称。"
+}

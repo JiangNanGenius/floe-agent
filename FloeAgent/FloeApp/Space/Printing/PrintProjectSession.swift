@@ -180,6 +180,18 @@ nonisolated struct PrintPlateSummary: Sendable, Equatable {
     let filamentMM: Double?
 }
 
+/// Selection-scoped slicing plan for the multi-plate review: exactly which
+/// populated plates a selection slice will process, which of them still need
+/// slicing, and how many selected ids cannot be queued.
+nonisolated struct PrintSliceSelection: Sendable {
+    /// Populated plates a selection-scoped slice will process, in document order.
+    let populated: [PrintPlateDocument]
+    /// Subset of `populated` whose stored slice is missing, stale or damaged.
+    let outdated: [PrintPlateDocument]
+    /// Selected ids skipped because their plate is empty or no longer exists.
+    let skipped: Int
+}
+
 struct PrintObjectCheck: Identifiable, Sendable {
     let id: UUID
     let name: String
@@ -1486,6 +1498,16 @@ private struct PrintPlatePackingBin {
         populatedPlates.filter { plateSummaries[$0.id]?.resultIsCurrent != true }
     }
 
+    /// Selection-scoped plan for the multi-plate review: the populated plates a
+    /// selection slice will process (document order, never empty or deleted
+    /// plates), the outdated subset, and how many selected ids were skipped.
+    /// Unselected plates keep their settings and results.
+    func slicePlan(for selection: Set<UUID>) -> PrintSliceSelection {
+        let populated = populatedPlates.filter { selection.contains($0.id) }
+        let outdated = populated.filter { plateSummaries[$0.id]?.resultIsCurrent != true }
+        return PrintSliceSelection(populated: populated, outdated: outdated, skipped: selection.count - populated.count)
+    }
+
     private nonisolated static func abortsBatchSlice(_ error: any Error) -> Bool {
         if error is CADPrintAttachmentError || error is PersonalContentError { return true }
         return (error as? PrintError) == .busy
@@ -1500,7 +1522,7 @@ private struct PrintPlatePackingBin {
         }
         let active = populatedPlates.filter { $0.id == document.plateID }
         var queue = active + (allPlates ? populatedPlates.filter { $0.id != document.plateID } : [])
-        if let requestedPlates { queue.removeAll { !requestedPlates.contains($0.id) } }
+        if let requestedPlates { queue = slicePlan(for: requestedPlates).populated }
         if onlyOutdated { queue = queue.filter { plateSummaries[$0.id]?.resultIsCurrent != true } }
         guard !queue.isEmpty else {
             if onlyOutdated { diagnostic = nil; lastError = nil }
@@ -1513,7 +1535,9 @@ private struct PrintPlatePackingBin {
         operation = Task { [self] in
             defer {
                 isBusy = false; isCancelling = false; operation = nil; identity = nil
-                if finishedPlates == queue.count && completed { completedSliceRevision = document.revision }
+                if finishedPlates == queue.count && completed && queue.contains(where: { $0.id == document.plateID }) {
+                    completedSliceRevision = document.revision
+                }
             }
             do {
                 let projectDraft = try draft.validated()
@@ -1646,12 +1670,68 @@ private struct PrintPlatePackingBin {
         guard finishedPlates == plates.count else { throw PrintError.invalidArtifact }
     }
 
-    func sliceAndWait(allPlates: Bool = false, onlyOutdated: Bool = false) async throws -> URL {
+    func sliceAndWait(allPlates: Bool = false, onlyOutdated: Bool = false, requestedPlates: Set<UUID>? = nil) async throws -> URL {
         guard !retired, !isBusy, !isEditing else { throw PrintError.busy }
         guard !cadSourceNeedsUpdate else { throw CADPrintAttachmentError.stale }
-        guard !objects.isEmpty else { throw PrintError.invalidMesh }; slice(allPlates: allPlates, onlyOutdated: onlyOutdated)
-        await withTaskCancellationHandler { await operation?.value } onCancel: { Task { @MainActor in self.cancel() } }
-        try Task.checkCancellation(); if let lastError { throw lastError }; guard completed, let result else { throw PrintError.invalidArtifact }; return result
+        let plan = requestedPlates.map { slicePlan(for: $0) }
+        if let plan {
+            guard !plan.populated.isEmpty else { throw PrintError.invalidMesh }
+        } else {
+            guard !objects.isEmpty else { throw PrintError.invalidMesh }
+        }
+        slice(allPlates: allPlates, onlyOutdated: onlyOutdated, requestedPlates: requestedPlates)
+        if let task = operation {
+            await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+        }
+        try Task.checkCancellation()
+        if let lastError { throw lastError }
+        if let plan {
+            // The visible plate may be empty, unselected or already current. Return
+            // a verified result from the request without changing the visible plate.
+            let queued = onlyOutdated ? plan.outdated : plan.populated
+            let revision = document.revision
+            guard (queued.isEmpty || finishedPlates == queued.count),
+                  let target = queued.first ?? plan.populated.first,
+                  let plate = plates.first(where: { $0.id == target.id }),
+                  plateSummaries[plate.id]?.resultIsCurrent == true,
+                  let url = try await disk.resultURL(.init(projectID: id, plateID: plate.id, resultAsset: plate.resultAsset))
+            else { throw PrintError.invalidArtifact }
+            try Task.checkCancellation()
+            guard !retired, document.revision == revision, !cadSourceNeedsUpdate else { throw PrintError.staleResult }
+            return url
+        }
+        guard completed, let result else { throw PrintError.invalidArtifact }
+        return result
+    }
+
+    /// Assistant-scoped single-plate slicing: queue exactly the requested
+    /// plate, wait for the real slice and return its verified result URL.
+    /// The visible plate is never selected or modified, so a partial project
+    /// cannot gain or lose results outside the request. `onlyOutdated`
+    /// reuses the recorded result when it is still current. This stays on
+    /// the selection-scoped `sliceAndWait` path so revision checks, caller
+    /// cancellation and content-hash verification match user-driven slicing.
+    @MainActor func slicePlateAndWait(_ plateID: UUID, onlyOutdated: Bool) async throws -> URL {
+        // Reject a wrong plate before any work starts; an existing but empty
+        // plate surfaces the same invalidMesh error the batch path uses.
+        guard plates.contains(where: { $0.id == plateID }) else { throw PrintError.invalidSetting("plate") }
+        return try await sliceAndWait(allPlates: false, onlyOutdated: onlyOutdated, requestedPlates: [plateID])
+    }
+
+    /// Confirms a file produced by `slicePlateAndWait` is still the verified
+    /// result of exactly `plateID` and that the project has not moved past
+    /// `revision` (pass the revision captured when the result was produced).
+    /// Any later edit, cancellation, stale CAD source, damaged bytes or a
+    /// replaced/orphaned file fails closed before the assistant publishes.
+    func verifyPlateResult(_ file: URL, plateID: UUID, revision: UInt64) async throws {
+        try Task.checkCancellation()
+        guard !retired else { throw PersonalContentError.changedDocument }
+        guard document.revision == revision, !cadSourceNeedsUpdate else { throw PrintError.staleResult }
+        guard let plate = plates.first(where: { $0.id == plateID }) else { throw PrintError.invalidSetting("plate") }
+        // resultURL re-hashes the bytes on disk and rejects a missing or
+        // corrupt asset; URL equality pins the exact recorded plate file.
+        guard let verified = try await disk.resultURL(.init(projectID: id, plateID: plate.id, resultAsset: plate.resultAsset)),
+              verified.standardizedFileURL == file.standardizedFileURL else { throw PrintError.invalidArtifact }
     }
     nonisolated static func bounds(_ mesh: PrintMesh) -> (low: [Double], high: [Double]) {
         var low = [Double](repeating: .infinity, count: 3), high = [Double](repeating: -.infinity, count: 3)

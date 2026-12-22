@@ -185,6 +185,7 @@ struct EDInspectorEditor<Value: Equatable & Sendable, Content: View>: View {
 
     private static func objectID(of value: Value) -> UUID? {
         if let value = value as? EDComponentInspectorValue { return value.placement.id }
+        if let value = value as? EDANetLabel { return value.id }
         if let value = value as? EDABus { return value.id }
         if let value = value as? EDABusEntry { return value.id }
         if let value = value as? EDAFootprint { return value.id }

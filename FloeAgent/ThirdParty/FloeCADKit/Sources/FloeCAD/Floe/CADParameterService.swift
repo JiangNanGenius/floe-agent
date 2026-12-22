@@ -4335,57 +4335,141 @@ public final class CADParameterService {
         return nil
     }
 
-    /// Everything that references this variable name, by exact IDs. Used by
-    /// deletion refusal and the variables query, so both agree on the same
-    /// token-aware reference set.
-    static func variableDependents(of name: String,
-                                   in document: DesignDocument) -> [String: Any] {
-        var variableIDs: [String] = []
-        var variableNames: [String] = []
-        for variable in document.variables {
-            guard variable.name.trimmingCharacters(in: .whitespaces) != name,
-                  variableReferences(in: variable.expression).contains(name) else {
-                continue
-            }
-            variableIDs.append(variable.id.raw.uuidString)
-            variableNames.append(variable.name)
+    /// One typed dependent of a variable: the exact identity the Variables
+    /// panel navigates with, plus the human-readable source of the reference.
+    /// This list is the ONE dependency computation; the assistant-facing
+    /// dictionary below and the panel both project from it, so a discovered id
+    /// and a navigation target can never disagree.
+    struct VariableDependency: Hashable, Sendable {
+        enum Kind: String, Sendable {
+            case variable, feature, sketchDimension, plane
         }
-        var featureRows: [[String: Any]] = []
+        let kind: Kind
+        // Variable
+        let variableID: VariableID?
+        let variableName: String?
+        // Feature parameter
+        let featureID: FeatureID?
+        let featureName: String?
+        let parameter: String?
+        let unit: String?
+        // Sketch dimension
+        let sketchID: SketchID?
+        let sketchName: String?
+        let dimensionID: UUID?
+        let dimensionKind: String?
+        // Construction plane
+        let planeID: ConstructionPlaneID?
+        // Shared
+        let formula: String
+    }
+
+    /// Everything that references `name`, in document order: variables first,
+    /// then feature expression slots, then sketch dimensions, then plane
+    /// parameters — the same order the query dictionary has always reported.
+    static func variableDependencyList(
+        of name: String,
+        in document: DesignDocument
+    ) -> [VariableDependency] {
+        variableDependencyIndex(in: document)[name] ?? []
+    }
+
+    /// Parse each formula once for the entire panel, even when the user has
+    /// hundreds of variables. Each referring object contributes once per name.
+    static func variableDependencyIndex(in document: DesignDocument) -> [String: [VariableDependency]] {
+        var result: [String: [VariableDependency]] = [:]
+        func record(_ dependency: VariableDependency) {
+            let ownName = dependency.variableName?.trimmingCharacters(in: .whitespaces)
+            for reference in variableReferences(in: dependency.formula) where reference != ownName {
+                result[reference, default: []].append(dependency)
+            }
+        }
+        for variable in document.variables {
+            record(VariableDependency(
+                kind: .variable, variableID: variable.id, variableName: variable.name,
+                featureID: nil, featureName: nil, parameter: nil, unit: nil,
+                sketchID: nil, sketchName: nil, dimensionID: nil, dimensionKind: nil,
+                planeID: nil, formula: variable.expression))
+        }
         for node in document.features.nodes {
             for slot in DocumentSession.expressionSlots(in: node.kind) {
-                guard let formula = slot.expr.formula,
-                      variableReferences(in: formula).contains(name) else { continue }
-                featureRows.append([
-                    "feature_id": node.id.raw.uuidString,
-                    "feature": node.name,
-                    "parameter": slot.name,
-                    "unit": slot.unit,
-                    "formula": formula,
-                ])
+                guard let formula = slot.expr.formula else { continue }
+                record(VariableDependency(
+                    kind: .feature, variableID: nil, variableName: nil,
+                    featureID: node.id, featureName: node.name,
+                    parameter: slot.name, unit: slot.unit,
+                    sketchID: nil, sketchName: nil, dimensionID: nil, dimensionKind: nil,
+                    planeID: nil, formula: formula))
             }
         }
-        var dimensionRows: [[String: Any]] = []
         for sketch in document.sketches {
             for dimension in sketch.dimensions {
-                guard let formula = dimension.formula,
-                      variableReferences(in: formula).contains(name) else { continue }
-                dimensionRows.append([
-                    "sketch_id": sketch.id.raw.uuidString,
-                    "sketch": sketch.name,
-                    "dimension_id": dimension.id.uuidString,
-                    "kind": dimension.kind.rawValue,
-                    "formula": formula,
-                ])
+                guard let formula = dimension.formula else { continue }
+                record(VariableDependency(
+                    kind: .sketchDimension, variableID: nil, variableName: nil,
+                    featureID: nil, featureName: nil, parameter: nil, unit: nil,
+                    sketchID: sketch.id, sketchName: sketch.name,
+                    dimensionID: dimension.id, dimensionKind: dimension.kind.rawValue,
+                    planeID: nil, formula: formula))
             }
         }
-        let planeRows: [[String: Any]] = document.planes.flatMap { plane -> [[String: Any]] in
-            guard let definition = plane.definition else { return [] }
-            return definition.expressionSlots.compactMap { slot in
-                guard let formula = slot.expr.formula,
-                      variableReferences(in: formula).contains(name) else { return nil }
-                return ["plane_id": plane.id.raw.uuidString, "parameter": slot.name,
-                        "unit": slot.unit, "formula": formula]
+        for plane in document.planes {
+            guard let definition = plane.definition else { continue }
+            for slot in definition.expressionSlots {
+                guard let formula = slot.expr.formula else { continue }
+                record(VariableDependency(
+                    kind: .plane, variableID: nil, variableName: nil,
+                    featureID: nil, featureName: nil, parameter: slot.name, unit: slot.unit,
+                    sketchID: nil, sketchName: nil, dimensionID: nil, dimensionKind: nil,
+                    planeID: plane.id, formula: formula))
             }
+        }
+        return result
+    }
+
+    /// Everything that references this variable name, by exact IDs. Used by
+    /// deletion refusal and the variables query, so both agree on the same
+    /// token-aware reference set. A thin projection of `variableDependencyList`.
+    static func variableDependents(of name: String,
+                                   in document: DesignDocument) -> [String: Any] {
+        let dependencies = variableDependencyList(of: name, in: document)
+        let variableIDs = dependencies.compactMap { $0.variableID?.raw.uuidString }
+        let variableNames = dependencies.compactMap { $0.variableName }
+        let featureRows: [[String: Any]] = dependencies.compactMap { dependency in
+            guard dependency.kind == .feature,
+                  let featureID = dependency.featureID?.raw.uuidString,
+                  let featureName = dependency.featureName,
+                  let parameter = dependency.parameter,
+                  let unit = dependency.unit else { return nil }
+            return [
+                "feature_id": featureID,
+                "feature": featureName,
+                "parameter": parameter,
+                "unit": unit,
+                "formula": dependency.formula,
+            ]
+        }
+        let dimensionRows: [[String: Any]] = dependencies.compactMap { dependency in
+            guard dependency.kind == .sketchDimension,
+                  let sketchID = dependency.sketchID?.raw.uuidString,
+                  let sketchName = dependency.sketchName,
+                  let dimensionID = dependency.dimensionID?.uuidString,
+                  let kind = dependency.dimensionKind else { return nil }
+            return [
+                "sketch_id": sketchID,
+                "sketch": sketchName,
+                "dimension_id": dimensionID,
+                "kind": kind,
+                "formula": dependency.formula,
+            ]
+        }
+        let planeRows: [[String: Any]] = dependencies.compactMap { dependency in
+            guard dependency.kind == .plane,
+                  let planeID = dependency.planeID?.raw.uuidString,
+                  let parameter = dependency.parameter,
+                  let unit = dependency.unit else { return nil }
+            return ["plane_id": planeID, "parameter": parameter,
+                    "unit": unit, "formula": dependency.formula]
         }
         return [
             "variable_ids": variableIDs,
@@ -4394,7 +4478,7 @@ public final class CADParameterService {
             "sketch_dimensions": dimensionRows,
             "plane_parameters": planeRows,
             "plane_ids": planeRows.compactMap { $0["plane_id"] as? String },
-            "count": variableIDs.count + featureRows.count + dimensionRows.count + planeRows.count,
+            "count": dependencies.count,
         ]
     }
 
@@ -4440,6 +4524,265 @@ public final class CADParameterService {
             }
             return row
         }
+    }
+
+    // MARK: - Variable impact preview (read-only, assistant-facing)
+
+    /// The maximum number of rows one preview section reports before it is
+    /// truncated, so a variable referenced by a very large document never
+    /// blows the bounded studio.read page up.
+    private static let variableImpactRowCap = 128
+    /// The maximum roster size `variableRoster` reports.
+    private static let variableRosterLimit = 256
+
+    /// Bounded roster of the document's named variables, for discovery before
+    /// an impact preview or edit. The dependency index is parsed ONCE for the
+    /// whole roster (never once per variable), so a few hundred variables stay
+    /// cheap. Read-only: never mutates the document.
+    public static func variableRoster(
+        in document: FloeCADDocument,
+        limit: Int = 256
+    ) -> [String: Any] {
+        let cappedLimit = min(max(limit, 1), variableRosterLimit)
+        let design = document.session.document
+        let resolution = VariableTable.resolve(design.variables)
+        let referenced = variableDependencyIndex(in: design)
+        var rows: [[String: Any]] = []
+        var truncated = false
+        for variable in design.variables {
+            guard rows.count < cappedLimit else { truncated = true; break }
+            let name = variable.name.trimmingCharacters(in: .whitespaces)
+            var row: [String: Any] = [
+                "id": variable.id.raw.uuidString,
+                "name": variable.name,
+                "expression": variable.expression,
+                "formula": variable.expression,
+                "value": variable.value,
+                "unit": "unitless",
+                "referenced_by_count": referenced[name]?.count ?? 0,
+            ]
+            if let error = resolution.errors[variable.id] {
+                row["status"] = "error"
+                row["error"] = error
+            } else {
+                row["status"] = "ok"
+            }
+            rows.append(row)
+        }
+        return [
+            "ok": true,
+            "readOnly": true,
+            "total": design.variables.count,
+            "rows": rows,
+            "truncated": truncated,
+            "limit": cappedLimit,
+            "route": "studio.read cad.variablesImpact {\"variableID\":\"<id from this roster>\","
+                + " \"expression\":\"<prospective expression>\"} previews the before/after of that"
+                + " variable edit without writing anything; apply it with variable.update"
+                + " {variable_id, expression, expected_expression?}.",
+        ]
+    }
+
+    /// Commit-free preview of setting the variable `rawID`'s expression to
+    /// `expression`. Purely arithmetical: re-resolves the ordered variable
+    /// list through `VariableTable.previewImpact` and re-evaluates every
+    /// dependent feature/sketch/plane formula (the shared dependency index)
+    /// against the prospective values, so the assistant can see the exact
+    /// before/after of the edited variable, every dependent variable, the
+    /// affected dimensions, features, planes and every error the change would
+    /// introduce — BEFORE the shared service transaction runs. Never mutates
+    /// the document, never touches geometry; each section is capped at
+    /// `variableImpactRowCap` rows with `truncated` set when the cap bites.
+    public static func variableImpactPreview(
+        ofVariableWithID rawID: UUID,
+        to expression: String,
+        in document: FloeCADDocument
+    ) -> [String: Any] {
+        let design = document.session.document
+        guard let target = design.variables.first(where: { $0.id.raw == rawID }) else {
+            return Self.fail("unknown_variable",
+                "cad.variablesImpact names variableID \(rawID.uuidString), which does not exist "
+                    + "in this document. Request cad.variables:true first and use an id from that roster.")
+        }
+        let trimmed = expression.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return Self.fail("missing_expression",
+                "cad.variablesImpact.expression must be a non-empty expression string; nothing was previewed.")
+        }
+        let baseline = VariableTable.resolve(design.variables)
+        let preview = VariableTable.previewImpact(
+            ofChanging: target.id, to: trimmed, in: design.variables)
+        var prospective = design.variables
+        if let index = prospective.firstIndex(where: { $0.id == target.id }) {
+            prospective[index].expression = trimmed
+        }
+        let updated = VariableTable.resolve(prospective)
+        let oldValues = baseline.values
+        let newValues = updated.values
+        let targetName = target.name.trimmingCharacters(in: .whitespaces)
+
+        var edited: [String: Any] = [
+            "current_value": baseline.resolved.first { $0.id == target.id }?.value ?? NSNull(),
+            "preview_value": preview.editedValue ?? NSNull(),
+            "unit": "unitless",
+        ]
+        if let error = baseline.errors[target.id] { edited["current_error"] = error }
+        if let error = preview.editedError { edited["preview_error"] = error }
+
+        // Dependent variables: the value changes previewImpact computed, plus
+        // every downstream variable that would NEWLY fail to resolve (its
+        // reference now names a variable whose prospective expression broke).
+        var dependentVariables: [[String: Any]] = []
+        var dependentVariableErrors: [[String: Any]] = []
+        var affectedNames = [targetName]
+        var truncated = false
+        for change in preview.dependentChanges {
+            affectedNames.append(change.name)
+            guard dependentVariables.count < variableImpactRowCap else { truncated = true; continue }
+            dependentVariables.append([
+                "id": change.variableID.raw.uuidString,
+                "name": change.name,
+                "current_value": change.oldValue,
+                "preview_value": change.newValue,
+                "unit": "unitless",
+            ])
+        }
+        for variable in updated.resolved where variable.id != target.id {
+            guard let error = updated.errors[variable.id], baseline.errors[variable.id] == nil else { continue }
+            affectedNames.append(variable.name)
+            guard dependentVariableErrors.count < variableImpactRowCap else { truncated = true; continue }
+            dependentVariableErrors.append([
+                "id": variable.id.raw.uuidString,
+                "name": variable.name,
+                "preview_error": error,
+            ])
+        }
+
+        // Every object whose formula references the edited variable, in the
+        // shared dependency index order. Evaluate each formula against the
+        // baseline and prospective value maps exactly like variable fan-out
+        // does (angle dimensions convert degrees -> radians once; a formula
+        // that stops resolving reports an error instead of a silent 0).
+        // Also include formulas driven through a derived variable. A formula
+        // referencing several changed names contributes just one row.
+        let index = variableDependencyIndex(in: design)
+        var seen = Set<VariableDependency>()
+        var dependencies: [VariableDependency] = []
+        for name in affectedNames {
+            for entry in index[name] ?? [] where entry.kind != .variable && seen.insert(entry).inserted {
+                dependencies.append(entry)
+            }
+        }
+        var featureNodes: [FeatureID: FeatureNode] = [:]
+        for node in design.features.nodes { featureNodes[node.id] = node }
+        var featureRows: [[String: Any]] = []
+        var dimensionRows: [[String: Any]] = []
+        var planeRows: [[String: Any]] = []
+
+        func evaluate(_ formula: String, _ values: [String: Double]) -> Double? {
+            ExpressionEvaluator.evaluate(formula, variables: values)
+                .flatMap { $0.isFinite ? $0 : nil }
+        }
+
+        for dependency in dependencies {
+            let before = evaluate(dependency.formula, oldValues)
+            let after = evaluate(dependency.formula, newValues)
+            switch dependency.kind {
+            case .variable:
+                continue // covered by dependentVariables/dependentVariableErrors
+            case .feature:
+                guard featureRows.count < variableImpactRowCap else { truncated = true; continue }
+                guard let node = dependency.featureID.flatMap({ featureNodes[$0] }),
+                      let parameter = dependency.parameter,
+                      let slot = DocumentSession.expressionSlots(in: node.kind)
+                          .first(where: { $0.name == parameter }) else { continue }
+                var row: [String: Any] = [
+                    "feature_id": node.id.raw.uuidString,
+                    "feature": node.name,
+                    "parameter": parameter,
+                    "unit": slot.unit,
+                    "stored_unit": slot.storedUnit,
+                    "formula": dependency.formula,
+                    "current_value": slot.publicValue,
+                    "preview_value": after.map { $0 * slot.publicScale } ?? NSNull(),
+                ]
+                if before == nil { row["current_error"] = "unresolved" }
+                if after == nil { row["preview_error"] = "would_not_resolve" }
+                featureRows.append(row)
+            case .sketchDimension:
+                guard dimensionRows.count < variableImpactRowCap else { truncated = true; continue }
+                guard let sketchID = dependency.sketchID,
+                      let sketch = design.sketches.first(where: { $0.id == sketchID }),
+                      let dimensionID = dependency.dimensionID,
+                      let dimension = sketch.dimensions.first(where: { $0.id == dimensionID }) else { continue }
+                let isAngle = dimension.kind == .angle
+                var row: [String: Any] = [
+                    "sketch_id": sketch.id.raw.uuidString,
+                    "sketch": sketch.name,
+                    "dimension_id": dimension.id.uuidString,
+                    "kind": dimension.kind.rawValue,
+                    "unit": isAngle ? "deg" : "mm",
+                    "formula": dependency.formula,
+                    "current_value": isAngle ? dimension.value * 180 / .pi : dimension.value,
+                    "preview_value": after ?? NSNull(),
+                ]
+                if before == nil { row["current_error"] = "unresolved" }
+                if after == nil { row["preview_error"] = "would_not_resolve" }
+                dimensionRows.append(row)
+            case .plane:
+                guard planeRows.count < variableImpactRowCap else { truncated = true; continue }
+                guard let planeID = dependency.planeID,
+                      let plane = design.planes.first(where: { $0.id == planeID }),
+                      let definition = plane.definition,
+                      let parameter = dependency.parameter,
+                      let slot = definition.expressionSlots
+                          .first(where: { $0.name == parameter }) else { continue }
+                var row: [String: Any] = [
+                    "plane_id": plane.id.raw.uuidString,
+                    "parameter": parameter,
+                    "unit": slot.unit,
+                    "formula": dependency.formula,
+                    "current_value": slot.expr.value,
+                    "preview_value": after ?? NSNull(),
+                ]
+                if before == nil { row["current_error"] = "unresolved" }
+                if after == nil { row["preview_error"] = "would_not_resolve" }
+                planeRows.append(row)
+            }
+        }
+
+        let affected = affectedNames.count - 1 + dependencies.count
+        return [
+            "ok": true,
+            "readOnly": true,
+            "route": "studio.read cad.variablesImpact previews only; nothing was written. Apply with"
+                + " variable.update {variable_id, expression, expected_expression?}; one variable edit"
+                + " and every dependent feature/sketch/plane rebuild is ONE undo step.",
+            "variable_id": target.id.raw.uuidString,
+            "variable": target.name,
+            "current_expression": target.expression,
+            "prospective_expression": trimmed,
+            "edited": edited,
+            "dependent_variables": dependentVariables,
+            "dependent_variable_errors": dependentVariableErrors,
+            "feature_parameters": featureRows,
+            "sketch_dimensions": dimensionRows,
+            "plane_parameters": planeRows,
+            "counts": [
+                "dependent_variables": dependentVariables.count,
+                "dependent_variable_errors": dependentVariableErrors.count,
+                "features": featureRows.count,
+                "sketch_dimensions": dimensionRows.count,
+                "plane_parameters": planeRows.count,
+                "dependents_total": affected,
+            ],
+            "affected_count": affected,
+            "truncated": truncated,
+            "unit_note": "Values are PUBLIC units (mm/deg/unitless): a sketch angle formula is authored in"
+                + " degrees and its stored value is radians; feature values convert with the parameter's"
+                + " stored->public scale. preview_value is null with preview_error when the prospective"
+                + " formula would not resolve.",
+        ]
     }
 
     private static func featureNode(_ args: [String: Any],

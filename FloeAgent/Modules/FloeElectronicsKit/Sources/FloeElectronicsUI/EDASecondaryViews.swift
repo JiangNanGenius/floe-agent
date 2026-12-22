@@ -28,10 +28,18 @@ public struct EDAChecksView:View {
                 if report.revision != session.revision{Text(edText("工程已修改，请重新检查。","The design changed. Run the check again.")).foregroundStyle(.orange)}
                 if report.issues.isEmpty{Text(edText("本次检查未发现电气问题。","No electrical issues were found by this check."))}
                 ForEach(report.issues){issue in Button{
-                    if let sheet=session.project.sheets.first(where:{sheet in sheet.symbols.contains{issue.objectIDs.contains($0.id) || issue.objectIDs.contains($0.componentID)} || sheet.wires.contains{issue.objectIDs.contains($0.id)} || sheet.buses.contains{bus in issue.objectIDs.contains(bus.id) || (bus.entries ?? []).contains{issue.objectIDs.contains($0.id)}}}){
+                    guard report.revision == session.revision else { return }
+                    if let raw = issue.details["sheetID"], let id = UUID(uuidString: raw),
+                       let sheet = session.project.sheets.first(where: { $0.id == id }) {
+                        // Pins are addressed individually in reports, but the link owns the inspector.
+                        let ids = issue.code == "subsheet_label_missing" ? Set(issue.objectIDs.suffix(1)) : Set(issue.objectIDs)
+                        let request = EDAFocusRequest(context: .schematic(sheetID: sheet.id),
+                            positionMillimetres: issue.position ?? .zero, objectIDs: ids)
+                        session.requestFocus(request)
+                    } else if let sheet=session.project.sheets.first(where:{sheet in sheet.symbols.contains{issue.objectIDs.contains($0.id) || issue.objectIDs.contains($0.componentID)} || sheet.wires.contains{issue.objectIDs.contains($0.id)} || sheet.buses.contains{bus in issue.objectIDs.contains(bus.id) || (bus.entries ?? []).contains{issue.objectIDs.contains($0.id)}}}){
                         let request=EDAFocusRequest(context:.schematic(sheetID:sheet.id),positionMillimetres:issue.position ?? .zero,objectIDs:Set(issue.objectIDs));session.requestFocus(request);onFocus?(request)
                     }
-                }label:{VStack(alignment:.leading){Text(issueTitle(issue.code));Text(issue.severity.rawValue).font(.caption).foregroundStyle(.secondary)}}}
+                }label:{VStack(alignment:.leading){Text(issueTitle(issue.code)); if let port = issue.details["port"] { Text(port).font(.subheadline) }; Text(issue.severity.rawValue).font(.caption).foregroundStyle(.secondary)}}}
             }
         }
         if let report=session.drcReport {
@@ -48,6 +56,8 @@ public struct EDAChecksView:View {
     private func json<T:Encodable>(_ value:T)->String{let encoder=JSONEncoder();encoder.outputFormatting=[.prettyPrinted,.sortedKeys];return (try? encoder.encode(value)).flatMap{String(data:$0,encoding:.utf8)} ?? ""}
     private func issueTitle(_ code:String)->String {
         let names:[String:(String,String)]=["duplicate_reference":("元件编号重复","Duplicate reference"),"unannotated_component":("元件尚未编号","Unannotated component"),"missing_symbol":("缺少元件符号","Missing symbol"),"unplaced_component":("元件尚未放置","Unplaced component"),"duplicate_symbol_unit":("符号单元重复","Duplicate symbol unit"),"connected_no_connect":("不连接标记处已有连线","Connected no-connect marker"),"unconnected_pin":("引脚未连接","Unconnected pin"),"conflicting_outputs":("输出引脚冲突","Conflicting outputs"),"undriven_power":("电源引脚缺少驱动","Undriven power input"),"undriven_input":("输入引脚缺少驱动","Undriven input"),"geometry":("几何资料不完整","Incomplete geometry"),"copperClearance":("铜间净距","Copper clearance"),"trackWidth":("走线宽度","Track width"),"viaDiameter":("过孔直径","Via diameter"),"viaDrill":("过孔孔径","Via drill"),"viaAnnularWidth":("过孔焊环","Via annulus"),"boardEdge":("板边距离","Board edge clearance"),"keepout":("禁布区冲突","Keepout conflict"),"unconnectedNet":("网络尚未布通","Unrouted connection"),"bus_members_missing":("总线尚未声明成员","Bus members are not declared"),"bus_members_invalid":("总线成员名称不明确","Invalid bus member names"),"bus_entry_detached":("引出线未接到总线","Entry is detached from the bus"),"bus_entry_no_wire":("引出线尚未接线","Entry has no wire"),"bus_entry_ambiguous_nets":("引出端接触多个网络","Entry touches multiple nets"),"bus_entry_member_unidentified":("引出网络缺少成员标签","Entry net has no member label"),"bus_member_short":("不同总线成员已短接","Different bus members are shorted")]
+        if code == "subsheet_pin_missing" { return edText("上级图页尚未放置对应端口", "Missing pin on parent sheet") }
+        if code == "subsheet_label_missing" { return edText("子图缺少对应的层级端口", "Missing hierarchical label on subsheet") }
         if let name=names[code]{return edText(name.0,name.1)}
         return edText("需要检查的项目","Item requiring review")
     }

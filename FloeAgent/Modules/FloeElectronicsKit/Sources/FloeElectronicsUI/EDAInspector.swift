@@ -31,6 +31,10 @@ struct EDAInspector: View {
             } else if let placement = session.project.sheets.first(where: { $0.id == sheetID })?.symbols.first(where: { session.selection.objectIDs.contains($0.id) }),
                let component = session.project.components.first(where: { $0.id == placement.componentID }) {
                 EDComponentProperties(session: session, sheetID: sheetID, placement: placement, component: component, onReplaceLibrary: onReplaceLibrary).id(placement.id)
+            } else if let link = session.project.sheets.first(where: { $0.id == sheetID })?.children.first(where: { session.selection.objectIDs.contains($0.id) }) {
+                EDSubsheetProperties(session: session, parentID: sheetID, link: link).id(link.id)
+            } else if let label = session.project.sheets.first(where: { $0.id == sheetID })?.labels.first(where: { session.selection.objectIDs.contains($0.id) }) {
+                EDLabelProperties(session: session, sheetID: sheetID, label: label).id(label.id)
             } else if let value=EDBusInspectorSelection.read(session.project,sheetID:sheetID,objectIDs:session.selection.objectIDs) {
                 switch value {
                 case .bus(let bus):EDBusProperties(session:session,sheetID:sheetID,value:bus).id(bus.id)

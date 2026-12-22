@@ -170,6 +170,25 @@ Some advanced PCB and simulation operations remain in development; native USB se
 
 For GIS, font design, notation and Image Playground, check the [specialist-editor integration plan](FLOE_GIS_SCORE_FONT_PREDEVELOPMENT.zh-CN.md), [active integration records](README.md) and the selected release notes. Availability is feature-specific; source integration alone does not establish delivery.
 
+### Multi-sheet schematics and engineering edits (development builds)
+
+Keep power, control and interface circuits on separate sheets in one `.floeeda` project that shares a single PCB.
+
+1. On the schematic, tap **+** in the sheet strip to add a sheet. Tap a name to switch sheets. Use **…** to rename or reorder the current sheet or create a subsheet. Search the sheet list by sheet name, reference designator or label.
+2. Select a net label and set its scope in Properties. **Local** connects within one sheet. For a shared signal, use matching **Global** labels at both ends.
+3. For a parent–child connection, set the label on the subsheet to **Hierarchical port**. Return to the parent sheet, tap **…**, choose the subsheet and port, then tap the canvas to place the pin. Run the electrical check to find unmatched ports.
+4. Save and reopen the same file in the IDE. Schematic exports include a numbered SVG for each sheet with its name in the filename.
+
+Select a hierarchical port to jump back to its pin on the parent. Renaming the pair updates both ends in one undo step. Keep a same-named signal in an unrelated circuit local to its own sheet.
+
+Ask the **project assistant** to “List unmatched ports by sheet, connect PWM only between Controller and Driver, then check and locate both ends.” In CAD, ask for a preview before changing a variable. Specify the plate to re-slice. Recalculate after changing CAM operations before exporting.
+
+In **CAD**, search the variables panel and tap the reference count to inspect affected objects. Preview expression changes before committing them.
+
+In **Slicing**, select plates in the multi-plate review to slice only outdated results or re-slice all selected nonempty plates. Other plates retain their settings and results.
+
+In **CAM**, select multiple operations to move them up or down together or duplicate them. Cancel discards the draft. After applying changes, regenerate toolpaths before review and export.
+
 ### Start a sketch in 3D Design
 
 1. In **Space → Overview**, open **3D Design**, name it, and check its location. Open **Sketch** on the left for lines, rectangles, circles and other tools.
