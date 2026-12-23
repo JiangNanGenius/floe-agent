@@ -4,6 +4,7 @@
 
 import http.client
 import importlib.util
+import io
 import os
 import socket
 import sys
@@ -18,7 +19,31 @@ spec = importlib.util.spec_from_file_location("flow", Path(__file__).with_name("
 flow = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(flow)
 from host import query
-from store import Store, decode, encode, uid
+from store import Reject, Store, decode, encode, uid
+from workbench import draft
+
+
+class Provider(flow.lab.Provider):
+    guided = []
+
+    def do_POST(self):
+        stream = self.rfile
+        raw = stream.read(int(self.headers["Content-Length"]))
+        messages = decode(raw)["messages"]
+        self.guided.append(sum(m.get("content") == "Use headings" for m in messages if m["role"] == "user"))
+        self.rfile = io.BytesIO(raw)
+        try:
+            super().do_POST()
+        finally:
+            self.rfile = stream
+
+
+def refused(action):
+    try:
+        action()
+    except Reject:
+        return
+    raise AssertionError("expected rejection")
 
 
 def probe_sessions():
@@ -45,7 +70,7 @@ def probe_sessions():
 def run():
     probe_sessions()
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
-        server = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), flow.lab.Provider))
+        server = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Provider))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         stack.callback(server.shutdown)
         root = Path(tmp).resolve()
@@ -121,6 +146,22 @@ def run():
         gid = g["grantID"]
         state = request("/api/state", token=token)
         assert state == native() and state["projects"] == [dict(id=gid, name="Lab")]
+        second = root / "second"
+        second.mkdir()
+        project_b = uid()
+        other_id = host.run("ui-grant", "--workspace", str(second), "--project", project_b, "--name", "Lab")[
+            "grantID"
+        ]
+        assert len(query(store, action="desktop")["projects"]) == 2
+        home = draft(store, None, None)
+        saved = draft(store, None, None, dict(home, content="Home", cursor=4, anchor=1))
+        draft(store, other_id, None, assign=saved["revision"])
+        assert draft(store, other_id, None)["content"] == "Home" and not draft(store, None, None)["content"]
+        initial = draft(store, gid, None)
+        draft(store, gid, None, dict(initial, content="Unpublished", cursor=3, anchor=2))
+        refused(lambda: draft(store, gid, None, initial))
+        public = encode(request("/api/state", token=token))
+        assert str(second).encode() not in public and b"Unpublished" not in public
         make = dict(operationID=uid(), text="Write a report", projectID=gid)
         request("/api/tasks", dict(make, projectID=uid()), 403, token=token)
         request("/api/tasks", dict(make, path="../state"), 400, token=token)
@@ -137,6 +178,21 @@ def run():
         pending = query(store, action="pending")
         q = pending["card"]["pendingQuestion"]
         assert pending["task"] == cid
+        assert not query(store, action="pending", project=other_id)
+        refused(lambda: draft(store, other_id, cid))
+        assert draft(store, gid, None)["content"] == "Unpublished"
+        editor = draft(store, gid, cid)
+        draft(store, gid, cid, dict(editor, content="Use headings"))
+        guide = dict(
+            action="guide", task=cid, projectID=gid, operationID=editor["operationID"], text="Use headings"
+        )
+        request(path + "/guide", guide, 404, token=token)
+        refused(lambda: query(store, **dict(guide, projectID=other_id)))
+        query(store, **guide)
+        query(store, **guide)
+        refused(lambda: query(store, **dict(guide, text="Another instruction")))
+        assert not draft(store, gid, cid)["content"]
+        print("PASS duplicate names, private drafts, explicit assignment, scope, guidance and dedup", flush=True)
         old = issue()
         assert not web("off")["enabled"]
         closed()
@@ -147,6 +203,7 @@ def run():
         host.run("ui-answer", *ref, "--request", q["requestID"], "--id", uid(), data="report")
         flow.lab.wait_for(lambda: "pendingApproval" in query(store, action="pending").get("card", {}), 10)
         approval = query(store, action="pending")["card"]["pendingApproval"]
+        assert Provider.guided[1] == 1, Provider.guided
         assert host.run("inspect", *ref)["detail"]["pendingApproval"] == approval
         host.run("ui-review", *ref, "--id", uid(), "--call", approval["callID"], "--decision", "deny")
         wait(path, "completed")
@@ -167,6 +224,11 @@ def run():
         request("/api/state", status=401, token=token)
         token = pair(issue())
         assert request(path, token=token) == done
+        assert draft(store, gid, None)["anchor"] == 2 and draft(store, other_id, None)["content"] == "Home"
+        host.run("ui-revoke", "--project", project_b)
+        refused(lambda: draft(store, other_id, None))
+        with store.tx() as db:
+            assert not db.execute("SELECT * FROM desktop_drafts WHERE grantID=?", (other_id,)).fetchone()
         flow.lab.Provider.count = 0
         other = request("/api/tasks", dict(make, operationID=uid()), token=token)
         next_path = "/api/tasks/" + other["id"]
@@ -174,6 +236,7 @@ def run():
         stop = dict(operationID=uid())
         request(next_path + "/stop", stop, token=token)
         wait(next_path, "cancelled")
+        refused(lambda: query(store, **dict(guide, task=other["id"], operationID=uid())))
         assert request(next_path + "/stop", stop, token=token)["status"] == "cancelled"
         request(path + "/stop", stop, 409, token=token)
         print("PASS browser cancellation and operation binding", flush=True)

@@ -187,11 +187,22 @@ class Store:
             < 512
         )
         grant = uid()
+        if workbench:
+            self.forget_drafts(db, project)
         db.execute(
             "INSERT OR REPLACE INTO grants VALUES(?,?,?,?,?,?,?,?,?)",
             (who, project, grant, name, str(root), dev, ino, files, shell),
         )
         return grant
+
+    @staticmethod
+    def forget_drafts(db, project):
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='desktop_drafts'").fetchone():
+            db.execute(
+                "DELETE FROM desktop_drafts WHERE grantID IN "
+                "(SELECT grantID FROM grants WHERE peer='workbench' AND project=?)",
+                (project,),
+            )
 
     def access(self, db, peer, project, grant, *, workbench=False):
         check(self.config(db)["executor"], "notShared")

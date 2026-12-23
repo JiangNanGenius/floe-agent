@@ -56,6 +56,15 @@ device list
 
 桌面默认使用 `~/.local/state/floe-linux`，可加 `--state-root DIR`、`--language zh|en` 或 `--theme light|dark`。可选执行 `python3 Scripts/install-desktop.py` 为本人安装应用菜单入口。安装器不会替换已有启动项。左下齿轮或 Ctrl+, 打开「通用」，可查看设备、添加纯文本工作台项目、开关 WebUI。开启时点「打开网页」，在「选项」取得一次性配对码。桌面关闭 WebUI 以后仍可独立使用。
 
+### 桌面操作 · Desktop controls
+
+- 全局「新建任务」不预选项目。在输入区点「选择项目」可以把首页文字交给明确选择的已授权项目，已有项目草稿不会被覆盖。直接点侧栏项目名或加号打开该项目自己的新任务草稿。箭头仅展开或收起历史。展开后点任务可回到原运行。项目同名时请核对目录。
+- 回车和 Shift+回车换行，Ctrl+回车或发送按钮提交。展开编辑器共享原文，完成或 Esc 返回。首页、各项目及各运行的未发文字和选区分别保存在本机私有状态库，不同步到浏览器。撤销或更换项目授权会删除相应草稿。请勿输入凭据。
+- 运行时箭头追加对当前运行的指引，方块单独停止该任务。等待回答或审批时追加的内容要到处理请求后才可交给模型，接收指引不保证最终被模型采用。已停止的运行不能继续追加。当前不支持独立排队开启下一轮、改序或把已结束任务当作新轮次发送。
+- 提问和文件审批分别处理。单选题点选后仍需提交。文字题可直接填写。审批前请核对项目目录、文件和全部变更，授权仅限本次操作。无屏使用 `ui-answer` 回答单选题时传入对应选项的完整 title。
+
+New Task opens an unassigned draft. Select an authorized project before sending. Click a project name for its own draft or its arrow for history. Enter adds a line. Ctrl+Enter sends or guides the active run. Stop is separate. Select an answer and submit it separately from file approval. Desktop text drafts stay in the private local database.
+
 **已配对浏览器可以访问全部工作台授权项目及其工作台任务**，包括桌面新建的任务。列表显示最近 100 项中的可见工作台任务。浏览器可创建、查看和停止任务，不能改变权限、审批、输入任意路径或直接运行命令。仅授权可信浏览器。请使用独立系统账户隔离不同操作者。远程设备权限和工作台授权互不推导，原 CLI 历史和本机只读续办内容不会投影到网页。
 
 默认只允许文字任务。需要模型读文件时才给 `ui-grant` 加 `--files`，新建和替换仍需逐次在本机审核，工作台不开放 Shell。用 `device ui-revoke --project "$PROJECT"` 撤销项目。重新授权会产生新的授权标识。授权失效后不能再读取旧任务，请自行保护已取回的内容。

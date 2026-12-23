@@ -5,6 +5,7 @@
 import argparse
 import os
 import resource
+import sqlite3
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -12,8 +13,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "Device"))
 from host import query
-from store import Store, uid
-from workbench import LOCAL
+from store import Reject, Store, uid
+from workbench import LOCAL, draft
 
 
 def main():
@@ -172,6 +173,10 @@ class Window:
         self.closed = False
         self.project = self.task = self.state = self.snapshot = self.busy = None
         self.loading = False
+        self.generation = 0
+        self.expanded = set()
+        self.edit = self.pending_save = None
+        self.composing = False
         self.dark = (
             args.theme == "dark"
             if args.theme
@@ -196,7 +201,7 @@ class Window:
         self.search = gtk.SearchEntry(visible=False)
         self.search.connect("search-changed", lambda *_: self.sidebar())
         self.rail.append(self.search)
-        self.new = button(tr("New task", "新建任务"), lambda: self.select(self.project), "document-new")
+        self.new = button(tr("New task", "新建任务"), lambda: self.select(None), "document-new")
         self.rail.append(self.new)
         self.nav = box(True)
         self.rail.append(scroll(self.nav))
@@ -253,7 +258,8 @@ class Window:
         top = box(spacing=6)
         self.input = gtk.TextView(wrap_mode=gtk.WrapMode.WORD_CHAR, top_margin=4, left_margin=5, right_margin=5)
         self.buf = self.input.get_buffer()
-        self.buf.connect("changed", self.enable)
+        self.buf.connect("changed", self.changed)
+        self.input.connect("preedit-changed", self.preedit)
         holder = gtk.ScrolledWindow(
             child=self.input,
             hexpand=True,
@@ -276,13 +282,20 @@ class Window:
         top.append(overlay)
         self.send = button(tr("Send", "发送"), self.submit, "go-up", "primary", True)
         self.send.set_valign(gtk.Align.START)
+        self.halt = button(tr("Stop", "停止"), self.stop, "media-playback-stop", only=True)
+        self.halt.set_valign(gtk.Align.START)
+        top.append(self.halt)
         top.append(self.send)
         self.composer.append(top)
         bottom = box(spacing=8)
         bottom.append(gtk.Image.new_from_icon_name("folder-symbolic"))
+        self.assign = button(tr("Choose a project", "选择项目"), self.pick_project)
+        bottom.append(self.assign)
         self.scope = label("", "small", hexpand=True)
         bottom.append(self.scope)
-        self.input.set_tooltip_text(tr("Enter to send · Shift+Enter for a new line", "回车发送 · Shift+回车换行"))
+        self.enlarge = button(tr("Edit draft", "编辑草稿"), self.editor, "view-fullscreen", only=True)
+        bottom.append(self.enlarge)
+        self.input.set_tooltip_text(tr("Ctrl+Enter to send", "Ctrl+回车发送"))
         self.composer.append(bottom)
         self.body.append(self.composer)
         keys = gtk.EventControllerKey()
@@ -312,6 +325,8 @@ class Window:
         self.css.load_from_data(source.encode())
 
     def close(self, *_):
+        if not self.busy:
+            self.flush()
         self.closed = True
         self.pool.shutdown(wait=False, cancel_futures=True)
         return False
@@ -330,41 +345,94 @@ class Window:
     def api(self, path, data=None):
         return self.call(action="ui", method="POST" if data is not None else "GET", path=path, body=data or {})
 
+    def contents(self):
+        return self.buf.get_text(*self.buf.get_bounds(), False)
+
+    def changed(self, *_):
+        self.enable()
+        if self.edit is None:
+            return
+        self.edit["operationID"] = uid()
+        if self.pending_save:
+            glib.source_remove(self.pending_save)
+
+        def later():
+            self.pending_save = None
+            if not self.busy:
+                self.flush()
+            return False
+
+        self.pending_save = glib.timeout_add(300, later)
+
+    def flush(self):
+        if self.edit is None:
+            return True
+        updated = dict(
+            self.edit,
+            content=self.contents(),
+            cursor=self.buf.get_iter_at_mark(self.buf.get_insert()).get_offset(),
+            anchor=self.buf.get_iter_at_mark(self.buf.get_selection_bound()).get_offset(),
+        )
+        if updated == self.edit:
+            return True
+        try:
+            self.edit = draft(Store(self.root), self.project, self.task, updated)
+            return True
+        except (OSError, ValueError, Reject, sqlite3.Error):
+            self.banner.set_text(tr("Draft not saved. Copy it before leaving.", "草稿未保存，离开前请先复制。"))
+            return False
+
+    def load_draft(self):
+        self.edit = None
+        self.buf.set_text("")
+        try:
+            row = draft(Store(self.root), self.project, self.task)
+        except (OSError, ValueError, Reject, sqlite3.Error):
+            return
+        self.buf.set_text(row["content"])
+        self.buf.select_range(
+            self.buf.get_iter_at_offset(row["cursor"]), self.buf.get_iter_at_offset(row["anchor"])
+        )
+        self.edit = row
+
     def refresh(self):
         if self.closed:
             return False
-        if self.loading:
+        if self.loading or self.busy:
             return True
         self.loading = True
-        target = self.task
+        target = (self.project, self.task, self.generation)
 
         def read():
-            state = self.api("/api/state")
+            state = self.call(action="desktop")
             detail = (
-                self.api("/api/tasks/" + target)
-                if target and any(t["id"] == target for t in state["tasks"])
+                self.api("/api/tasks/" + target[1])
+                if target[1] and any(t["id"] == target[1] and t["projectID"] == target[0] for t in state["tasks"])
                 else None
             )
             return state, detail
 
         def finish(value):
             self.loading = False
-            if self.task != target:
+            if self.busy or target != (self.project, self.task, self.generation):
                 self.refresh()
                 return
             if value:
                 state, detail = value
-                if self.state == state and self.snapshot == detail:
+                if self.state == state and self.snapshot == detail and self.edit is not None:
                     return
                 self.state, self.snapshot = state, detail
-                projects = state["projects"]
-                if not any(p["id"] == self.project for p in projects):
-                    self.project = projects[0]["id"] if len(projects) == 1 else None
-                    self.buf.set_text("")
-                if detail is None:
-                    self.task = None
+                if self.project and not any(p["id"] == self.project for p in state["projects"]):
+                    self.project = self.task = self.edit = None
+                if self.task and not detail:
+                    self.flush()
+                    self.task = self.edit = None
+                if self.edit is None:
+                    self.load_draft()
             else:
-                self.state = self.snapshot = self.task = self.project = None
+                self.flush()
+                self.state = self.snapshot = self.edit = None
+                self.buf.set_text("")
             self.sidebar()
             self.render()
 
@@ -372,22 +440,31 @@ class Window:
         return True
 
     def key(self, _event, key, _code, mods):
-        if key in (gdk.KEY_Return, gdk.KEY_KP_Enter) and not mods & gdk.ModifierType.SHIFT_MASK:
-            if self.send.get_sensitive():
-                self.submit()
+        if key not in (gdk.KEY_Return, gdk.KEY_KP_Enter) or self.composing:
+            return False
+        if mods & gtk.accelerator_get_default_mod_mask() == gdk.ModifierType.CONTROL_MASK:
+            self.submit()
             return True
         return False
 
     def enable(self, *_):
         self.hint.set_visible(self.buf.get_char_count() == 0)
+        live = not self.task or self.snapshot and self.snapshot["canStop"]
         self.send.set_sensitive(
             bool(
                 self.project
                 and self.state
+                and self.edit
+                and live
                 and not self.busy
-                and self.buf.get_text(*self.buf.get_bounds(), False).strip()
+                and not self.composing
+                and self.contents().strip()
             )
         )
+
+    def preedit(self, _input, text):
+        self.composing = bool(text)
+        self.enable()
 
     def toggle(self):
         self.rail.set_visible(not self.rail.get_visible())
@@ -409,53 +486,118 @@ class Window:
         else:
             self.search.set_text("")
 
+    def project_name(self, p):
+        same = [i for i in self.state["projects"] if i["name"] == p["name"] and i["id"] != p["id"]]
+        if not same:
+            return p["name"]
+        folder = Path(p["folder"])
+        for depth in range(1, len(folder.parts) + 1):
+            if all(Path(i["folder"]).parts[-depth:] != folder.parts[-depth:] for i in same):
+                return p["name"] + " · " + str(Path(*folder.parts[-depth:]))
+        return p["name"] + " · " + p["id"][:8]
+
+    def pick_project(self):
+        if self.project or not self.state or not self.flush():
+            return
+        dialog, col = self.modal(tr("Choose a project", "选择项目"), height=380)
+        message = label("", "small", True)
+        col.append(message)
+
+        def choose(pid):
+            if self.contents():
+                try:
+                    draft(Store(self.root), pid, None, assign=self.edit["revision"])
+                except (OSError, ValueError, Reject, sqlite3.Error):
+                    message.set_text(tr("Check the project and its existing draft.", "请检查项目和已有草稿。"))
+                    return
+                self.edit = None
+            dialog.close()
+            self.select(pid)
+
+        for p in self.state["projects"]:
+            col.append(button(self.project_name(p), lambda pid=p["id"]: choose(pid), "folder"))
+            col.append(label(p["folder"], "small", True))
+
+    def expand(self, project):
+        self.expanded.symmetric_difference_update({project})
+        self.sidebar()
+
     def sidebar(self):
         clear(self.nav)
         self.new.remove_css_class("active")
-        if not self.task:
+        if not self.task and not self.project:
             self.new.add_css_class("active")
         q = self.search.get_text().casefold()
-        state = self.state or dict(projects=[], tasks=[])
-        for title, rows in (
-            (tr("Projects", "工作区"), state["projects"]),
-            (tr("Recent tasks", "最近任务"), state["tasks"]),
-        ):
-            self.nav.append(label(title, "section"))
-            for row in rows:
-                task = row.get("projectID")
-                name = row.get("title") or row.get("name")
-                if q not in name.casefold() or task and task != self.project:
-                    continue
-                active = row["id"] == (self.task if task else self.project)
-                self.nav.append(
-                    button(
-                        name,
-                        lambda r=row: self.select(
-                            r.get("projectID", r["id"]), r["id"] if "projectID" in r else None
-                        ),
-                        None if task else "folder",
-                        "selected" if active else None,
+        if not self.state:
+            return
+        self.nav.append(label(tr("Projects", "工作区"), "section"))
+        for p in self.state["projects"]:
+            pid = p["id"]
+            title = self.project_name(p)
+            tasks = [r for r in self.state["tasks"] if r["projectID"] == pid and q in r["title"].casefold()]
+            if q and q not in title.casefold() and not tasks:
+                continue
+            row = box()
+            show = pid in self.expanded or bool(q)
+            arrow = button(
+                tr("Collapse", "收起") if show else tr("Expand", "展开"),
+                lambda k=pid: self.expand(k),
+                "pan-down" if show else "pan-end",
+                only=True,
+            )
+            row.append(arrow)
+            item = button(title, lambda k=pid: self.select(k), style="selected" if pid == self.project else None)
+            if title != p["name"]:
+                names = box(True, 2)
+                names.append(label(p["name"]))
+                detail = label(title[len(p["name"]) + 3 :], "small")
+                detail.set_ellipsize(pango.EllipsizeMode.MIDDLE)
+                names.append(detail)
+                item.set_child(names)
+            item.set_hexpand(True)
+            item.set_tooltip_text(p["folder"])
+            row.append(item)
+            row.append(button(tr("New task", "新建任务"), lambda k=pid: self.select(k), "list-add", only=True))
+            self.nav.append(row)
+            if show:
+                for t in tasks:
+                    b = button(
+                        " ".join(t["title"].split()),
+                        lambda r=t: self.select(r["projectID"], r["id"]),
+                        style="selected" if t["id"] == self.task else None,
                     )
-                )
+                    b.set_margin_start(22)
+                    self.nav.append(b)
 
     def select(self, project, task=None):
         if self.busy:
             return
-        if self.project != project or task:
-            self.buf.set_text("")
+        if not self.flush():
+            return
+        self.generation += 1
         self.project, self.task, self.snapshot = project, task, None
+        if project:
+            self.expanded.add(project)
+        self.composing = False
+        self.load_draft()
         self.sidebar()
         self.render()
         if not task:
             self.input.grab_focus()
         self.refresh()
 
+    def editor(self):
+        dialog, col = self.modal(tr("Edit draft", "编辑草稿"))
+        editor = gtk.TextView(buffer=self.buf, wrap_mode=gtk.WrapMode.WORD_CHAR)
+        col.append(scroll(editor))
+        col.append(button(tr("Done", "完成"), dialog.close, style="primary"))
+        editor.grab_focus()
+
     def render(self):
         t = self.snapshot
         self.empty.set_visible(not self.task)
         self.feed.set_visible(bool(self.task))
-        self.composer.set_visible(not self.task)
-        self.title.set_text(t["title"] if t else tr("New task", "新建任务"))
+        self.title.set_text(" ".join(t["title"].split()) if t else tr("New task", "新建任务"))
         self.prompt.set_text(t["prompt"] if t else "")
         self.answer.set_text(t["answer"] if t else "")
         self.phase.set_text("")
@@ -481,49 +623,88 @@ class Window:
                 self.actions.append(
                     button(tr("Review request", "处理请求"), self.review, "dialog-question", "primary")
                 )
-            if t["canStop"]:
-                self.actions.append(button(tr("Stop", "停止"), self.stop, "media-playback-stop"))
             if t["answer"]:
                 self.actions.append(
                     button(tr("Copy", "复制"), lambda: self.win.get_clipboard().set(t["answer"]), "edit-copy")
                 )
-        name = next((p["name"] for p in (self.state or {}).get("projects", []) if p["id"] == self.project), None)
-        self.scope.set_text(name or tr("Choose a project", "请选择项目"))
-        self.input.set_sensitive(bool(name and not self.busy))
+        project = next((p for p in (self.state or {}).get("projects", []) if p["id"] == self.project), None)
+        self.assign.set_visible(not self.project)
+        self.assign.set_sensitive(bool(self.state and self.state["projects"] and self.edit and not self.busy))
+        self.scope.set_text(self.project_name(project) if project else "")
+        self.scope.set_tooltip_text(project["folder"] if project else None)
+        live = bool(t and t["canStop"])
+        self.halt.set_visible(live)
+        self.halt.set_sensitive(live and not self.busy)
+        self.composer.set_visible(not self.task or live or bool(self.contents()))
+        self.input.set_editable(bool(self.edit and (not self.task or live)))
+        self.enlarge.set_visible(not self.task or live)
+        self.enlarge.set_sensitive(bool(self.edit and not self.busy))
+        self.hint.set_text(
+            tr("Guide this run", "追加指引")
+            if live
+            else tr("Describe a task for Floe", "描述你想让 Floe 完成的任务")
+        )
+        caption = tr("Guide this run", "追加指引") if live else tr("Send", "发送")
+        self.send.get_child().get_first_child().set_from_icon_name(
+            "go-next-symbolic" if live else "go-up-symbolic"
+        )
+        self.send.set_tooltip_text(caption + " · Ctrl+Enter")
+        self.send.update_property([gtk.AccessibleProperty.LABEL], [caption])
+        if self.state and not self.edit:
+            self.banner.set_text(tr("Draft unavailable", "无法打开草稿"))
         self.enable()
 
     def submit(self):
-        if not self.send.get_sensitive():
+        if not self.send.get_sensitive() or not self.flush():
             return
-        text = self.buf.get_text(*self.buf.get_bounds(), False)
-        self.mutate("/api/tasks", dict(operationID=uid(), text=text, projectID=self.project))
+        data = dict(operationID=self.edit["operationID"], text=self.contents(), projectID=self.project)
+        if self.task:
+            data["task"] = self.task
+            self.mutate(lambda: self.call(action="guide", **data), data)
+        else:
+            self.mutate(lambda: self.api("/api/tasks", data), data)
 
     def stop(self):
-        if self.task and not self.busy:
-            self.mutate("/api/tasks/" + self.task + "/stop", dict(operationID=uid()))
+        if self.task and self.snapshot and self.snapshot["canStop"] and not self.busy:
+            path = "/api/tasks/" + self.task + "/stop"
+            data = dict(operationID=uid())
+            self.mutate(lambda: self.api(path, data))
 
-    def mutate(self, path, data):
+    def mutate(self, work, sent=None):
         self.busy = True
+        self.generation += 1
         self.render()
 
         def finish(t):
             self.busy = False
-            if t:
-                self.buf.set_text("")
-                self.task = t["id"]
-                self.snapshot = t
+            if t and t["projectID"] == self.project:
+                if sent:
+                    if self.edit["operationID"] == sent["operationID"]:
+                        self.edit = None
+                        self.buf.set_text("")
+                    else:
+                        # Keystrokes after send belong to this editor, not the submitted revision.
+                        self.edit.update(revision=None, content="", anchor=0, cursor=0)
+                        self.flush()
+                    if not self.edit or self.task:
+                        self.task = t["id"]
+                        self.snapshot = t
+                        if self.edit is None:
+                            self.load_draft()
+                    else:
+                        self.snapshot = None
+                else:
+                    self.snapshot = t
+                    self.flush()
+            else:
+                self.flush()
             self.render()
             self.sidebar()
             if not t:
-                self.banner.set_text(
-                    tr(
-                        "No confirmation. Check recent tasks before retrying.",
-                        "未收到确认，重试前请查看最近任务。",
-                    )
-                )
+                self.banner.set_text(tr("Not confirmed. Check recent tasks.", "未收到确认，请查看最近任务。"))
             self.refresh()
 
-        self.async_call(lambda: self.api(path, data), finish)
+        self.async_call(work, finish)
 
     def modal(self, title, parent=None, height=600):
         dialog = gtk.Window(
@@ -761,30 +942,92 @@ class Window:
         projects.append(error)
 
     def review(self):
+        target = self.project, self.task, self.generation
+
         def present(pending):
+            if target != (self.project, self.task, self.generation):
+                return
             if not pending:
                 self.banner.set_text(
                     tr("No pending request. Check the service and try again.", "没有待处理请求，请检查服务状态。")
                 )
                 return
-            dialog, col = self.modal(
-                tr("Review request", "处理请求"), height=256 if "pendingQuestion" in pending["card"] else 600
+            project = (
+                next((p for p in self.state["projects"] if p["id"] == pending["project"]), None)
+                if self.state
+                else None
             )
+            if not project:
+                return
+            if not self.task:
+                self.select(pending["project"], pending["task"])
+                if self.task != pending["task"]:
+                    return
             args = dict(task=pending["task"], run=pending["run"], id=uid())
             card = pending["card"]
             q = card.get("pendingQuestion")
+            dialog, col = self.modal(
+                tr("Question", "回答问题") if q else tr("Review change", "审批变更"), height=400 if q else 600
+            )
+            col.append(label(self.project_name(project) + " · " + pending["title"], "small", True))
+            col.append(label(project["folder"], "small", True))
             choice = box(spacing=12)
+
+            def watch():
+                if self.closed or not dialog.get_visible():
+                    return False
+
+                def checked(current):
+                    if dialog.get_visible() and (
+                        not current or current.get("card") != card or self.task != pending["task"]
+                    ):
+                        dialog.close()
+
+                self.async_call(
+                    lambda: self.call(action="pending", task=pending["task"], project=pending["project"]), checked
+                )
+                return True
+
+            glib.timeout_add(1000, watch)
             if q:
                 args["request"] = q["requestID"]
-                col.append(label(q["questions"][0]["text"], wrap=True, selectable=True))
-                field = gtk.Entry(placeholder_text=tr("Answer without secrets", "请输入回答，不要填写凭据"))
-                col.append(field)
-                choice.append(button(tr("Answer", "回答"), lambda: dispatch(field.get_text()), style="primary"))
+                item = q["questions"][0]
+                col.append(label(item["text"], wrap=True, selectable=True))
+                submit = button(tr("Submit", "提交"), lambda: dispatch(answer()), style="primary")
+                submit.set_sensitive(False)
+                if item["options"]:
+                    buttons = []
+                    for option in item["options"]:
+                        radio = gtk.CheckButton()
+                        if buttons:
+                            radio.set_group(buttons[0])
+                        radio.set_child(label(option["title"], wrap=True))
+                        buttons.append(radio)
+                        radio.connect(
+                            "toggled", lambda *_: submit.set_sensitive(any(b.get_active() for b in buttons))
+                        )
+                        col.append(radio)
+
+                    def answer():
+                        return next(o["title"] for b, o in zip(buttons, item["options"]) if b.get_active())
+                else:
+                    field = gtk.Entry(placeholder_text=tr("Answer without secrets", "请输入回答，不要填写凭据"))
+                    field.connect("changed", lambda *_: submit.set_sensitive(bool(field.get_text().strip())))
+                    col.append(field)
+                    answer = field.get_text
+                choice.append(submit)
             else:
                 approval = card["pendingApproval"]
                 args["call"] = approval["callID"]
                 col.append(label(approval["workspaceName"] + " / " + approval["path"], "title", True))
-                col.append(label(approval["reason"], wrap=True))
+                col.append(
+                    label(
+                        tr("Create file", "新建文件")
+                        if approval["toolName"] == "files.create"
+                        else approval["reason"],
+                        wrap=True,
+                    )
+                )
                 for key, heading in (
                     ("previousText", tr("Original", "原文")),
                     ("text", tr("New content", "新内容")),
@@ -793,7 +1036,8 @@ class Window:
                         col.append(label(heading, "section"))
                         col.append(label(approval[key], "card", True, selectable=True))
                 choice.append(button(tr("Deny", "拒绝"), lambda: dispatch(None, "deny")))
-                choice.append(button(tr("Allow once", "仅允许一次"), lambda: dispatch(None, "allow")))
+                if approval.get("canAllow"):
+                    choice.append(button(tr("Allow once", "仅允许一次"), lambda: dispatch(None, "allow")))
             feedback = label(wrap=True)
             col.append(choice)
             col.append(feedback)
@@ -816,7 +1060,7 @@ class Window:
                     finish,
                 )
 
-        self.async_call(lambda: self.call(action="pending", task=self.task), present)
+        self.async_call(lambda: self.call(action="pending", task=target[1], project=target[0]), present)
 
 
 if __name__ == "__main__":

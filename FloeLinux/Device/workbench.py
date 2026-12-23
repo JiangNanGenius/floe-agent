@@ -53,6 +53,7 @@ def cli(store, a, query):
             return dict(projectID=a.project, grantID=grant)
     if a.action == "ui-revoke":
         with store.tx() as db:
+            store.forget_drafts(db, a.project)
             check(
                 db.execute("DELETE FROM grants WHERE peer=? AND project=?", (LOCAL, a.project)).rowcount,
                 "notShared",
@@ -78,6 +79,70 @@ def get_task(store, db, cid):
     return t
 
 
+def draft(store, project, task, change=None, *, assign=None):
+    """Private GTK drafts. Scope keys are grant IDs, never display names or paths."""
+    with store.tx() as db:
+        if project:
+            row = db.execute(
+                "SELECT project FROM grants WHERE grantID=? AND peer=?", (uid(project), LOCAL)
+            ).fetchone()
+            check(row, "notShared")
+            store.access(db, LOCAL, row["project"], project, workbench=True)
+        if task:
+            check(get_task(store, db, task)["grant"] == project, "notShared")
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS desktop_drafts(grantID TEXT, task TEXT, revision TEXT, body BLOB, "
+            "PRIMARY KEY(grantID,task))"
+        )
+        key = (project or "", task or "")
+        row = db.execute("SELECT revision,body FROM desktop_drafts WHERE grantID=? AND task=?", key).fetchone()
+        if assign:
+            check(project and not task and (not row or not decode(row["body"])["content"]), "conflict")
+            source = db.execute("SELECT revision,body FROM desktop_drafts WHERE grantID='' AND task=''").fetchone()
+            check(source and source["revision"] == assign, "conflict")
+            db.execute("DELETE FROM desktop_drafts WHERE grantID='' AND task=''")
+            db.execute("INSERT OR REPLACE INTO desktop_drafts VALUES(?,?,?,?)", (*key, uid(), source["body"]))
+            return
+        if change is None:
+            if not row:
+                return dict(revision=None, content="", anchor=0, cursor=0, operationID=uid())
+            return dict(revision=row["revision"], **decode(row["body"]))
+        check(change["revision"] == (row["revision"] if row else None), "conflict")
+        check(len(change["content"].encode()) <= 1048576, "tooLarge")
+        revision = uid()
+        body = {k: change[k] for k in ("content", "anchor", "cursor", "operationID")}
+        db.execute("INSERT OR REPLACE INTO desktop_drafts VALUES(?,?,?,?)", (*key, revision, encode(body)))
+        return dict(revision=revision, **body)
+
+
+def sent(db, grant, task, operation):
+    # Consume only the exact draft sent. Later edits and unrelated slots must survive.
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='desktop_drafts'").fetchone():
+        key = (grant, task)
+        row = db.execute("SELECT body FROM desktop_drafts WHERE grantID=? AND task=?", key).fetchone()
+        if row and decode(row[0])["operationID"] == operation:
+            db.execute("DELETE FROM desktop_drafts WHERE grantID=? AND task=?", key)
+
+
+def guide(store, req):
+    """Native composer only. Bind input to the original task and grant even on retry."""
+    with store.tx() as db:
+        t = get_task(store, db, req["task"])
+        check(t["grant"] == uid(req["projectID"]), "notShared")
+        op = uid(req["operationID"])
+        content = text(req["text"], 16384)
+        fingerprint = digest(encode(["guide", t["grant"], t["id"], t["run"], content]))
+        tables(db)
+        if not replay(db, op, fingerprint):
+            cmd = dict(
+                version=1, operation="steer", operationID=op, conversationID=t["id"], runID=t["run"], text=content
+            )
+            receipt = control(db, t, cmd, op)
+            db.execute("INSERT INTO local_ops VALUES(?,NULL,?,?)", (op, fingerprint, encode(receipt)))
+            sent(db, t["grant"], t["id"], op)
+        return view(t)
+
+
 def resolve(store, a, answer):
     # Native desktop and local CLI only. No corresponding HTTP endpoint.
     with store.tx() as db:
@@ -97,6 +162,8 @@ def resolve(store, a, answer):
             q = t.get("card", {}).get("pendingQuestion")
             check(q and q["requestID"] == uid(a["request"]), "conflict")
             item = q["questions"][0]
+            if not item["allowsFreeText"]:
+                check(any(answer == choice["title"] for choice in item["options"]), "conflict")
             cmd.update(
                 operation="answerQuestion",
                 target=dict(
@@ -140,7 +207,7 @@ def view(t, brief=False):
     return item
 
 
-def state(store, db, native=False, target=None):
+def state(store, db, native=False, target=None, project=None, desktop=False):
     cfg = store.config(db)
     result = dict(platform="linux", device=cfg["name"], projects=[], tasks=[])
     if not cfg.get("model") or not cfg.get("baseUrl"):
@@ -154,6 +221,8 @@ def state(store, db, native=False, target=None):
             except Reject:
                 continue
             result["projects"].append(dict(id=row["grantID"], name=row["name"]))
+            if desktop:
+                result["projects"][-1]["folder"] = row["root"]
         if not result["projects"]:
             result["notice"] = "Authorize a project with device ui-grant / 请在本机用 device ui-grant 授权项目"
         valid = {p["id"] for p in result["projects"]}
@@ -163,8 +232,15 @@ def state(store, db, native=False, target=None):
         ):
             t = decode(row[0])
             if t.get("workbench") and t["grant"] in valid:
-                if native and (not target or target == t["id"]) and "card" in t and t["phase"] == "waiting":
-                    return dict(task=t["id"], run=t["run"], card=t["card"])
+                if native and (not target or target == t["id"]) and (not project or project == t["grant"]):
+                    if "card" in t and t["phase"] == "waiting":
+                        return dict(
+                            task=t["id"],
+                            run=t["run"],
+                            project=t["grant"],
+                            title=view(t, True)["title"],
+                            card=t["card"],
+                        )
                 result["tasks"].append(view(t, True))
     return {} if native else result
 
@@ -204,6 +280,7 @@ def create(store, db, data):
     )
     save(db, t)
     db.execute("INSERT INTO local_ops VALUES(?,NULL,?,?)", (op, fingerprint, encode(dict(task=t["id"]))))
+    sent(db, grant, "", op)
     return t
 
 

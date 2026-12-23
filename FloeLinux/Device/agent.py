@@ -66,7 +66,7 @@ def sandbox_binary():
         return None
 
 
-def schemas(grant):
+def schemas(grant, workbench=False):
     def spec(name, description, *keys):
         return dict(
             name=name,
@@ -80,6 +80,14 @@ def schemas(grant):
         )
 
     tools = [spec("user.question", "Ask for one ordinary free text answer. Never request secrets.", "question")]
+    if workbench:
+        tools[0]["description"] = (
+            "Ask one ordinary question. Omit options for text or provide 2-8 distinct choices. "
+            "Never request secrets or use questions for approval."
+        )
+        tools[0]["parameters"]["properties"]["options"] = dict(
+            type="array", items=dict(type="string"), minItems=2, maxItems=8
+        )
     if grant["files"]:
         tools += [
             spec("files.read", "Read a relative UTF-8 project file", "path"),
@@ -374,13 +382,14 @@ class Worker:
                 t = current(db)
                 ref = dict(runID=rid, conversationID=t["id"])
                 if name == "user.question":
+                    choices = args.get("options", [])
                     q = dict(
                         questionID=uid(),
                         text=text(args["question"], 2048),
                         answerSensitivity="ordinary",
-                        options=[],
+                        options=[dict(id=uid(), title=label) for label in choices],
                         selectionMode="single",
-                        allowsFreeText=True,
+                        allowsFreeText=not choices,
                         waitPolicy="required",
                         status="pending",
                         revision=1,
@@ -440,9 +449,15 @@ class Worker:
 
         def tool(name, args):
             spec = next((x for x in tools if x["name"] == name), None)
-            check(spec and type(args) is dict and set(args) == set(spec["parameters"]["required"]), "notShared")
-            for value in args.values():
-                text(value, 32768)
+            check(spec and type(args) is dict, "notShared")
+            schema = spec["parameters"]
+            check(set(schema["required"]) <= set(args) <= set(schema["properties"]), "notShared")
+            for key, value in args.items():
+                if key == "options":
+                    check(type(value) is list and 2 <= len(value) <= 8)
+                    check(len({text(v, 256).strip() for v in value}) == len(value))
+                else:
+                    text(value, 32768)
             if name == "files.read":
                 data = read_file(grant, args["path"], 65536)
                 observed[args["path"]] = digest(data)
@@ -501,7 +516,7 @@ class Worker:
             return "Created"
 
         try:
-            tools = schemas(grant)
+            tools = schemas(grant, task.get("workbench", False))
             prompt = task["prompt"]
             if task.get("localOnly") and not task.get("workbench"):
                 tools = [item for item in tools if item["name"] in ("files.list", "files.read")]
@@ -512,7 +527,9 @@ class Worker:
                     + "\nCurrent user request:\n"
                     + prompt
                 )
-            poll()
+            # Before start the engine has no active run to receive guidance.
+            with self.store.tx() as db:
+                current(db)
             send(
                 "start",
                 baseUrl=cfg["baseUrl"],
@@ -565,6 +582,8 @@ class Worker:
                             dict(id=call, toolName=name, state="failed" if error else "completed")
                         )
                         save(db, t)
+                    # Drain input queued during a human decision before the next model turn.
+                    poll()
                     send("result", callId=call, text=result, error=error)
                 else:
                     raise Reject("providerFailure")
