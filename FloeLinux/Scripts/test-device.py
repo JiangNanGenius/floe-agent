@@ -170,6 +170,39 @@ class DeviceTests(unittest.TestCase):
             write()
         self.assertEqual(path.read_text(), "草稿")
 
+    def test_whole_file_review_without_previous_text(self):
+        from agent import edit_review
+        from store import digest
+
+        grant = self.editable()
+        path = self.work / "draft"
+        path.write_bytes(b"")
+        args = dict(path=path.name, content="草稿")
+        empty = edit_review(prepare_edit(grant, **args), args)
+        self.assertIn("原文为空", empty["reason"])
+        self.assertIn("6 bytes after", empty["reason"])
+        path.write_text("only in the original")
+        version = prepare_edit(grant, **args)
+        card = edit_review(version, args)
+        self.assertEqual(card.pop("previousText"), path.read_text())
+        self.assertIn("Replace entire file", card["actionTitle"])
+        self.assertIn("执行电脑", card["reason"])
+        self.assertIn("Deny if the preview is incomplete", card["reason"])
+        self.assertLessEqual(len(card["reason"].encode()), 2048)
+        values = decode(payload(card["argumentsJSON"]))
+        self.assertEqual(values["originalSHA256"], digest(path.read_bytes()))
+        self.assertEqual(values["replacementSHA256"], digest(args["content"].encode()))
+        self.assertNotIn(path.read_text(), str(values) + str(card))
+        for bad in ("", "  \n", "\u200b", "文" * 10923):
+            with self.assertRaises(Reject):
+                prepare_edit(grant, path.name, bad)
+            with self.assertRaises(Reject):
+                apply_edit(grant, path.name, bad, version, self.s.root, uid(), uid())
+        with self.assertRaisesRegex(Reject, "tooLarge"):
+            edit_review(version, dict(path=path.name, content="x" * 32768))
+        self.assertEqual(path.read_text(), "only in the original")
+        self.assertFalse(list(self.s.root.glob("*.revision.json")))
+
     def test_edit_link_boundary_and_race(self):
         grant = self.editable()
         path = self.work / "draft"
@@ -469,6 +502,7 @@ class DeviceTests(unittest.TestCase):
                             self.assertEqual(card["path"], "answer.txt")
                             self.assertEqual(card["previousText"], "hello")
                             self.assertEqual(card["text"], "revised")
+                            self.assertIn("替换整份文件", card["reason"])
                             self.assertEqual((self.work / "answer.txt").read_text(), "hello")
                         else:
                             self.assertFalse((self.work / "answer.txt").exists())

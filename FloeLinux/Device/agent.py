@@ -13,7 +13,15 @@ import time
 from functools import lru_cache
 from pathlib import Path
 
-from files import DENY, apply_edit, create_file, prepare_edit, read_file
+from files import (
+    DENY,
+    EDIT_LIMIT,
+    apply_edit,
+    create_file,
+    prepare_edit,
+    read_file,
+    replacement_bytes,
+)
 from store import Reject, check, decode, digest, encode, now, text, uid, verify_root
 from tasks import finish, load, save
 
@@ -92,6 +100,29 @@ def schemas(grant):
                 )
             )
     return tools
+
+
+def edit_review(version, args):
+    # Some v1 approval views show text and reason but omit previousText.
+    old = version.original
+    new = replacement_bytes(args["content"])
+    check(len(old) <= EDIT_LIMIT and len(encode(args)) <= 32768, "tooLarge")
+    before = f"原文 {len(old)} 字节" if old else "原文为空（0 字节）"
+    previous = f"{len(old)} bytes before" if old else "empty original (0 bytes)"
+    return dict(
+        actionTitle="替换整份文件 / Replace entire file",
+        previousText=old.decode(),
+        reason=(
+            f"批准会替换整份文件。{before}，新文 {len(new)} 字节。"
+            "若未显示原文，请在执行电脑上打开下方路径核对。新文显示不全或无法核实时，请拒绝。\n"
+            f"Approval replaces the whole file ({previous}, {len(new)} bytes after). "
+            "If the original is hidden, open the path below on the host. "
+            "Deny if the preview is incomplete or you cannot verify the change."
+        ),
+        argumentsJSON=base64.b64encode(
+            encode(dict(**args, originalSHA256=digest(old), replacementSHA256=digest(new)))
+        ).decode(),
+    )
 
 
 def terminate(proc):
@@ -387,14 +418,7 @@ class Worker:
                     if "path" in args:
                         card["pendingApproval"]["path"] = args["path"]
                     if version is not None:
-                        card["pendingApproval"].update(
-                            actionTitle="修改已有文本文件 / Edit existing text file",
-                            previousText=version.original.decode(),
-                            reason="核对原文与新文后批准本次替换 / Review both versions before replacing",
-                            argumentsJSON=base64.b64encode(
-                                encode(dict(**args, originalSHA256=digest(version.original)))
-                            ).decode(),
-                        )
+                        card["pendingApproval"].update(edit_review(version, args))
                 t.update(card=card, phase="waiting", expires=now() + 240)
                 save(db, t)
             while not self.stop.wait(0.12):

@@ -159,20 +159,27 @@ def edit_target(folder, name):
         os.close(handle)
 
 
-def prepare_edit(grant, path, content):
-    text(path, 1024)
+def replacement_bytes(content):
     check(type(content) is str and len(content.encode()) <= EDIT_LIMIT, "tooLarge")
     check(not any(ord(c) < 32 and c not in "\t\r\n" for c in content))
+    # An empty or invisible proposal must never look like an omitted preview.
+    check(any(c.isprintable() and not c.isspace() for c in content))
+    return content.encode()
+
+
+def prepare_edit(grant, path, content):
+    text(path, 1024)
+    data = replacement_bytes(content)
     with parent(grant, path) as (folder, name), edit_target(folder, name) as handle:
         version = Revision.read(grant, handle)
-    check(content.encode() != version.original, "conflict")
+    check(data != version.original, "conflict")
     return version
 
 
 def apply_edit(grant, path, content, version, state, approval, run):
     """Called under the grant transaction. Never replace a concurrently installed name."""
-    data = content.encode()
-    check(len(data) <= EDIT_LIMIT and data != version.original, "conflict")
+    data = replacement_bytes(content)
+    check(data != version.original, "conflict")
     with parent(grant, path) as (folder, name), edit_target(folder, name) as handle:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         check(Revision.read(grant, handle) == version, "conflict")
