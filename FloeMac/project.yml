@@ -138,6 +138,7 @@ targets:
           - FloeMacBridgeApp.swift
           - BridgeApplicationDelegate.swift
           - BridgeUpdater.swift
+          - BridgeUpdateTransport.swift
       - path: ../FloeMacBridge/Sources/CBridgePTY/pty.c
     settings:
       base:
@@ -169,6 +170,7 @@ targets:
           - FloeMacBridgeApp.swift
           - BridgeApplicationDelegate.swift
           - BridgeUpdater.swift
+          - BridgeUpdateTransport.swift
       - path: ../FloeMacBridge/Sources/CBridgePTY/pty.c
       - path: Sources/FloeMacHost/AppMode.swift
       - path: Sources/FloeMacHost/BridgeComponentController.swift

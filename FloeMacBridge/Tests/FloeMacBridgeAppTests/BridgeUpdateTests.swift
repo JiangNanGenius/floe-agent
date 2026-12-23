@@ -222,11 +222,52 @@ struct BridgeUpdateTests {
     func officialDelegateSelectors() {
         let owner = BridgeUpdateInstallation(activity: BridgeUpdateActivity(), polling: false)
         let delegate = BridgeUpdaterDelegate(installation: owner)
-        for selector in ["updater:shouldPostponeRelaunchForUpdate:untilInvokingBlock:",
+        for selector in ["updater:mayPerformUpdateCheck:error:", "feedURLStringForUpdater:",
+                         "updater:willDownloadUpdate:withRequest:", "userDidCancelDownload:",
+                         "updater:shouldPostponeRelaunchForUpdate:untilInvokingBlock:",
                          "updater:willInstallUpdateOnQuit:immediateInstallationBlock:",
                          "updater:didAbortWithError:", "updater:didFinishUpdateCycleForUpdateCheck:error:"] {
             #expect(delegate.responds(to: NSSelectorFromString(selector)))
         }
+    }
+    @Test("OTA retries transport failures, never splices files and stops at policy errors")
+    func updateTransport() async throws {
+        let key = Curve25519.Signing.PrivateKey()
+        let bytes = Data("signed bytes".utf8)
+        let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        let proof = BridgeUpdateTransfer.Package(length: bytes.count, signature: try key.signature(for: bytes),
+                                                publicKey: key.publicKey.rawRepresentation, digest: digest)
+        let a = try #require(URL(string: "https://a.invalid/update"))
+        let b = try #require(URL(string: "https://b.invalid/update"))
+        let plan = BridgeUpdateTransfer(sources: [a,b], package: proof)
+        for reason in [URLError.timedOut, .cannotFindHost, .dnsLookupFailed, .networkConnectionLost,
+                       .secureConnectionFailed, .serverCertificateUntrusted] {
+            let result = try await plan.load { url, _ in
+                if url == a { throw URLError(reason) }
+                return bytes
+            }
+            #expect(result == bytes)
+        }
+        for reason in [URLError.cancelled, .userAuthenticationRequired, .cannotWriteToFile, .noPermissionsToReadFile] {
+            do {
+                _ = try await plan.load { url, _ in
+                    if url == a { throw URLError(reason) }
+                    return bytes
+                }
+                Issue.record("Unexpected fallback after cancellation or permission failure")
+            } catch let error as URLError { #expect(error.code == reason) }
+        }
+        for invalid in [bytes.prefix(2), Data(repeating: 32, count: bytes.count), bytes + bytes] {
+            let result = try await plan.load { url, _ in url == a ? invalid : bytes }
+            #expect(result == bytes)
+        }
+        let wrong = BridgeUpdateTransfer.Package(length: bytes.count, signature: proof.signature,
+                                                 publicKey: proof.publicKey, digest: String(repeating: "0", count: 64))
+        #expect(throws: BridgeUpdateTransfer.Failure.invalidSignature) { try wrong.verify(bytes) }
+        #expect(throws: BridgeUpdateTransfer.Failure.invalidResponse) {
+            try BridgeUpdateTransfer.validateFeed(Data("<html>error</html>".utf8))
+        }
+        #expect(BridgeUpdateTransfer.feed().sources.allSatisfy { ["api.github.com","raw.githubusercontent.com"].contains($0.host) })
     }
     @Test("Official Kimi manifest permits only matching HTTPS CDN archive paths")
     func kimiManifestValidation() throws {

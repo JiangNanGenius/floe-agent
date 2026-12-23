@@ -201,6 +201,8 @@ final class BridgeAppModel: ObservableObject {
     var smokeStorageSettingsMounted = false
     var smokeSettingsBackFrame: CGRect?
     var smokeDeviceSyncMounted = false
+    var smokeFollowUpFrame: CGRect?
+    weak var smokeFollowUp: MacProjectFollowUpCenter?
     var smokeSettingsWindow: NSWindow? { settingsWindow }
     var smokeAgentSettingsSheet: NSWindow? { macWorkspace?.settingsSheet }
     private(set) var smokeSwitchFrame: CGRect?
@@ -856,7 +858,7 @@ private struct UnifiedMacSettingsView: View {
             MacPermissionsSettingsView(workspace: workspace, bridge: model)
         case .deviceSync:
             if let center = workspace.deviceHistorySync {
-                DeviceHistorySyncSettings(center: center)
+                MacProjectFollowUpEntry(model: model, sync: center, host: workspace.taskSchedules.draftHost)
                     #if FLOE_MAC_HOST_SMOKE
                     .onAppear { model.smokeDeviceSyncMounted = true }
                     .onDisappear { model.smokeDeviceSyncMounted = false }
@@ -1163,6 +1165,21 @@ private struct BridgeUpdateSettingsView: View {
                 Toggle("Automatically download updates", isOn: Binding(
                     get: { updates.automaticallyDownloads }, set: { updates.automaticallyDownloads = $0 }))
             }
+            Picker(Locale.preferredLanguages.first?.hasPrefix("zh") == true ? "更新下载源" : "Download source",
+                   selection: $updates.downloadSource) {
+                ForEach(BridgeUpdateSource.allCases, id: \.self) { source in
+                    Text(verbatim: source.title).tag(source)
+                }
+            }
+            .disabled(!updates.canCheckForUpdates)
+            .accessibilityIdentifier("settings.updates.downloadSource")
+            #if FLOE_UNIFIED_MAC && FLOE_MAC_HOST_SMOKE
+            .background(MacWorkbenchButtonFrameReader { updates.smokeDownloadSourceFrame = $0 })
+            .onDisappear { updates.smokeDownloadSourceFrame = nil }
+            #endif
+            .help(Locale.preferredLanguages.first?.hasPrefix("zh") == true
+                  ? "自动模式会在 GitHub 下载失败时尝试镜像。所有安装包均使用 Floe 公钥验签。"
+                  : "Automatic mode tries mirrors if GitHub fails. Every download is verified with Floe’s public key.")
             CheckForUpdatesButton(updates: updates)
             if updates.installation.waitingForIdle { Text("Updates will install when current work finishes.") }
             if updates.needsRestartAfterFailure {

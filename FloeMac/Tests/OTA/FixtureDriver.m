@@ -21,7 +21,15 @@
     self.event([NSString stringWithFormat:@"error:%@:%ld:%@", error.domain, (long)error.code, error.localizedDescription]);
     acknowledgement();
 }
-- (void)showDownloadInitiatedWithCancellation:(void (^)(void))cancellation { self.event(@"download"); }
+- (void)showDownloadInitiatedWithCancellation:(void (^)(void))cancellation {
+    self.event(@"download");
+    if ([[NSBundle.mainBundle objectForInfoDictionaryKey:@"FixtureScenario"] isEqual:@"cancel"]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            cancellation();
+            self.event(@"cancelled");
+        });
+    }
+}
 - (void)showDownloadDidReceiveExpectedContentLength:(uint64_t)length {}
 - (void)showDownloadDidReceiveDataOfLength:(uint64_t)length {}
 - (void)showDownloadDidStartExtractingUpdate { self.event(@"extract"); }

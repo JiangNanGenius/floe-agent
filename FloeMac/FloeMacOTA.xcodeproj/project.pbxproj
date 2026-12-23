@@ -238,6 +238,7 @@
 		C2C7BCFCEE6A12D312291CDF /* pty.c in Sources */ = {isa = PBXBuildFile; fileRef = 80BABD3A785DA08BD4D1834C /* pty.c */; };
 		C2DB642DFF5A3263F876B00B /* ConversationSearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 710687C3B9EF205E58FB8000 /* ConversationSearchView.swift */; };
 		C331A8F65EF5AC82BA71590D /* BridgeUpdater.swift in Sources */ = {isa = PBXBuildFile; fileRef = C19930A5F7F9638E20E82377 /* BridgeUpdater.swift */; };
+		D0364A5A59C1C8E6EFBA7542 /* BridgeUpdateTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7FEF338D558ADA56304CA83 /* BridgeUpdateTransport.swift */; };
 		C4EE55F328034D5A63F37385 /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = 264957F72C2536761BCCFD6C /* Localizable.strings */; };
 		C5AD6381D7ADCCBC5F273106 /* ToolCallCardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6970ADA9A8A6A23789269EB5 /* ToolCallCardView.swift */; };
 		C60ED466164390CBDF5B54BE /* MacConversationSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0B3CC77B2731DED3B0840D88 /* MacConversationSheets.swift */; };
@@ -533,6 +534,7 @@
 		C04ACF50412075EC04EEBD39 /* MacCanvasBackupProjection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacCanvasBackupProjection.swift; sourceTree = "<group>"; };
 		C15A1CC8A8E58170868C1177 /* HTTPRequestService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HTTPRequestService.swift; sourceTree = "<group>"; };
 		C19930A5F7F9638E20E82377 /* BridgeUpdater.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeUpdater.swift; sourceTree = "<group>"; };
+		E7FEF338D558ADA56304CA83 /* BridgeUpdateTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeUpdateTransport.swift; sourceTree = "<group>"; };
 		C748BFB6525B87F98E0E602A /* MacTaskNaming.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacTaskNaming.swift; sourceTree = "<group>"; };
 		C8DE76D3EBE56F86A1BA84A6 /* BridgePaths.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgePaths.swift; sourceTree = "<group>"; };
 		C9C139D54AF547D253D5AD26 /* MacTaskVideoSmoke.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacTaskVideoSmoke.swift; sourceTree = "<group>"; };
@@ -1105,6 +1107,7 @@
 				DB1D86F60F44E86D9CAC37E1 /* BridgeStoreLock.swift */,
 				A648F3F1CF8B3B738DE0A119 /* BridgeUpdateActivity.swift */,
 				C19930A5F7F9638E20E82377 /* BridgeUpdater.swift */,
+				E7FEF338D558ADA56304CA83 /* BridgeUpdateTransport.swift */,
 				477E645468BE1A34C11B253B /* FloeMacBridgeApp.swift */,
 				83E557412F47D20E66D74589 /* PairedDraftHost.swift */,
 			);
@@ -1561,6 +1564,7 @@
 				3143F24C06E3562DCFFB1247 /* BridgeStoreLock.swift in Sources */,
 				89DAD5B00A08113E7E91DC5E /* BridgeUpdateActivity.swift in Sources */,
 				C331A8F65EF5AC82BA71590D /* BridgeUpdater.swift in Sources */,
+				D0364A5A59C1C8E6EFBA7542 /* BridgeUpdateTransport.swift in Sources */,
 				1ADC46A63C0944D23362F563 /* BrowserDownloadService.swift in Sources */,
 				FDB6F1E18CA5B5ACFCE894DB /* BrowserStagedExportContract.swift in Sources */,
 				31B7E4907AA2BF2F701C4D1F /* BrowserTaskControlContract.swift in Sources */,

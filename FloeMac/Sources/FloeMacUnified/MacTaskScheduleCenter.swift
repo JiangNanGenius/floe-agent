@@ -19,6 +19,7 @@ final class MacTaskScheduleCenter: ObservableObject {
     @Published private(set) var running = Set<UUID>()
     @Published private(set) var errorMessage: String?
     private weak var workspace: HostAgentWorkspace?
+    var draftHost: PairedDraftHost?
     private var store: SQLiteTaskScheduleStore?
     private var poll: Task<Void, Never>?
     private var wake: AnyCancellable?

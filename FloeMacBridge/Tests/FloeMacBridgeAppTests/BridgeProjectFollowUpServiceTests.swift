@@ -91,6 +91,17 @@ struct BridgeProjectFollowUpServiceTests {
 
         let first = try BridgeProjectFollowUp.parseTask(try await rpc("followup.submit", payload, client: clientA, service: service))
         #expect(first.state == .pendingConfirmation)
+        let (preview, _) = try await service.localFollowUpPreview(
+            clientID: BridgeWire.digest(clientA.publicKey.rawRepresentation), taskID: taskID)
+        #expect(preview.requiresConfirmation && preview.confirmedAt == nil)
+        for extra in [false, true] {
+            var input = ["taskID": BridgeValue.string(taskID)]
+            if extra { input["preview"] = .bool(true) }
+            let request = input
+            await #expect(throws: BridgeFailure.self) {
+                _ = try await rpc("followup.receipt", request, client: clientA, service: service)
+            }
+        }
         #expect(first.ownerClientID == BridgeWire.digest(clientA.publicKey.rawRepresentation))
 
         // Same request ID is rejected by the wire replay ledger.
@@ -153,6 +164,9 @@ struct BridgeProjectFollowUpServiceTests {
         _ = try await rpc("followup.submit", secondPayload, client: clientA, service: service)
         let cancelled = try BridgeProjectFollowUp.parseTask(try await rpc("followup.cancel", ["taskID": .string(secondID)], client: clientA, service: service))
         #expect(cancelled.state == .cancelled)
+        await #expect(throws: BridgeFailure.self) {
+            _ = try await rpc("followup.receipt", ["taskID": .string(secondID)], client: clientA, service: service)
+        }
         await #expect(throws: BridgeFailure.self) {
             _ = try await rpc("followup.confirm", ["taskID": .string(secondID)], client: clientA, service: service)
         }
@@ -274,7 +288,7 @@ struct BridgeProjectFollowUpServiceTests {
         let recovered = await restarted.projectFollowUpOverview().first { $0.clientID == BridgeWire.digest(clientA.publicKey.rawRepresentation) }
         let repaired = try #require(recovered?.tasks.first { $0.id == crashID })
         #expect(repaired.state == .pendingConfirmation)
-        let repairedReceipt = try await restarted.followUpReceipt(clientID: BridgeWire.digest(clientA.publicKey.rawRepresentation), taskID: crashID)
+        let repairedReceipt = try await restarted.localFollowUpPreview(clientID: BridgeWire.digest(clientA.publicKey.rawRepresentation), taskID: crashID)
         #expect(repairedReceipt.0.taskID == crashID)
         let allDrafts = try FileManager.default.contentsOfDirectory(atPath: draftsDir.appendingPathComponent("drafts").path)
         #expect(allDrafts.filter { $0 == "\(crashID).md" }.count == 1)

@@ -250,6 +250,7 @@ final class UnifiedMacWorkspace: NSObject, NSWindowDelegate, ObservableObject {
                         await workspace?.refreshReceivedDeviceHistory(id)
                     }
                 )
+                workspace.taskSchedules.installPairedDrafts(sync, testSupport: testSupport)
                 workspace.deviceHistorySync = sync
             }
             if let directory, let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {

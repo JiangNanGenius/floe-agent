@@ -21,6 +21,7 @@ final class FixtureApp: NSObject, NSApplicationDelegate {
     private var updaterDelegate: BridgeUpdaterDelegate?
     private var updater: SPUUpdater?
     private var lease: BridgeUpdateActivity.Lease?
+    private var retried = false
     private var settling = false
     private var passedAdmissionTest = false
 
@@ -47,6 +48,7 @@ final class FixtureApp: NSObject, NSApplicationDelegate {
         installation.stateChanged = { [weak self] in self?.installationStateChanged() }
         let delegate = BridgeUpdaterDelegate(installation: installation)
         updaterDelegate = delegate
+        let scenario = Bundle.main.object(forInfoDictionaryKey: "FixtureScenario") as? String
         driver.event = { [weak self] event in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -55,10 +57,18 @@ final class FixtureApp: NSObject, NSApplicationDelegate {
                    let admitted = try? self.activity.begin(.request) {
                     self.activity.finish(admitted)
                     self.record("work-still-admitted")
+                    if scenario == "retry", !self.retried {
+                        self.retried = true
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(700))
+                            self.record("retry")
+                            self.updater?.checkForUpdates()
+                        }
+                    }
                 }
             }
         }
-        let updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: driver, delegate: delegate)
+        let updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: driver, delegate: scenario == "wrong-signature" ? nil : delegate)
         self.updater = updater
         do {
             try updater.start()

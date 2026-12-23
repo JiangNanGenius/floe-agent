@@ -119,6 +119,11 @@ final class UnifiedMacSmoke {
     }
 
     func exercise(model: BridgeAppModel) async {
+        if CommandLine.arguments.contains("--android-quote-lab-only") {
+            guard let endpoint = projectTaskFixtureEndpoint else { finish(["ready": false]); return }
+            await runQuoteLab(model, endpoint: endpoint)
+            return
+        }
         if CommandLine.arguments.contains("--project-versions-only") {
             do { finish(try MacRecoverySmoke.run(in: root)) }
             catch { finish(["error": String(describing: error)]) }
@@ -285,6 +290,10 @@ final class UnifiedMacSmoke {
         }
         if CommandLine.arguments.contains("--paired-workspace-files-only") {
             await exercisePairedWorkspaceFiles(model)
+            return
+        }
+        if CommandLine.arguments.contains("--paired-quote-drafts-only") {
+            await exerciseQuoteDrafts(model)
             return
         }
         if CommandLine.arguments.contains("--paired-device-sync-v2-only") {
@@ -481,6 +490,7 @@ final class UnifiedMacSmoke {
                     heights[label + "SheetWidth"] = body.bounds.width
                     if label == "wide" {
                         checks["wideUpdateSettings"] = model.updates.smokeAutomaticChecksFrame?.isEmpty == false
+                        checks["wideDownloadSource"] = model.updates.smokeDownloadSourceFrame?.isEmpty == false
                     }
                     let row = model.smokeSettingsFrames[.permissions]
                     heights[label + "SettingsRow"] = row?.height ?? 0
@@ -499,6 +509,7 @@ final class UnifiedMacSmoke {
                             try? await Task.sleep(for: .milliseconds(40))
                         }
                         checks["narrowUpdateSettings"] = model.updates.smokeAutomaticChecksFrame?.isEmpty == false
+                        checks["narrowDownloadSource"] = model.updates.smokeDownloadSourceFrame?.isEmpty == false
                         capture(body, extension: "narrow-general-settings.png")
                     }
                 } else { checks[label + "Settings"] = false }
@@ -2771,6 +2782,230 @@ final class UnifiedMacSmoke {
         await center.pair(remote, named: "Remote fixture")
         await peer.pair(local, named: "Native Mac fixture")
         return (local, remote)
+    }
+
+    /// Interactive debug endpoint. No code, credentials or message contents
+    /// leave the UI. Only fixed fixture names are accepted by the launcher.
+    private func runQuoteLab(_ model: BridgeAppModel, endpoint: URL) async {
+        guard let agent = await readyFixtureWorkbench(model), let sync = agent.deviceHistorySync,
+              sync.canHostProjectDrafts, !sync.enabled, sync.peers.isEmpty,
+              await agent.setApprovalMode(.ask, asDefault: true) else { finish(["ready": false]); return }
+        let folder = root.appendingPathComponent("Quote Lab", isDirectory: true)
+        guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)) != nil,
+              let project = await agent.addWorkspace(name: "Quote Lab", rootURL: folder, selectForNewTask: false) else {
+            finish(["ready": false]); return
+        }
+        agent.verifyAgentAnswers = false
+        await sync.activate()
+        await sync.setEnabled(true)
+        guard sync.pairingCode != nil, await exerciseSettingsPage(.deviceSync, model: model) else {
+            finish(["ready": false]); return
+        }
+        let command = report.deletingLastPathComponent().appendingPathComponent("scenario")
+        let deadline = ContinuousClock.now + .seconds(3600)
+        // Optional local handoff for a second, isolated simulator. Never use the
+        // pasteboard or a file for either ticket. Only the test operator can
+        // request each step; pairing alone enables neither capability.
+        func pipe(_ leaf: String, _ flags: Int32) -> Int32? {
+            guard let path = ProcessInfo.processInfo.environment["FLOE_LAB_PIPES"] else { return nil }
+            let dir = Darwin.open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard dir >= 0 else { return nil }
+            defer { Darwin.close(dir) }
+            var info = stat()
+            guard fstat(dir, &info) == 0, info.st_uid == geteuid(), info.st_mode & 0o777 == 0o700,
+                  fstatat(dir, leaf, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT == S_IFIFO,
+                  info.st_uid == geteuid(), info.st_mode & 0o777 == 0o600 else { return nil }
+            let fd = openat(dir, leaf, flags | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+            guard fd >= 0 else { return nil }
+            var verified = stat()
+            guard fstat(fd, &verified) == 0, verified.st_dev == info.st_dev, verified.st_ino == info.st_ino else {
+                Darwin.close(fd); return nil
+            }
+            return fd
+        }
+        var input = pipe("to-mac", O_RDWR)
+        defer { if let input { Darwin.close(input) } }
+        var ticketBytes = Data()
+        var received = false
+        var sent = false
+        var previous = ""
+        while !Task.isCancelled && ContinuousClock.now < deadline {
+            if let data = try? Data(contentsOf: command), data.count <= 32 {
+                try? FileManager.default.removeItem(at: command)
+                let name = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                if name == "quit" { break }
+                if name == "relay", sync.peers.isEmpty { await sync.setPublicRelay(true) }
+                if name == "send", !sent, let code = sync.pairingCode,
+                   let out = pipe("from-mac", O_WRONLY) {
+                    defer { Darwin.close(out) }
+                    let bytes = Data((code + "\n").utf8)
+                    if fcntl(out, F_SETNOSIGPIPE, 1) != -1 && bytes.count <= fpathconf(out, _PC_PIPE_BUF) {
+                        sent = bytes.withUnsafeBytes { Darwin.write(out, $0.baseAddress, $0.count) == $0.count }
+                    }
+                }
+                if name == "pair", sync.peers.isEmpty, received,
+                   let ticket = try? DeviceHistoryPairingTicket(code: String(decoding: ticketBytes, as: UTF8.self)) {
+                    ticketBytes = Data()
+                    await sync.pair(ticket, named: "Android 146 Lab")
+                }
+                if sync.peers.count == 1, let peer = sync.peers.first, peer.name == "Android 146 Lab" {
+                    if ["grant", "revoke"].contains(name) { await sync.setDraftAccess(for: peer.id, enabled: name == "grant") }
+                    if ["trust", "untrust"].contains(name) { await sync.setRemoteControl(peer.id, enabled: name == "trust") }
+                }
+                if ["question", "approval", "stream"].contains(name), !agent.isSending {
+                    await agent.select(nil)
+                    let started = agent.startNamedAgentFixture("Quote Lab · " + name,
+                        modelID: "quote-lab-" + name, endpoint: endpoint, projectID: project.id)
+                    previous = started ? name : "failed"
+                }
+            }
+            if let fd = input {
+                var buffer = [UInt8](repeating: 0, count: 4096)
+                let count = Darwin.read(fd, &buffer, buffer.count)
+                if count > 0 {
+                    ticketBytes.append(contentsOf: buffer.prefix(count))
+                    if ticketBytes.count > 16384 || ticketBytes.contains(10) {
+                        Darwin.close(fd); input = nil
+                        if ticketBytes.count <= 16384, ticketBytes.last == 10 {
+                            ticketBytes.removeLast(); received = true
+                        } else { ticketBytes = Data() }
+                    }
+                }
+            }
+            let status: [String: Any] = ["ready": true, "scenario": previous, "sent": sent, "received": received,
+                "peers": sync.peers.count, "grants": sync.activeDraftGrants.count,
+                "trusted": sync.peers.filter(\.trustsRemoteControl).count,
+                "approval": agent.pendingApproval != nil, "question": agent.pendingQuestion != nil,
+                "canSteer": agent.canSteer, "running": agent.isSending,
+                "fileWritten": FileManager.default.fileExists(atPath: folder.appendingPathComponent("lab-choice.txt").path)]
+            if let encoded = try? JSONSerialization.data(withJSONObject: status, options: .sortedKeys),
+               (try? Data(contentsOf: report)) != encoded {
+                try? encoded.write(to: report, options: .atomic)
+            }
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        if agent.isSending { agent.stop() }
+        await sync.setEnabled(false)
+        finish(["closed": true])
+    }
+
+    private func exerciseQuoteDrafts(_ model: BridgeAppModel) async {
+        guard let agent = await readyFixtureWorkbench(model), let sync = agent.deviceHistorySync,
+              let host = agent.taskSchedules.draftHost, sync.canHostProjectDrafts, !sync.enabled else {
+            finish(["ready": false]); return
+        }
+        var checks: [String: Bool] = [:]
+        var phase = "pair"
+        var peer: DeviceHistorySyncCenter?
+        do {
+            let database = try DatabaseManager.inMemory()
+            try await database.migrate()
+            let remote = deviceHistoryFixturePeer(store: SQLiteConversationStore(database: database))
+            peer = remote
+            let (mac, other) = try await pairDeviceHistoryFixtures(sync, remote)
+            let project = UUID().uuidString, task = UUID().uuidString, ruleID = UUID().uuidString
+            func send(_ action: String, _ input: [String: BridgeValue] = [:],
+                      scope: String? = nil) async throws -> [String: BridgeValue] {
+                let data = try BridgeWire.encode(["version": BridgeValue.integer(1), "projectID": .string(scope ?? project),
+                    "action": .string(action), "input": .object(input)])
+                let result = try await remote.requestProjectDraft(from: mac.id, payload: data)
+                return try BridgeWire.decode([String: BridgeValue].self, from: result)
+            }
+            checks["defaultDenied"] = (try? await send("support")) == nil
+            await sync.setDraftAccess(for: other.id, enabled: true)
+            guard let grant = sync.activeDraftGrants.first else { throw DeviceHistorySyncError.notShared }
+            checks["independent"] = sync.peers.first?.trustsRemoteControl == false
+                && sync.peers.first?.sharedConversations.isEmpty == true
+            phase = "submit"
+            let notes = Data("# Brief\n- Design 2 days x 100 CNY\n".utf8)
+            let payload = try BridgeProjectFollowUp.submitRequest(taskID: task, projectID: project, workspaceID: project,
+                sourcePath: "notes/project.md", notes: notes, title: "Design quote", requireConfirmation: true)
+            _ = try await send("followup.submit", payload)
+            _ = try await send("followup.submit", payload)
+            let key: [String: BridgeValue] = ["taskID": .string(task)]
+            checks["projectFence"] = (try? await send("followup.confirm", key, scope: UUID().uuidString)) == nil
+            phase = "rule"
+            let save = BridgeProjectFollowUp.ruleSaveRequest(ruleID: ruleID, version: 1, projectID: project,
+                workspaceID: project, ownerLabel: "Test", watchPath: "notes", intervalSeconds: 60,
+                expiresAt: Date().addingTimeInterval(3600))
+            _ = try await send("followup.rule.save", save)
+            phase = "open"
+            checks["settings"] = await exerciseSettingsPage(.deviceSync, model: model)
+            for _ in 0..<40 where model.smokeFollowUpFrame == nil { try await Task.sleep(for: .milliseconds(50)) }
+            checks["open"] = clickFixtureButton(in: model.smokeAgentSettingsSheet,
+                ids: ["mac.followup.open"], frame: model.smokeFollowUpFrame)
+            for _ in 0..<65 where model.smokeFollowUp?.overviews.first(where: { $0.clientID.hasPrefix("paired/") }) == nil {
+                try await Task.sleep(for: .milliseconds(60))
+            }
+            guard let center = model.smokeFollowUp,
+                  let row = center.overviews.first(where: { $0.clientID.hasPrefix("paired/") }),
+                  let rule = row.rules.first else { throw DeviceHistorySyncError.unavailable }
+            checks["listedOnce"] = row.tasks.count == 1 && row.tasks.first?.id == task && row.tasks.first?.requiresConfirmation == true
+            if let view = model.smokeAgentSettingsSheet?.attachedSheet?.contentView {
+                capture(view, extension: "followup.png")
+            }
+            phase = "pause"
+            await center.setPaused(clientID: row.clientID, rule: rule, paused: true)
+            let paused = try await send("followup.rule.list")
+            checks["pause"] = paused["rules"]?.array?.first?.object?["isPaused"]?.bool == true
+            let folder = try await host.workspace(for: grant).appendingPathComponent(project + "/notes")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try notes.write(to: folder.appendingPathComponent("fresh.md"))
+            await host.poll(active: [grant], now: Date().addingTimeInterval(40))
+            let held = try await send("followup.query")
+            checks["pausedScan"] = held["tasks"]?.array?.count == 1
+            guard let current = center.overviews.first(where: { $0.clientID == row.clientID })?.rules.first else {
+                throw DeviceHistorySyncError.unavailable
+            }
+            await center.setPaused(clientID: row.clientID, rule: current, paused: false)
+            await host.poll(active: [grant], now: Date().addingTimeInterval(100))
+            let scan = try await send("followup.query")
+            checks["proactive"] = scan["tasks"]?.array?.count == 2
+            phase = "receipt restrictions"
+            guard let proactive = try scan["tasks"]?.array?.compactMap({ row -> BridgeProjectFollowUp.QuoteDraftTask? in
+                guard let fields = row.object else { return nil }
+                return try BridgeProjectFollowUp.parseTask(fields)
+            }).first(where: { $0.source.isProactive }) else { throw DeviceHistorySyncError.unavailable }
+            let pendingKey: [String: BridgeValue] = ["taskID": .string(proactive.id)]
+            checks["pendingBlocked"] = (try? await send("followup.receipt", pendingKey)) == nil
+            checks["manualPendingBlocked"] = (try? await send("followup.receipt", key)) == nil
+            checks["noRemotePreview"] = (try? await send("followup.preview", pendingKey)) == nil
+            await center.openReceipt(clientID: row.clientID, taskID: proactive.id)
+            checks["pendingLocalPreview"] = center.showingReceipt && center.receipt?.requiresConfirmation == true
+                && center.receipt?.confirmedAt == nil && center.receiptMarkdown.contains("Design")
+            center.showingReceipt = false
+            _ = try await send("followup.confirm", pendingKey)
+            let (verified, body) = try BridgeProjectFollowUp.parseReceipt(try await send("followup.receipt", pendingKey))
+            checks["remoteConfirmed"] = verified.confirmedAt != nil && !verified.requiresConfirmation
+                && verified.draftSHA256 == BridgeWire.digest(Data(body.utf8))
+            phase = "confirm"
+            await center.confirm(clientID: row.clientID, taskID: task)
+            let (receipt, text) = try BridgeProjectFollowUp.parseReceipt(try await send("followup.receipt", key))
+            checks["retrieved"] = receipt.confirmedAt != nil && !receipt.requiresConfirmation && text.contains("Design")
+                && receipt.draftSHA256 == BridgeWire.digest(Data(text.utf8))
+            await center.revoke(clientID: row.clientID, rule: current)
+            let rules = try await send("followup.rule.list")
+            checks["revokeRule"] = rules["rules"]?.array?.first?.object?["isRevoked"]?.bool == true
+            await center.openReceipt(clientID: row.clientID, taskID: task)
+            checks["preview"] = center.showingReceipt && center.receiptMarkdown == text
+            phase = "revoke"
+            await sync.setDraftAccess(for: other.id, enabled: false)
+            checks["denied"] = (try? await send("followup.receipt", key)) == nil
+            await sync.setDraftAccess(for: other.id, enabled: true)
+            await center.refresh()
+            checks["rotated"] = !sync.activeDraftGrants.contains(grant) && !center.overviews.contains { $0.clientID == row.clientID }
+                && !center.showingReceipt && center.receiptMarkdown.isEmpty
+            checks["newGrantEmpty"] = (try? await send("followup.query"))?["tasks"]?.array?.isEmpty == true
+            await center.openReceipt(clientID: row.clientID, taskID: task)
+            checks["staleRowRejected"] = !center.showingReceipt && center.errorMessage != nil
+            await sync.setEnabled(false)
+            await remote.setEnabled(false)
+            finish(checks)
+        } catch {
+            await sync.setEnabled(false)
+            await peer?.setEnabled(false)
+            finish(["checks": checks, "phase": phase, "failure": String(describing: error)])
+        }
     }
 
     private func exercisePairedDeviceSyncV2(_ model: BridgeAppModel) async {

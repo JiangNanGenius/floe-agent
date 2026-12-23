@@ -66,8 +66,8 @@ struct BridgeProjectFollowUpEngine {
         if let existing = loaded[clientID] { return existing }
         let root = try stateRoot(clientID)
         var state = ClientState()
-        let rulesURL = root.appendingPathComponent("rules.json")
-        let tasksURL = root.appendingPathComponent("tasks.json")
+        let rulesURL = try BridgePaths.safe("rules.json", under: root)
+        let tasksURL = try BridgePaths.safe("tasks.json", under: root)
         if FileManager.default.fileExists(atPath: rulesURL.path) {
             do {
                 state.rules = try BridgeWire.decode([String: BridgeProjectFollowUp.FollowUpRule].self, from: Data(contentsOf: rulesURL))
@@ -84,6 +84,29 @@ struct BridgeProjectFollowUpEngine {
         }
         loaded[clientID] = state
         return state
+    }
+
+    /// Read the existing journals after a restart. Client IDs are one-way
+    /// hashes; bind them back to the authenticated peer and project before
+    /// exposing any contents to the local review sheet.
+    mutating func pairedProjects(peer: String) throws -> [PairedDraftHost.Project] {
+        let base = try BridgePaths.safe("State/ProjectFollowUp", under: paths.root)
+        guard FileManager.default.fileExists(atPath: base.path) else { return [] }
+        var projects: [PairedDraftHost.Project] = []
+        for client in try FileManager.default.contentsOfDirectory(atPath: base.path).sorted()
+            where client.utf8.count == 64 && BridgeWire.validID(client) {
+            let state = try load(client)
+            let rules = state.rules.values.sorted { $0.id < $1.id }
+            let tasks = state.tasks.values.map(\.task).sorted { $0.createdAt > $1.createdAt }
+            guard let project = rules.first?.projectID ?? tasks.first?.projectID,
+                  UUID(uuidString: project)?.uuidString == project,
+                  client == PairedDraftHost.clientID(peer: peer, project: project) else { continue }
+            guard rules.allSatisfy({ $0.ownerClientID == client && $0.projectID == project && $0.workspaceID == project }),
+                  tasks.allSatisfy({ $0.ownerClientID == client && $0.projectID == project && $0.workspaceID == project })
+            else { throw BridgeFailure.invalidResponse }
+            projects.append(.init(id: project, rules: rules, tasks: tasks))
+        }
+        return projects
     }
 
     private func persistRules(_ clientID: String, _ rules: [String: BridgeProjectFollowUp.FollowUpRule]) throws {
@@ -184,14 +207,13 @@ struct BridgeProjectFollowUpEngine {
             throw BridgeFailure.remote("This follow-up task can no longer be confirmed.")
         }
         let root = try workspaceRoot(stored.task.workspaceID, create: false)
-        let receiptURL = try BridgePaths.safe(BridgeProjectFollowUp.receiptPath(taskID: taskID), under: root)
-        let receiptData = try readRegularFile(receiptURL, limit: 256 * 1_024)
-        var receipt = try BridgeWire.decode(BridgeProjectFollowUp.QuoteDraftReceipt.self, from: receiptData)
-        guard receipt.taskID == taskID, receipt.ownerClientID == clientID else { throw BridgeFailure.invalidResponse }
+        // Check the same bytes whose digest authorizes the subsequent replacement.
+        let checked = try verifiedDraft(clientID: clientID, taskID: taskID, localReview: true)
+        var receipt = checked.receipt
         receipt.requiresConfirmation = false
         receipt.confirmedAt = now
         try commitOrVerify(BridgeWire.encode(receipt), relativePath: BridgeProjectFollowUp.receiptPath(taskID: taskID),
-                           under: root, expectedExistingSHA256: BridgeWire.digest(receiptData))
+                           under: root, expectedExistingSHA256: checked.receiptDigest)
         stored.task.state = .completed
         stored.task.confirmedAt = now
         stored.task.updatedAt = now
@@ -245,7 +267,20 @@ struct BridgeProjectFollowUpEngine {
         return ["tasks": .array(tasks.map { .object(BridgeProjectFollowUp.taskPayload($0)) })]
     }
 
+    // Both legacy RPC and paired Device Link export only final receipts. No
+    // wire parameter, including a caller-provided preview flag, relaxes this.
     mutating func receipt(clientID: String, taskID: String) throws -> [String: BridgeValue] {
+        let checked = try verifiedDraft(clientID: clientID, taskID: taskID, localReview: false)
+        return BridgeProjectFollowUp.receiptPayload(checked.receipt, markdown: checked.markdown)
+    }
+
+    mutating func localPreview(clientID: String, taskID: String) throws -> (BridgeProjectFollowUp.QuoteDraftReceipt, String) {
+        let checked = try verifiedDraft(clientID: clientID, taskID: taskID, localReview: true)
+        return (checked.receipt, checked.markdown)
+    }
+
+    private mutating func verifiedDraft(clientID: String, taskID: String, localReview: Bool) throws
+        -> (receipt: BridgeProjectFollowUp.QuoteDraftReceipt, markdown: String, receiptDigest: String) {
         guard UUID(uuidString: taskID) != nil else { throw BridgeFailure.unsafePath }
         let state = try load(clientID)
         guard let stored = state.tasks[taskID], stored.task.ownerClientID == clientID,
@@ -253,6 +288,12 @@ struct BridgeProjectFollowUpEngine {
               let receiptPath = stored.task.receiptRelativePath,
               let expectedDigest = stored.task.draftSHA256 else {
             throw BridgeFailure.remote("No draft receipt is available for this task.")
+        }
+        let pendingReview = localReview && stored.task.state == .pendingConfirmation
+        guard pendingReview || (stored.task.state == .completed && stored.task.confirmedAt != nil),
+              draftPath == BridgeProjectFollowUp.draftPath(taskID: taskID),
+              receiptPath == BridgeProjectFollowUp.receiptPath(taskID: taskID) else {
+            throw BridgeFailure.remote("This quote is not ready for collection.")
         }
         let root = try workspaceRoot(stored.task.workspaceID, create: false)
         let draftURL = try BridgePaths.safe(draftPath, under: root)
@@ -264,11 +305,17 @@ struct BridgeProjectFollowUpEngine {
         }
         let receipt = try BridgeWire.decode(BridgeProjectFollowUp.QuoteDraftReceipt.self, from: receiptBytes)
         guard receipt.taskID == taskID, receipt.ownerClientID == clientID,
+              receipt.workspaceID == stored.task.workspaceID, receipt.projectID == stored.task.projectID,
+              receipt.sourceSHA256 == stored.task.sourceSHA256, receipt.draftRelativePath == draftPath,
               receipt.draftSHA256 == expectedDigest,
               receipt.sentExternally == false, receipt.executedCommand == false else {
             throw BridgeFailure.invalidResponse
         }
-        return BridgeProjectFollowUp.receiptPayload(receipt, markdown: String(decoding: draftBytes, as: UTF8.self))
+        if !pendingReview {
+            guard !receipt.requiresConfirmation, let confirmation = receipt.confirmedAt,
+                  confirmation == stored.task.confirmedAt else { throw BridgeFailure.invalidResponse }
+        }
+        return (receipt, String(decoding: draftBytes, as: UTF8.self), BridgeWire.digest(receiptBytes))
     }
 
     // MARK: - Proactive follow-up rules
