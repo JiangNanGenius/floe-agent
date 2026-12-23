@@ -1,0 +1,4 @@
+{
+  "en-US": "Enable Proactive assistant in Settings. Tap the avatar in the assistant chat, save a preference, pause memory and reopen the app. Check that the preference and pause state are retained. Resume memory and forget the preference. If you have a compatible paired computer, grant project and file access to a test folder containing a UTF-8 CSV quote. Try a single check or a check every 24 hours. Reopen the draft, pause, resume and stop the follow-up. Check that revoking access on the computer clears the draft from view. Try offline help.",
+  "zh-Hans": "在设置中开启主动助理，点助理对话右上角头像，保存一条偏好并暂停记忆。重开应用，检查偏好和暂停状态是否保留，再恢复记忆并忘记该条偏好。如有支持跟进的配对电脑，请在电脑上授权测试项目和文件，放入一份 UTF-8 CSV 报价单。尝试仅检查一次或每 24 小时检查，重新打开草稿，再暂停、恢复和停止跟进。撤销电脑端授权后，检查草稿是否从界面清除。也请试用离线帮助。"
+}
