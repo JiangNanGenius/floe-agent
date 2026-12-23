@@ -1,0 +1,4 @@
+{
+  "en-US": "Turn on Proactive Assistant (Beta) in Settings and open Assistant in the sidebar. Ask it to follow a Markdown file in a local project. After confirming, add a checklist item, then ask Floe to continue and open the saved file. Reopen the app and check that the conversation is still there. In Skill Hub, try refreshing the catalog and browsing offline.",
+  "zh-Hans": "在设置中开启主动助理 Beta，从侧栏进入「助理」。让它跟进本地项目中的一份 Markdown 文件，确认后在文件里新增待办。收到提醒后回复「继续做」，打开保存的成果，再重开 App 查看原对话。也请试试在 Skill Hub 刷新插件目录和离线浏览。"
+}
