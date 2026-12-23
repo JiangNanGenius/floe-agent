@@ -106,7 +106,8 @@ internal sealed partial class Workbench : Window
         KeyDown += Shortcuts;
         AddHandler(KeyDownEvent, (_,e) =>
         {
-            if (inSpace && e.Key == Key.Tab && e.KeyModifiers==KeyModifiers.Control) Shortcuts(this,e);
+            if (e.Key == Key.F || inSpace && e.Key == Key.Tab && e.KeyModifiers==KeyModifiers.Control)
+                Shortcuts(this,e);
         }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         Title = "Floe Agent"; Width = 1180; Height = 800; MinWidth = 740; MinHeight = 600;
         Icon = new WindowIcon(AssetLoader.Open(new Uri("avares://FloeAgent/Floe.ico")));
@@ -235,7 +236,7 @@ internal sealed partial class Workbench : Window
         delegationView = null;
         subagents = Place(top, ButtonOf(T("子代理", "Subagents"), ShowDelegations), 2);
         subagents.Foreground = Accent;
-        findText = Place(top, IconAction("search", T("会话内查找", "Find in conversation") + "  Ctrl+Shift+F", FindInConversation),3);
+        findText = Place(top, IconAction("search", T("会话内查找", "Find in conversation") + "  Ctrl+F", FindInConversation),3);
         Button enter = null!;
         enter = IconAction("chat", T("临时聊天", "Temporary chat"), () =>
             enter == temporaryEntry && selected == null && !OnPage && !TemporaryChatActive &&
@@ -245,7 +246,7 @@ internal sealed partial class Workbench : Window
         temporaryEntry = Place(top, enter, 3);
         Place(top, IconAction("folder", T("项目文件", "Project files"), () => BrowseWorkspace(project)), 4);
         more = Place(top, Menu(IconAction("more", T("更多操作", "More actions"), () => Task.CompletedTask),
-            Item(T("会话内查找", "Find in conversation") + "  Ctrl+Shift+F", FindInConversation),
+            Item(T("会话内查找", "Find in conversation") + "  Ctrl+F", FindInConversation),
             Item(T("移动草稿", "Move draft"), MoveComposerDraft),
             Item(T("浏览网页", "Browse web"), OpenTaskBrowser),
             Item(T("定时任务", "Schedules"), ScheduleDialog),

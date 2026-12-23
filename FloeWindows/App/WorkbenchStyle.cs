@@ -163,7 +163,6 @@ internal sealed partial class Workbench
     private void FindTask()
     {
         SetSidebar(false);
-        if (inCenter) { centerQuery.Focus(); centerQuery.SelectAll(); return; }
         search.IsVisible = true;
         search.Focus();
         search.SelectAll();
@@ -172,14 +171,30 @@ internal sealed partial class Workbench
     private void Shortcuts(object? sender, KeyEventArgs e)
     {
         if (e.Handled || closing || Exiting || OwnedWindows.Count != 0) return;
+        if (e.Key == Key.F && (e.KeyModifiers == KeyModifiers.Control ||
+            e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Shift)))
+        {
+            e.Handled = true;
+            if (textFlow?.BlocksFind == true ||
+                FocusManager?.GetFocusedElement() is TextBox active && TextFlowView.Composing(active)) return;
+            if (e.KeyModifiers.HasFlag(KeyModifiers.Shift)) { FindTask(); return; }
+            if (TemporaryChatActive) return;
+            if (inCenter) { centerQuery.Focus(); centerQuery.SelectAll(); return; }
+            if (!OnPage && selected != null && conversation.IsEffectivelyVisible && textFlow != null)
+            { textFlow.Find(); return; }
+            if ((inCreative || inSpace && spaceTools) &&
+                detail.GetVisualDescendants().OfType<TextBox>().FirstOrDefault(t => t.IsEffectivelyVisible &&
+                    AutomationProperties.GetAutomationId(t) is "tools.search" or "creative.search") is { } field)
+            { field.Focus(); field.SelectAll(); return; }
+            FindTask();
+            return;
+        }
         if (inCreative || inSpace && spaceTools)
         {
             var query = detail.GetVisualDescendants().OfType<TextBox>().FirstOrDefault(t =>
                 AutomationProperties.GetAutomationId(t) is "tools.search" or "creative.search");
             if (query!=null && e.Key == Key.Escape && !search.IsFocused && !string.IsNullOrEmpty(query.Text))
             { query.Clear(); query.Focus(); e.Handled=true; return; }
-            if (query!=null && e.Key == Key.F && e.KeyModifiers==KeyModifiers.Control)
-            { query.Focus(); query.SelectAll(); e.Handled=true; return; }
         }
         if (e.Key == Key.Escape && (OnPage || workspaceBrowser != null) && !search.IsFocused)
         {
@@ -201,7 +216,6 @@ internal sealed partial class Workbench
         {
             case Key.N: StartHome(); break;
             case Key.OemComma: _ = SettingsDialog(); break;
-            case Key.F: FindTask(); break;
             case Key.B: SetSidebar(!collapsed); break;
             case Key.OemPeriod when !OnPage && !TemporaryChatActive && ViewingRun && !app.Stopping: app.Stop(); break;
             default: return;
@@ -226,7 +240,7 @@ internal sealed partial class Workbench
     {
         var side = GridOf("*", "52,Auto,Auto,Auto,Auto,*,Auto");
         var tools = Place(side, Row(
-            IconAction("search", T("搜索会话", "Search conversations") + "  Ctrl+F", () => { FindTask(); return Task.CompletedTask; }),
+            IconAction("search", T("搜索会话", "Search conversations") + "  Ctrl+Shift+F", () => { FindTask(); return Task.CompletedTask; }),
             IconAction("side", T("收起侧栏", "Hide sidebar") + "  Ctrl+B", () => { SetSidebar(true); return Task.CompletedTask; })));
         tools.HorizontalAlignment = HorizontalAlignment.Right;
         tools.Margin = new(0, 0, 8, 0);

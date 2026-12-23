@@ -690,14 +690,17 @@ internal sealed partial class Workbench
         KeyTo(input, Key.Enter, KeyModifiers.Control);
         check(input == original && input.IsFocused && input.Bounds.Height > 300 && input.Text == paragraphs &&
             input.SelectedText == selection && app.Active == null, "expanded editor keeps selection and never submits Ctrl Enter");
+        KeyTo(input, Key.F, KeyModifiers.Control);
+        check(input.IsFocused && input.SelectedText == selection && !search.IsVisible && input.Bounds.Height > 300,
+            "Ctrl F leaves expanded draft and selection alone");
         capture("expanded-input", this);
         KeyTo(input, Key.Escape);
         await Task.Delay(150);
         check(input.Bounds.Height <= 178 && input.SelectedText == selection && input.Text == paragraphs, "Escape restores composer");
-        KeyTo(input, Key.F, KeyModifiers.Control | KeyModifiers.Shift);
+        KeyTo(input, Key.F, KeyModifiers.Control);
         TextBox FindBox() => this.GetLogicalDescendants().OfType<TextBox>().Single(t => AutomationProperties.GetName(t) == "会话内查找");
         var find = FindBox();
-        check(find.IsFocused, "Ctrl Shift F targets conversation");
+        check(find.IsFocused, "Ctrl F targets conversation");
         find.Text = "合成项目记录";
         await wait("150 matches", () => this.GetLogicalDescendants().OfType<TextBlock>().Any(b => b.Text == "1 / 150"));
         KeyTo(find, Key.F3, KeyModifiers.Shift);
@@ -712,8 +715,8 @@ internal sealed partial class Workbench
         Select(destination, "");
         input.Text = "Target";
         AttachFiles([Path.Combine(root, "keep.txt")]);
-        KeyTo(input, Key.F, KeyModifiers.Control);
-        check(search.IsFocused, "Ctrl F keeps sidebar search");
+        KeyTo(input, Key.F, KeyModifiers.Control | KeyModifiers.Shift);
+        check(search.IsFocused, "Ctrl Shift F searches tasks in the sidebar");
         search.Text = "第 148 段";
         await Task.Delay(260);
         await pointer(named(threads, source.Title));
@@ -798,7 +801,7 @@ internal sealed partial class Workbench
         void KeyTo(Control c, Key key, KeyModifiers mods) => c.RaiseEvent(new KeyEventArgs { RoutedEvent = KeyDownEvent, Key = key, KeyModifiers = mods });
         var preview = await Enter("scratch-preview");
         await Submit();
-        KeyTo(preview.Editor!, Key.F, KeyModifiers.Control | KeyModifiers.Shift);
+        KeyTo(preview.Editor!, Key.F, KeyModifiers.Control);
         check(app.Active == null && preview.Request == null && preview.Editor!.IsFocused &&
             !this.GetLogicalDescendants().OfType<TextBox>().Any(t => t.IsEffectivelyVisible && AutomationProperties.GetName(t) == "会话内查找"),
             "temporary editor isolated from normal submit and search");

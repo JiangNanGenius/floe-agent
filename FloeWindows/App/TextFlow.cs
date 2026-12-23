@@ -78,13 +78,15 @@ internal sealed partial class Workbench
             InstallFind(body);
         }
 
-        private static bool Composing(TextBox box) => box.GetVisualDescendants()
+        internal bool BlocksFind => expanded != null || Composing(editor) || Composing(query);
+
+        internal static bool Composing(TextBox box) => box.GetVisualDescendants()
             .OfType<TextPresenter>().Any(p => !string.IsNullOrEmpty(p.PreeditText));
 
         private void Preview(object? sender, KeyEventArgs e)
         {
             if (!Current || e.Handled) return;
-            if (e.Key is not (Key.Enter or Key.Escape or Key.F or Key.F3)) return;
+            if (e.Key is not (Key.Enter or Key.Escape or Key.F3)) return;
             bool inEditor = e.Source == editor || editor.IsKeyboardFocusWithin;
             // If a raw Enter reaches the control while preedit is still visible,
             // leave the composition intact. Native IME events stay with the platform.
@@ -105,12 +107,7 @@ internal sealed partial class Workbench
                 return;
             }
             if (host.OnPage || !host.conversation.IsVisible || host.selected == null || Composing(editor) || Composing(query)) return;
-            if (e.Key == Key.F && e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Shift))
-            {
-                e.Handled = true;
-                Find();
-            }
-            else if (e.Key == Key.F3 && e.KeyModifiers is KeyModifiers.None or KeyModifiers.Shift)
+            if (e.Key == Key.F3 && e.KeyModifiers is KeyModifiers.None or KeyModifiers.Shift)
             {
                 e.Handled = true;
                 if (bar.IsVisible) Navigate(e.KeyModifiers == KeyModifiers.Shift ? -1 : 1);

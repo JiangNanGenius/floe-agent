@@ -242,6 +242,10 @@ internal sealed partial class Workbench
         temporaryEntry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Expect(!TemporaryChatActive && db.Threads().Count==oldCount,"missing model never creates temporary or saved chat");
         capture(stage+"-home",this);
+        Keypress(input,Key.F,KeyModifiers.Control);
+        Expect(search.IsFocused && search.IsVisible,"Ctrl F searches tasks from empty home");
+        Keypress(search,Key.Escape);
+        await Wait("dismiss home search",()=>!search.IsVisible);
         Keypress(this,Key.B,KeyModifiers.Control);
         await Wait("collapsed",()=>!sidebar.IsVisible);
         capture(stage+"-collapsed",this);
@@ -297,7 +301,9 @@ internal sealed partial class Workbench
             VisibleTools("space.").SequenceEqual(new[]{"space.checkfile","space.json","space.codec","space.qr","space.calc"}),
             "quick and utility order");
         var toolSearch=detail.GetVisualDescendants().OfType<TextBox>().Single();
-        toolSearch.Focus(); toolSearch.Text="JSON";
+        Keypress(this,Key.F,KeyModifiers.Control);
+        Expect(toolSearch.IsFocused,"Ctrl F focuses toolbox search");
+        toolSearch.Text="JSON";
         await Wait("tool search",()=>!By(detail,"space.calc").IsEffectivelyVisible);
         Expect(By(detail,"space.json").IsEffectivelyVisible && VisibleTools("quick.").SequenceEqual(new[]{"quick.json"}),
             "tool search isolates JSON");
@@ -329,6 +335,9 @@ internal sealed partial class Workbench
         await Click(this,"sidebar.creative");
         await Wait("creative",()=>Loaded(T("新建画布","New canvas")));
         Expect(OwnedWindows.Count==0 && !conversation.IsVisible,"embedded creative");
+        Keypress(this,Key.F,KeyModifiers.Control);
+        Expect(detail.GetVisualDescendants().OfType<TextBox>().Any(t=>t.IsFocused &&
+            AutomationProperties.GetAutomationId(t)=="creative.search"),"Ctrl F focuses canvas list search");
         capture(stage+"-creative",this);
         await Click(detail,T("新建画布","New canvas"));
         await SaveName(boardName);
@@ -437,6 +446,11 @@ internal sealed partial class Workbench
         capture(stage+"-center",this);
         await Click(centerFilters,T("所有项目","All projects"));
         await PressDesktopButton(remoteFilter);
+        Keypress(this,Key.F,KeyModifiers.Control);
+        Expect(centerQuery.IsFocused, "Ctrl F focuses task center");
+        Keypress(centerQuery,Key.F,KeyModifiers.Control | KeyModifiers.Shift);
+        Expect(search.IsFocused, "Ctrl Shift F searches tasks from task center");
+        Keypress(search,Key.Escape);
         Keypress(this,Key.F,KeyModifiers.Control);
         centerQuery.Text="blue sample";
         await Task.Delay(250);
