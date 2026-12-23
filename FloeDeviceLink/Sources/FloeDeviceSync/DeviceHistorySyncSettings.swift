@@ -552,6 +552,13 @@ private struct NetworkGrantSection: View {
     @ObservedObject var center: DeviceHistorySyncCenter
     let peerID: String
     @State private var projects: [DeviceLocalProject] = []
+    private var fileAccessLabel: String {
+        #if os(macOS)
+        label("允许读取、下载和审批写入项目文件", "Allow reading, downloading and approving writes to project files")
+        #else
+        label("允许取回项目文件", "Allow project file retrieval")
+        #endif
+    }
     private var peer: DeviceHistoryPeer? { center.peers.first { $0.id == peerID } }
     var body: some View {
         Section {
@@ -571,7 +578,7 @@ private struct NetworkGrantSection: View {
                         get: { center.taskProject(project, for: peerID) != nil },
                         set: { enabled in Task { await center.setTaskAccess(project, for: peerID, enabled: enabled) } }))
                     if let grant = center.taskProject(project, for: peerID) {
-                        Toggle(label("允许取回项目文件", "Allow project file retrieval"), isOn: Binding(
+                        Toggle(fileAccessLabel, isOn: Binding(
                             get: { grant.files }, set: { enabled in Task {
                                 await center.setTaskAccess(project, for: peerID, enabled: true, files: enabled)
                             } })).padding(.leading)
@@ -581,8 +588,13 @@ private struct NetworkGrantSection: View {
             }
         } header: { Text(label("本机授权", "Permissions on this computer")) }
         footer: {
+            #if os(macOS)
+            Text(label("勾选项目后，对方可交办任务、查看进度、处理审批和取回回复。开启文件访问后，模型可读取项目文件，对方可下载文件并逐次批准写入。无需开启全部任务远控。",
+                       "A selected project allows tasks, progress, approvals and replies. File access lets the model read project files and the peer download files and approve individual writes. Global remote control is not required."))
+            #else
             Text(label("勾选项目后，对方可在该项目中交办任务、查看进度、处理审批和取回回复。文件下载单独授权，无需开启全部任务远控。",
                        "A selected project allows task creation, progress, approvals and replies. File downloads are separate. Global remote control is not required."))
+            #endif
         }
         .task(id: peerID) { projects = await center.localProjects() }
         .disabled(center.busy)

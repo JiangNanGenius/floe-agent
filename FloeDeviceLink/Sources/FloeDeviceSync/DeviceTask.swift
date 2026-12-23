@@ -214,17 +214,21 @@ private actor DeviceCommandLedger {
         return nil
     }
 
-    func owns(_ peer: String, _ request: DeviceTaskRequest) throws -> Bool {
-        guard let task = request.conversationID ?? request.command?.conversationID else { return false }
+    func owner(_ peer: String, _ request: DeviceTaskRequest) throws -> DeviceTaskReceipt {
+        guard let task = request.conversationID ?? request.command?.conversationID else {
+            throw DeviceHistorySyncError.notShared
+        }
         let index = file(peer, task).appendingPathExtension("owner")
         guard let raw = try? Data(contentsOf: index),
-              let receipt = try? JSONDecoder().decode(Entry.self, from: raw),
-              receipt.receipt.state == .accepted, receipt.receipt.conversationID == task,
-              receipt.grantID == request.grantID, receipt.projectID == request.projectID else { return false }
-        if let expected = receipt.receipt.runID, let requested = request.runID ?? request.command?.runID {
-            return requested == expected
+              let entry = try? JSONDecoder().decode(Entry.self, from: raw),
+              entry.receipt.state == .accepted, entry.receipt.conversationID == task,
+              entry.grantID == request.grantID, entry.projectID == request.projectID else {
+            throw DeviceHistorySyncError.notShared
         }
-        return true
+        if let requested = request.runID ?? request.command?.runID, requested != entry.receipt.runID {
+            throw DeviceHistorySyncError.notShared
+        }
+        return entry.receipt
     }
 
     func finish(_ peer: String, _ request: DeviceTaskRequest, _ receipt: DeviceTaskReceipt) throws {
@@ -272,7 +276,11 @@ public final class DeviceTaskHost: Sendable {
         let request = try JSONDecoder().decode(DeviceTaskRequest.self, from: payload)
         try request.validate()
         let allowed = try await authorize(peer, request)
-        if [.progress, .control, .result].contains(request.operation), try await !ledger.owns(peer, request) {
+        if request.operation == .control || request.operation == .result {
+            _ = try await ledger.owner(peer, request)
+        }
+        if case .resolveApproval(_, _, _, _, let decision) = request.command,
+           decision.rememberFileScope != nil || decision.rememberToolScope != nil {
             throw DeviceHistorySyncError.notShared
         }
         var reply = DeviceTaskReply(request.operation)
@@ -289,7 +297,15 @@ public final class DeviceTaskHost: Sendable {
                 try await ledger.finish(peer, request, receipt)
             }
         case .progress:
+            let owner = try await ledger.owner(peer, request)
             var detail = try await snapshot(peer, request).bounded()
+            // A local continuation may share the conversation ID, but the
+            // project grant only covers the run accepted for this operation.
+            let runs = [detail.run?.runID, detail.pendingQuestion?.runID,
+                        detail.pendingApproval?.runID, detail.lastTerminal?.runID]
+            guard runs.compactMap({ $0 }).allSatisfy({ $0 == owner.runID }) else {
+                throw DeviceHistorySyncError.notShared
+            }
             let fetched = detail.fetchedAt
             let revision = detail.version
             detail.version = 0

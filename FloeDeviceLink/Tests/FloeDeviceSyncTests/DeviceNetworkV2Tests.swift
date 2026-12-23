@@ -144,6 +144,7 @@ extension DeviceNetworkV2Tests {
         var active = true
         var count = 0
         var answer = "one"
+        var localContinuation: UUID?
         let task = UUID(), run = UUID()
         func make(_ folder: URL) -> DeviceTaskHost {
             DeviceTaskHost(directory: folder, projects: { [self] _ in
@@ -154,7 +155,8 @@ extension DeviceNetworkV2Tests {
                 if request.text == "interrupt" { throw DeviceHistorySyncError.disconnected }
                 return DeviceTaskReceipt(operationID: request.operationID!, state: .accepted, conversationID: task, runID: run)
             }, snapshot: { [self] _, _ in
-                .init(conversationID: task, title: answer, version: UInt64.random(in: 0...1000))
+                .init(conversationID: task, title: answer, version: UInt64.random(in: 0...1000),
+                      run: .init(runID: localContinuation ?? run, startedAt: Date(timeIntervalSinceReferenceDate: 0)))
             }, result: { _, _ in Data(repeating: 1, count: 420000) })
         }
     }
@@ -187,6 +189,17 @@ extension DeviceNetworkV2Tests {
         fixture.answer = "two"
         let delta = try await host.handle("peer", payload: next)
         #expect(try JSONDecoder().decode(DeviceTaskReply.self, from: delta).detail?.title == "two")
+        fixture.localContinuation = UUID()
+        await #expect(throws: DeviceHistorySyncError.notShared) { try await host.handle("peer", payload: next) }
+        let mismatched = try deviceCanonical(DeviceTaskRequest.result(project: project, conversationID: fixture.task,
+                                                                       runID: fixture.localContinuation!))
+        await #expect(throws: DeviceHistorySyncError.notShared) { try await host.handle("peer", payload: mismatched) }
+        let forbidden = DeviceRemoteControlRequest.resolveApproval(operationID: UUID(), conversationID: fixture.task,
+            runID: fixture.run, callID: "test", decision: .allow(rememberTool: .project))
+        let command = try deviceCanonical(DeviceTaskRequest.control(project: project, command: forbidden))
+        await #expect(throws: DeviceHistorySyncError.notShared) { try await host.handle("peer", payload: command) }
+        #expect(fixture.count == 1)
+        fixture.localContinuation = nil
         let file = try deviceCanonical(DeviceTaskRequest.result(project: project, conversationID: fixture.task, runID: fixture.run, path: "one.txt"))
         await #expect(throws: DeviceHistorySyncError.notShared) { try await host.handle("peer", payload: file) }
         let interrupted = try deviceCanonical(DeviceTaskRequest.create(project: project, operationID: UUID(), text: "interrupt"))
@@ -198,4 +211,105 @@ extension DeviceNetworkV2Tests {
         await #expect(throws: DeviceHistorySyncError.notShared) { try await host.handle("peer", payload: unknown) }
         await #expect(throws: DeviceHistorySyncError.notShared) { try await host.handle("peer", payload: data) }
     }
+}
+
+extension DeviceNetworkV2Tests {
+    /// Opt in to the real socket rehearsal. No WAN, public relay, actual
+    /// address exchange between the two clients, or user identity involved.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["FLOE_V2_ROUNDS"] != nil), .timeLimit(.minutes(12)))
+    @MainActor func automaticFallback() async throws {
+        let count = min(Int(ProcessInfo.processInfo.environment["FLOE_V2_ROUNDS"] ?? "") ?? 1, 20)
+        let handover = ProcessInfo.processInfo.environment["FLOE_V2_HANDOVER"] == "1"
+        for number in 0..<max(1, count) {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let a = FloeDeviceLinkIdentity.generate(), b = FloeDeviceLinkIdentity.generate()
+            let first = FloeDeviceLinkIdentity.generate(), second = FloeDeviceLinkIdentity.generate()
+            let participants = [a.endpointID, b.endpointID]
+            let (primary, p1) = try await service(first, participants)
+            let (backup, p2) = try await service(second, participants)
+            let hub1 = DeviceNetworkHost(), hub2 = DeviceNetworkHost()
+            var roles = DeviceNetworkRoles()
+            roles.forwarder = true
+            for (hub, svc) in [(hub1, primary), (hub2, backup)] {
+                try await hub.configure(roles: roles, members: [], forwarding: Set(participants))
+                await svc.installNetwork(taskHost: nil, networkHost: hub)
+                await svc.start()
+            }
+            func node(_ id: FloeDeviceLinkIdentity, _ target: String) async -> DeviceHistorySyncCenter {
+                let center = DeviceHistorySyncCenter(settingsURL: root.appendingPathComponent(UUID().uuidString),
+                    identityStorage: .init(load: { id.privateKeyBytes() }, save: { _ in throw LabErrorForRoutes.changedKey }),
+                    source: .init(list: { _ in [] }, export: { _, _ in Data() }),
+                    localTasks: { [] }, importHistory: { _, _ in 0 })
+                await center.activate()
+                await center.setEnabled(true)
+                for (remote, port) in [(target, UInt16(1)), (first.endpointID, p1), (second.endpointID, p2)] {
+                    let address = FloeDeviceLinkAddress(endpointID: remote, directAddresses: ["127.0.0.1:\(port)"])
+                    await center.pair(.init(address: address), named: "fixture")
+                }
+                var selected = DeviceNetworkRoles()
+                selected.primary = first.endpointID
+                selected.backup = second.endpointID
+                await center.setNetworkRoles(selected)
+                return center
+            }
+            let source = await node(a, b.endpointID)
+            let destination = await node(b, a.endpointID)
+            let fixture = TestHost()
+            destination.installTaskHost(fixture.make(root.appendingPathComponent("receipts")), projects: { [] })
+            func clean() async {
+                await source.pause()
+                await destination.pause()
+                await primary.stop()
+                await backup.stop()
+            }
+            do {
+                try await Task.sleep(for: .milliseconds(400))
+                let operation = UUID()
+                let project = fixture.project
+                var cursor: String?
+                if handover {
+                    let create = DeviceTaskRequest.create(project: project, operationID: operation, text: "Synthetic task")
+                    _ = try await source.deviceTask(create, from: b.endpointID)
+                    let firstPage = try await source.deviceTask(.progress(project: project, conversationID: fixture.task),
+                                                                from: b.endpointID)
+                    cursor = firstPage.nextCursor
+                    guard cursor != nil, firstPage.detail?.title == "one", await hub1.forwardedPackets > 0,
+                          await hub2.forwardedPackets == 0 else { throw LabErrorForRoutes.notViaPrimary }
+                }
+                let start = ContinuousClock.now
+                await primary.stop()
+                if handover {
+                    // Rebind both endpoints so a cached QUIC path learned on
+                    // loopback cannot turn this into a direct reconnect.
+                    await source.pause()
+                    await destination.pause()
+                    fixture.answer = "two"
+                    await destination.activate()
+                    await source.activate()
+                    print("rebound round=\(number+1) elapsed=\(start.duration(to: .now))")
+                    let checked = try await source.deviceTask(.receipt(project: project, operationID: operation),
+                                                              from: b.endpointID)
+                    let next = try await source.deviceTask(.progress(project: project, conversationID: fixture.task,
+                                                                    after: cursor), from: b.endpointID)
+                    guard checked.receipt?.runID == fixture.run, next.changed == true,
+                          next.detail?.title == "two", next.detail?.run?.runID == fixture.run,
+                          fixture.count == 1 else { throw LabErrorForRoutes.staleTask }
+                } else {
+                    let reply = try await source.deviceTask(.directory, from: b.endpointID)
+                    guard reply.projects == [fixture.project] else { throw LabErrorForRoutes.staleTask }
+                }
+                let elapsed = start.duration(to: .now)
+                let packets = await hub2.forwardedPackets
+                print("fallback round=\(number+1) elapsed=\(elapsed) backupPackets=\(packets) primaryPackets=\(await hub1.forwardedPackets) handover=\(handover)")
+                guard packets > 0, elapsed < .seconds(15) else { throw LabErrorForRoutes.notViaBackup }
+                await clean()
+            } catch {
+                print("failed round=\(number+1) primaryPackets=\(await hub1.forwardedPackets) backupPackets=\(await hub2.forwardedPackets) mutations=\(fixture.count)")
+                await clean()
+                throw error
+            }
+        }
+    }
+    private enum LabErrorForRoutes: Error { case changedKey, notViaBackup, notViaPrimary, staleTask }
 }

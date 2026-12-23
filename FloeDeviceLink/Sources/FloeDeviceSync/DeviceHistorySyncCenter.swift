@@ -1186,22 +1186,38 @@ extension DeviceHistorySyncCenter {
         guard let peer = peers.first(where: { $0.id == peerID }) else { throw DeviceHistorySyncError.notShared }
         let expected = networkEpoch
         let current = try currentService(for: revision)
-        var last = DeviceHistorySyncError.disconnected
-        let cached = taskChannels[peerID]
-        let options = await routes(peer)
-        for index in (cached == nil ? 0 : -1)..<options.count {
-            guard expected == networkEpoch, !Task.isCancelled else { throw CancellationError() }
-            var sent = false
+        var cached = taskChannels[peerID]
+        var attempted: [FloeDeviceLinkAddress] = []
+        // Registration and both forwarding pumps start asynchronously on
+        // activation. A frozen list taken before the first dial can miss a
+        // usable backup for the entire request. Re-read after each failure.
+        let discoveryLimit = ContinuousClock.now + .seconds(4)
+        while attempted.count < 4 {
+            try Task.checkCancellation()
+            guard expected == networkEpoch else { throw DeviceHistorySyncError.disconnected }
+            let candidate = cached
+            cached = nil
+            var address: FloeDeviceLinkAddress?
+            if candidate == nil {
+                address = await routes(peer).first { !attempted.contains($0) }
+                guard expected == networkEpoch else { throw DeviceHistorySyncError.disconnected }
+                if address == nil {
+                    guard !chosenCenters.isEmpty, ContinuousClock.now < discoveryLimit else { break }
+                    try await Task.sleep(for: .milliseconds(100))
+                    continue
+                }
+            }
+            var used: DeviceNetworkChannel?
             do {
                 let channel: DeviceNetworkChannel
-                if index == -1, let cached { channel = cached }
-                else {
-                    let address = options[index]
+                if let candidate { channel = candidate }
+                else if let address {
+                    attempted.append(address)
                     channel = try await deviceDeadline(.seconds(2)) { try await current.openDeviceChannel(to: address) }
-                }
-                guard expected == networkEpoch else { channel.close(); throw CancellationError() }
+                } else { break }
+                guard expected == networkEpoch else { channel.close(); throw DeviceHistorySyncError.disconnected }
                 taskChannels[peerID] = channel
-                sent = true
+                used = channel
                 let reply = try await deviceDeadline(.seconds(4)) { try await channel.task(request) }
                 guard expected == networkEpoch, shares[peerID] != nil else { throw DeviceHistorySyncError.notShared }
                 return reply
@@ -1209,13 +1225,15 @@ extension DeviceHistorySyncCenter {
                 if Task.isCancelled || error is CancellationError { throw CancellationError() }
                 if let failure = error as? DeviceHistorySyncError, failure != .disconnected { throw failure }
                 guard expected == networkEpoch else { throw DeviceHistorySyncError.disconnected }
-                taskChannels.removeValue(forKey: peerID)?.close()
-                if sent && (request.operation == .create || request.operation == .control) {
-                    throw DeviceHistorySyncError.disconnected
+                if let used {
+                    if taskChannels[peerID] === used { taskChannels.removeValue(forKey: peerID) }
+                    used.close()
+                    if request.operation == .create || request.operation == .control {
+                        throw DeviceHistorySyncError.disconnected
+                    }
                 }
-                last = .disconnected
             }
         }
-        throw last
+        throw DeviceHistorySyncError.disconnected
     }
 }
