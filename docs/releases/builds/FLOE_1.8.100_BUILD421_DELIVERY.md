@@ -13,3 +13,7 @@
 - 从冻结源码执行 `bash FloeAgent/scripts/release_preflight.sh v1.8.100`，按锁定的 XcodeGen 2.45.3 重生成工程，确认无差异。使用 `stage_resident_fast_boot.py` 核对启动资源后执行 `xcodebuild -scheme FloeAgent -configuration Release -destination 'generic/platform=iOS' build`。
 - FloeAgent Debug 通过 `build-for-testing`，复用单台 iPad 模拟器运行 `test-without-building`，11 项全部通过。5 项覆盖 Linux 启动、并发等待、取消及提示，6 项覆盖工具箱、3D 命令、窄屏大字号、CAM 入口、化学工作台返回和生物长标题边界。日志仍有 SwiftUI 后台线程发布警告。测试结束的辅助诊断未找到 simctl，已用指定工具链复核结果包和关机状态。
 - Mac ARM64 合成磁盘冷启动各三次。4 核 1 GiB 就绪和首命令中位数分别为 8.004 秒、8.506 秒，2 核 512 MiB 分别为 8.921 秒、9.322 秒。未在同一条件下做 420 速度对照。iPad 实机启动收益与 iPhone 实机转向待验证。
+
+## App Store 正式发布
+
+2026-12-23 11:52（北京时间），在 App Store Connect 核对 iOS 版本 1.8.100、构建 421 和手动发布状态后执行发布。Apple 已接受请求。11:53 再次回读，版本状态为 `READY_FOR_DISTRIBUTION`（`READY_FOR_SALE`），构建为 `VALID`。当时中国大陆、香港、美国和澳大利亚的公开查询仍返回 1.8.80。此次未修改 TestFlight 分发。
