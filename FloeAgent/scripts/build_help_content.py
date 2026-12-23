@@ -44,8 +44,8 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from documentation_catalog import load_catalog, select_documents
 
 PACKAGE_ID = "floe.help.quickstart"
-PACKAGE_VERSION = "1.5.0"
-PACKAGE_SOURCE_REVISION = "5de45860cd23f0179cb8dd8c0ccb60d028b2fcdf"
+PACKAGE_VERSION = "1.5.1"
+PACKAGE_SOURCE_REVISION = "ac6a2f29d5febe6f99a2830b4393e8569fb46bbf"
 PLATFORM = "ios"
 MANIFEST_PATH = "help/manifest.json"
 MAX_FILE_BYTES = 1_048_576
@@ -1085,8 +1085,8 @@ def content_json(source_revision: str, localized_titles: Dict[str, str]) -> dict
         "requiredCapabilities": [],
         "dependencies": [],
         "releaseNotes": {
-            "en": "Set up the assistant, manage remote tasks, recover files and check multi-sheet PCB projects.",
-            "zh-Hans": "新增主动助理、远程任务、文件恢复和 PCB 多页原理图教程，更新额度、切片和串口操作。",
+            "en": "Manage assistant memory and choose how often a computer checks a project.",
+            "zh-Hans": "了解如何管理助理记忆，以及如何让电脑单次或持续跟进项目。",
         },
         "title": localized_titles,
         "documents": {locale: legacy_path(locale) for locale in LOCALES},

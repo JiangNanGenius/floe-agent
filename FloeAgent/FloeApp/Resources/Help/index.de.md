@@ -1,4 +1,4 @@
-# Floe Hilfe (floe.help.quickstart 1.5.0)
+# Floe Hilfe (floe.help.quickstart 1.5.1)
 
 Dies ist das Offline-Dokumentenpaket für das integrierte Floe-Hilfezentrum. Lesen Sie es in der App unter Einstellungen > Hilfe zu Inhalten, Suche und Bildern.
 
@@ -96,4 +96,4 @@ Passen Sie an, wie viel Speicher die gemeinsam genutzte Linux-Laufzeit verbrauch
 
 ---
 Externe Links öffnen das öffentliche Floe-Agent-Repository und benötigen eine Netzwerkverbindung.
-Quellenrevision: 5de45860cd23f0179cb8dd8c0ccb60d028b2fcdf
+Quellenrevision: ac6a2f29d5febe6f99a2830b4393e8569fb46bbf

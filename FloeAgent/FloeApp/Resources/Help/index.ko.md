@@ -1,4 +1,4 @@
-# Floe 도움말 (floe.help.quickstart 1.5.0)
+# Floe 도움말 (floe.help.quickstart 1.5.1)
 
 이것은 내장된 Floe 헬프 센터를 위한 오프라인 문서 패키지입니다. 앱의 설정 > 콘텐츠, 검색 및 이미지 도움말에서 읽으십시오.
 
@@ -96,4 +96,4 @@ Floe가 답변을 소리 내어 읽을 때 사용하는 음성을 선택하십�
 
 ---
 외부 링크는 공개 floe-agent 저장소를 열며 네트워크 연결이 필요합니다.
-원본 수정: 5de45860cd23f0179cb8dd8c0ccb60d028b2fcdf
+원본 수정: ac6a2f29d5febe6f99a2830b4393e8569fb46bbf

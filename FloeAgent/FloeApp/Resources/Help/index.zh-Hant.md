@@ -1,4 +1,4 @@
-# Floe 幫助 (floe.help.quickstart 1.5.0)
+# Floe 幫助 (floe.help.quickstart 1.5.1)
 
 這是 Floe App 內建幫助中心的離線文件包。請在 App 的“設定 > 幫助”中閱讀，支援目錄、搜尋與圖文。
 
@@ -96,4 +96,4 @@ English · 使用手冊 · 快速開始
 
 ---
 外部連結開啟 floe-agent 公開倉庫，需要聯網。
-來源版本： 5de45860cd23f0179cb8dd8c0ccb60d028b2fcdf
+來源版本： ac6a2f29d5febe6f99a2830b4393e8569fb46bbf

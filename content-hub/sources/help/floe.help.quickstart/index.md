@@ -1,4 +1,4 @@
-# Floe Help (floe.help.quickstart 1.5.0)
+# Floe Help (floe.help.quickstart 1.5.1)
 
 This is the offline document package for the built-in Floe help center. Read it in the App under Settings > Help with contents, search and images.
 
@@ -96,4 +96,4 @@ Adjust how much memory the shared Linux runtime may use.
 
 ---
 External links open the public floe-agent repository and need a network connection.
-Source revision: 5de45860cd23f0179cb8dd8c0ccb60d028b2fcdf
+Source revision: ac6a2f29d5febe6f99a2830b4393e8569fb46bbf

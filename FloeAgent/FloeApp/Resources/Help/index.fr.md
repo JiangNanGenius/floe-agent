@@ -1,4 +1,4 @@
-# Aide de Floe (floe.help.quickstart 1.5.0)
+# Aide de Floe (floe.help.quickstart 1.5.1)
 
 Il s'agit du paquet de documents hors ligne pour le centre d'aide Floe intégré. Lisez-le dans l'application sous Paramètres > Aide avec le contenu, la recherche et les images.
 
@@ -96,4 +96,4 @@ Ajustez la quantité de mémoire que l’environnement d’exécution Linux part
 
 ---
 Les liens externes ouvrent le référentiel public floe-agent et ont besoin d'une connexion réseau.
-Révision de la source : 5de45860cd23f0179cb8dd8c0ccb60d028b2fcdf
+Révision de la source : ac6a2f29d5febe6f99a2830b4393e8569fb46bbf

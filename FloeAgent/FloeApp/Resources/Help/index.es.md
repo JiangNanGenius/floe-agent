@@ -1,4 +1,4 @@
-# Ayuda Floe (floe.help.quickstart 1.5.0)
+# Ayuda Floe (floe.help.quickstart 1.5.1)
 
 Este es el paquete de documentos sin conexión para el centro de ayuda integrado Floe. Léalo en la aplicación en Configuración > Ayuda con contenido, búsqueda e imágenes.
 
@@ -96,4 +96,4 @@ Ajusta cuánta memoria puede usar el entorno de ejecución Linux compartido.
 
 ---
 Los enlaces externos abren el repositorio público floe-agent y necesitan una conexión de red.
-Revisión de la fuente: 5de45860cd23f0179cb8dd8c0ccb60d028b2fcdf
+Revisión de la fuente: ac6a2f29d5febe6f99a2830b4393e8569fb46bbf

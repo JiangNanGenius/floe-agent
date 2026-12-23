@@ -1,4 +1,4 @@
-# Ajuda Floe (floe.help.quickstart 1.5.0)
+# Ajuda Floe (floe.help.quickstart 1.5.1)
 
 Este é o pacote de documentos offline para o centro de ajuda integrado Floe. Leia-o no aplicativo em Configurações > Ajuda com conteúdo, pesquisa e imagens.
 
@@ -96,4 +96,4 @@ Ajuste quanta memória o tempo de execução compartilhado do Linux pode usar.
 
 ---
 Links externos abrem o repositório público floe-agent e precisam de uma conexão de rede.
-Revisão da fonte: 5de45860cd23f0179cb8dd8c0ccb60d028b2fcdf
+Revisão da fonte: ac6a2f29d5febe6f99a2830b4393e8569fb46bbf
