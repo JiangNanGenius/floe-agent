@@ -1,38 +1,142 @@
 import Foundation
 import SwiftUI
 import FloeToolboxUtilities
+import FloeToolboxCore
 #if os(iOS)
 import UIKit
 #elseif os(macOS)
 import AppKit
 #endif
 
-/// JSON and text conversions have one current input/result pair. Editing the
-/// next input or attempting a failed conversion cannot retain old output.
+/// Both workbenches run conversions on a serial worker. Revoking a generation
+/// discards even a Foundation call which finished after cancellation.
 @MainActor public final class ToolboxTextUtilityModel: ObservableObject {
-    public enum Action: Sendable, Hashable { case formatJSON, compactJSON, sortJSON, base64Encode, base64Decode, urlEncode, urlDecode }
+    public enum Action: String, CaseIterable, Sendable, Hashable {
+        case formatJSON, compactJSON, sortJSON, base64Encode, base64Decode, urlEncode, urlDecode
+
+        public var inverse: Self {
+            switch self {
+            case .base64Encode: .base64Decode
+            case .base64Decode: .base64Encode
+            case .urlEncode: .urlDecode
+            case .urlDecode: .urlEncode
+            default: self
+            }
+        }
+    }
+    private enum Conversion: Sendable {
+        case output(String, preview: String)
+        case invalid(String, ToolboxJSON.Position?)
+        case limit
+    }
+    private actor Worker {
+        func run(_ action: Action, input: String) -> Conversion {
+            guard !Task.isCancelled else { return .invalid("", nil) }
+            return convert(action, input)
+        }
+    }
+    private let worker = Worker()
+    private var task: Task<Void, Never>?
+    private var generation = UUID()
     @Published public var input = "" {
-        didSet { if input != oldValue { output = ""; errorDetail = nil; lastAction = nil } }
+        didSet { invalidate(); previous = nil }
     }
     @Published public private(set) var output = ""
+    @Published public private(set) var preview = ""
     @Published public private(set) var errorDetail: String?
+    @Published public private(set) var position: ToolboxJSON.Position?
     @Published public private(set) var lastAction: Action?
+    @Published public private(set) var busy = false
+    @Published private var previous: (String, Action)?
+    public var canUndo: Bool { previous != nil }
     public var failed: Bool { errorDetail != nil }
     public init() {}
+
+    public func invalidate() {
+        generation = UUID()
+        task?.cancel()
+        task = nil
+        busy = false
+        output = ""
+        preview = ""
+        position = nil
+        errorDetail = nil
+        lastAction = nil
+    }
+
+    public func useOutput() -> Action? {
+        guard let lastAction, !busy, !failed, !output.isEmpty else { return nil }
+        let original = input
+        input = output
+        previous = (original, lastAction)
+        return lastAction.inverse
+    }
+
+    public func undo() -> Action? {
+        guard let previous else { return nil }
+        input = previous.0
+        return previous.1
+    }
+
+    public func start(_ action: Action) {
+        invalidate()
+        let frozen = input, token = generation, worker = worker
+        busy = true
+        task = Task { [weak self] in
+            let result = await worker.run(action, input: frozen)
+            guard !Task.isCancelled, let self, self.generation == token else { return }
+            self.apply(result, action: action)
+        }
+    }
+
+    // Preserve the synchronous model API for existing non-view callers.
     public func perform(_ action: Action) {
-        let frozen = input
-        output = ""; errorDetail = nil; lastAction = action
+        invalidate()
+        apply(Self.convert(action, input), action: action)
+    }
+
+    private nonisolated static func convert(_ action: Action, _ input: String) -> Conversion {
         do {
+            let value: String
             switch action {
-            case .formatJSON: output = try ToolboxJSON.format(frozen)
-            case .compactJSON: output = try ToolboxJSON.format(frozen,style:.compact)
-            case .sortJSON: output = try ToolboxJSON.format(frozen,style:.sorted)
-            case .base64Encode: output = try ToolboxTextEncoding.base64Encode(frozen)
-            case .base64Decode: output = try ToolboxTextEncoding.base64Decode(frozen)
-            case .urlEncode: output = try ToolboxTextEncoding.urlEncode(frozen)
-            case .urlDecode: output = try ToolboxTextEncoding.urlDecode(frozen)
+            case .formatJSON: value = try ToolboxJSON.formatWithPosition(input, style: .pretty)
+            case .compactJSON: value = try ToolboxJSON.formatWithPosition(input, style: .compact)
+            case .sortJSON: value = try ToolboxJSON.formatWithPosition(input, style: .sorted)
+            case .base64Encode: value = try ToolboxTextEncoding.base64Encode(input)
+            case .base64Decode: value = try ToolboxTextEncoding.base64Decode(input)
+            case .urlEncode: value = try ToolboxTextEncoding.urlEncode(input)
+            case .urlDecode: value = try ToolboxTextEncoding.urlDecode(input)
             }
-        } catch { output = ""; errorDetail = String(reflecting:error) }
+            let preview = value.utf8.count <= 32_768 ? value :
+                String(decoding: value.utf8.prefix(32_768), as: UTF8.self)
+            return .output(value, preview: preview)
+        } catch let location as ToolboxJSON.Position {
+            return .invalid("JSON", location)
+        } catch ToolboxError.limit {
+            return .limit
+        } catch {
+            return .invalid(String(describing: action), nil)
+        }
+    }
+
+    private func apply(_ result: Conversion, action: Action) {
+        busy = false
+        task = nil
+        lastAction = action
+        switch result {
+        case let .output(value, snippet): output = value; preview = snippet
+        case let .invalid(reason, location): errorDetail = reason; position = location
+        case .limit: errorDetail = "limit"
+        }
+    }
+
+    public func issue(_ locale: Locale) -> String {
+        if let position {
+            return workbenchText("第 \(position.line) 行，第 \(position.column) 列",
+                                 "Line \(position.line), column \(position.column)", locale)
+        }
+        if errorDetail == "limit" { return workbenchText("内容过长或层级过深", "Size or nesting limit exceeded", locale) }
+        return workbenchText("请检查输入格式", "Check the input format", locale)
     }
 }
 
@@ -67,7 +171,9 @@ public struct ToolboxTextUtilityView: View {
             operationControls.padding(.horizontal,16).padding(.vertical,10).background(.bar)
         }
         .navigationTitle(mode == .json ? workbenchText("JSON 格式化","JSON formatter",locale) : workbenchText("文本编码","Text encoding",locale))
-        .onChange(of:model.output) {_,_ in copied=false}
+        .onChange(of: model.output) { _, _ in copied = false }
+        .onChange(of: action) { _, _ in model.invalidate() }
+        .onDisappear { if model.busy { model.invalidate() } }
     }
     private var actions:[ToolboxTextUtilityModel.Action] {
         mode == .json ? [.formatJSON,.compactJSON,.sortJSON]:[.base64Encode,.base64Decode,.urlEncode,.urlDecode]
@@ -105,26 +211,33 @@ public struct ToolboxTextUtilityView: View {
             VStack(alignment:.leading,spacing:8) { operationPicker;runButton.frame(maxWidth:.infinity,alignment:.trailing) }
         }
     }
-    private var operationPicker:some View {
+    @ViewBuilder private var operationPicker:some View {
+        if model.canUndo {
+            Button(workbenchText("撤销替换", "Undo replacement", locale)) {
+                if let restored = model.undo() { action = restored }
+            }.frame(minHeight: 44).accessibilityIdentifier("toolbox.utility.undo")
+        }
         Picker(workbenchText("转换方式","Conversion",locale),selection:$action) {
             ForEach(actions,id:\.self) { action in Text(title(action)).tag(action) }
         }.pickerStyle(.menu).accessibilityIdentifier("toolbox.utility.operation")
     }
     private var runButton:some View {
         Button {
-            inputFocused=false;model.perform(action)
+            inputFocused = false; model.start(action)
         } label: {
             Label(model.failed ? workbenchText("重试转换","Retry conversion",locale):title(action),systemImage:"arrow.left.arrow.right")
                 .frame(minHeight:44)
-        }.buttonStyle(.borderedProminent).disabled(model.input.isEmpty)
+        }.buttonStyle(.borderedProminent).disabled(model.input.isEmpty || model.busy)
             .accessibilityIdentifier("toolbox.utility.convert")
     }
     @ViewBuilder private var resultContent:some View {
-        if let detail=model.errorDetail {
+        if model.busy {
+            ProgressView()
+            Button(workbenchText("取消", "Cancel", locale)) { model.invalidate() }
+        } else if model.failed {
             VStack(alignment:.leading,spacing:12) {
                 Label(workbenchText("未能转换","Unable to convert",locale),systemImage:"exclamationmark.triangle")
-                Text(workbenchText("请检查输入格式，修改后重新转换。","Check the input format, edit it and convert again.",locale)).foregroundStyle(.secondary)
-                DisclosureGroup(workbenchText("查看详情","View details",locale)) {Text(detail).font(.caption.monospaced()).textSelection(.enabled)}
+                Text(model.issue(locale)).foregroundStyle(.secondary).textSelection(.enabled)
             }
         } else if let lastAction=model.lastAction {
             VStack(alignment:.leading,spacing:12) {
@@ -132,7 +245,10 @@ public struct ToolboxTextUtilityView: View {
                 if model.output.isEmpty {
                     ContentUnavailableView(workbenchText("结果为空","Empty result",locale),systemImage:"text.alignleft",description:Text(workbenchText("转换已完成，输出为空。","Conversion completed with empty output.",locale)))
                 } else {
-                    ScrollView {Text(model.output).font(.system(.body,design:.monospaced)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)}
+                    if model.preview.utf8.count < model.output.utf8.count {
+                        Text(workbenchText("部分预览，操作使用完整结果", "Preview only. Actions use the full result.", locale)).font(.caption)
+                    }
+                    ScrollView {Text(verbatim: model.preview).font(.system(.body,design:.monospaced)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)}
                         .accessibilityIdentifier("toolbox.utility.result")
                     ViewThatFits(in:.horizontal) {
                         HStack(spacing:12) { resultActions }
@@ -145,6 +261,9 @@ public struct ToolboxTextUtilityView: View {
         }
     }
     @ViewBuilder private var resultActions:some View {
+        Button(workbenchText("用作输入", "Use as input", locale)) {
+            if let next = model.useOutput() { action = next }
+        }.frame(minHeight: 44).accessibilityIdentifier("toolbox.utility.reuse")
         Button(copied ? workbenchText("已复制","Copied",locale):workbenchText("复制结果","Copy result",locale),systemImage:copied ? "checkmark":"doc.on.doc") {
             workbenchCopy(model.output);copied=true
         }.frame(minHeight:44).accessibilityIdentifier("toolbox.utility.copy")
@@ -162,10 +281,8 @@ public struct ToolboxTextUtilityView: View {
 }
 public struct ToolboxQRView: View {
     @Environment(\.locale) private var locale
-    @State private var input = ""
+    @StateObject private var generator = ToolboxQRGenerator()
     @State private var result: [String] = []
-    @State private var png: Data?
-    @State private var generationFailed = false
     @State private var readingFailed = false
     @State private var reading = false
     @State private var didRead = false
@@ -178,20 +295,21 @@ public struct ToolboxQRView: View {
     public var body: some View {
         Form {
             Section(workbenchText("生成二维码","Generate QR code",locale)) {
-                TextField(workbenchText("文本或网址","Text or URL",locale),text:$input,axis:.vertical)
+                TextField(workbenchText("文本或网址","Text or URL",locale),text:$generator.input,axis:.vertical)
                     .autocorrectionDisabled().accessibilityIdentifier("toolbox.qr.input")
-                Button(workbenchText("生成二维码","Generate QR code",locale),systemImage:"qrcode") {
-                    do {png = try ToolboxQR.png(text:input);generationFailed=false}
-                    catch {png=nil;generationFailed=true}
-                }.disabled(input.isEmpty).accessibilityIdentifier("toolbox.qr.generate")
-                if generationFailed {
+                ToolboxQRSettings(generator)
+                Button(workbenchText("生成二维码", "Generate QR code", locale), systemImage: "qrcode") {
+                    generator.start()
+                }.disabled(generator.input.isEmpty || generator.busy).accessibilityIdentifier("toolbox.qr.generate")
+                if generator.busy { ProgressView() }
+                if generator.failed {
                     Label(workbenchText("未能生成，请检查内容长度后重试。","Unable to generate. Check the text length and retry.",locale),systemImage:"exclamationmark.triangle").foregroundStyle(.secondary)
                 }
             }
-            if let png {
+            if let png = generator.png {
                 Section {
                     qrImage(png).interpolation(.none).resizable().scaledToFit().frame(maxWidth:320,maxHeight:320).accessibilityLabel(workbenchText("生成的二维码","Generated QR code",locale))
-                    Button(workbenchText("导出图片","Export image",locale),systemImage:"square.and.arrow.up") { exportImage(png) }
+                    Button(workbenchText("导出图片","Export image",locale),systemImage:"square.and.arrow.up") { if let current = generator.png { exportImage(current) } }
                         .accessibilityIdentifier("toolbox.qr.export")
                 }
             }
@@ -231,7 +349,6 @@ public struct ToolboxQRView: View {
                 }
             }
         }.navigationTitle(workbenchText("二维码","QR code",locale))
-            .onChange(of:input) {_,_ in png=nil;generationFailed=false}
             #if os(iOS)
             .sheet(isPresented: $showingScanner) {
                 ToolboxQRScannerView { text in
@@ -242,6 +359,7 @@ public struct ToolboxQRView: View {
             }
             #endif
             .onDisappear {
+                generator.cancel()
                 readGeneration = UUID()
                 readTask?.cancel()
                 readTask = nil
@@ -287,7 +405,7 @@ public struct ToolboxQRView: View {
         ShareLink(item:text) {Label(workbenchText("分享内容","Share content",locale),systemImage:"square.and.arrow.up")}
             .buttonStyle(.borderless).frame(minHeight:44)
             .accessibilityIdentifier("toolbox.qr.shareResult")
-        Button(workbenchText("用于生成","Use to generate",locale), systemImage:"qrcode") { input = text }
+        Button(workbenchText("用于生成","Use to generate",locale), systemImage:"qrcode") { generator.input = text }
             .buttonStyle(.borderless).frame(minHeight:44).accessibilityIdentifier("toolbox.qr.useResult")
     }
     private func qrImage(_ bytes: Data) -> Image {
@@ -328,6 +446,7 @@ public struct ToolboxSelectedChecksumFile: Sendable {
     @Published public var algorithm = ToolboxChecksumAlgorithm.sha256 {
         didSet {
             guard algorithm != oldValue else {return}
+            comparison = ""
             cancel();result=nil;title="";completedBytes=0;expectedBytes=nil;failed=false;cancelled=false
         }
     }
@@ -410,13 +529,8 @@ public struct ChecksumWorkbenchView: View {
                     ShareLink(item:result.hexadecimal) {Label(workbenchText("分享校验值","Share checksum",locale),systemImage:"square.and.arrow.up")}
                 }
                 Section(workbenchText("比较校验值","Compare checksum",locale)) {
-                    TextField(workbenchText("粘贴来源提供的校验值","Paste the checksum supplied by the source",locale),text:$model.comparison,axis:.vertical)
-                        .autocorrectionDisabled().font(.body.monospaced()).accessibilityIdentifier("toolbox.checksum.comparison")
-                    if !model.comparison.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
-                        let matches=result.matches(model.comparison)
-                        Label(matches ? workbenchText("校验值一致","Checksums match",locale):workbenchText("校验值不一致","Checksums do not match",locale),systemImage:matches ? "checkmark.circle.fill":"xmark.circle.fill")
-                            .foregroundStyle(matches ? .green:.red).accessibilityIdentifier("toolbox.checksum.match")
-                    }
+                    ChecksumComparisonView(result, filename: model.title, candidate: $model.comparison,
+                                           prefix: "toolbox.checksum")
                 }
             } else if model.failed {
                 Section {Label(workbenchText("未能完成校验","Unable to complete checksum",locale),systemImage:"exclamationmark.triangle");Text(workbenchText("请重新选择文件再试，未生成新的校验结果。","Choose the file again to retry. No new checksum was produced.",locale)).foregroundStyle(.secondary)}

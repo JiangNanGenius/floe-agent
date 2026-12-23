@@ -79,12 +79,35 @@ public enum ToolboxFileChecksum {
 
 public enum ToolboxJSONStyle: Sendable { case pretty, compact, sorted }
 public enum ToolboxJSON {
+    public struct Position: Error, Sendable, Equatable {
+        public let line: Int
+        public let column: Int
+
+        init(input: String, offset: Int) {
+            // Foundation's index is a UTF-8 byte offset. Count displayed characters, including CRLF.
+            let prefix = String(decoding: input.utf8.prefix(max(0, offset)), as: UTF8.self)
+            var row = 1, col = 1
+            for character in prefix {
+                if character.isNewline { row += 1; col = 1 } else { col += 1 }
+            }
+            line = row
+            column = col
+        }
+    }
+
     public static func format(_ input: String, style: ToolboxJSONStyle = .pretty,
                               maximumBytes: Int = 1024*1024, maximumDepth: Int = 128) throws -> String {
+        do { return try formatWithPosition(input, style: style, maximumBytes: maximumBytes, maximumDepth: maximumDepth) }
+        catch is Position { throw ToolboxError.invalid("JSON syntax") }
+    }
+
+    public static func formatWithPosition(_ input: String, style: ToolboxJSONStyle,
+                                          maximumBytes: Int = 1024*1024, maximumDepth: Int = 128) throws -> String {
         guard maximumBytes > 0, maximumBytes <= 4*1024*1024, (1...128).contains(maximumDepth),
               input.utf8.count <= maximumBytes else { throw ToolboxError.limit("JSON input") }
         var quoted = false, escaped = false, depth = 0, expanded = input.utf8.count
-        for byte in input.utf8 {
+        for (index, byte) in input.utf8.enumerated() {
+            if index.isMultiple(of: 16384) { try Task.checkCancellation() }
             if quoted {
                 if escaped { escaped = false }
                 else if byte == 92 { escaped = true }
@@ -93,15 +116,23 @@ public enum ToolboxJSON {
             }
             if byte == 34 { quoted = true; continue }
             if byte == 123 || byte == 91 { depth += 1; guard depth <= maximumDepth else { throw ToolboxError.limit("JSON depth") }; expanded += depth*2+1 }
-            if byte == 125 || byte == 93 { depth -= 1; guard depth >= 0 else { throw ToolboxError.invalid("JSON structure") }; expanded += depth*2+1 }
+            if byte == 125 || byte == 93 { depth -= 1; guard depth >= 0 else { throw Position(input: input, offset: index) }; expanded += depth*2+1 }
             if byte == 44 { expanded += depth*2+1 }
             if byte == 58 { expanded += 1 }
             guard expanded <= 8*1024*1024 else { throw ToolboxError.limit("JSON output") }
         }
-        guard !quoted, depth == 0 else { throw ToolboxError.invalid("JSON structure") }
+        try Task.checkCancellation()
         let value: Any
         do { value = try JSONSerialization.jsonObject(with:Data(input.utf8),options:.fragmentsAllowed) }
-        catch { throw ToolboxError.invalid("JSON syntax") }
+        catch {
+            if let offset = (error as NSError).userInfo["NSJSONSerializationErrorIndex"] as? Int,
+               (0...input.utf8.count).contains(offset) {
+                throw Position(input: input, offset: offset)
+            }
+            if quoted || depth != 0 { throw Position(input: input, offset: input.utf8.count) }
+            throw ToolboxError.invalid("JSON syntax")
+        }
+        try Task.checkCancellation()
         var options: JSONSerialization.WritingOptions = [.fragmentsAllowed,.withoutEscapingSlashes]
         if style == .pretty { options.insert(.prettyPrinted) }
         if style == .sorted { options.insert(.sortedKeys) }

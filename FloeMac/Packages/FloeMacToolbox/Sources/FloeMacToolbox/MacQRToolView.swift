@@ -2,21 +2,20 @@ import AppKit
 import Combine
 import SwiftUI
 import FloeToolboxCore
+import FloeToolboxWorkbenches
 import FloeToolboxUtilities
 import FloeMacMediaSystem
 
 @MainActor
 final class MacQRModel: ObservableObject {
-    @Published var input = "" {
-        didSet {
-            if input != oldValue {
-                png = nil
-                generationFailed = false
-            }
-        }
+    let generator = ToolboxQRGenerator()
+    private var observation: AnyCancellable?
+    var input: String {
+        get { generator.input }
+        set { generator.input = newValue }
     }
-    @Published private(set) var png: Data?
-    @Published private(set) var generationFailed = false
+    var png: Data? { generator.png }
+    var generationFailed: Bool { generator.failed }
     @Published private(set) var result: [String] = []
     @Published private(set) var reading = false
     @Published private(set) var readingFailed = false
@@ -28,17 +27,10 @@ final class MacQRModel: ObservableObject {
 
     init(importImage: @escaping @MainActor () async throws -> URL?) {
         self.importImage = importImage
+        observation = generator.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
     }
 
-    func generate() {
-        do {
-            png = try ToolboxQR.png(text: input)
-            generationFailed = false
-        } catch {
-            png = nil
-            generationFailed = true
-        }
-    }
+    func generate() { generator.generate() }
 
     func readImage() {
         guard !reading else { return }
@@ -165,7 +157,7 @@ struct MacQRToolView: View {
             recognitionPane
                 .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
         }
-        .onDisappear { cameraPresentation.close(); model.cancelRead() }
+        .onDisappear { cameraPresentation.close(); model.cancelRead(); model.generator.cancel() }
         .onChange(of: model.result) { _, _ in copied = false }
         // A quit attempt invalidates only the camera presentation, not QR work.
         .onChange(of: cameraRegistry.cameraAdmissionEpoch) { _, _ in
@@ -193,13 +185,15 @@ struct MacQRToolView: View {
                     .textFieldStyle(.roundedBorder)
                     .autocorrectionDisabled()
                     .accessibilityIdentifier("mac.toolbox.qr.input")
+                ToolboxQRSettings(model.generator)
+                if model.generator.busy { ProgressView() }
                 HStack(spacing: 12) {
                     Button(t("生成二维码", "Generate QR code"), systemImage: "qrcode") {
-                        model.generate()
+                        model.generator.start()
                     }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(model.input.isEmpty)
+                    .disabled(model.input.isEmpty || model.generator.busy)
                     .accessibilityIdentifier("mac.toolbox.qr.generate")
                     if model.png != nil {
                         Button(t("导出图片", "Export image"), systemImage: "square.and.arrow.up") {

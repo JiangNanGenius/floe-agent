@@ -13,6 +13,7 @@ public enum EverydayCalculator {
     /// exponent marker, and the operator set `+ - * / ^ ( )`. Callers localize
     /// typed input before evaluation; results are plain finite doubles.
     public static func evaluate(_ expression: String, angleMode: AngleMode = .degrees) throws -> Double {
+        guard expression.utf8.count <= 1024 else { throw ToolboxError.limit("expression limit") }
         let tokens = try lex(expression)
         guard !tokens.isEmpty else { throw ToolboxError.invalid("empty expression") }
         var parser = Parser(tokens: tokens, angleMode: angleMode)
@@ -107,6 +108,7 @@ public enum EverydayCalculator {
         let tokens: [Token]
         let angleMode: AngleMode
         var position = 0
+        private var depth = 0
 
         init(tokens: [Token], angleMode: EverydayCalculator.AngleMode) { self.tokens = tokens; self.angleMode = angleMode }
 
@@ -144,6 +146,11 @@ public enum EverydayCalculator {
         }
 
         private mutating func parseUnary() throws -> Double {
+            // Every recursive descent (parentheses, function, unary and power)
+            // passes this boundary. Iterative arithmetic does not spend depth.
+            guard depth < 32 else { throw ToolboxError.limit("expression limit") }
+            depth += 1
+            defer { depth -= 1 }
             guard let token = advance() else { throw ToolboxError.invalid("calculator syntax") }
             if case .binary(let op) = token, op == "-" { return try EverydayCalculator.finite(-parseUnary()) }
             if case .binary(let op) = token, op == "+" { return try parseUnary() }
