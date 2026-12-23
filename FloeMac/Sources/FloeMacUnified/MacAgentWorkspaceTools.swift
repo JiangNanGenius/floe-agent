@@ -260,6 +260,7 @@ public enum MacAgentWorkspaceTools {
         chatOnly: Bool = false,
         deviceFiles: Bool? = nil,
         deviceAuthorization: (@Sendable () async -> Bool)? = nil,
+        allowPublicFetch: Bool = true,
         taskPolicy: TaskPolicy? = nil,
         delegationRegistry: SubagentRunnerRegistry? = nil,
         search: MacSearchAccess? = nil,
@@ -292,7 +293,7 @@ public enum MacAgentWorkspaceTools {
             workspaceRootURL: root, workspaceID: workspace.id,
             runOutputArtifactRoot: runOutputArtifactRoot,
             readOnly: readOnly || chatOnly,
-            deviceFiles: deviceFiles, deviceAuthorization: deviceAuthorization,
+            deviceFiles: deviceFiles, deviceAuthorization: deviceAuthorization, allowPublicFetch: allowPublicFetch,
             search: search,
             conversations: chatOnly ? nil : conversations,
             imageInspectionAvailable: imageInspectionAvailable,
@@ -2980,6 +2981,7 @@ public struct MacAgentWorkspaceToolExecutor: ToolExecutor {
 
     public init(workspaceRootURL: URL, workspaceID: UUID? = nil, runOutputArtifactRoot: URL? = nil, readOnly: Bool = false,
                 deviceFiles: Bool? = nil, deviceAuthorization: (@Sendable () async -> Bool)? = nil,
+                allowPublicFetch: Bool = true,
                 search: MacSearchAccess? = nil,
                 conversations: FloeMacConversationToolCapability? = nil,
                 imageInspectionAvailable: Bool = false,
@@ -2991,7 +2993,8 @@ public struct MacAgentWorkspaceToolExecutor: ToolExecutor {
         self.workspaceRootURL = root
         self.recoveryWorkspaceID = workspaceID
         self.deviceAuthorization = deviceAuthorization
-        var table: [String: any MacAgentWorkspaceExecutable] = [MacPublicWebFetch.name: MacPublicWebFetch()]
+        var table: [String: any MacAgentWorkspaceExecutable] = [:]
+        if allowPublicFetch { table[MacPublicWebFetch.name] = MacPublicWebFetch() }
         if deviceFiles != false {
             table[MacAgentWorkspaceTools.readFileToolName] = MacAgentWorkspaceReadFileTool(rootURL: root)
             table[MacAgentWorkspaceTools.inspectFileMetadataToolName] = MacAgentWorkspaceInspectMetadataTool(rootURL: root)

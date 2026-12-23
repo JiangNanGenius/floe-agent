@@ -112,6 +112,14 @@ targets:
       - path: Resources/zh-Hans.lproj/InfoPlist.strings
       - path: ../FloeMacBridge/Resources/FloeBridge.icns
       - path: ../FloeMacBridge/Resources/FloeBrand.png
+      - path: ../FloeWebUI/public/index.html
+        buildPhase: resources
+      - path: ../FloeWebUI/public/app.css
+        buildPhase: resources
+      - path: ../FloeWebUI/public/app.js
+        buildPhase: resources
+      - path: ../FloeWebUI/public/brand.png
+        buildPhase: resources
       - path: ../FloeMacBridge/Resources/FloeBridgeIcon.png
     settings:
       base:

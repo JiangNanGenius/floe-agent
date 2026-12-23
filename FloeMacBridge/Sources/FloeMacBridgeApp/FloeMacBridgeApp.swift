@@ -433,7 +433,7 @@ final class BridgeAppModel: ObservableObject {
             #endif
         }
         NSApp.setActivationPolicy(.regular)
-        macWorkspace?.openAgent(openSettings: { [weak self] in self?.openSettings() },
+        macWorkspace?.openAgent(openSettings: { [weak self] in self?.openSettings(.general) },
                                 openImageSettings: { [weak self] in self?.openSettings(.models, media: .image) },
                                 openVideoSettings: { [weak self] in self?.openSettings(.models, media: .video) },
                                 openModelSettings: { [weak self] in self?.openSettings(.models) },
@@ -939,6 +939,7 @@ private struct HostAgentGeneralSettings: View {
             .pickerStyle(.segmented)
             .accessibilityIdentifier("settings.general.runningInput")
             Toggle("mac.settings.verifyAnswers", isOn: $workspace.verifyAgentAnswers)
+            MacWebUISettings(workspace: workspace, web: workspace.webUI)
             BridgeUpdateSettingsView(updates: model.updates)
         }
         .formStyle(.grouped)
@@ -999,7 +1000,7 @@ private extension BridgeAppModel.SettingsPane {
 
     var searchTerms: String {
         switch self {
-        case .general: "通用 外观 默认模式 排队 引导 答案核验 自动检查更新 General appearance mode queue steer verify software updates"
+        case .general: "通用 外观 默认模式 排队 引导 答案核验 自动检查更新 本机浏览器 打开网页 WebUI Web UI General appearance mode queue steer verify software updates"
         case .models: "供应商 服务商 账户 模型 模型配置 密钥 连接 生图 绘图 图片 视频生成 图像 模型 Provider Accounts Models API key endpoints image video generation"
         case .localModels: "本地模型 下载 模型权重 离线 Apple Silicon On-device local models download offline"
         case .auxiliary: "辅助模型 通用辅助 视觉 推理 审批模型 Auxiliary Models vision reasoning reviewer"

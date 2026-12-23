@@ -278,7 +278,136 @@ final class UnifiedMacSmoke {
         finish(checks)
     }
 
+    private func verifyWebSettings(_ model: BridgeAppModel) async {
+        guard let agent = await readyFixtureWorkbench(model), let window = visibleWorkbench,
+              let content = window.contentView else { finish(["setup": false]); return }
+        let web = agent.webUI
+        var checks = ["defaultOff": !web.enabled && web.port == nil]
+        func settle() async {
+            try? await Task.sleep(for: .milliseconds(520))
+            content.layoutSubtreeIfNeeded()
+            refreshButtonFrames(in: content)
+        }
+        // Both SplitView columns use the same toggle identifier. A hidden column
+        // can still hold its previous frame. Hit only a currently visible anchor.
+        func location(_ name: String) -> NSPoint? {
+            guard let anchor = controlAnchor(in: content, marker: name), anchor.window === window else { return nil }
+            let center = NSPoint(x: anchor.bounds.midX, y: anchor.bounds.midY)
+            guard anchor.visibleRect.contains(center), content.visibleRect.contains(anchor.convert(center, to: content))
+            else { return nil }
+            return anchor.convert(center, to: nil)
+        }
+        func press(_ name: String) -> Bool {
+            guard let point = location(name) else { return false }
+            return clickWindowLocation(point, in: window)
+        }
+        for (tag,width) in [("wide", 1150.0), ("narrow", 740.0)] {
+            window.setContentSize(NSSize(width: width,height: 770))
+            await settle()
+            if tag == "narrow" {
+                if location("sidebar.show") == nil {
+                    checks["collapse"] = press("sidebar.hide")
+                    await settle()
+                }
+                captureWindow(window, suffix: tag + "-collapsed.png")
+                let reopened = press("sidebar.show")
+                await settle()
+                checks["collapsedThenReopened"] = reopened && location("sidebar.gear") != nil && location("sidebar.show") == nil
+            }
+            captureWindow(window, suffix: tag + "-home.png")
+            MacWebUISettings.toggleFrame = nil
+            MacWebUISettings.openFrame = nil
+            guard press("sidebar.gear") else { checks[tag + "Sidebar"] = false; break }
+            await settle()
+            guard let sheet = model.smokeAgentSettingsSheet, let body = sheet.contentView else {
+                checks[tag + "Sheet"] = false; break
+            }
+            checks[tag + "General"] = model.settingsPane == .general
+            if MacWebUISettings.toggleFrame == nil {
+                checks[tag + "Category"] = await clickSettingsPane(.general, model: model, in: sheet)
+                await settle()
+            }
+            body.layoutSubtreeIfNeeded()
+            refreshButtonFrames(in: body)
+            captureWindow(window, suffix: tag + "-off.png")
+            checks[tag + "NoOpen"] = MacWebUISettings.openFrame == nil && !web.enabled
+            func toggle() -> Bool {
+                guard let frame = MacWebUISettings.toggleFrame, !frame.isEmpty else { return false }
+                let point = NSPoint(x: frame.maxX - 16, y: frame.midY)
+                guard body.bounds.contains(body.convert(point,from:nil)) else { return false }
+                return clickWindowLocation(point,in:sheet)
+            }
+            let clicked = toggle()
+            await settle()
+            body.layoutSubtreeIfNeeded()
+            refreshButtonFrames(in: body)
+            captureWindow(window, suffix: tag + "-on.png")
+            checks[tag + "Enabled"] = clicked && web.port != nil && MacWebUISettings.openFrame?.isEmpty == false
+            if tag == "wide", web.enabled {
+                // Exercise the native Open button without launching a user browser or logging the fragment.
+                let configuration = WKWebViewConfiguration()
+                configuration.websiteDataStore = .nonPersistent()
+                let browser = WKWebView(frame: CGRect(x: 0, y: 0, width: 1040, height: 700), configuration: configuration)
+                web.smokeOpen = { url in
+                    guard url.scheme == "http", url.host == "127.0.0.1", let port = web.port, url.port == Int(port) else { return false }
+                    return browser.load(URLRequest(url: url)) != nil
+                }
+                checks["openBrowser"] = clickFixtureButton(in: sheet, ids: ["settings.general.webUI.open"],
+                                                          frame: MacWebUISettings.openFrame)
+                let script = """
+                (() => {
+                    const get = id => document.getElementById(id);
+                    if (location.hash || !get('shell') || get('shell').hidden) return false;
+                    get('settings').click();
+                    return get('preferences').open && get('projects').querySelector('button') === null;
+                })()
+                """
+                var loaded = false
+                for _ in 0..<80 {
+                    try? await Task.sleep(for: .milliseconds(100))
+                    if (try? await browser.evaluateJavaScript(script)) as? Bool == true { loaded = true; break }
+                }
+                checks["browserPaired"] = loaded
+                browser.stopLoading()
+                web.smokeOpen = nil
+            }
+            if web.enabled { _ = toggle(); await settle() }
+            checks[tag + "Disabled"] = !web.enabled && web.port == nil
+            web.disable()
+            model.closeSettingsWindow()
+            await settle()
+        }
+        web.disable()
+        finish(checks)
+    }
+
     func exercise(model: BridgeAppModel) async {
+        if CommandLine.arguments.contains("--web-ui-settings-only") { await verifyWebSettings(model); return }
+        if CommandLine.arguments.contains("--web-ui-only") {
+            let folder = root.appendingPathComponent("Web Project", isDirectory: true)
+            guard let agent = await readyFixtureWorkbench(model),
+                  (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)) != nil,
+                  let record = await agent.addWorkspace(name: "Web Project", rootURL: folder, selectForNewTask: false),
+                  let project = await agent.webProjects([record.id]).first else { finish(["setup": false]); return }
+            let probe = MacWebProbe()
+            var results = await probe.run(agent.webUI, agent, project: project) {
+                guard agent.activeRunCount == 1,
+                      let task = agent.conversations.first(where: { agent.isTaskRunning($0.id) }) else { return false }
+                await agent.select(task.id)
+                for _ in 0..<60 where agent.pendingApproval == nil { try? await Task.sleep(for: .milliseconds(50)) }
+                guard let approval = agent.pendingApproval, approval.path == "web-check.txt" else { return false }
+                await agent.resolveApproval(approval, allow: false)
+                for _ in 0..<100 where agent.isTaskRunning(task.id) { try? await Task.sleep(for: .milliseconds(60)) }
+                return !agent.isTaskRunning(task.id) && !FileManager.default.fileExists(atPath: folder.appendingPathComponent("web-check.txt").path)
+            }
+            results["disabled"] = !agent.webUI.enabled && agent.webUI.port == nil
+            if !results.values.allSatisfy({ $0 }) {
+                // Allow a failed probe to exit cleanly without leaving an isolated run waiting.
+                for task in agent.conversations where agent.isTaskRunning(task.id) { agent.stopTask(task.id) }
+            }
+            finish(results)
+            return
+        }
         if CommandLine.arguments.contains("--network-v2-only"), let endpoint = projectTaskFixtureEndpoint {
             await networkSmoke(model, endpoint: endpoint)
             return

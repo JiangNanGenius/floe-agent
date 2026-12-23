@@ -650,17 +650,21 @@ struct MacWorkspaceRootView: View {
             }
             Divider()
             Button(action: openSettings) {
-                Label("more.settings", systemImage: "gearshape")
-                    .labelStyle(MacWorkspaceLabelStyle())
-                    .font(.body)
-                    .padding(.horizontal, 10)
-                    .frame(maxWidth: .infinity, minHeight: FloeTheme.minimumTarget, alignment: .leading)
+                Image(systemName: "gearshape")
+                    .font(.system(size: 17))
+                    .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .focusable()
+            .help("more.settings")
+            .accessibilityLabel("more.settings")
             .accessibilityIdentifier("sidebar.settings")
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
+            #if FLOE_MAC_HOST_SMOKE
+            .background(MacWorkbenchButtonFrameReader(marker: "sidebar.gear") { _ in })
+            #endif
+            .padding(.leading, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(FloeTheme.sidebarSurface)
     }
@@ -1092,6 +1096,9 @@ struct MacWorkspaceRootView: View {
         .accessibilityLabel(label)
         .help(label)
         .accessibilityIdentifier("workspace.sidebar.toggle")
+        #if FLOE_MAC_HOST_SMOKE
+        .background(MacWorkbenchButtonFrameReader(marker: show ? "sidebar.show" : "sidebar.hide") { _ in })
+        #endif
     }
 
     private func header(leadingWindowInset: CGFloat) -> some View {

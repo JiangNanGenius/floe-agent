@@ -378,6 +378,7 @@ final class HostAgentWorkspace: ObservableObject {
                   confirmed: receipt.confirmed, finishedAt: finishedAt)
         }
     }
+    let webUI = MacWebUI()
     private var remoteTerminals: [UUID: RemoteTerminal] = [:]
     #endif
     #if !FLOE_UNIFIED_MAC
@@ -3437,6 +3438,7 @@ final class HostAgentWorkspace: ObservableObject {
         let files: Bool
         let authorized: @MainActor @Sendable () async -> Bool
         let didStart: @MainActor (Bool) -> Void
+        var webAdmission: (@MainActor @Sendable () -> Bool)? = nil
     }
 
     private func beginSend(_ text: String, runtime: FloeMacSelfRuntime,
@@ -3655,6 +3657,7 @@ final class HostAgentWorkspace: ObservableObject {
                     let binding = try MacAgentWorkspaceTools.binding(workspace: toolWorkspace,
                         privateTaskRootBase: personalTaskLeaseBase, runOutputArtifactRoot: runOutputArtifactRoot, readOnly: readOnly,
                         chatOnly: mode == .chat, deviceFiles: network?.files, deviceAuthorization: network?.authorized,
+                        allowPublicFetch: network?.webAdmission == nil,
                         taskPolicy: taskPolicy, delegationRegistry: delegationRegistry,
                         search: webSearch.access, conversations: conversations,
                         imageInspectionAvailable: provider.model.capabilities.contains(.vision) || auxRoutes.vision != nil,
@@ -3776,7 +3779,9 @@ final class HostAgentWorkspace: ObservableObject {
                     #endif
                     return
                 }
-                if let network, !(await network.authorized()) { return }
+                if let network {
+                    guard await network.authorized(), network.webAdmission?() != false else { return }
+                }
                 let handle: FloeMacSelfSessionHandle
                 if resumingGoal {
                     handle = try await runtime.resumeGoalSession(request, provider: provider, tools: tools,
@@ -5108,6 +5113,7 @@ final class HostAgentWorkspace: ObservableObject {
         guard liveRuns.isEmpty, !isPreparing, !isAcceptingPlan else { return false }
         #if FLOE_UNIFIED_MAC
         guard !taskSchedules.isBusy else { return false }
+        webUI.disable()
         #endif
         isTerminating = true
         return true
@@ -7296,8 +7302,8 @@ extension HostAgentWorkspace: MacTruncatedAnswerHosting {
 extension HostAgentWorkspace {
     /// Capture persistent directory identity as well as the bookmark's target.
     /// Project labels and paths supplied by a phone are never used for routing.
-    private func networkProjects() async -> [DeviceLocalProject] {
-        let records = workspaces.filter { $0.kind == .project }
+    private func networkProjects(_ ids: Set<UUID>? = nil) async -> [DeviceLocalProject] {
+        let records = workspaces.filter { $0.kind == .project && ids?.contains($0.id) != false }
         let candidates = await Task.detached(priority: .utility) {
             records.compactMap { record -> DeviceLocalProject? in
                 var stale = false
@@ -7420,6 +7426,110 @@ extension HostAgentWorkspace {
         }
         _ = try await networkOwner(peer, request)
         return data
+    }
+}
+#endif
+
+#if FLOE_UNIFIED_MAC
+extension HostAgentWorkspace: MacWebTaskSource {
+    private var webProvider: HostAgentProvider? {
+        guard let model = selectedPrimaryModelID else { return nil }
+        return taskModelChoices.first {
+            $0.model.id == model && $0.profile.isEnabled && $0.model.isEnabled && $0.model.capabilities.contains(.tools)
+        }
+    }
+
+    var webModelReady: Bool {
+        #if FLOE_MAC_HOST_SMOKE
+        if usesWebFixture { return true }
+        #endif
+        return isReady && !isTerminating && webProvider != nil
+    }
+
+    func webProjects(_ ids: Set<UUID>?) async -> [MacWebProject] {
+        guard isReady, !isTerminating, ids?.isEmpty != true else { return [] }
+        return await networkProjects(ids).map { MacWebProject(id: $0.id, name: $0.name, scope: $0.scope) }
+    }
+
+    #if FLOE_MAC_HOST_SMOKE
+    private var usesWebFixture: Bool {
+        vault == nil && CommandLine.arguments.contains("--web-ui-only") &&
+            CommandLine.arguments.contains("--unified-smoke-report")
+    }
+    #endif
+
+    func webStart(_ run: MacWebRun, text: String, grant: MacWebGrant,
+                  active: @escaping @MainActor @Sendable () -> Bool) async -> Bool {
+        let project = grant.project
+        guard let runtime, isReady, !isTerminating, active(), !grant.revoked,
+              let record = workspaces.first(where: { $0.id == project.id && $0.kind == .project }) else { return false }
+        let binding: FloeMacSelfProviderBinding?
+        #if FLOE_MAC_HOST_SMOKE
+        if usesWebFixture { binding = smokeProvider(.createFile("web-check.txt")) }
+        else { binding = webProvider?.binding() }
+        #else
+        binding = webProvider?.binding()
+        #endif
+        guard let binding else { return false }
+        let accepted = await withCheckedContinuation { continuation in
+            let launch = NetworkLaunch(task: run.task, run: run.run, files: grant.files, authorized: { [weak self] in
+                guard let self, !grant.revoked, !self.isTerminating,
+                      await self.networkProjects([project.id]).first?.scope == project.scope else { return false }
+                return !grant.revoked && self.workspaces.contains {
+                    $0.id == project.id && $0.rootBookmark == record.rootBookmark
+                }
+            }, didStart: { continuation.resume(returning: $0) }, webAdmission: active)
+            if !beginSend(text, runtime: runtime, provider: binding, workspaceID: project.id, mode: .agent, network: launch) {
+                continuation.resume(returning: false)
+            }
+        }
+        return accepted
+    }
+
+    func webProgress(_ run: MacWebRun, project: UUID, detail: Bool) async throws -> MacWebProgress {
+        // The normal sidebar refresh can be superseded by another task finishing.
+        // Read this exact durable record, independently of the UI's reload generation.
+        guard let runtime, !isTerminating else { throw MacWebError.unavailable }
+        let store = try await runtime.transcriptReadStores().conversations
+        guard try await store.conversation(id: run.task)?.isVisibleInOrdinaryList == true,
+              try await runtime.workspaceForConversation(run.task)?.id == project else { throw MacWebError.forbidden }
+        if let current = liveRuns[run.task] {
+            guard let handle = current.handle, handle.identity.runID == run.run else { throw MacWebError.forbidden }
+            let waiting = current.approval != nil || current.question != nil
+            let text = detail ? await handle.snapshot()?.assistantTextTail ?? current.stream.content.answer : ""
+            if let latest = liveRuns[run.task] {
+                guard latest.handle?.identity == handle.identity else { throw MacWebError.forbidden }
+                return .init(status: waiting && !latest.stopping ? "waiting" : "running",
+                             answer: SecretRedactor.redact(text), canStop: !latest.stopping)
+            }
+            // Cancellation may have completed while awaiting the snapshot. Read
+            // the matching terminal receipt instead of losing the stop response.
+        }
+        guard let terminal = remoteTerminals[run.task]?.receipt, terminal.runID == run.run else {
+            throw MacWebError.forbidden
+        }
+        let status: String = switch terminal.outcome {
+        case .completed: terminal.confirmed ? "completed" : "failed"
+        case .cancelled: "cancelled"
+        case .interrupted: "interrupted"
+        case .paused, .blocked: "waiting"
+        default: "failed"
+        }
+        var answer = ""
+        if detail, status == "completed", terminal.finalMessageVerified {
+            answer = SecretRedactor.redact((try? await runtime.voiceFinalAnswer(terminal)) ?? "")
+        }
+        guard liveRuns[run.task] == nil, remoteTerminals[run.task]?.receipt.runID == run.run else {
+            throw MacWebError.forbidden
+        }
+        return .init(status: status, answer: answer)
+    }
+
+    func webStop(_ run: MacWebRun) -> Bool {
+        guard !isTerminating, let live = liveRuns[run.task], live.handle?.identity.runID == run.run,
+              !live.stopping else { return false }
+        stopTask(run.task)
+        return true
     }
 }
 #endif
