@@ -19,7 +19,7 @@ internal sealed partial class Workbench
         // On the Mac test host the window manager reserves 27 points of
         // the 978-point work area. Measure the same client area on both runs.
         if (OperatingSystem.IsMacOS()) SystemDecorations = Avalonia.Controls.SystemDecorations.None;
-        Width=stage.StartsWith("zh-edit") || stage.StartsWith("zh-reopen") ? 1150 : 740; Height=978;
+        Width=stage.StartsWith("zh-") && !stage.StartsWith("zh-compact") ? 1150 : 740; Height=978;
         await Task.Delay(350);
         var output=Path.Combine(db.DirectoryPath,stage+".log");
         void Expect(bool ok,string test)
@@ -68,6 +68,129 @@ internal sealed partial class Workbench
         File.AppendAllText(output,$"CLIENT {Bounds.Width}x{Bounds.Height}\n");
         var root=Path.Combine(db.DirectoryPath,"Projects");
         string alpha=Path.Combine(root,"Alpha"), beta=Path.Combine(root,"Beta");
+        if (stage.EndsWith("handoff"))
+        {
+            var sub=Directory.CreateDirectory(Path.Combine(alpha,"Books")).FullName;
+            Directory.CreateDirectory(beta);
+            var path=Path.Combine(alpha,"sample.txt");
+            File.WriteAllText(path,"Original notes");
+            var other=db.New("Other",beta,"agent");
+            var local=db.New("Study",alpha,"agent");
+            var permission=db.Grant("only-read",alpha,false);
+            Select(local,alpha);
+            input.Text="Original draft";
+            await Task.Delay(220);
+            async Task<Grid> Inspect(bool ordinary=true)
+            {
+                await Click(this,T("项目文件","Project files"));
+                await Wait("opened",()=>workspaceBrowser!=null);
+                var pane=workspaceBrowser!;
+                var list=pane.GetLogicalDescendants().OfType<ListBox>().Single();
+                await Wait("sample",()=>list.Items.Contains("sample.txt"));
+                list.SelectedIndex=list.Items.IndexOf("sample.txt");
+                await Wait("preview ready",()=>pane.GetLogicalDescendants().OfType<Button>()
+                    .Any(b=>AutomationProperties.GetAutomationId(b)==(ordinary?"workspace.insert":"workspace.reload")));
+                return pane;
+            }
+            async Task MoveToBooks(Grid pane)
+            {
+                await Click(pane,"workspace.move");
+                await Wait("move dialog",()=>OwnedWindows.Count==1);
+                var dialog=OwnedWindows.Single();
+                var directories=dialog.GetLogicalDescendants().OfType<ListBox>().Single();
+                await Wait("target listing",()=>directories.ItemCount==1);
+                directories.SelectedIndex=0;
+                await Click(dialog,T("打开","Open"));
+                await Wait("selected",()=>By(dialog,T("移到这里","Move here")).IsEnabled);
+                capture(stage+"-move",dialog);
+                await Click(dialog,T("移到这里","Move here"));
+            }
+            var reader=await Inspect();
+            capture(stage+"-file",this);
+            await Click(reader,"workspace.trash");
+            await Wait("recycle confirmation",()=>OwnedWindows.Count==1);
+            await Click(OwnedWindows.Single(),T("取消","Cancel"));
+            await Wait("cancelled",()=>OwnedWindows.Count==0 && !transferringWorkspaceFile);
+            Expect(File.ReadAllText(path)=="Original notes","cancel recycle leaves original");
+            // The fixture acts as the other editor. Shell launch stays off in smoke mode.
+            await Click(reader,"workspace.open");
+            await Wait("handoff",()=>By(reader,"workspace.open").IsEffectivelyEnabled);
+            var otherEditor=Dialog("Editor",Text("sample.txt"));
+            var opened=otherEditor.ShowDialog(this);
+            await Wait("editor active",()=>otherEditor.IsActive);
+            File.WriteAllText(path,"Updated notes");
+            otherEditor.Close();
+            await opened;
+            Activate();
+            await Wait("read on activation",()=>reader.GetLogicalDescendants().OfType<SelectableTextBlock>().Any(t=>t.Text=="Updated notes"));
+            Expect(input.Text=="Original draft","activation reads back external edit without changing draft");
+            File.WriteAllText(path,"External change");
+            await Click(reader,"workspace.insert");
+            Expect(input.Text=="Original draft" && app.Active==null,"changed document blocked before insert");
+            await Click(reader,"workspace.reload");
+            await Wait("reload preview",()=>reader.GetLogicalDescendants().OfType<SelectableTextBlock>().Any(t=>t.Text=="External change"));
+            capture(stage+"-reread",this);
+            await Click(reader,"workspace.insert");
+            await Wait("insert",()=>workspaceBrowser==null && input.IsFocused);
+            Expect(input.Text=="Original draft\n\nExternal change" && attachments.Count==0 && app.Active==null,
+                "reload then insert retains draft without submitting");
+            reader=await Inspect();
+            File.WriteAllText(path,"New version");
+            await MoveToBooks(reader);
+            await Wait("version changed",()=>OwnedWindows.Count==1 && OwnedWindows.Single().GetLogicalDescendants()
+                .OfType<Button>().Any(b=>b.Content as string==T("关闭","Close")));
+            await Click(OwnedWindows.Single(),T("关闭","Close"));
+            await Wait("version rejected",()=>!transferringWorkspaceFile);
+            Expect(File.ReadAllText(path)=="New version" && !File.Exists(Path.Combine(sub,"sample.txt")),
+                "move rejects changed bytes");
+            await Click(reader,"workspace.reload");
+            await Wait("new preview",()=>reader.GetLogicalDescendants().OfType<SelectableTextBlock>().Any(t=>t.Text=="New version"));
+            var stale=By(reader,"workspace.insert");
+            await Click(reader,"workspace.move");
+            await Wait("move opens",()=>OwnedWindows.Count==1);
+            Select(other,beta);
+            await Wait("move cancelled",()=>OwnedWindows.Count==0 && !transferringWorkspaceFile);
+            stale.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Expect(File.Exists(path) && string.IsNullOrEmpty(input.Text) && workspaceBrowser==null,"switch fences stale preview and move");
+            Select(local,alpha);
+            reader=await Inspect();
+            var destination=Path.Combine(sub,"sample.txt");
+            File.WriteAllText(destination,"Other copy");
+            await MoveToBooks(reader);
+            await Wait("conflict",()=>OwnedWindows.Count==1 && OwnedWindows.Single().GetLogicalDescendants()
+                .OfType<Button>().Any(b=>b.Content as string==T("保留两份","Keep both")));
+            await Click(OwnedWindows.Single(),T("保留两份","Keep both"));
+            await Wait("source refreshed",()=>!transferringWorkspaceFile && !File.Exists(path) &&
+                reader.GetLogicalDescendants().OfType<ListBox>().Single().ItemCount==1);
+            Expect(File.ReadAllText(destination)=="Other copy" && File.ReadAllText(Path.Combine(sub,"sample (2).txt"))=="New version",
+                "conflict preserves both versions");
+            CloseFiles();
+            File.WriteAllText(path,"Root one");
+            foreach (bool peer in new[]{true,false})
+            {
+                var task=new Conversation(Store.Uuid(),peer?"Device":"Web",alpha,"agent",Store.Now,Store.Uuid(),"interrupted");
+                db.StartRun(task,new("user",task.Title),peer?permission:null,webOperation:peer?null:Store.Uuid());
+                Select(task,alpha);
+                var restricted=await Inspect(false);
+                Expect(!restricted.GetLogicalDescendants().OfType<Button>().Any(b=>AutomationProperties.GetAutomationId(b)
+                    is "workspace.move" or "workspace.trash" or "workspace.insert"),"no new actions for "+task.Title);
+                CloseFiles();
+            }
+            Select(local,alpha);
+            var original=new WorkspaceFolder(alpha);
+            var target=WorkspaceTransfer.Destination(original,"Books");
+            var hash=original.Preview("sample.txt",CancellationToken.None).Hash;
+            string old=alpha+"-prior";
+            Directory.Move(alpha,old);
+            Directory.CreateDirectory(sub);
+            File.WriteAllText(path,"Root one");
+            var moved=await WorkspaceTransfer.MoveAsync(original,"sample.txt",target,hash,false,CancellationToken.None,()=>true);
+            Expect(moved.State!=WorkspaceTransfer.Status.Moved && File.Exists(path) && File.Exists(Path.Combine(old,"sample.txt")) &&
+                !File.Exists(destination),"replaced project with identical bytes rejected");
+            Expect(db.Grants(permission.Peer).SequenceEqual(new[]{permission}) && !prefs.Executor && app.Web?.Enabled!=true,
+                "no new remote or web grant");
+            return;
+        }
         if (stage.EndsWith("reopen"))
         {
             Expect(selected?.Title=="Plan A" && project==alpha && input.Text=="Draft A","process restart restores selection and draft");

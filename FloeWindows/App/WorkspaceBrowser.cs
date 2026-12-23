@@ -97,6 +97,10 @@ internal sealed partial class Workbench
         CloseFiles();
         string draft=DraftKey, store=db.DirectoryPath;
         string? owner=detached ? null : selected?.Id;
+        var originalRun=selected?.Run;
+        bool LocalTask() => !detached && !TemporaryChatActive && owner==selected?.Id && originalRun==selected?.Run &&
+            (owner==null || !db.DeviceOrigins(out _).ContainsKey(owner) && !db.WebDraftOwners().Contains(owner));
+        bool Editable() => !closing && !updating && !Exiting && !preparing && app.Active==null && app.Pending==null && (detached || LocalTask());
         var grid = GridOf("*", "Auto,*,Auto");
         grid.Margin = new(16);
         workspaceBrowser = grid;
@@ -139,6 +143,9 @@ internal sealed partial class Workbench
         WorkspaceFolder? source = null;
         Bitmap? bitmap = null;
         CancellationTokenSource? loading = null;
+        Action? probeExternal = null;
+        void OnActivation(object? sender, EventArgs e) => probeExternal?.Invoke();
+        Activated += OnActivation;
         List<WorkspaceFolder.Item> rows = [];
         bool Current() => !closed && !Exiting && !closing && !updating && DraftKey == draft &&
             workspaceBrowser==grid && (detached ? inSpace && !spaceTools : !OnPage && MatchesProject());
@@ -153,6 +160,7 @@ internal sealed partial class Workbench
         }
         void ClearPreview()
         {
+            probeExternal=null;
             actions.IsEnabled = true;
             actions.Children.Clear();
             label.Text = "";
@@ -283,6 +291,7 @@ internal sealed partial class Workbench
                         "create" => T("已创建", "Created"), "download" => T("已下载", "Downloaded"),
                         "patch" => T("已应用补丁", "Patched"), _ => T("已修改", "Modified")
                     };
+                SelectableTextBlock? previewText=null;
                 if (DocumentFlow.Supports(item.Relative))
                 {
                     var contents = await DocumentPreview(current, item.Relative, doc.Hash, token, () => Fresh(token));
@@ -302,11 +311,24 @@ internal sealed partial class Workbench
                         text = text[..32768];
                         info.Text += T(" · 仅预览开头", " · Preview truncated");
                     }
-                    view.Content = new ScrollViewer { Content = Plain(text) };
+                    previewText=Plain(text);
+                    view.Content = new ScrollViewer { Content = previewText };
                 }
                 else view.Content = Text(T("请用已安装的应用查看此文档。", "Open this document in an installed app."));
 
-                async Task Use(bool attach)
+                bool HasEdits() => documentDrafts.TryGetValue(current,out var drafts) &&
+                    drafts.TryGetValue((item.Relative,doc.Hash),out var edits) && edits.Count>0;
+                async Task Reload()
+                {
+                    if (!Fresh(token)) return;
+                    if (HasEdits())
+                    {
+                        info.Text=T("请先另存编辑副本。","Save a copy of your edits first.");
+                        return;
+                    }
+                    await Preview(item);
+                }
+                async Task Use(bool attach, bool insert=false)
                 {
                     if (!Fresh(token) || attach && detached) return;
                     actions.IsEnabled = false;
@@ -314,8 +336,26 @@ internal sealed partial class Workbench
                     {
                         var bytes = await Task.Run(() => current.Read(item.Relative, WorkspaceFolder.MaxBytes, token), token);
                         if (!Fresh(token)) return;
-                        if (!bytes.AsSpan().SequenceEqual(doc.Bytes)) throw new IOException();
-                        if (attach)
+                        if (!bytes.AsSpan().SequenceEqual(doc.Bytes))
+                        {
+                            info.Text=T("文件已变更，请重新读取。","File changed. Reload before using it.");
+                            return;
+                        }
+                        if (insert)
+                        {
+                            if (!Editable() || detached || !compose.IsVisible || previewText==null) return;
+                            string text = string.IsNullOrEmpty(previewText.SelectedText) ? doc.Text! : previewText.SelectedText;
+                            if (text.Length > 32768)
+                            {
+                                info.Text=T("请先选取不超过 32,768 个字符。","Select up to 32,768 characters first.");
+                                return;
+                            }
+                            string prior=input.Text??"";
+                            input.Text=prior+(prior.Length>0?"\n\n":"")+text;
+                            input.SelectionStart=input.SelectionEnd=input.CaretIndex=input.Text.Length;
+                            ScheduleDraft(); CloseFiles(); FocusComposer();
+                        }
+                        else if (attach)
                         {
                             int existing = attachments.FindIndex(p => WorkspaceFolder.Paths.Equals(p, doc.Path));
                             if (existing < 0) attachments.Add(doc.Path);
@@ -326,19 +366,58 @@ internal sealed partial class Workbench
                             Refresh();
                             CloseFiles(); FocusComposer();
                         }
-                        else Process.Start(new ProcessStartInfo(doc.Path) { UseShellExecute = true, Verb = "open" });
+                        else
+                        {
+                            if (!Program.Smoke)
+                                Process.Start(new ProcessStartInfo(doc.Path) { UseShellExecute = true, Verb = "open" });
+                            // Read back on return only for this live preview. Never replace unsaved Office edits.
+                            probeExternal = () => { probeExternal=null; _=Reload(); };
+                        }
                     }
                     catch (Exception e) when (e is not OutOfMemoryException) { Failure(token); }
                     finally { if (Fresh(token)) actions.IsEnabled = true; }
                 }
+                async Task Transfer(bool trash)
+                {
+                    if (!Fresh(token) || !Editable() || changes || !actions.IsEnabled) return;
+                    if (HasEdits() || attachments.Contains(doc.Path,WorkspaceFolder.Paths))
+                    {
+                        info.Text=T("请先保存修改或移除草稿附件。","Save edits or remove the draft attachment first.");
+                        return;
+                    }
+                    actions.IsEnabled=false;
+                    bool Active() => Fresh(token) && Editable() && !HasEdits() &&
+                        !attachments.Contains(doc.Path,WorkspaceFolder.Paths);
+                    try
+                    {
+                        if (await TransferWorkspaceFile(current,item,doc.Hash,trash,token,Active) && Fresh(token))
+                            await Load(folder,false);
+                    }
+                    finally { if (Fresh(token)) actions.IsEnabled=true; }
+                }
+                Button ActionButton(string id,string title,Func<Task> handler)
+                {
+                    var button=ButtonOf(title,handler);
+                    AutomationProperties.SetAutomationId(button,"workspace."+id);
+                    actions.Children.Add(button);
+                    return button;
+                }
                 actions.IsEnabled = true;
                 if (doc.External)
-                    actions.Children.Add(ButtonOf(T("用默认应用打开", "Open in Default App"), () => Use(false)));
+                    ActionButton("open",T("用默认应用打开","Open in Default App"),()=>Use(false));
+                ActionButton("reload",T("重新读取","Reload"),Reload);
+                if (!detached && Editable() && previewText!=null && !string.IsNullOrEmpty(doc.Text))
+                    ActionButton("insert",T("插入文本","Insert text"),()=>Use(false,true));
                 if (!detached && (doc.Text != null || doc.Image))
                 {
                     var attach = ButtonOf(T("添加到本轮", "Attach to Turn"), () => Use(true), true);
                     AutomationProperties.SetAutomationId(attach, "workspace.attach");
                     actions.Children.Add(attach);
+                }
+                if (Editable() && !changes)
+                {
+                    ActionButton("move",T("移动文件","Move file"),()=>Transfer(false));
+                    ActionButton("trash",T("移到回收站","Move to Recycle Bin"),()=>Transfer(true));
                 }
             }
             catch (Exception e) when (e is not OutOfMemoryException) { Failure(token); }
@@ -362,6 +441,7 @@ internal sealed partial class Workbench
         };
         disposeBrowser=() =>
         {
+            Activated-=OnActivation;
             closed=true;
             loading?.Cancel();
             loading?.Dispose();
