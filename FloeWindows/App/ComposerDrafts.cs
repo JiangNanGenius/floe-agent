@@ -16,7 +16,7 @@ internal sealed record ComposerDraft(string Slot, string Text, string Mode, int 
 
 internal sealed partial class Store
 {
-    private bool MaySaveDraft(string slot)
+    internal bool MaySaveDraft(string slot)
     {
         if (slot == ComposerDraft.Home) return true;
         using var cmd = Cmd("""

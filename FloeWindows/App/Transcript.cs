@@ -16,6 +16,7 @@ internal sealed partial class Workbench
         transcript.Children.Clear();
         if (selected == null) { live = Plain(""); return; }
         var messages = db.DisplayHistory(selected.Id);
+        bool local = db.MaySaveDraft(selected.Id);
         var lastChecklist = messages.LastOrDefault(m => m.Role == "checklist");
         foreach (var m in messages)
         {
@@ -52,9 +53,11 @@ internal sealed partial class Workbench
             }
             var content = TranscriptText(m.Content);
             var stack = new StackPanel { Spacing = 6 };
+            SelectableTextBlock? userText = null;
             if (m.Role == "user")
             {
-                var bubble = Box(FoldText(Plain(content), 8), Tint, 15, 16);
+                userText = Plain(content);
+                var bubble = Box(FoldText(userText, 8), Tint, 15, 16);
                 bubble.HorizontalAlignment = HorizontalAlignment.Right; bubble.MaxWidth = 624;
                 stack.Children.Add(bubble);
             }
@@ -66,11 +69,13 @@ internal sealed partial class Workbench
             else
             {
                 var answer = new StackPanel { Spacing = 10 };
-                Render(answer, Markdown.Parse(content));
+                var lines = new List<string>();
+                Render(answer, Markdown.Parse(content), lines);
+                content = string.Join("\n\n", lines);
                 stack.Children.Add(answer);
             }
             if (content.Length > 0)
-                stack.Children.Add(MessageActions(content, m.Role, m.Attachments));
+                stack.Children.Add(MessageActions(content, m.Role, m.Attachments, userText, local));
             transcript.Children.Add(stack);
         }
         live = Plain(""); transcript.Children.Add(live);
@@ -113,44 +118,76 @@ internal sealed partial class Workbench
         return new StackPanel { Children = { body, toggle } };
     }
 
-    Control MessageActions(string content, string role, AttachmentSummary? summary)
+    Control MessageActions(string content, string role, AttachmentSummary? summary, SelectableTextBlock? userText, bool local)
     {
-        var reusable = summary == null ? content : TranscriptText(summary.Text);
+        // The display snapshot is the only source. Never load raw history on a click.
+        string text = summary == null ? content : TranscriptText(summary.Text);
+        bool legacy = summary == null && role == "user" && (content.Contains("\n\n--- ", StringComparison.Ordinal) ||
+            content.Contains("\r\n\r\n--- ", StringComparison.Ordinal) || content.StartsWith("--- ", StringComparison.Ordinal));
         var owner = selected;
         var editor = input;
         var more = IconAction("more", T("更多操作", "More actions"), () => Task.CompletedTask);
-        var choose = Item(T("选择文本", "Select text"), () =>
-            more.IsAttachedToVisualTree() ? SelectTranscriptText(content) : Task.CompletedTask);
-        var reuse = Item(T("添加到草稿", "Add to draft"), () =>
+        bool Current() => editor == input && owner?.Id == selected?.Id && owner?.Run == selected?.Run &&
+            !TemporaryChatActive && !OnPage && !closing && !Exiting && more.IsAttachedToVisualTree() && more.IsEffectivelyVisible;
+        bool CanAppend() => local && (role is "user" or "assistant") && Current() && !DraftUnavailable &&
+            app.Active == null && app.Pending == null && !preparing && !updating && compose.IsVisible;
+        bool Append(string value)
         {
-            // A menu can outlive a rebuild or a switch to another conversation.
-            if (editor != input || owner?.Id != selected?.Id || owner?.Run != selected?.Run ||
-                !more.IsAttachedToVisualTree() || app.Active != null || app.Pending != null ||
-                preparing || updating || closing || Exiting || !compose.IsVisible) return Task.CompletedTask;
+            if (!CanAppend() || string.IsNullOrWhiteSpace(value) || (legacy && value == text)) return false;
             var draft = editor.Text ?? "";
-            editor.Text = draft.Length == 0 ? reusable : draft + "\n\n" + reusable;
+            editor.Text = draft.Length == 0 ? value : draft + "\n\n" + value;
             editor.Focus();
             editor.SelectionStart = editor.SelectionEnd = editor.CaretIndex = editor.Text.Length;
-            return Task.CompletedTask;
-        });
-        // Legacy Workbench.PrepareInput embeds plain-text files in the user message.
-        // Without separate metadata, require explicit text selection for those entries.
-        var inlineFile = summary == null && role == "user" && (content.Contains("\n\n--- ", StringComparison.Ordinal) ||
-            content.Contains("\r\n\r\n--- ", StringComparison.Ordinal) || content.StartsWith("--- ", StringComparison.Ordinal));
-        if ((role is "user" or "assistant") && reusable.Length > 0 && !inlineFile && app.Active == null)
-            Menu(more, choose, reuse);
+            return true;
+        }
+        var choose = Item(T("选择文本", "Select text"), () =>
+            Current() ? SelectTranscriptText(text, legacy, CanAppend, Append) : Task.CompletedTask);
+        bool reusable = local && (role is "user" or "assistant") && !legacy && !string.IsNullOrWhiteSpace(text);
+        if (reusable && app.Active == null)
+            Menu(more, choose, Item(T("添加到草稿", "Add to draft"), () => { Append(text); return Task.CompletedTask; }));
         else Menu(more, choose);
-        var actions = Row(TranscriptCopy(content, T("复制整条消息", "Copy message")), more);
+
+        if (userText != null && text.Length != 0)
+        {
+            var menu = new ContextMenu();
+            string value = "";
+            var copy = Item(T("复制", "Copy"), async () =>
+            {
+                if (!Current() || value.Length == 0) return;
+                try { await CopyTranscript(value); }
+                catch (Exception) { if (Current()) Notice(CopyFailure, true); }
+            });
+            var add = Item(T("添加到草稿", "Add to draft"), () => { Append(value); return Task.CompletedTask; });
+            menu.Items.Add(copy);
+            if (local) menu.Items.Add(add);
+            // Snapshot before focus moves to the menu. Exclude the attachment name rows.
+            void Prepare()
+            {
+                int start = Math.Min(userText.SelectionStart, userText.SelectionEnd);
+                int end = Math.Max(userText.SelectionStart, userText.SelectionEnd);
+                bool range = start != end;
+                value = !range ? text : start >= 0 && end <= text.Length ? text[start..end] : "";
+                copy.Header = range ? T("复制选区", "Copy selection") : T("复制", "Copy");
+                copy.IsEnabled = Current() && value.Length != 0;
+                add.Header = range ? T("选区添加到草稿", "Add selection to draft") :
+                    string.IsNullOrEmpty(editor.Text) ? T("复用消息", "Reuse message") : T("添加到草稿", "Add to draft");
+                add.IsEnabled = CanAppend() && !string.IsNullOrWhiteSpace(value) && (!legacy || value != text);
+            }
+            menu.Opening += (_, _) => Prepare();
+            userText.ContextMenu = menu;
+        }
+        var actions = Row(TranscriptCopy(text, T("复制整条消息", "Copy message"), Current), more);
+        actions.IsVisible = text.Length != 0;
         actions.Spacing = 0;
         actions.HorizontalAlignment = role == "user" ? HorizontalAlignment.Right : HorizontalAlignment.Left;
         return actions;
     }
 
-    Task SelectTranscriptText(string content)
+    Task SelectTranscriptText(string content, bool legacy, Func<bool> canAppend, Func<string, bool> append)
     {
         var editor = new TextBox
         {
-            Text = content, IsReadOnly = true, AcceptsReturn = true,
+            Text = content, IsReadOnly = true, AcceptsReturn = true, ClearSelectionOnLostFocus = false,
             TextWrapping = TextWrapping.Wrap, FontSize = 15, Padding = new(14)
         };
         var window = new Window
@@ -162,8 +199,20 @@ internal sealed partial class Workbench
         var body = GridOf("*", "*,Auto");
         body.Margin = new(16);
         Place(body, editor);
+        var add = Do(T("添加到草稿", "Add to draft"), () =>
+        {
+            if (!WholeLegacy() && append(editor.SelectedText ?? "")) { window.Close(); input.Focus(); }
+        });
+        add.IsVisible = canAppend();
+        bool WholeLegacy() => legacy && Math.Abs(editor.SelectionEnd - editor.SelectionStart) == (editor.Text?.Length ?? 0);
+        void Enable() => add.IsEnabled = canAppend() && !string.IsNullOrWhiteSpace(editor.SelectedText) && !WholeLegacy();
+        editor.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == TextBox.SelectionStartProperty || e.Property == TextBox.SelectionEndProperty) Enable();
+        };
+        Enable();
         var controls = Row(Do(T("全选", "Select all"), () => { editor.Focus(); editor.SelectAll(); }),
-            Do(T("完成", "Done"), window.Close));
+            add, Do(T("完成", "Done"), window.Close));
         controls.HorizontalAlignment = HorizontalAlignment.Right;
         controls.Margin = new(0, 12, 0, 0);
         Place(body, controls, 0, 1);
@@ -173,7 +222,16 @@ internal sealed partial class Workbench
         return window.ShowDialog(this);
     }
 
-    Button TranscriptCopy(string content, string caption)
+    string CopyFailure => T("复制失败，请选择文本后重试。", "Couldn’t copy. Select the text and try again.");
+
+    private async Task CopyTranscript(string content)
+    {
+        if (Program.Smoke) { smokeCopiedText = content; return; }
+        if (Clipboard == null) throw new InvalidOperationException();
+        await Clipboard.SetTextAsync(content);
+    }
+
+    Button TranscriptCopy(string content, string caption, Func<bool>? current = null)
     {
         Control Icon(bool success) => new Viewbox
         {
@@ -191,12 +249,11 @@ internal sealed partial class Workbench
         bool busy = false;
         button.Click += async (_, _) =>
         {
-            if (busy || !button.IsAttachedToVisualTree()) return;
+            if (busy || !button.IsAttachedToVisualTree() || !button.IsEffectivelyVisible || current?.Invoke() == false) return;
             busy = true;
             try
             {
-                if (Clipboard == null) throw new InvalidOperationException();
-                await Clipboard.SetTextAsync(content);
+                await CopyTranscript(content);
                 if (!button.IsAttachedToVisualTree()) return;
                 button.Content = Icon(true);
                 Hint(button, T("已复制", "Copied"));
@@ -207,20 +264,23 @@ internal sealed partial class Workbench
             catch (Exception)
             {
                 if (button.IsAttachedToVisualTree())
-                    Notice(T("复制失败，请选择文本后重试。", "Couldn’t copy. Select the text and try again."), true);
+                    Notice(CopyFailure, true);
             }
             finally { busy = false; }
         };
         return button;
     }
 
-    void Render(StackPanel stack, ContainerBlock doc)
+    void Render(StackPanel stack, ContainerBlock doc, List<string> lines)
     {
         foreach (var block in doc)
         {
+            // Reference definitions are Markdown metadata, not visible paragraphs.
+            if (block is LinkReferenceDefinitionGroup or LinkReferenceDefinition) continue;
             if (block is CodeBlock code)
             {
                 var source = TranscriptText(code.Lines.ToString());
+                lines.Add(source);
                 var view = Plain(""); view.FontFamily = FontFamily.Parse("Cascadia Mono,Consolas,Menlo"); view.FontSize = 13;
                 view.Inlines!.Clear();
                 int last = 0;
@@ -256,7 +316,7 @@ internal sealed partial class Workbench
             else if (block is ContainerBlock inner)
             {
                 var child = new StackPanel { Spacing = 4, Margin = new(14, 0, 0, 0) };
-                Render(child, inner);
+                Render(child, inner, lines);
                 stack.Children.Add(inner is ListItemBlock ? RowWithLabel("•", child) : child);
             }
             else if (block is LeafBlock leaf)
@@ -265,6 +325,9 @@ internal sealed partial class Workbench
                 if (leaf is HeadingBlock h) { text.FontSize = 23 - Math.Min(h.Level, 5); text.FontWeight = FontWeight.Bold; text.LineHeight = 30; }
                 if (leaf.Inline == null) text.Text = leaf.Lines.ToString();
                 else { text.Inlines!.Clear(); AddSpans(text, leaf.Inline, false, false); }
+                string visible = text.Inlines is { Count: > 0 } runs
+                    ? string.Concat(runs.OfType<Run>().Select(r => r.Text)) : text.Text ?? "";
+                if (visible.Length > 0) lines.Add(visible);
                 stack.Children.Add(text);
             }
         }

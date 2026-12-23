@@ -10,6 +10,7 @@ namespace Floe.Windows;
 
 internal sealed partial class Workbench
 {
+    private string? smokeCopiedText;
     private TaskCompletionSource? browserBlocked, browserCancelled;
 
     private async Task<TaskBrowserReader.Page> ReadBrowserFixture(string value, CancellationToken token)
@@ -217,10 +218,83 @@ internal sealed partial class Workbench
         var reuse = (MenuItem)FirstActions().Items[1]!;
         reuse.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
         Require(input.Text == "Unsaved\n\nfirst" && attachments.Count == 0, "reuse visible prompt without embedded file name or bytes");
+        async Task<(MenuItem Copy, MenuItem Append)> OpenMessage(SelectableTextBlock message)
+        {
+            message.BringIntoView();
+            await Task.Delay(140);
+            message.RaiseEvent(new ContextRequestedEventArgs { RoutedEvent = Control.ContextRequestedEvent });
+            var menu = message.ContextMenu!;
+            await Wait("message context menu", () => menu.IsOpen);
+            return ((MenuItem)menu.Items[0]!, (MenuItem)menu.Items[1]!);
+        }
+        void ClickMessage(SelectableTextBlock message, MenuItem item)
+        {
+            if (!item.IsEnabled) throw new InvalidOperationException("Inactive message action");
+            item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            message.ContextMenu!.Close();
+        }
+        var originalMessage = transcript.GetLogicalDescendants().OfType<SelectableTextBlock>().First(t => t.Text?.Contains("keep.txt") == true);
+        var initialMenu = await OpenMessage(originalMessage);
+        ClickMessage(originalMessage, initialMenu.Copy);
+        Require(smokeCopiedText == "first", "copy visible prompt only without attachment name or content");
+        originalMessage.SelectionStart = 1; originalMessage.SelectionEnd = 4;
+        var rangeMenu = await OpenMessage(originalMessage);
+        Require(rangeMenu.Copy.Header is "复制选区" && rangeMenu.Append.IsEnabled, "selection menu offers copy and append");
+        ClickMessage(originalMessage, rangeMenu.Append);
+        Require(input.Text == "Unsaved\n\nfirst\n\nirs" && attachments.Count == 0 && app.Active == null &&
+            db.Waiting(a.Id).Count == 1, "append only selection, no send or queue operation");
+        input.Text = "Unsaved\n\nfirst";
         db.Append(other.Id, new("user", "legacy\n\n--- doc.txt ---\ncontents"));
+        db.Append(other.Id, new("user", "Local ⟨credential:00000000-0000-0000-0000-000000000000⟩"));
+        db.Append(other.Id, new("assistant", "**Shown** text\nnext line\n\n~~~txt\none\n  two ⟨credential:00000000-0000-0000-0000-000000000000⟩\n~~~\n\n[unused]: https://example.invalid/hidden"));
         Select(other, "");
+        smokeCopiedText = null;
+        rangeMenu.Copy.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        rangeMenu.Append.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        Require(smokeCopiedText == null && input.Text == "Draft in B", "stale menu cannot copy or modify a different task");
         reuse.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
         Require(input.Text == "Draft in B" && FirstActions().Items.Count == 1, "stale reuse ignored and legacy file requires text selection");
+        var legacyText = transcript.GetLogicalDescendants().OfType<SelectableTextBlock>().First(t => t.Text?.StartsWith("legacy") == true);
+        var legacyMenu = await OpenMessage(legacyText);
+        Require(!legacyMenu.Append.IsEnabled, "no whole message reuse for legacy files");
+        legacyText.ContextMenu!.Close();
+        ((MenuItem)FirstActions().Items[0]!).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        await Wait("select text", () => OwnedWindows.Any(w => w.Title == "选择文本"));
+        var selectionWindow = OwnedWindows.Single(w => w.Title == "选择文本");
+        var selectedMessage = selectionWindow.GetLogicalDescendants().OfType<TextBox>().Single();
+        var useText = Named(selectionWindow, "添加到草稿");
+        Require(!useText.IsEnabled, "select all cannot bypass legacy file protection");
+        selectedMessage.SelectionStart = 0; selectedMessage.SelectionEnd = 6;
+        await Task.Delay(150);
+        capture("message-selection", selectionWindow);
+        await Pointer(useText);
+        await Wait("append selected", () => OwnedWindows.Count == 0);
+        Require(input.Text == "Draft in B\n\nlegacy" && attachments.Count == 0 && app.Active == null,
+            "only explicit fragment from legacy message appended");
+        input.Text = "Draft in B";
+        var protectedMessage = transcript.GetLogicalDescendants().OfType<SelectableTextBlock>().Single(t => t.Text == "Local [凭据]");
+        var protectedMenu = await OpenMessage(protectedMessage);
+        ClickMessage(protectedMessage, protectedMenu.Copy);
+        Require(smokeCopiedText == "Local [凭据]", "credential references stay masked in context copy");
+        var copyCode = Named(transcript, "复制代码");
+        copyCode.BringIntoView();
+        await Pointer(copyCode);
+        var codeProjection = smokeCopiedText;
+        Require(codeProjection?.TrimEnd('\r','\n') == "one\n  two [凭据]", "code copy preserves indentation and line breaks while hiding credential ID");
+        var copyReply = transcript.GetLogicalDescendants().OfType<Button>().Last(b => AutomationProperties.GetName(b) == "复制整条消息");
+        copyReply.BringIntoView();
+        await Pointer(copyReply);
+        Require(smokeCopiedText == "Shown text\nnext line\n\n" + codeProjection, "copy reply preserves code but excludes formatting and hidden link definitions");
+        var answerActions = (MenuFlyout)transcript.GetLogicalDescendants().OfType<Button>().Last(b => b.Flyout is MenuFlyout).Flyout!;
+        ((MenuItem)answerActions.Items[0]!).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        await Wait("view reply", () => OwnedWindows.Any(w => w.Title == "选择文本"));
+        var replyWindow = OwnedWindows.Single(w => w.Title == "选择文本");
+        var visibleReply = replyWindow.GetLogicalDescendants().OfType<TextBox>().Single();
+        Require(visibleReply.Text == smokeCopiedText, "expanded text uses the same visible reply as copy");
+        await Task.Delay(160);
+        capture("message-projection",replyWindow);
+        await Pointer(Named(replyWindow, "完成"));
+        await Wait("close reply",()=>OwnedWindows.Count==0);
         await Pointer(Named(projects, "收起 Studio"));
         Require(selected?.Id == other.Id && input.Text == "Draft in B" && folded.Contains(root), "disclosure changes only expansion");
         await Pointer(Named(projects, "Studio"));
@@ -594,6 +668,12 @@ internal sealed partial class Workbench
         db.StartRun(web, new("user", "fixture"), null, webOperation: Store.Uuid());
         db.Put(web with { Outcome = "completed" });
         check(db.FileReviewChoice(web.Id, root) == null, "web task cannot acquire a local project review setting");
+        Select(web with { Outcome = "completed" }, "");
+        var webMessage = transcript.GetLogicalDescendants().OfType<SelectableTextBlock>().Single(t => t.Text == "fixture");
+        check(webMessage.ContextMenu?.Items.Count == 1 &&
+            transcript.GetLogicalDescendants().OfType<Button>().Single(b => b.Flyout is MenuFlyout).Flyout is MenuFlyout webActions &&
+            webActions.Items.Count == 1, "web conversation offers no local draft reuse");
+
         db.New("Wrong project", root, "chat");
         db.New("Wrong mode", "", "plan");
         string paragraphs = string.Join("\n", Enumerable.Range(1,150).Select(n => $"第 {n} 段  合成项目记录 · 归档之前请确认上下文。"));
