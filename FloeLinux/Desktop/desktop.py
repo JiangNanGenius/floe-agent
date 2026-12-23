@@ -15,6 +15,7 @@ sys.path.insert(0, str(HERE.parent / "Device"))
 sys.path.insert(0, str(HERE.parent / "Tools"))
 sys.path.insert(0, str(HERE))
 from host import query
+import desktop_preferences as prefs
 import reading_panel
 import message_menu
 import task_selection
@@ -40,7 +41,8 @@ def main():
         sys.exit("Install python3-gi and gir1.2-gtk-4.0 / 请安装 GTK 4 与 Python 绑定")
     global gtk, gdk, glib, pango, gio, zh
     gtk, gdk, glib, pango, gio = Gtk, Gdk, GLib, Pango, Gio
-    zh = (args.language or GLib.get_language_names()[0]).lower().startswith("zh")
+    args.preferences = prefs.load(args.state_root)
+    zh = prefs.language(args.preferences, args.language, GLib.get_language_names()[0]) == "zh"
     app = Gtk.Application(application_id="org.floeagent.Workbench", flags=Gio.ApplicationFlags.NON_UNIQUE)
 
     def start(app):
@@ -218,10 +220,9 @@ class Window:
         self.persisted_operation = None
         self.edit = self.pending_save = None
         self.composing = False
-        self.dark = (
-            args.theme == "dark"
-            if args.theme
-            else gtk.Settings.get_default().get_property("gtk-application-prefer-dark-theme")
+        self.preferences = getattr(args, "preferences", None) or prefs.load(self.root)
+        self.dark = prefs.theme(
+            self.preferences, args.theme, gtk.Settings.get_default().get_property("gtk-application-prefer-dark-theme")
         )
         self.css = gtk.CssProvider()
         gtk.StyleContext.add_provider_for_display(gdk.Display.get_default(), self.css, 800)
@@ -609,6 +610,7 @@ class Window:
             row = draft(Store(self.root), self.project, self.task)
         except (OSError, ValueError, Reject, sqlite3.Error):
             return
+        row = dict(row, taskMode=prefs.draft_mode(row, self.task, self.task_modes(), self.preferences))
         self.buf.set_text(row["content"])
         self.buf.select_range(
             self.buf.get_iter_at_offset(row["cursor"]), self.buf.get_iter_at_offset(row["anchor"])
@@ -2006,7 +2008,8 @@ class Window:
 
     def settings(self, initial=0):
         categories = [tr("General", "通用"), tr("Model providers", "模型供应商"), tr("Devices", "设备")]
-        icons = ["gear", "preferences-other", "computer"]
+        categories.append(tr("Data & storage", "数据与存储"))
+        icons = ["gear", "preferences-other", "computer", "drive-harddisk"]
         layout = box()
         rail = box(True, 6, width_request=182)
         rail.add_css_class("rail")
@@ -2065,7 +2068,7 @@ class Window:
             width=min(836, self.win.get_width() - 32),
             height=min(560, self.win.get_height() - 30),
         )
-        col, model_page, device_page = panels
+        col, model_page, device_page, storage_page = panels
         self.providers(dialog, model_page)
         link_title = tr("Device Link", "设备互联") + " · Beta"
         title = label(link_title, "title")
@@ -2077,17 +2080,7 @@ class Window:
         devices.append(title)
         info = label(wrap=True, selectable=True)
         devices.append(info)
-        appearance = box()
-        appearance.append(label(tr("Dark appearance", "深色外观"), hexpand=True))
-        switch = gtk.Switch(active=self.dark)
-
-        def change(*_):
-            self.dark = switch.get_active()
-            self.theme()
-
-        switch.connect("notify::active", change)
-        appearance.append(switch)
-        card.append(appearance)
+        prefs.mount(self, sys.modules[__name__], dialog, card, storage_page)
         web = box(True, 10)
         web.add_css_class("card")
         col.append(web)

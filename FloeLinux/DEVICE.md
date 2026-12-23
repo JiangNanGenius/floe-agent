@@ -339,3 +339,13 @@ Agent uses existing project permissions and approvals. Chat can ask questions an
 在「空间 → 文件」或会话文件栏预览后，点「移动或重命名」。只在原项目的已有目录中操作，保留原扩展名。同名时可改名或明确选择「保留两份」，不会覆盖已有文件。选择保留两份会移动原文件并为移入的文件编号。旧附件仍绑定原路径和版本，需要时请重新选择。仅支持本人可写的普通单链接文件，系统和文件系统须支持不覆盖的原子改名。结果未确认时请核对两处目录，重新打开文件后再操作。
 
 Open a preview in Space → Files or the conversation file pane and choose Move or rename. Use an existing folder in the same project and keep the extension. If the name exists, choose another name or Keep both to move the incoming file under a numbered name. Existing files are never overwritten. Earlier attachments keep their original path and version. Select them again if needed. Requires a writable, single-link regular file you own and support for atomic no-replace renames. If the result is uncertain, check both folders and reopen the file before trying again.
+
+### 桌面偏好 · Desktop preferences
+
+从左下角齿轮进入「通用」。深色外观保存后生效，语言在下次启动生效，启动时显式传入的 `--language` 和 `--theme` 优先。新任务默认模式仅用于尚无保存记录、内容或附件的新稿。已有会话和草稿保留原模式。所选模式不可用时须自行重新选择才能发送。
+
+「数据与存储」统计本机数据库、画布和偏好文件大小，不扫描项目。点击「已归档任务」进入任务中心。临时聊天中不能通过此入口跳转。
+
+Open General from the lower-left gear. Dark appearance applies after saving. Language changes on restart. Explicit `--language` and `--theme` options take precedence at startup. The new task mode applies only to a fresh, unsaved draft without text or attachments. Conversations and saved drafts keep their mode. If a mode is unavailable, choose another before sending.
+
+Data & storage shows sizes for local databases, canvases and preferences without scanning projects. Archived tasks opens Task center. This shortcut is disabled during temporary chat.
