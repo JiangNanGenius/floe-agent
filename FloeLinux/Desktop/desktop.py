@@ -603,6 +603,15 @@ class Window:
         self.files = row.get("files", []).copy()
         self.mode = self.overrides.get(self.task, row.get("mode", "enqueue"))
 
+    @staticmethod
+    def scope_available(state, project):
+        if project is None:
+            return state.get("ordinaryTasks") is True
+        return any(p["id"] == project for p in state["projects"])
+
+    def ordinary(self):
+        return self.project is None and self.scope_available(self.state or {}, None)
+
     def refresh(self):
         if self.closed:
             return False
@@ -617,9 +626,11 @@ class Window:
             state = self.call(action="desktop")
             detail = (
                 self.call(action="compose", mode="read", task=target[1])
-                if target[1] and any(p["id"] == target[0] for p in state["projects"])
+                if target[1] and self.scope_available(state, target[0])
                 else None
             )
+            if detail and ("projectID" not in detail or detail["projectID"] != target[0] or detail["id"] != target[1]):
+                detail = None
             model = None
             if not last_binding or state.get("modelBinding") != last_binding:
                 try:
@@ -666,12 +677,16 @@ class Window:
                     if latest and latest != self.task:
                         self.select(self.project, latest)
                         return
-                if self.project and not any(p["id"] == self.project for p in state["projects"]):
-                    self.project = self.task = self.edit = None
-                if self.task and not detail:
-                    self.flush()
-                    self.task = self.edit = None
-                if self.edit is None:
+                if (self.project is not None and not self.scope_available(state, self.project)) or (
+                    self.task and not detail
+                ):
+                    # Keep the original IDs. Only a deliberate navigation may change scope.
+                    if self.edit or self.reader.origin:
+                        self.generation += 1
+                    self.edit = self.saved_selection = None
+                    self.files = []
+                    self.buf.set_text("")
+                elif self.edit is None:
                     self.load_draft()
             else:
                 self.flush()
@@ -701,8 +716,9 @@ class Window:
         live = not self.task or self.snapshot and (self.snapshot["canStop"] or self.snapshot.get("follow"))
         self.send.set_sensitive(
             bool(
-                self.project
-                and self.state
+                self.state
+                and self.scope_available(self.state, self.project)
+                and (self.project is not None or not self.files)
                 and not self.state.get("setup")
                 and self.current_task_mode() in self.task_modes()
                 and self.edit
@@ -941,7 +957,8 @@ class Window:
             dialog.close()
 
         hints = {
-            "agent": tr("Work within project permissions.","按项目权限执行任务。"),
+            "agent": tr("Text only. No files or commands.", "仅文字，不访问文件或执行命令。")
+            if self.ordinary() else tr("Work within project permissions.", "按项目权限执行任务。"),
             "chat": tr("Answer questions. Read only.","回答问题，只读。"),
             "plan": tr("Investigate and propose steps without executing them.","只读调查并提出计划，不执行。"),
         }
@@ -956,6 +973,10 @@ class Window:
         p = next((p for p in (self.state or {}).get("projects", []) if p["id"] == self.project), None)
         if p:
             items.append(label(self.project_name(p), "title"))
+        if self.ordinary():
+            items.append(label(tr("No project", "无项目"), "title"))
+            items.append(label(tr("Saved in history. No files or commands.", "保留在历史中，不访问文件或执行命令。"), wrap=True))
+            return
         if not p:
             items.append(
                 label(tr("Choose a project to check its permissions.", "选择项目后可查看权限。"), wrap=True)
@@ -1003,6 +1024,8 @@ class Window:
             if attach and self.project == pid:
                 self.choose_attachment()
 
+        if not attach and self.project is not None and self.scope_available(self.state, None):
+            col.append(button(tr("No project", "无项目"), lambda: choose(None), "dialog-information"))
         projects = [p for p in self.state["projects"] if not attach or p["files"]]
         if attach and not projects:
             col.append(label(tr("No projects allow file access.", "暂无允许访问文件的项目。"), wrap=True))
@@ -1076,10 +1099,10 @@ class Window:
             if show:
                 for t in tasks:
                     self.nav.append(self.thread_row(t, 16))
-        recent = [t for t in recent if t["projectID"] not in self.expanded]
-        if not q and recent:
-            self.nav.append(label(tr("Recent conversations", "最近会话"), "section"))
-            for t in recent[:10]:
+        recent = [t for t in recent if t["projectID"] is None and q in t["title"].casefold()]
+        if recent and self.scope_available(self.state, None):
+            self.nav.append(label(tr("Conversations", "会话"), "section"))
+            for t in recent:
                 self.nav.append(self.thread_row(t))
 
     def show_center(self, scope=None):
@@ -1163,7 +1186,10 @@ class Window:
                 continue
             if self.center_scope and t["projectID"] != self.center_scope:
                 continue
-            name = self.project_name(projects[t["projectID"]])
+            pid = t["projectID"]
+            if not self.scope_available(self.state, pid):
+                continue
+            name = self.project_name(projects[pid]) if pid is not None else tr("No project", "无项目")
             if q and q not in (name + " " + t["title"]).casefold():
                 continue
             status = t.get("pending") or ("stopping" if t.get("stopping") else t["status"])
@@ -1301,6 +1327,7 @@ class Window:
             if t
             else tr("New task", "新建任务")
         )
+        self.prompt.set_visible(bool(t))
         self.prompt.set_text(t["prompt"] if t else "")
         self.answer.set_text(t["answer"] if t else "")
         plan = t.get("plan") if t and t.get("taskMode") == "plan" else ""
@@ -1357,10 +1384,11 @@ class Window:
         self.model_button.update_property([gtk.AccessibleProperty.LABEL], [tr("Model", "模型") + " · " + caption])
         self.model_button.set_sensitive(bool(self.state and not self.busy))
         self.model_button.set_tooltip_text(self.model_name or tr("Set up model", "配置模型"))
-        self.assign.set_sensitive(bool(self.state and not self.busy))
-        self.scope.set_text(self.project_name(project) if project else tr("Choose a project", "选择项目"))
+        self.assign.set_sensitive(bool(self.state and not self.busy and (not self.task or project)))
+        empty_scope = tr("No project", "无项目") if self.ordinary() else tr("Choose a project", "选择项目")
+        self.scope.set_text(self.project_name(project) if project else empty_scope)
         self.assign.update_property([gtk.AccessibleProperty.LABEL], [self.scope.get_text()])
-        self.assign.set_tooltip_text(project["folder"] if project else tr("Choose a project", "选择项目"))
+        self.assign.set_tooltip_text(project["folder"] if project else empty_scope)
         mode = self.current_task_mode()
         available = self.task_modes()
         name = self.mode_names.get(mode,tr("Unavailable","不可用"))
@@ -1401,7 +1429,11 @@ class Window:
         self.send.set_tooltip_text(caption + " · Ctrl+Enter")
         self.send.update_property([gtk.AccessibleProperty.LABEL], [caption])
         if self.state and not self.edit and not self.center:
-            self.banner.set_text(tr("Draft unavailable", "无法打开草稿"))
+            self.banner.set_text(
+                tr("Access lost. Start a new task or switch conversations.", "访问已失效，请新建任务或切换会话。")
+                if (self.project or self.task) and not self.scope_available(self.state, self.project)
+                else tr("Draft unavailable", "无法打开草稿")
+            )
         self.header()
         self.enable()
 
@@ -1630,7 +1662,8 @@ class Window:
                 )
 
     def submit(self):
-        if not self.send.get_sensitive() or not self.flush():
+        self.enable()
+        if self.busy or not self.send.get_sensitive() or not self.flush():
             return
         data = dict(operationID=self.edit["operationID"], text=self.contents(), projectID=self.project)
         if self.task:
@@ -1655,6 +1688,8 @@ class Window:
                 data["taskMode"] = self.task_mode
             data["modelBinding"] = self.state["modelBinding"]
             data["draftRevision"] = self.edit["revision"]
+            if self.ordinary():
+                data["ordinary"] = True
             data["files"] = self.files.copy()
             self.mutate(lambda: self.call(action="compose", mode="start", **data), data)
 
@@ -2210,7 +2245,7 @@ class Window:
                 if self.state
                 else None
             )
-            if not project:
+            if not project and not (self.ordinary() and pending["project"] is None and pending["card"].get("pendingQuestion")):
                 return
             args = dict(task=pending["task"], run=pending["run"], id=uid())
             card = pending["card"]
@@ -2226,8 +2261,10 @@ class Window:
             dialog, col = self.modal(
                 tr("Question", "回答问题") if q else tr("Review change", "审批变更"), height=400 if q else 600
             )
-            col.append(label(self.project_name(project) + " · " + pending["title"], "small", True))
-            col.append(label(project["folder"], "small", True))
+            scope = self.project_name(project) if project else tr("No project", "无项目")
+            col.append(label(scope + " · " + pending["title"], "small", True))
+            if project:
+                col.append(label(project["folder"], "small", True))
             choice = box(spacing=12)
 
             def watch():
@@ -2236,7 +2273,8 @@ class Window:
 
                 def checked(current):
                     if dialog.get_visible() and (
-                        not current or current.get("card") != card or self.task != pending["task"]
+                        not current or current.get("card") != card or current["run"] != pending["run"]
+                        or current["project"] != self.project or target != (self.project, self.task, self.generation)
                     ):
                         dialog.close()
 

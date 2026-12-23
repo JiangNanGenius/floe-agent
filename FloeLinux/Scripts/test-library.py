@@ -148,7 +148,10 @@ def run():
         for turn in (t, last):
             reject(lambda: call("read", task=turn["id"]))
         reject(lambda: send(store, g, "Find my phrase", first))
-        assert doc.read_text().startswith("Alpha") and call("read", task=second["id"])["title"] == "Other"
+        # An explicit project must match the task, even if both projects are authorized.
+        reject(lambda: call("read", task=second["id"]))
+        other_task = query(store, action="compose", mode="read", projectID=b, task=second["id"])
+        assert doc.read_text().startswith("Alpha") and other_task["title"] == "Other"
         host.run("ui-revoke", "--project", project)
         reject(lambda: call("preview", path="docs/notes.txt"))
         print(

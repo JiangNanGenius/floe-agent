@@ -3,6 +3,8 @@
 
 from pathlib import Path
 
+import conversation_mode as modes
+from continuation import access_task
 from files import read_file
 from store import check, decode, digest, text, uid
 from tasks import load
@@ -107,7 +109,7 @@ def rename_project(db, grant, req):
 
 def organize(db, t, req):
     thread = t.get("thread", t["id"])
-    check(req["projectID"] == t["grant"] and req["run"] == t["run"] and req["thread"] == thread, "notShared")
+    check(req["projectID"] == modes.project_id(t) and req["run"] == t["run"] and req["thread"] == thread, "notShared")
     check(not t.get("nextTask"), "conflict")
     current = decorate(db, t, dict(thread=thread, title=""))
     check(req["metadata"] == current["metadata"], "conflict")
@@ -141,10 +143,11 @@ def search(store, db, req):
     project = uid(req["projectID"]) if req.get("projectID") else None
     thread = uid(req["thread"]) if req.get("thread") else None
     rows = db.execute(
-        "SELECT body FROM tasks JOIN grants USING(peer,project,grantID) "
-        "WHERE peer='workbench' AND (? IS NULL OR grantID=?) "
+        "SELECT tasks.body FROM tasks LEFT JOIN grants USING(peer,project,grantID) "
+        "WHERE (grants.grantID IS NOT NULL OR (project=? AND grantID=?)) "
+        "AND peer='workbench' AND (? IS NULL OR grantID=?) "
         "ORDER BY updated DESC,id LIMIT 33 OFFSET ?",
-        (project, project, offset),
+        (modes.ORDINARY, modes.ORDINARY, project, project, offset),
     )
     hits = []
     for i, row in enumerate(rows):
@@ -154,7 +157,7 @@ def search(store, db, req):
         key = t.get("thread", t["id"])
         if not t.get("workbench") or not t.get("localOnly") or (thread and key != thread):
             continue
-        store.access(db, "workbench", t["project"], t["grant"], workbench=True)
+        access_task(store, db, t)
         hit = decorate(db, t, dict(thread=key, title=t.get("threadTitle") or t["prompt"][:96]))
         for source in (t["prompt"], t["output"], hit["title"]):
             pos = source.casefold().find(pattern)
@@ -162,7 +165,7 @@ def search(store, db, req):
                 hits.append(
                     dict(
                         id=t["id"],
-                        projectID=t["grant"],
+                        projectID=modes.project_id(t),
                         title=hit["title"],
                         archived=hit["archived"],
                         excerpt=source[max(0, pos - 36) : pos + 100],

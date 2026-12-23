@@ -113,12 +113,14 @@ def draft(store, project, task, change=None, *, restore=None):
             grant = store.access(db, LOCAL, row["project"], project, workbench=True)
         origin = get_task(store, db, task) if task else None
         if origin:
-            check(origin["grant"] == project, "notShared")
+            check(modes.project_id(origin) == project, "notShared")
+            if modes.is_ordinary(origin) and change is not None:
+                check(change.get("files", []) == [], "notShared")
         db.execute(
             "CREATE TABLE IF NOT EXISTS desktop_drafts(grantID TEXT, task TEXT, revision TEXT, body BLOB, "
             "PRIMARY KEY(grantID,task))"
         )
-        key = (project, task) if task else ("", "")
+        key = (origin["grant"], task) if task else ("", "")
         legacy = _read(db, project, "") if project and not task else None
         if legacy and not (legacy["content"] or legacy.get("files")):
             legacy = None
@@ -197,7 +199,9 @@ def guide(store, req):
     """Native composer only. Bind input to the original task and grant even on retry."""
     with store.tx() as db:
         t = get_task(store, db, req["task"])
-        check(t["grant"] == uid(req["projectID"]), "notShared")
+        modes.require_project(t, req["projectID"])
+        if modes.is_ordinary(t):
+            check(req.get("files", []) == [], "notShared")
         op = uid(req["operationID"])
         content = text(req["text"], 16384)
         fingerprint = modes.fingerprint(["guide", t["grant"], t["id"], t["run"], content], modes.inherited(t, req))
@@ -219,7 +223,7 @@ def resolve(store, a, answer):
         check(t["run"] == uid(a["run"]), "notShared")
         op = uid(a["id"])
         task_mode = modes.inherited(t, a)
-        check(task_mode == "agent" or answer is not None, "notShared")
+        check((task_mode == "agent" and not modes.is_ordinary(t)) or answer is not None, "notShared")
         fingerprint = modes.fingerprint(
             ["resolve", t["run"], a.get("call"), a.get("request"), a.get("decision"), answer], task_mode
         )
@@ -277,7 +281,7 @@ def view(t, brief=False):
     status = {"blocked": "failed", "cancelling": "running"}.get(t["phase"], t["phase"])
     item = dict(
         id=t["id"],
-        projectID=t["grant"],
+        projectID=modes.project_id(t),
         title=t["prompt"].strip()[:96],
         status=status,
         canStop=t["phase"] in ("queued", "running", "waiting"),
@@ -297,6 +301,7 @@ def state(store, db, native=False, target=None, project=None, desktop=False):
     cfg = models.current(db)
     result = dict(platform="linux", device=cfg["name"], projects=[], tasks=[])
     if desktop:
+        result["ordinaryTasks"] = True
         result["taskModes"] = list(modes.MODES)
         result["modelBinding"] = cfg["binding"]
         result["setup"] = not (
@@ -318,7 +323,7 @@ def state(store, db, native=False, target=None, project=None, desktop=False):
             if desktop:
                 result["projects"][-1]["folder"] = row["root"]
                 result["projects"][-1]["files"] = bool(row["files"])
-        if not result["projects"]:
+        if not result["projects"] and not desktop:
             result["notice"] = "Authorize a project with device ui-grant / 请在本机用 device ui-grant 授权项目"
         valid = {p["id"] for p in result["projects"]}
         priority = (
@@ -331,21 +336,24 @@ def state(store, db, native=False, target=None, project=None, desktop=False):
             "AND coalesce(json_extract(CAST(body AS TEXT), '$.taskMode'), 'agent')='agent' "
         )
         for row in db.execute(
-            "SELECT body FROM tasks JOIN grants USING(peer,project,grantID) WHERE peer=? " + web_filter + "ORDER BY "
+            "SELECT tasks.body FROM tasks LEFT JOIN grants USING(peer,project,grantID) "
+            "WHERE peer=? AND (grants.grantID IS NOT NULL OR (project=? AND grantID=?)) "
+            + web_filter + "ORDER BY "
             + priority
             + "updated DESC LIMIT 100",
-            (LOCAL,),
+            (LOCAL, modes.ORDINARY if desktop or native else None, modes.ORDINARY),
         ):
             t = decode(row[0])
             if not (desktop or native) and t.get("taskMode", "agent") != "agent":
                 continue
-            if t.get("workbench") and t["grant"] in valid:
-                if native and (not target or target == t["id"]) and (not project or project == t["grant"]):
+            if t.get("workbench") and (t["grant"] in valid or (desktop or native) and modes.is_ordinary(t)):
+                if native and (not target or target == t["id"]) and (not project or project == modes.project_id(t)):
                     if "card" in t and t["phase"] == "waiting":
                         return dict(
                             task=t["id"],
                             run=t["run"],
-                            project=t["grant"],
+                            project=modes.project_id(t),
+                            projectID=modes.project_id(t),
                             title=view(t, True)["title"],
                             card=t["card"],
                         )
@@ -368,16 +376,24 @@ def state(store, db, native=False, target=None, project=None, desktop=False):
     return {} if native else result
 
 
-def create(store, db, data, *, attachments=None, verify=None, expected_model=None, draft_revision=None, task_mode="agent"):
+def create(
+    store, db, data, *, ordinary=False, attachments=None, verify=None,
+    expected_model=None, draft_revision=None, task_mode="agent",
+):
     modes.validate(task_mode)
     fields(data, "projectID operationID text")
-    grant = uid(data["projectID"])
+    grant = modes.ORDINARY if ordinary else uid(data["projectID"])
     op = uid(data["operationID"])
     prompt = text(data["text"], 16384)
-    row = db.execute("SELECT project FROM grants WHERE peer=? AND grantID=?", (LOCAL, grant)).fetchone()
-    check(row, "notShared")
-    project = row["project"]
-    permission = store.access(db, LOCAL, project, grant, workbench=True)
+    if ordinary:
+        check(ordinary is True and data["projectID"] is None and attachments == [], "notShared")
+        check(models.current(db)["executor"], "notShared")
+        project = modes.ORDINARY
+    else:
+        row = db.execute("SELECT project FROM grants WHERE peer=? AND grantID=?", (LOCAL, grant)).fetchone()
+        check(row, "notShared")
+        project = row["project"]
+        permission = store.access(db, LOCAL, project, grant, workbench=True)
     fingerprint = modes.fingerprint(["workbench", grant, prompt] + ([attachments] if attachments else []), task_mode)
     tables(db)
     previous = replay(db, op, fingerprint)
@@ -386,9 +402,11 @@ def create(store, db, data, *, attachments=None, verify=None, expected_model=Non
         check(modes.mode(prior) == task_mode and prior["grant"] == grant, "conflict")
         return prior
     cfg = models.current(db)
+    if ordinary:
+        check(cfg.get("model") and cfg.get("baseUrl"), "unavailable")
     check(expected_model is None or expected_model == cfg["binding"], "conflict")
     check(models.available(store, cfg), "unavailable")
-    if attachments is not None:
+    if not ordinary and attachments is not None:
         if task_mode != "agent":
             check(type(attachments) is list and len(attachments) <= 4)
             for item in attachments:
@@ -415,6 +433,8 @@ def create(store, db, data, *, attachments=None, verify=None, expected_model=Non
         queue=[],
         effectLog=1,
     )
+    if ordinary:
+        t["ordinary"] = True
     if attachments:
         t["attachments"] = attachments
     save(db, t)
@@ -433,7 +453,7 @@ def api(store, method, path, body, *, native=False):
         match = re.fullmatch(r"/api/tasks/([0-9a-fA-F-]{36})(/stop)?", path)
         check(match and method == ("POST" if match[2] else "GET"), "notFound")
         t = get_task(store, db, match[1])
-        check(native or modes.mode(t) == "agent", "notShared")
+        check(native or (not modes.is_ordinary(t) and modes.mode(t) == "agent"), "notShared")
         if match[2]:
             fields(body, "operationID")
             cancel_private(db, t, uid(body["operationID"]))

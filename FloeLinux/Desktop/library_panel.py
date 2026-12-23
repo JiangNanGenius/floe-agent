@@ -379,7 +379,7 @@ class Library:
                     return
                 for item in reply["hits"]:
                     pid = item["projectID"]
-                    if pid not in projects:
+                    if not w.state or not w.scope_available(w.state, pid):
                         continue
 
                     def go(p=pid, t=item["id"]):
@@ -400,7 +400,10 @@ class Library:
 
                     b = ui.button(item["title"], go)
                     line = ui.box(True, 4)
-                    line.append(ui.label(projects[pid] + " · " + " ".join(item["title"].split())))
+                    scope_name = projects.get(pid) if pid is not None else tr("No project", "无项目")
+                    if not scope_name:
+                        continue
+                    line.append(ui.label(scope_name + " · " + " ".join(item["title"].split())))
                     line.append(ui.label(" ".join(item["excerpt"].split()), "small"))
                     b.set_child(line)
                     hits.append(b)

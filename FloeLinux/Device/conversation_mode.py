@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Immutable modes for the native workbench. Authorization still comes from Store."""
 
-from store import check, digest, encode
+from store import check, digest, encode, uid
 
 MODES = ("agent", "chat", "plan")
 READ_TOOLS = {
@@ -51,3 +51,32 @@ def instruction(value):
             "once before finishing. Summarize it briefly. Do not execute the plan or change files."
         )
     return ""
+
+
+# This sentinel is not a grant. Never translate a missing/revoked UUID to it.
+ORDINARY = "@ordinary"
+
+
+def is_ordinary(task):
+    if "ordinary" not in task and ORDINARY not in (task["project"], task["grant"]):
+        return False
+    check(
+        task.get("ordinary") is True
+        and task["project"] == task["grant"] == ORDINARY
+        and task.get("peer") == task.get("grantPeer") == "workbench"
+        and task.get("localOnly") is True and task.get("workbench") is True
+        and not task.get("attachments") and not task.get("source"),
+        "notShared",
+    )
+    return True
+
+
+def project_id(task):
+    return None if is_ordinary(task) else task["grant"]
+
+
+def require_project(task, value):
+    if is_ordinary(task):
+        check(value is None, "notShared")
+    else:
+        check(uid(value) == task["grant"], "notShared")

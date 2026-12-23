@@ -4,6 +4,7 @@
 import os
 from pathlib import PurePosixPath
 
+import conversation_mode as modes
 import document_preview as docs
 import transcript_text as transcript
 from desktop_ops import binding, read_attachment
@@ -76,7 +77,8 @@ def copy_document(root, project, path, snapshot, leaf, changes, active):
 
 def thread(db, store, project, task, active):
     selected = get_task(store, db, task)
-    check(selected["grant"] == project)
+    check(modes.project_id(selected) == project and modes.is_ordinary(selected) == (project is None))
+    grant = selected["grant"]
     first = selected.get("thread", task)
     previous, current = None, first
     turns, versions, seen = [], [], set()
@@ -85,13 +87,15 @@ def thread(db, store, project, task, active):
         check(current not in seen and active())
         if len(turns) >= transcript.MAX_TURNS:
             raise ValueError()
-        t = load(db, uid(current), LOCAL, project, local=True)
+        t = load(db, uid(current), LOCAL, grant, local=True)
         check(
             t.get("localOnly")
             and t.get("workbench")
             and t["peer"] == LOCAL
             and t["id"] == current
-            and t["grant"] == project
+            and t["grant"] == grant
+            and modes.is_ordinary(t) == (project is None)
+            and modes.mode(t) == modes.mode(selected)
             and t["project"] == selected["project"]
             and t.get("thread", current) == first
             and t.get("previousTask") == previous

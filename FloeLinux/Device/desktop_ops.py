@@ -189,6 +189,8 @@ def advance(db, t):
         effectLog=1,
         backlog=items,
     )
+    if modes.is_ordinary(t):
+        child["ordinary"] = True
     t["nextTask"] = child["id"]
     save(db, child)
     return child
@@ -212,7 +214,8 @@ def follow(store, db, t, req):
     cfg = models.current(db)
     check(models.matches(cfg, t) and models.available(store, cfg), "conflict")
     check(t["phase"] == "completed" and not t.get("nextTask") and not t.get("backlog"), "conflict")
-    check(t["run"] == uid(req["run"]) and t["grant"] == uid(req["projectID"]), "notShared")
+    check(t["run"] == uid(req["run"]), "notShared")
+    modes.require_project(t, req["projectID"])
     t["backlog"] = [dict(id=uid(), text=text(req["text"], 16384))]
     child = advance(db, t)
     check(child, "busy")
@@ -229,7 +232,8 @@ def manage(db, t, req):
     tables(db)
     if replay(db, op, fingerprint):
         return
-    check(t["run"] == uid(req["run"]) and t["grant"] == uid(req["projectID"]), "notShared")
+    check(t["run"] == uid(req["run"]), "notShared")
+    modes.require_project(t, req["projectID"])
     items = t.setdefault("backlog", [])
     live = t["phase"] in ("running", "queued", "waiting")
     check(live or mode == "remove", "conflict")
@@ -272,6 +276,8 @@ def manage(db, t, req):
 
 def request(store, req):
     with store.tx() as db:
+        if req["mode"] != "start":
+            check("ordinary" not in req, "notShared")
         if req["mode"] == "search":
             return library.search(store, db, req)
         if req["mode"] in ("files", "preview", "renameProject"):
@@ -288,12 +294,17 @@ def request(store, req):
         if req["mode"] == "attach":
             return read_attachment(binding(store, db, req["projectID"]), req["path"])[0]
         if req["mode"] == "start":
+            if req.get("ordinary") is True:
+                fields(req, "mode ordinary projectID operationID text files", "action taskMode modelBinding draftRevision")
             data = {k: req[k] for k in ("projectID", "operationID", "text")}
             files = req["files"]
+            ordinary = req.get("ordinary", False)
+            check(type(ordinary) is bool and (not ordinary or data["projectID"] is None and files == []), "notShared")
             t = create(
                 store,
                 db,
                 data,
+                ordinary=ordinary,
                 attachments=files,
                 verify=verify_attachments,
                 expected_model=req.get("modelBinding"),
@@ -303,6 +314,10 @@ def request(store, req):
             return details(db, t)
         t = get_task(store, db, req["task"])
         modes.inherited(t, req)
+        if "projectID" in req:
+            modes.require_project(t, req["projectID"])
+        if modes.is_ordinary(t):
+            check(req.get("files", []) == [], "notShared")
         if req["mode"] == "organize":
             return library.organize(db, t, req)
         if req["mode"] == "follow":

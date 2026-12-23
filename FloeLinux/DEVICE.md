@@ -60,18 +60,19 @@ device list
 
 首次使用可点「配置模型」，也可以在「设置 → 模型供应商」核对接口类型、服务地址和模型 ID。支持 OpenAI Chat Completions、OpenAI Responses 和 Anthropic Messages。使用 HTTPS，或仅对 127.0.0.1 和 ::1 使用 HTTP。地址中不要放凭据、查询参数或片段。保存只检查配置格式，下一次实际任务才连接模型。
 
-- 默认沿用设备执行配置。保存工作台模型后，桌面和已配对浏览器可以在已有授权项目中使用它。不会打开远程执行、远控、WebUI 或授予新项目。普通 CLI 对话和其他设备的任务仍使用原配置。选「恢复设备配置」可撤销覆盖。若设备执行角色关闭，恢复后工作台暂停执行，原记录保留。
+- 默认沿用设备执行配置。保存工作台模型后，桌面可直接使用它，已配对浏览器只能在已有授权项目中使用它。不会打开远程执行、远控、WebUI 或授予新项目。普通 CLI 对话和其他设备的任务仍使用原配置。选「恢复设备配置」可撤销覆盖。若设备执行角色关闭，恢复后工作台暂停执行，原记录保留。
 - 无需密钥时直接保存。有密钥时勾选「使用临时密钥」，最后输入密钥。只通过本机私有连接交给当前服务，关闭设置或桌面不停止服务。更改地址、接口或模型会清空输入框。要结束临时认证，请保存无需密钥的配置、恢复设备配置或停止该服务。重启后需要重新输入。设备命令行提供的密钥不复制给工作台覆盖配置。更改设备模型后如需密钥，请重启服务并重新提供。
 - 排队、运行、待回答、待审批或停止期间不能换模型。改变接口、地址或模型后，旧结果仍可查看，不能向新模型续发原任务或上下文。旧记录没有来源信息时，在切换后须新建任务。新的请求可能包含选中的附件和授权工具返回的数据，请先核对目标服务和项目。
 
 In **Settings → Model providers**, choose an API type, endpoint and model ID. Saving checks the format only. Use HTTPS or loopback HTTP with no embedded credentials. Leave temporary authentication off for keyless models. Enter a temporary key last. It stays in the running service until replaced, reset or stopped. Re-enter it after restart. Changing the device model also invalidates its startup key. Do not place credentials in URLs, drafts or command arguments.
 
-A workbench override applies only to the desktop and paired browsers in authorized projects. It does not enable remote execution or WebUI. **Use device settings** restores the existing executor configuration. Finish or stop active tasks before switching. Old results remain available within their grants, but a different provider cannot continue the old task.
+A workbench override applies to the desktop and, within authorized projects, paired browsers. It does not enable remote execution or WebUI. **Use device settings** restores the existing executor configuration. Finish or stop active tasks before switching. Old results remain available within their grants, but a different provider cannot continue the old task.
 
 ### 桌面操作 · Desktop controls
 
 - 侧栏「任务中心」按授权列出工作台会话，优先显示待处理、需核对和执行中的任务。点条目打开原会话，在对应轮次回答、审批、停止或查看结果。中断或有未发送内容时，请先核对记录和项目文件。此处不展示其他设备的控制任务或普通 CLI 历史。
-- 全局「新建任务」不预选项目。输入区「选择项目」、侧栏项目名和加号可选择已授权项目。各项目的新任务与首页共用一份文字和选区，附件只在原授权项目下显示。切换项目不发送，发送前请核对项目目录和附件，尤其是同名项目。箭头仅展开或收起历史。
+- 全局「新建任务」默认显示「无项目」。配置模型后可以直接发送。普通会话保存在本机侧栏「会话」中，可搜索、续聊、归档和恢复。没有临时聊天功能。无项目时只可处理文字、提问和提交计划，不能访问文件、执行命令或调用设备。
+- 需要项目时点输入区「无项目」、侧栏项目名或项目旁的加号。撤权后原会话不可用，须手动切换会话或新建任务。各项目的新任务与首页共用一份文字和选区，附件只在原授权项目下显示。切换项目不发送，发送前请核对项目目录和附件，尤其是同名项目。箭头仅展开或收起历史。
 - 回车和 Shift+回车换行，Ctrl+回车或发送按钮提交。展开编辑器共享原文，完成或 Esc 返回。已有会话的各轮草稿独立保存在本机，不同步到浏览器。撤销或更换授权会移除该项目的附件选择、旧项目草稿和会话草稿。首页普通文字仍保留。请勿输入凭据。
 - 升级前的项目草稿留在原授权下。处理完首页文字和当前附件后，点「恢复旧项目草稿」才会把它导入首页并在原项目恢复附件选择。不会自动提交。发送时再次核对当前版本、项目和文件。
 - 运行中默认排队发送下一轮，点「排队」可切换成「引导」。方块只停止当前运行。待发消息可编辑、移除、上下移动或转为当前运行的指引。尚未交给模型进程的指引可以移回队列。已接收指引不保证最终被模型采用。等回答或审批时，指引不会代替人工决定。
@@ -79,9 +80,9 @@ A workbench override applies only to the desktop and paired browsers in authoriz
 - 获得 `--files` 权限的项目可在新任务中点回形针，选择项目里的 UTF-8 文本。列表最多显示当前目录前 1024 项中的 128 个候选，也可以输入项目内相对路径。点附件的叉号移除。最多 4 份，每份 32 KiB，合计 64 KiB。草稿只保存项目相对路径和版本信息。发送和实际读取时会检查权限、文件身份与内容摘要。文件变动后需重新选取。附件正文会发送给配置的模型，模型回复可能引用原文。请勿附上敏感内容。
 - 提问和文件审批分别处理。单选和多选题按题目提供备注，选择后须提交。审批前请核对项目目录、文件和全部变更，授权仅限本次操作。无屏时使用 `ui-answer` 从标准输入提交普通文字或选项的完整 title。多选或带备注的题可提交 `{"selected":["A","B"],"note":"两项都要"}`，其中值应替换成题目提供的选项文字。
 
-Task center opens the original workbench conversation for pending requests, review, stop and results. New Task opens an unassigned draft. Select an authorized project before sending. Click a project name to select it or its arrow for history. New tasks share home text and selection. Attachments stay with their original project grant. Conversation drafts stay separate. Use **Restore previous project draft** with an empty composer to import a pre-upgrade draft. Switching or restoring never sends a message. Enter adds a line. Ctrl+Enter sends, queues another turn by default during a run, or guides the active run when selected. Stop is separate. Queued turns only advance after success. Follow-ups use up to eight preceding turns from this conversation. Select answers and submit them separately from file approval. Desktop drafts stay in the private local database. New tasks with file access can include up to four UTF-8 project files (32 KiB each, 64 KiB total) sent to the configured model.
+Task center opens the original workbench conversation for pending requests, review, stop and results. With a configured model, send directly from **No project**. Conversations persist in local history. You can search, continue, archive and restore them. Temporary chat is unavailable. Without a project the model can answer, ask questions and propose plans, with no files, commands or device access. To work in a project, click **No project** and choose one. After revocation, explicitly switch conversations or start a new task. Click a project name to select it or its arrow for history. New tasks share home text and selection. Attachments stay with their original project grant. Conversation drafts stay separate. Use **Restore previous project draft** with an empty composer to import a pre-upgrade draft. Switching or restoring never sends a message. Enter adds a line. Ctrl+Enter sends, queues another turn by default during a run, or guides the active run when selected. Stop is separate. Queued turns only advance after success. Follow-ups use up to eight preceding turns from this conversation. Select answers and submit them separately from file approval. Desktop drafts stay in the private local database. New tasks with file access can include up to four UTF-8 project files (32 KiB each, 64 KiB total) sent to the configured model.
 
-**已配对浏览器可以访问全部工作台授权项目及其工作台任务**，包括桌面新建的任务。列表显示最近 100 项中的可见工作台任务。浏览器可创建、查看和停止任务，不能改变权限、审批、输入任意路径或直接运行命令。仅授权可信浏览器。请使用独立系统账户隔离不同操作者。远程设备权限和工作台授权互不推导，原 CLI 历史和本机只读续办内容不会投影到网页。
+**已配对浏览器可以访问全部工作台授权项目及其智能体任务**，包括桌面在项目中新建的智能体任务。无项目会话、聊天和计划模式不向浏览器开放。列表显示最近 100 项中的可见工作台任务。浏览器可创建、查看和停止任务，不能改变权限、审批、输入任意路径或直接运行命令。仅授权可信浏览器。请使用独立系统账户隔离不同操作者。远程设备权限和工作台授权互不推导，原 CLI 历史和本机只读续办内容不会投影到网页。
 
 默认只允许文字任务。需要模型读文件时才给 `ui-grant` 加 `--files`，新建和替换仍需逐次在本机审核，工作台不开放 Shell。用 `device ui-revoke --project "$PROJECT"` 撤销项目。重新授权会产生新的授权标识。授权失效后不能再读取旧任务，请自行保护已取回的内容。
 
@@ -114,7 +115,7 @@ REVIEW_ID=$(cat /proc/sys/kernel/random/uuid)
 device ui-review --task "$TASK" --run "$RUN" --call "$CALL" --decision deny --id "$REVIEW_ID"
 ```
 
-Start the device service and configure a workbench model or inherit an enabled device executor. Use `device ui-grant` to share only dedicated projects. Run `./floe-linux desktop` for the independent GTK window. The gear opens **General → WebUI**. Headless servers start WebUI automatically when safely detected. Explicit `web on` or `web off` survives restarts. Check `device web status`, use the same port over SSH and enter a short-lived code from `device web pair`. Every paired browser can access all workbench projects and tasks. Answer questions and review writes in the desktop app or local terminal. Closing WebUI revokes sessions and leaves tasks running.
+Start the device service and configure a workbench model or inherit an enabled device executor. Use `device ui-grant` to share only dedicated projects. Run `./floe-linux desktop` for the independent GTK window. The gear opens **General → WebUI**. Headless servers start WebUI automatically when safely detected. Explicit `web on` or `web off` survives restarts. Check `device web status`, use the same port over SSH and enter a short-lived code from `device web pair`. Each paired browser can access all authorized workbench projects and their Agent tasks. Unassigned conversations, Chat and Plan stay private to the desktop. Answer questions and review writes in the desktop app or local terminal. Closing WebUI revokes sessions and leaves tasks running.
 
 ## 配对、中心和授权
 
@@ -283,11 +284,11 @@ The project menu opens files and project tasks and changes the display name. Pin
 
 ### 主窗和创意模式 · Main window and Creative
 
-新建任务、任务中心、空间和创意模式共用侧栏。任务中心可回到原会话。空间默认进入文件，顶栏切换文件与工具箱。任务内的文件检查器锁定当前项目，Ctrl+Alt+0 打开或关闭；宽窗可拖动分隔线，窄窗点左上返回。输入区可打开模型设置、选择项目、查看权限。未选项目时，回形针会先让你选择已有文件权限的项目。当前仅支持智能体执行。
+新建任务、任务中心、空间和创意模式共用侧栏。任务中心可回到原会话。空间默认进入文件，顶栏切换文件与工具箱。任务内的文件检查器锁定当前项目，Ctrl+Alt+0 打开或关闭；宽窗可拖动分隔线，窄窗点左上返回。输入区可打开模型设置、选择项目、查看权限。未选项目时，回形针会先让你选择已有文件权限的项目。
 
 创意模式需发行版的 python3-pil 和可用字体。画布保存在本机状态目录的 creative 子目录。可添加文字、静态 PNG 或 JPEG，移动、重命名、导出新文件及从废纸篓恢复。仅支持简单单页画布。对于兼容的 Mac 快照，明确选择「另存基础副本」才会保存，副本不含原生编辑历史、同步和回执。复杂画布请在原应用中打开。
 
-New Task, Task Center, Space and Creative share the sidebar. Space starts on Files. Switch to Toolbox in the header. Ctrl+Alt+0 toggles the task file inspector for the current project. Drag its divider or use Back in a narrow window. The composer opens model settings, projects and permissions. Attaching before choosing a project lists only existing file grants. Only Agent execution is available.
+New Task, Task Center, Space and Creative share the sidebar. Space starts on Files. Switch to Toolbox in the header. Ctrl+Alt+0 toggles the task file inspector for the current project. Drag its divider or use Back in a narrow window. The composer opens model settings, projects and permissions. Attaching before choosing a project lists only existing file grants.
 
 Creative requires python3-pil and a supported font. Local canvases live under creative in the state directory. Add text or still PNG/JPEG images, move items, rename, export new files and restore from Trash. Only simple single pages are supported. Compatible Mac snapshots require explicit approval to save a basic copy without native history, sync or receipts. Open complex documents in their original application.
 
@@ -299,7 +300,7 @@ Task Center separates current and archived tasks. Search titles, prompts and ans
 
 ### 本机阅读与另存 · Local reading and export
 
-- Ctrl+F 在授权会话内逐处定位，Ctrl+Shift+F 跨会话查找。可把旧问答追加到当前可编辑草稿，仍需手动发送。会话菜单可将对话正文另存为项目根目录下的新 .md 或 .txt 文件。最多 4096 轮，正文和成品各 8 MiB，单次查找最多 256 字、1 万处匹配。不会额外导出工具参数和附件内容，已写入问答的文字仍会保留。
+- Ctrl+F 在授权会话内逐处定位，Ctrl+Shift+F 跨会话查找。可把旧问答追加到当前可编辑草稿，仍需手动发送。有文件权限的项目会话可通过菜单将对话正文另存为项目根目录下的新 .md 或 .txt 文件。最多 4096 轮，正文和成品各 8 MiB，单次查找最多 256 字、1 万处匹配。不会额外导出工具参数和附件内容，已写入问答的文字仍会保留。
 - 空间和任务文件可预览 UTF-8 文本（128 KiB）和 DOCX、XLSX、PPTX 正文（16 MiB）。仅可编辑受支持的简单字段并在同一目录另存同格式新副本。截断预览只读，受保护、损坏或含复杂内容的文稿可能无法编辑或打开。不会还原全部排版，也不能用于脱敏。旧附件按当前权限和原版本打开。
 
 Ctrl+F steps through matches in the current conversation. Ctrl+Shift+F searches across conversations. Reuse appends to an editable draft without sending. Export messages to a new .md or .txt file in the authorized project root. Limits are 4096 turns, 8 MiB each for messages and output, 256 query characters and 10,000 matches. Messages retain their text. No separate tool payloads or attachments are exported.
@@ -308,12 +309,12 @@ Space and task files preview UTF-8 text up to 128 KiB or DOCX, XLSX and PPTX bod
 
 ### 新任务模式 · New task modes
 
-在本机桌面新建任务，选择工作区，在输入区底部选「智能体」「聊天」或「计划」。选择与首页草稿一起保存。已开始的会话、后续轮次、排队和续办保留原模式。切换模式请新建任务。旧服务未声明模式时只提供原智能体。
+在本机桌面新建任务，在输入区底部选「智能体」「聊天」或「计划」。选择与首页草稿一起保存。已开始的会话、后续轮次、排队和续办保留原模式。切换模式请新建任务。旧服务未声明模式时只提供原智能体。未支持无项目任务的旧服务仍要求先选项目。
 
 - 智能体沿用项目权限和既有审批。
 - 聊天可以提问、读取项目授权的文本。计划还可以列出项目文件并提交建议计划。两者均不能写入项目或运行命令。未提交计划的轮次会标为失败。
 - 聊天和计划仅在本机工作台提供，浏览器不能列出、创建或停止这两类会话。远程任务的授权和能力不变。
 
-Choose Agent, Chat or Plan in the desktop composer before starting a new task. The selection is saved with the home draft. Existing conversations, queued turns and resumed work keep their mode. Start a new task to change it. Older services retain Agent behavior.
+Choose Agent, Chat or Plan in the desktop composer before starting a new task. The selection is saved with the home draft. Existing conversations, queued turns and resumed work keep their mode. Start a new task to change it. Older services retain Agent behavior and require a project unless they support unassigned tasks.
 
 Agent uses existing project permissions and approvals. Chat can ask questions and read authorized text. Plan can also list project files and submit a proposal. Neither mode can write project files or run commands. A turn without the required plan submission fails. Chat and Plan are local to this desktop. Browser and remote tasks do not gain these modes.
