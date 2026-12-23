@@ -1,0 +1,48 @@
+    /// FoundationNetworking mirrors of the two provider sessions (Windows).
+    /// The streaming delegate must be installed at creation time, so the
+    /// incremental transport hosts identical-configuration mirrors. The
+    /// ephemeral mirror repeats the ORIGINAL nilled-out ephemeral
+    /// configuration above — no shared URLCache, cookie jar or credential
+    /// storage — so temporary-chat retention semantics are unchanged.
+    static let streamingDefaultSession: URLSession =
+        StreamingTransport.makeSession(configuration: .default)
+    static let streamingEphemeralSession: URLSession =
+        StreamingTransport.makeSession(configuration: {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.urlCache = nil
+            configuration.httpShouldSetCookies = false
+            configuration.httpCookieStorage = nil
+            configuration.urlCredentialStorage = nil
+            configuration.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+            return configuration
+        }())
+
+    /// The session a request must travel on: the dedicated ephemeral session
+    /// for temporary conversations, the shared ordinary session otherwise.
+    /// On Windows both map to their streaming mirrors (identical
+    /// configuration + retention policy) — the only place real incremental
+    /// reads exist on FoundationNetworking.
+    static func session(ephemeral: Bool) -> URLSession {
+        #if os(Windows) || os(macOS)
+        streamingSession(ephemeral: ephemeral)
+        #else
+        ephemeral ? ephemeralSession : .shared
+        #endif
+    }
+
+    /// The streaming mirror itself.
+    static func streamingSession(ephemeral: Bool) -> URLSession {
+        ephemeral ? streamingEphemeralSession : streamingDefaultSession
+    }
+
+    /// Map the two module-owned session identities to their streaming
+    /// mirrors. A genuinely custom caller session is returned UNCHANGED and
+    /// fails closed at read time (`sessionNotStreamable`) — never silently
+    /// recreated.
+    static func streamingProxy(for session: URLSession) -> URLSession {
+        #if os(Windows) || os(macOS)
+        if session === URLSession.shared { return streamingDefaultSession }
+        if session === ephemeralSession { return streamingEphemeralSession }
+        #endif
+        return session
+    }

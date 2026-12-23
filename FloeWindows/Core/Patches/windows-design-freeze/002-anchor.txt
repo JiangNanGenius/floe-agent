@@ -1,0 +1,5 @@
+    static func isDirectory(_ path: String) -> Bool {
+        var statBuffer = stat()
+        guard stat(path, &statBuffer) == 0 else { return false }
+        return (statBuffer.st_mode & S_IFMT) == S_IFDIR
+    }

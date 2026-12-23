@@ -1,0 +1,34 @@
+        let base = root.standardizedFileURL.resolvingSymlinksInPath()
+        #if canImport(Darwin) || canImport(Glibc)
+        var directory = open(base.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard directory >= 0 else { throw FloeError.notFound("Saved content is unavailable") }
+        defer { close(directory) }
+        for part in parts.dropLast() {
+            let next = openat(directory, String(part), O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+            guard next >= 0 else { throw FloeError.unauthorized }
+            close(directory); directory = next
+        }
+        let descriptor = openat(directory, String(parts.last!), O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+        guard descriptor >= 0 else { throw FloeError.notFound("Saved content is unavailable") }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var facts = stat()
+        guard fstat(descriptor, &facts) == 0, (facts.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG),
+              facts.st_nlink == 1, facts.st_size == byteCount else { throw FloeError.unauthorized }
+        #else
+        // Windows (ucrt): no openat / dir-fd walk / fstat surface for Swift.
+        // Same contract with Foundation: the relative path was validated to
+        // contain no "..", "." or empty components above, so lexical
+        // containment under the resolved root holds; the file must be a
+        // plain regular file whose size matches the recorded receipt. nlink
+        // has no Windows equivalent — the SHA-256 binding below is the
+        // integrity check.
+        let target = base.appendingPathComponent(relativePath)
+        let attributes = try? FileManager.default.attributesOfItem(atPath: target.path)
+        guard attributes?[.type] as? FileAttributeType == .typeRegular,
+              (attributes?[.size] as? Int) == byteCount else { throw FloeError.unauthorized }
+        guard let handle = try? FileHandle(forReadingFrom: target) else {
+            throw FloeError.notFound("Saved content is unavailable")
+        }
+        defer { try? handle.close() }
+        #endif

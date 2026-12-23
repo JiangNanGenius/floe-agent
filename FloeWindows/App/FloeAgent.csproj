@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Version>1.0.0-preview.1</Version>
+    <FileVersion>1.0.0.1</FileVersion>
+    <ApplicationIcon>Floe.ico</ApplicationIcon>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <RootNamespace>Floe.Windows</RootNamespace>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(OS)' == 'Windows_NT' Or '$(EnableWindowsTargeting)' == 'true'">
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+  </PropertyGroup>
+  <ItemGroup>
+    <Using Remove="System.Windows.Forms"/>
+    <Using Remove="System.Drawing"/>
+  </ItemGroup>
+  <ItemGroup>
+    <AvaloniaResource Include="Floe.ico"/>
+    <PackageReference Include="Avalonia.Desktop" Version="11.3.24"/>
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.24"/>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16"/>
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.16"/>
+    <PackageReference Include="Markdig" Version="0.41.3"/>
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Host/Host.csproj"/>
+    <ProjectReference Include="../Link/src/Floe.Windows.Link/Floe.Windows.Link.csproj"/>
+    <ProjectReference Include="../Extensions/Extensions.csproj"/>
+    <ProjectReference Include="../Updates/Updates.csproj"/>
+  </ItemGroup>
+</Project>

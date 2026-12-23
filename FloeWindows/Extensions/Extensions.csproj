@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Floe.Windows.Extensions - user-configured skills (SKILL.md) and remote MCP
+    servers for the Floe Agent Windows preview.
+
+      * Target: net10.0, nullable + implicit usings enabled, warnings as errors.
+      * No package dependencies: System.Text.Json and HttpClient ship with the
+        runtime, so no packages.lock.json is required.
+      * Sources live under src/; the sibling Tests/ project is a standalone
+        console runner and is never compiled into (or shipped with) this
+        library.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>Floe.Windows.Extensions</AssemblyName>
+    <RootNamespace>Floe.Windows.Extensions</RootNamespace>
+    <Version>1.0.0-preview.1</Version>
+    <Product>Floe Windows Extensions</Product>
+    <Description>Configurable SKILL.md skills and Streamable HTTP MCP servers with explicit approval. No embedded secrets, no autoexec.</Description>
+    <Platforms>x64</Platforms>
+    <PlatformTarget Condition="'$(OS)' == 'Windows_NT'">x64</PlatformTarget>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <WarningLevel>4</WarningLevel>
+    <Deterministic>true</Deterministic>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- Public API XML docs are enforced only where written. -->
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="src/**/*.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Test-only seam: the loopback MCP wire tests live in Tests/. -->
+    <InternalsVisibleTo Include="Floe.Windows.Extensions.Tests" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,76 @@
+# Floe.Windows.Updates
+
+Signed self-update system and NSIS setup for the **Floe Agent Windows preview**
+(1.0.0-preview.1, build 1, Windows 11 x64, user-level, no elevation, no
+Authenticode).
+
+Trust model: one fixed public feed serves a **single signed envelope**
+(Ed25519, RFC 8032). The pinned public key lives in `public.key`
+(base64 raw 32 bytes) beside this file and is **compiled into**
+`Floe.Windows.Updates.dll` — the only trust root. A feed that does not
+verify, repeat the pinned product identity (`Floe.Agent` / `preview` /
+`x64`), and pass monotonic build ordering is refused, never ignored.
+
+## Layout (per user)
+
+```
+%LOCALAPPDATA%\Floe Agent\
+  versions\<version>+<build>\    immutable app builds (whole publish dir,
+                                  incl. FloeAgent.exe + .floe-install.json)
+  current                         junction -> active version dir
+  updates\                        downloads, staging, state.json, apply.log
+%LOCALAPPDATA%\FloeAgent\Data\    user data — never touched by setup,
+                                  updater, rollback or uninstall
+```
+
+## Public API
+
+```csharp
+namespace Floe.Windows.Updates;
+
+public sealed class Updater
+{
+    public Updater();                         // UpdateOptions.Default
+    public Updater(UpdateOptions options);    // explicit overrides (tests)
+    public Task<string?> CheckAsync(CancellationToken token);   // version or null
+    public Task InstallAsync(CancellationToken token);          // stage + spawn apply
+    public Task RunStartupRecoveryAsync(CancellationToken token); // call at startup
+}
+
+public sealed record UpdateOptions { /* FeedUrl, InstallRoot, Channel, Arch,
+    Identity, HealthTimeout, HttpTimeout, MaxRedirects,
+    AllowInsecureTransportForTesting, DownloadProgress */ }
+
+public static class UpdateApplyMode
+{
+    // First statement of Main. When this process is the detached apply
+    // process it performs the switch and returns true.
+    public static bool TryHandleApply(string[] args, out int exitCode);
+}
+
+public static class StartupHealth
+{
+    public static void RegisterPendingFromCommandLine(string[] args); // startup
+    public static void NotifyReady();                                 // UI is live
+}
+
+// Exceptions: UpdateException : FeedVerificationException,
+//             PayloadIntegrityException, InstallLayoutException
+```
+
+Contract of `InstallAsync`: on success the caller **closes the application**.
+A detached apply process (the same exe, `--floe-update-apply`) waits for the
+calling PID to exit, re-authorizes the staged release against the pinned
+feed, checks the ZIP digest again while holding the file open and extracts to a new directory, swaps the `current` junction,
+launches the new build with `--floe-update-health <switchId>`, waits for
+`StartupHealth.NotifyReady`, and on timeout **rolls back durably**: previous
+junction restored, failed build removed by the next startup recovery, state
+recorded in `updates/state.json` (`Confirmed` / `RolledBack`). Pruning keeps
+only current + previous versions and only touches well-formed
+`version+build` directories.
+
+## Build and verification
+
+Use the [Windows workflow](../../.github/workflows/windows-preview.yml) for packaging and the [release instructions](../README.md) for publication. The installer and update ZIP come from the same self-contained application.
+
+Run `python FloeWindows/Qualification/ota.py` from the repository with .NET 10, Python and cryptography installed. This creates a disposable copy of the library with its own temporary test pin. It tests signed feeds, wrong-key and wrong-channel refusal, and a modified payload. On Windows it also checks redirect handling, two successive application upgrades, version pruning, failed-start rollback and data retention. The installed desktop app is checked separately by `Packaging/package.ps1`.

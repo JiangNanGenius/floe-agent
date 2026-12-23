@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: MPL-2.0
+global using Avalonia;
+global using Avalonia.Controls;
+global using Avalonia.Layout;
+global using Avalonia.Media;
+global using Avalonia.Threading;
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Styling;
+using Floe.Windows.Updates;
+using Avalonia.Themes.Fluent;
+
+namespace Floe.Windows;
+
+internal sealed class Program : Application
+{
+    internal static readonly bool Smoke = Environment.GetCommandLineArgs().Contains("--smoke-test");
+    internal static string DataPath => Smoke ? Path.Combine(Path.GetTempPath(), "FloeSmoke-" + Environment.ProcessId) :
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FloeAgent", "Data");
+    internal static int Result;
+#if WINDOWS
+    private static System.Windows.Forms.NotifyIcon? notificationIcon;
+    internal static void Notify(string message) =>
+        notificationIcon?.ShowBalloonTip(5000, "Floe Agent", message, System.Windows.Forms.ToolTipIcon.Info);
+    private static EventWaitHandle? activate;
+#endif
+    [STAThread]
+    public static int Main(string[] args)
+    {
+        if (OperatingSystem.IsWindows() && !Smoke)
+        {
+            int apply = Array.IndexOf(args, "--floe-update-apply");
+            if (apply >= 0)
+            {
+                var allowed = new InstallLayout(UpdateOptions.Default.InstallRoot).StateFilePath;
+                if (args.Length != 2 || apply != 0 || !string.Equals(args[1], allowed, StringComparison.OrdinalIgnoreCase))
+                    return 3;
+                return UpdateApplyMode.TryHandleApply(args, out var code) ? code : 3;
+            }
+            StartupHealth.RegisterPendingFromCommandLine(args);
+        }
+        using var guard = new Mutex(true, @"Local\FloeAgent.Desktop." + (Smoke ? Environment.ProcessId.ToString() : "main"), out var first);
+#if WINDOWS
+        using var signal = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\FloeAgent.Reveal." + (Smoke ? Environment.ProcessId.ToString() : "main"));
+        if (!first) { if (!args.Contains("--tray")) signal.Set(); return 0; }
+        activate = signal;
+#else
+        if (!first) return 2;
+#endif
+        AppBuilder.Configure<Program>().UsePlatformDetect().StartWithClassicDesktopLifetime(args, ShutdownMode.OnExplicitShutdown);
+        return Result;
+    }
+    public override void Initialize() => Styles.Add(new FluentTheme());
+    public override void OnFrameworkInitializationCompleted()
+    {
+        if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+        {
+            var store = new Store(DataPath);
+            var settings = store.Load();
+            ApplyTheme(settings);
+            var runtime = new Runtime(store, settings);
+            var window = new Workbench(runtime);
+            desktop.MainWindow = window;
+#if WINDOWS
+            var registration = ThreadPool.RegisterWaitForSingleObject(activate!, (_, _) =>
+                Dispatcher.UIThread.Post(window.Reveal), null, Timeout.Infinite, false);
+            if (!Smoke)
+            {
+                var menu = new System.Windows.Forms.ContextMenuStrip();
+                menu.Items.Add(settings.T("打开 Floe", "Open Floe"), null, (_, _) => window.Reveal());
+                menu.Items.Add(settings.T("退出", "Quit"), null, (_, _) => window.Exit());
+                notificationIcon = new System.Windows.Forms.NotifyIcon
+                {
+                    Icon = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!),
+                    Text = "Floe Agent",
+                    ContextMenuStrip = menu,
+                    Visible = true
+                };
+                notificationIcon.MouseClick += (_, e) =>
+                {
+                    if (e.Button == System.Windows.Forms.MouseButtons.Left) window.Reveal();
+                };
+                notificationIcon.BalloonTipClicked += (_, _) => window.Reveal();
+                desktop.Exit += (_, _) =>
+                {
+                    notificationIcon.Dispose();
+                    menu.Dispose();
+                };
+            }
+            desktop.Exit += (_, _) => registration.Unregister(null);
+#endif
+            desktop.ShutdownRequested += (_, e) => { if (!window.Exiting) { e.Cancel = true; window.Exit(); } };
+        }
+        base.OnFrameworkInitializationCompleted();
+    }
+    internal static void ApplyTheme(Preferences prefs) => Current!.RequestedThemeVariant = prefs.Theme switch
+    {
+        "Dark" => ThemeVariant.Dark,
+        "Light" => ThemeVariant.Light,
+        _ => ThemeVariant.Default
+    };
+}

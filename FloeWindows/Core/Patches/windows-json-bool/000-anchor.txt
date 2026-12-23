@@ -1,0 +1,1 @@
+CFGetTypeID(value) == CFBooleanGetTypeID()

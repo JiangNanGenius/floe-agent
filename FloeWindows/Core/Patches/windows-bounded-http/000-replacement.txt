@@ -1,0 +1,22 @@
+        #if os(Linux)
+        let (data, response) = try await session.data(for: request)
+        guard data.count <= maxBytes else {
+            throw FloeError.validationFailed("Provider response exceeds \(maxBytes) bytes")
+        }
+        return (data, response)
+        #elseif os(Windows) || os(macOS)
+        // FoundationNetworking on Windows has no bytes(for:), and a buffered
+        // body is never presented as streaming. The bounded incremental
+        // transport (FloeTransport) cancels the owned task the moment the
+        // cap is crossed — declared or observed — exactly like the Apple
+        // bytes(for:) path above.
+        do {
+            return try await StreamingTransport.collect(
+                request, via: ProviderTransport.streamingProxy(for: session),
+                maxBytes: maxBytes)
+        } catch let error as IncrementalTransportError {
+            if case .responseTooLarge(let cap) = error {
+                throw FloeError.validationFailed("Provider response exceeds \(cap) bytes")
+            }
+            throw error
+        }

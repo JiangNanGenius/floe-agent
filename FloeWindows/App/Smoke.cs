@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: MPL-2.0
+using System.Text.Json.Nodes;
+
+namespace Floe.Windows;
+
+internal sealed partial class Workbench
+{
+    async Task SmokeTest()
+    {
+        // Isolated store selected before creating the main window. No network or real credentials.
+        try
+        {
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+            if (!IsVisible || Bounds.Width <= 0 || input.Bounds.Width <= 0) throw new InvalidOperationException("Window layout");
+            void Screenshot(string name)
+            {
+                if (Environment.GetEnvironmentVariable("FLOE_TEST_IMAGES") is not { } folder) return;
+                using var image = new Avalonia.Media.Imaging.RenderTargetBitmap(new PixelSize((int)Bounds.Width, (int)Bounds.Height));
+                image.Render(this); image.Save(Path.Combine(folder, name + ".png"));
+            }
+            Screenshot("welcome");
+            var t = db.New("Windows · 测试", db.DirectoryPath, "chat");
+            db.Append(t.Id, new("user", "hello"));
+            db.Append(t.Id, new("assistant", "**Hello**\n\n- Hello\n\n" + new string((char)96, 3) + "cs\nvar test = 1;\n" + new string((char)96, 3)));
+            Select(t, t.Root);
+            if (db.Threads("测试").Count != 1 || db.History(t.Id).Count != 2) throw new InvalidOperationException("History");
+            var tasks = await app.HandleRemote("selftest", new JsonObject { ["operation"] = "listPage", ["offset"] = 0 });
+            if ((int?)tasks["page"]?["totalCount"] != 1) throw new InvalidOperationException("Task paging");
+            if (!db.Admit("test", "operation") || db.Admit("test", "operation")) throw new InvalidOperationException("Duplicate operation");
+            if (OperatingSystem.IsWindows())
+            {
+                db.SaveKey(t.Id, "self-test"); if (db.Key(t.Id) != "self-test") throw new InvalidOperationException("DPAPI");
+                db.SaveKey(t.Id, null);
+            }
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+            Screenshot("conversation");
+            var steps = JsonNode.Parse("""
+            {"title":"Test","steps":[{"id":"one","title":"Check","status":"completed","evidence":["done"]}]}
+            """)!.AsObject();
+            app.Plan(t.Id, "checklist.updatePlan", steps);
+            if ((int?)JsonNode.Parse(app.Plan(t.Id, "checklist.readPlan", new()))!["revision"] != 1)
+                throw new InvalidOperationException("Checklist persistence");
+            if (int.TryParse(Environment.GetEnvironmentVariable("FLOE_TEST_PORT"), out int port) && port is > 1023 and <= 65535)
+            {
+                var model = new ModelProfile("fixture", "Fixture", $"http://127.0.0.1:{port}/v1", "fixture", "chat", false);
+                prefs.Models.Add(model); prefs.Selected = model.Id;
+                await app.Run(t, new Message("user", "SSE test"));
+                var messages = db.History(t.Id);
+                if (messages.Last().Content != "Floe · 验证通过" || db.Threads().Single().Outcome != "completed")
+                    throw new InvalidOperationException("Engine fixture: " + messages.Last().Content);
+            }
+            if(Environment.GetEnvironmentVariable("FLOE_TEST_IMAGES") is {} output)
+            {
+                var samples=new JsonArray();
+                foreach (var operation in new[]{"listTasks","listPage","taskDetail","resolveApproval","answerQuestion","cancelQuestion","steer","stop"})
+                {
+                    var run=Guid.NewGuid().ToString();
+                    var req=new JsonObject {["version"]=1,["operation"]=operation,["conversationID"]=t.Id,["runID"]=run,
+                        ["operationID"]=Guid.NewGuid().ToString(),["offset"]=0,["callID"]="approval",["requestID"]="pending",
+                        ["decision"]=new JsonObject {["allow"]=false},["text"]="Please review",
+                        ["target"]=new JsonObject{["conversationID"]=t.Id,["runID"]=run,["requestID"]="pending",["questionID"]="one",["expectedRevision"]=1},
+                        ["answer"]=new JsonObject {["selectedOptionIDs"]=new JsonArray(),["freeText"]="ok"}};
+                    var response=await app.HandleRemote("test",req);
+                    if(response["steer"]?["accepted"]?.GetValue<bool>()==true ||
+                        response["stop"]?["accepted"]?.GetValue<bool>()==true ||
+                        response["approval"]?["resolution"]?.GetValue<string>()=="accepted" ||
+                        response["question"]?["accepted"]?.GetValue<bool>()==true)
+                        throw new InvalidOperationException("Stale remote operation");
+                    samples.Add(new JsonObject{["request"]=req,["response"]=response});
+                }
+                await app.CheckLiveActions(t, samples);
+                File.WriteAllText(Path.Combine(output,"control.json"),samples.ToJsonString());
+            }
+            db.Delete(t.Id);
+            if (db.History(t.Id).Count != 0) throw new InvalidOperationException("Delete");
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+        }
+        catch (Exception e)
+        {
+            Program.Result = 1;
+            File.WriteAllText(Path.Combine(Program.DataPath, "failure.log"), e.ToString());
+        }
+        finally { Exit(); }
+    }
+}
+
+internal sealed partial class Runtime
+{
+    internal async Task CheckLiveActions(Conversation t, JsonArray samples)
+    {
+        if (!Program.Smoke || Active != null || Link != null) throw new InvalidOperationException();
+        var run = Guid.NewGuid().ToString();
+        Active = t with { Run = run, Outcome = "running" };
+        started = Store.Now;
+        Db.Put(Active);
+        cancel = new();
+        async Task<JsonObject> Exchange(string name, JsonObject? fields = null)
+        {
+            var req = fields ?? new();
+            req["version"] = 1;
+            req["operation"] = name;
+            req["conversationID"] = t.Id;
+            req["runID"] = run;
+            req["operationID"] = Guid.NewGuid().ToString();
+            var result = await HandleRemote("paired", req);
+            samples.Add(new JsonObject { ["request"] = req, ["response"] = result });
+            return result;
+        }
+        try
+        {
+            Pending = new("approval", "Confirm", "Test only", false, started);
+            await Exchange("taskDetail");
+            await Exchange("resolveApproval", new() { ["callID"] = "approval", ["decision"] = new JsonObject { ["allow"] = true } });
+            if (!Pending.Answer.Task.IsCompletedSuccessfully || Pending.Answer.Task.Result != "allow") throw new Exception("Approval");
+            var request = Guid.NewGuid().ToString();
+            Pending = new(request, "Question", "Test?", true, started);
+            await Exchange("taskDetail");
+            await Exchange("answerQuestion", new()
+            {
+                ["target"] = new JsonObject { ["conversationID"] = t.Id, ["runID"] = run, ["requestID"] = request,
+                    ["questionID"] = request, ["expectedRevision"] = 1 },
+                ["answer"] = new JsonObject { ["selectedOptionIDs"] = new JsonArray(), ["freeText"] = "ok" }
+            });
+            if (!Pending.Answer.Task.IsCompletedSuccessfully || Pending.Answer.Task.Result != "ok") throw new Exception("Question");
+            Pending = null;
+            await Exchange("stop");
+            if (!Stopping) throw new Exception("Stop");
+        }
+        finally
+        {
+            cancel.Dispose(); cancel = null; Active = null; Pending = null;
+            Db.Put(t);
+        }
+    }
+}

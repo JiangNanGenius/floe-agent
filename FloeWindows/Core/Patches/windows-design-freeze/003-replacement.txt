@@ -1,0 +1,7 @@
+        #if os(Windows)
+        return URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
+        #else
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        guard realpath(path, &buffer) != nil else { return path }
+        return String(cString: buffer)
+        #endif

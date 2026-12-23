@@ -1,0 +1,5 @@
+    /// The session a request must travel on: the dedicated ephemeral session
+    /// for temporary conversations, the shared ordinary session otherwise.
+    static func session(ephemeral: Bool) -> URLSession {
+        ephemeral ? ephemeralSession : .shared
+    }

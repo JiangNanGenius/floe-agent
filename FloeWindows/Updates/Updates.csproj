@@ -1,0 +1,50 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Floe.Windows.Updates - signed self-update library for the Floe Agent Windows preview.
+
+    Build requirements:
+      * .NET 10 SDK (net10.0).
+      * NSec.Cryptography pinned below (pure managed Ed25519, RFC 8032).
+      * public.key MUST exist beside this file before build: base64-encoded raw
+        32-byte Ed25519 public key. It is embedded into the assembly as the only
+        trust root. Build fails closed while the file is absent.
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Floe.Windows.Updates</RootNamespace>
+    <AssemblyName>Floe.Windows.Updates</AssemblyName>
+    <Version>1.0.0-preview.1</Version>
+    <InformationalVersion>1.0.0-preview.1+build.1</InformationalVersion>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <WarningLevel>4</WarningLevel>
+    <!-- deterministic output for reproducible builds -->
+    <Deterministic>true</Deterministic>
+    <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+    <!-- Library sources only: tests/, tools/ and samples/ are never compiled
+         into (or shipped with) the published package. -->
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="src/**/*.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Pinned trust root. The coordinator provides public.key (base64 raw 32B). -->
+    <EmbeddedResource Include="public.key">
+      <LogicalName>Floe.Windows.Updates.PinnedPublicKey</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Established .NET Ed25519 implementation (RFC 8032, deterministic). -->
+    <PackageReference Include="NSec.Cryptography" Version="[24.4.0]" />
+  </ItemGroup>
+
+</Project>

@@ -6,7 +6,7 @@ on:
       - '.github/workflows/windows-preview.yml'
       - 'FloeWindows/**'
       - '!FloeWindows/feed/**'
-    branches: [main]
+    branches: [main, codex/windows-preview-1]
 permissions:
   contents: read
 concurrency:
@@ -20,6 +20,8 @@ jobs:
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
       CARGO_PROFILE_RELEASE_DEBUG: '0'
     steps:
+      - name: Preserve upstream source hashes
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
@@ -32,13 +34,106 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 10.0.405
-      - name: Verify Windows x64 toolchain
-        run: ./FloeWindows/Packaging/bootstrap.ps1
-      - name: Run native Swift probe
-        shell: pwsh
+      - name: Test device link contracts
+        if: hashFiles('FloeWindows/Link/tests/**/*.csproj') != ''
+        run: dotnet test FloeWindows/Link/tests/Floe.Windows.Link.Tests -c Release
+      - name: Test Windows native files, execution and policy
+        if: ${{ !cancelled() && hashFiles('FloeWindows/Host/Tests/Tests.csproj') != '' }}
+        run: dotnet run --project FloeWindows/Host/Tests/Tests.csproj -c Release
+      - name: Verify staged OTA, rollback and tamper handling
+        if: ${{ !cancelled() && hashFiles('FloeWindows/Updates/tests/OfflineUpgradeRollback.Tests.ps1') != '' }}
         run: |
-          Set-Location $env:RUNNER_TEMP
-          'import Foundation; print(ProcessInfo.processInfo.operatingSystemVersionString)' | Set-Content Probe.swift
-          swiftc Probe.swift -o Probe.exe
-          if ($LASTEXITCODE) { throw 'Native Swift compile failed' }
-          ./Probe.exe
+          python -m pip install --disable-pip-version-check cryptography==46.0.6
+          if ($LASTEXITCODE) { throw 'Test dependency missing' }
+          ./FloeWindows/Updates/tests/OfflineUpgradeRollback.Tests.ps1 -Python python
+      - name: Test skills and MCP
+        if: ${{ !cancelled() }}
+        run: dotnet run --project FloeWindows/Extensions/Tests -c Release
+      - name: Run Windows UI, SQLite, DPAPI and task protocol smoke
+        if: ${{ !cancelled() }}
+        run: |
+          dotnet build FloeWindows/App -c Release -r win-x64 --self-contained true -p:RestoreLockedMode=true
+          if ($LASTEXITCODE) { throw 'App build failed' }
+          python FloeWindows/Packaging/verify_app.py FloeWindows/App/bin/Release/net10.0-windows/win-x64/FloeAgent.exe FloeWindows/out/evidence --ui-only
+      - name: Verify Windows x64 toolchain
+        id: setup
+        if: ${{ !cancelled() }}
+        run: ./FloeWindows/Packaging/bootstrap.ps1
+      - name: Check installer script with the desktop output
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          $dir = "$env:GITHUB_WORKSPACE\FloeWindows\App\bin\Release\net10.0-windows\win-x64"
+          $sample = New-Item -ItemType Directory "$env:RUNNER_TEMP\setup-check"
+          Copy-Item "$dir\FloeAgent.exe" $sample
+          makensis.exe /V2 "/DOUT_DIR=$env:RUNNER_TEMP" "/DPUBLISH_DIR=$sample" FloeWindows/Updates/setup/FloeAgent.nsi
+          if ($LASTEXITCODE) { throw 'Setup compiler check failed' }
+      - name: Cache Windows native dependencies
+        if: ${{ !cancelled() && hashFiles('FloeWindows/Link/native/floe-link-native/Cargo.toml') != '' }}
+        id: rust-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            FloeWindows/Link/native/floe-link-native/target
+          key: win-x64-iroh-v1-${{ hashFiles('FloeWindows/Link/native/floe-link-native/Cargo.*', 'FloeWindows/Link/native/floe-link-native/src/*.rs') }}
+          restore-keys: win-x64-iroh-v1-
+      - name: Compile authenticated Windows device transport
+        id: transport
+        if: ${{ !cancelled() && hashFiles('FloeWindows/Link/native/floe-link-native/Cargo.toml') != '' }}
+        working-directory: FloeWindows/Link/native/floe-link-native
+        run: |
+          if ("${{ steps.rust-cache.outputs.cache-hit }}" -eq 'true' -and (Test-Path target/release/floe_link_native.dll)) {
+            Write-Host "Restored the exact locked transport. The native pairing test will run against this DLL."
+            exit 0
+          }
+          cargo build --locked --release -j 4
+          if ($LASTEXITCODE) { throw 'Transport build failed' }
+          cargo test --locked --release -j 4
+          if ($LASTEXITCODE) { throw 'Transport tests failed' }
+      - name: Save compiled native dependencies
+        if: ${{ !cancelled() && steps.transport.outcome == 'success' && steps.rust-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            FloeWindows/Link/native/floe-link-native/target
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
+      - name: Pair native QUIC endpoints, grant, revoke and reopen with DPAPI
+        if: ${{ !cancelled() && steps.transport.outcome == 'success' }}
+        timeout-minutes: 4
+        run: dotnet run --project FloeWindows/Qualification/NativeLink -c Release
+      - name: Compile shared Swift engine and test the message protocol
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        working-directory: FloeWindows/Core
+        run: |
+          python prepare.py
+          if ($LASTEXITCODE) { throw 'Shared input verification failed' }
+          $flags = @('--build-system','native','--jobs','6','-c','release','-Xcc','-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH','-Xcxx','-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH')
+          swift build @flags --product FloeCoreHost
+          if ($LASTEXITCODE) { throw 'Swift engine build failed' }
+          swift test @flags
+          if ($LASTEXITCODE) { throw 'Swift tests failed' }
+      - name: Assemble the self-contained x64 application
+        run: ./FloeWindows/Packaging/assemble.ps1
+      - name: Install, launch, stream, check task protocol and uninstall
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: ./FloeWindows/Packaging/package.ps1
+      - name: Save isolated application smoke evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-smoke
+          path: |
+            FloeWindows/out/evidence/*.png
+            FloeWindows/out/evidence/control.json
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Export verified preview binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: FloeWindows/out/release/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

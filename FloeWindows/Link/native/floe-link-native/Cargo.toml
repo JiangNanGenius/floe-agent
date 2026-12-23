@@ -1,0 +1,21 @@
+[package]
+name = "floe-link-native"
+version = "1.0.0-preview.1"
+edition = "2021"
+description = "Windows DeviceLink transport helper for Floe (iroh 1.2.0, ALPN floe/device-link/1)"
+license = "MPL-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+name = "floe_link_native"
+
+[dependencies]
+iroh = "=1.2.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+
+[profile.release]
+opt-level = 2
+lto = "thin"

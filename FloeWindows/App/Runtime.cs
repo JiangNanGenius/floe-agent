@@ -1,0 +1,276 @@
+// SPDX-License-Identifier: MPL-2.0
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Avalonia.Threading;
+using Floe.Windows.Extensions;
+using Floe.Windows.Host;
+using Floe.Windows.Link;
+using Floe.Windows.Updates;
+
+namespace Floe.Windows;
+
+internal sealed record Prompt(string Id, string Title, string Text, bool Question, long Created)
+{
+    public TaskCompletionSource<string?> Answer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+}
+internal sealed partial class Runtime(Store store, Preferences settings) : IAsyncDisposable
+{
+    public readonly Store Db = store;
+    public readonly Preferences Settings = settings;
+    public readonly Updater Updates = new();
+    public LinkService? Link { get; private set; }
+    public Conversation? Active { get; private set; }
+    public string Answer { get; private set; } = "";
+    public Prompt? Pending { get; private set; }
+    public bool Stopping => cancel?.IsCancellationRequested == true;
+    private long started;
+    private CancellationTokenSource? cancel;
+    private Process? core;
+    private readonly SemaphoreSlim writing = new(1);
+    private ToolHost? host;
+    private ExtensionService? extensions;
+    public event Action? Changed;
+    public event Action<string>? Output;
+    public event Action<string>? Finished;
+    private string T(string zh, string en) => Settings.T(zh, en);
+    public async Task Bridge(bool enable)
+    {
+        if (enable && Link == null)
+        {
+            var service = new LinkService(Path.Combine(Db.DirectoryPath, "DeviceLink"), Remote);
+            try { await service.StartAsync(); Link = service; }
+            catch { await service.DisposeAsync(); throw; }
+        }
+        else if (!enable && Link is { } old) { Link = null; await old.DisposeAsync(); }
+        Settings.Bridge = enable; Db.Save(Settings);
+    }
+    private async Task<string?> Ask(string title, string text, bool question, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (Pending != null) throw new InvalidOperationException("A request is pending.");
+        Pending = new(Guid.NewGuid().ToString(), title, text, question, Store.Now);
+        Changed?.Invoke();
+        try { return await Pending.Answer.Task.WaitAsync(token); }
+        finally { Pending = null; Changed?.Invoke(); }
+    }
+    private async Task<bool> Approve(string title, string text)
+    {
+        if (!Dispatcher.UIThread.CheckAccess())
+            return await Dispatcher.UIThread.InvokeAsync(() => Approve(title, text));
+        return cancel != null && await Ask(title, text, false, cancel.Token) == "allow";
+    }
+    public void Stop()
+    {
+        if (cancel == null || Stopping) return;
+        cancel.Cancel(); Changed?.Invoke();
+    }
+    private async Task Send(object payload, CancellationToken token)
+    {
+        var process = core ?? throw new InvalidOperationException("No active session.");
+        string line = JsonSerializer.Serialize(payload);
+        if (line.Length > 32 * 1024 * 1024) throw new InvalidDataException(T("上下文太长，请新建会话。", "Context too long. Start a new conversation."));
+        await writing.WaitAsync(token);
+        try
+        {
+            await process.StandardInput.WriteLineAsync(line.AsMemory(), token);
+            await process.StandardInput.FlushAsync(token);
+        }
+        finally { writing.Release(); }
+    }
+    public async Task Steer(string text)
+    {
+        if (Active == null || cancel == null || core == null || Stopping) throw new InvalidOperationException("No active run.");
+        var current = Active;
+        await Send(new { v = 1, op = "steer", id = current.Run, text }, cancel.Token);
+        Db.Append(current.Id, new("user", text)); Changed?.Invoke();
+    }
+    private static readonly JsonObject QuestionSchema = JsonNode.Parse("""
+        {"name":"user.ask","description":"Ask the user one plain text question and wait for an answer. Never request credentials.",
+         "parameters":{"type":"object","properties":{"question":{"type":"string"}},"required":["question"],"additionalProperties":false}}
+        """)!.AsObject();
+    private void Activity(string text)
+    {
+        if (!Dispatcher.UIThread.CheckAccess()) { Dispatcher.UIThread.Post(() => Activity(text)); return; }
+        Output?.Invoke(text);
+    }
+    public async Task Run(Conversation thread, Message prompt)
+    {
+        if (Active != null) throw new InvalidOperationException(T("已有任务在运行。", "A task is running."));
+        var model = Settings.Current() ?? throw new InvalidOperationException(T("请先添加模型。", "Add a model first."));
+        if (thread.Root != "" && !Directory.Exists(thread.Root)) throw new DirectoryNotFoundException(thread.Root);
+        var secret = Db.Key(model.Id);
+        var history = Db.History(thread.Id, true).Where(m => m.Role is "user" or "assistant").Append(prompt).ToList();
+        if (!model.Vision && history.Any(m => m.Images?.Length > 0)) throw new InvalidOperationException(T("请选择支持图片的模型。", "Choose a model with image support."));
+        started = Store.Now;
+        var current = thread with { Updated = started, Run = Guid.NewGuid().ToString(), Outcome = "running" };
+        Db.Put(current); Db.Append(thread.Id, prompt);
+        Active = current; Answer = "";
+        cancel = new(); var token = cancel.Token;
+        Changed?.Invoke();
+        string outcome = "failed";
+        try
+        {
+            var searchUrl = Settings.SearchEndpoint;
+            JsonArray tools = [];
+            if (model.Tools)
+            {
+                tools.Add(QuestionSchema.DeepClone());
+                if (thread.Mode != "chat") foreach (var item in PlanningTools)
+                    if (thread.Mode == "plan" || (string?)item!["name"] != "plan.submit") tools.Add(item!.DeepClone());
+            }
+            var state = Path.Combine(Db.DirectoryPath, "Tasks", thread.Id);
+            Directory.CreateDirectory(state);
+            if (model.Tools)
+            {
+                host = new ToolHost(thread.Root, state, Approve, Activity);
+                foreach (var item in host.Describe(thread.Mode))
+                {
+                    var descriptor = item!.DeepClone().AsObject();
+                    var capability = (string)descriptor["name"]!;
+                    if (thread.Root.Length == 0 && capability is not ("web.search" or "web.fetch")) continue;
+                    if (capability == "web.search")
+                    {
+                        if (searchUrl.Length == 0) continue;
+                        descriptor["description"] = "Search the public web using the configured service.";
+                        descriptor["parameters"]!["properties"]!.AsObject().Remove("endpoint");
+                        descriptor["parameters"]!["required"] = new JsonArray("query");
+                    }
+                    tools.Add(descriptor);
+                }
+            }
+            var extra = new HashSet<string>();
+            if (model.Tools && thread.Mode == "agent")
+            {
+                extensions = new ExtensionService(Path.Combine(Db.DirectoryPath, "Extensions"), Approve);
+                await extensions.ConfigureAsync(Settings.Extensions, token);
+                foreach (var item in extensions.Describe(thread.Mode))
+                {
+                    extra.Add(item!["name"]!.GetValue<string>()); tools.Add(item.DeepClone());
+                }
+            }
+            var allowed = tools.Select(t => t!["name"]!.GetValue<string>()).ToHashSet();
+            if (allowed.Count != tools.Count) throw new InvalidDataException("Tool name conflict");
+            token.ThrowIfCancellationRequested();
+            string exe = Path.Combine(AppContext.BaseDirectory, "Core", OperatingSystem.IsWindows() ? "FloeCoreHost.exe" : "FloeCoreHost");
+            using var process = new Process
+            {
+                StartInfo = new ProcessStartInfo(exe)
+                {
+                    WorkingDirectory = state,
+                    UseShellExecute = false,
+                    RedirectStandardInput = true,
+                    RedirectStandardOutput = true,
+                    StandardInputEncoding = new UTF8Encoding(false),
+                    StandardOutputEncoding = new UTF8Encoding(false, true),
+                    CreateNoWindow = true
+                }
+            };
+            if (!process.Start()) throw new InvalidOperationException("Core failed to launch");
+            core = process;
+            try
+            {
+                var messages = history.Select(m => new { role = m.Role, content = m.Content, images = m.Images ?? [] });
+                await Send(new
+                {
+                    v = 1,
+                    op = "start",
+                    id = current.Run,
+                    baseUrl = model.BaseUrl,
+                    key = secret,
+                    model = model.Model,
+                    provider = model.Provider,
+                    mode = thread.Mode,
+                    messages,
+                    tools,
+                    db = Path.Combine(state, "engine.sqlite"),
+                    conversationId = thread.Id
+                }, token);
+                var calls = new HashSet<string>();
+                for (; ; )
+                {
+                    var line = await process.StandardOutput.ReadLineAsync(token) ?? throw new EndOfStreamException(T("核心意外退出。", "The engine stopped unexpectedly."));
+                    if (line.Length > 16 * 1024 * 1024) throw new InvalidDataException("Response too large");
+                    var e = JsonNode.Parse(line)!.AsObject();
+                    if ((int?)e["v"] != 1 || !string.Equals((string?)e["id"], current.Run, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException("Unexpected response");
+                    var text = (string?)e["text"] ?? "";
+                    switch ((string?)e["event"])
+                    {
+                        case "delta":
+                            if (Answer.Length + text.Length > 4 * 1024 * 1024) throw new InvalidDataException("Response too large");
+                            Answer += text; Changed?.Invoke(); break;
+                        case "tool":
+                            var name = (string)e["name"]!;
+                            var call = (string)e["callId"]!;
+                            if (!calls.Add(call) || calls.Count > 128) throw new InvalidDataException("Repeated or excessive tool calls");
+                            var args = e["arguments"]!.AsObject();
+                            Activity(name);
+                            bool error = false; string result;
+                            try
+                            {
+                                if (!allowed.Contains(name)) throw new UnauthorizedAccessException(name);
+                                if (name == "web.search") args["endpoint"] = searchUrl;
+                                result = name == "user.ask" ?
+                                    await Ask(T("需要你的回答", "Question"), (string)args["question"]!, true, token) ?? throw new InvalidOperationException("User declined") :
+                                    name is "checklist.updatePlan" or "checklist.readPlan" or "plan.submit" ? Plan(thread.Id, name, args) :
+                                    extra.Contains(name) ? await extensions!.ExecuteAsync(name, args, thread.Mode, token) :
+                                    await host!.ExecuteAsync(name, args, thread.Mode, token);
+                            }
+                            catch (Exception ex) when (ex is not OperationCanceledException) { error = true; result = ex.Message; }
+                            token.ThrowIfCancellationRequested();
+                            Db.Append(thread.Id, new("activity", name + (error ? " · " + result : "")));
+                            await Send(new { v = 1, op = "result", id = current.Run, callId = call, text = result, error }, token);
+                            break;
+                        case "done": outcome = "completed"; return;
+                        case "error": throw new InvalidOperationException(text);
+                        case "cancelled": outcome = "cancelled"; return;
+                        default: throw new InvalidDataException("Unknown core event");
+                    }
+                }
+            }
+            finally
+            {
+                try
+                {
+                    if (!process.HasExited)
+                    {
+                        using var grace = new CancellationTokenSource(1500);
+                        if (token.IsCancellationRequested) await Send(new { v = 1, op = "cancel", id = current.Run }, grace.Token);
+                        process.StandardInput.Close();
+                        await process.WaitForExitAsync(grace.Token);
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or OperationCanceledException or InvalidOperationException) { }
+                finally { core = null; if (!process.HasExited) process.Kill(true); }
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { outcome = "cancelled"; }
+        catch (Exception ex)
+        {
+            var reason = secret.Length > 0 ? ex.Message.Replace(secret, "••••") : ex.Message;
+            Db.Append(thread.Id, new("error", reason));
+        }
+        finally
+        {
+            if (Answer.Length > 0) Db.Append(thread.Id, new("assistant", Answer));
+            Db.Put(current with { Updated = Store.Now, Outcome = outcome });
+            try {
+                host?.Dispose();
+                if (extensions != null) await extensions.DisposeAsync();
+            } finally {
+                host=null;
+                extensions = null;
+                cancel.Dispose(); cancel = null; Active = null; Answer = "";
+                Changed?.Invoke(); Finished?.Invoke(outcome);
+            }
+        }
+    }
+    public async ValueTask DisposeAsync()
+    {
+        Stop();
+        if (Link != null) await Link.DisposeAsync();
+        Db.Dispose();
+    }
+}

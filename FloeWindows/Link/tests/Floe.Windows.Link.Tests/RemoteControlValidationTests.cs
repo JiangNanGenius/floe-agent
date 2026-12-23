@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: MPL-2.0
+
+using System.Text;
+using System.Text.Json.Nodes;
+using Floe.Windows.Link.Wire;
+using Xunit;
+
+namespace Floe.Windows.Link.Tests;
+
+public class RemoteControlValidationTests
+{
+    private static byte[] Bytes(string json) => Encoding.UTF8.GetBytes(json);
+
+    private static JsonObject Response(string json) => (JsonObject)JsonNode.Parse(json)!;
+
+    [Theory]
+    [InlineData("""{"version":1,"operation":"listTasks"}""")]
+    [InlineData("""{"version":1,"operation":"listPage","offset":0}""")]
+    [InlineData("""{"version":1,"operation":"listPage","offset":200}""")]
+    [InlineData("""{"version":1,"operation":"taskDetail","conversationID":"10000000-0000-0000-0000-000000000001"}""")]
+    [InlineData("""{"version":1,"operation":"stop","operationID":"20000000-0000-0000-0000-000000000001","conversationID":"10000000-0000-0000-0000-000000000001","runID":"20000000-0000-0000-0000-000000000002"}""")]
+    public void AcceptsValidRequests(string json)
+    {
+        JsonObject request = RemoteControlCodec.DecodeRequest(Bytes(json));
+        Assert.NotNull(request);
+    }
+
+    [Theory]
+    [InlineData("""{"version":2,"operation":"listTasks"}""")]
+    [InlineData("""{"version":1,"operation":"teleport"}""")]
+    [InlineData("""{"operation":"listTasks"}""")]
+    public void RejectsVersionOrOperationWithUnsupportedVersion(string json)
+    {
+        Assert.Throws<WireException>(() => RemoteControlCodec.DecodeRequest(Bytes(json)));
+    }
+
+    [Theory]
+    [InlineData("""{"version":1,"operation":"listPage","offset":1}""")]          // not page-aligned
+    [InlineData("""{"version":1,"operation":"listPage","offset":199}""")]        // not page-aligned
+    [InlineData("""{"version":1,"operation":"listPage","offset":-200}""")]       // negative
+    [InlineData("""{"version":1,"operation":"listPage","offset":10000}""")]      // at/over total bound
+    [InlineData("""{"version":1,"operation":"steer","operationID":"20000000-0000-0000-0000-000000000001","conversationID":"10000000-0000-0000-0000-000000000001","runID":"20000000-0000-0000-0000-000000000002","text":"   "}""")]
+    [InlineData("""{"version":1,"operation":"steer","operationID":"20000000-0000-0000-0000-000000000001","conversationID":"10000000-0000-0000-0000-000000000001","runID":"20000000-0000-0000-0000-000000000002","text":"a\u0000b"}""")]
+    public void RejectsOutOfBoundsRequests(string json)
+    {
+        WireException error = Assert.Throws<WireException>(() => RemoteControlCodec.DecodeRequest(Bytes(json)));
+        Assert.Equal(WireError.InvalidResponse, error.Error);
+    }
+
+    [Fact]
+    public void RejectsOversizedSteerText()
+    {
+        string text = new string('a', RemoteControlLimits.MaximumSteerBytes + 1);
+        var request = new JsonObject
+        {
+            ["version"] = 1,
+            ["operation"] = "steer",
+            ["operationID"] = "20000000-0000-0000-0000-000000000001",
+            ["conversationID"] = "10000000-0000-0000-0000-000000000001",
+            ["runID"] = "20000000-0000-0000-0000-000000000002",
+            ["text"] = text,
+        };
+        Assert.Throws<WireException>(() => RemoteControlCodec.DecodeRequest(Bytes(request.ToJsonString())));
+    }
+
+    [Fact]
+    public void ValidatesResponseKindAndOperationIdEcho()
+    {
+        JsonObject request = RemoteControlCodec.DecodeRequest(Bytes(
+            """{"version":1,"operation":"stop","operationID":"20000000-0000-0000-0000-000000000001","conversationID":"10000000-0000-0000-0000-000000000001","runID":"20000000-0000-0000-0000-000000000002"}"""));
+
+        JsonObject wrongKind = Response(
+            """{"version":1,"kind":"question","question":{"operationID":"20000000-0000-0000-0000-000000000001","accepted":true,"alreadySettled":false}}""");
+        Assert.Throws<WireException>(() =>
+            RemoteControlCodec.EncodeValidatedResponse(wrongKind, request));
+
+        JsonObject wrongId = Response(
+            """{"version":1,"kind":"stop","stop":{"operationID":"20000000-0000-0000-0000-000000000099","accepted":true}}""");
+        Assert.Throws<WireException>(() =>
+            RemoteControlCodec.EncodeValidatedResponse(wrongId, request));
+
+        JsonObject valid = Response(
+            """{"version":1,"kind":"stop","stop":{"operationID":"20000000-0000-0000-0000-000000000001","accepted":true}}""");
+        byte[] encoded = RemoteControlCodec.EncodeValidatedResponse(valid, request);
+        Assert.True(encoded.Length <= RemoteControlLimits.MaximumResponseBytes);
+    }
+
+    [Fact]
+    public void ValidatesTaskPageBounds()
+    {
+        JsonObject request = RemoteControlCodec.DecodeRequest(Bytes(
+            """{"version":1,"operation":"listPage","offset":0}"""));
+        JsonObject goodPage = Response(
+            """{"version":1,"kind":"taskPage","page":{"offset":0,"totalCount":1,"hasMore":false,"tasks":[{"conversationID":"10000000-0000-0000-0000-000000000001","title":"t","isRunning":false,"stopping":false,"hasPendingApproval":false,"hasPendingQuestion":false}]}}""");
+        RemoteControlCodec.EncodeValidatedResponse(goodPage, request);
+
+        // hasMore=true with an exhausted page violates the frozen contract.
+        JsonObject badPage = Response(
+            """{"version":1,"kind":"taskPage","page":{"offset":0,"totalCount":1,"hasMore":true,"tasks":[{"conversationID":"10000000-0000-0000-0000-000000000001","title":"t","isRunning":false,"stopping":false,"hasPendingApproval":false,"hasPendingQuestion":false}]}}""");
+        Assert.Throws<WireException>(() =>
+            RemoteControlCodec.EncodeValidatedResponse(badPage, request));
+    }
+
+    [Fact]
+    public void RejectsOversizedResponse()
+    {
+        JsonObject request = RemoteControlCodec.DecodeRequest(Bytes(
+            """{"version":1,"operation":"taskDetail","conversationID":"10000000-0000-0000-0000-000000000001"}"""));
+        JsonObject response = Response(
+            """{"version":1,"kind":"taskDetail","detail":{"conversationID":"10000000-0000-0000-0000-000000000001","title":"t","version":1,"fetchedAt":0,"run":{"runID":"20000000-0000-0000-0000-000000000002","startedAt":0,"phase":"running","answerText":"","reasoningText":"","answerTruncated":false,"reasoningTruncated":false,"awaitingModel":false,"stopping":false,"toolActivities":[],"queuedInputs":[]}}}""");
+        response["detail"]!["run"]!["answerText"] = new string('x', RemoteControlLimits.MaximumResponseBytes);
+        Assert.Throws<WireException>(() =>
+            RemoteControlCodec.EncodeValidatedResponse(response, request));
+    }
+}

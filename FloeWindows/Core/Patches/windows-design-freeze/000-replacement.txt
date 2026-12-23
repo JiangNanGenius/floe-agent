@@ -1,0 +1,12 @@
+    /// (device, inode) identity of a live file, when it exists.
+    public static func fileIdentity(of url: URL) -> (device: UInt64, inode: UInt64)? {
+        #if os(Windows)
+        // No POSIX dev/inode identity on Windows; freezing falls back to the
+        // canonical path comparison only (protect() stays path-keyed).
+        return nil
+        #else
+        var statBuffer = stat()
+        guard stat(url.path, &statBuffer) == 0 else { return nil }
+        return (UInt64(statBuffer.st_dev), UInt64(statBuffer.st_ino))
+        #endif
+    }

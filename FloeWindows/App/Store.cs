@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: MPL-2.0
+using Microsoft.Data.Sqlite;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+namespace Floe.Windows;
+
+internal record ModelProfile(string Id, string Name, string BaseUrl, string Model, string Provider,
+    bool Tools = true, bool Vision = false);
+internal sealed class Preferences
+{
+    public List<ModelProfile> Models { get; set; } = [];
+    public string? Selected { get; set; }
+    public string Theme { get; set; } = "System";
+    public bool Chinese { get; set; } = System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "zh";
+    public string SearchEndpoint { get; set; } = "";
+    public string Extensions { get; set; } = "{\"skills\":[],\"mcp\":[]}";
+    public bool Notifications { get; set; } = true;
+    public bool Tray { get; set; } = true;
+    public bool Bridge { get; set; }
+    public long LastCheck { get; set; }
+    public ModelProfile? Current() => Models.Find(m => m.Id == Selected);
+    public string T(string zh, string en) => Chinese ? zh : en;
+}
+internal record Conversation(string Id, string Title, string Root, string Mode, long Updated,
+    string? Run = null, string? Outcome = null);
+internal record Message(string Role, string Content, string[]? Images = null);
+
+// One connection and one writer, owned by the application dispatcher.
+// The host transcript is also the history supplied to a newly spawned Swift process.
+internal sealed class Store : IDisposable
+{
+    internal readonly string DirectoryPath;
+    private readonly SqliteConnection db;
+    public Store(string path)
+    {
+        DirectoryPath = Directory.CreateDirectory(path).FullName;
+        db = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = Path.Combine(path, "desktop.sqlite"),
+            Pooling = false,
+            ForeignKeys = true
+        }.ToString());
+        db.Open();
+        Exec("""
+        PRAGMA journal_mode=WAL;
+        CREATE TABLE IF NOT EXISTS preferences(k TEXT PRIMARY KEY,v TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS threads(id TEXT PRIMARY KEY,title TEXT,root TEXT,mode TEXT,updated INTEGER,run TEXT,outcome TEXT);
+        CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY,owner TEXT REFERENCES threads(id) ON DELETE CASCADE,role TEXT,content TEXT,images TEXT);
+        CREATE INDEX IF NOT EXISTS transcript ON messages(owner,seq);
+        CREATE TABLE IF NOT EXISTS operations(peer TEXT,op TEXT,PRIMARY KEY(peer,op));
+        UPDATE threads SET outcome='interrupted' WHERE outcome='running';
+        """);
+    }
+    private SqliteCommand Cmd(string sql, params object?[] args)
+    {
+        var cmd = db.CreateCommand();
+        cmd.CommandText = sql;
+        for (int i = 0; i < args.Length; i++) cmd.Parameters.AddWithValue($"@p{i}", args[i] ?? DBNull.Value);
+        return cmd;
+    }
+    private int Exec(string sql, params object?[] args)
+    {
+        using var cmd = Cmd(sql, args); return cmd.ExecuteNonQuery();
+    }
+    private string? Get(string k)
+    {
+        using var cmd = Cmd("SELECT v FROM preferences WHERE k=@p0", k);
+        return cmd.ExecuteScalar() as string;
+    }
+    private void Set(string k, string v) =>
+        Exec("INSERT OR REPLACE INTO preferences VALUES (@p0,@p1)", k, v);
+    public Preferences Load() => JsonSerializer.Deserialize<Preferences>(Get("settings") ?? "{}")!;
+    public void Save(Preferences p) => Set("settings", JsonSerializer.Serialize(p));
+    public string Key(string id)
+    {
+        if (Get("key/" + id) is not { } encoded) return "";
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        return Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(encoded),
+            Encoding.UTF8.GetBytes(id), DataProtectionScope.CurrentUser));
+    }
+    public void SaveKey(string id, string? key)
+    {
+        if (string.IsNullOrEmpty(key)) { Exec("DELETE FROM preferences WHERE k=@p0", "key/" + id); return; }
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        Set("key/" + id, Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(key),
+            Encoding.UTF8.GetBytes(id), DataProtectionScope.CurrentUser)));
+    }
+    public List<Conversation> Threads(string search = "")
+    {
+        using var cmd = Cmd("""
+        SELECT * FROM threads WHERE @p0='' OR instr(lower(title),lower(@p0))>0 OR
+            EXISTS (SELECT 1 FROM messages WHERE owner=threads.id AND instr(lower(content),lower(@p0))>0)
+            ORDER BY updated DESC,rowid DESC
+        """, search);
+        using var r = cmd.ExecuteReader();
+        List<Conversation> result = [];
+        while (r.Read()) result.Add(new(r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3),
+            r.GetInt64(4), r.IsDBNull(5) ? null : r.GetString(5), r.IsDBNull(6) ? null : r.GetString(6)));
+        return result;
+    }
+    public static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+    public Conversation New(string title, string root, string mode)
+    {
+        var item = new Conversation(Guid.NewGuid().ToString(), title, root, mode, Now);
+        Put(item); return item;
+    }
+    public void Put(Conversation t) => Exec("""
+        INSERT INTO threads VALUES (@p0,@p1,@p2,@p3,@p4,@p5,@p6)
+        ON CONFLICT(id) DO UPDATE SET title=excluded.title,root=excluded.root,mode=excluded.mode,
+        updated=excluded.updated,run=excluded.run,outcome=excluded.outcome
+        """, t.Id, t.Title, t.Root, t.Mode, t.Updated, t.Run, t.Outcome);
+    public void Delete(string id) => Exec("DELETE FROM threads WHERE id=@p0 AND outcome IS NOT 'running'", id);
+    public List<Message> History(string id, bool images = false)
+    {
+        using var cmd = Cmd($"SELECT role,content,{(images ? "images" : "NULL")} FROM messages WHERE owner=@p0 ORDER BY seq", id);
+        using var r = cmd.ExecuteReader();
+        List<Message> items = [];
+        while (r.Read()) items.Add(new(r.GetString(0), r.GetString(1), r.IsDBNull(2) ? null :
+            JsonSerializer.Deserialize<string[]>(r.GetString(2))));
+        return items;
+    }
+    public void Append(string id, Message message) =>
+        Exec("INSERT INTO messages(owner,role,content,images) VALUES (@p0,@p1,@p2,@p3)", id,
+            message.Role, message.Content, message.Images == null ? null : JsonSerializer.Serialize(message.Images));
+    public bool Admit(string peer, string op) => Exec("INSERT OR IGNORE INTO operations VALUES (@p0,@p1)", peer, op) == 1;
+    public void Dispose() => db.Dispose();
+}
