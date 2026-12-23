@@ -1,7 +1,11 @@
-<!-- docs-updated: 2026-12-20 -->
+<!-- docs-updated: 2026-12-23 -->
 # 当前版本与验证状态 / Current release and verification status
 
 这是带核实日期的渠道快照。各渠道独立更新；源码版本、公开下载、Apple 审核与测试组可用性分别核对。 / This is a dated channel snapshot. Source versions, public downloads, Apple review and beta-group availability are separate states.
+
+## 2026-12-23 iOS TestFlight
+
+[Floe Agent 1.9.12（440）](releases/builds/FLOE_1.9.12_BUILD440_DELIVERY.md) 已向内部 Floe QA 开放，外测未送审。 / Build 440 is available to Floe QA. External beta review has not been requested.
 
 ## 2026-12-16 安装包与指南 / Downloads and guides
 
