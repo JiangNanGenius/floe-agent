@@ -15,6 +15,7 @@ sys.path.insert(0, str(HERE.parent / "Device"))
 sys.path.insert(0, str(HERE.parent / "Tools"))
 sys.path.insert(0, str(HERE))
 from host import query
+import reading_panel
 from store import Reject, Store, uid
 from workbench import LOCAL, draft
 
@@ -292,7 +293,7 @@ class Window:
         bar.append(heading)
         self.more = button(tr("Conversation actions", "会话操作"), self.current_menu, "view-more", only=True)
         bar.append(self.more)
-        self.find_tasks = button(tr("Find tasks", "查找任务"), self.library.search, "system-search", only=True)
+        self.find_tasks = button(tr("Find in conversation", "查找当前会话"), lambda:self.library.search(True), "system-search", only=True)
         bar.append(self.find_tasks)
         self.all_tasks = button(self.center_name, self.show_center, "go-previous", only=True)
         bar.append(self.all_tasks)
@@ -385,6 +386,8 @@ class Window:
         thread = box(True, 20, margin_top=24, margin_bottom=24)
         self.feed = scroll(thread)
         self.body.append(self.feed)
+        self.reader = reading_panel.Reader(self,sys.modules[__name__])
+        self.body.append(self.reader.layout)
         self.past = box(True, 12)
         thread.append(self.past)
         self.last_past = None
@@ -505,6 +508,7 @@ class Window:
         if not self.busy:
             self.flush()
         self.closed = True
+        self.reader.cancel.set()
         if self.art:
             self.art.close()
         self.pool.shutdown(wait=False, cancel_futures=True)
@@ -731,8 +735,16 @@ class Window:
         if self.busy or not self.flush():
             return
         if page != self.page:
+            if self.reader.origin:
+                self.reader.close()
+            if self.page == "files":
+                self.space_files.leave()
+            if self.page == "task" and self.inspector_open:
+                self.close_inspector()
             self.remember()
         self.page = page
+        if page == "files":
+            self.space_files.resume()
         self.center = page == "center"
         self.pages.set_visible_child_name(page)
         self.sidebar()
@@ -1159,6 +1171,10 @@ class Window:
         if (project, task) == (self.project, self.task) and self.page != "task":
             self.navigate("task")
             return
+        if self.page == "files":
+            self.space_files.leave()
+        if self.reader.origin:
+            self.reader.close()
         self.remember()
         self.saved_selection = None
         self.close_inspector()
@@ -1191,14 +1207,23 @@ class Window:
     def render(self):
         t = self.snapshot
         self.empty.set_visible(not self.task)
-        self.feed.set_visible(bool(self.task))
+        if self.reader.origin and not self.reader.current():
+            self.reader.close()
+        self.feed.set_visible(bool(self.task and not self.reader.origin))
         past = t.get("history", []) if t else []
-        if self.last_past != past:
-            self.last_past = past
+        if self.last_past != (past,bool(t and t.get("follow"))):
+            self.last_past = (past,bool(t and t.get("follow")))
             clear(self.past)
             for turn in past:
                 self.past.append(label(turn["prompt"], "pill", True, halign=gtk.Align.END, selectable=True))
                 self.past.append(label(turn["answer"], "answer", True, selectable=True))
+                if t.get("follow"):
+                    row = box(spacing=4)
+                    for field, caption in (("prompt", tr("Reuse message","复用消息")), ("answer", tr("Reuse answer","复用回答"))):
+                        if turn[field]:
+                            row.append(button(caption,lambda cid=turn["id"],k=field:reading_panel.reuse_turn(
+                                self,sys.modules[__name__],cid,k),"edit-paste"))
+                    self.past.append(row)
                 if turn["partial"]:
                     self.past.append(
                         button(
@@ -1219,7 +1244,7 @@ class Window:
 
                 glib.timeout_add(80, latest)
         scope = next((p for p in (self.state or {}).get("projects", []) if p["id"] == self.center_scope), None)
-        self.find_tasks.set_visible(False)
+        self.find_tasks.set_visible(bool(self.page=="task" and t and not self.compact_detail))
         self.all_tasks.set_visible(bool(self.center and self.center_scope))
         self.title.set_text(
             (self.center_name + (" · " + self.project_name(scope) if scope else ""))
@@ -1269,6 +1294,8 @@ class Window:
             if t.get("follow") or t["canStop"]:
                 self.actions.append(button(tr("Reuse message", "复用消息"), self.reuse, "edit-paste", only=True))
             if t["answer"]:
+                if t.get("follow") and not t.get("notice"):
+                    self.actions.append(button(tr("Reuse answer","复用回答"),lambda: self.reuse(t["answer"]),"edit-paste",only=True))
                 self.actions.append(
                     button(tr("Copy", "复制"), lambda: self.win.get_clipboard().set(t["answer"]), "edit-copy")
                 )
@@ -1449,7 +1476,7 @@ class Window:
         clear(self.upcoming)
         t = self.snapshot or {}
         for meta in t.get("attachments", []):
-            self.upcoming.append(label(meta["path"], "small", True))
+            self.upcoming.append(button(meta["path"],lambda entry=meta:reading_panel.preview_attachment(self,sys.modules[__name__],entry),"mail-attachment"))
         queue = t.get("backlog", [])
         if queue:
             self.upcoming.append(label(tr("Queued", "待发送") if live else tr("Not sent", "未发送"), "section"))
@@ -1797,10 +1824,10 @@ class Window:
 
         self.async_call(lambda: self.call(action="provider", mode="read"), show)
 
-    def reuse(self):
+    def reuse(self, value=None):
         if self.busy or not self.snapshot or not self.edit or not self.input.get_editable():
             return
-        combined = (self.contents() + "\n" if self.contents() else "") + self.snapshot["prompt"]
+        combined = (self.contents() + "\n" if self.contents() else "") + (self.snapshot["prompt"] if value is None else value)
         if len(combined.encode()) > 16384:
             self.banner.set_text(tr("Draft too long", "草稿过长"))
             return

@@ -1,0 +1,152 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Local owner operations. No socket methods, extra grants or model context."""
+
+import os
+from pathlib import PurePosixPath
+
+import document_preview as docs
+import transcript_text as transcript
+from desktop_ops import binding, read_attachment
+from files import parent, read_file
+from library import excluded
+from store import Store, check, digest, text, uid
+from tasks import load
+from workbench import LOCAL, get_task
+
+
+def identity(fd):
+    st = os.fstat(fd)
+    return st.st_dev, st.st_ino
+
+
+def limit(path):
+    return docs.MAX_OFFICE if PurePosixPath(path).suffix.lower() in (".docx", ".xlsx", ".pptx") else docs.MAX_TEXT
+
+
+def source(db, grant, path):
+    excluded(db, grant, text(path, 1024))
+    with parent(grant, path) as (fd, _):
+        location = identity(fd)
+        raw, version = read_file(grant, path, limit(path), versioned=True)
+        with parent(grant, path) as (again, _):
+            check(location == identity(again))
+    return raw, (location, version, digest(raw))
+
+
+def read_document(root, project, path, active):
+    store = Store(root)
+    with store.tx() as db:
+        raw, stamp = source(db, binding(store, db, project), path)
+    value = docs.preview(PurePosixPath(path).name, raw)
+    check(active())
+    with store.tx() as db:
+        grant = binding(store, db, project)
+        check(stamp == source(db, grant, path)[1])
+        attachment = None
+        if value["kind"] == "text" and 0 < len(raw) <= 32768:
+            if not any(ord(c) < 32 and c not in "\t\n\r" for c in value["text"]):
+                attachment = read_attachment(grant, path)[0]
+                check(attachment["version"] == stamp[1])
+    return dict(content=value["text"], attachment=attachment, view=value, stamp=stamp, data=raw)
+
+
+def publish(db, grant, target, directory, data, active):
+    excluded(db, grant, text(target, 1024))
+    with parent(grant, target) as (fd, leaf):
+        check(identity(fd) == directory and os.fstat(fd).st_uid == os.geteuid())
+        check(active())
+        docs.save_copy(fd, leaf, data)
+        check(read_file(grant, target, len(data)) == data)
+    return target
+
+
+def copy_document(root, project, path, snapshot, leaf, changes, active):
+    src = PurePosixPath(path)
+    check(leaf == PurePosixPath(leaf).name and src.suffix.lower() == PurePosixPath(leaf).suffix.lower())
+    check(not snapshot["view"]["truncated"] and changes and active())
+    target = str(src.with_name(leaf))
+    check(path != target)
+    result = docs.render_copy(src.name, snapshot["data"], changes)
+    store = Store(root)
+    with store.tx() as db:
+        grant = binding(store, db, project)
+        check(source(db, grant, path)[1] == snapshot["stamp"])
+        return publish(db, grant, target, snapshot["stamp"][0], result, active)
+
+
+def thread(db, store, project, task, active):
+    selected = get_task(store, db, task)
+    check(selected["grant"] == project)
+    first = selected.get("thread", task)
+    previous, current = None, first
+    turns, versions, seen = [], [], set()
+    remaining = transcript.MAX_BYTES
+    while current:
+        check(current not in seen and active())
+        if len(turns) >= transcript.MAX_TURNS:
+            raise ValueError()
+        t = load(db, uid(current), LOCAL, project, local=True)
+        check(
+            t.get("localOnly")
+            and t.get("workbench")
+            and t["peer"] == LOCAL
+            and t["id"] == current
+            and t["grant"] == project
+            and t["project"] == selected["project"]
+            and t.get("thread", current) == first
+            and t.get("previousTask") == previous
+        )
+        remaining -= len(t["prompt"].encode()) + len(t["output"].encode())
+        if remaining < 0:
+            raise ValueError()
+        status = {"blocked": "failed", "cancelling": "stopping"}.get(t["phase"], t["phase"])
+        turns.append(dict(id=current, prompt=t["prompt"], answer=t["output"], status=status))
+        versions.append((current, t["run"], t["version"]))
+        seen.add(current)
+        previous, current = current, t.get("nextTask")
+    check(task in seen)
+    return turns, versions
+
+
+def search(root, project, task, query, active):
+    store = Store(root)
+    with store.tx() as db:
+        turns, stamp = thread(db, store, project, task, active)
+    hits = transcript.find(turns, query)
+    with store.tx() as db:
+        check(thread(db, store, project, task, active)[1] == stamp)
+    return turns, stamp, hits
+
+
+def recheck(root, project, task, stamp, active):
+    store = Store(root)
+    with store.tx() as db:
+        check(thread(db, store, project, task, active)[1] == stamp)
+    return True
+
+
+def attachment(root, project, task, meta):
+    store = Store(root)
+    with store.tx() as db:
+        t = get_task(store, db, task)
+        check(t["grant"] == project and meta in t.get("attachments", []))
+        grant = binding(store, db, project)
+        excluded(db, grant, meta["path"])
+        current, value = read_attachment(grant, meta["path"])
+        check(current == meta)
+        return value
+
+
+def export(root, project, task, title, leaf, zh, active):
+    check(leaf == PurePosixPath(leaf).name)
+    store = Store(root)
+    with store.tx() as db:
+        grant = binding(store, db, project)
+        with parent(grant, leaf) as (fd, _):
+            directory = identity(fd)
+        turns, stamp = thread(db, store, project, task, active)
+    data = transcript.export(turns, title, PurePosixPath(leaf).suffix[1:].lower(), zh)
+    with store.tx() as db:
+        grant = binding(store, db, project)
+        check(thread(db, store, project, task, active)[1] == stamp)
+        return publish(db, grant, leaf, directory, data, active), len(data)

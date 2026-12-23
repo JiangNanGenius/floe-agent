@@ -296,3 +296,12 @@ Creative requires python3-pil and a supported font. Local canvases live under cr
 任务中心按当前任务和已归档分开，可查标题、提问和回答。空间的工具箱仅列出本机可用工具，按 Esc 清空搜索。创意模式可以按画布名称或画布内文字查找。编辑中先返回画布列表，再返回进入创意模式之前的页面。
 
 Task Center separates current and archived tasks. Search titles, prompts and answers. Space lists installed tools only. Press Escape to clear tool search. Find canvases by title or text. Back returns from the editor to the canvas list, then to the page where you opened Creative.
+
+### 本机阅读与另存 · Local reading and export
+
+- Ctrl+F 在授权会话内逐处定位，Ctrl+Shift+F 跨会话查找。可把旧问答追加到当前可编辑草稿，仍需手动发送。会话菜单可将对话正文另存为项目根目录下的新 .md 或 .txt 文件。最多 4096 轮，正文和成品各 8 MiB，单次查找最多 256 字、1 万处匹配。不会额外导出工具参数和附件内容，已写入问答的文字仍会保留。
+- 空间和任务文件可预览 UTF-8 文本（128 KiB）和 DOCX、XLSX、PPTX 正文（16 MiB）。仅可编辑受支持的简单字段并在同一目录另存同格式新副本。截断预览只读，受保护、损坏或含复杂内容的文稿可能无法编辑或打开。不会还原全部排版，也不能用于脱敏。旧附件按当前权限和原版本打开。
+
+Ctrl+F steps through matches in the current conversation. Ctrl+Shift+F searches across conversations. Reuse appends to an editable draft without sending. Export messages to a new .md or .txt file in the authorized project root. Limits are 4096 turns, 8 MiB each for messages and output, 256 query characters and 10,000 matches. Messages retain their text. No separate tool payloads or attachments are exported.
+
+Space and task files preview UTF-8 text up to 128 KiB or DOCX, XLSX and PPTX bodies up to 16 MiB. Edit supported simple fields in a new same-format copy in the same folder. Truncated views are read-only. Protected, damaged or complex files may be unavailable. This is a body preview, unsuitable for layout proofing or redaction. Earlier attachments require the original version and current access.

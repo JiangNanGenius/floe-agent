@@ -3,6 +3,9 @@
 
 from pathlib import PurePosixPath
 
+import local_reading
+import reading_panel
+
 
 class Files:
     """Independent browsing roots. A task inspector cannot switch projects."""
@@ -14,6 +17,7 @@ class Files:
         self.project = None
         self.folder = ""
         self.owner = None
+        self.suspended = self.file = None
         self.projects = {}
         self.page = ui.margins(ui.box(True, 10), 14)
 
@@ -37,7 +41,17 @@ class Files:
         self.generation += 1
         self.ui.clear(self.page)
 
+    def leave(self):
+        if self.file:
+            self.suspended = self.project, self.folder, self.file
+            self.reset()
+
+    def resume(self):
+        if self.suspended:
+            self.open(*self.suspended)
+
     def choose(self):
+        self.suspended = self.file = None
         ui, tr = self.ui, self.ui.tr
         self.reset()
         self.project = None
@@ -62,6 +76,7 @@ class Files:
             self.choose()
             return
         self.reset()
+        self.suspended, self.file = None, file
         self.project, self.folder = pid, folder
         generation = self.generation
         row = ui.box(spacing=4)
@@ -91,7 +106,12 @@ class Files:
         self.page.append(status)
 
         def current():
-            return not w.closed and generation == self.generation and pid in self.permitted()
+            return (
+                not w.closed
+                and generation == self.generation
+                and pid in self.permitted()
+                and (not file or (w.page == "task" and w.inspector_open if self.fixed else w.page == "files"))
+            )
 
         def show(reply):
             if not current():
@@ -99,8 +119,8 @@ class Files:
             if not reply:
                 status.set_text(
                     tr(
-                        "Cannot preview. Choose a readable UTF-8 file up to 128 KiB.",
-                        "无法预览，请选择可读的 UTF-8 文本，最大 128 KiB。",
+                        "Cannot open. Check access and format (text 128 KiB, Office 16 MiB).",
+                        "无法预览，请检查权限和格式（文本 128 KiB，Office 16 MiB）。",
                     )
                     if file
                     else tr("Folder unavailable", "无法打开文件夹")
@@ -109,6 +129,18 @@ class Files:
             status.set_text("")
             if file:
                 value = reply["content"]
+
+                view = reply["view"]
+                if view["notice"]:
+                    content.append(ui.label(view["notice"].split(" / ")[-1 if ui.zh else 0], "small", True))
+                if not view["truncated"] and any(f["editable"] for f in view["fields"]):
+                    content.append(
+                        ui.button(
+                            tr("Edit a copy", "编辑副本"),
+                            lambda: reading_panel.copy_editor(self, pid, file, reply, current),
+                            "document-save-as",
+                        )
+                    )
                 content.append(ui.label(value or tr("Empty file", "空文件"), "answer", True, selectable=True))
                 if value:
                     row.append(
@@ -161,7 +193,10 @@ class Files:
                 )
                 content.append(ui.button(item["name"], go, "folder" if item["folder"] else "text-x-generic"))
 
-        req = dict(mode="preview", path=file) if file else dict(mode="files", folder=folder)
+        if file:
+            w.async_call(lambda: local_reading.read_document(w.root, pid, file, current), show)
+            return
+        req = dict(mode="files", folder=folder)
         w.async_call(lambda: w.call(action="compose", projectID=pid, **req), show)
 
 
@@ -281,6 +316,14 @@ class Library:
             )
         col.append(ui.button(tr("Rename", "重命名"), rename, "document-edit"))
         if task:
+            if reading_panel.allowed(w, task["projectID"]):
+                col.append(
+                    ui.button(
+                        tr("Export conversation", "导出会话"),
+                        lambda: leave(lambda: reading_panel.save_thread(w, ui, task)),
+                        "document-save-as",
+                    )
+                )
             if task["canStop"]:
                 col.append(
                     ui.button(tr("Stop", "停止"), lambda: leave(lambda: self.stop(task)), "media-playback-stop")
@@ -307,7 +350,10 @@ class Library:
     def search(self, current=False):
         ui, w, tr = self.ui, self.w, self.ui.tr
         thread = w.snapshot["thread"] if current and w.page == "task" and w.snapshot else None
-        scope = w.project if thread else w.center_scope if w.center else None
+        if thread:
+            w.reader.show()
+            return
+        scope = w.center_scope if w.center else None
         title = tr("Find in conversation", "查找当前会话") if thread else tr("Find tasks", "查找任务")
         dialog, col = w.modal(title, width=610, height=490)
         entry = ui.gtk.SearchEntry(placeholder_text=title)
@@ -339,6 +385,18 @@ class Library:
                     def go(p=pid, t=item["id"]):
                         dialog.close()
                         w.select(p, t, history=True)
+                        selected = w.generation
+
+                        def highlight():
+                            if w.closed or selected != w.generation or w.task != t or w.page != "task":
+                                return False
+                            if w.snapshot:
+                                w.reader.show(query, t)
+                                return False
+                            return w.loading
+
+                        if query.strip():
+                            ui.glib.timeout_add(100, highlight)
 
                     b = ui.button(item["title"], go)
                     line = ui.box(True, 4)
