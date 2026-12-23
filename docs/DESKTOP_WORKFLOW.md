@@ -55,6 +55,15 @@ Press **Ctrl+F** in the conversation and search for “Pine Grove”. On Windows
 
 Switch to a different regular task. Press **Ctrl+Shift+F** and search for “Pine Grove”. Check the project and task in the Windows sidebar or Linux **Find tasks**, then open the matching conversation. Verify that the original message contains the phrase. If you left it unsent, check the original draft instead.
 
+### Edit the prompt after a failure
+
+If the latest turn in a local Agent or Chat session fails, check any files or partial replies it produced. Look above the composer for the editing action.
+
+- **Windows** — Choose **Edit the Failed Run’s Prompt** to edit in the original conversation. This leaves the message unsent. **Retry** starts another run immediately.
+- **Linux** — Choose **Edit in New Task**. The draft keeps the original project and mode. Personal tasks stay outside projects. The failed turn remains in history. New tasks share a text draft across projects, so check the project name before sending.
+
+Neither action overwrites a draft. If the composer already holds unsent text or attachments, save anything you want to keep separately first. If the original task had attachments or the prompt is unavailable, enter the prompt yourself and select any files you still need. Review the message, then press **Ctrl+Enter** once.
+
 ## 5. Verify a goal in a separate task
 
 Create another local task in the same project. Choose **Goal** and use a different output file to keep the two exercises separate.
