@@ -13,6 +13,14 @@
 #include <string>
 #include <vector>
 
+extern "C" jint floe_rdp_attach_vm(JavaVM *vm);
+
+// Only this JNI library is loaded by ART. WinPR's private load hook in its
+// dependency must run before the first RDP context is created.
+extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *) {
+    return floe_rdp_attach_vm(vm);
+}
+
 extern "C" int32_t floe_rdp_frame_acquire(
     uint64_t epoch,
     const char *ownerToken,

@@ -723,6 +723,7 @@ let package = Package(
                 // assembly's direct local references remain non-interposable.
                 .unsafeFlags([
                     "-Xlinker", "--exclude-libs=libcrypto.a:libssl.a:libfreerdp3.a:libwinpr3.a",
+                    "-Xlinker", "--wrap=getauxval",
                 ], .when(platforms: [.android])),
                 .linkedLibrary("freerdp3", .when(platforms: [.android])),
                 .linkedLibrary("winpr3", .when(platforms: [.android])),
