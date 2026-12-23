@@ -263,6 +263,7 @@ def request(store, req):
                 attachments=files,
                 verify=verify_attachments,
                 expected_model=req.get("modelBinding"),
+                draft_revision=req.get("draftRevision"),
             )
             return details(db, t)
         t = get_task(store, db, req["task"])

@@ -80,46 +80,99 @@ def get_task(store, db, cid):
     return t
 
 
-def draft(store, project, task, change=None, *, assign=None):
-    """Private GTK drafts. Scope keys are grant IDs, never display names or paths."""
+# The previous per-project row (grant, "") remains untouched until the user
+# explicitly restores it. New home text never contains attachment metadata.
+FILES = "@files"
+
+
+def _read(db, scope, task):
+    row = db.execute(
+        "SELECT revision,body FROM desktop_drafts WHERE grantID=? AND task=?", (scope, task)
+    ).fetchone()
+    return dict(revision=row["revision"], **decode(row["body"])) if row else None
+
+
+def _put(db, scope, task, body):
+    db.execute("INSERT OR REPLACE INTO desktop_drafts VALUES(?,?,?,?)", (scope, task, uid(), encode(body)))
+
+
+def _remove(db, scope, task):
+    db.execute("DELETE FROM desktop_drafts WHERE grantID=? AND task=?", (scope, task))
+
+
+def draft(store, project, task, change=None, *, restore=None):
+    """One home text and selection. Only the selected grant supplies files."""
     with store.tx() as db:
         if project:
             row = db.execute(
                 "SELECT project FROM grants WHERE grantID=? AND peer=?", (uid(project), LOCAL)
             ).fetchone()
             check(row, "notShared")
-            store.access(db, LOCAL, row["project"], project, workbench=True)
+            grant = store.access(db, LOCAL, row["project"], project, workbench=True)
         if task:
             check(get_task(store, db, task)["grant"] == project, "notShared")
         db.execute(
             "CREATE TABLE IF NOT EXISTS desktop_drafts(grantID TEXT, task TEXT, revision TEXT, body BLOB, "
             "PRIMARY KEY(grantID,task))"
         )
-        key = (project or "", task or "")
-        row = db.execute("SELECT revision,body FROM desktop_drafts WHERE grantID=? AND task=?", key).fetchone()
-        if assign:
-            check(
-                project
-                and not task
-                and (not row or not any(decode(row["body"]).get(k) for k in ("content", "files"))),
-                "conflict",
-            )
-            source = db.execute("SELECT revision,body FROM desktop_drafts WHERE grantID='' AND task=''").fetchone()
-            check(source and source["revision"] == assign, "conflict")
-            db.execute("DELETE FROM desktop_drafts WHERE grantID='' AND task=''")
-            db.execute("INSERT OR REPLACE INTO desktop_drafts VALUES(?,?,?,?)", (*key, uid(), source["body"]))
-            return
-        if change is None:
-            if not row:
-                return dict(revision=None, content="", anchor=0, cursor=0, operationID=uid())
-            return dict(revision=row["revision"], **decode(row["body"]))
-        check(change["revision"] == (row["revision"] if row else None), "conflict")
+        key = (project, task) if task else ("", "")
+        legacy = _read(db, project, "") if project and not task else None
+        if legacy and not (legacy["content"] or legacy.get("files")):
+            legacy = None
+
+        def load():
+            data = _read(db, *key) or dict(revision=None, content="", anchor=0, cursor=0, operationID=uid())
+            data.setdefault("mode", "enqueue")
+            if not task:
+                scoped = _read(db, project, FILES) if project else None
+                data.update(
+                    files=scoped["files"] if scoped else [], project=project, legacy=legacy and legacy["revision"]
+                )
+            else:
+                data.setdefault("files", [])
+            return data
+
+        saved = load()
+        if change is None and restore is None:
+            return saved
+        if restore is not None:
+            check(legacy and restore["legacy"] == legacy["revision"] and restore["project"] == project, "conflict")
+            check(not saved["content"] and not saved["files"], "conflict")
+            change = dict(legacy, revision=restore["revision"], project=project, operationID=uid())
+            _remove(db, project, "")
+            legacy = None
+        check(change["revision"] == saved["revision"], "conflict")
         check(len(change["content"].encode()) <= 1048576, "tooLarge")
-        revision = uid()
         body = {k: change[k] for k in ("content", "anchor", "cursor", "operationID")}
-        body.update(files=change.get("files", []), mode=change.get("mode", "enqueue"))
-        db.execute("INSERT OR REPLACE INTO desktop_drafts VALUES(?,?,?,?)", (*key, revision, encode(body)))
-        return dict(revision=revision, **body)
+        if task:
+            body["mode"] = change.get("mode", "enqueue")
+        else:
+            check(change["project"] == project, "notShared")
+            files = change.get("files", [])
+            if files:
+                check(project and grant["files"], "notShared")
+                _put(db, project, FILES, dict(files=files))
+            elif project:
+                _remove(db, project, FILES)
+        _put(db, *key, body)
+        return load()
+
+
+def consume_home(db, grant, revision, operation, prompt, attachments):
+    # Check and consume inside the same SQLite transaction as creation. Neither
+    # an older window nor a browser request can clear the user's current draft.
+    saved = _read(db, "", "")
+    scoped = _read(db, grant, FILES)
+    check(
+        saved
+        and saved["revision"] == revision
+        and saved["operationID"] == operation
+        and saved["content"] == prompt
+        and attachments == (scoped["files"] if scoped else []),
+        "conflict",
+    )
+    _remove(db, "", "")
+    _remove(db, grant, FILES)
 
 
 def sent(db, grant, task, operation):
@@ -295,7 +348,7 @@ def state(store, db, native=False, target=None, project=None, desktop=False):
     return {} if native else result
 
 
-def create(store, db, data, *, attachments=None, verify=None, expected_model=None):
+def create(store, db, data, *, attachments=None, verify=None, expected_model=None, draft_revision=None):
     fields(data, "projectID operationID text")
     grant = uid(data["projectID"])
     op = uid(data["operationID"])
@@ -338,7 +391,8 @@ def create(store, db, data, *, attachments=None, verify=None, expected_model=Non
         t["attachments"] = attachments
     save(db, t)
     db.execute("INSERT INTO local_ops VALUES(?,NULL,?,?)", (op, fingerprint, encode(dict(task=t["id"]))))
-    sent(db, grant, "", op)
+    if draft_revision is not None:
+        consume_home(db, grant, draft_revision, op, prompt, attachments)
     return t
 
 

@@ -71,14 +71,15 @@ A workbench override applies only to the desktop and paired browsers in authoriz
 ### 桌面操作 · Desktop controls
 
 - 侧栏「任务中心」按授权列出工作台会话，优先显示待处理、需核对和执行中的任务。点条目打开原会话，在对应轮次回答、审批、停止或查看结果。中断或有未发送内容时，请先核对记录和项目文件。此处不展示其他设备的控制任务或普通 CLI 历史。
-- 全局「新建任务」不预选项目。在输入区点「选择项目」可以把首页文字交给明确选择的已授权项目，已有项目草稿不会被覆盖。直接点侧栏项目名或加号打开该项目自己的新任务草稿。箭头仅展开或收起历史。展开后点任务可回到原运行。项目同名时请核对目录。
-- 回车和 Shift+回车换行，Ctrl+回车或发送按钮提交。展开编辑器共享原文，完成或 Esc 返回。首页、各项目及各运行的未发文字和选区分别保存在本机私有状态库，不同步到浏览器。撤销或更换项目授权会删除相应草稿。请勿输入凭据。
+- 全局「新建任务」不预选项目。输入区「选择项目」、侧栏项目名和加号可选择已授权项目。各项目的新任务与首页共用一份文字和选区，附件只在原授权项目下显示。切换项目不发送，发送前请核对项目目录和附件，尤其是同名项目。箭头仅展开或收起历史。
+- 回车和 Shift+回车换行，Ctrl+回车或发送按钮提交。展开编辑器共享原文，完成或 Esc 返回。已有会话的各轮草稿独立保存在本机，不同步到浏览器。撤销或更换授权会移除该项目的附件选择、旧项目草稿和会话草稿。首页普通文字仍保留。请勿输入凭据。
+- 升级前的项目草稿留在原授权下。处理完首页文字和当前附件后，点「恢复旧项目草稿」才会把它导入首页并在原项目恢复附件选择。不会自动提交。发送时再次核对当前版本、项目和文件。
 - 运行中默认排队发送下一轮，点「排队」可切换成「引导」。方块只停止当前运行。待发消息可编辑、移除、上下移动或转为当前运行的指引。尚未交给模型进程的指引可以移回队列。已接收指引不保证最终被模型采用。等回答或审批时，指引不会代替人工决定。
 - 每轮成功后才会在同一项目、同一会话中派发下一轮。取消、失败、服务重启时不自动重发待发消息。每轮保留单独的任务 ID、运行 ID 和原操作回执。桌面上从同一条会话打开，点「上一轮」查看原结果，末轮成功后可以直接追问。网页和 CLI 仍按各轮任务查询。后续模型输入包含最近 8 个已完成轮次的用户文本和回复，每轮分别最多 2048 和 4096 个字符。不会重放文件操作或继承审批。
 - 获得 `--files` 权限的项目可在新任务中点回形针，选择项目里的 UTF-8 文本。列表最多显示当前目录前 1024 项中的 128 个候选，也可以输入项目内相对路径。点附件的叉号移除。最多 4 份，每份 32 KiB，合计 64 KiB。草稿只保存项目相对路径和版本信息。发送和实际读取时会检查权限、文件身份与内容摘要。文件变动后需重新选取。附件正文会发送给配置的模型，模型回复可能引用原文。请勿附上敏感内容。
 - 提问和文件审批分别处理。单选和多选题按题目提供备注，选择后须提交。审批前请核对项目目录、文件和全部变更，授权仅限本次操作。无屏时使用 `ui-answer` 从标准输入提交普通文字或选项的完整 title。多选或带备注的题可提交 `{"selected":["A","B"],"note":"两项都要"}`，其中值应替换成题目提供的选项文字。
 
-Task center opens the original workbench conversation for pending requests, review, stop and results. New Task opens an unassigned draft. Select an authorized project before sending. Click a project name for its own draft or its arrow for history. Enter adds a line. Ctrl+Enter sends, queues another turn by default during a run, or guides the active run when selected. Stop is separate. Queued turns only advance after success. Follow-ups use up to eight preceding turns from this conversation. Select answers and submit them separately from file approval. Desktop drafts stay in the private local database. New tasks with file access can include up to four UTF-8 project files (32 KiB each, 64 KiB total) sent to the configured model.
+Task center opens the original workbench conversation for pending requests, review, stop and results. New Task opens an unassigned draft. Select an authorized project before sending. Click a project name to select it or its arrow for history. New tasks share home text and selection. Attachments stay with their original project grant. Conversation drafts stay separate. Use **Restore previous project draft** with an empty composer to import a pre-upgrade draft. Switching or restoring never sends a message. Enter adds a line. Ctrl+Enter sends, queues another turn by default during a run, or guides the active run when selected. Stop is separate. Queued turns only advance after success. Follow-ups use up to eight preceding turns from this conversation. Select answers and submit them separately from file approval. Desktop drafts stay in the private local database. New tasks with file access can include up to four UTF-8 project files (32 KiB each, 64 KiB total) sent to the configured model.
 
 **已配对浏览器可以访问全部工作台授权项目及其工作台任务**，包括桌面新建的任务。列表显示最近 100 项中的可见工作台任务。浏览器可创建、查看和停止任务，不能改变权限、审批、输入任意路径或直接运行命令。仅授权可信浏览器。请使用独立系统账户隔离不同操作者。远程设备权限和工作台授权互不推导，原 CLI 历史和本机只读续办内容不会投影到网页。
 

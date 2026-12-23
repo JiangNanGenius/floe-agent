@@ -155,8 +155,10 @@ def run():
         assert len(query(store, action="desktop")["projects"]) == 2
         home = draft(store, None, None)
         saved = draft(store, None, None, dict(home, content="Home", cursor=4, anchor=1))
-        draft(store, other_id, None, assign=saved["revision"])
-        assert draft(store, other_id, None)["content"] == "Home" and not draft(store, None, None)["content"]
+        for scope in (None, gid, other_id):
+            current = draft(store, scope, None)
+            assert current["revision"] == saved["revision"] and current["content"] == "Home"
+            assert current["cursor"] == 4 and current["anchor"] == 1
         initial = draft(store, gid, None)
         draft(store, gid, None, dict(initial, content="Unpublished", cursor=3, anchor=2))
         refused(lambda: draft(store, gid, None, initial))
@@ -192,7 +194,10 @@ def run():
         query(store, **guide)
         refused(lambda: query(store, **dict(guide, text="Another instruction")))
         assert not draft(store, gid, cid)["content"]
-        print("PASS duplicate names, private drafts, explicit assignment, scope, guidance and dedup", flush=True)
+        print(
+            "PASS duplicate names, shared home text and selection, private conversations, scope, guidance and dedup",
+            flush=True,
+        )
         old = issue()
         assert not web("off")["enabled"]
         closed()
@@ -224,7 +229,7 @@ def run():
         request("/api/state", status=401, token=token)
         token = pair(issue())
         assert request(path, token=token) == done
-        assert draft(store, gid, None)["anchor"] == 2 and draft(store, other_id, None)["content"] == "Home"
+        assert draft(store, gid, None)["anchor"] == 2 and draft(store, other_id, None)["content"] == "Unpublished"
         host.run("ui-revoke", "--project", project_b)
         refused(lambda: draft(store, other_id, None))
         with store.tx() as db:

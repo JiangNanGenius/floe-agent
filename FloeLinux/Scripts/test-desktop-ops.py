@@ -211,6 +211,65 @@ def run():
         assert len(Provider.turns) == 7
         print("PASS cancel, hard restart, no pending item auto-replayed", flush=True)
 
+        # Simulate a pre-upgrade project draft. It must not join shared home text implicitly.
+        doc.write_text("project-only")
+        meta = call("attach", path="docs/plan.txt")
+        legacy = dict(content="old text", cursor=5, anchor=2, files=[meta], operationID=uid())
+        with store.tx() as db:
+            db.execute("INSERT INTO desktop_drafts VALUES(?,?,?,?)", (g, "", uid(), encode(legacy)))
+        home = draft(store, None, None)
+        saved = draft(store, None, None, dict(home, content="new text", cursor=7, anchor=1, operationID=uid()))
+        first = draft(store, g, None)
+        assert first["legacy"] and first["content"] == "new text" and not first["files"]
+        rejected(lambda: draft(store, g, None, restore=first))
+        rejected(lambda: draft(store, gid, None, restore=first))
+        assert draft(store, None, None) == saved
+        assert draft(store, gid, None)["legacy"] is None
+        blank = draft(store, g, None, dict(first, content="", cursor=0, anchor=0, operationID=uid()))
+        rejected(lambda: draft(store, g, None, restore=first))
+        restored = draft(store, g, None, restore=blank)
+        assert not restored["legacy"] and restored["files"] == [meta]
+        assert restored["cursor"] == 5 and restored["anchor"] == 2
+        rejected(lambda: draft(store, g, None, restore=blank))
+        rejected(lambda: draft(store, gid, None, restored))
+        host.shutdown()
+        host.start()
+        assert len(host.run("tasks")["tasks"]) == 6
+        assert draft(store, g, None) == restored
+        for scope in (None, gid):
+            other_home = draft(store, scope, None)
+            assert other_home["content"] == "old text" and not other_home["files"]
+            assert other_home["cursor"] == 5 and other_home["anchor"] == 2
+
+        def send(data):
+            return call(
+                "start",
+                operationID=data["operationID"],
+                draftRevision=data["revision"],
+                files=data["files"],
+                text=data["content"],
+            )
+
+        updated = draft(store, g, None, dict(restored, content="latest", operationID=uid()))
+        rejected(lambda: send(restored))
+        rejected(lambda: send(dict(updated, files=[])))
+        assert len(host.run("tasks")["tasks"]) == 6
+        assert draft(store, g, None) == updated
+        created = send(updated)
+        assert send(updated)["id"] == created["id"]
+        wait(created["id"], "completed")
+        assert len(host.run("tasks")["tasks"]) == 7 and "project-only" in Provider.turns[-1][0]
+        assert not draft(store, g, None)["files"] and not draft(store, gid, None)["content"]
+        stored = draft(store, g, None, dict(draft(store, g, None), files=[meta]))
+        host.run("ui-revoke", "--project", proj)
+        rejected(lambda: draft(store, g, None, stored))
+        with store.tx() as db:
+            assert not db.execute("SELECT 1 FROM desktop_drafts WHERE grantID=?", (g,)).fetchone()
+        print(
+            "PASS explicit legacy restore, stale and cross-grant rejection, restart, selection, single delivery and revocation",
+            flush=True,
+        )
+
 
 if __name__ == "__main__":
     os.umask(0o077)

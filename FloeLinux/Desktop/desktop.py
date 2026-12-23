@@ -287,6 +287,7 @@ class Window:
         self.input = gtk.TextView(wrap_mode=gtk.WrapMode.WORD_CHAR, top_margin=4, left_margin=5, right_margin=5)
         self.buf = self.input.get_buffer()
         self.buf.connect("changed", self.changed)
+        self.buf.connect("mark-set", self.selection_changed)
         self.input.connect("preedit-changed", self.preedit)
         holder = gtk.ScrolledWindow(
             child=self.input,
@@ -392,6 +393,13 @@ class Window:
         if self.edit is None:
             return
         self.edit["operationID"] = uid()
+        self.queue_save()
+
+    def selection_changed(self, buf, _position, mark):
+        if self.edit and mark in (buf.get_insert(), buf.get_selection_bound()):
+            self.queue_save()
+
+    def queue_save(self):
         if self.pending_save:
             glib.source_remove(self.pending_save)
 
@@ -565,17 +573,8 @@ class Window:
         if self.project or not self.state or not self.flush():
             return
         dialog, col = self.modal(tr("Choose a project", "选择项目"), height=380)
-        message = label("", "small", True)
-        col.append(message)
 
         def choose(pid):
-            if self.contents():
-                try:
-                    draft(Store(self.root), pid, None, assign=self.edit["revision"])
-                except (OSError, ValueError, Reject, sqlite3.Error):
-                    message.set_text(tr("Check the project and its existing draft.", "请检查项目和已有草稿。"))
-                    return
-                self.edit = None
             dialog.close()
             self.select(pid)
 
@@ -949,6 +948,25 @@ class Window:
             self.changed()
             self.render()
 
+    def restore_draft(self):
+        if self.busy or self.task or not self.edit or not self.edit.get("legacy") or not self.flush():
+            return
+        if self.contents() or self.files:
+            self.banner.set_text(
+                tr("Clear the current draft before restoring.", "请先处理当前文字和附件，再恢复旧草稿。")
+            )
+            return
+        try:
+            draft(Store(self.root), self.project, None, restore=self.edit)
+        except (OSError, ValueError, Reject, sqlite3.Error):
+            self.banner.set_text(
+                tr("Project or draft changed. Reopen the project.", "项目或草稿已变化，请重新打开项目。")
+            )
+            return
+        self.load_draft()
+        self.render()
+        self.input.grab_focus()
+
     def controls(self, project, live):
         self.strategy.set_visible(live)
         self.strategy.set_sensitive(not self.busy)
@@ -956,6 +974,12 @@ class Window:
         self.attach.set_visible(bool(not self.task and project and project["files"]))
         self.attach.set_sensitive(bool(self.edit and not self.busy and len(self.files) < 4))
         clear(self.chips)
+        if project and not self.task and self.edit and self.edit.get("legacy"):
+            restore = button(
+                tr("Restore previous project draft", "恢复旧项目草稿"), self.restore_draft, "edit-undo"
+            )
+            restore.set_sensitive(not self.busy)
+            self.chips.append(restore)
         for file in self.files:
             chip = button(file["path"], lambda f=file: self.remove_attachment(f), "window-close")
             chip.set_tooltip_text(tr("Remove ", "移除 ") + file["path"])
@@ -1074,6 +1098,7 @@ class Window:
                 self.mutate(lambda: self.call(action="compose", mode="enqueue", **data), data)
         else:
             data["modelBinding"] = self.state["modelBinding"]
+            data["draftRevision"] = self.edit["revision"]
             data["files"] = self.files.copy()
             self.mutate(lambda: self.call(action="compose", mode="start", **data), data)
 
