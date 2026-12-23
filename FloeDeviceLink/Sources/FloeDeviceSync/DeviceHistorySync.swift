@@ -119,7 +119,7 @@ public actor DeviceHistorySync {
         enum Operation: String, Codable {
             case offers, prepare, chunk, preparePage
             case prepareWorkspace, workspaceManifest, workspaceFile, confirmWorkspace
-            case attachmentFile, routePlanPage, remoteControl, projectDraft
+            case attachmentFile, routePlanPage, remoteControl, projectDraft, deviceTask, deviceNetwork
 
             var isWorkspace: Bool {
                 switch self {
@@ -156,6 +156,8 @@ public actor DeviceHistorySync {
 
     struct Reply: Codable {
         var version = 1
+        var taskVersion: Int? = nil
+        var networkVersion: Int? = nil
         var failure: String? = nil
         var offers: [DeviceHistoryOffer]? = nil
         var size: Int? = nil
@@ -203,6 +205,14 @@ public actor DeviceHistorySync {
     private var sessions: [UUID: FloeDeviceLinkConnection] = [:]
     private var stopped = false
     typealias ProjectDraftHandler = @Sendable (String, Data) async throws -> Data
+    private var taskHost: DeviceTaskHost?
+    private var networkHost: DeviceNetworkHost?
+
+    public func installNetwork(taskHost: DeviceTaskHost?, networkHost: DeviceNetworkHost?) {
+        self.taskHost = taskHost
+        self.networkHost = networkHost
+    }
+
     private var projectDraftHandler: ProjectDraftHandler?
 
     func installProjectDraftHandler(_ handler: @escaping ProjectDraftHandler) {
@@ -251,6 +261,9 @@ public actor DeviceHistorySync {
     }
 
     public var localAddress: FloeDeviceLinkAddress { link.address() }
+    nonisolated func admittedAddress(_ address: FloeDeviceLinkAddress) throws -> FloeDeviceLinkAddress {
+        try link.admittedAddress(address)
+    }
 
     public func replaceShares(_ shares: [String: Set<UUID>], workspaces: [String: [UUID: String]] = [:],
                               versions: [String: [UUID: Int]] = [:],
@@ -621,11 +634,29 @@ public actor DeviceHistorySync {
                                    attachmentTransfer: workspaceShares[peer]?[$0.id] != nil && allowsAttachmentShare($0.id, peer: peer)
                                        ? $0.attachmentTransfer : nil)
             }
-            return (Reply(offers: safe, historyPages: source.exportPage == nil ? nil : true,
+            return (Reply(taskVersion: taskHost == nil ? nil : 2, networkVersion: networkHost == nil ? nil : 2,
+                          offers: safe, historyPages: source.exportPage == nil ? nil : true,
                           attachmentTransfer: source.attachment != nil ? true : nil,
                           routePlans: source.routePlanPage != nil ? true : nil,
                           remoteControl: remoteControlBroker.supportsRemoteControl
                               ? remoteControlBroker.support(for: peer) == .enabled : nil), nil)
+        }
+        if request.operation == .deviceTask || request.operation == .deviceNetwork {
+            guard shares[peer] != nil else { throw DeviceHistorySyncError.notShared }
+            guard request.taskID == nil, let payload = request.remotePayload, payload.count <= 720 * 1024 else {
+                throw DeviceHistorySyncError.invalidResponse
+            }
+            let data: Data
+            do {
+                if request.operation == .deviceTask, let taskHost {
+                    data = try await taskHost.handle(peer, payload: payload)
+                } else if request.operation == .deviceNetwork, let networkHost {
+                    data = try await networkHost.handle(peer, payload: payload)
+                } else { throw DeviceHistorySyncError.unsupportedVersion }
+            } catch is DecodingError { throw DeviceHistorySyncError.invalidResponse }
+            guard !stopped, shares[peer] != nil else { throw DeviceHistorySyncError.notShared }
+            guard data.count <= 720 * 1024 else { throw DeviceHistorySyncError.tooLarge }
+            return (Reply(remotePayload: data), nil)
         }
         if request.operation == .projectDraft {
             guard request.taskID == nil, let payload = request.remotePayload,
@@ -655,7 +686,7 @@ public actor DeviceHistorySync {
             archiveScope = nil
         }
         switch request.operation {
-        case .offers, .prepareWorkspace, .workspaceManifest, .workspaceFile, .confirmWorkspace, .attachmentFile, .remoteControl, .projectDraft:
+        case .offers, .prepareWorkspace, .workspaceManifest, .workspaceFile, .confirmWorkspace, .attachmentFile, .remoteControl, .projectDraft, .deviceTask, .deviceNetwork:
             throw DeviceHistorySyncError.invalidResponse
         case .routePlanPage:
             guard let pageSource = source.routePlanPage else { throw DeviceHistorySyncError.unsupportedVersion }

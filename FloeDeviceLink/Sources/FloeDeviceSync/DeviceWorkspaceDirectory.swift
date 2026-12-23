@@ -525,3 +525,33 @@ private extension stat {
         DeviceWorkspaceFileStamp(self) == stamp
     }
 }
+
+extension DeviceWorkspaceRoot {
+    /// Consume this lease once. Read only the requested regular file through
+    /// the same no-follow descriptors and policy as workspace transfers.
+    public func taskFile(_ path: String) async throws -> Data {
+        let directory = try DeviceWorkspaceDirectory(self)
+        return try await directory.taskFile(path)
+    }
+}
+
+extension DeviceWorkspaceDirectory {
+    fileprivate func taskFile(_ path: String) async throws -> Data {
+        try await validate()
+        guard DeviceWorkspacePath.isSyncable(path), !path.split(separator: "/").contains(where: { $0.hasPrefix(".") }),
+              let file = try file(at: path) else { throw DeviceHistorySyncError.notShared }
+        let stamp = try DeviceWorkspaceFileStamp(file.info())
+        guard (0...32 * 1024 * 1024).contains(stamp.size) else { throw DeviceHistorySyncError.tooLarge }
+        var bytes = Data()
+        while bytes.count < stamp.size {
+            try Task.checkCancellation()
+            let part = try read(file, offset: Int64(bytes.count), count: min(393216, Int(stamp.size) - bytes.count))
+            guard !part.isEmpty else { throw DeviceHistorySyncError.conflict }
+            bytes.append(part)
+        }
+        try await validate()
+        guard try file.info().matches(stamp), let current = try self.file(at: path),
+              try current.info().matches(stamp) else { throw DeviceHistorySyncError.conflict }
+        return bytes
+    }
+}

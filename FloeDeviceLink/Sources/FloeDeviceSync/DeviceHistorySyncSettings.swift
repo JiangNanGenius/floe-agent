@@ -46,6 +46,7 @@ public struct DeviceHistorySyncSettings: View {
                 }
             }
             if center.enabled {
+                NetworkRoleSection(center: center)
                 Section(label("本机配对", "Pair This Device")) {
                     if let code = center.pairingCode {
                         ShareLink(item: code, preview: SharePreview(label("Floe 设备配对信息", "Floe Device Pairing"))) {
@@ -93,7 +94,7 @@ public struct DeviceHistorySyncSettings: View {
                 }
 
                 Section {
-                    Toggle(label("使用公共测试中继", "Use Public Test Relay"), isOn: Binding(
+                    Toggle(label("跨网使用第三方公共中继", "Use third-party public relay across networks"), isOn: Binding(
                         get: { center.usesPublicRelay }, set: { value in Task { await center.setPublicRelay(value) } }))
                         .disabled(center.busy)
                     Button {
@@ -106,6 +107,8 @@ public struct DeviceHistorySyncSettings: View {
                     .disabled(center.busy)
                 } header: {
                     Text(label("连接选项", "Connection Options"))
+                } footer: {
+                    Text(label("优先直连。第三方中继可能看到连接元数据，无法保证可用性。自定义中继需兼容 Iroh。", "Direct connections are preferred. Third-party relays see connection metadata and may be unavailable. Custom relays must support Iroh."))
                 }
             } else if !showsEnableControl {
                 ContentUnavailableView(label("设备同步已关闭", "Device Sync Is Off"),
@@ -326,6 +329,9 @@ private struct DeviceHistoryPeerSettings: View {
                     }
                 }
             }
+            if center.networkRoles.executor || center.networkRoles.center || center.networkRoles.forwarder {
+                NetworkGrantSection(center: center, peerID: peerID)
+            }
             if center.canHostProjectDrafts {
                 Section {
                     Toggle(label("允许接续报价草稿", "Allow quote drafts"), isOn: Binding(
@@ -470,4 +476,115 @@ func deviceSyncLabel(_ zh: String, _ en: String) -> String {
 
 private func label(_ zh: String, _ en: String) -> String {
     deviceSyncLabel(zh, en)
+}
+
+private struct NetworkRoleSection: View {
+    @ObservedObject var center: DeviceHistorySyncCenter
+    @State private var candidate: DeviceNetworkMember?
+    @State private var name = ""
+    @State private var failed = false
+
+    private func binding<Value>(_ key: WritableKeyPath<DeviceNetworkRoles, Value>) -> Binding<Value> {
+        Binding(get: { center.networkRoles[keyPath: key] }, set: { value in
+            var roles = center.networkRoles
+            roles[keyPath: key] = value
+            Task { await center.setNetworkRoles(roles) }
+        })
+    }
+
+    var body: some View {
+        Section {
+            TextField(label("本机名称", "Device name"), text: $name)
+                .onAppear { name = center.networkRoles.name }
+                .onSubmit {
+                    let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if (1...128).contains(value.utf8.count) { binding(\.name).wrappedValue = value }
+                    else { name = center.networkRoles.name }
+                }
+            #if os(macOS)
+            Toggle(label("作为设备中心", "Host a directory"), isOn: binding(\.center))
+            if center.supportsProjectTasks {
+                Toggle(label("在本机执行项目任务", "Execute project tasks here"), isOn: binding(\.executor))
+                    .accessibilityIdentifier("deviceNetwork.executor")
+            }
+            Toggle(label("允许加密转发", "Forward encrypted traffic"), isOn: binding(\.forwarder))
+            #endif
+            ForEach([true, false], id: \.self) { primary in
+                let other = primary ? center.networkRoles.backup : center.networkRoles.primary
+                Picker(primary ? label("主中心", "Primary") : label("备用中心", "Backup"),
+                       selection: binding(primary ? \.primary : \.backup)) {
+                    Text(label("无", "None")).tag(String?.none)
+                    ForEach(center.peers.filter { $0.id != other }) { peer in
+                        Text(peer.name + (center.connectedCenters.contains(peer.id) ? " ✓" : "")).tag(Optional(peer.id))
+                    }
+                }
+            }
+            ForEach(center.networkMembers) { member in
+                if let address = try? member.address(), !center.peers.contains(where: { $0.id == address.endpointID }) {
+                    Button { candidate = member } label: {
+                        Label(member.name, systemImage: "person.badge.plus")
+                    }
+                }
+            }
+            if failed { Text(label("无法添加该设备，请重新核对。", "Could not add device. Verify it again.")) }
+        } header: { Text(label("设备网络", "Device Network")) }
+        footer: {
+            Text(label("先与中心配对，再核对成员指纹。中心只能发现设备或转发密文。每台电脑分别授权项目和文件，任务留在执行电脑。",
+                       "Pair with a center, then verify each member. Centers discover peers or relay ciphertext. Grant projects and files separately on each computer. Tasks stay on their host."))
+        }
+        .disabled(center.busy)
+        .alert(label("核对设备指纹", "Verify fingerprint"), isPresented: Binding(
+            get: { candidate != nil }, set: { if !$0 { candidate = nil } }), presenting: candidate) { member in
+            Button(label("已核对，添加", "Verified, add")) {
+                Task {
+                    do { try await center.pairMember(member); failed = false }
+                    catch { failed = true }
+                }
+            }
+            Button(label("取消", "Cancel"), role: .cancel) {}
+        } message: { member in
+            Text(member.name + "\n" + ((try? member.address().endpointID) ?? member.id))
+        }
+    }
+}
+
+private struct NetworkGrantSection: View {
+    @ObservedObject var center: DeviceHistorySyncCenter
+    let peerID: String
+    @State private var projects: [DeviceLocalProject] = []
+    private var peer: DeviceHistoryPeer? { center.peers.first { $0.id == peerID } }
+    var body: some View {
+        Section {
+            if center.networkRoles.center {
+                Toggle(label("允许登记和发现成员", "Allow registration and discovery"), isOn: Binding(
+                    get: { peer?.directoryAccess == true },
+                    set: { value in Task { await center.setNetworkAccess(peerID, directory: value, forwarding: peer?.forwardingAccess == true) } }))
+            }
+            if center.networkRoles.forwarder {
+                Toggle(label("允许使用本机加密转发", "Allow encrypted forwarding"), isOn: Binding(
+                    get: { peer?.forwardingAccess == true },
+                    set: { value in Task { await center.setNetworkAccess(peerID, directory: peer?.directoryAccess == true, forwarding: value) } }))
+            }
+            if center.networkRoles.executor {
+                ForEach(projects) { project in
+                    Toggle(project.name, isOn: Binding(
+                        get: { center.taskProject(project, for: peerID) != nil },
+                        set: { enabled in Task { await center.setTaskAccess(project, for: peerID, enabled: enabled) } }))
+                    if let grant = center.taskProject(project, for: peerID) {
+                        Toggle(label("允许取回项目文件", "Allow project file retrieval"), isOn: Binding(
+                            get: { grant.files }, set: { enabled in Task {
+                                await center.setTaskAccess(project, for: peerID, enabled: true, files: enabled)
+                            } })).padding(.leading)
+                    }
+                }
+                if projects.isEmpty { Text(label("没有可用项目", "No available projects")).foregroundStyle(.secondary) }
+            }
+        } header: { Text(label("本机授权", "Permissions on this computer")) }
+        footer: {
+            Text(label("勾选项目后，对方可在该项目中交办任务、查看进度、处理审批和取回回复。文件下载单独授权，无需开启全部任务远控。",
+                       "A selected project allows task creation, progress, approvals and replies. File downloads are separate. Global remote control is not required."))
+        }
+        .task(id: peerID) { projects = await center.localProjects() }
+        .disabled(center.busy)
+    }
 }
