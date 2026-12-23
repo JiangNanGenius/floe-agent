@@ -16,7 +16,7 @@ internal sealed partial class Workbench
 
     private Task OpenTaskBrowser()
     {
-        if (closing || updating || Exiting || selected == null || !compose.IsVisible) return Task.CompletedTask;
+        if (TemporaryChatActive || closing || updating || Exiting || selected == null || !compose.IsVisible) return Task.CompletedTask;
         if (taskBrowser != null)
         {
             taskBrowser.WindowState = WindowState.Normal;

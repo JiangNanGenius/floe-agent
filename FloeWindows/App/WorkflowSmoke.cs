@@ -380,6 +380,8 @@ internal sealed partial class Workbench
         Select(other, "");
         Require(!subagents.IsVisible && input.Text == "Draft in B", "child detail bound to original conversation");
         await CheckTextNavigation(capture, Pointer, Require, Wait, Named, root, a.Id);
+        await CheckTemporaryNavigation(capture, Pointer, Require, Wait, Named, root);
+        await CheckOfficeNavigation(capture, Pointer, Require, Wait, Named);
         var restart = Directory.CreateDirectory(Path.Combine(db.DirectoryPath, "recovery")).FullName;
         using (var store = new Store(restart))
         {
@@ -489,5 +491,126 @@ internal sealed partial class Workbench
         Select(destination, "");
         check(input.Text == "Target\n\nAdditional" && attachments.Count == 0 && app.Active == null,
             "confirmed append preserves destination text, no attachments and no send");
+    }
+
+    private async Task CheckTemporaryNavigation(Action<string, Window?> capture, Func<Button,Task> pointer,
+        Action<bool,string> check, Func<string,Func<bool>,Task> wait, Func<Control,string,Button> named, string root)
+    {
+        Select(null, root);
+        AttachFiles([Path.Combine(root, "keep.txt")]);
+        int baseline = db.Threads().Count;
+        async Task<TemporarySession> Enter(string value)
+        {
+            input.Text = value;
+            await pointer(named(compose, "临时聊天"));
+            await wait("temporary focus", () => temporary?.Editor?.IsFocused == true);
+            var s = temporary!;
+            check(s.Draft == value && s.Request == null && s.Profile == prefs.Current() && s.Turns.Count == 0 &&
+                input.Text == "" && attachments.Count == 1 && db.Threads().Count == baseline, "temporary entry transfers only unsent text and model");
+            return s;
+        }
+        void KeyTo(Control c, Key key, KeyModifiers mods) => c.RaiseEvent(new KeyEventArgs { RoutedEvent = KeyDownEvent, Key = key, KeyModifiers = mods });
+        var preview = await Enter("scratch-preview");
+        await Submit();
+        KeyTo(preview.Editor!, Key.F, KeyModifiers.Control | KeyModifiers.Shift);
+        check(app.Active == null && preview.Request == null && preview.Editor!.IsFocused &&
+            !this.GetLogicalDescendants().OfType<TextBox>().Any(t => t.IsEffectivelyVisible && AutomationProperties.GetName(t) == "会话内查找"),
+            "temporary editor isolated from normal submit and search");
+        KeyTo(preview.Editor!, Key.Enter, KeyModifiers.Control);
+        await wait("temporary reply", () => preview.Request == null && preview.Turns.Count == 2);
+        check(named(preview.Panel!, "发送").Content is Viewbox, "temporary send uses labeled icon");
+        var oldPanel = preview.Panel!;
+        LayoutApp();
+        await wait("temporary remount", () => preview.Editor!.IsFocused);
+        check(preview == temporary && preview.Panel != oldPanel && preview.Turns.Last().Content == "temporary content" &&
+            db.Threads("scratch-preview").Count == 0 && db.Threads("temporary content").Count == 0,
+            "view rebuild preserves temporary reply outside history");
+        await pointer(this.GetLogicalDescendants().OfType<Button>().Single(b => AutomationProperties.GetAutomationId(b) == "sidebar.settings"));
+        await wait("temporary settings", () => OwnedWindows.Count == 1);
+        OwnedWindows.Single().Close();
+        await wait("temporary return", () => preview.Editor!.IsFocused);
+        capture("temporary", this);
+        await pointer(remoteFilter);
+        check(!TemporaryChatActive && preview.Turns.Count == 0 && preview.Draft == "" && inCenter && attachments.Count == 1,
+            "task center clears transient identity and keeps project file");
+        await pointer(remoteFilter);
+        var blocked = await Enter("scratch-blocked");
+        KeyTo(blocked.Editor!, Key.Enter, KeyModifiers.Control);
+        await wait("blocked request", () => File.Exists(Path.Combine(root, "scratch-ready")));
+        var pending = blocked.Request!.Token;
+        await Task.Delay(250);
+        check(named(blocked.Panel!, "停止").Content is Viewbox, "temporary stop uses labeled icon");
+        capture("temporary-busy", this);
+        await pointer(newTask);
+        check(pending.IsCancellationRequested && blocked.Request == null && !TemporaryChatActive && project == "" &&
+            input.Text == "" && attachments.Count == 0, "navigation cancels inflight request without carrying project data");
+        await pointer(named(projects, "新建任务 · Studio"));
+        var saved = await Enter("scratch-keep");
+        KeyTo(saved.Editor!, Key.Enter, KeyModifiers.Control);
+        await wait("temporary retainable", () => saved.Request == null && saved.Turns.Count == 2);
+        saved.Editor!.Text = "follow-up draft";
+        using var fixture = new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+            { DataSource = Path.Combine(db.DirectoryPath, "desktop.sqlite"), Pooling = false }.ToString());
+        fixture.Open();
+        using var cmd = fixture.CreateCommand();
+        cmd.CommandText = "CREATE TRIGGER fixture_keep BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT,'fixture'); END";
+        cmd.ExecuteNonQuery();
+        try
+        {
+            await pointer(named(saved.Panel!, "保留"));
+            await wait("keep rolled back", () => !saved.Saving && saved.Error.Length > 0);
+            check(temporary == saved && saved.Turns.Count == 2 && db.Threads().Count == baseline, "failed Keep rolls back all inserts and leaves retry");
+        }
+        finally { cmd.CommandText = "DROP TRIGGER fixture_keep"; cmd.ExecuteNonQuery(); }
+        await pointer(named(saved.Panel!, "保留"));
+        await wait("explicit keep", () => selected?.Id == saved.Id);
+        check(!TemporaryChatActive && selected!.Root == "" && selected.Mode == "chat" && db.History(saved.Id).Count == 2 &&
+            db.Threads().Count == baseline + 1 && input.Text == "follow-up draft" && attachments.Count == 0,
+            "explicit Keep creates one independent conversation and no new provider call");
+        Select(null, root);
+        check(attachments.Single() == Path.Combine(root,"keep.txt") && string.IsNullOrEmpty(input.Text),
+            "source attachment survives temporary chat and never joins its history");
+    }
+
+    private async Task CheckOfficeNavigation(Action<string, Window?> capture, Func<Button,Task> pointer,
+        Action<bool,string> check, Func<string,Func<bool>,Task> wait, Func<Control,string,Button> named)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "Office");
+        if (!Program.Smoke || !Directory.Exists(root)) throw new InvalidOperationException();
+        Select(null, root);
+        int baseline = db.Threads().Count;
+        await pointer(named(this, "项目文件"));
+        await wait("office browser", () => workspaceBrowser != null);
+        var win = workspaceBrowser!;
+        T? ById<T>(string name) where T : Control => win.GetLogicalDescendants().OfType<T>().FirstOrDefault(b =>
+            AutomationProperties.GetAutomationId(b) == name);
+        var list = ById<ListBox>("workspace.entries")!;
+        foreach (var (file, old) in new[]{("Report.docx","Report draft"),("Costs.xlsx","Cost draft"),("Plan.pptx","Plan draft")})
+        {
+            await wait("file " + file, () => list.Items.Contains(file));
+            list.SelectedIndex = list.Items.IndexOf(file);
+            await wait("preview " + file, () => ById<TextBox>("document.value")?.Text == old);
+            var editor = ById<TextBox>("document.value")!;
+            var next = "Reviewed " + Path.GetFileNameWithoutExtension(file);
+            editor.Text = next;
+            var extension = Path.GetExtension(file);
+            await Task.Delay(200);
+            capture("edit-" + extension[1..], win);
+            await pointer(ById<Button>("document.save")!);
+            await wait("save " + file, () => ById<TextBlock>("document.status")?.Text?.StartsWith("已另存并核对") == true);
+            check(editor.Text == old && File.Exists(Path.Combine(root, file)), "clean original after Save a Copy " + extension);
+            var copy = Path.GetFileNameWithoutExtension(file) + " - 副本" + extension;
+            await pointer(ById<Button>("workspace.refresh")!);
+            await wait("refresh " + file, () => list.Items.Contains(copy));
+            list.SelectedIndex = list.Items.IndexOf(copy);
+            await wait("reopen " + copy, () => ById<TextBox>("document.value")?.Text == next);
+            await Task.Delay(170);
+            capture("reopened-" + extension[1..], win);
+            check(ById<Button>("document.save")?.IsEnabled == false, "reopened edited copy " + extension);
+        }
+        win.Close();
+        await wait("office closed", () => workspaceBrowser == null);
+        check(project == root && attachments.Count == 0 && app.Active == null && db.Threads().Count == baseline,
+            "local Office edit creates no task or implicit attachment");
     }
 }

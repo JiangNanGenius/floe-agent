@@ -38,6 +38,7 @@ internal sealed partial class Workbench
 
     private void FocusComposer()
     {
+        if (TemporaryChatActive) { temporary?.Editor?.Focus(); return; }
         if (displayed == null) input.Focus();
         else if (displayed.Question && answerBox is { } box)
             Dispatcher.UIThread.Post(() =>
@@ -205,8 +206,8 @@ internal sealed partial class Workbench
         var label = T("任务中心", "Task center");
         if (active != null) label += "  ·  " + StateOf(active);
         else if (outstanding.Count > 0) label += T("  ·  需核对", "  ·  Review needed");
-        NavStyle(newTask, "new", T("新建任务", "New task"), selected == null && project == "" && !inCenter);
-        NavStyle(remoteFilter, "list", label, inCenter);
+        NavStyle(newTask, "new", T("新建任务", "New task"), selected == null && project == "" && !inCenter && !TemporaryChatActive);
+        NavStyle(remoteFilter, "list", label, inCenter && !TemporaryChatActive);
         if (!inCenter) return;
         CenterCategories();
         if (!remoteOnly) return;
@@ -223,6 +224,7 @@ internal sealed partial class Workbench
     // again rather than acting on the row a notification originally displayed.
     internal void ShowRemoteTasks()
     {
+        DiscardTemporaryChat();
         Reveal();
         centerPage = CenterPage.Remote;
         SetSidebar(false);

@@ -232,7 +232,7 @@ internal sealed partial class Workbench
         stopRun = Place(actions, new Button { IsVisible = false }, 4);
         input.TextChanged += (sender, _) => { if (sender == input) UpdateRunAction(); };
         var composer = input;
-        bool SameComposer() => input == composer && !Exiting && !closing && !updating;
+        bool SameComposer() => input == composer && !TemporaryChatActive && !Exiting && !closing && !updating;
         string ModeTitle(string id) => id switch { "agent" => T("智能体", "Agent"), "plan" => T("计划", "Plan"), _ => T("聊天", "Chat") };
         var modes = Menu(Chip("mode", ModeTitle(mode), () => Task.CompletedTask, 93),
             new[] { "chat", "plan", "agent" }.Select(id => Item(ModeTitle(id), () => { if (!SameComposer()) return Task.CompletedTask; mode = id; LayoutApp(); FocusComposer(); return Task.CompletedTask; })).ToArray());
@@ -249,7 +249,8 @@ internal sealed partial class Workbench
         var folder = Chip("folder", project == "" ? T("会话文件夹", "Project folder") : Path.GetFileName(project), ChooseFolder);
         if (project != "") ToolTip.SetTip(folder, project);
         folder.IsVisible = mode != "chat";
-        var options = Row(model, folder, modes);
+        var options = Row(model, folder, modes, IconAction("chat", T("临时聊天", "Temporary chat"),
+            () => SameComposer() ? OpenTemporaryChat() : Task.CompletedTask));
         delivery = PlaceDelivery(options);
         if (selected == null && prefs.Current() != null)
         {

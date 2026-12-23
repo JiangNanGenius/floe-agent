@@ -237,7 +237,13 @@ internal sealed partial class Workbench
                         "create" => T("已创建", "Created"), "download" => T("已下载", "Downloaded"),
                         "patch" => T("已应用补丁", "Patched"), _ => T("已修改", "Modified")
                     };
-                if (doc.Image)
+                if (DocumentFlow.Supports(item.Relative))
+                {
+                    var contents = await DocumentPreview(current, item.Relative, doc.Hash, token, () => Fresh(token));
+                    if (!Fresh(token)) return;
+                    view.Content = contents;
+                }
+                else if (doc.Image)
                 {
                     using var imageData = new MemoryStream(doc.Bytes, false);
                     bitmap = new Bitmap(imageData);

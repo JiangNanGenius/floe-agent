@@ -2,6 +2,7 @@
 """Exercise the Windows composer with a local-only, controlled SSE provider."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import office_fixtures
 import json
 import os
 import sqlite3
@@ -36,7 +37,16 @@ class Model(BaseHTTPRequestHandler):
 
         calls = None
         tools_offered = [x["function"]["name"] for x in request.get("tools", [])]
-        if scenario == "subtask-review":
+        if scenario in {"scratch-blocked", "scratch-preview", "scratch-keep"}:
+            assert request["store"] is False and self.headers["Cache-Control"] == "no-store"
+            assert len(entries) == len(request["messages"]) == 1
+            assert set(tools_offered) == {"web_fetch"}
+            assert "attachment-snapshot" not in last and "keep.txt" not in last
+            if scenario == "scratch-blocked":
+                pause("scratch")
+                return
+            result = "temporary content" if scenario == "scratch-preview" else "retained content"
+        elif scenario == "subtask-review":
             assert len(entries) == 1 and not tools_offered
             result = "child-only result"
         elif scenario == "delegate-review":
@@ -98,6 +108,8 @@ def main():
     app, images = [Path(x).resolve() for x in sys.argv[1:]]
     images.mkdir(parents=True, exist_ok=True)
     with ThreadingHTTPServer(("127.0.0.1", 0), Model) as server, tempfile.TemporaryDirectory() as tmp:
+        office = Path(tmp) / "Office"
+        originals = office_fixtures.build(office)
         server.finished = threading.Event()
         server.seen = []
         env = dict(os.environ, TEMP=tmp, TMP=tmp, TMPDIR=tmp,
@@ -106,7 +118,7 @@ def main():
         root = server.root = Path(tmp) / ("FloeSmoke-" + str(child.pid))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            code = child.wait(timeout=60)
+            code = child.wait(timeout=90)
         finally:
             if child.poll() is None:
                 child.kill()
@@ -117,10 +129,17 @@ def main():
             print("Synthetic prompts",server.seen)
             raise SystemExit((root / "failure.log").read_text(encoding="utf-8"))
         assert code == 0
+        office_fixtures.verify(office, originals)
         print((root / "workflow-passed").read_text(encoding="utf-8"), end="")
         assert server.seen == ["first", "queued", "steer-start", "change direction", "stop-start", "choices", "choices",
-                               "calendar", "delegate-review", "subtask-review", "delegate-review"], server.seen
+                               "calendar", "delegate-review", "subtask-review", "delegate-review",
+                               "scratch-preview", "scratch-blocked", "scratch-keep"], server.seen
         with sqlite3.connect(root / "desktop.sqlite") as db:
+            data = "\n".join(db.iterdump())
+            for transient in ("scratch-preview", "scratch-blocked", "temporary content"):
+                assert transient not in data
+            assert db.execute("SELECT COUNT(*) FROM messages WHERE content='retained content'").fetchone() == (1,)
+            print("PASS SQLite contains only explicitly kept temporary messages")
             assert db.execute("SELECT preview FROM pending_inputs").fetchall() == [("after cancellation",)]
         db.close()
         print("PASS only expected model calls and surviving unsent input")

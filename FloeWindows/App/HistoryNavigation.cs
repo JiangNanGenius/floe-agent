@@ -60,6 +60,7 @@ internal sealed partial class Workbench
 
     private void ToggleTaskCenter()
     {
+        DiscardTemporaryChat();
         var open = !inCenter;
         ResetHistory();
         if (open) centerPage = CenterPage.All;
@@ -129,7 +130,7 @@ internal sealed partial class Workbench
             var start = Place(line, Nav("folder", folder, StartProject));
             var add = Place(line, IconAction("plus", T("新建任务 · ", "New task · ") + folder, StartProject), 1);
             add.Background = Brushes.Transparent;
-            if (selected == null && WorkspaceFolder.Paths.Equals(root, project)) NavStyle(start, "folder", folder, true);
+            if (!TemporaryChatActive && selected == null && WorkspaceFolder.Paths.Equals(root, project)) NavStyle(start, "folder", folder, true);
             start.MinHeight = 34;
             ToolTip.SetTip(start, root);
             if (query.Length == 0 && children.Any())
@@ -184,7 +185,7 @@ internal sealed partial class Workbench
             db.FlagHistory(latest.Id, null);
             Open(latest);
         }
-        bool current = !inCenter && selected?.Id == t.Id;
+        bool current = !TemporaryChatActive && !inCenter && selected?.Id == t.Id;
         var label = Single((pinned ? "★  " : "") + (app.Active?.Id == t.Id ? "●  " : "") + t.Title, 13, current);
         if (current) label.Foreground = Brushes.White;
         var origin = origins.GetValueOrDefault(t.Id);

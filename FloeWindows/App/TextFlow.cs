@@ -58,7 +58,7 @@ internal sealed partial class Workbench
         private Control[] suspended = [];
         internal bool CanMove => Current && expanded == null && !Composing(editor) && host.compose.IsVisible;
         private bool disposed;
-        private bool Current => !disposed && host.textFlow == this && host.input == editor &&
+        private bool Current => !disposed && !host.TemporaryChatActive && host.textFlow == this && host.input == editor &&
             host.DraftKey == key && host.scroll == viewport && !host.Exiting && !host.closing;
         private string T(string zh, string en) => host.T(zh, en);
 

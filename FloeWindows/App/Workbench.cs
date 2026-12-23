@@ -151,7 +151,7 @@ internal sealed partial class Workbench : Window
         {
             if (initialized) return;
             initialized = true;
-            notifications = new WindowNotificationManager(this) { MaxItems = 2, Position = NotificationPosition.TopRight };
+            notifications = new WindowNotificationManager(this) { MaxItems = 2, Position = NotificationPosition.TopRight, Margin = new(0, 52, 0, 0) };
             if (Program.Smoke) { await SmokeTest(); return; }
             if (OperatingSystem.IsWindows())
             {
@@ -187,6 +187,7 @@ internal sealed partial class Workbench : Window
             closing = true;
             if (app.Active != null) { app.Stop(); return; }
         }
+        DiscardTemporaryChat();
         CloseTextFlow();
         Exiting = true; periodic.Stop(); StopSchedules();
         try { await app.DisposeAsync(); }
@@ -271,9 +272,11 @@ internal sealed partial class Workbench : Window
         BindTextFlow(body);
         Content = shell; displayed = null; running = false;
         LoadThreads(); ReadHistory(); Refresh();
+        RestoreTemporaryChat();
     }
     void Select(Conversation? next, string root)
     {
+        DiscardTemporaryChat();
         if (next != null && next.Id == selected?.Id && next.Run == selected.Run)
         {
             LoadThreads(); FocusComposer(); return;
@@ -342,6 +345,7 @@ internal sealed partial class Workbench : Window
     }
     async Task Attach()
     {
+        if (TemporaryChatActive) return;
         var owner = (DraftKey, project, input);
         var result = await StorageProvider.OpenFilePickerAsync(new() { AllowMultiple = true });
         if (owner != (DraftKey, project, input) || Exiting) return;
@@ -351,7 +355,7 @@ internal sealed partial class Workbench : Window
     private bool preparing;
     async Task Submit()
     {
-        if (preparing || !compose.IsVisible) return;
+        if (TemporaryChatActive || preparing || !compose.IsVisible) return;
         int attempt = ++submission;
         preparing = true;
         try { await PrepareInput(); }
@@ -426,6 +430,7 @@ internal sealed partial class Workbench : Window
     }
     async Task Retry()
     {
+        if (TemporaryChatActive) return;
         if (app.Active != null || selected == null || updating || (origins.TryGetValue(selected.Id, out var origin) && origin.Run == selected.Run) || selected.Outcome == "interrupted") return;
         if (db.History(selected.Id, true).LastOrDefault(m => m.Role == "user") is { } message)
             await Launch(message, false);
