@@ -97,7 +97,12 @@ def draft(store, project, task, change=None, *, assign=None):
         key = (project or "", task or "")
         row = db.execute("SELECT revision,body FROM desktop_drafts WHERE grantID=? AND task=?", key).fetchone()
         if assign:
-            check(project and not task and (not row or not decode(row["body"])["content"]), "conflict")
+            check(
+                project
+                and not task
+                and (not row or not any(decode(row["body"]).get(k) for k in ("content", "files"))),
+                "conflict",
+            )
             source = db.execute("SELECT revision,body FROM desktop_drafts WHERE grantID='' AND task=''").fetchone()
             check(source and source["revision"] == assign, "conflict")
             db.execute("DELETE FROM desktop_drafts WHERE grantID='' AND task=''")
@@ -111,6 +116,7 @@ def draft(store, project, task, change=None, *, assign=None):
         check(len(change["content"].encode()) <= 1048576, "tooLarge")
         revision = uid()
         body = {k: change[k] for k in ("content", "anchor", "cursor", "operationID")}
+        body.update(files=change.get("files", []), mode=change.get("mode", "enqueue"))
         db.execute("INSERT OR REPLACE INTO desktop_drafts VALUES(?,?,?,?)", (*key, revision, encode(body)))
         return dict(revision=revision, **body)
 
@@ -163,7 +169,22 @@ def resolve(store, a, answer):
             check(q and q["requestID"] == uid(a["request"]), "conflict")
             item = q["questions"][0]
             if not item["allowsFreeText"]:
-                check(any(answer == choice["title"] for choice in item["options"]), "conflict")
+                choices = [choice["title"] for choice in item["options"]]
+                multiple = item["selectionMode"] == "multiple"
+                if type(answer) is str and answer not in choices and (multiple or item.get("allowNote")):
+                    answer = decode(answer.encode())
+                if type(answer) is dict:
+                    fields(answer, "selected", "note")
+                    selected = answer["selected"]
+                    check(type(selected) is list and 1 <= len(selected) <= (len(choices) if multiple else 1))
+                    check(all(value in choices for value in selected) and len(set(selected)) == len(selected))
+                    note = answer.get("note", "")
+                    check(type(note) is str and (not note or item.get("allowNote") and text(note, 2048)))
+                    answer = (
+                        encode(dict(selected=selected, note=note)).decode() if multiple or note else selected[0]
+                    )
+                else:
+                    check(answer in choices, "conflict")
             cmd.update(
                 operation="answerQuestion",
                 target=dict(
@@ -223,6 +244,7 @@ def state(store, db, native=False, target=None, project=None, desktop=False):
             result["projects"].append(dict(id=row["grantID"], name=row["name"]))
             if desktop:
                 result["projects"][-1]["folder"] = row["root"]
+                result["projects"][-1]["files"] = bool(row["files"])
         if not result["projects"]:
             result["notice"] = "Authorize a project with device ui-grant / 请在本机用 device ui-grant 授权项目"
         valid = {p["id"] for p in result["projects"]}
@@ -241,11 +263,16 @@ def state(store, db, native=False, target=None, project=None, desktop=False):
                             title=view(t, True)["title"],
                             card=t["card"],
                         )
-                result["tasks"].append(view(t, True))
+                if desktop and t.get("nextTask"):
+                    continue
+                brief = view(t, True)
+                if desktop:
+                    brief.update(thread=t.get("thread", t["id"]), title=t.get("threadTitle", brief["title"]))
+                result["tasks"].append(brief)
     return {} if native else result
 
 
-def create(store, db, data):
+def create(store, db, data, *, attachments=None, verify=None):
     fields(data, "projectID operationID text")
     grant = uid(data["projectID"])
     op = uid(data["operationID"])
@@ -253,12 +280,14 @@ def create(store, db, data):
     row = db.execute("SELECT project FROM grants WHERE peer=? AND grantID=?", (LOCAL, grant)).fetchone()
     check(row, "notShared")
     project = row["project"]
-    store.access(db, LOCAL, project, grant, workbench=True)
-    fingerprint = digest(encode(["workbench", grant, prompt]))
+    permission = store.access(db, LOCAL, project, grant, workbench=True)
+    fingerprint = digest(encode(["workbench", grant, prompt] + ([attachments] if attachments else [])))
     tables(db)
     previous = replay(db, op, fingerprint)
     if previous:
         return get_task(store, db, previous["receipt"]["task"])
+    if attachments is not None:
+        verify(permission, attachments)
     check(db.execute("SELECT count(*) FROM tasks WHERE phase='queued'").fetchone()[0] < 32, "busy")
     t = dict(
         id=uid(),
@@ -278,6 +307,8 @@ def create(store, db, data):
         queue=[],
         effectLog=1,
     )
+    if attachments:
+        t["attachments"] = attachments
     save(db, t)
     db.execute("INSERT INTO local_ops VALUES(?,NULL,?,?)", (op, fingerprint, encode(dict(task=t["id"]))))
     sent(db, grant, "", op)

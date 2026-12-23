@@ -70,8 +70,12 @@ def label(value="", style="", wrap=False, **opts):
 def button(title, fn, icon=None, style=None, only=False):
     b = gtk.Button(hexpand=False)
     row = box(spacing=9)
-    if icon == "gear":
-        row.append(gtk.Image.new_from_file(str(HERE / "settings-symbolic.svg")))
+    if icon in ("gear", "window-close"):
+        row.append(
+            gtk.Image.new_from_file(
+                str(HERE / ("settings-symbolic.svg" if icon == "gear" else "close-symbolic.svg"))
+            )
+        )
     elif icon:
         row.append(gtk.Image.new_from_icon_name(icon + "-symbolic"))
     if not only:
@@ -175,6 +179,9 @@ class Window:
         self.loading = False
         self.generation = 0
         self.expanded = set()
+        self.overrides = {}
+        self.files = []
+        self.mode = "enqueue"
         self.edit = self.pending_save = None
         self.composing = False
         self.dark = (
@@ -244,6 +251,10 @@ class Window:
         thread = box(True, 20, margin_top=24, margin_bottom=24)
         self.feed = scroll(thread)
         self.body.append(self.feed)
+        self.past = box(True, 12)
+        thread.append(self.past)
+        self.last_past = None
+        self.reading_history = False
         self.prompt = label("", "pill", True, halign=gtk.Align.END, selectable=True)
         self.answer = label("", "answer", True, selectable=True)
         self.phase = label("", "small")
@@ -251,10 +262,14 @@ class Window:
             thread.append(w)
         self.actions = box(spacing=8)
         thread.append(self.actions)
+        self.upcoming = box(True, 4)
+        thread.append(self.upcoming)
         self.banner = label("", "small", True, margin_bottom=10)
         self.body.append(self.banner)
         self.composer = box(True, 5)
         self.composer.add_css_class("compose")
+        self.chips = box(True, 2)
+        self.composer.append(self.chips)
         top = box(spacing=6)
         self.input = gtk.TextView(wrap_mode=gtk.WrapMode.WORD_CHAR, top_margin=4, left_margin=5, right_margin=5)
         self.buf = self.input.get_buffer()
@@ -293,6 +308,15 @@ class Window:
         bottom.append(self.assign)
         self.scope = label("", "small", hexpand=True)
         bottom.append(self.scope)
+        self.strategy = button("", self.switch_mode)
+        bottom.append(self.strategy)
+        self.attach = button(
+            tr("Attach text", "添加文本附件"),
+            lambda: self.attachments(next(p for p in self.state["projects"] if p["id"] == self.project)),
+            "mail-attachment",
+            only=True,
+        )
+        bottom.append(self.attach)
         self.enlarge = button(tr("Edit draft", "编辑草稿"), self.editor, "view-fullscreen", only=True)
         bottom.append(self.enlarge)
         self.input.set_tooltip_text(tr("Ctrl+Enter to send", "Ctrl+回车发送"))
@@ -370,6 +394,8 @@ class Window:
         updated = dict(
             self.edit,
             content=self.contents(),
+            files=self.files.copy(),
+            mode=self.mode,
             cursor=self.buf.get_iter_at_mark(self.buf.get_insert()).get_offset(),
             anchor=self.buf.get_iter_at_mark(self.buf.get_selection_bound()).get_offset(),
         )
@@ -383,6 +409,8 @@ class Window:
             return False
 
     def load_draft(self):
+        self.files = []
+        self.mode = "enqueue"
         self.edit = None
         self.buf.set_text("")
         try:
@@ -394,6 +422,8 @@ class Window:
             self.buf.get_iter_at_offset(row["cursor"]), self.buf.get_iter_at_offset(row["anchor"])
         )
         self.edit = row
+        self.files = row.get("files", []).copy()
+        self.mode = self.overrides.get(self.task, row.get("mode", "enqueue"))
 
     def refresh(self):
         if self.closed:
@@ -406,8 +436,8 @@ class Window:
         def read():
             state = self.call(action="desktop")
             detail = (
-                self.api("/api/tasks/" + target[1])
-                if target[1] and any(t["id"] == target[1] and t["projectID"] == target[0] for t in state["tasks"])
+                self.call(action="compose", mode="read", task=target[1])
+                if target[1] and any(p["id"] == target[0] for p in state["projects"])
                 else None
             )
             return state, detail
@@ -422,6 +452,24 @@ class Window:
                 if self.state == state and self.snapshot == detail and self.edit is not None:
                     return
                 self.state, self.snapshot = state, detail
+                if (
+                    detail
+                    and detail["nextTask"]
+                    and not self.reading_history
+                    and not self.contents()
+                    and not self.composing
+                ):
+                    latest = next(
+                        (
+                            v["id"]
+                            for v in state["tasks"]
+                            if v["thread"] == detail["thread"] and v["projectID"] == self.project
+                        ),
+                        None,
+                    )
+                    if latest and latest != self.task:
+                        self.select(self.project, latest)
+                        return
                 if self.project and not any(p["id"] == self.project for p in state["projects"]):
                     self.project = self.task = self.edit = None
                 if self.task and not detail:
@@ -431,6 +479,7 @@ class Window:
                     self.load_draft()
             else:
                 self.flush()
+                self.files = []
                 self.state = self.snapshot = self.edit = None
                 self.buf.set_text("")
             self.sidebar()
@@ -449,7 +498,7 @@ class Window:
 
     def enable(self, *_):
         self.hint.set_visible(self.buf.get_char_count() == 0)
-        live = not self.task or self.snapshot and self.snapshot["canStop"]
+        live = not self.task or self.snapshot and (self.snapshot["canStop"] or self.snapshot.get("follow"))
         self.send.set_sensitive(
             bool(
                 self.project
@@ -564,18 +613,21 @@ class Window:
                     b = button(
                         " ".join(t["title"].split()),
                         lambda r=t: self.select(r["projectID"], r["id"]),
-                        style="selected" if t["id"] == self.task else None,
+                        style="selected"
+                        if t["id"] == self.task or self.snapshot and self.snapshot.get("thread") == t["thread"]
+                        else None,
                     )
                     b.set_margin_start(22)
                     self.nav.append(b)
 
-    def select(self, project, task=None):
+    def select(self, project, task=None, *, history=False):
         if self.busy:
             return
         if not self.flush():
             return
         self.generation += 1
         self.project, self.task, self.snapshot = project, task, None
+        self.reading_history = history
         if project:
             self.expanded.add(project)
         self.composing = False
@@ -597,6 +649,29 @@ class Window:
         t = self.snapshot
         self.empty.set_visible(not self.task)
         self.feed.set_visible(bool(self.task))
+        past = t.get("history", []) if t else []
+        if self.last_past != past:
+            self.last_past = past
+            clear(self.past)
+            for turn in past:
+                self.past.append(label(turn["prompt"], "pill", True, halign=gtk.Align.END, selectable=True))
+                self.past.append(label(turn["answer"], "answer", True, selectable=True))
+                if turn["partial"]:
+                    self.past.append(
+                        button(
+                            tr("View full turn", "查看完整轮次"),
+                            lambda cid=turn["id"]: self.select(self.project, cid, history=True),
+                        )
+                    )
+            self.past.set_visible(bool(past))
+            if past:
+
+                def latest():
+                    adjustment = self.feed.get_vadjustment()
+                    adjustment.set_value(adjustment.get_upper())
+                    return False
+
+                glib.timeout_add(80, latest)
         self.title.set_text(" ".join(t["title"].split()) if t else tr("New task", "新建任务"))
         self.prompt.set_text(t["prompt"] if t else "")
         self.answer.set_text(t["answer"] if t else "")
@@ -633,20 +708,26 @@ class Window:
         self.scope.set_text(self.project_name(project) if project else "")
         self.scope.set_tooltip_text(project["folder"] if project else None)
         live = bool(t and t["canStop"])
+        self.controls(project, live)
         self.halt.set_visible(live)
         self.halt.set_sensitive(live and not self.busy)
-        self.composer.set_visible(not self.task or live or bool(self.contents()))
-        self.input.set_editable(bool(self.edit and (not self.task or live)))
-        self.enlarge.set_visible(not self.task or live)
+        editable = not self.task or live or bool(t and t.get("follow"))
+        self.composer.set_visible(editable or bool(self.contents()))
+        self.input.set_editable(bool(self.edit and editable))
+        self.enlarge.set_visible(editable)
         self.enlarge.set_sensitive(bool(self.edit and not self.busy))
+        guiding = self.mode == "guide"
+        live_title = tr("Guide this run", "追加指引") if guiding else tr("Queue next turn", "排队发送下一轮")
         self.hint.set_text(
-            tr("Guide this run", "追加指引")
+            live_title
             if live
+            else tr("Continue the conversation", "继续对话")
+            if t
             else tr("Describe a task for Floe", "描述你想让 Floe 完成的任务")
         )
-        caption = tr("Guide this run", "追加指引") if live else tr("Send", "发送")
+        caption = live_title if live else tr("Send", "发送")
         self.send.get_child().get_first_child().set_from_icon_name(
-            "go-next-symbolic" if live else "go-up-symbolic"
+            ("go-next-symbolic" if guiding else "list-add-symbolic") if live else "go-up-symbolic"
         )
         self.send.set_tooltip_text(caption + " · Ctrl+Enter")
         self.send.update_property([gtk.AccessibleProperty.LABEL], [caption])
@@ -654,15 +735,223 @@ class Window:
             self.banner.set_text(tr("Draft unavailable", "无法打开草稿"))
         self.enable()
 
+    def switch_mode(self):
+        if self.busy or not self.task or not self.edit:
+            return
+        self.mode = "guide" if self.mode == "enqueue" else "enqueue"
+        self.overrides[self.task] = self.mode
+        self.changed()
+        self.render()
+
+    def attachments(self, project):
+        owner = self.project
+        dialog, col = self.modal(tr("Attach text", "添加文本附件"), height=525)
+        col.append(label(project["folder"], "small", True))
+        col.append(
+            label(
+                tr(
+                    "The selected file goes to the model when you send. Do not include secrets.",
+                    "发送时，所选文件会交给模型。请勿包含密钥。",
+                ),
+                wrap=True,
+            )
+        )
+        path = gtk.Entry(placeholder_text=tr("Relative path, e.g. docs/plan.md", "项目内路径，例如 docs/plan.md"))
+        entries = box(True)
+        listing = scroll(entries)
+        listing.set_min_content_height(150)
+        col.append(listing)
+        col.append(path)
+        feedback = label("", "small", True)
+        col.append(feedback)
+
+        def browse(folder):
+            clear(entries)
+            path.set_text("")
+
+            def show(response):
+                if not dialog.get_visible() or owner != self.project:
+                    return
+                if not response:
+                    feedback.set_text(tr("Folder unavailable", "无法打开文件夹"))
+                    return
+                if folder:
+                    entries.append(button(folder, lambda: browse(folder.rpartition("/")[0]), "go-up"))
+                for entry in response["entries"]:
+                    name = entry["name"]
+                    full = (folder + "/" if folder else "") + name
+                    if entry["folder"]:
+                        entries.append(button(name, lambda f=full: browse(f), "folder"))
+                    else:
+                        entries.append(button(name, lambda f=full: path.set_text(f), "text-x-generic"))
+
+            self.async_call(
+                lambda: self.call(action="compose", mode="browse", projectID=owner, folder=folder), show
+            )
+
+        browse("")
+
+        def add():
+            file = path.get_text()
+            confirm.set_sensitive(False)
+
+            def finish(meta):
+                if not dialog.get_visible() or self.project != owner or self.task or not self.edit:
+                    return
+                if (
+                    not meta
+                    or any(f["path"] == file for f in self.files)
+                    or sum(f["size"] for f in self.files) + meta["size"] > 65536
+                ):
+                    feedback.set_text(
+                        tr(
+                            "Choose a different project text file (32 KiB each, 64 KiB total).",
+                            "请检查文件与权限，文本每份不超过 32 KiB，合计不超过 64 KiB。",
+                        )
+                    )
+                    confirm.set_sensitive(True)
+                    return
+                self.files.append(meta)
+                self.changed()
+                dialog.close()
+                self.render()
+
+            self.async_call(lambda: self.call(action="compose", mode="attach", projectID=owner, path=file), finish)
+
+        confirm = button(tr("Add", "添加"), add, style="primary")
+        confirm.set_halign(gtk.Align.END)
+        col.append(confirm)
+
+    def remove_attachment(self, item):
+        if not self.busy and item in self.files:
+            self.files.remove(item)
+            self.changed()
+            self.render()
+
+    def controls(self, project, live):
+        self.strategy.set_visible(live)
+        self.strategy.set_sensitive(not self.busy)
+        self.strategy.set_label(tr("Queue", "排队") if self.mode == "enqueue" else tr("Guide", "引导"))
+        self.attach.set_visible(bool(not self.task and project and project["files"]))
+        self.attach.set_sensitive(bool(self.edit and not self.busy and len(self.files) < 4))
+        clear(self.chips)
+        for file in self.files:
+            chip = button(file["path"], lambda f=file: self.remove_attachment(f), "window-close")
+            chip.set_tooltip_text(tr("Remove ", "移除 ") + file["path"])
+            chip.set_sensitive(not self.busy)
+            self.chips.append(chip)
+        clear(self.upcoming)
+        t = self.snapshot or {}
+        for meta in t.get("attachments", []):
+            self.upcoming.append(label(meta["path"], "small", True))
+        queue = t.get("backlog", [])
+        if queue:
+            self.upcoming.append(label(tr("Queued", "待发送") if live else tr("Not sent", "未发送"), "section"))
+        for i, item in enumerate(queue):
+            row = box(spacing=3)
+            row.append(label(" ".join(item["text"].split()), hexpand=True))
+
+            def add(name, mode, icon, entry=item):
+                def command():
+                    if self.busy or self.snapshot != t:
+                        return
+                    data = dict(
+                        mode=mode,
+                        task=t["id"],
+                        run=t["run"],
+                        projectID=t["projectID"],
+                        revision=t["revision"],
+                        item=entry["id"],
+                        operationID=uid(),
+                    )
+                    if mode == "edit":
+                        dialog, col = self.modal(tr("Edit queued message", "编辑待发消息"), height=320)
+                        editor = gtk.TextView(wrap_mode=gtk.WrapMode.WORD_CHAR)
+                        buf = editor.get_buffer()
+                        buf.set_text(entry["text"])
+                        col.append(scroll(editor))
+
+                        def save():
+                            data["text"] = buf.get_text(*buf.get_bounds(), False)
+                            if data["text"].strip() and self.task == t["id"] and not self.busy:
+                                dialog.close()
+                                self.mutate(lambda: self.call(action="compose", **data))
+
+                        col.append(button(tr("Save", "保存"), save, style="primary"))
+                    else:
+                        self.mutate(lambda: self.call(action="compose", **data))
+
+                row.append(button(name, command, icon, only=True))
+
+            if live:
+                add(tr("Edit", "编辑"), "edit", "document-edit")
+                if i > 0:
+                    add(tr("Move up", "上移"), "up", "go-up")
+                if i + 1 < len(queue):
+                    add(tr("Move down", "下移"), "down", "go-down")
+                add(tr("Guide now", "转为当前运行指引"), "promote", "go-next")
+            add(tr("Remove", "移除"), "remove", "window-close")
+            self.upcoming.append(row)
+        for item in t.get("guidance", []):
+            pending = box()
+            pending.append(
+                label(
+                    (tr("Pending guidance · ", "待传递指引 · ") if live else tr("Not sent · ", "未发送 · "))
+                    + item["text"],
+                    "small",
+                    True,
+                    hexpand=True,
+                )
+            )
+            if live:
+
+                def demote(key=item["id"]):
+                    if self.busy or self.snapshot != t:
+                        return
+                    data = dict(
+                        mode="demote",
+                        task=t["id"],
+                        run=t["run"],
+                        projectID=t["projectID"],
+                        revision=t["revision"],
+                        item=key,
+                        operationID=uid(),
+                    )
+                    self.mutate(lambda: self.call(action="compose", **data))
+
+                pending.append(button(tr("Return to queue", "移回队列"), demote, "list-add", only=True))
+            self.upcoming.append(pending)
+        for key, title in (
+            ("previousTask", tr("Previous turn", "上一轮")),
+            ("nextTask", tr("Next turn", "下一轮")),
+        ):
+            if t.get(key):
+                self.upcoming.append(
+                    button(title, lambda cid=t[key]: self.select(t["projectID"], cid, history=True))
+                )
+
     def submit(self):
         if not self.send.get_sensitive() or not self.flush():
             return
         data = dict(operationID=self.edit["operationID"], text=self.contents(), projectID=self.project)
         if self.task:
             data["task"] = self.task
-            self.mutate(lambda: self.call(action="guide", **data), data)
+            if self.snapshot.get("follow"):
+                data["run"] = self.snapshot["run"]
+                self.mutate(lambda: self.call(action="compose", mode="follow", **data), data)
+            elif self.mode == "guide":
+
+                def guide():
+                    self.call(action="guide", **data)
+                    return self.call(action="compose", mode="read", task=data["task"])
+
+                self.mutate(guide, data)
+            else:
+                data["run"] = self.snapshot["run"]
+                self.mutate(lambda: self.call(action="compose", mode="enqueue", **data), data)
         else:
-            self.mutate(lambda: self.api("/api/tasks", data), data)
+            data["files"] = self.files.copy()
+            self.mutate(lambda: self.call(action="compose", mode="start", **data), data)
 
     def stop(self):
         if self.task and self.snapshot and self.snapshot["canStop"] and not self.busy:
@@ -684,7 +973,8 @@ class Window:
                         self.buf.set_text("")
                     else:
                         # Keystrokes after send belong to this editor, not the submitted revision.
-                        self.edit.update(revision=None, content="", anchor=0, cursor=0)
+                        self.files = []
+                        self.edit.update(revision=None, content="", anchor=0, cursor=0, files=[])
                         self.flush()
                     if not self.edit or self.task:
                         self.task = t["id"]
@@ -999,7 +1289,7 @@ class Window:
                     buttons = []
                     for option in item["options"]:
                         radio = gtk.CheckButton()
-                        if buttons:
+                        if buttons and item["selectionMode"] != "multiple":
                             radio.set_group(buttons[0])
                         radio.set_child(label(option["title"], wrap=True))
                         buttons.append(radio)
@@ -1008,8 +1298,15 @@ class Window:
                         )
                         col.append(radio)
 
+                    note = gtk.Entry(placeholder_text=tr("Note (optional)", "备注（可选）"))
+                    if item.get("allowNote"):
+                        col.append(note)
+
                     def answer():
-                        return next(o["title"] for b, o in zip(buttons, item["options"]) if b.get_active())
+                        return dict(
+                            selected=[o["title"] for b, o in zip(buttons, item["options"]) if b.get_active()],
+                            note=note.get_text().strip(),
+                        )
                 else:
                     field = gtk.Entry(placeholder_text=tr("Answer without secrets", "请输入回答，不要填写凭据"))
                     field.connect("changed", lambda *_: submit.set_sensitive(bool(field.get_text().strip())))

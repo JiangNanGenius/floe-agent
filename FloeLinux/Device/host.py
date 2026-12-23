@@ -11,6 +11,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import desktop_ops
 import workbench
 from agent import Worker, sandbox_binary
 from browser import Browser
@@ -141,6 +142,8 @@ class Host:
                             )
                     elif op == "guide":
                         reply = workbench.guide(self.store, req)
+                    elif op == "compose":
+                        reply = desktop_ops.request(self.store, req)
                     elif op == "desktop":
                         with self.store.tx() as db:
                             reply = workbench.state(self.store, db, desktop=True)
