@@ -70,6 +70,8 @@ internal fun DeviceHistorySettingsPage(localNetwork: LocalNetworkAccessBroker?) 
     val host = (context.applicationContext as FloeApplication).deviceHistorySync
     val state by host.state.collectAsState()
     val preferences = state.preferences
+    val centers by host.members.collectAsState()
+    var reviewing by remember { mutableStateOf<com.floe.android.core.devicelink.DeviceMember?>(null) }
     val settingsAvailable = state.storeReady && !state.busy && state.status != DeviceHistoryStatus.SETTINGS_FAILED
     val connected = settingsAvailable && state.fingerprint != null
     var editingRelay by remember { mutableStateOf(false) }
@@ -124,6 +126,7 @@ internal fun DeviceHistorySettingsPage(localNetwork: LocalNetworkAccessBroker?) 
                 }
             }
         }
+        if (preferences.enabled) SyncCaption(stringResource(R.string.device_v2_relay))
         SyncStatus(state)
         if (state.status == DeviceHistoryStatus.START_FAILED || state.status == DeviceHistoryStatus.SETTINGS_FAILED) {
             FloeSettingsSectionCard(null) {
@@ -143,6 +146,27 @@ internal fun DeviceHistorySettingsPage(localNetwork: LocalNetworkAccessBroker?) 
                 }, enabled = connected && state.pairingCode != null)
                 FloeActionRow(stringResource(R.string.device_history_refresh_address), host::refreshAddress,
                     enabled = connected)
+            }
+            val discoveries = centers.values.flatMap { it.members }.distinctBy { it.address.endpointId }
+                .filter { m -> preferences.peers.none { com.floe.android.core.devicelink.deviceNetworkID(it.id) == m.address.endpointId } }
+            if (discoveries.isNotEmpty()) {
+                FloeSettingsSectionCard(stringResource(R.string.device_v2_members)) {
+                    discoveries.forEach { member ->
+                        FloeSectionRow(title = { FloeText(member.name) }, onClick = { reviewing = member }, enabled = connected)
+                    }
+                }
+                reviewing?.takeIf { it in discoveries }?.let { member ->
+                    DeviceSyncSheet(stringResource(R.string.device_history_verify_fingerprint), { reviewing = null }) {
+                        SyncCaption(stringResource(R.string.device_history_fingerprint_hint))
+                        Fingerprint(member.address.endpointId)
+                        FloeSettingsSectionCard(null) {
+                            FloeActionRow(stringResource(R.string.device_history_confirm_pair), {
+                                host.pair(DeviceHistoryPairingTicket(member.address), member.name)
+                                reviewing = null
+                            }, enabled = connected)
+                        }
+                    }
+                }
             }
             FloeSettingsSectionCard(stringResource(R.string.device_history_peers)) {
                 preferences.peers.forEach { peer ->
@@ -250,10 +274,15 @@ private fun PeerSheet(host: DeviceHistorySyncHost, state: DeviceHistorySyncState
     val canReceive = canManage && state.fingerprint != null
     var confirmingRemove by remember(peer.id) { mutableStateOf(false) }
     var refreshingAddress by remember(peer.id) { mutableStateOf(false) }
+    var projectTasks by remember(peer.id) { mutableStateOf(false) }
+    val centers by host.members.collectAsState()
     var showingRemoteTasks by remember(peer.id) { mutableStateOf(false) }
     LaunchedEffect(peer.id) { host.showLocalOffers(peer.id) }
     DeviceSyncSheet(peer.name, onDismiss) {
         SyncStatus(state)
+        FloeSettingsSectionCard(null, caption = { SyncCaption(stringResource(R.string.device_v2_access)) }) {
+            FloeActionRow(stringResource(R.string.device_v2_projects), { projectTasks = true }, enabled = canReceive)
+        }
         if (state.receiving) {
             FloeSettingsSectionCard(null) {
                 FloeActionRow(stringResource(R.string.device_history_workspace_stop), host::cancelWorkspaceTransfer)
@@ -323,6 +352,17 @@ private fun PeerSheet(host: DeviceHistorySyncHost, state: DeviceHistorySyncState
                     { host.showLocalOffers(peer.id) }, enabled = canManage)
             }
         }
+        FloeSettingsSectionCard(stringResource(R.string.device_v2_network),
+            caption = { SyncCaption(stringResource(R.string.device_v2_centernote)) }) {
+            SyncToggleRow(stringResource(R.string.device_v2_primary), state.preferences.primary == peer.id,
+                canReceive) { host.setCenter(peer.id, true, it) }
+            SyncToggleRow(stringResource(R.string.device_v2_backup), state.preferences.backup == peer.id,
+                canReceive) { host.setCenter(peer.id, false, it) }
+            if (state.preferences.primary == peer.id || state.preferences.backup == peer.id) {
+                FloeSectionRow(title = { SyncCaption(stringResource(if (peer.id in centers)
+                    R.string.device_v2_online else R.string.device_v2_waiting)) })
+            }
+        }
         // Android is a remote-control client only (no Mac host toggle here):
         // history and workspace shares above stay completely independent.
         FloeSettingsSectionCard(
@@ -369,6 +409,7 @@ private fun PeerSheet(host: DeviceHistorySyncHost, state: DeviceHistorySyncState
             },
         )
     }
+    if (projectTasks) DeviceProjectsSheet(host, peer) { projectTasks = false }
     if (showingRemoteTasks) {
         RemoteTaskListSheet(host, peer) { showingRemoteTasks = false }
     }
@@ -453,7 +494,7 @@ private fun deviceSyncCopy(): DeviceHistorySyncCopy {
 }
 
 @Composable
-private fun DeviceSyncSheet(title: String, onDismiss: () -> Unit, content: @Composable () -> Unit) {
+internal fun DeviceSyncSheet(title: String, onDismiss: () -> Unit, content: @Composable () -> Unit) {
     FloePageSheet(visible = true, onDismiss = onDismiss,
         widthFraction = if (LocalConfiguration.current.screenWidthDp < 600) 1f else .76f,
         heightFraction = .88f) {
@@ -603,6 +644,6 @@ private fun SyncStatus(state: DeviceHistorySyncState) {
 }
 
 @Composable
-private fun SyncCaption(text: String) {
+internal fun SyncCaption(text: String) {
     FloeText(text, style = Floe.typography.metadata, color = Floe.colors.secondaryLabel)
 }

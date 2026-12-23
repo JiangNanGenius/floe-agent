@@ -325,6 +325,49 @@ internal class DeviceHistorySyncHost(
         restart()
     }
 
+    private val routes = DeviceNetworkRoutes({ preferences }, ::isPaired)
+    val members get() = routes.listings
+    private val taskJournal = DeviceTaskJournal(java.io.File(this.context.noBackupFilesDir, "remote-project-tasks"))
+
+    fun setCenter(peerId: String, primary: Boolean, on: Boolean) = run {
+        val current = requireActive()
+        requiredPeer(peerId)
+        val config = requirePreferences()
+        val selected = peerId.takeIf { on }
+        save(if (primary) config.copy(primary = selected, backup = config.backup?.takeUnless { it == selected })
+            else config.copy(backup = selected, primary = config.primary?.takeUnless { it == selected }))
+        routes.start(scope, current.link, current.sync)
+    }
+
+    private suspend fun <T> taskRequest(peerId: String,
+        block: suspend (com.floe.android.core.devicelink.DeviceV2Session) -> T): T = withContext(Dispatchers.IO) {
+        val current = requireActive()
+        val peer = requiredPeer(peerId)
+        withInteractivePeer(peerId) {
+            routes.task(current.sync, current.link, peer.address,
+                { active === current && isPaired(peerId) }, block)
+        }
+    }
+
+    suspend fun projects(peerId: String) = withContext(Dispatchers.IO) {
+        val current = requireActive()
+        val available = try { taskRequest(peerId) { it.directory() } }
+        catch (e: DeviceHistorySyncException) {
+            if (active === current && e.error == DeviceHistorySyncError.NOT_SHARED)
+                taskJournal.retain(peerId, emptyList())
+            throw e
+        }
+        check(active === current && isPaired(peerId))
+        taskJournal.retain(peerId, available)
+        available
+    }
+
+    fun projectTasks(peerId: String, project: com.floe.android.core.devicelink.DeviceProject): ProjectTaskGateway {
+        val bound = active
+        return ProjectTaskGateway(peerId, project, taskJournal,
+            { active === bound && isPaired(peerId) }, { operation -> taskRequest(peerId, operation) })
+    }
+
     fun setPublicRelay(enabled: Boolean) = run {
         val previous = requirePreferences()
         stop()
@@ -441,6 +484,8 @@ internal class DeviceHistorySyncHost(
         closeRemoteClient(peerId)
         val previous = requirePreferences()
         replacePeers(previous, previous.peers.filterNot { it.id == peerId })
+        taskJournal.retain(peerId, emptyList())
+        active?.let { routes.start(scope, it.link, it.sync) }
         workspaces.forget(peerId)
         if (mutable.value.viewedPeer == peerId) {
             mutable.update {
@@ -886,7 +931,9 @@ internal class DeviceHistorySyncHost(
     }
 
     private suspend fun replacePeers(previous: DeviceHistoryPreferences, peers: List<DeviceHistoryPeer>) {
-        val next = previous.copy(peers = peers)
+        val next = previous.copy(peers = peers,
+            primary = previous.primary?.takeIf { id -> peers.any { it.id == id } },
+            backup = previous.backup?.takeIf { id -> peers.any { it.id == id } })
         // Unpaired or re-addressed peers must never reuse an older live session.
         val nextById = peers.associateBy { it.id }
         for (old in previous.peers) {
@@ -1131,6 +1178,7 @@ internal class DeviceHistorySyncHost(
     }
 
     private suspend fun stop() {
+        routes.stop()
         directPathJob?.cancel()
         directPathJob = null
         peerRecovery.stop()
@@ -1233,6 +1281,7 @@ internal class DeviceHistorySyncHost(
             sync.start(scope)
             val bound = Active(epoch, boundGeneration, link, sync, relay != FloeDeviceLinkRelay.DISABLED)
             active = bound
+            routes.start(scope, bound.link, sync)
             show(DeviceHistoryStatus.READY)
             readAddress(bound)
             if (active === bound) startPeerPathRecovery(bound)

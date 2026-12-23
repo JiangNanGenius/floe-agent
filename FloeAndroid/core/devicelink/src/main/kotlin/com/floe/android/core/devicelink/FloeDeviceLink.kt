@@ -119,6 +119,7 @@ class FloeDeviceLink private constructor(
      * Dual-stack binds keep the requested address family's port even when Iroh
      * lists an ephemeral socket of the other family first.
      */
+    val approvedRelayUrls: Set<String> get() = relayUrls.toSet()
     val listeningPort: Int?
         get() = DeviceLinkAddressRecovery.listeningPort(boundSockets, bindAddress)
 

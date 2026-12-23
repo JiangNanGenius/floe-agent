@@ -268,10 +268,11 @@ internal fun RemoteTaskDetailSheet(
     taskId: UUID,
     title: String,
     onDismiss: () -> Unit,
+    gateway: com.floe.android.host.devicesync.DeviceRemoteTaskGateway = host,
 ) {
     val scope = rememberCoroutineScope()
-    val controller = remember(host, peer.id, taskId) {
-        DeviceRemoteTaskDetailController(host, peer.id, taskId, scope)
+    val controller = remember(gateway, peer.id, taskId) {
+        DeviceRemoteTaskDetailController(gateway, peer.id, taskId, scope)
     }
     val detailState by controller.state.collectAsState()
     val hostState by host.state.collectAsState()
@@ -322,6 +323,14 @@ internal fun RemoteTaskDetailSheet(
     ) {
         when {
             detail != null -> RemoteDetailContent(
+                results = {
+                    if (gateway is com.floe.android.host.devicesync.ProjectTaskGateway &&
+                        !detail.isRunning && !detailState.connectionLost) {
+                        (detail.lastTerminal?.runID ?: detail.run?.runID)?.let { run ->
+                            DeviceTaskResults(host, peer.id, gateway, taskId, run)
+                        }
+                    }
+                },
                 detail = detail,
                 isStopping = detailState.isStopping,
                 actionInFlight = detailState.actionInFlight,
@@ -429,6 +438,7 @@ private fun RemoteTaskBadge(task: DeviceRemoteTaskSummary) {
 
 @Composable
 private fun RemoteDetailContent(
+    results: @Composable () -> Unit,
     detail: DeviceRemoteTaskDetail,
     isStopping: Boolean,
     actionInFlight: Boolean,
@@ -464,6 +474,7 @@ private fun RemoteDetailContent(
             }
         }
         RemoteStatusCard(detail, isStopping, actionInFlight)
+        results()
         detail.pendingApproval?.let { approval ->
             key(approval.id) {
                 RemoteApprovalCard(

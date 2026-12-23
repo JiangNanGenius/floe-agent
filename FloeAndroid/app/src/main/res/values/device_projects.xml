@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="device_v2_projects">Computer projects</string>
+    <string name="device_v2_access">Choose a computer, then a project it has authorized. Global remote control is separate.</string>
+    <string name="device_v2_empty">Allow this device to work on a project on the computer first.</string>
+    <string name="device_v2_legacy">Update the computer app to use project tasks. Existing remote controls are still available with permission.</string>
+    <string name="device_v2_error">Could not reach the computer. Check the connection and try again.</string>
+    <string name="device_v2_refresh">Refresh</string>
+    <string name="device_v2_loading">Checking access…</string>
+    <string name="device_v2_prompt">What should the computer do?</string>
+    <string name="device_v2_submit">Start task</string>
+    <string name="device_v2_recent">Tasks sent from here</string>
+    <string name="device_v2_task">Task %1$d</string>
+    <string name="device_v2_pending">Waiting for a receipt. No duplicate request will be sent.</string>
+    <string name="device_v2_unknown">The computer did not find the request. You can retry the original action.</string>
+    <string name="device_v2_retry">Retry original request</string>
+    <string name="device_v2_reject">The computer rejected this request.</string>
+    <string name="device_v2_refused">Unable to complete this action. Check permissions and available storage.</string>
+    <string name="device_v2_save">Save final reply…</string>
+    <string name="device_v2_savefile">Save file…</string>
+    <string name="device_v2_files">Get results</string>
+    <string name="device_v2_path">File path in this project</string>
+    <string name="device_v2_saved">Saved %1$d bytes</string>
+    <string name="device_v2_network">Device network</string>
+    <string name="device_v2_primary">Use as primary center</string>
+    <string name="device_v2_backup">Use as backup center</string>
+    <string name="device_v2_centernote">Centers see device names and connection addresses. If direct access fails, authorized centers can forward encrypted traffic. Each computer grants its own permissions.</string>
+    <string name="device_v2_members">Discovered devices</string>
+    <string name="device_v2_relay">Public relays are operated by third parties. They can see connection metadata and may limit traffic or be unavailable. You can choose a compatible relay.</string>
+    <string name="device_v2_online">Center connected</string>
+    <string name="device_v2_waiting">Waiting for center</string>
+    <string name="device_v2_working">Processing…</string>
+</resources>

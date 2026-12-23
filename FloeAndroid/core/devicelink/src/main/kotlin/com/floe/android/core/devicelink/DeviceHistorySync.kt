@@ -76,6 +76,8 @@ data class DeviceHistoryCatalog(
      * remote-control operation to a legacy peer.
      */
     val remoteControl: DeviceRemotePeerCapability = DeviceRemotePeerCapability.LEGACY,
+    val taskVersion: Int? = null,
+    val networkVersion: Int? = null,
 )
 
 /** Tri-state `remoteControl` capability negotiated from the v1 `offers` reply. */
@@ -412,6 +414,8 @@ class DeviceHistorySync(
             offers = validatedOffers(reply.offers),
             historyPages = reply.historyPages == true,
             attachmentTransfer = validatedAttachmentTransfer(reply.attachmentTransfer),
+            taskVersion = reply.taskVersion,
+            networkVersion = reply.networkVersion,
             remoteControl = when (reply.remoteControl) {
                 true -> DeviceRemotePeerCapability.ENABLED
                 false -> DeviceRemotePeerCapability.DISABLED
@@ -476,6 +480,35 @@ class DeviceHistorySync(
             throw DeviceHistorySyncException(DeviceHistorySyncError.TOO_LARGE)
         }
         return DeviceRemoteControlResponse.decode(bytes)
+    }
+
+    /** Negotiate on the actual authenticated connection. Never retry a submitted command. */
+    suspend fun <T> withDeviceSession(
+        peer: FloeDeviceLinkAddress,
+        network: Boolean,
+        authorized: () -> Boolean,
+        ephemeral: Boolean = false,
+        block: suspend (DeviceV2Session) -> T,
+    ): T = withConnection(peer, connectTimeoutMillis = 3_000, ephemeral = ephemeral) { connection ->
+        fun checkPeer() {
+            if (stopped || connection.peerEndpointId != peer.endpointId || !authorized()) {
+                throw DeviceHistorySyncException(DeviceHistorySyncError.NOT_SHARED)
+            }
+        }
+        checkPeer()
+        val capabilities = withRequestTimeout(4_000) { catalog(connection) }
+        val version = if (network) capabilities.networkVersion else capabilities.taskVersion
+        if (version != 2) throw DeviceHistorySyncException(DeviceHistorySyncError.UNSUPPORTED_VERSION)
+        val operation = if (network) Operation.DEVICE_NETWORK else Operation.DEVICE_TASK
+        checkPeer()
+        block(DeviceV2Session { payload ->
+            checkPeer()
+            val reply = withRequestTimeout(5_000) {
+                request(SyncRequest(operation, remotePayload = payload), connection)
+            }
+            checkPeer()
+            reply.remotePayload ?: throw DeviceHistorySyncException(DeviceHistorySyncError.INVALID_RESPONSE)
+        }).also { checkPeer() }
     }
 
     /** Factory binding one peer address to authenticated remote-control sessions. */
@@ -746,10 +779,11 @@ class DeviceHistorySync(
     private suspend fun <T> withConnection(
         peer: FloeDeviceLinkAddress,
         connectTimeoutMillis: Long? = null,
+        ephemeral: Boolean = false,
         operation: suspend (FloeDeviceLinkConnection) -> T,
     ): T {
         if (stopped) throw DeviceHistorySyncException(DeviceHistorySyncError.DISCONNECTED)
-        val connection = withRequestTimeout(connectTimeoutMillis) { transport { connectBeforeTransfer(peer) } }
+        val connection = withRequestTimeout(connectTimeoutMillis) { transport { if (ephemeral) link.connect(peer) else connectBeforeTransfer(peer) } }
         try {
             if (stopped) throw DeviceHistorySyncException(DeviceHistorySyncError.DISCONNECTED)
             return operation(connection)
@@ -1030,6 +1064,10 @@ class DeviceHistorySync(
                 historyPages = historyPages,
                 attachmentTransfer = attachmentTransfer,
             ) to null
+        }
+        if (request.operation == Operation.DEVICE_TASK || request.operation == Operation.DEVICE_NETWORK) {
+            // Mobile is a client. Never advertise desktop execution or forwarder roles.
+            throw DeviceHistorySyncException(DeviceHistorySyncError.UNSUPPORTED_VERSION)
         }
         if (request.operation == Operation.REMOTE_CONTROL) {
             if (request.taskID != null || request.remotePayload == null) {
@@ -1334,6 +1372,8 @@ class DeviceHistorySync(
         ATTACHMENT_FILE("attachmentFile"),
         REMOTE_CONTROL("remoteControl"),
         PROJECT_DRAFT("projectDraft"),
+        DEVICE_TASK("deviceTask"),
+        DEVICE_NETWORK("deviceNetwork"),
         ;
 
         val isWorkspace: Boolean get() = when (this) {
@@ -1390,6 +1430,8 @@ class DeviceHistorySync(
         val hasMore: Boolean? = null,
         /** `true` = granted, `false` = supported but not granted, null = legacy. */
         val remoteControl: Boolean? = null,
+        val taskVersion: Int? = null,
+        val networkVersion: Int? = null,
         val remotePayload: ByteArray? = null,
     )
 
@@ -1516,6 +1558,8 @@ class DeviceHistorySync(
                 // Unlike attachmentTransfer, an explicit `false` is meaningful:
                 // the peer supports remote control but has not granted this device.
                 .putOptional("remoteControl", reply.remoteControl)
+                .putOptional("taskVersion", reply.taskVersion)
+                .putOptional("networkVersion", reply.networkVersion)
                 .putOptional("remotePayload", reply.remotePayload?.let { Base64.getEncoder().encodeToString(it) })
                 .toString()
                 .encodeToByteArray()
@@ -1697,6 +1741,8 @@ class DeviceHistorySync(
                 through = through,
                 hasMore = optionalBoolean("hasMore"),
                 remoteControl = optionalBoolean("remoteControl"),
+                taskVersion = json.opt("taskVersion") as? Int,
+                networkVersion = json.opt("networkVersion") as? Int,
                 remotePayload = decodeOptionalBase64(json, "remotePayload") {
                     DeviceHistorySyncException(DeviceHistorySyncError.INVALID_RESPONSE)
                 },

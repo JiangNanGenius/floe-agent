@@ -38,6 +38,8 @@ internal data class DeviceHistoryPreferences(
     val customRelay: String? = null,
     val port: Int? = null,
     val peers: List<DeviceHistoryPeer> = emptyList(),
+    val primary: String? = null,
+    val backup: String? = null,
 ) {
     fun shares(): Map<String, Set<UUID>> = peers.associate { it.id to it.sharedConversations }
 
@@ -167,6 +169,8 @@ internal class DeviceHistoryPreferenceStore(context: Context) {
             customRelay = relay,
             port = if (value.has("port")) value.getInt("port").also { require(it in 1..65535) } else null,
             peers = peers,
+            primary = value.optString("primary").takeIf { id -> peers.any { it.id == id } },
+            backup = value.optString("backup").takeIf { id -> id != value.optString("primary") && peers.any { it.id == id } },
         )
     }
 
@@ -197,6 +201,7 @@ internal class DeviceHistoryPreferenceStore(context: Context) {
             .put("publicRelay", value.publicRelay)
             .put("customRelay", value.customRelay)
             .put("port", value.port)
+            .put("primary", value.primary).put("backup", value.backup)
             .put("peers", JSONArray(peers))
             .toString().encodeToByteArray()
         require(bytes.size <= MAX_SETTINGS_BYTES)

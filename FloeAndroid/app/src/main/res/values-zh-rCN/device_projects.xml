@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="device_v2_projects">电脑项目</string>
+    <string name="device_v2_access">先选电脑，再选这台电脑授权的项目。全局远控需单独开启。</string>
+    <string name="device_v2_empty">请先在电脑上授权这台设备操作项目。</string>
+    <string name="device_v2_legacy">请更新电脑端以使用项目任务。已授权的原有远控仍可使用。</string>
+    <string name="device_v2_error">暂时无法连接电脑，请检查连接后重试。</string>
+    <string name="device_v2_refresh">刷新</string>
+    <string name="device_v2_loading">正在核对授权…</string>
+    <string name="device_v2_prompt">让这台电脑做什么？</string>
+    <string name="device_v2_submit">开始任务</string>
+    <string name="device_v2_recent">从此设备发起的任务</string>
+    <string name="device_v2_task">任务 %1$d</string>
+    <string name="device_v2_pending">等待电脑回执，暂不重复提交。</string>
+    <string name="device_v2_unknown">电脑未找到这次请求，可以重试原操作。</string>
+    <string name="device_v2_retry">重试原请求</string>
+    <string name="device_v2_reject">电脑已拒绝本次请求。</string>
+    <string name="device_v2_refused">操作未完成，请检查授权和可用空间。</string>
+    <string name="device_v2_save">保存最终回复…</string>
+    <string name="device_v2_savefile">保存文件…</string>
+    <string name="device_v2_files">取回结果</string>
+    <string name="device_v2_path">项目内的相对文件路径</string>
+    <string name="device_v2_saved">已保存 %1$d 字节</string>
+    <string name="device_v2_network">设备网络</string>
+    <string name="device_v2_primary">设为主中心</string>
+    <string name="device_v2_backup">设为备用中心</string>
+    <string name="device_v2_centernote">中心会看到设备名称和连接地址。直连失败时，获准的中心可转发加密流量。每台电脑独立授权。</string>
+    <string name="device_v2_members">发现的设备</string>
+    <string name="device_v2_relay">公共中继由第三方运营，可见连接元数据，可能限流或不可用。也可选用兼容的自建中继。</string>
+    <string name="device_v2_online">中心已连接</string>
+    <string name="device_v2_waiting">等待中心连接</string>
+    <string name="device_v2_working">处理中…</string>
+</resources>
