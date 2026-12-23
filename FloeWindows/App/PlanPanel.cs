@@ -8,42 +8,48 @@ internal sealed partial class Workbench
     private Border planPanel = new();
     private readonly HashSet<string> hiddenPlans = [];
     private bool startingPlan;
+    private bool hasPlanReceipt;
+
+    // Keep the action and its feedback together. A top-right toast covers the collapse button.
+    private void PlanIssue(string message)
+    {
+        if (planPanel.IsVisible && planPanel.Child is Border { Child: StackPanel card })
+        {
+            var note = Text(message, 12);
+            note.Foreground = PendingInk;
+            if (card.Tag is TextBlock previous) card.Children.Remove(previous);
+            card.Tag = note;
+            card.Children.Add(note);
+        }
+        else Notice(message, true);
+    }
 
     private void RefreshPlanPanel()
     {
         var panel = planPanel;
+        hasPlanReceipt = false;
         panel.Child = null;
         panel.IsVisible = false;
         if (selected is not { } task || TemporaryChatActive || closing || Exiting) return;
         var plan = db.ReviewFor(task);
-        if (plan == null || plan.Pending && mode != "plan") return;
+        // The receipt still prevents generic retry after the review card disappears.
+        hasPlanReceipt = plan != null;
+        if (plan is not { Pending: true } || mode != "plan") return;
         var card = new StackPanel { Spacing = 6 };
-        panel.Child = Box(card, Tint, 10, 10);
         panel.IsVisible = true;
         bool Current() => planPanel == panel && card.IsAttachedToVisualTree() && card.IsEffectivelyVisible &&
             !TemporaryChatActive && !OnPage && !closing && !Exiting && !updating && !preparing &&
             selected?.Id == task.Id && selected.Run == task.Run && project == plan.Root;
-        if (!plan.Pending)
-        {
-            if (plan.State == "running") { panel.IsVisible = false; return; }
-            card.Children.Add(Text(plan.State switch
-            {
-                "completed" => T("计划已执行", "Plan run completed"),
-                "cancelled" => T("计划已停止", "Plan run stopped"),
-                "interrupted" => T("执行已中断，请核对结果。", "Run interrupted. Check the result."),
-                _ => T("执行未完成，请核对结果。", "Run incomplete. Check the result.")
-            }, 13, true));
-            return;
-        }
-
         if (hiddenPlans.Contains(plan.Operation))
         {
+            panel.Child = card;
             card.Children.Add(Do(T("重新查看计划", "Review plan"), () =>
             {
                 if (Current()) { hiddenPlans.Remove(plan.Operation); RefreshPlanPanel(); }
             }));
             return;
         }
+        panel.Child = Box(card, Tint, 10, 10);
         var header = GridOf("*,Auto");
         string label = plan.State == "confirmed" ? T("已确认，尚未开始", "Confirmed, not started") :
             T("待确认的计划", "Review plan");
@@ -72,8 +78,8 @@ internal sealed partial class Workbench
             T("确认并执行", "Confirm and run"), async () =>
         {
             if (!Current() || mode != "plan" || app.Active != null || startingPlan || app.Pending != null) return;
-            if (prefs.Current() == null) { Notice(T("请先配置模型。", "Set up a model first."), true); return; }
-            if (!FlushDraft() || DraftUnavailable) { Notice(DraftFailure, true); return; }
+            if (prefs.Current() == null) { PlanIssue(T("请先配置模型。", "Set up a model first.")); return; }
+            if (!FlushDraft() || DraftUnavailable) { PlanIssue(DraftFailure); return; }
             startingPlan = true;
             try
             {
@@ -91,12 +97,13 @@ internal sealed partial class Workbench
                     selected = db.Threads().Find(t => t.Id == task.Id);
                     ReadHistory();
                     Refresh();
-                    Notice(receipt == "confirmed" ? T("尚未启动，请核对后重试。", "Not started. Review and retry.") :
-                        T("请核对计划和执行状态。", "Check the plan and run status."), true);
+                    if (planPanel.IsVisible && Store.PlanStamp(plan.Root) != plan.Stamp) return;
+                    PlanIssue(receipt == "confirmed" ? T("尚未启动，请核对后重试。", "Not started. Review and retry.") :
+                        T("请核对计划和执行状态。", "Check the plan and run status."));
                 }
                 catch (Microsoft.Data.Sqlite.SqliteException)
                 {
-                    Notice(T("状态未知，请重新打开会话核对。", "Status unknown. Reopen the conversation to check."), true);
+                    PlanIssue(T("状态未知，请重新打开会话核对。", "Status unknown. Reopen the conversation to check."));
                 }
             }
             finally { startingPlan = false; }

@@ -76,13 +76,38 @@ internal sealed partial class Workbench
             var fromA=By(planPanel,"确认并执行");
             var t=db.New("Review B",b,"plan") with { Run = Store.Uuid(), Outcome="running" };
             db.StartRun(t,new("user","Review B"),null);
-            db.SaveProposal(t.Id,"Only B",t.Run,Store.PlanStamp(b));
+            string longPlan=string.Join("\n",Enumerable.Range(1,90).Select(i=>$"{i}. Only B · 核对项目资料和执行范围"));
+            db.SaveProposal(t.Id,longPlan,t.Run,Store.PlanStamp(b));
+            db.Append(t.Id,new("assistant",string.Join("\n\n",Enumerable.Range(1,50).Select(i=>$"第 {i} 段回复"))));
             t=t with { Outcome="completed" };
             db.Put(t);
             Select(t,b);
             await Task.Delay(200);
             ClickStale(fromA);
-            Check(selected?.Id==t.Id && Current().Body=="Only B" && app.Active==null,"old A action cannot start B");
+            Check(selected?.Id==t.Id && Current().Body==longPlan && app.Active==null,"old A action cannot start B");
+            Width=740;
+            await Task.Delay(330);
+            double Y(Control c) => c.TranslatePoint(new Point(0,0),this)!.Value.Y;
+            var preview=planPanel.GetLogicalDescendants().OfType<ScrollViewer>().Single();
+            Check(Y(planPanel)>Y(title) && Y(planPanel)+planPanel.Bounds.Height<=Y(scroll)+1 &&
+                Y(scroll)+scroll.Bounds.Height<=Y(compose)+1 && preview.Bounds.Height<=127 &&
+                preview.ScrollBarMaximum.Y>0 && scroll.ScrollBarMaximum.Y>0,"bounded plan above history on narrow window");
+            preview.ScrollToEnd();
+            await Task.Delay(240);
+            double cardTop=Y(planPanel);
+            scroll.ScrollToHome();
+            await Task.Delay(200);
+            Check(preview.Offset.Y>0 && scroll.Offset.Y==0 && Math.Abs(Y(planPanel)-cardTop)<1,"plan scroll independent of reply");
+            capture("long-zh",this);
+            double priorHeight=scroll.Bounds.Height;
+            await PressDesktopButton(By(planPanel,"收起"));
+            await Task.Delay(200);
+            Check(scroll.Bounds.Height>priorHeight && Y(planPanel)<Y(scroll),"collapse returns space to transcript");
+            capture("collapsed-zh",this);
+            await PressDesktopButton(By(planPanel,"重新查看计划"));
+            await Task.Delay(180);
+            Check(Current().Body==longPlan && Y(planPanel)<Y(scroll),"reopen restores linked revision");
+            var beforeChange=By(planPanel,"确认并执行");
             var staleB=Current();
             void Refused(Action action,string test)
             {
@@ -94,9 +119,16 @@ internal sealed partial class Workbench
             try
             {
                 Directory.CreateDirectory(b);
+                ClickStale(beforeChange);
+                await Task.Delay(180);
+                Check(app.Active==null && Current().State=="pending" && !By(planPanel,"确认并执行").IsEnabled,
+                    "project replacement disables pending approval and blocks stale click");
+                capture("changed-zh",this);
                 Refused(()=>db.ConfirmProposal(t,staleB),"folder with same path but different identity cannot receive confirmation");
             }
             finally { Directory.Delete(b); Directory.Move(b+"-old",b); }
+            Width=1150;
+            RefreshPlanPanel();
             var accepted=db.ConfirmProposal(t,staleB);
             var lost=t with { Run=accepted.Operation, Mode="agent", Outcome="running" };
             Refused(()=>db.StartRun(lost,new("user","remote"),new("peer","p","grant",b,accepted.Stamp,true),plan:accepted),
@@ -137,10 +169,12 @@ internal sealed partial class Workbench
             "unknown receipt resolved by previous run after reopen without replay");
         if (stage=="confirm")
         {
-            Check(item.State=="pending" && !File.Exists(output),"reopen pending with no side effects");
+            Check(item.State=="pending" && !File.Exists(output) && planPanel.IsEffectivelyVisible &&
+                planPanel.TranslatePoint(new Point(),this)!.Value.Y<scroll.TranslatePoint(new Point(),this)!.Value.Y,
+                "process restart shows pending review above conversation without execution");
             await PressDesktopButton(By(projects,"Review B"));
             await Wait("check previous",()=>selected?.Id==previous.Id);
-            Check(!retry.IsVisible && !planPanel.GetLogicalDescendants().OfType<Button>().Any(),"interrupted run offers no blind retry");
+            Check(!retry.IsVisible && !planPanel.IsVisible && !planPanel.GetLogicalDescendants().OfType<Button>().Any(),"interrupted run offers no blind retry");
             capture("interrupted-zh",this);
             await PressDesktopButton(By(projects,"Create a plan for A"));
             await Wait("resume A",()=>selected?.Id==owner.Id);
@@ -182,7 +216,7 @@ internal sealed partial class Workbench
             return;
         }
         Check(stage=="reopen" && item.State=="completed" && item.Operation==owner.Run &&
-            db.RunAnswer(owner)=="executed" && !retry.IsVisible && File.ReadAllText(output)=="only once",
+            db.RunAnswer(owner)=="executed" && !planPanel.IsVisible && !retry.IsVisible && File.ReadAllText(output)=="only once",
             "completed receipt and result survive process restart");
         capture("completed-zh",this);
     }

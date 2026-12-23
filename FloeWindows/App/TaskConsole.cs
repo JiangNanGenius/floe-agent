@@ -321,7 +321,7 @@ internal sealed partial class Workbench
             mine && db.GoalFor(active)?.State != "working"))
             send.IsEnabled = false;
         send.Background = send.IsEnabled ? Blue : Brush.Parse("#677285");
-        retry.IsVisible = active == null && selected != null && !planPanel.IsVisible && selected.Mode != "goal" && mode != "goal" &&
+        retry.IsVisible = active == null && selected != null && !hasPlanReceipt && selected.Mode != "goal" && mode != "goal" &&
             (!origins.TryGetValue(selected.Id, out var origin) || origin.Run != selected.Run) && selected.Outcome != "interrupted";
         RefreshQueue();
     }

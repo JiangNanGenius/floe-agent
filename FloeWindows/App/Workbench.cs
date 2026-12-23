@@ -262,7 +262,11 @@ internal sealed partial class Workbench : Window
             body.Margin = new(inset,0,inset,12);
         };
         Place(column, body, 0, 1);
-        taskContext = Place(body, Text("", 13));
+        var beforeHistory = Place(body, new StackPanel());
+        taskContext = Text("", 13);
+        beforeHistory.Children.Add(taskContext);
+        planPanel = new Border { IsVisible = false, Margin = new(0, 8, 0, 0) };
+        beforeHistory.Children.Add(planPanel);
         taskContext.Margin = new(0, 12, 0, 0);
         taskContext.Foreground = Muted;
         transcript = new StackPanel { Spacing = 17, Margin = new(0, 20) };
@@ -279,8 +283,6 @@ internal sealed partial class Workbench : Window
         }, 0, 2);
         review = Place(body, new Border { Background = Tint, CornerRadius = new(10), Margin = new(0, 4) }, 0, 3);
         var bottom = new StackPanel { Spacing = 5 };
-        planPanel = new Border { IsVisible = false };
-        bottom.Children.Add(planPanel);
         goalPanel = new Border { IsVisible = false };
         bottom.Children.Add(goalPanel);
         status = Text("", 12); status.Foreground = Muted;
