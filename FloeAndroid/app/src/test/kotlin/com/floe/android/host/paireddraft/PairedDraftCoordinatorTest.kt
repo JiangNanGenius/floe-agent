@@ -326,6 +326,88 @@ class PairedDraftCoordinatorTest {
     }
 
     @Test
+    fun pendingDraftSurvivesReopenWithoutReceiptAccessAndRequiresLiveConfirmation() = runBlocking {
+        val mac = FakeMacDraftHost(local)
+        val gateway = FakeGateway(mac, macA)
+        val dir = java.nio.file.Files.createTempDirectory("quote-confirmation-").toFile()
+        try {
+            val first = coordinator(gateway, FilePairedDraftStore(dir), macA)
+            first.open()
+            val pending = first.submitContinuation("notes/job.md", notes, "Quote", requireConfirmation = true)
+            assertFalse(pending.canSave)
+            assertTrue(pending.draftSha256 != null)
+            val reopened = coordinator(gateway, FilePairedDraftStore(dir), macA)
+            reopened.open()
+            assertFailure(PairedDraftFailure.ProjectConfirmationRequired::class) { reopened.receipt(pending.id) }
+            assertFalse(mac.receivedActions.contains("followup.receipt"))
+            val confirmed = reopened.confirmTask(pending.id)
+            assertTrue(confirmed.canSave)
+            val receipt = reopened.receipt(pending.id)
+            var writes = 0
+            suspend fun write(value: PairedDraftReceipt) = reopened.saveReceiptToProject(value, { true }) {
+                _, _, _, _, _ -> writes++; "saved.md"
+            }
+            assertFailure(PairedDraftFailure.ProjectConfirmationRequired::class) {
+                write(receipt.copy(confirmedAtMillis = null, requiresConfirmation = true))
+            }
+            assertFailure(PairedDraftFailure.Invalid::class) { write(receipt.copy(confirmedAtMillis = 1)) }
+            mac.granted = false
+            assertFailure(PairedDraftFailure.Denied::class) { write(receipt) }
+            mac.granted = true
+            reopened.cancelTask(pending.id)
+            assertFailure(PairedDraftFailure.ProjectConfirmationRequired::class) { write(receipt) }
+            assertEquals(0, writes)
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test
+    fun lateReceiptCannotWriteAfterLosingLocalOwnership() = runBlocking {
+        var authorized = true
+        var invalidate = false
+        val mac = FakeMacDraftHost(local)
+        val gateway = FakeGateway(mac, macA) { if (invalidate) authorized = false }
+        val coordinator = coordinator(gateway, InMemoryStore(), macA)
+        coordinator.open()
+        val task = coordinator.submitContinuation("notes/job.md", notes, "Quote")
+        val receipt = coordinator.receipt(task.id)
+        invalidate = true
+        var writes = 0
+        assertFailure(PairedDraftFailure.Disconnected::class) {
+            coordinator.saveReceiptToProject(receipt, { authorized }) { _, _, _, _, _ ->
+                writes++
+                "unexpected.md"
+            }
+        }
+        assertEquals(0, writes)
+    }
+
+    @Test
+    fun controllerDoesNotFetchPendingReceiptOrAnnounceRevocationOnEnable() = runBlocking {
+        val mac = FakeMacDraftHost(local)
+        val gateway = FakeGateway(mac, macA)
+        val store = InMemoryStore()
+        val coordinator = coordinator(gateway, store, macA)
+        coordinator.open()
+        val pending = coordinator.submitContinuation("notes/job.md", notes, "Quote", requireConfirmation = true)
+        val controller = PairedDraftController(
+            gateway, store, PairedDraftRoute(project, local, macA), "Quote", this,
+        )
+        controller.refresh()
+        var writes = 0
+        controller.saveDraft(pending.id, { true }) { _, _, _, _, _ -> writes++; "unexpected.md" }
+        assertEquals(0, writes)
+        assertFalse(mac.receivedActions.contains("followup.receipt"))
+        controller.setAutoEnabled(true)
+        assertTrue(controller.state.value.autoEnabled)
+        assertNull(controller.state.value.notice)
+        assertTrue(controller.loadSources { listOf("first.md") })
+        assertTrue(controller.loadSources { listOf("notes/new.md") })
+        assertEquals(listOf("notes/new.md"), controller.state.value.sources)
+        assertFalse(controller.loadSources { null })
+        assertNull(controller.state.value.sources)
+    }
+
+    @Test
     fun lostSupportReplyAllowsRetryAndRestoresPollingAfterGrant() = runBlocking {
         val mac = FakeMacDraftHost(local).apply { online = false }
         val gateway = FakeGateway(mac, macA)
@@ -360,7 +442,9 @@ class PairedDraftCoordinatorTest {
             awaitAvailability(PairedDraftAvailability.READY)
             mac.granted = false
             awaitAvailability(PairedDraftAvailability.REQUIRES_HOST_AUTHORIZATION)
-            controller.sendNote("notes/job.md") { _, _, _ -> error("must not read after revocation") }
+            var read = false
+            controller.sendNote("notes/job.md") { _, _, _ -> read = true; notes }
+            assertFalse(read)
             assertNull(controller.state.value.sources)
             assertTrue(controller.state.value.tasks.isEmpty())
             assertTrue(mac.receivedActions.all { it == "support" || it == "followup.query" })

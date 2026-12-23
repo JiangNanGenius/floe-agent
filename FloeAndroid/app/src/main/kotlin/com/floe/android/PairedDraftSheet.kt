@@ -266,13 +266,6 @@ private fun PairedDraftPeerWorkspace(
     var confirmAuto by remember(controller) { mutableStateOf(false) }
     var confirmRevoke by remember(controller) { mutableStateOf<PairedDraftAuthorization?>(null) }
 
-    // Derive safe watch-folder candidates from the project's real Markdown files.
-    LaunchedEffect(controller, uiState.autoEnabled) {
-        if (uiState.autoEnabled && uiState.sources == null) {
-            controller.loadSources { path -> followUpHost.pairedSources(path) }
-        }
-    }
-
     Box(Modifier.fillMaxSize()) {
         when (uiState.availability) {
             PairedDraftAvailability.LOADING -> PairedDraftLoading(stringResource(R.string.paired_draft_connecting, peer.name))
@@ -601,10 +594,11 @@ private fun PairedDraftReadyContent(
                     FloeActionRow(
                         label = stringResource(R.string.paired_draft_authorize_auto),
                         onClick = {
-                            if (uiState.sources == null) {
-                                scope.launch { controller.loadSources { path -> app.followUp.pairedSources(path) } }
+                            scope.launch {
+                                if (controller.loadSources { path -> app.followUp.pairedSources(path) }) {
+                                    onRequestAuthorizeAuto()
+                                }
                             }
-                            onRequestAuthorizeAuto()
                         },
                         enabled = canInteract,
                         modifier = Modifier.testTag("pairedDraft.authorizeAuto"),
@@ -667,7 +661,7 @@ private fun SectionScope.PairedDraftTaskRows(
             modifier = Modifier.testTag("pairedDraft.cancel.${task.id}"),
         )
     }
-    if (task.draftSha256 != null && (!task.source.isProactive || autoEnabled)) {
+    if (task.canSave && (!task.source.isProactive || autoEnabled)) {
         FloeActionRow(
             label = stringResource(R.string.paired_draft_save_task),
             onClick = onSave,
@@ -738,7 +732,7 @@ private fun PairedDraftAutoAuthorizeDialog(
         }
         result.toList()
     }
-    val intervals = listOf(5L to 300L, 15L to 900L, 1L to 3_600L, 1L to 86_400L)
+    val intervals = listOf(5L to 300L, 15L to 900L, 1L to 3_600L, 24L to 86_400L)
     val expiries = listOf(7L, 30L, 90L)
     var folder by remember { mutableStateOf(".") }
     var intervalSeconds by remember { mutableStateOf(900L) }

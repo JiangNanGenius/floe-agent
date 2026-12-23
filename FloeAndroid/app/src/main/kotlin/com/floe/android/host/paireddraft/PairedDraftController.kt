@@ -220,25 +220,23 @@ internal class PairedDraftController(
         updatePolling()
     }
 
-    suspend fun loadSources(readSources: suspend (String) -> List<String>?) {
+    suspend fun loadSources(readSources: suspend (String) -> List<String>?): Boolean {
         val token = sessionToken
-        try {
-            val paths = readSources(route.projectId)
-            if (token != sessionToken) return
-            if (paths == null) {
-                mutable.update { it.copy(notice = PairedDraftNotice.Failed(PairedDraftFailure.SourceChanged)) }
-            } else {
-                mutable.update {
-                    it.copy(sources = paths.filter(PairedDraftWire::isMarkdownPath).distinct().sorted())
-                }
-            }
+        if (mutable.value.availability != PairedDraftAvailability.READY) return false
+        val paths = try {
+            readSources(route.projectId)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            if (token == sessionToken) {
-                mutable.update { it.copy(notice = PairedDraftNotice.Failed(PairedDraftFailure.SourceChanged)) }
-            }
+            null
         }
+        if (token != sessionToken || mutable.value.availability != PairedDraftAvailability.READY) return false
+        if (paths == null) {
+            mutable.update { it.copy(sources = null, notice = PairedDraftNotice.Failed(PairedDraftFailure.SourceChanged)) }
+            return false
+        }
+        mutable.update { it.copy(sources = paths.filter(PairedDraftWire::isMarkdownPath).distinct().sorted()) }
+        return true
     }
 
     suspend fun sendNote(sourcePath: String, readNote: suspend (project: String, path: String, authorized: () -> Boolean) -> ByteArray?) {
@@ -296,11 +294,18 @@ internal class PairedDraftController(
         save: suspend (project: String, id: String, digest: String, body: ByteArray, authorized: () -> Boolean) -> String?,
     ) {
         runMutation { token ->
+            val task = mutable.value.tasks.singleOrNull { it.id == taskId && it.canSave }
+                ?: throw PairedDraftFailure.ProjectConfirmationRequired
             val receipt = coordinator.receipt(taskId)
             if (token != sessionToken) return@runMutation
             val name = coordinator.saveReceiptToProject(
                 receipt = receipt,
-                authorized = { token == sessionToken && authorized() },
+                authorized = {
+                    val current = mutable.value
+                    token == sessionToken && current.availability == PairedDraftAvailability.READY &&
+                        current.tasks.any { it.id == task.id && it.matchesConfirmedReceipt(receipt) } &&
+                        (!task.source.isProactive || current.autoEnabled) && authorized()
+                },
                 save = save,
             )
             if (token == sessionToken) mutable.update { it.copy(notice = PairedDraftNotice.Saved(name)) }
@@ -314,8 +319,11 @@ internal class PairedDraftController(
                 mutable.update {
                     it.copy(
                         autoEnabled = enabled,
-                        notice = if (pending.isEmpty()) PairedDraftNotice.RevocationSettled
-                            else PairedDraftNotice.RevocationPending,
+                        notice = when {
+                            enabled -> null
+                            pending.isEmpty() -> PairedDraftNotice.RevocationSettled
+                            else -> PairedDraftNotice.RevocationPending
+                        },
                     )
                 }
             }
@@ -355,7 +363,7 @@ internal class PairedDraftController(
 
     private suspend fun runMutation(block: suspend (Long) -> Unit) {
         if (!isReadyPairing()) return clearAccess(PairedDraftAvailability.UNPAIRED)
-        if (mutable.value.busy || mutable.value.availability in TERMINAL_AVAILABILITY) return
+        if (mutable.value.busy || mutable.value.availability != PairedDraftAvailability.READY) return
         val token = sessionToken
         mutable.update { it.copy(busy = true, notice = null) }
         try {

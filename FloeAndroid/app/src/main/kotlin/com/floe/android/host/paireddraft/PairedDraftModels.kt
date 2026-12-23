@@ -56,6 +56,15 @@ internal data class PairedDraftTask(
     val draftSha256: String? = null,
 ) {
     val requiresConfirmation: Boolean get() = state == PairedDraftTaskState.PENDING_CONFIRMATION
+    val canSave: Boolean get() = state == PairedDraftTaskState.COMPLETED &&
+        confirmedAtMillis != null && cancelledAtMillis == null && draftSha256 != null
+
+    fun matchesConfirmedReceipt(receipt: PairedDraftReceipt): Boolean =
+        canSave && !receipt.requiresConfirmation && confirmedAtMillis == receipt.confirmedAtMillis &&
+            id == receipt.taskId && ownerClientId == receipt.ownerClientId &&
+            projectId == receipt.projectId && workspaceId == receipt.workspaceId &&
+            source == receipt.source && sourcePath == receipt.sourcePath &&
+            sourceSha256 == receipt.sourceSha256 && draftSha256 == receipt.draftSha256
 }
 
 internal data class PairedDraftLineItem(

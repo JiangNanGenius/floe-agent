@@ -166,8 +166,19 @@ internal class PairedDraftCoordinator(
 
     suspend fun cancelTask(taskId: String): PairedDraftTask = transport.cancelFollowUpTask(taskId)
 
+    // Old peers expose a preview digest before confirmation. Never treat that
+    // digest as authority to fetch or publish a receipt.
+    private suspend fun confirmedTask(taskId: String): PairedDraftTask {
+        val task = transport.queryFollowUpTasks(taskId = taskId).singleOrNull { it.id == taskId }
+            ?: throw PairedDraftFailure.Invalid
+        if (!task.canSave) throw PairedDraftFailure.ProjectConfirmationRequired
+        return task
+    }
+
     suspend fun receipt(taskId: String): PairedDraftReceipt {
+        val task = confirmedTask(taskId)
         val receipt = transport.fetchFollowUpReceipt(taskId)
+        if (!task.matchesConfirmedReceipt(receipt)) throw PairedDraftFailure.Invalid
         if (receipt.taskId != taskId || receipt.projectId != route.projectId ||
             receipt.workspaceId != route.projectId || receipt.ownerClientId != expectedOwnerId
         ) throw PairedDraftFailure.Invalid
@@ -205,7 +216,16 @@ internal class PairedDraftCoordinator(
             PairedDraftWire.sha256Hex(body) != receipt.draftSha256
         ) throw PairedDraftFailure.Invalid
         if (!authorized() || !transport.hasPairing()) throw PairedDraftFailure.Disconnected
-        return save(route.projectId, receipt.taskId, receipt.draftSha256, body, authorized)
+        if (receipt.requiresConfirmation || receipt.confirmedAtMillis == null) {
+            throw PairedDraftFailure.ProjectConfirmationRequired
+        }
+        // Refresh the peer decision after any suspended read. The project host
+        // additionally rechecks local ownership at each write boundary.
+        if (!confirmedTask(receipt.taskId).matchesConfirmedReceipt(receipt)) throw PairedDraftFailure.Invalid
+        if (!authorized() || !transport.hasPairing()) throw PairedDraftFailure.Disconnected
+        return save(route.projectId, receipt.taskId, receipt.draftSha256, body) {
+            authorized() && transport.hasPairing()
+        }
             ?: throw PairedDraftFailure.SourceChanged
     }
 
