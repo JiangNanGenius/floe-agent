@@ -188,7 +188,7 @@ def cancel_private(db, t, operation):
 
 def resume(store, db, t, grant, args, instruction):
     # A project-free thread cannot become a project-scoped CLI continuation.
-    check(not modes.is_ordinary(t), "notShared")
+    check(not modes.is_ordinary(t) and not t.get("goalLocal"), "notShared")
     if t["phase"] in ACTIVE:
         return dict(viewOnly=True, phase=t["phase"], detail=detail(t), nextCursor="c" + str(t["version"]))
     check(t["phase"] == "interrupted" and not t.get("stop"), "conflict")

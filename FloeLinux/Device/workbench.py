@@ -7,6 +7,7 @@ from pathlib import Path
 
 from continuation import access_task, cancel_private, replay, tables
 import conversation_mode as modes
+import goal
 import models
 import library
 from store import Reject, check, decode, encode, now, text, uid
@@ -206,6 +207,7 @@ def guide(store, req):
     """Native composer only. Bind input to the original task and grant even on retry."""
     with store.tx() as db:
         t = get_task(store, db, req["task"])
+        check(not t.get("goal"), "conflict")
         modes.require_project(t, req["projectID"])
         if modes.is_ordinary(t):
             check(req.get("files", []) == [], "notShared")
@@ -310,6 +312,7 @@ def state(store, db, native=False, target=None, project=None, desktop=False):
     if desktop:
         result["ordinaryTasks"] = True
         result["planExecution"] = True
+        result["goalExecution"] = True
         result["bulkArchive"] = True
         result["taskModes"] = list(modes.MODES)
         result["modelBinding"] = cfg["binding"]
@@ -344,6 +347,7 @@ def state(store, db, native=False, target=None, project=None, desktop=False):
         web_filter = "" if desktop or native else (
             "AND coalesce(json_extract(CAST(body AS TEXT), '$.taskMode'), 'agent')='agent' "
             "AND json_type(CAST(body AS TEXT), '$.sourcePlan') IS NULL "
+            "AND json_type(CAST(body AS TEXT), '$.goalLocal') IS NULL "
         )
         for row in db.execute(
             "SELECT tasks.body FROM tasks LEFT JOIN grants USING(peer,project,grantID) "
@@ -364,7 +368,7 @@ def state(store, db, native=False, target=None, project=None, desktop=False):
                             run=t["run"],
                             project=modes.project_id(t),
                             projectID=modes.project_id(t),
-                            title=view(t, True)["title"],
+                            title=view(t, True)["title"] or t.get("threadTitle", ""),
                             card=t["card"],
                         )
                 if desktop and t.get("nextTask"):
@@ -379,6 +383,9 @@ def state(store, db, native=False, target=None, project=None, desktop=False):
                     brief["needsReview"] = t["phase"] in ("blocked", "failed", "interrupted") or bool(
                         t.get("uncertain") or (not brief["canStop"] and (t.get("backlog") or t.get("queue")))
                     )
+                    brief["goalState"] = goal.state(t)
+                    if brief["goalState"]:
+                        brief["needsReview"] = brief["goalState"] in goal.NEEDS_REVIEW
                     if t["phase"] == "waiting":
                         brief["pending"] = "question" if "pendingQuestion" in t["card"] else "approval"
                     if t["phase"] == "cancelling":
@@ -388,7 +395,8 @@ def state(store, db, native=False, target=None, project=None, desktop=False):
 
 
 def web_visible(task):
-    return "sourcePlan" not in task and not modes.is_ordinary(task) and modes.mode(task) == "agent"
+    return ("sourcePlan" not in task and "goalLocal" not in task
+            and not modes.is_ordinary(task) and modes.mode(task) == "agent")
 
 
 def create(

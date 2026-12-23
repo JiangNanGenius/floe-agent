@@ -91,6 +91,7 @@ class Files:
                 current() and not w.temp and not w.busy and w.edit and task
                 and generation == w.generation and self.owner == (pid, task) == (w.project, w.task)
                 and w.input.get_editable() and w.snapshot and not w.snapshot.get("archived")
+                and not w.snapshot.get("goal")
             )
 
         if not allowed() or snapshot["view"]["truncated"] or not value.strip():
@@ -465,6 +466,9 @@ class Library:
         from store import uid
 
         w = self.w
+        if task.get("goalState"):
+            w.goals.stop_from_row(task)
+            return
         path = "/api/tasks/" + task["id"] + "/stop"
         w.async_call(lambda: w.api(path, dict(operationID=uid())), lambda _: w.refresh())
 

@@ -19,6 +19,7 @@ import desktop_preferences as prefs
 import reading_panel
 import message_menu
 import plan_execution
+import goal_panel
 import task_selection
 from store import Reject, Store, uid
 from workbench import LOCAL, draft
@@ -412,11 +413,12 @@ class Window:
         self.answer = label("", "answer", True, selectable=True)
         self.plan_title = label(tr("Proposed plan", "建议计划"), "section")
         self.plan = label("", "answer", True, selectable=True)
+        self.goals = goal_panel.Goals(self, sys.modules[__name__])
         self.plan_actions = plan_execution.PlanActions(self, sys.modules[__name__])
         self.phase = label("", "small")
         self.prompt_row = message_menu.regular(self, sys.modules[__name__], self.prompt, "prompt")
         self.answer_row = message_menu.regular(self, sys.modules[__name__], self.answer, "answer")
-        for w in (self.prompt_row, self.plan_title, self.plan, self.plan_actions.row, self.answer_row, self.phase):
+        for w in (self.prompt_row, self.plan_title, self.plan, self.plan_actions.row, self.answer_row, self.phase, self.goals.review):
             thread.append(w)
         self.actions = box(spacing=8)
         thread.append(self.actions)
@@ -431,6 +433,7 @@ class Window:
         self.setup.set_margin_bottom(12)
         self.setup.set_visible(False)
         self.body.append(self.setup)
+        self.body.append(self.goals.card)
         self.composer = box(True, 5)
         self.composer.add_css_class("compose")
         self.chips = box(True, 2)
@@ -743,6 +746,8 @@ class Window:
                 and (self.project is not None or not self.files)
                 and not self.state.get("setup")
                 and self.current_task_mode() in self.task_modes()
+                and not (self.snapshot or {}).get("goal")
+                and (not self.goals.creating or self.goals.available())
                 and self.edit
                 and live
                 and not self.busy
@@ -1025,17 +1030,20 @@ class Window:
         if self.task or self.busy or not self.edit or not self.flush():
             return
         generation = self.generation
-        dialog,col = self.modal(tr("Mode","模式"),width=405,height=355)
+        offer = self.goals.available()
+        dialog,col = self.modal(tr("Mode","模式"),width=405,height=455 if offer else 355)
 
         def choose(mode):
-            if generation!=self.generation or self.task or not self.edit or self.busy or mode not in self.task_modes():
+            if (generation != self.generation or self.task or not self.edit or self.busy or not dialog.get_visible()
+                    or (not self.goals.available() if mode == "goal" else mode not in self.task_modes())):
                 dialog.close()
                 return
-            if mode!=self.task_mode:
+            self.goals.creating = mode == "goal"
+            if not self.goals.creating and mode != self.task_mode:
                 self.task_mode = mode
                 self.edit["operationID"] = uid()
                 self.flush()
-                self.render()
+            self.render()
             dialog.close()
 
         hints = {
@@ -1044,10 +1052,15 @@ class Window:
             "chat": tr("Answer questions. Read only.","回答问题，只读。"),
             "plan": tr("Investigate and propose steps without executing them.","只读调查并提出计划，不执行。"),
         }
-        for mode in self.task_modes():
-            col.append(button(self.mode_names[mode],lambda key=mode:choose(key),
-                              "object-select" if mode==self.task_mode else None,
-                              "selected" if mode==self.task_mode else None))
+        options = {k: self.mode_names[k] for k in self.task_modes()}
+        if offer:
+            options["goal"] = tr("Goal", "目标")
+            hints["goal"] = tr("Run a cycle and review the result against your criteria.", "执行一轮，按条件验收结果。")
+        active = "goal" if self.goals.creating else self.task_mode
+        for mode, title in options.items():
+            col.append(button(title, lambda key=mode: choose(key),
+                              "object-select" if mode == active else None,
+                              "selected" if mode == active else None))
             col.append(label(hints[mode],"small",True))
 
     def policy_details(self):
@@ -1304,7 +1317,8 @@ class Window:
                 continue
             if self.archived:
                 group = "archived"
-            grouped[group].append((t, name, labels[status]))
+            caption = goal_panel.state_name(tr, t.get("goalState")) if not t.get("pending") else ""
+            grouped[group].append((t, name, caption or labels[status]))
         for key, rows in grouped.items():
             if not rows:
                 continue
@@ -1364,6 +1378,8 @@ class Window:
         self.pages.set_visible_child_name("task")
         self.selection.reset()
         self.center = False
+        if task or self.task or project is None:
+            self.goals.creating = False
         self.project, self.task, self.snapshot = project, task, None
         self.reading_history = history
         if project:
@@ -1431,7 +1447,7 @@ class Window:
             if t
             else tr("New task", "新建任务")
         )
-        self.prompt_row.set_visible(bool(t))
+        self.prompt_row.set_visible(bool(t and t["prompt"]))
         self.answer_row.set_visible(bool(t and t["answer"]))
         self.prompt.set_text(t["prompt"] if t else "")
         self.answer.set_text(t["answer"] if t else "")
@@ -1440,6 +1456,7 @@ class Window:
         self.plan_title.set_visible(bool(plan))
         self.plan.set_visible(bool(plan))
         self.plan_actions.render(t)
+        self.goals.render(t)
         self.phase.set_text("")
         self.banner.set_text(
             self.state.get("notice", "")
@@ -1465,6 +1482,8 @@ class Window:
                 cancelled="已取消",
             )
             self.phase.set_text(names[status] if zh else status.capitalize())
+            if t.get("goal"):
+                self.phase.set_text(tr("Read-only check", "只读核查") if t["goal"].get("review") else "")
             if status == "waiting":
                 self.actions.append(
                     button(
@@ -1476,6 +1495,7 @@ class Window:
                         "primary",
                     )
                 )
+        self.phase.set_visible(bool(self.phase.get_text()))
         self.actions.set_visible(bool(t and t["status"] == "waiting"))
         project = next((p for p in (self.state or {}).get("projects", []) if p["id"] == self.project), None)
         caption = self.model_name or tr("Set up model", "配置模型")
@@ -1490,38 +1510,43 @@ class Window:
         self.assign.set_tooltip_text(project["folder"] if project else empty_scope)
         mode = self.current_task_mode()
         available = self.task_modes()
-        name = self.mode_names.get(mode,tr("Unavailable","不可用"))
+        goal = (t or {}).get("goal")
+        goal_mode = bool(goal or (self.goals.creating and not self.task))
+        name = tr("Goal", "目标") if goal_mode else self.mode_names.get(mode,tr("Unavailable","不可用"))
         self.mode_label.get_child().get_first_child().set_from_icon_name(
-            {"agent":"system-run-symbolic","chat":"mail-message-new-symbolic","plan":"view-list-symbolic"}.get(mode,"dialog-warning-symbolic")
+            "starred-symbolic" if goal_mode else {"agent":"system-run-symbolic","chat":"mail-message-new-symbolic","plan":"view-list-symbolic"}.get(mode,"dialog-warning-symbolic")
         )
         self.mode_label.get_child().get_last_child().set_text(name)
         self.mode_label.set_tooltip_text(tr("Mode","模式")+" · "+name)
         self.mode_label.update_property([gtk.AccessibleProperty.LABEL],[self.mode_label.get_tooltip_text()])
         self.mode_label.set_visible(bool(self.state and (not t or not t["canStop"] or mode!="agent")))
         self.mode_label.set_sensitive(bool(not self.busy and not self.task and self.edit and (len(available)>1 or mode not in available)))
-        if self.state and mode not in available:
+        if self.state and (mode not in available or (goal_mode and not self.goals.available())):
             self.banner.set_text(tr("This service doesn't support the selected mode.","此服务不支持所选模式。"))
         self.policy.set_visible(bool(self.state))
         self.policy.set_sensitive(not self.busy)
-        live = bool(t and t["canStop"])
+        live = bool(t and t["canStop"] and not goal)
         self.controls(project, live)
         self.halt.set_visible(live)
         self.halt.set_sensitive(live and not self.busy)
-        editable = not self.task or live or bool(t and t.get("follow"))
+        editable = not self.task or live or bool(t and t.get("follow")) or bool(goal)
         self.composer.set_visible(editable or bool(self.contents()))
-        self.input.set_editable(bool(self.edit and editable))
+        self.input.set_editable(bool(self.edit and editable and not (goal_mode and self.busy)))
         self.enlarge.set_visible(editable)
         self.enlarge.set_sensitive(bool(self.edit and not self.busy))
         guiding = self.mode == "guide"
         live_title = tr("Guide this run", "追加指引") if guiding else tr("Queue next turn", "排队发送下一轮")
         self.hint.set_text(
-            live_title
+            tr("Describe your goal", "描述你的目标") if self.goals.creating
+            else tr("Draft", "草稿") if goal
+            else live_title
             if live
             else tr("Continue the conversation", "继续对话")
             if t
             else tr("Describe a task for Floe", "描述你想让 Floe 完成的任务")
         )
-        caption = live_title if live else tr("Send", "发送")
+        self.send.set_visible(not goal)
+        caption = tr("Set goal", "设置目标") if self.goals.creating else live_title if live else tr("Send", "发送")
         self.send.get_child().get_first_child().set_from_icon_name(
             ("go-next-symbolic" if guiding else "list-add-symbolic") if live else "go-up-symbolic"
         )
@@ -1766,6 +1791,9 @@ class Window:
         self.enable()
         if self.busy or not self.send.get_sensitive() or not self.flush():
             return
+        if self.goals.creating:
+            self.goals.open("start")
+            return
         data = dict(operationID=self.edit["operationID"], text=self.contents(), projectID=self.project)
         if self.task:
             data["task"] = self.task
@@ -1795,6 +1823,9 @@ class Window:
             self.mutate(lambda: self.call(action="compose", mode="start", **data), data)
 
     def stop(self):
+        if (self.snapshot or {}).get("goal"):
+            self.goals.open("stop", self.goals.bound)
+            return
         if self.task and self.snapshot and self.snapshot["canStop"] and not self.busy:
             path = "/api/tasks/" + self.task + "/stop"
             data = dict(operationID=uid())

@@ -5,6 +5,7 @@ import os
 from continuation import replay, tables
 from files import DENY, parent, read_file
 import conversation_mode as modes
+import goal
 import models
 import library
 from store import Reject, check, digest, encode, now, text, uid
@@ -89,7 +90,7 @@ def binding(store, db, project):
 
 
 def history(db, t):
-    """Walk only verified, completed turns. No tools, approvals, or file payloads."""
+    """Walk verified turns, including prior bounded goal cycles. No tools, approvals, or file payloads."""
     thread = t.get("thread", t["id"])
     turns = []
     while t.get("previousTask") and len(turns) < 8:
@@ -98,7 +99,8 @@ def history(db, t):
             prior.get("workbench")
             and prior.get("localOnly")
             and modes.mode(prior) == modes.mode(t)
-            and prior["phase"] == "completed"
+            and prior.get("goalLocal") == t.get("goalLocal")
+            and goal.past_turn(prior)
             and prior["project"] == t["project"]
             and prior.get("nextTask") == t["id"]
             and prior.get("thread", prior["id"]) == thread,
@@ -157,10 +159,16 @@ def details(store, db, t):
         guidance=[dict(id=v["id"], text=v["text"][:256]) for v in t["queue"]],
         revision=t.get("order", 0),
     )
+    library.decorate(db, t, result)
+    result["goal"] = goal.describe(store, db, t, result)
     if len(encode(result)) > 975000:
         result["answer"] = t["output"][:35000]
         result["notice"] = "Partial response / 仅显示部分结果"
-    library.decorate(db, t, result)
+    if t.get("goalLocal"):
+        if not goal.matches(models.current(db), t):
+            result["modelChanged"] = True
+        result["follow"] = (not result["goal"] and not result.get("modelChanged") and not result["archived"]
+                            and not t.get("nextTask") and not t.get("backlog") and goal.past_turn(t))
     result.update(canExecutePlan=False, planRevision="", executionTask=None, sourcePlan=None)
     if result["taskMode"] == "plan" and t.get("plan"):
         result["planRevision"] = plan_revision(t, result["metadata"])
@@ -236,7 +244,9 @@ def execute_plan(store, db, t, req):
 
 def advance(db, t):
     """Transfer ownership exactly once in the same transaction as completion."""
-    if not t.get("workbench") or not t.get("backlog") or t.get("stop"):
+    if t.get("goal") or not t.get("workbench") or not t.get("backlog"):
+        return
+    if t.get("stop") and not (t.get("goalLocal") and goal.past_turn(t)):
         return
     if db.execute("SELECT count(*) FROM tasks WHERE phase='queued'").fetchone()[0] >= 32:
         return
@@ -268,6 +278,9 @@ def advance(db, t):
     )
     if modes.is_ordinary(t):
         child["ordinary"] = True
+    if t.get("goalLocal"):
+        child["goalLocal"] = True
+        child["goalModelRevision"] = t["goalModelRevision"]
     if "sourcePlan" in t:
         child["sourcePlan"] = t["sourcePlan"]
     t["nextTask"] = child["id"]
@@ -292,7 +305,8 @@ def follow(store, db, t, req):
         return child
     cfg = models.current(db)
     check(models.matches(cfg, t) and models.available(store, cfg), "conflict")
-    check(t["phase"] == "completed" and not t.get("nextTask") and not t.get("backlog"), "conflict")
+    check(not t.get("goalLocal") or goal.matches(cfg, t), "conflict")
+    check(goal.past_turn(t) and not t.get("nextTask") and not t.get("backlog"), "conflict")
     check(t["run"] == uid(req["run"]), "notShared")
     modes.require_project(t, req["projectID"])
     t["backlog"] = [dict(id=uid(), text=text(req["text"], 16384))]
@@ -382,6 +396,8 @@ def request(store, req):
     with store.tx() as db:
         if req["mode"] != "start":
             check("ordinary" not in req, "notShared")
+        if req["mode"] in ("goalStart", "goalControl"):
+            return details(store, db, goal.request(store, db, req))
         if req["mode"] == "bulkOrganize":
             return bulk_organize(store, db, req)
         if req["mode"] == "search":
@@ -428,6 +444,7 @@ def request(store, req):
             return details(store, db, execute_plan(store, db, t, req))
         if req["mode"] == "organize":
             return library.organize(db, t, req)
+        check(not t.get("goal") or req["mode"] == "read", "conflict")
         if req["mode"] == "follow":
             check(not library.decorate(db, t, dict(thread=t.get("thread", t["id"]),title=""))["archived"], "conflict")
             t = follow(store, db, t, req)

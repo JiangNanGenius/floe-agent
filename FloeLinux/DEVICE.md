@@ -373,3 +373,13 @@ Review the proposal in a local Plan conversation and choose Confirm and execute 
 允许文件访问的项目可从「更多」打开项目目录。在「空间 → 文件」或「任务文件」中预览文件后，可选「显示所在文件夹」。Floe 会复核授权及原文件，只把目录交给系统默认文件管理器。若系统没有目录处理程序，配置后可重试。
 
 For a project with file access, open More → Open in File Manager. After previewing a file in Space → Files or Task files, choose Show Containing Folder. Floe rechecks access and the file version before passing only the directory to the default file manager. If needed, configure a directory handler and try again.
+
+### 本机目标 / Local goals
+
+新建任务时选「目标」，填写目标和 1 至 8 条验收条件，确认后开始。只提交确认框中的目标和条件，原草稿与附件保留。项目任务沿用原有权限和审批，无项目时无法访问文件或运行命令。每轮执行后最多进行一次只读核查，结果单列。请核对实际结果，逐项勾选后才能确认达标。
+
+暂停后可编辑，继续会在原会话开始新一轮，不发送未发草稿。可以停止目标，移除目标会保留会话。未收到确认时先到任务中心查原任务。目标仅在支持此功能的本机桌面服务上提供，浏览器和远程设备无法操作。
+
+Select Goal in a new task. Enter an objective and 1–8 criteria, then confirm. Only the confirmed goal and criteria are submitted. Drafts and attachments stay in place. Existing project permissions and approvals apply. Without a project there is no file or command access. Each cycle can run one separate read-only check. Verify the result and tick each criterion before confirming completion.
+
+Pause to edit. Continue starts another cycle in the same conversation without sending the draft. You can stop a goal or remove it while keeping the conversation. If acknowledgement is missing, check Task center before retrying. Goals require a compatible local desktop service and are unavailable to browsers and remote devices.
