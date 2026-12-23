@@ -18,6 +18,11 @@
 | Linux | [移动端运行环境与 WSL](LINUX_GUIDE.zh-CN.md) | [Mobile runtimes and WSL](LINUX_GUIDE.md) |
 | Android | [官网目录](https://www.floe-agent.com/docs/android/zh.html) · [使用与本机 ADB](ANDROID_GUIDE.zh-CN.md) | [Website index](https://www.floe-agent.com/docs/android/en.html) · [Guide and self-ADB](ANDROID_GUIDE.md) |
 
+**下一版开发说明 / Next release preview**（尚未发行 / Unreleased）
+
+- [Windows 与 Linux 桌面工作流](DESKTOP_WORKFLOW.zh-CN.md) · [Windows and Linux desktop workflow](DESKTOP_WORKFLOW.md)
+- [Linux 主机命令行](LINUX_CLI.zh-CN.md) · [Linux host CLI](LINUX_CLI.md)
+
 下表为 iOS/iPadOS 专题；Android 以其专用指南为准。 / The topics below cover iOS/iPadOS; use the separate Android guide for Android workflows.
 
 | 阅读主题 / Topic | 简体中文 | English |
