@@ -1,0 +1,5 @@
+Floe Agent opens without a Floe account. To check the updated question timer, open Settings, then General. Adjust the time before Floe selects a default answer for optional questions. Required questions wait for a response. You can also open Space and create a local document without a model provider or a second device.
+
+Remote tasks are optional. In Settings, open Sync and enable device sync. In Task Center, open Remote tasks. To run a task, pair a compatible computer running Floe, authorize a test project on that computer, then select the computer and project in the app. The computer runs the task using its configured model provider. You can answer questions, review approvals and retrieve results from Task Center. File access requires a separate grant. Revoking the project grant removes the project from the remote task list.
+
+Proactive Assistant (Beta) is off by default. CarPlay voice conversations require prior iPhone setup, microphone access and a configured voice provider. USB serial features require a compatible iPad and accessory.

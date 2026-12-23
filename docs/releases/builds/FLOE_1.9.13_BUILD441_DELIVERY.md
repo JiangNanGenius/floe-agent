@@ -1,8 +1,10 @@
-# Floe Agent 1.9.13（441）内部 TestFlight
+# Floe Agent 1.9.13（441）TestFlight
 
 [发布说明](../notes/RELEASE_NOTES_1.9.13_BUILD_441.md) · [TestFlight 更新内容](../testflight/TESTFLIGHT_1.9_WHATS_NEW_BUILD_441.json) · [签名和上传](https://github.com/JiangNanGenius/floe-agent/actions/runs/51304180063)
 
 2026-12-23 10:27 UTC 独立回读 App Store Connect。441 只有一条 COMPLETE 上传，构建 VALID，未过期。Floe QA 已关联，内部状态 IN_BETA_TESTING，可安装。中英文 TestFlight 文案一致。外部状态 READY_FOR_BETA_SUBMISSION，无外部组、无外部审核申请。未变更正式 App Store、GitHub Release 或 Feather。
+
+2026-12-23 10:43 UTC 追加外测。沿用同一构建和[公测链接](https://testflight.apple.com/join/nz6qeT2J)，已将 441 加入 publictest1 并提交[外测审核说明](../../public-beta/build441/REVIEW_NOTES.txt)。10:45 UTC 再次回读 Apple，仍只有一条申请，状态 WAITING_FOR_REVIEW，构建 WAITING_FOR_BETA_REVIEW，尚未确认外测可安装。内部 Floe QA 保持可用，正式 App Store 审核未变更。
 
 ## 来源与检查
 
