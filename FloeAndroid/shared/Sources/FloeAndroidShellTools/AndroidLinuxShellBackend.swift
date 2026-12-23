@@ -570,8 +570,7 @@ public actor AndroidLinuxShellBackend: LocalShellBackend {
             return phases.render(terminal: terminal)
         }
 
-        var merged = Data()
-        var truncated = false
+        var merged = ShellBoundedCapture(limit: request.maxOutputBytes)
         var gapSeen = false
         var cancelIntent = false
         var timeoutIntent = false
@@ -618,7 +617,7 @@ public actor AndroidLinuxShellBackend: LocalShellBackend {
                 phases.mark(.run, at: TerminalLatencyPhases.now())
                 if cancelIntent { return (.cancelled, closePhases(.cancelled)) }
                 if timeoutIntent {
-                    return (.timedOut(partialStdout: String(decoding: merged, as: UTF8.self),
+                    return (.timedOut(partialStdout: merged.text,
                                       partialStderr: stdinFailureNote.map { "[metadata] \($0)" } ?? "",
                                       durationMs: durationMs),
                             closePhases(.timedOut))
@@ -641,20 +640,15 @@ public actor AndroidLinuxShellBackend: LocalShellBackend {
                 phases.mark(.run, at: TerminalLatencyPhases.now())
                 if cancelIntent { return (.cancelled, closePhases(.cancelled)) }
                 if timeoutIntent {
-                    return (.timedOut(partialStdout: String(decoding: merged, as: UTF8.self),
+                    return (.timedOut(partialStdout: merged.text,
                                       partialStderr: "",
                                       durationMs: Int(Date().timeIntervalSince(started) * 1000)),
                             closePhases(.timedOut))
                 }
                 return (.failed(message: message), closePhases(.failed))
             }
-            let room = max(0, request.maxOutputBytes - merged.count)
-            if page.mergedOutput.count > room {
-                if room > 0 { merged.append(page.mergedOutput.prefix(room)) }
-                truncated = true
-            } else {
-                merged.append(page.mergedOutput)
-            }
+            let room = merged.remaining
+            merged.append(page.mergedOutput)
             engine.cursor = page.cursor
             engine.bytesRead += page.mergedOutput.count
             if page.gapBytes > 0 || page.droppedBytes > 0 { gapSeen = true }
@@ -680,7 +674,7 @@ public actor AndroidLinuxShellBackend: LocalShellBackend {
                 sessions.removeValue(forKey: holdKey)
                 releaseGate(heldBy: holdKey, role: .agent)
                 let durationMs = Int(Date().timeIntervalSince(started) * 1000)
-                let mergedText = String(decoding: merged, as: UTF8.self)
+                let mergedText = merged.text
                 var metaErr = stdinFailureNote.map { "[metadata] \($0)" } ?? ""
                 if request.environmentTransaction {
                     guard let receipt = page.environmentTransaction else {
@@ -762,7 +756,7 @@ public actor AndroidLinuxShellBackend: LocalShellBackend {
                 return (.exited(code: code,
                                 stdout: mergedText,
                                 stderr: metaErr,
-                                truncated: truncated || gapSeen,
+                                truncated: merged.truncated || gapSeen,
                                 stderrTruncated: false,
                                 durationMs: durationMs),
                         closePhases(.exited))

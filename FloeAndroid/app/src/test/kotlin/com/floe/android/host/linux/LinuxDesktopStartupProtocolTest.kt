@@ -42,6 +42,10 @@ class LinuxDesktopStartupProtocolTest {
         val root = Files.createTempDirectory("floe-gui-startup-").toFile()
         val bin = root.resolve("bin").apply { mkdirs() }
         Files.createSymbolicLink(bin.resolve("bash").toPath(), java.nio.file.Path.of("/bin/bash"))
+        for (name in listOf("mktemp", "awk", "cat", "rm", "rmdir")) {
+            val utility = listOf("/usr/bin", "/bin").map { java.io.File(it, name) }.first { it.canExecute() }
+            Files.createSymbolicLink(bin.resolve(name).toPath(), utility.toPath())
+        }
         prepare(bin)
         var process: Process? = null
         try {

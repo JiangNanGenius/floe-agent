@@ -4,4 +4,16 @@
     <string name="linux_desktop_copy_failed">Could not copy. You can read the details in this window.</string>
     <string name="linux_desktop_components_hint">The graphical components could not start. Check the connection or enable basic component installation, then try again.</string>
     <string name="linux_desktop_diagnostic_content">Android: %1$s\nApp: %2$s\nState: %3$s\nFailed stage: %4$s\nReason: %5$s\nTask: %6$s\nWorkspace: %7$s\nEnvironment: %8$s\nRuntime session: %9$s</string>
+    <string name="desktop_apt_switched">The default source timed out or was unreachable. Switched to the Debian mirror and kept verified downloads.</string>
+    <string name="desktop_apt_index">Refreshing package lists…</string>
+    <string name="desktop_apt_download">Downloading dependencies · %1$d files started</string>
+    <string name="desktop_apt_apply">Installing · %1$d unpacking and setup steps</string>
+    <string name="desktop_apt_locked">Another package operation is running. Wait for it to finish.</string>
+    <string name="desktop_apt_source">This source requires Debian 12 and its official keyring.</string>
+    <string name="desktop_apt_network">Could not reach the source. Check your connection or change the source in Linux tools.</string>
+    <string name="desktop_apt_verify">Package verification failed. Check the system clock and the selected source.</string>
+    <string name="desktop_apt_space">Not enough storage. Free some space before continuing.</string>
+    <string name="desktop_apt_missing">The package is unavailable from this source. Choose another compatible source.</string>
+    <string name="desktop_apt_dependency">Unfinished package setup or missing dependencies. Check dpkg --audit in Terminal.</string>
+    <string name="desktop_apt_failed">Package manager exited with code %1$d. Check the environment in Terminal.</string>
 </resources>

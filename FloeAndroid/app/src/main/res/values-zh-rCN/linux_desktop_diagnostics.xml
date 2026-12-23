@@ -4,4 +4,16 @@
     <string name="linux_desktop_copy_failed">暂时无法复制，请在此查看详情。</string>
     <string name="linux_desktop_components_hint">图形组件未能启动。请检查网络或开启基础组件安装后重试。</string>
     <string name="linux_desktop_diagnostic_content">Android：%1$s\n应用：%2$s\n状态：%3$s\n失败阶段：%4$s\n原因：%5$s\n任务：%6$s\n工作区：%7$s\n环境：%8$s\n运行会话：%9$s</string>
+    <string name="desktop_apt_switched">默认源连接超时或不可达，已切换到 Debian 官方镜像并保留已校验的下载。</string>
+    <string name="desktop_apt_index">正在更新软件源索引…</string>
+    <string name="desktop_apt_download">正在下载依赖，已开始下载 %1$d 个文件</string>
+    <string name="desktop_apt_apply">正在安装，已开始 %1$d 项解包和配置操作</string>
+    <string name="desktop_apt_locked">另一个安装或更新正在进行，请等它完成。</string>
+    <string name="desktop_apt_source">该软件源需要 Debian 12 及官方密钥环。</string>
+    <string name="desktop_apt_network">软件源连接失败。请检查网络或在 Linux 工具组中切换软件源。</string>
+    <string name="desktop_apt_verify">软件包校验失败，请检查系统时间和软件源。</string>
+    <string name="desktop_apt_space">存储空间不足，请清理后再继续。</string>
+    <string name="desktop_apt_missing">当前软件源没有所需的软件包，请换用兼容源。</string>
+    <string name="desktop_apt_dependency">存在未完成的安装或依赖问题，请在终端运行 dpkg --audit 检查。</string>
+    <string name="desktop_apt_failed">包管理器退出码为 %1$d，请在终端检查环境。</string>
 </resources>

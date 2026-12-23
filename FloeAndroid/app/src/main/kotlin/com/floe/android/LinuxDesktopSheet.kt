@@ -140,6 +140,27 @@ internal fun LinuxDesktopSheet(host: RuntimeHost, taskID: String, workspaceID: S
                             FloeText(stringResource(R.string.linux_desktop_description), style = Floe.typography.metadata,
                                 color = Floe.colors.secondaryLabel)
                             LinuxDesktopDiagnosticsAction(state)
+                            if (owned) state.packages?.let { update ->
+                                if (state.recoveredDownload) {
+                                    FloeText(stringResource(R.string.desktop_apt_switched), style = Floe.typography.metadata)
+                                }
+                                val label = when (update.stage) {
+                                    "index" -> R.string.desktop_apt_index
+                                    "download" -> R.string.desktop_apt_download
+                                    "apply" -> R.string.desktop_apt_apply
+                                    "locked" -> R.string.desktop_apt_locked
+                                    "source" -> R.string.desktop_apt_source
+                                    "network" -> R.string.desktop_apt_network
+                                    "verify" -> R.string.desktop_apt_verify
+                                    "space" -> R.string.desktop_apt_space
+                                    "missing" -> R.string.desktop_apt_missing
+                                    "dependency" -> R.string.desktop_apt_dependency
+                                    "done", "switching" -> null
+                                    else -> R.string.desktop_apt_failed
+                                }
+                                if (label != null) FloeText(stringResource(label, update.value),
+                                    style = Floe.typography.metadata, color = Floe.colors.secondaryLabel)
+                            }
                             FloeText(stringResource(when (state.phase.takeIf { owned } ?: "idle") {
                                 "running" -> R.string.linux_desktop_running
                                 "installing" -> R.string.linux_desktop_installing
@@ -198,10 +219,10 @@ internal fun LinuxDesktopSheet(host: RuntimeHost, taskID: String, workspaceID: S
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             FloeText(stringResource(R.string.linux_desktop_software),
                                 style = Floe.typography.groupHeader, color = Floe.colors.secondaryLabel)
-                            if (owned && state.softwareOperation != null) {
+                            if (owned && state.softwareOperation != null && state.packages == null) {
                                 FloeText(stringResource(R.string.linux_software_busy), color = Floe.colors.secondaryLabel)
                             }
-                            if (owned && state.failure != null) {
+                            if (owned && state.failure != null && state.packages == null) {
                                 FloeText(stringResource(R.string.linux_desktop_operation_failed), color = Floe.colors.secondaryLabel)
                             }
                             // Compact choice presentation: one wrapping chip

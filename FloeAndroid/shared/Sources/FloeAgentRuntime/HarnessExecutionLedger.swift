@@ -710,6 +710,9 @@ struct HarnessExecutionLedger: Sendable {
         let combined = bindings.isEmpty
             ? normalized
             : bindings.joined(separator: " | ") + " | " + normalized
+        if (toolName == "exec.shell" || toolName == "jobs.output"), combined.count > 360 {
+            return String(combined.prefix(174)) + " … " + String(combined.suffix(183))
+        }
         return String(combined.prefix(360))
     }
 

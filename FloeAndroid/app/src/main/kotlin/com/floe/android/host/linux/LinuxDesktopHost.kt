@@ -26,6 +26,8 @@ internal data class LinuxDesktopState(val phase: String = "idle", val taskID: St
     val desktop: Boolean = false, val vnc: RemoteVncUi? = null, val failure: String? = null,
     val software: List<LinuxSoftwarePackage> = emptyList(), val softwareOperation: String? = null,
     val runtimeGeneration: String? = null, val failureStage: String? = null, val failureCode: String? = null,
+    val packages: LinuxDesktopPackages.Progress? = null,
+    val recoveredDownload: Boolean = false,
     val lastStartedApplication: String? = null)
 
 /** A graphical session is an owned native PTY plus a real authenticated loopback VNC client.
@@ -61,6 +63,11 @@ internal class LinuxDesktopHost(private val host: RuntimeHost) {
     @Volatile private var displayNumber: Int? = null
     @Volatile private var inventoryNonce: String? = null
     @Volatile private var softwareNonce: String? = null
+
+    private fun aptSource(): LinuxAptSource = LinuxAptSource.stored(
+        host.appContextOrNull?.getSharedPreferences("linux-tool-groups", android.content.Context.MODE_PRIVATE)
+            ?.getString("apt-source", null)
+    )
 
     fun start(taskID: String, workspaceID: String, desktop: Boolean, install: Boolean,
         initialApplication: String = "pcmanfm") {
@@ -128,6 +135,13 @@ internal class LinuxDesktopHost(private val host: RuntimeHost) {
                         synchronized(received) {
                             received.append(String(bytes, Charsets.UTF_8))
                             if (received.length > 65_536) received.delete(0, received.length - 32_768)
+                            val packageToken = if (!ready.isCompleted) nonce else softwareNonce
+                            if (packageToken != null && live() && terminalID == token) {
+                                LinuxDesktopPackages.progress(received, packageToken)?.let { progress ->
+                                    mutable.value = state.value.copy(packages = progress,
+                                        recoveredDownload = state.value.recoveredDownload || progress.stage == "switching")
+                                }
+                            }
                             if (!ready.isCompleted) LinuxDesktopStartupProtocol.failure(received, nonce)?.let { failure ->
                                 read.completeExceptionally(failure)
                                 ready.completeExceptionally(failure)
@@ -175,7 +189,7 @@ internal class LinuxDesktopHost(private val host: RuntimeHost) {
                     displayNumber = display
                     val port = 5900 + display
                     terminal.transportForTab(token).write(LinuxDesktopCommands.launch(nonce, display,
-                        if (desktop) 1600 else 960, if (desktop) 1000 else 1280, install, desktop).toByteArray())
+                        if (desktop) 1600 else 960, if (desktop) 1000 else 1280, install, desktop, aptSource()).toByteArray())
                     stage = "guest_components"
                     withTimeout(if (install) 20 * 60_000L else 30_000L) { read.await() }
                     checkLive()
@@ -291,8 +305,8 @@ internal class LinuxDesktopHost(private val host: RuntimeHost) {
         val token = terminalID ?: return
         val nonce = UUID.randomUUID().toString().replace("-", "")
         val admittedEpoch = epoch
-        mutable.value = state.value.copy(failure = null)
-        if (install) softwareNonce = nonce
+        softwareNonce = if (install) nonce else null
+        mutable.value = state.value.copy(failure = null, packages = null, recoveredDownload = false)
         mutable.value = state.value.copy(softwareOperation = "${if (install) "install" else "launch"}:$name")
         val operationID = UUID.randomUUID().toString()
         val operation = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
@@ -300,7 +314,7 @@ internal class LinuxDesktopHost(private val host: RuntimeHost) {
                 awaitControl(token)
                 if (install) {
                     checkNotNull(host.workspaceTerminal).transportForTab(token)
-                        .write(LinuxDesktopCommands.application(name, true, nonce))
+                        .write(LinuxDesktopCommands.application(name, true, nonce, aptSource()))
                     refreshSoftware()
                 } else {
                     val answer = commandReply(token, nonce,
@@ -482,7 +496,7 @@ internal class LinuxDesktopHost(private val host: RuntimeHost) {
         val token = terminalID ?: return
         val nonce = UUID.randomUUID().toString().replace("-", "")
         softwareNonce = nonce
-        mutable.value = state.value.copy(softwareOperation = "remove:$name", failure = null)
+        mutable.value = state.value.copy(softwareOperation = "remove:$name", packages = null, failure = null)
         host.workspaceTerminal?.transportForTab(token)?.write("uninstall:$name:$nonce\n".toByteArray())
         refreshSoftware()
     }
@@ -491,7 +505,7 @@ internal class LinuxDesktopHost(private val host: RuntimeHost) {
         val token = terminalID ?: return
         val nonce = UUID.randomUUID().toString().replace("-", "")
         softwareNonce = nonce
-        mutable.value = state.value.copy(softwareOperation = "clean-cache", failure = null)
+        mutable.value = state.value.copy(softwareOperation = "clean-cache", packages = null, failure = null)
         host.workspaceTerminal?.transportForTab(token)?.write("clean-cache:$nonce\n".toByteArray())
         refreshSoftware()
     }

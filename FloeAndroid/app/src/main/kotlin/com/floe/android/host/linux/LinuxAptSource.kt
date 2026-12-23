@@ -2,7 +2,7 @@
 package com.floe.android.host.linux
 
 /** Only the enum key is persisted. Nothing from a task is interpolated into APT options. */
-internal enum class LinuxAptSource(val key: String, private val host: String?) {
+internal enum class LinuxAptSource(val key: String, internal val host: String?) {
     ENVIRONMENT("environment", null),
     DEBIAN("debian", "deb.debian.org"),
     USTC("ustc", "mirrors.ustc.edu.cn"),

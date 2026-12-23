@@ -9,7 +9,8 @@ internal object LinuxDesktopCommands {
     val featuredApplications = listOf("libreoffice", "gimp", "inkscape", "blender", "pcmanfm")
     private fun quote(value: String) = "'" + value.replace("'", "'\"'\"'") + "'"
 
-    fun launch(nonce: String, display: Int, width: Int, height: Int, install: Boolean, desktop: Boolean): String {
+    fun launch(nonce: String, display: Int, width: Int, height: Int, install: Boolean, desktop: Boolean,
+        source: LinuxAptSource = LinuxAptSource.ENVIRONMENT): String {
         require(nonce.matches(Regex("[a-f0-9]{32}")) && display in 10..209)
         require(width in 640..2560 && height in 480..1600)
         val installCommand = if (install) """
@@ -19,8 +20,7 @@ internal object LinuxDesktopCommands {
             done
             if test "${'$'}gui_missing" = 1; then
               command -v apt-get >/dev/null || exit 72
-              apt-get update
-              DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tigervnc-standalone-server tigervnc-tools dbus-x11 openbox xfce4-panel pcmanfm
+              floe_packages $nonce ${source.key} tigervnc-standalone-server tigervnc-tools dbus-x11 openbox xfce4-panel pcmanfm
             fi
         """.trimIndent() else ""
         val script = """
@@ -111,7 +111,7 @@ internal object LinuxDesktopCommands {
               fi
               "${'$'}gui_editor" "${'$'}@" </dev/null >/dev/null 2>&1 &
               gui_child=${'$'}!
-              sleep 0.2
+              sleep 1
               if kill -0 "${'$'}gui_child" 2>/dev/null || wait "${'$'}gui_child"; then
                 printf '\nFLOE_APP_STARTED:%s\n' "${'$'}gui_ack"
               else printf '\nFLOE_APP_FAILED:%s:exit\n' "${'$'}gui_ack"; fi
@@ -174,7 +174,11 @@ internal object LinuxDesktopCommands {
                   else printf '%s%s\n' 'FLOE_MISSING:' "${'$'}gui_action"; fi ;;
                 install:mousepad:*|install:pcmanfm:*|install:xterm:*|install:libreoffice:*|install:gimp:*|install:inkscape:*|install:blender:*)
                   gui_spec="${'$'}{gui_action#install:}"; gui_package="${'$'}{gui_spec%%:*}"; gui_ack="${'$'}{gui_spec#*:}"
-                  if DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${'$'}gui_package" </dev/null; then
+                  gui_source=environment
+                  case "${'$'}gui_ack" in
+                    *:*) gui_source="${'$'}{gui_ack#*:}"; gui_ack="${'$'}{gui_ack%%:*}" ;;
+                  esac
+                  if floe_packages "${'$'}gui_ack" "${'$'}gui_source" "${'$'}gui_package"; then
                     printf '%s%s\n' 'FLOE_INSTALLED:' "${'$'}gui_ack"
                   else printf '%s%s\n' 'FLOE_INSTALL_FAILED:' "${'$'}gui_ack"; fi ;;
               esac
@@ -185,6 +189,7 @@ internal object LinuxDesktopCommands {
         val bootstrap = """
             set -eu
             trap 'gui_status=${'$'}?; if test "${'$'}gui_status" != 0; then printf "\nFLOE_START_FAILED:$nonce:packages:%s\n" "${'$'}gui_status"; fi' EXIT
+            ${LinuxDesktopPackages.script}
             $installCommand
             trap - EXIT
             if dbus-run-session -- bash -c ${quote(script)}; then :
@@ -197,9 +202,11 @@ internal object LinuxDesktopCommands {
         return "bash -c ${quote(bootstrap)}\n"
     }
 
-    fun application(name: String, install: Boolean, nonce: String? = null): ByteArray {
+    fun application(name: String, install: Boolean, nonce: String? = null,
+        source: LinuxAptSource = LinuxAptSource.ENVIRONMENT): ByteArray {
         require(name in applications)
         require(nonce?.matches(Regex("[a-f0-9]{32}")) == true)
-        return (if (install) "install:$name:$nonce\n" else "run:$name:$nonce\n").toByteArray(Charsets.UTF_8)
+        val suffix = if (source == LinuxAptSource.ENVIRONMENT) "" else ":${source.key}"
+        return (if (install) "install:$name:$nonce$suffix\n" else "run:$name:$nonce\n").toByteArray(Charsets.UTF_8)
     }
 }
