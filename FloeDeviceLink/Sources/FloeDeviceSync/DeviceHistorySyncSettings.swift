@@ -582,6 +582,12 @@ private struct NetworkGrantSection: View {
                             get: { grant.files }, set: { enabled in Task {
                                 await center.setTaskAccess(project, for: peerID, enabled: true, files: enabled)
                             } })).padding(.leading)
+                        #if os(macOS)
+                        if grant.files && center.supportsFollow {
+                            HostedProjectPlans(center: center, project: project, peer: peerID)
+                                .id(grant.grantID)
+                        }
+                        #endif
                     }
                 }
                 if projects.isEmpty { Text(label("没有可用项目", "No available projects")).foregroundStyle(.secondary) }
@@ -600,3 +606,95 @@ private struct NetworkGrantSection: View {
         .disabled(center.busy)
     }
 }
+
+#if os(macOS)
+private struct HostedProjectPlans: View {
+    @ObservedObject var center: DeviceHistorySyncCenter
+    let project: DeviceLocalProject
+    let peer: String
+    @State private var plans: [DeviceFollowPlan] = []
+    @State private var stopping: DeviceFollowPlan?
+    @State private var failed = false
+    @State private var changing = false
+
+    var body: some View {
+        Group {
+            ForEach(plans) { plan in
+                DisclosureGroup {
+                    Text(verbatim: plan.folder).textSelection(.enabled)
+                    if let at = plan.nextAt {
+                        Text(Date(timeIntervalSince1970: Double(at)), format: .dateTime.year().month().day().hour().minute())
+                    }
+                    ForEach(plan.checks.indices.reversed(), id: \.self) { i in
+                        let check = plan.checks[i]
+                        Text(Date(timeIntervalSince1970: Double(check.at)), format: .dateTime.month().day().hour().minute())
+                            .font(.caption).foregroundStyle(.secondary)
+                        switch check.outcome {
+                        case .draft: Text(verbatim: check.draft ?? "").textSelection(.enabled)
+                        case .failed: Text(label("检查失败", "Check failed"))
+                        case .empty: Text(label("暂无资料", "No materials"))
+                        case .unchanged: Text(label("资料未变", "No changes"))
+                        }
+                    }
+                    if plan.state != .stopped {
+                        HStack {
+                            if plan.once != true {
+                                Button(plan.state == .paused ? label("恢复", "Resume") : label("暂停", "Pause")) {
+                                    change(plan, plan.state == .paused ? .resume : .pause)
+                                }
+                            }
+                            Button(label("停止", "Stop"), role: .destructive) { stopping = plan }
+                        }.disabled(changing)
+                    }
+                } label: {
+                    HStack {
+                        Text(plan.kind == .quote ? label("报价草稿", "Quote draft") : label("项目简报", "Project brief"))
+                        Spacer()
+                        Text(state(plan)).foregroundStyle(.secondary)
+                    }
+                }.padding(.leading)
+            }
+            if failed { Text(label("未能更新跟进计划，请重试。", "Could not update plans. Try again.")) }
+        }
+        .task {
+            while !Task.isCancelled {
+                await refresh()
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
+        .alert(label("停止这项跟进？", "Stop this follow-up?"), isPresented: Binding(
+            get: { stopping != nil }, set: { if !$0 { stopping = nil } }), presenting: stopping) { plan in
+                Button(label("停止", "Stop"), role: .destructive) { change(plan, .stop) }
+                Button(label("取消", "Cancel"), role: .cancel) { }
+            }
+    }
+
+    private func state(_ plan: DeviceFollowPlan) -> String {
+        switch plan.state {
+        case .active: plan.once == true ? label("仅这次", "Once") : label("每 24 小时", "Every 24 hours")
+        case .paused: label("已暂停", "Paused")
+        case .stopped: label("已停止", "Stopped")
+        }
+    }
+
+    private func refresh() async {
+        do {
+            let current = try await center.hostedPlans(project, peer: peer)
+            if !Task.isCancelled && plans != current { plans = current }
+        } catch { plans = []; failed = true }
+    }
+
+    private func change(_ plan: DeviceFollowPlan, _ action: DeviceFollowAction) {
+        guard !changing else { return }
+        changing = true
+        Task {
+            defer { changing = false }
+            do {
+                try await center.changeHostedPlan(plan, action: action, project: project, peer: peer)
+                failed = false
+            } catch { failed = true }
+            await refresh()
+        }
+    }
+}
+#endif
