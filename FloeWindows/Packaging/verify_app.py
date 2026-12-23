@@ -43,6 +43,7 @@ def main():
     parser.add_argument("app", type=Path)
     parser.add_argument("evidence", type=Path)
     parser.add_argument("--ui-only", action="store_true")
+    parser.add_argument("--task-console", action="store_true")
     options = parser.parse_args()
     binary = options.app.resolve(strict=True)
     folder = options.evidence.resolve()
@@ -53,6 +54,23 @@ def main():
         env = dict(os.environ, FLOE_TEST_IMAGES=str(folder), TEMP=tmp, TMP=tmp, TMPDIR=tmp)
         if not options.ui_only:
             env["FLOE_TEST_PORT"] = str(httpd.server_port)
+        task_server = None
+        if options.task_console:
+            import sys
+            sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Qualification"))
+            from interop import Fixture as TaskModel
+
+            class ConsoleModel(TaskModel):
+                def do_POST(self):
+                    if self.server.requests == 3:
+                        self.server.requests = 0
+                        self.server.second = True
+                    super().do_POST()
+
+            task_server = ThreadingHTTPServer(("127.0.0.1", 0), ConsoleModel)
+            task_server.requests, task_server.second = 0, False
+            threading.Thread(target=task_server.serve_forever, daemon=True).start()
+            env["FLOE_TEST_TASK_PORT"] = str(task_server.server_port)
         if os.name == "nt":
             # The packaged app cannot depend on developer tools installed on the runner.
             env["PATH"] = os.pathsep.join(p for p in env["PATH"].split(os.pathsep)
@@ -65,9 +83,16 @@ def main():
                 proc.kill()
                 proc.wait()
             httpd.shutdown()
+            if task_server:
+                task_server.shutdown()
+                task_server.server_close()
         root = Path(tmp) / ("FloeSmoke-" + str(proc.pid))
         if (root / "failure.log").exists():
             raise SystemExit((root / "failure.log").read_text(encoding="utf-8"))
+        if task_server:
+            if not (root / "console-passed").exists() or not task_server.second or task_server.requests != 1:
+                raise SystemExit("Task console scenarios incomplete")
+            print("PASS task console, local draft isolation, answer, approval, result, stop and revoke")
         if code or httpd.requests != (0 if options.ui_only else 1):
             raise SystemExit(f"App smoke failed: exit={code}, provider requests={httpd.requests}")
         with sqlite3.connect((root / "desktop.sqlite").resolve(strict=True).as_uri()+"?mode=ro&immutable=1", uri=True) as db:

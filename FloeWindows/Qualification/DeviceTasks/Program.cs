@@ -5,6 +5,10 @@ using System.Security.Cryptography;
 using Floe.Windows;
 using Floe.Windows.Link;
 
+if (args.Length == 2 && args[0] == "--interrupt")
+{
+    await Recovery.Interrupt(args[1]); return;
+}
 if (args.Length == 2 && args[0] == "--tools")
 {
     await ToolBoundary.Verify(args[1]); return;
@@ -32,6 +36,7 @@ static async Task Fails(Func<Task> fn, string code, string scenario)
 var tmp = Directory.CreateTempSubdirectory("floe-device-");
 try
 {
+    await Recovery.Verify(tmp);
     await UpdateRoutes.Verify(tmp.FullName);
     var root = tmp.CreateSubdirectory("Project").FullName;
     var data = tmp.CreateSubdirectory("Data").FullName;

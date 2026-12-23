@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: MPL-2.0
+using Floe.Windows.Link;
+
+namespace Floe.Windows;
+
+internal sealed partial class Workbench
+{
+    private bool remoteOnly;
+    private Button remoteFilter = new();
+    private TextBlock taskContext = new();
+    private Dictionary<string, DeviceOrigin> origins = [];
+    private readonly Dictionary<string, (string Text, string[] Files)> drafts = [];
+    private Prompt? lastPrompt;
+    private bool stopping;
+    private string? lastFinishedRemote;
+    private string DraftKey => selected?.Id ?? "new/" + project;
+    private bool ViewingRun => app.Active is { } active && selected?.Id == active.Id && selected.Run == active.Run;
+
+    private Border compose = new();
+    private string answerDraft = "", lastRunTitle = "";
+    private TextBox? answerBox;
+
+    private string DeviceName(DeviceOrigin origin)
+    {
+        if (origin.Peer is not { } id || app.Link is not { } link) return origin.Device;
+        string? name = link.Peers.FirstOrDefault(p => p.Id == id)?.Name;
+        if (string.IsNullOrWhiteSpace(name) || name == id)
+        {
+            string key;
+            try { key = LinkService.NetworkId(id); }
+            catch (DeviceFailure) { return origin.Device; }
+            name = link.Members.FirstOrDefault(m => m.EndpointId == key)?.Name;
+        }
+        return string.IsNullOrWhiteSpace(name) || name.Any(char.IsControl) ? origin.Device : RuntimeText(name.Trim(), 48);
+    }
+
+    private void FocusComposer()
+    {
+        if (displayed == null) input.Focus();
+        else if (displayed.Question && answerBox is { } box)
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (box == answerBox && displayed?.Question == true && ViewingRun) box.Focus();
+            }, DispatcherPriority.Loaded);
+    }
+
+    private Control ReviewPanel(Prompt request)
+    {
+        var owner = review;
+        bool Current() => review == owner && ViewingRun && displayed == request && app.Pending == request &&
+            !app.Stopping && !request.Answer.Task.IsCompleted;
+        void Resolve(string? answer) { if (Current()) request.Answer.TrySetResult(answer); }
+        string heading = request.Question ? T("需要你的回答", "Question") : request.Title;
+        Control body = Plain(request.Text);
+        if (request.File is { } file)
+        {
+            heading = file.Tool switch
+            {
+                "workspace.applyPatch" => T("应用文件补丁", "Apply file patch"),
+                "workspace.writeFile" => T("替换文件内容", "Replace file contents"),
+                _ when file.Overwrite => T("创建或覆盖文件", "Create or overwrite file"),
+                _ => T("创建文件", "Create file")
+            };
+            body = new StackPanel { Spacing = 4, Children = {
+                Plain(T("目标路径  ", "Target path  ") + file.Path),
+                Text(file.Tool == "workspace.applyPatch" ? T("变更预览", "Changes") : T("文件内容", "File contents"), 13, true),
+                Plain(string.IsNullOrEmpty(file.Preview) ? T("（空文件）", "(Empty file)") : file.Preview),
+                new Expander { Header = T("技术详情", "Technical details"), Content = Plain(request.Text),
+                    HorizontalAlignment = HorizontalAlignment.Stretch }
+            }};
+        }
+        var panel = new StackPanel { Margin = new(12), Spacing = 6, Children = {
+            Text(heading, 15, true), new ScrollViewer { MaxHeight = 190, Content = body }
+        }};
+        answerBox = null;
+        if (request.Question)
+        {
+            var reply = new TextBox { Watermark = T("输入回答", "Your answer"), Text = answerDraft };
+            reply.TextChanging += (_, _) => { if (Current()) answerDraft = reply.Text ?? ""; };
+            panel.Children.Add(reply);
+            answerBox = reply;
+        }
+        panel.Children.Add(Row(Do(T("拒绝", "Decline"), () => Resolve(null)),
+            Do(T("停止任务", "Stop task"), () => { if (Current()) app.Stop(); }),
+            Do(request.Question ? T("回答", "Answer") : T("仅允许一次", "Allow once"), () =>
+            {
+                if (!request.Question || !string.IsNullOrWhiteSpace(answerBox?.Text))
+                    Resolve(request.Question ? answerBox?.Text : "allow");
+            }, true)));
+        return panel;
+    }
+
+    private string StateOf(Conversation t)
+    {
+        if (app.Active is { } active && active.Id == t.Id && active.Run == t.Run)
+        {
+            if (app.Stopping) return T("正在停止", "Stopping");
+            if (app.Pending is { } p) return p.Question ? T("待回答", "Needs an answer") : T("待审批", "Needs approval");
+            return T("正在运行", "Running");
+        }
+        return t.Outcome switch
+        {
+            "completed" => T("已完成", "Completed"),
+            "cancelled" => T("已停止", "Stopped"),
+            "interrupted" => T("已中断", "Interrupted"),
+            "failed" => T("未完成", "Failed"),
+            _ => T("未启动", "Not started")
+        };
+    }
+
+    private void UpdateTaskContext()
+    {
+        taskContext.IsVisible = false;
+        if (selected == null) return;
+        var origin = origins.GetValueOrDefault(selected.Id);
+        if (origin == null && selected.Outcome != "interrupted") return;
+        var text = StateOf(selected);
+        if (origin != null)
+        {
+            text += "   ·   " + T("来自设备 ", "From device ") + DeviceName(origin) +
+                "   ·   " + Path.GetFileName(selected.Root);
+            if (origin.Run != selected.Run) text += "   ·   " + T("本机已接手", "Continued locally");
+            else if (origin.Revoked) text += "   ·   " + T("项目授权已撤销", "Project access revoked");
+        }
+        if (selected.Outcome == "interrupted" || origin?.Uncertain == true && !ViewingRun)
+            text += "\n" + T("请先核对会话记录和项目文件。不会自动重试操作或沿用审批。",
+                "Check the conversation and project files first. Actions and approvals won't be replayed.");
+        taskContext.Text = text;
+        taskContext.IsVisible = true;
+    }
+
+    private void LoadRemoteFilter()
+    {
+        origins = db.DeviceOrigins(out var outstanding);
+        var active = app.Active;
+        var label = T("远程任务", "Remote tasks");
+        if (active != null && origins.GetValueOrDefault(active.Id)?.Run == active.Run)
+            label += "  ·  " + StateOf(active);
+        else if (outstanding.Count > 0) label += T("  ·  需核对", "  ·  Review needed");
+        else if (origins.Count > 0) label += "  ·  " + origins.Count;
+        remoteFilter.Content = Text(label, 13, true);
+        remoteFilter.Background = remoteOnly ? Tint : Brushes.Transparent;
+        if (!remoteOnly) return;
+        foreach (var unresolved in outstanding)
+        {
+            var alert = Text(unresolved.Project + "  ·  " + unresolved.Device + "\n" +
+                T("操作结果待核对。请检查记录和文件，避免重复执行。",
+                  "Outcome unknown. Check history and files before repeating an action."), 12);
+            threads.Children.Add(Box(alert, Tint, 9));
+        }
+    }
+
+    private void ToggleRemote()
+    {
+        remoteOnly = !remoteOnly;
+        search.Text = "";
+        LoadThreads();
+    }
+
+    // Tray and workbench share navigation. Always resolve the conversation
+    // again rather than acting on the row a notification originally displayed.
+    internal void ShowRemoteTasks()
+    {
+        Reveal();
+        remoteOnly = true;
+        search.Text = "";
+        LoadThreads();
+        var rows = db.Threads().Where(t => origins.ContainsKey(t.Id)).ToList();
+        var target = rows.Find(t => t.Id == app.Active?.Id) ??
+            rows.Find(t => t.Id == lastFinishedRemote) ??
+            rows.Find(t => t.Outcome == "interrupted" || origins[t.Id].Uncertain) ?? rows.FirstOrDefault();
+        if (target != null) Select(target, target.Root);
+    }
+
+    internal void ShowNotifiedTask()
+    {
+        Reveal();
+        if (app.Active != null) OpenActive();
+        else if (lastFinishedRemote != null) ShowRemoteTasks();
+    }
+
+    private void OpenActive()
+    {
+        if (app.Active is not { } active) return;
+        if (!origins.ContainsKey(active.Id)) remoteOnly = false;
+        search.Text = "";
+        Select(active, active.Root);
+    }
+
+    private void RefreshDevicesInHistory()
+    {
+        LoadThreads();
+        UpdateTaskContext();
+    }
+
+    private void UpdateRunAction()
+    {
+        var active = app.Active;
+        var mine = ViewingRun;
+        // A pointer press begun on Send must never turn into a Stop or
+        // Open for another run while the pointer is down.
+        var target = (active?.Id, active?.Run, mine);
+        if (!target.Equals(send.Tag) && send.Parent is Grid actions)
+        {
+            actions.Children.Remove(send);
+            Button action = null!;
+            action = ButtonOf(active == null ? T("发送", "Send") :
+                mine ? T("停止", "Stop") : T("查看任务", "View task"), () => RunAction(action), true);
+            action.Tag = target;
+            send = Place(actions, action, 3);
+        }
+        send.IsEnabled = !updating && (!mine || !app.Stopping);
+        retry.IsVisible = active == null && selected != null &&
+            (!origins.TryGetValue(selected.Id, out var origin) || origin.Run != selected.Run) && selected.Outcome != "interrupted";
+    }
+
+    private async Task RunAction(Button button)
+    {
+        if (!compose.IsVisible || button != send || button.Tag is not ValueTuple<string?,string?,bool> action) return;
+        if (action != (app.Active?.Id, app.Active?.Run, ViewingRun)) return;
+        if (app.Active == null) await Submit();
+        else if (ViewingRun) app.Stop();
+        else OpenActive();
+    }
+}

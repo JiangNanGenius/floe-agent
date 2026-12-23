@@ -11,7 +11,8 @@ using Floe.Windows.Updates;
 
 namespace Floe.Windows;
 
-internal sealed record Prompt(string Id, string Title, string Text, bool Question, long Created)
+internal sealed record FileReview(string Tool, string Path, string Preview, bool Overwrite);
+internal sealed record Prompt(string Id, string Title, string Text, bool Question, long Created, FileReview? File = null)
 {
     public TaskCompletionSource<string?> Answer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 }
@@ -73,11 +74,11 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
         if(Settings.Backup==id) Settings.Backup=null;
         Db.Save(Settings);
     }
-    private async Task<string?> Ask(string title, string text, bool question, CancellationToken token)
+    private async Task<string?> Ask(string title, string text, bool question, CancellationToken token, FileReview? file = null)
     {
         token.ThrowIfCancellationRequested();
         if (Pending != null) throw new InvalidOperationException("A request is pending.");
-        Pending = new(Guid.NewGuid().ToString(), title, text, question, Store.Now);
+        Pending = new(Guid.NewGuid().ToString(), title, text, question, Store.Now, file);
         Changed?.Invoke();
         try { return await Pending.Answer.Task.WaitAsync(token); }
         finally { Pending = null; Changed?.Invoke(); }
@@ -136,7 +137,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
             GuardExport(source.Root,(string?)args["path"]??"",name=="workspace.listDirectory",name=="workspace.createFile");
     }
 
-    public async Task Run(Conversation thread, Message prompt, string? reservedRun = null, ProjectGrant? source = null)
+    public async Task Run(Conversation thread, Message prompt, string? reservedRun = null, ProjectGrant? source = null, string? creation = null)
     {
         if (Active != null) throw new InvalidOperationException(T("已有任务在运行。", "A task is running."));
         var model = Settings.Current() ?? throw new InvalidOperationException(T("请先添加模型。", "Add a model first."));
@@ -148,7 +149,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
         var current = thread with { Updated = started, Run = reservedRun ?? Guid.NewGuid().ToString(), Outcome = "running" };
         if(source!=null && (!Settings.Executor || !Db.Authorized(source) || source.Root!=thread.Root))
             throw new UnauthorizedAccessException();
-        Db.StartRun(current,prompt,source);
+        Db.StartRun(current, prompt, source, creation);
         Active = current; Answer = "";
         cancel = new(); var token = cancel.Token;
         Changed?.Invoke();
@@ -261,7 +262,11 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                                     if(name is "workspace.writeFile" or "workspace.applyPatch" or "workspace.createFile")
                                     {
                                         // A scoped, one-shot review never grants a standing tool permission.
-                                        if(await Ask(T("更改项目文件","Change project file"),name+"\n"+args.ToJsonString(),false,token)!="allow")
+                                        var review = new FileReview(name, (string)args["path"]!,
+                                            (string)args[name == "workspace.applyPatch" ? "patch" : "content"]!,
+                                            name == "workspace.createFile" && (bool?)args["overwrite"] == true);
+                                        if (await Ask(T("更改项目文件", "Change project file"),
+                                            name + "\n" + args.ToJsonString(), false, token, review) != "allow")
                                             throw new UnauthorizedAccessException();
                                         CheckRemoteTool(source,name,args);
                                     }

@@ -67,6 +67,13 @@ internal sealed class Program : Application
             {
                 var menu = new System.Windows.Forms.ContextMenuStrip();
                 menu.Items.Add(settings.T("打开 Floe", "Open Floe"), null, (_, _) => window.Reveal());
+                menu.Items.Add(settings.T("远程任务", "Remote tasks"), null, (_, _) => window.ShowRemoteTasks());
+                menu.Opening += (_, _) =>
+                {
+                    menu.Items[0].Text = settings.T("打开 Floe", "Open Floe");
+                    menu.Items[1].Text = settings.T("远程任务", "Remote tasks");
+                    menu.Items[2].Text = settings.T("退出", "Quit");
+                };
                 menu.Items.Add(settings.T("退出", "Quit"), null, (_, _) => window.Exit());
                 notificationIcon = new System.Windows.Forms.NotifyIcon
                 {
@@ -79,7 +86,7 @@ internal sealed class Program : Application
                 {
                     if (e.Button == System.Windows.Forms.MouseButtons.Left) window.Reveal();
                 };
-                notificationIcon.BalloonTipClicked += (_, _) => window.Reveal();
+                notificationIcon.BalloonTipClicked += (_, _) => window.ShowNotifiedTask();
                 desktop.Exit += (_, _) =>
                 {
                     notificationIcon.Dispose();

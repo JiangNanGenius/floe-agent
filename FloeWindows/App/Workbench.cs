@@ -107,6 +107,7 @@ internal sealed partial class Workbench : Window
         app.Changed += Refresh;
         app.Output += text =>
         {
+            if (!ViewingRun) return;
             terminal.IsVisible = true;
             var log = console.Text + text + "\n"; console.Text = log.Length > 32768 ? log[^32768..] : log;
             console.CaretIndex = console.Text.Length;
@@ -121,7 +122,8 @@ internal sealed partial class Workbench : Window
                 "cancelled" => T("已停止", "Stopped"),
                     _ => T("任务未完成", "Task failed")
                 };
-                Notice(message);
+                message += "  ·  " + lastRunTitle;
+                status.Text = message;
 #if WINDOWS
                 if (!IsActive) Program.Notify(message);
 #endif
@@ -184,22 +186,30 @@ internal sealed partial class Workbench : Window
         var draft = input.Text; var query = search.Text;
         Background = Surface; Foreground = Ink;
         var main = GridOf("252,*");
-        var side = GridOf("*", "Auto,Auto,Auto,Auto,*,Auto");
+        var side = GridOf("*", "Auto,Auto,Auto,Auto,Auto,*,Auto");
         var brand = Text("Floe Agent", 20, true);
         var logo = new Image { Source = LoadLogo(), Width = 34, Height = 34 };
         Place(side, Row(logo, brand)).Margin = new(6, 6, 0, 24);
-        var create = Place(side, Do(T("＋  新建会话", "＋  New conversation"), () => Select(null, project), true), 0, 1);
+        var create = Place(side, Do(T("＋  新建会话", "＋  New conversation"), () => { remoteOnly = false; Select(null, project); }, true), 0, 1);
         create.HorizontalAlignment = HorizontalAlignment.Stretch;
-        search = Place(side, new TextBox { Watermark = T("搜索会话", "Search conversations"), Text = query, Margin = new(0, 15, 0, 18) }, 0, 2);
+        remoteFilter = Place(side, Do("", ToggleRemote), 0, 2);
+        remoteFilter.HorizontalAlignment = HorizontalAlignment.Stretch;
+        remoteFilter.Margin = new(0, 6, 0, 0);
+        search = Place(side, new TextBox { Watermark = T("搜索会话", "Search conversations"), Text = query, Margin = new(0, 10, 0, 14) }, 0, 3);
         search.TextChanged += (_, _) => LoadThreads();
-        Place(side, Text(T("项目与会话", "Projects & chats"), 12, true), 0, 3).Foreground = Muted;
+        Place(side, Text(T("项目与会话", "Projects & chats"), 12, true), 0, 4).Foreground = Muted;
         threads = new StackPanel { Spacing = 4 };
-        Place(side, new ScrollViewer { Content = threads, Margin = new(0, 12, 0, 12) }, 0, 4);
-        Place(side, Row(ButtonOf(T("设置", "Settings"), SettingsDialog), ButtonOf(T("设备", "Devices"), DevicesDialog)), 0, 5);
+        Place(side, new ScrollViewer { Content = threads, Margin = new(0, 12, 0, 12) }, 0, 5);
+        Place(side, Row(ButtonOf(T("设置", "Settings"), SettingsDialog), ButtonOf(T("设备", "Devices"), DevicesDialog)), 0, 6);
         Place(main, Box(side, PanelColor, 16, 0));
         var body = GridOf("*", "Auto,*,Auto,Auto,Auto"); body.Margin = new(24, 14, 24, 16);
         Place(main, body, 1);
-        var top = Place(body, GridOf("*,Auto,Auto,Auto"));
+        var header = Place(body, new StackPanel { Spacing = 4 });
+        var top = GridOf("*,Auto,Auto,Auto");
+        header.Children.Add(top);
+        taskContext = Text("", 13);
+        taskContext.Foreground = Muted;
+        header.Children.Add(taskContext);
         title = Place(top, Text("", 17, true));
         title.TextWrapping = TextWrapping.NoWrap; title.TextTrimming = TextTrimming.CharacterEllipsis;
         Place(top, ButtonOf(T("项目文件夹", "Project folder"), ChooseFolder), 1);
@@ -239,6 +249,7 @@ internal sealed partial class Workbench : Window
             if (e.Key == Key.Enter && e.KeyModifiers == KeyModifiers.None)
             {
                 e.Handled = true;
+                if (!compose.IsVisible) return;
                 try { await Submit(); } catch (Exception ex) { Notice(ex.Message, true); }
             }
         };
@@ -267,8 +278,8 @@ internal sealed partial class Workbench : Window
         var actions = GridOf("Auto,*,Auto,Auto");
         Place(actions, Row(ButtonOf(T("附件", "Attach"), Attach), modes, models));
         retry = Place(actions, ButtonOf(T("重试", "Retry"), Retry), 2);
-        send = Place(actions, ButtonOf("", async () => { if (app.Active != null) app.Stop(); else await Submit(); }, true), 3);
-        var compose = Box(new StackPanel { Spacing = 5, Children = { files, input, actions } }, Surface);
+        send = Place(actions, new Button(), 3);
+        compose = Box(new StackPanel { Spacing = 5, Children = { files, input, actions } }, Surface);
         compose.BorderThickness = new(1); compose.BorderBrush = Edge; compose.CornerRadius = new(16);
         bottom.Children.Add(compose); bottom.Children.Add(status);
         Place(body, bottom, 0, 4);
@@ -287,14 +298,27 @@ internal sealed partial class Workbench : Window
     void LoadThreads()
     {
         threads.Children.Clear();
-        foreach (var group in db.Threads(search.Text ?? "").GroupBy(t => t.Root))
+        LoadRemoteFilter();
+        var items = db.Threads(search.Text ?? "").Where(t => !remoteOnly || origins.ContainsKey(t.Id)).ToList();
+        if (remoteOnly && items.Count == 0)
+            threads.Children.Add(Text(T("没有匹配的远程任务", "No matching remote tasks"), 13));
+        foreach (var group in items.GroupBy(t => t.Root))
         {
             var folder = Text(RuntimeText(group.Key == "" ? T("独立会话", "Chats") : Path.GetFileName(group.Key), 25), 12, true);
             folder.Foreground = Muted; folder.Margin = new(6, 10, 0, 4); ToolTip.SetTip(folder, group.Key); threads.Children.Add(folder);
             foreach (var t in group)
             {
                 var b = Do("", () => Select(t, t.Root));
-                b.Content = Text((app.Active?.Id == t.Id ? "●  " : "") + RuntimeText(t.Title, 24), 13);
+                var label = Text((app.Active?.Id == t.Id ? "●  " : "") + RuntimeText(t.Title, 24), 13);
+                if (origins.TryGetValue(t.Id, out var origin))
+                {
+                    var detail = Text(StateOf(t) + "  ·  " +
+                        (origin.Run == t.Run ? DeviceName(origin) : T("本机接手", "Local follow-up")), 11);
+                    detail.Foreground = Muted;
+                    b.Content = new StackPanel { Spacing = 4, Children = { label, detail } };
+                    ToolTip.SetTip(b, t.Title + "\n" + t.Root);
+                }
+                else b.Content = label;
                 b.HorizontalAlignment = HorizontalAlignment.Stretch; b.HorizontalContentAlignment = HorizontalAlignment.Left;
                 if (selected?.Id == t.Id) b.Background = Tint;
                 threads.Children.Add(b);
@@ -303,8 +327,21 @@ internal sealed partial class Workbench : Window
     }
     void Select(Conversation? next, string root)
     {
-        selected = next; project = root; mode = next?.Mode ?? "agent"; input.Text = ""; attachments.Clear();
-        console.Text = ""; LayoutApp(); input.Focus();
+        if (next != null && next.Id == selected?.Id && next.Run == selected.Run)
+        {
+            LoadThreads(); FocusComposer(); return;
+        }
+        if (!string.IsNullOrEmpty(input.Text) || attachments.Count > 0)
+            drafts[DraftKey] = (input.Text ?? "", attachments.ToArray());
+        else drafts.Remove(DraftKey);
+        selected = next; project = root; mode = next?.Mode ?? "agent";
+        attachments.Clear();
+        if (drafts.Remove(DraftKey, out var saved))
+        {
+            input.Text = saved.Text; attachments.AddRange(saved.Files);
+        }
+        else input.Text = "";
+        console.Text = ""; LayoutApp(); FocusComposer();
     }
     async Task ChooseFolder()
     {
@@ -333,7 +370,7 @@ internal sealed partial class Workbench : Window
     {
         if (selected == null || app.Active != null || !await Confirm(T("删除会话", "Delete conversation"),
             T("永久删除此会话的历史记录？项目文件会保留。", "Delete this history permanently? Project files are kept."))) return;
-        var id = selected.Id; db.Delete(id);
+        var id = selected.Id; db.Delete(id); input.Text = ""; attachments.Clear(); drafts.Remove(id);
         Select(null, project);
         // Remove only our engine database, never workspace or file recovery copies.
         foreach (var suffix in new[] { "", "-wal", "-shm" }) File.Delete(Path.Combine(db.DirectoryPath, "Tasks", Guid.Parse(id).ToString(), "engine.sqlite" + suffix));
@@ -347,7 +384,7 @@ internal sealed partial class Workbench : Window
     private bool preparing;
     async Task Submit()
     {
-        if(preparing && app.Active==null)return;
+        if (preparing || !compose.IsVisible) return;
         preparing=true;
         try {await PrepareInput();}
         finally {preparing=false;}
@@ -358,12 +395,24 @@ internal sealed partial class Workbench : Window
         if (updating || closing || text == "" && attachments.Count == 0) return;
         if (app.Active != null)
         {
-            if (app.Active.Id == selected?.Id && attachments.Count == 0 && text.Length > 0) { await app.Steer(text); input.Text = ""; }
+            if (ViewingRun && app.Pending == null && attachments.Count == 0 && text.Length > 0)
+            {
+                var box = input;
+                await app.Steer(text);
+                if (input == box && box.Text?.Trim() == text) box.Text = "";
+            }
             else Notice(T("请先完成当前任务。", "Finish the active task first."));
             return;
         }
         if (prefs.Current() == null) { await SettingsDialog(); return; }
         var owner=selected;
+        if (owner != null && origins.TryGetValue(owner.Id, out var from) && from.Run == owner.Run)
+        {
+            if (!await Confirm(T("在本机接手？", "Continue locally?"),
+                T("新一轮将使用本机权限。先核对上轮操作和文件，避免重复执行。原项目授权不能访问新一轮。",
+                  "The next run uses local permissions. Check previous actions and files to avoid duplicates. The project grant cannot access this run."))) return;
+            if (selected != owner || app.Active != null) return;
+        }
         var originalProject=project;
         var chosen=prefs.Current();
         var originalFiles=attachments.ToArray();
@@ -397,7 +446,7 @@ internal sealed partial class Workbench : Window
     }
     async Task Retry()
     {
-        if (app.Active != null || selected == null || updating) return;
+        if (app.Active != null || selected == null || updating || (origins.TryGetValue(selected.Id, out var origin) && origin.Run == selected.Run) || selected.Outcome == "interrupted") return;
         if (db.History(selected.Id, true).LastOrDefault(m => m.Role == "user") is { } message)
             await Launch(message);
     }
@@ -412,44 +461,47 @@ internal sealed partial class Workbench : Window
     void Refresh()
     {
         bool busy = app.Active != null;
+        bool promptChanged = lastPrompt != app.Pending;
         if (running != busy)
         {
             running = busy;
             if (selected != null) selected = db.Threads().Find(t => t.Id == selected.Id);
             LoadThreads(); ReadHistory();
         }
+        else if (promptChanged || stopping != app.Stopping) LoadThreads();
+        stopping = app.Stopping;
+        if (app.Active is { } active)
+        {
+            lastRunTitle = active.Title;
+            lastFinishedRemote = origins.GetValueOrDefault(active.Id)?.Run == active.Run ? active.Id : null;
+        }
+        lastPrompt = app.Pending;
+        UpdateTaskContext();
         title.Text = selected?.Title ?? T("新建会话", "New conversation");
-        send.Content = busy ? T("停止", "Stop") : T("发送", "Send");
-        retry.IsVisible = rename.IsVisible = delete.IsVisible = selected != null && !busy;
-        send.IsEnabled = !app.Stopping && !updating;
-        status.Text = (busy ? (app.Stopping ? T("正在停止", "Stopping") : T("正在运行", "Running")) + "  ·  " + app.Active!.Title + "    " : "") +
+        rename.IsVisible = delete.IsVisible = selected != null && !busy;
+        UpdateRunAction();
+        status.Text = busy && !ViewingRun ? StateOf(app.Active!) + "  ·  " + app.Active!.Title :
+            (busy ? StateOf(app.Active!) + "  ·  " : "") +
             (project == "" ? T("选择项目文件夹以启用本机文件和命令", "Select a project folder for files and commands") : project);
         files.Text = string.Join("   ·   ", attachments.Select(Path.GetFileName)); files.IsVisible = attachments.Count > 0;
-        if (busy && app.Active!.Id == selected?.Id)
+        if (ViewingRun)
         {
-            live.Text = app.Answer.Length == 0 ? T("正在处理…", "Working…") : app.Answer;
+            live.Text = app.Answer.Length > 0 ? app.Answer :
+                app.Pending != null || app.Stopping ? "" : T("正在处理…", "Working…");
             if (scroll.ScrollBarMaximum.Y - scroll.Offset.Y < 120) scroll.ScrollToEnd();
         }
-        if (displayed != app.Pending)
+        var visiblePrompt = ViewingRun && !app.Stopping ? app.Pending : null;
+#if WINDOWS
+        if (promptChanged && app.Pending != null && !closing && !IsActive && prefs.Notifications)
+            Program.Notify(StateOf(app.Active!) + "  ·  " + lastRunTitle);
+#endif
+        if (promptChanged) answerDraft = "";
+        compose.IsVisible = visiblePrompt == null;
+        if (displayed != visiblePrompt)
         {
-            displayed = app.Pending;
-            if (displayed == null) { review.Child = null; return; }
-            var request = displayed;
-            var reply = new TextBox { Watermark = T("输入回答", "Your answer"), IsVisible = request.Question };
-            var info = new SelectableTextBlock { Text = request.Text, TextWrapping = TextWrapping.Wrap };
-            review.Child = new StackPanel
-            {
-                Margin = new(12),
-                Spacing = 6,
-                Children ={
-                Text(request.Title,15,true),new ScrollViewer{MaxHeight=145,Content=info},reply,
-                Row(Do(T("拒绝","Decline"),()=>request.Answer.TrySetResult(null)),
-                    Do(request.Question?T("回答","Answer"):T("仅允许一次","Allow once"),()=>{
-                        if(!request.Question||!string.IsNullOrWhiteSpace(reply.Text))
-                            request.Answer.TrySetResult(request.Question?reply.Text:"allow");
-                    },true))}
-            };
-            Reveal();
+            displayed = visiblePrompt;
+            review.Child = visiblePrompt == null ? null : ReviewPanel(visiblePrompt);
+            if (visiblePrompt != null) FocusComposer();
         }
     }
 }

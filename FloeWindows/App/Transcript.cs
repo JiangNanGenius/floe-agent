@@ -54,7 +54,15 @@ internal sealed partial class Workbench
             }
             if (m.Role == "activity")
             {
-                var tool = Text("↳  " + RuntimeText(m.Content, 240), 12); tool.Foreground = Muted;
+                var label = m.Content switch
+                {
+                    "user.ask" => T("询问用户", "Question"),
+                    "workspace.createFile" => T("创建文件", "Create file"),
+                    "workspace.writeFile" => T("替换文件内容", "Replace file contents"),
+                    "workspace.applyPatch" => T("应用文件补丁", "Apply file patch"),
+                    _ => RuntimeText(m.Content, 240)
+                };
+                var tool = Text("↳  " + label, 12); tool.Foreground = Muted;
                 transcript.Children.Add(tool); continue;
             }
             if (m.Role == "user")

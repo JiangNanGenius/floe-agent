@@ -85,10 +85,18 @@ internal sealed partial class Workbench
             }
             db.Delete(t.Id);
             if (db.History(t.Id).Count != 0) throw new InvalidOperationException("Delete");
+            if (int.TryParse(Environment.GetEnvironmentVariable("FLOE_TEST_TASK_PORT"), out int taskPort) &&
+                taskPort is > 1023 and <= 65535)
+                await CheckTaskConsole(taskPort, name => Screenshot(name));
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
         }
         catch (Exception e)
         {
+            if (app.Active != null && app.OwnedRun != null)
+            {
+                app.Stop();
+                await Task.WhenAny(app.OwnedRun, Task.Delay(4000));
+            }
             Program.Result = 1;
             File.WriteAllText(Path.Combine(Program.DataPath, "failure.log"), e.ToString());
         }

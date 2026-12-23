@@ -38,7 +38,7 @@ internal sealed partial class Store
     internal bool Authorized(ProjectGrant g) =>
         g.Current() && Grants(g.Peer).Any(current => current == g);
 
-    internal void StartRun(Conversation t, Message prompt, ProjectGrant? source)
+    internal void StartRun(Conversation t, Message prompt, ProjectGrant? source, string? creation = null)
     {
         Exec("BEGIN IMMEDIATE");
         try
@@ -46,7 +46,7 @@ internal sealed partial class Store
             Put(t);
             Append(t.Id, prompt);
             Exec("INSERT INTO device_runs VALUES(@p0,@p1,last_insert_rowid())", t.Id, t.Run);
-            if (source != null) Exec("INSERT INTO device_owners VALUES(@p0,@p1,@p2,@p3)", t.Id, t.Run, source.Peer, source.Project);
+            if (source != null) RecordOrigin(t, source, creation);
             Exec("COMMIT");
         }
         catch { Exec("ROLLBACK"); throw; }
@@ -103,10 +103,33 @@ internal sealed partial class Store
         if (!r.Read()) return null;
         if (r.GetString(0) != g.Project || r.GetString(1) != g.Id ||
             fingerprint != null && r.GetString(2) != fingerprint) throw new DeviceFailure("conflict");
-        return JsonNode.Parse(r.GetString(3))!.AsObject();
+        return ReadReceipt(id, r.IsDBNull(3) ? null : r.GetString(3));
     }
 
-    internal void Reserve(ProjectGrant g, string id, string fingerprint)
+    // A damaged or partial legacy receipt is not proof that an operation
+    // never ran. Preserve its tombstone and report uncertainty to both UIs.
+    private static JsonObject ReadReceipt(string id, string? json)
+    {
+        try
+        {
+            if (json != null && JsonNode.Parse(json, documentOptions: new() { AllowDuplicateProperties = false }) is JsonObject data
+                && DeviceProtocol.Id(data, "operationID") == id)
+            {
+                if ((string?)data["state"] == "rejected") return data;
+                if ((string?)data["state"] is "accepted" or "pending")
+                {
+                    if (data["conversationID"] != null || (string?)data["state"] == "accepted")
+                        DeviceProtocol.Id(data, "conversationID");
+                    if (data["runID"] != null) DeviceProtocol.Id(data, "runID");
+                    return data;
+                }
+            }
+        }
+        catch (Exception e) when (e is System.Text.Json.JsonException or InvalidOperationException or Floe.Windows.Link.DeviceFailure) { }
+        return new JsonObject { ["state"] = "pending", ["operationID"] = id };
+    }
+
+    internal void Reserve(ProjectGrant g, string id, string fingerprint, Conversation? target = null)
     {
         // Both protocols share the operation tombstone. Keep it on revocation,
         // while deleting the grant-specific receipt and any response body.
@@ -115,6 +138,11 @@ internal sealed partial class Store
         {
             if (!Admit(g.Peer, id.ToLowerInvariant())) throw new DeviceFailure("conflict");
             var pending = new JsonObject { ["state"] = "pending", ["operationID"] = id };
+            if (target != null)
+            {
+                pending["conversationID"] = target.Id;
+                pending["runID"] = target.Run;
+            }
             Exec("INSERT INTO device_receipts VALUES(@p0,@p1,@p2,@p3,@p4,@p5)",
                 g.Peer, id, g.Project, g.Id, fingerprint, pending.ToJsonString());
             Exec("COMMIT");

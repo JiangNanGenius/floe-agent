@@ -142,5 +142,6 @@ internal sealed partial class Workbench
         form.Children.Add(devices);
         await RefreshDevices();
         await w.ShowDialog(this);
+        RefreshDevicesInHistory();
     }
 }

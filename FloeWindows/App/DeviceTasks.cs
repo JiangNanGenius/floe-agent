@@ -32,6 +32,7 @@ internal sealed partial class Runtime
         _ => value?.DeepClone()
     };
     static string Digest(byte[] b) => Convert.ToHexStringLower(SHA256.HashData(b));
+    internal static string Fingerprint(JsonObject request) => Digest(JsonSerializer.SerializeToUtf8Bytes(Ordered(request)));
     static JsonObject Reply2(string op) => new() { ["version"] = 2, ["operation"] = op };
 
     // Runs on the same dispatcher as the desktop UI and its SQLite writer.
@@ -67,7 +68,7 @@ internal sealed partial class Runtime
         if (op is "create" or "control" or "receipt")
         {
             var oid = (string)request["operationID"]!;
-            string? fingerprint = op == "receipt" ? null : Digest(JsonSerializer.SerializeToUtf8Bytes(Ordered(request)));
+            string? fingerprint = op == "receipt" ? null : Fingerprint(request);
             var receipt = Db.Receipt(grant, oid, fingerprint);
             if (receipt == null && op != "receipt")
             {
@@ -76,7 +77,7 @@ internal sealed partial class Runtime
                 JsonObject? target = command?["operation"]?.GetValue<string>() == "answerQuestion" ? command["target"]!.AsObject() : command;
                 Conversation? t = target == null ? null : Visible(target);
                 if (t != null && !Same(t.Run, (string?)target!["runID"])) throw new DeviceFailure("notShared");
-                Db.Reserve(grant, oid, fingerprint!);
+                Db.Reserve(grant, oid, fingerprint!, t);
                 receipt = new JsonObject { ["operationID"] = oid, ["state"] = "rejected" };
                 if (op == "create")
                 {
@@ -85,13 +86,14 @@ internal sealed partial class Runtime
                         var text = (string)request["text"]!;
                         var run = Store.Uuid();
                         var thread = new Conversation(Store.Uuid(), Clip(text.Trim().Split('\n')[0], 56), grant.Root, "agent", Store.Now);
-                        OwnedRun = Run(thread, new Message("user", text), run, grant);
+                        OwnedRun = Run(thread, new Message("user", text), run, grant, oid);
                         if (OwnedRun.IsFaulted) _ = OwnedRun.Exception;
-                        else
+                        Grant();
+                        var saved = Db.Receipt(grant, oid, fingerprint);
+                        if ((string?)saved?["state"] == "accepted")
                         {
-                            receipt["state"] = "accepted";
-                            receipt["conversationID"] = thread.Id;
-                            receipt["runID"] = run;
+                            reply["receipt"] = saved;
+                            return reply;
                         }
                     }
                 }
