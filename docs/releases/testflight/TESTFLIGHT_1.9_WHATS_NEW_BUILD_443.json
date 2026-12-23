@@ -1,0 +1,4 @@
+{
+  "en-US": "In Space → Toolbox, enter text and generate a QR code with the keyboard open. Check that you can immediately see and export the preview. Try a calculation and reuse the result, then format JSON and check a file. In a local agent conversation, ask which models are available and try changing a preference. Use a test provider for any key changes. Enter keys in the private field to keep them out of chat. Check the Beta labels in Sync settings, Remote tasks and Assistant management.",
+  "zh-Hans": "在「空间 → 工具箱」输入文字，保持键盘打开并生成二维码，检查能否直接预览和导出。试着用计算结果换算单位、整理 JSON 并校验文件。在本机智能体对话中询问可用模型，尝试调整偏好。更改密钥请使用测试服务，若不想将密钥发送给聊天模型，请使用专用输入框。查看同步设置、远程任务和助理管理中的 Beta 标记。"
+}
