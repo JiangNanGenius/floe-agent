@@ -10,15 +10,30 @@
 
 package com.floe.android.feature.conversation
 
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.floe.android.design.FloeComposerGeometry
 import com.floe.android.design.FloeLayout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ConversationPaneGeometryTest {
+    @Test fun imeCollapseAndResizeDoNotPublishInvalidBounds() {
+        val valid = measuredConversationPane(385.dp, 520.dp, 24.dp, 0.dp, 1.2f)!!
+        for (empty in listOf(0.dp, (-1).dp, Dp.Infinity, Dp.Unspecified)) {
+            assertNull(measuredConversationPane(385.dp, empty, 600.dp, 600.dp, 1.2f))
+            assertNull(measuredConversationPane(empty, 180.dp, 24.dp, 0.dp, 1.2f))
+        }
+        assertNull(measuredConversationPane(385.dp, 1.dp, 0.dp, 0.dp, Float.NaN))
+        val split = measuredConversationPane(310.dp, 0.5.dp, 205.dp, 205.dp, 1.2f)!!
+        assertEquals(0.5.dp, split.toComposerLayout().pageHeight)
+        assertTrue(split.toComposerLayout().bottomInsetHandledByHost)
+        assertEquals(valid, measuredConversationPane(385.dp, 520.dp, 24.dp, 0.dp, 1.2f))
+    }
+
 
     @Test
     fun actualDetailPaneMapsToTheExplicitComposerOptIn() {

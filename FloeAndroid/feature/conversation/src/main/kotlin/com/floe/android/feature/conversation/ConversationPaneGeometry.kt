@@ -34,7 +34,6 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
@@ -129,26 +128,9 @@ fun FloeConversationPaneHost(
         val bottomInset = with(density) { safeDrawing.getBottom(this).toDp() }
         val imeBottomInset = with(density) { ime.getBottom(this).toDp() }
         val fontScale = density.fontScale
-        val paneWidth = maxWidth
-        val paneHeight = maxHeight
-        val geometryKey = PaneGeometryKey(
-            paneWidth = paneWidth,
-            paneHeight = paneHeight,
-            bottomInset = bottomInset,
-            imeBottomInset = imeBottomInset,
-            fontScale = fontScale,
-        )
-
-        val geometry = remember(geometryKey) {
-            ConversationPaneGeometry(
-                width = paneWidth,
-                height = paneHeight,
-                bottomInset = bottomInset,
-                imeBottomInset = imeBottomInset,
-                fontScale = fontScale,
-                insetsConsumedByHost = true,
-            )
-        }
+        // IME/window transitions can consume the whole pane. Keep the same
+        // destination, focus, holder and draft alive while measurement is absent.
+        val geometry = measuredConversationPane(maxWidth, maxHeight, bottomInset, imeBottomInset, fontScale)
 
         FloeConversationDestination(
             holder = holder,
@@ -162,11 +144,14 @@ fun FloeConversationPaneHost(
     }
 }
 
-/** Equality key for the measured pane (Compose `remember` takes max 3 keys). */
-private data class PaneGeometryKey(
-    val paneWidth: Dp,
-    val paneHeight: Dp,
-    val bottomInset: Dp,
-    val imeBottomInset: Dp,
-    val fontScale: Float,
-)
+/** Unbounded constraints are not page dimensions. The existing nullable
+ * destination input handles an unmeasured frame without caching stale bounds. */
+internal fun measuredConversationPane(
+    width: Dp, height: Dp, bottomInset: Dp, imeBottomInset: Dp, fontScale: Float,
+): ConversationPaneGeometry? {
+    if (!width.value.isFinite() || !height.value.isFinite() || width.value <= 0f || height.value <= 0f ||
+        !bottomInset.value.isFinite() || bottomInset.value < 0f ||
+        !imeBottomInset.value.isFinite() || imeBottomInset.value < 0f ||
+        !fontScale.isFinite() || fontScale <= 0f) return null
+    return ConversationPaneGeometry(width, height, bottomInset, imeBottomInset, fontScale)
+}
