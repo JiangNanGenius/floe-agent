@@ -20,4 +20,7 @@
     <string name="reporting_server_unavailable">The report service is temporarily unavailable. The report is saved and will retry.</string>
     <string name="reporting_attachment_rejected">The server rejected the report format or attachment. Try submitting the description without screenshots.</string>
     <string name="reporting_receipt_unconfirmed">The server receipt could not be confirmed. Retry to check delivery; the same report will not be counted twice.</string>
+    <string name="reporting_latest_crash">Include the latest crash or freeze</string>
+    <string name="reporting_latest_crash_hint">Only for this report. Includes diagnostic codes or stack locations, without messages or file contents.</string>
+    <string name="reporting_crash_changed">The selected record expired or changed. Review your selection before submitting again.</string>
 </resources>

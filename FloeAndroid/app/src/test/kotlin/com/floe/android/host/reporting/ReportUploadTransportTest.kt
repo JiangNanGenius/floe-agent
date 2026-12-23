@@ -123,11 +123,15 @@ class ReportUploadTransportTest {
                     } } catch (error: Throwable) { serverFailure.set(error) }
                 }
                 val counts = mutableListOf<Pair<Long, Long>>()
-                val result = ReportUploadTransport().post("http://127.0.0.1:${server.localPort}/report", "{\"problem\":\"四张截图\"}", images) { done, total -> counts += done to total }
+                val record = CrashSummary.Snapshot(1, CrashSummary.managed(IllegalStateException("private-sentinel")))
+                val manifest = org.json.JSONObject().put("problem", CrashSummary.selected("四张截图", record, record))
+                val result = ReportUploadTransport().post("http://127.0.0.1:${server.localPort}/report", manifest.toString(), images) { done, total -> counts += done to total }
                 listener.join(1000); serverFailure.get()?.let { throw AssertionError(it) }
                 assertEquals(200 to "{}", result)
                 val body = received.get(); assertNotNull(body)
                 assertTrue(body.toString(Charsets.UTF_8).contains("四张截图"))
+                assertTrue(body.toString(Charsets.UTF_8).contains("java.lang.IllegalStateException"))
+                assertFalse(body.toString(Charsets.UTF_8).contains("private-sentinel"))
                 for (index in 0..3) assertTrue(body.toString(Charsets.UTF_8).contains("filename=\"image-$index.jpg\""))
                 assertEquals(0L, counts.first().first)
                 assertEquals(body.size.toLong() to body.size.toLong(), counts.last())

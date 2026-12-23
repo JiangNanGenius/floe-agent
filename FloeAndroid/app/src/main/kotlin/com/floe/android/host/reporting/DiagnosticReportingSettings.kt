@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,6 +39,9 @@ internal fun DiagnosticReportingSettings() {
     var images by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var anyNetwork by remember { mutableStateOf(false) }
     var diagnostics by remember { mutableStateOf(false) }
+    var latestCrash by remember { mutableStateOf<CrashSummary.Snapshot?>(null) }
+    var includeCrash by remember { mutableStateOf(false) }
+    LaunchedEffect(reporter) { latestCrash = reporter.latestCrash() }
     var sending by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<String?>(null) }
     var submittedID by remember { mutableStateOf<String?>(null) }
@@ -61,6 +65,18 @@ internal fun DiagnosticReportingSettings() {
             FloeInlineSwitch(diagnostics, { diagnostics = it },
                 description = stringResource(R.string.reporting_include_diagnostics))
         })
+        if (latestCrash != null) {
+            FloeSectionRow(title = {
+                Column {
+                    FloeText(stringResource(R.string.reporting_latest_crash))
+                    FloeText(stringResource(R.string.reporting_latest_crash_hint),
+                        style = Floe.typography.metadata, color = Floe.colors.secondaryLabel)
+                }
+            }, trailing = {
+                FloeInlineSwitch(includeCrash, { if (!sending) includeCrash = it },
+                    description = stringResource(R.string.reporting_latest_crash))
+            })
+        }
         FloeActionRow(label = stringResource(R.string.reporting_select_images, images.size),
             enabled = !sending, onClick = { picker.launch(arrayOf("image/jpeg", "image/png")) })
         if (images.isNotEmpty()) {
@@ -78,17 +94,21 @@ internal fun DiagnosticReportingSettings() {
                 val currentImages = images
                 val includeDiagnostics = diagnostics
                 val network = anyNetwork
+                val selectedCrash = latestCrash.takeIf { includeCrash }
+                includeCrash = false
                 scope.launch {
                     try {
                         val text = withContext(Dispatchers.IO) {
                             if (includeDiagnostics) C07DiagnosticsExport.build(context, app.runtimeHost,
                                 currentProblem, includeDiagnostics = true) else currentProblem
                         }
-                        submittedID = reporter.submitManual(text, currentImages, network)
+                        submittedID = reporter.submitManual(text, currentImages, network, selectedCrash)
                         problem = ""; images = emptyList()
                     } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                     catch (error: Exception) {
+                        if (error.message == "fault_changed") latestCrash = reporter.latestCrash()
                         failure = when (error.message) {
+                            "fault_changed" -> "fault_changed"
                             "image_too_large" -> "image_too_large"
                             "image_invalid", "image_unreadable" -> "image_invalid"
                             "image_memory" -> "image_memory"
@@ -162,6 +182,7 @@ internal fun DiagnosticReportingSettings() {
 
 @Composable
 private fun reportErrorMessage(code: String): String = stringResource(when {
+    code == "fault_changed" -> R.string.reporting_crash_changed
     code == "upload_cancelled" -> R.string.reporting_upload_cancelled
     code == "upload_schedule_failed" -> R.string.reporting_upload_schedule_failed
     code == "client_update_required" -> R.string.reporting_update_required

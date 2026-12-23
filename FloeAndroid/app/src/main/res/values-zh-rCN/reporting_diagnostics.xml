@@ -20,4 +20,7 @@
     <string name="reporting_server_unavailable">上报服务暂时不可用，报告已保留，将自动重试。</string>
     <string name="reporting_attachment_rejected">服务器未接受报告格式或附件，可先不附截图提交问题描述。</string>
     <string name="reporting_receipt_unconfirmed">暂时无法确认服务器回执，可重试核对接收状态，同一报告不会重复计数。</string>
+    <string name="reporting_latest_crash">附带最近一次崩溃或卡死记录</string>
+    <string name="reporting_latest_crash_hint">仅用于本次反馈。只含诊断代码或调用位置，不含消息和文件内容。</string>
+    <string name="reporting_crash_changed">所选记录已过期或更新，请重新核对后再提交。</string>
 </resources>

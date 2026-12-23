@@ -2,7 +2,6 @@
 package com.floe.android.host.reporting
 
 import android.app.ActivityManager
-import android.app.ApplicationExitInfo
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -56,6 +55,47 @@ internal class DiagnosticReportService(private val context: Context) {
     private val mutable = MutableStateFlow(DiagnosticReportingState())
     val state = mutable.asStateFlow()
     private var attached = false
+    private val crashFile = AtomicFile(File(context.noBackupFilesDir, "last-managed-fault"))
+    private val writingCrash = java.util.concurrent.atomic.AtomicBoolean()
+
+    private fun rememberCrash(error: Throwable) {
+        if (!writingCrash.compareAndSet(false, true)) return
+        val data = "${System.currentTimeMillis()}\n${CrashSummary.managed(error)}".toByteArray()
+        val stream = crashFile.startWrite()
+        try {
+            stream.write(data)
+            crashFile.finishWrite(stream)
+        } catch (failure: Throwable) {
+            crashFile.failWrite(stream)
+            throw failure
+        }
+    }
+
+    private fun lastManaged(now: Long): CrashSummary.Snapshot? = runCatching {
+        val text = crashFile.openRead().use { input ->
+            require(input.channel.size() in 1..3000)
+            input.bufferedReader().readText()
+        }
+        val time = text.substringBefore('\n').toLong()
+        if (time !in (now - CrashSummary.RETENTION)..now) {
+            crashFile.delete()
+            return null
+        }
+        CrashSummary.Snapshot(time, text.substringAfter('\n'))
+    }.getOrNull()
+
+    suspend fun latestCrash(): CrashSummary.Snapshot? = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val exits = if (Build.VERSION.SDK_INT >= 30) runCatching {
+            context.getSystemService(ActivityManager::class.java)
+                .getHistoricalProcessExitReasons(context.packageName, 0, 32)
+                .mapNotNull { exit ->
+                    CrashSummary.exit(exit.reason, exit.status, exit.importance, exit.pss, exit.rss)
+                        ?.let { CrashSummary.Snapshot(exit.timestamp, it) }
+                }
+        }.getOrDefault(emptyList()) else emptyList()
+        CrashSummary.latest(now, lastManaged(now), exits)
+    }
 
     fun attach() {
         if (attached) return
@@ -63,12 +103,14 @@ internal class DiagnosticReportService(private val context: Context) {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             if (error !is CancellationException) {
-                runCatching { recordFault("process_crash", error, enqueue = false) }
+                // Do not acquire the queue lock or make network calls from a dying thread.
+                runCatching { rememberCrash(error) }
             }
             previous?.uncaughtException(thread, error)
         }
         refresh()
-        if (preferences.getBoolean("automatic", false)) runCatching { collectPreviousExit() }
+        val saved = lastManaged(System.currentTimeMillis())
+        if (preferences.getBoolean("automatic", false)) runCatching { collectPreviousExit(saved) }
         if (state.value.reports.any { it.state == "queued" }) enqueue()
     }
 
@@ -93,19 +135,18 @@ internal class DiagnosticReportService(private val context: Context) {
     /** Call only for App faults, never provider/tool/task failures or normal cancellation. */
     fun recordAppFault(code: String, error: Throwable) {
         if (!code.matches(Regex("[a-z_]{1,48}")) || error is CancellationException) return
-        recordFault(code, error, enqueue = true)
+        recordFault(code, CrashSummary.managed(error), enqueue = true)
     }
 
     private fun currentConsentRevision(): Long? =
         preferences.getLong("consent_revision", 0).takeIf { preferences.getBoolean("automatic", false) }
 
-    private fun recordFault(code: String, error: Throwable, enqueue: Boolean) {
-        val consent = synchronized(gate) { currentConsentRevision() } ?: return
-        val frames = error.stackTrace.take(20).joinToString("\n") {
-            "${it.className}.${it.methodName}:${it.lineNumber}"
-        }
-        // Throwable messages/locals may contain prompts, paths or API bodies. Exclude them entirely.
-        val signature = "${error.javaClass.name}\n$frames"
+    private fun recordFault(code: String, signature: String, enqueue: Boolean, crashedAt: Long? = null) {
+        val consent = synchronized(gate) {
+            if (crashedAt != null && (crashedAt < preferences.getLong("consent_at", Long.MAX_VALUE) ||
+                crashedAt <= preferences.getLong("managed_seen", 0))) return
+            currentConsentRevision()
+        } ?: return
         val fingerprint = sha256(signature.toByteArray())
         synchronized(gate) {
             if (currentConsentRevision() != consent) return
@@ -114,12 +155,14 @@ internal class DiagnosticReportService(private val context: Context) {
             val report = newRecord("app_fault", "$code\n$signature", emptyList(), false)
             report.put("fingerprint", fingerprint)
             save(report)
+            if (crashedAt != null) preferences.edit().putLong("managed_seen", crashedAt).apply()
         }
         refresh()
         if (enqueue) enqueue()
     }
 
-    private fun collectPreviousExit() {
+    private fun collectPreviousExit(saved: CrashSummary.Snapshot?) {
+        if (saved != null) recordFault("process_crash", saved.summary, enqueue = false, crashedAt = saved.timestamp)
         if (Build.VERSION.SDK_INT < 30) return
         val (consent, consentAt, lastSeen) = synchronized(gate) {
             val revision = currentConsentRevision() ?: return
@@ -131,9 +174,10 @@ internal class DiagnosticReportService(private val context: Context) {
             if (currentConsentRevision() != consent) return
             for (exit in exits.sortedBy { it.timestamp }) {
                 if (exit.timestamp < consentAt || exit.timestamp <= lastSeen) continue
-                if (exit.reason !in setOf(ApplicationExitInfo.REASON_CRASH,
-                        ApplicationExitInfo.REASON_CRASH_NATIVE, ApplicationExitInfo.REASON_ANR)) continue
-                val row = newRecord("app_fault", "process_exit reason=${exit.reason} sdk=${Build.VERSION.SDK_INT}", emptyList(), false)
+                val summary = CrashSummary.exit(exit.reason, exit.status, exit.importance, exit.pss, exit.rss) ?: continue
+                if (exit.reason == android.app.ApplicationExitInfo.REASON_CRASH && saved != null &&
+                    exit.timestamp - saved.timestamp in 0..5000) continue
+                val row = newRecord("app_fault", summary, emptyList(), false)
                 row.put("id", UUID.nameUUIDFromBytes("exit:${exit.pid}:${exit.timestamp}".toByteArray()).toString())
                 if (!file(row.getString("id")).exists()) save(row)
             }
@@ -143,7 +187,8 @@ internal class DiagnosticReportService(private val context: Context) {
         refresh()
     }
 
-    suspend fun submitManual(problem: String, screenshots: List<Uri>, allowAttachmentsOnAnyNetwork: Boolean): String =
+    suspend fun submitManual(problem: String, screenshots: List<Uri>, allowAttachmentsOnAnyNetwork: Boolean,
+        crash: CrashSummary.Snapshot? = null): String =
         withContext(Dispatchers.IO) {
             require((problem.isNotBlank() || screenshots.isNotEmpty()) && screenshots.size <= 4)
             val id = UUID.randomUUID().toString()
@@ -155,7 +200,8 @@ internal class DiagnosticReportService(private val context: Context) {
                 }
                 val description = problem.takeIf { it.isNotBlank() }
                     ?: context.getString(R.string.reporting_screenshot_feedback, images.size)
-                val row = newRecord("manual", C07EntryRedactor.redact(description.take(8_000)), images,
+                val note = CrashSummary.selected(description.take(8_000), crash, if (crash != null) latestCrash() else null)
+                val row = newRecord("manual", C07EntryRedactor.redact(note), images,
                     allowAttachmentsOnAnyNetwork).put("id", id)
                 synchronized(gate) { save(row) }
             } catch (error: Exception) { images.forEach { it.delete() }; throw error }
