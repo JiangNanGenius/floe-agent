@@ -14,13 +14,14 @@ from pathlib import Path
 import desktop_ops
 import follow
 import models
+import temporary
 import workbench
 from agent import Worker, sandbox_binary
 from browser import Browser
 from link import Endpoint, LinkError, native
 from network import Network
 from routes import Routes
-from store import Reject, check, decode, encode
+from store import Reject, check, decode, encode, uid
 
 LOCAL = "control.sock"
 ERRORS = (
@@ -78,6 +79,8 @@ class Host:
         self.routes = Routes(store, self.ep, self.stop)
         self.jobs = []
         self.slots = threading.BoundedSemaphore(24)
+        self.temporary_epoch = uid()
+        self.temporary_slots = threading.BoundedSemaphore(2)
 
     def spawn(self, handler, *args):
         self.jobs = [t for t in self.jobs if t.is_alive()]
@@ -134,6 +137,13 @@ class Host:
                 try:
                     req = read_local(conn)
                     op = req["action"]
+                    if op == "temporary":
+                        check(self.temporary_slots.acquire(False), "busy")
+                        try:
+                            temporary.respond(self.store, conn, req, self.stop, self.temporary_epoch)
+                        finally:
+                            self.temporary_slots.release()
+                        return
                     if op == "web":
                         reply = self.browser.status(req["mode"])
                     elif op == "provider":
@@ -152,6 +162,8 @@ class Host:
                     elif op == "desktop":
                         with self.store.tx() as db:
                             reply = workbench.state(self.store, db, desktop=True)
+                            reply["temporaryChat"] = Path(__file__).with_name("temporary_provider.py").is_file()
+                            reply["temporaryBinding"] = temporary.channel(models.current(db), self.temporary_epoch)
                     elif op == "resolve":
                         reply = workbench.resolve(self.store, req["args"], req.get("answer"))
                     elif op == "ticket":

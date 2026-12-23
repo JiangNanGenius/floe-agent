@@ -71,7 +71,7 @@ A workbench override applies to the desktop and, within authorized projects, pai
 ### 桌面操作 · Desktop controls
 
 - 侧栏「任务中心」按授权列出工作台会话，优先显示待处理、需核对和执行中的任务。点条目打开原会话，在对应轮次回答、审批、停止或查看结果。中断或有未发送内容时，请先核对记录和项目文件。此处不展示其他设备的控制任务或普通 CLI 历史。
-- 全局「新建任务」默认显示「无项目」。配置模型后可以直接发送。普通会话保存在本机侧栏「会话」中，可搜索、续聊、归档和恢复。没有临时聊天功能。无项目时只可处理文字、提问和提交计划，不能访问文件、执行命令或调用设备。
+- 全局「新建任务」默认显示「无项目」。配置模型后可以直接发送。普通会话保存在本机侧栏「会话」中，可搜索、续聊、归档和恢复。无项目时只可处理文字、提问和提交计划，不能访问文件、执行命令或调用设备。
 - 需要项目时点输入区「无项目」、侧栏项目名或项目旁的加号。撤权后原会话不可用，须手动切换会话或新建任务。各项目的新任务与首页共用一份文字和选区，附件只在原授权项目下显示。切换项目不发送，发送前请核对项目目录和附件，尤其是同名项目。箭头仅展开或收起历史。
 - 回车和 Shift+回车换行，Ctrl+回车或发送按钮提交。展开编辑器共享原文，完成或 Esc 返回。已有会话的各轮草稿独立保存在本机，不同步到浏览器。撤销或更换授权会移除该项目的附件选择、旧项目草稿和会话草稿。首页普通文字仍保留。请勿输入凭据。
 - 升级前的项目草稿留在原授权下。处理完首页文字和当前附件后，点「恢复旧项目草稿」才会把它导入首页并在原项目恢复附件选择。不会自动提交。发送时再次核对当前版本、项目和文件。
@@ -80,11 +80,22 @@ A workbench override applies to the desktop and, within authorized projects, pai
 - 获得 `--files` 权限的项目可在新任务中点回形针，选择项目里的 UTF-8 文本。列表最多显示当前目录前 1024 项中的 128 个候选，也可以输入项目内相对路径。点附件的叉号移除。最多 4 份，每份 32 KiB，合计 64 KiB。草稿只保存项目相对路径和版本信息。发送和实际读取时会检查权限、文件身份与内容摘要。文件变动后需重新选取。附件正文会发送给配置的模型，模型回复可能引用原文。请勿附上敏感内容。
 - 提问和文件审批分别处理。单选和多选题按题目提供备注，选择后须提交。审批前请核对项目目录、文件和全部变更，授权仅限本次操作。无屏时使用 `ui-answer` 从标准输入提交普通文字或选项的完整 title。多选或带备注的题可提交 `{"selected":["A","B"],"note":"两项都要"}`，其中值应替换成题目提供的选项文字。
 
-Task center opens the original workbench conversation for pending requests, review, stop and results. With a configured model, send directly from **No project**. Conversations persist in local history. You can search, continue, archive and restore them. Temporary chat is unavailable. Without a project the model can answer, ask questions and propose plans, with no files, commands or device access. To work in a project, click **No project** and choose one. After revocation, explicitly switch conversations or start a new task. Click a project name to select it or its arrow for history. New tasks share home text and selection. Attachments stay with their original project grant. Conversation drafts stay separate. Use **Restore previous project draft** with an empty composer to import a pre-upgrade draft. Switching or restoring never sends a message. Enter adds a line. Ctrl+Enter sends, queues another turn by default during a run, or guides the active run when selected. Stop is separate. Queued turns only advance after success. Follow-ups use up to eight preceding turns from this conversation. Select answers and submit them separately from file approval. Desktop drafts stay in the private local database. New tasks with file access can include up to four UTF-8 project files (32 KiB each, 64 KiB total) sent to the configured model.
+Task center opens the original workbench conversation for pending requests, review, stop and results. With a configured model, send directly from **No project**. Conversations persist in local history. You can search, continue, archive and restore them. Without a project the model can answer, ask questions and propose plans, with no files, commands or device access. To work in a project, click **No project** and choose one. After revocation, explicitly switch conversations or start a new task. Click a project name to select it or its arrow for history. New tasks share home text and selection. Attachments stay with their original project grant. Conversation drafts stay separate. Use **Restore previous project draft** with an empty composer to import a pre-upgrade draft. Switching or restoring never sends a message. Enter adds a line. Ctrl+Enter sends, queues another turn by default during a run, or guides the active run when selected. Stop is separate. Queued turns only advance after success. Follow-ups use up to eight preceding turns from this conversation. Select answers and submit them separately from file approval. Desktop drafts stay in the private local database. New tasks with file access can include up to four UTF-8 project files (32 KiB each, 64 KiB total) sent to the configured model.
 
 **已配对浏览器可以访问全部工作台授权项目及其智能体任务**，包括桌面在项目中新建的智能体任务。无项目会话、聊天和计划模式不向浏览器开放。列表显示最近 100 项中的可见工作台任务。浏览器可创建、查看和停止任务，不能改变权限、审批、输入任意路径或直接运行命令。仅授权可信浏览器。请使用独立系统账户隔离不同操作者。远程设备权限和工作台授权互不推导，原 CLI 历史和本机只读续办内容不会投影到网页。
 
 默认只允许文字任务。需要模型读文件时才给 `ui-grant` 加 `--files`，新建和替换仍需逐次在本机审核，工作台不开放 Shell。用 `device ui-revoke --project "$PROJECT"` 撤销项目。重新授权会产生新的授权标识。授权失效后不能再读取旧任务，请自行保护已取回的内容。
+
+### 临时聊天 · Temporary Chat
+
+在新建任务顶栏点气泡。仅在本机工作台有可用模型时启用。临时聊天使用单独的输入区，只处理文字，不使用项目、附件、文件、命令、联网搜索或设备工具。发送会把当前对话交给已配置的模型，服务商可能保留请求。每条输入最多 16 KiB，回复最多 128 KiB，最多 32 轮，对话编码后最多 512 KiB。
+
+- 离开页面、新建任务、结束或退出窗口会取消请求，清除临时内容和未发草稿。折叠侧栏、打开设置和窗口失焦不会清空。停止或断流后可以手动重试，不排队、不自动重发。
+- 点「保留为会话」才会在本机保存完整问答和未发送草稿。发送中点保留会等待本轮成功。保留后以无项目「聊天」继续，原首页草稿不变。保留失败时仍可在当前页查看。临时聊天不向已配对浏览器或其他设备开放。
+
+Use the speech bubble in the New Task header with a configured model. Temporary Chat uses a separate text editor with no project, attachments, files, commands, web search or device tools. Sending shares the conversation with the configured provider, whose retention policy applies. Limits are 16 KiB per input, 128 KiB per reply, 32 turns and 512 KiB of encoded conversation.
+
+Leaving the page, starting a new task, ending the chat or closing the window cancels the request and discards the session, including unsent text. Opening Settings, collapsing the sidebar and losing focus preserve it. There is no queue or automatic retry. **Keep as Saved Chat** waits for an active reply to finish successfully and saves completed exchanges and any pending draft together. Continue locally in Chat without a project. The home draft stays separate. Failed saves leave the temporary page intact. Paired browsers and remote devices have no access.
 
 ### 无屏访问 · Headless access
 

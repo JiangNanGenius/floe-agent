@@ -172,7 +172,7 @@ class Window:
         self.page = "task"
         self.inspector_open = False
         self.inspector_width = 340
-        self.art = self.tools = None
+        self.art = self.tools = self.temp = None
         self.return_to = "task"
         self.positions = {}
         self.model_name = ""
@@ -195,7 +195,7 @@ class Window:
             ("search", "<Shift>f", self.library.search),
             ("sidebar", "b", self.toggle),
             ("files", "<Alt>0", self.toggle_inspector),
-            ("stop", "period", lambda: self.page == "task" and self.stop()),
+            ("stop", "period", lambda: self.temp.cancel() if self.temp else self.page == "task" and self.stop()),
             ("quit", "q", self.win.close),
         ):
             action = gio.SimpleAction.new(name, None)
@@ -301,6 +301,12 @@ class Window:
         bar.append(self.all_tasks)
         self.projects_button = button(tr("Projects", "工作区"), self.show_projects, "folder", only=True)
         self.inspect_button = button(tr("Task files", "任务文件"), self.toggle_inspector, "folder-open", only=True)
+        self.temporary_button = button(
+            tr("Temporary Chat", "临时聊天"), self.begin_temporary, "chat", only=True
+        )
+        bubble = gtk.IconPaintable.new_for_file(gio.File.new_for_path(str(HERE / "temporary-symbolic.svg")), 18, 1)
+        self.temporary_button.get_child().get_first_child().set_from_paintable(bubble)
+        bar.append(self.temporary_button)
         bar.append(self.projects_button)
         bar.append(self.inspect_button)
         bar.set_hexpand(True)
@@ -365,10 +371,13 @@ class Window:
                     self.split.set_position(width - self.inspector_width)
             else:
                 self.last_split = None
-            for child, area in (
+            panels = [
                 (self.body, self.body.get_width() + 2 * self.body.get_margin_start()),
                 (self.overview, width),
-            ):
+            ]
+            if self.temp:
+                panels.append((self.temp.page, width))
+            for child, area in panels:
                 pad = max(16, (area - 800) // 2)
                 if child.get_margin_start() != pad:
                     child.set_margin_start(pad)
@@ -508,6 +517,8 @@ class Window:
         self.css.load_from_data(source.encode())
 
     def close(self, *_):
+        if self.temp:
+            self.temp.discard()
         if not self.busy:
             self.flush()
         self.closed = True
@@ -758,9 +769,23 @@ class Window:
             if self.edit:
                 self.saved_selection = (self.edit["operationID"], self.edit["cursor"], self.edit["anchor"])
 
+    def begin_temporary(self):
+        if self.page != "task" or self.task or self.busy or self.temp or not self.flush():
+            return
+        if not self.state or not self.state.get("temporaryChat") or self.state.get("setup"):
+            return
+        from temporary_panel import TemporaryChat
+
+        self.temp = TemporaryChat(self, sys.modules[__name__])
+        self.pages.add_named(self.temp.page, "temporary")
+        self.navigate("temporary")
+        self.temp.input.grab_focus()
+
     def navigate(self, page):
         if self.busy or not self.flush():
             return
+        if page != "temporary" and self.temp:
+            self.temp.discard()
         if page != self.page:
             if self.reader.origin:
                 self.reader.close()
@@ -811,7 +836,7 @@ class Window:
         if self.busy or not self.flush():
             return
         if self.page != "creative":
-            self.return_to = self.page
+            self.return_to = "task" if self.temp else self.page
         if not self.art:
             try:
                 from PIL import Image, ImageDraw, ImageFont  # noqa: F401
@@ -873,6 +898,14 @@ class Window:
         self.title.set_visible(not space)
         self.back.set_visible((task and self.compact_detail) or self.page=="creative")
         self.projects_button.set_visible(task and not self.task and not self.project)
+        state = self.state or {}
+        self.temporary_button.set_visible(bool(
+            task and not self.task and not self.compact_detail and state.get("temporaryChat") is True
+        ))
+        self.temporary_button.set_sensitive(bool(state and not self.busy and not state.get("setup")))
+        if self.temp:
+            self.title.set_text(tr("Temporary Chat", "临时聊天"))
+            self.temp.enable()
         self.inspect_button.set_visible(
             task and not self.compact_detail and self.project in self.task_files.permitted()
         )
@@ -1242,6 +1275,8 @@ class Window:
             return
         if not self.flush():
             return
+        if self.temp:
+            self.temp.discard()
         if (project, task) == (self.project, self.task) and self.page != "task":
             self.navigate("task")
             return

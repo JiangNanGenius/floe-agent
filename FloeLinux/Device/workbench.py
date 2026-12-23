@@ -102,6 +102,13 @@ def _remove(db, scope, task):
     db.execute("DELETE FROM desktop_drafts WHERE grantID=? AND task=?", (scope, task))
 
 
+def draft_table(db):
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS desktop_drafts(grantID TEXT, task TEXT, revision TEXT, body BLOB, "
+        "PRIMARY KEY(grantID,task))"
+    )
+
+
 def draft(store, project, task, change=None, *, restore=None):
     """One home text and selection. Only the selected grant supplies files."""
     with store.tx() as db:
@@ -116,10 +123,7 @@ def draft(store, project, task, change=None, *, restore=None):
             check(modes.project_id(origin) == project, "notShared")
             if modes.is_ordinary(origin) and change is not None:
                 check(change.get("files", []) == [], "notShared")
-        db.execute(
-            "CREATE TABLE IF NOT EXISTS desktop_drafts(grantID TEXT, task TEXT, revision TEXT, body BLOB, "
-            "PRIMARY KEY(grantID,task))"
-        )
+        draft_table(db)
         key = (origin["grant"], task) if task else ("", "")
         legacy = _read(db, project, "") if project and not task else None
         if legacy and not (legacy["content"] or legacy.get("files")):
