@@ -14,6 +14,8 @@ import UniformTypeIdentifiers
 @MainActor
 final class DeviceHistorySyncHost {
     let center: DeviceHistorySyncCenter
+    let remoteJournal: RemoteWorkJournal
+    let remoteResults: URL
     private var foreground = false
     private var activation: Task<Void, Never>?
     private var suspension: Task<Void, Never>?
@@ -38,6 +40,14 @@ final class DeviceHistorySyncHost {
 
     init(store: SQLiteConversationStore, settingsURL: URL, identityStorage: DeviceHistoryIdentityStorage,
          workspaceHost: DeviceWorkspaceSyncHost?, didImport: @escaping @MainActor (UUID) async -> Void) {
+        remoteJournal = RemoteWorkJournal(directory: settingsURL.deletingLastPathComponent()
+            .appendingPathComponent("RemoteProjectTasks", isDirectory: true))
+        remoteResults = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FloeRemoteWork-" + SHA256.hash(data: Data(settingsURL.path.utf8))
+                .prefix(12).map { String(format: "%02x", $0) }.joined(), isDirectory: true)
+        // A killed app may leave an unfinished private download. It is never
+        // used for a new grant, and user-exported files live elsewhere.
+        try? FileManager.default.removeItem(at: remoteResults)
         let source = DeviceHistorySource(list: { allowed in
             try await store.conversations().filter { allowed.contains($0.id) }.map(Self.offer)
         }, export: { id, version in

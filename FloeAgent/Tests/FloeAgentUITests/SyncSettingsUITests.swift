@@ -115,6 +115,76 @@ final class SyncSettingsUITests: XCTestCase {
     }
 
     @MainActor
+    func testRemoteTasksRequireSyncAndExplicitDestination() throws {
+        try checkRemoteRoutes(compact: false)
+    }
+
+    @MainActor
+    func testRemoteTasksCompactRoutes() throws {
+        try checkRemoteRoutes(compact: true)
+    }
+
+    @MainActor
+    private func checkRemoteRoutes(compact: Bool) throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-test-skip-onboarding", "-ui-testing",
+                               "-AppleLanguages", "(en)", "-AppleLocale", "en_US"] +
+            (compact ? ["--ui-test-phone-width"] : ["-ui-testing-ipad"])
+        app.launch()
+        if compact {
+            let drawer = app.buttons["phone.sidebar.open"]
+            XCTAssertTrue(drawer.waitForExistence(timeout: 45))
+            drawer.tap()
+        }
+        openSyncSettings(app)
+        let enabled = app.switches["settings.sync.device_history.enabled"]
+        let remote = app.descendants(matching: .any)["settings.sync.remoteTasks"].firstMatch
+        XCTAssertTrue(enabled.waitForExistence(timeout: 10))
+        let initial = try XCTUnwrap(enabled.value as? String) == "1"
+        defer {
+            for _ in 0..<2 where !enabled.exists {
+                let back = app.navigationBars.buttons.firstMatch
+                if back.exists { back.tap() }
+            }
+            if enabled.exists { setSwitch(enabled, enabled: initial) }
+        }
+        if !initial {
+            XCTAssertFalse(remote.exists)
+            setSwitch(enabled, enabled: true)
+        }
+        XCTAssertTrue(remote.waitForExistence(timeout: 8))
+        remote.tap()
+        let routes = app.descendants(matching: .any)["remote.routes"].firstMatch
+        XCTAssertTrue(routes.waitForExistence(timeout: 12))
+        XCTAssertFalse(app.buttons["remote.create"].exists)
+        routes.tap()
+        for id in ["remote.primary", "remote.backup", "remote.crossNetwork"] {
+            XCTAssertTrue(app.descendants(matching: .any)[id].firstMatch.waitForExistence(timeout: 8))
+        }
+        XCTAssertFalse(app.buttons["remote.create"].exists)
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = compact ? "Remote routes at phone width" : "Remote routes on iPad"
+        shot.lifetime = .keepAlways
+        add(shot)
+        let name = app.textFields["remote.localName"].firstMatch
+        XCTAssertTrue(name.waitForExistence(timeout: 12), "A local device identity must be available")
+        XCTAssertFalse(app.staticTexts["remote.startFailed"].exists)
+        if compact {
+            XCTAssertGreaterThan(name.frame.width, 220)
+            XCTAssertLessThanOrEqual(name.frame.width, 390)
+            let categories = app.descendants(matching: .any)["settings.sections"].firstMatch
+            XCTAssertFalse(categories.exists && categories.isHittable)
+        } else {
+            XCTAssertGreaterThan(name.frame.width, 390)
+        }
+        app.navigationBars["Connection routes"].buttons.firstMatch.tap()
+        XCTAssertTrue(routes.waitForExistence(timeout: 5))
+        app.navigationBars["Remote tasks"].buttons.firstMatch.tap()
+        XCTAssertTrue(enabled.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testMacSyncHasOneSwitchAndKeepsICloudIndependent() throws {
         XCUIDevice.shared.orientation = .landscapeLeft
         let app = XCUIApplication()
