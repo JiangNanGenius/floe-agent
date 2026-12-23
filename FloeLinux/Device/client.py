@@ -31,7 +31,8 @@ ACTIONS = (
 
 def arguments(sub):
     for action in ACTIONS:
-        p = sub.add_parser(action, allow_abbrev=False)
+        title = "Cross-device follow-ups / 跨设备项目跟进" if action.startswith("follow-") else "Remote tasks / 远程任务"
+        p = sub.add_parser(action, allow_abbrev=False, description=title + " · Beta")
         p.add_argument("--peer", required=True, type=member)
         if action == "projects":
             continue

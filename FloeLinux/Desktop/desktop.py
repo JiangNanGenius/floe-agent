@@ -1871,7 +1871,8 @@ class Window:
         )
         col, model_page, device_page = panels
         self.providers(dialog, model_page)
-        title = label(tr("Devices", "设备"), "title")
+        link_title = tr("Device Link", "设备互联") + " · Beta"
+        title = label(link_title, "title")
         card = box(True, 12)
         card.add_css_class("card")
         col.append(card)
@@ -1944,7 +1945,7 @@ class Window:
                     endpoint.set_text(tr("Offline", "离线"))
                     return
                 data, cfg, n = value
-                title.set_text(tr("Devices", "设备") + " · " + cfg["name"])
+                title.set_text(link_title + " · " + cfg["name"])
                 info.set_text(
                     tr("Online  ·  Paired devices ", "在线  ·  已配对设备 ")
                     + str(n)

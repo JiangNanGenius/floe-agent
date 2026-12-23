@@ -118,6 +118,8 @@ Start the device service and configure a workbench model or inherit an enabled d
 
 ## 配对、中心和授权
 
+**设备互联 / Device Link · Beta**
+
 1. 两端分别执行 `device ticket`，经可信渠道交换配对码，并独立核对 `device status` 所示的完整 64 位小写十六进制公钥。配对码包含地址提示，不要公开。对端票据的一行原文通过标准输入交给 `device pair --peer "$PEER"`。重新配对清除旧授权。用 `device list` 检查权限，`device unpair --peer "$PEER"` 解除配对。
 2. 中心开启 `--center on`，为允许登记和发现的设备执行 `device allow --peer "$PEER" --directory on`。成员使用 `device configure --primary "$PRIMARY" --backup "$BACKUP"`，两个 ID 必须已配对且不同。用 `device members` 查看发现结果。20 秒续期，60 秒过期。发现只提供地址，发起任务前仍要核对真实身份。主备可单独指定 off。
 3. 跨网必须显式开启。用 `device configure --relay public` 尝试第三方 Iroh 公共中继，用 `--relay "$HTTPS_RELAY"` 指定自有兼容中继，用 `--relay off` 关闭。第三方可能看到地址与连接元数据，有流量限制且不保证可用。优先复用健康连接。中继不可用时仍可使用直连。
@@ -133,6 +135,8 @@ device revoke --peer "$PEER" --project "$PROJECT"
 旧版全局远控开关为 `device allow --peer "$PEER" --remote on`，默认 off。仅投影该对端仍有权访问的任务。它不授予项目创建或文件权限。撤权或变更范围会使旧 grantID 失效，已取回到本机的独立文件由接收方管理。项目任务、审批和回执仅在原机私有 SQLite 中维护。
 
 ## 从另一端操作
+
+**远程任务 / Remote tasks · Beta**
 
 ```bash
 device projects --peer "$HOST"
@@ -155,6 +159,8 @@ printf '%s' '只处理本周变更' | device steer "${run[@]}" --id "$NEXT"
 ```
 
 ## 只读项目跟进 · Read-only project follow-ups
+
+**跨设备跟进 / Cross-device follow-ups · Beta**
 
 使用原来的执行角色和项目文件授权。发起端先用 `device projects --peer "$HOST"` 核对选中的电脑和项目，只有 `files=true` 且 `followVersion=1` 才能交办。无需打开全局远控或 Shell。执行机仍需满足上面的服务启动条件，跟进本身不调用模型。请只授权适合对端阅读的项目。
 

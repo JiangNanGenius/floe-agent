@@ -38,7 +38,7 @@ BASE = Path(__file__).resolve().parents[1]
 def parse():
     p = argparse.ArgumentParser(
         prog="floe-linux device",
-        description="Device Link and project tasks / 设备互联与项目任务",
+        description="Device Link / 设备互联 · Beta",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Host / 本机
   init configure serve status diagnose
@@ -61,11 +61,13 @@ Remote / 远端
     )
     p.add_argument("--state-root", required=True, type=Path)
     sub = p.add_subparsers(dest="action", required=True, metavar="COMMAND")
+    link = "Device Link / 设备互联 · Beta"
+    follow_help = "Cross-device follow-ups / 跨设备项目跟进 · Beta"
     for name in ("init", "ticket", "members", "status", "diagnose", "list", "tasks"):
-        sub.add_parser(name)
-    sub.add_parser("follow-list", help="Local follow-ups / 本机跟进计划")
+        sub.add_parser(name, description=link if name in ("ticket", "members", "list") else None)
+    sub.add_parser("follow-list", help="Local follow-ups / 本机跟进计划", description=follow_help)
     for name in ("follow-show", "follow-stop"):
-        local = sub.add_parser(name, allow_abbrev=False)
+        local = sub.add_parser(name, allow_abbrev=False, description=follow_help)
         local.add_argument("--peer", required=True, type=member)
         local.add_argument("--plan", required=True, type=uid)
         if name == "follow-stop":
@@ -111,7 +113,7 @@ Remote / 远端
     config.add_argument("--base-url", dest="baseUrl")
     config.add_argument("--provider", choices=["chat", "responses", "anthropic"])
     for name in ("pair", "unpair", "allow", "grant", "revoke", "request"):
-        cmd = sub.add_parser(name, allow_abbrev=False)
+        cmd = sub.add_parser(name, allow_abbrev=False, description=link)
         cmd.add_argument("--peer", required=True, type=member)
         if name == "allow":
             for key in ("remote", "directory", "forward"):
