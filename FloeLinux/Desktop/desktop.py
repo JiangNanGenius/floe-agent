@@ -17,6 +17,7 @@ sys.path.insert(0, str(HERE))
 from host import query
 import desktop_preferences as prefs
 import reading_panel
+import local_reading
 import message_menu
 import history_panel
 import plan_execution
@@ -337,6 +338,8 @@ class Window:
         self.overview_scroll = scroll(self.overview)
         self.archived = False
         self.lookup = 0
+        self.center_pages = []
+        self.center_key = self.center_return = self.center_pending = None
         center_page = box(True)
         filters = box(spacing=10)
         filters.add_css_class("filterbar")
@@ -346,6 +349,7 @@ class Window:
             self.filters.append(item)
             filters.append(item)
         self.center_find = gtk.SearchEntry(placeholder_text=tr("Search tasks or messages","搜索任务或消息"),hexpand=True)
+        self.center_find.connect("changed", self.cancel_lookup)
         self.center_find.connect("search-changed", lambda *_:self.show_overview() if self.center else None)
         self.center_find.connect("stop-search",lambda *_:self.center_find.set_text(""))
         filters.append(self.center_find)
@@ -906,6 +910,9 @@ class Window:
         if page != "temporary" and self.temp:
             self.temp.discard()
         if page != self.page:
+            self.center_return = self.center_pending = None
+            if self.center:
+                self.cancel_lookup()
             self.plan_actions.awaiting = None
             if self.reader.origin:
                 self.reader.close()
@@ -1005,7 +1012,10 @@ class Window:
             else:
                 self.art.leave()
         elif self.page == "task":
-            self.close_inspector()
+            if self.inspector_open:
+                self.close_inspector()
+            elif self.center_return:
+                self.navigate("center")
         else:
             self.navigate("task")
 
@@ -1018,7 +1028,7 @@ class Window:
         self.sections.set_visible(space)
         self.root_button.set_visible(self.page == "files")
         self.title.set_visible(not space)
-        self.back.set_visible((task and self.compact_detail) or self.page=="creative")
+        self.back.set_visible(bool(task and (self.compact_detail or self.center_return) or self.page=="creative"))
         self.projects_button.set_visible(task and not self.task and not self.project)
         state = self.state or {}
         self.temporary_button.set_visible(bool(
@@ -1309,6 +1319,7 @@ class Window:
         self.selection.reset()
         self.selection.status.set_selected(0)
         self.center_scope = scope
+        self.center_pages.clear()
         self.archived = False
         self.center_find.set_text("")
         self.search.set_text("")
@@ -1319,67 +1330,114 @@ class Window:
         self.archived=archived
         self.show_overview()
 
-    def center_matches(self,query,version,offset=0):
-        scope,archived=self.center_scope,self.archived
-        def show(data):
-            if not self.center or self.lookup!=version or self.center_find.get_text().strip()!=query:
+    def cancel_lookup(self, *_):
+        self.lookup += 1
+        if self.center:
+            clear(self.overview)
+
+    def center_current(self, version):
+        return (not self.closed and self.center and self.lookup == version
+                and self.selection.scope[3] == self.center_find.get_text().strip())
+
+    def open_center_row(self, task, version):
+        if not self.center_current(version) or self.busy:
+            return
+        if self.selection.editing:
+            self.selection.open(task, None)
+            return
+        if self.archived or task["archived"]:
+            return
+        query = self.center_find.get_text().strip()
+
+        def checked(ok):
+            if not self.center_current(version) or self.busy or self.selection.editing:
                 return
-            if not data:
-                self.selection.finish()
-                self.overview.append(label(tr("Search unavailable","无法搜索"),"small"))
+            if not ok:
+                self.selection.tell(tr("Task changed or unavailable.", "任务已变更或不可用。"))
+                self.refresh()
                 return
-            latest = {t["id"]: t for t in self.state["tasks"]}
-            projects = {p["id"]: self.project_name(p) for p in self.state["projects"]}
-            projects[None] = tr("No project","无项目")
-            for item in data["hits"]:
-                if bool(item.get("archived"))!=archived:
-                    continue
-                if item["projectID"] not in projects or (scope and scope != item["projectID"]):
-                    continue
-                task = latest.get(item["id"])
-                if task and (task["projectID"] != item["projectID"] or task.get("archived") != archived):
-                    continue
-                if self.selection.key and (not task or task_selection.category(task) != self.selection.key):
-                    continue
-                def open_hit(hit=item):
-                    self.select(hit["projectID"],hit["id"],history=True)
-                result = button(item["title"],lambda t=task, fn=open_hit: self.selection.open(t, fn))
-                lines=box(True,5)
-                lines.append(label(item["title"]))
-                lines.append(label(projects[item["projectID"]],"small"))
-                excerpt = " ".join(item["excerpt"].split())
-                if excerpt != " ".join(item["title"].split()):
-                    lines.append(label(excerpt,"small"))
-                result.set_child(lines)
-                row = box()
-                result.set_hexpand(True)
-                row.append(result)
-                self.selection.add(row, result, task)
-                self.row_actions(row, task, overview=True)
-                self.overview.append(row)
-            self.selection.finish()
-            if data["offset"] is not None:
-                def more():
-                    self.overview.remove(load)
-                    self.center_matches(query,version,data["offset"])
-                load=button(tr("Load more","加载更多"),more,"go-down")
-                self.overview.append(load)
-            elif not self.overview.get_first_child():
-                self.overview.append(label(tr("No matching tasks","没有匹配的任务"),"section"))
-        self.async_call(lambda:self.call(action="compose",mode="search",projectID=scope,offset=offset,query=query),show)
+            self.select(task["projectID"], task["id"], history=True)
+            if self.page != "task" or self.project != task["projectID"] or self.task != task["id"]:
+                return
+            self.center_return = True
+            self.header()
+            if task.get("match"):
+                self.center_pending = (task, query)
+                self.locate_center_hit()
+
+        self.async_call(lambda: local_reading.center_current(self.root, task), checked)
+
+    def locate_center_hit(self):
+        if self.center_pending and self.page == "task" and self.snapshot:
+            item, query = self.center_pending
+            self.center_pending = None
+            if local_reading.same_head(item, self.snapshot) and not self.reader.origin:
+                self.reader.show(query, item["match"], center=item)
 
     def show_overview(self):
-        clear(self.overview)
+        self.cancel_lookup()
         self.selection.start()
-        self.lookup+=1
-        for index,b in enumerate(self.filters):
-            (b.add_css_class if index==self.archived else b.remove_css_class)("selected")
-        query=self.center_find.get_text().strip()
-        if query and self.state:
-            self.center_matches(query,self.lookup)
-            return
+        version = self.lookup
+        for index, b in enumerate(self.filters):
+            (b.add_css_class if index == self.archived else b.remove_css_class)("selected")
         if not self.state:
+            self.selection.finish()
             return
+        query = self.center_find.get_text().strip()
+        names = {p["id"]: self.project_name(p) for p in self.state["projects"]
+                 if not self.center_scope or self.center_scope == p["id"]}
+        if self.center_scope is None and self.scope_available(self.state, None):
+            names[None] = tr("No project", "无项目")
+        key = (self.selection.scope, frozenset(names.items()))
+        if key != self.center_key:
+            self.center_key = key
+            self.center_pages.clear()
+        if not query and len(self.state["tasks"]) < 100 and not self.center_pages:
+            self.render_overview(self.state["tasks"], version)
+            return
+        cursor = self.center_pages[-1] if self.center_pages else None
+        archived, status = self.archived, self.selection.key
+        if len(query) > 256:
+            self.overview.append(label(tr("Use up to 256 characters.", "请输入不超过 256 个字符。"), "small"))
+            self.selection.finish()
+            return
+        self.overview.append(label(tr("Searching…", "正在查找…"), "small"))
+
+        def show(data):
+            if not self.center_current(version):
+                return
+            clear(self.overview)
+            if not data:
+                self.selection.finish()
+                self.overview.append(label(tr("Search unavailable", "无法搜索"), "small"))
+            else:
+                self.render_overview(data["hits"], version, paged=bool(cursor or data["following"]))
+                if data["skipped"]:
+                    self.overview.append(label(tr("Some conversations couldn’t be searched.", "部分会话无法搜索。"), "small"))
+            following = data and data["following"]
+            if cursor or following:
+                def flip(forward):
+                    if self.center_current(version) and not self.busy:
+                        self.selection.reset()
+                        if forward:
+                            self.center_pages.append(following)
+                        else:
+                            self.center_pages.pop()
+                        self.show_overview()
+                        self.overview_scroll.get_vadjustment().set_value(0)
+                pages = box(spacing=6, halign=gtk.Align.CENTER)
+                if cursor:
+                    pages.append(button(tr("Previous", "上一页"), lambda: flip(False), "go-previous"))
+                if following:
+                    pages.append(button(tr("Next", "下一页"), lambda: flip(True), "go-next"))
+                self.overview.append(pages)
+
+        self.async_call(lambda: local_reading.center_page(
+            self.root, names, archived, status, query, cursor,
+            lambda: not self.closed and self.center and self.lookup == version,
+        ), show)
+
+    def render_overview(self, tasks, version, *, paged=False):
         groups = {
             "pending": tr("Needs attention", "待处理"),
             "review": tr("Review needed", "需核对"),
@@ -1401,9 +1459,9 @@ class Window:
             waiting=tr("Waiting", "等待中"),
         )
         grouped = {key: [] for key in groups}
-        q = self.search.get_text().casefold()
+        q = self.center_find.get_text().strip()
         projects = {p["id"]: p for p in self.state["projects"]}
-        for t in self.state["tasks"]:
+        for t in tasks:
             if bool(t.get("archived"))!=self.archived:
                 continue
             if self.center_scope and t["projectID"] != self.center_scope:
@@ -1412,8 +1470,6 @@ class Window:
             if not self.scope_available(self.state, pid):
                 continue
             name = self.project_name(projects[pid]) if pid is not None else tr("No project", "无项目")
-            if q and q not in (name + " " + t["title"]).casefold():
-                continue
             status = t.get("pending") or ("stopping" if t.get("stopping") else t["status"])
             group = task_selection.category(t)
             if self.selection.key and group != self.selection.key:
@@ -1430,28 +1486,39 @@ class Window:
             card.add_css_class("overview-group")
             self.overview.append(card)
             for task, project, status in rows:
-                title = " ".join(task["title"].split())
-                def open_row(t=task):
-                    self.selection.open(t, lambda: self.select(t["projectID"], t["id"]))
-                entry = button(title, open_row, style="overview-item")
+                title = " ".join(local_reading.visible(task["title"]).split()) or tr("Conversation", "会话")
+                entry = button(title, lambda t=task: self.open_center_row(t, version), style="overview-item")
                 line = box(spacing=12)
                 text = box(True, 4, hexpand=True)
                 text.append(label(title))
                 text.append(label(project, "small"))
+                excerpt = task.get("excerpt", "")
+                if excerpt:
+                    text.append(label(excerpt, "small", wrap=True))
                 line.append(text)
                 line.append(label(status, "small"))
-                if not self.selection.editing:
+                if not self.selection.editing and not self.archived:
                     line.append(gtk.Image.new_from_icon_name("go-next-symbolic"))
                 entry.set_child(line)
-                entry.update_property([gtk.AccessibleProperty.LABEL], [title + " · " + project + " · " + status])
+                entry.update_property([gtk.AccessibleProperty.LABEL], [" · ".join(filter(None, (title, project, status, excerpt)))])
                 actions = box()
                 entry.set_hexpand(True)
                 actions.append(entry)
                 self.selection.add(actions, entry, task)
+                if self.archived and not self.selection.editing:
+                    def restore(t=task):
+                        if self.center_current(version):
+                            self.selection.restore_one(t)
+                    restore_button = button(tr("Restore", "恢复"), restore)
+                    restore_button.set_sensitive(bool(task_selection.snapshot(task)))
+                    actions.append(restore_button)
                 self.row_actions(actions, task, overview=True)
                 card.append(actions)
         self.selection.finish()
         if not any(grouped.values()):
+            if paged:
+                self.overview.append(label(tr("No matches on this page", "本页没有匹配的任务"), "section"))
+                return
             if self.selection.key or q:
                 self.overview.append(label(tr("No matching tasks","没有匹配的任务"),"section"))
                 return
@@ -1465,6 +1532,9 @@ class Window:
         self._switch(project, task, history)
 
     def _switch(self, project, task, history, prepared_home=None):
+        self.center_return = self.center_pending = None
+        if self.page == "center":
+            self.cancel_lookup()
         if self.temp:
             self.temp.discard()
         if (project, task) == (self.project, self.task) and self.page != "task":
@@ -1512,6 +1582,7 @@ class Window:
         if self.reader.origin and not self.reader.current():
             self.reader.close()
         self.earlier.sync()
+        self.locate_center_hit()
         self.sync_failed()
         past = t.get("history", []) if t else []
         if self.last_past != (past,bool(t and t.get("follow"))):

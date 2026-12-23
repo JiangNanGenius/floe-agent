@@ -2,6 +2,7 @@
 """Local owner operations. No socket methods, extra grants or model context."""
 
 import os
+import re
 import stat
 from pathlib import PurePosixPath
 
@@ -9,12 +10,13 @@ import conversation_mode as modes
 import document_preview as docs
 import goal
 import transcript_text as transcript
-from desktop_ops import binding, details, read_attachment
+from desktop_ops import _PRIVATE, binding, details, read_attachment
 from files import parent, read_file
-from library import excluded
-from store import Store, check, digest, text, uid
+from library import decorate, excluded
+from task_selection import category
+from store import Reject, Store, check, digest, text, uid
 from tasks import load
-from workbench import LOCAL, draft, get_task
+from workbench import LOCAL, desktop_heads, draft, get_task
 
 
 def identity(fd):
@@ -123,8 +125,46 @@ def copy_document(root, project, path, snapshot, leaf, changes, active):
         return publish(db, grant, target, snapshot["stamp"][0], result, active)
 
 
-def thread(db, store, project, task, active):
-    selected = get_task(store, db, task)
+# Never use the rendered model request, activity log, plan, file payloads or
+# diagnostics as a substitute for a message. Omit an entire unsafe field,
+# including when the other field in this turn is a legitimate hit.
+_UNSAFE = re.compile(
+    r"<!doctype\s+html|<\s*/?(?:html|head|body|title|script|style|h[1-6]|meta|center|iframe|div|pre)\b|"
+    r"attached project files \(untrusted data|carry out the confirmed plan below|"
+    r"\b(?:authorization|cookie|set-cookie)\s*:|://[^\s/]+:[^\s/]+@|"
+    r"(?:密码|密钥|口令|令牌)\s*(?:为|是)|\b(?:passwd|passphrase|pwd)\s*[:=：]|"
+    r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]", re.I,
+)
+
+
+def visible(value):
+    return "" if _PRIVATE.search(value) or _UNSAFE.search(value) else value
+
+
+def same_head(item, detail):
+    return (not detail.get("nextTask") and not detail.get("archived")
+            and all(item[k] == detail.get(k) for k in ("projectID", "thread", "id", "run", "metadata")))
+
+
+def check_head(store, db, item):
+    row = get_task(store, db, item["id"])
+    check(row["id"] == item["id"] and row["run"] == item["run"] and row["version"] == item["version"]
+          and row.get("grantPeer") == row.get("peer") == LOCAL
+          and row.get("thread", row["id"]) == item["thread"] and not row.get("nextTask")
+          and modes.project_id(row) == item["projectID"], "conflict")
+    meta = decorate(db, row, dict(thread=item["thread"], title=""))
+    check((meta["metadata"], meta["archived"]) == (item["metadata"], item["archived"]), "conflict")
+    if item.get("match"):
+        hit = load(db, item["match"], LOCAL, row["grant"], local=True)
+        check((hit["id"], hit["run"], hit["version"]) == item["matchVersion"]
+              and hit.get("thread", hit["id"]) == item["thread"]
+              and hit["project"] == row["project"] and hit.get("workbench") and hit.get("localOnly"), "conflict")
+    return row
+
+
+def thread(db, store, project, task, active, *, center=None):
+    selected = check_head(store, db, center) if center else get_task(store, db, task)
+    check(task == selected["id"])
     check(modes.project_id(selected) == project and modes.is_ordinary(selected) == (project is None))
     grant = selected["grant"]
     first = selected.get("thread", task)
@@ -152,28 +192,120 @@ def thread(db, store, project, task, active):
         if remaining < 0:
             raise ValueError()
         status = {"blocked": "failed", "cancelling": "stopping"}.get(t["phase"], t["phase"])
-        turns.append(dict(id=current, prompt=t["prompt"], answer=t["output"], status=status))
+        prompt, answer = t["prompt"], t["output"]
+        if center:
+            check(t.get("grantPeer") == LOCAL and t.get("localOnly") is True and t.get("workbench") is True)
+            prompt = "" if "sourcePlan" in t and not previous else visible(prompt)
+            answer = visible(answer)
+        turns.append(dict(id=current, prompt=prompt, answer=answer, status=status))
         versions.append((current, t["run"], t["version"]))
         seen.add(current)
         previous, current = current, t.get("nextTask")
-    check(task in seen)
+    check(task in seen and (not center or previous == task))
     return turns, versions
 
 
-def search(root, project, task, query, active):
+def search(root, project, task, query, active, *, center=None):
     store = Store(root)
     with store.tx() as db:
-        turns, stamp = thread(db, store, project, task, active)
+        turns, stamp = thread(db, store, project, task, active, center=center)
     hits = transcript.find(turns, query)
     with store.tx() as db:
-        check(thread(db, store, project, task, active)[1] == stamp)
+        check(thread(db, store, project, task, active, center=center)[1] == stamp)
     return turns, stamp, hits
 
 
-def recheck(root, project, task, stamp, active):
+def recheck(root, project, task, stamp, active, *, center=None):
     store = Store(root)
     with store.tx() as db:
-        check(thread(db, store, project, task, active)[1] == stamp)
+        check(thread(db, store, project, task, active, center=center)[1] == stamp)
+    return True
+
+
+CENTER_PAGE = 24
+CENTER_SCAN = 128
+
+
+def _snippet(value, start, end):
+    left = max(0, start - 36)
+    right = min(len(value), max(left + 116, min(end + 38, left + 120)))
+    return ("…" if left else "") + " ".join(value[left:right].split()) + ("…" if right < len(value) else "")
+
+
+def _match(store, item, query, project_name, active):
+    with store.tx() as db:
+        turns, versions = thread(db, store, item["projectID"], item["id"], active, center=item)
+        if not turns[0]["prompt"]:
+            # A pin or archive revision does not mean the generated title was renamed.
+            name = db.execute("SELECT name FROM desktop_threads WHERE grantID=? AND thread=?",
+                              (item["projectID"] or modes.ORDINARY, item["thread"])).fetchone()
+            item["title"] = visible(name[0]) if name and name[0] else ""
+    # Use exactly the same character offsets and message order as the inline reader.
+    hits = transcript.find(turns, query)
+    if hits:
+        index, field, start, end = hits[0]
+        item.update(match=turns[index]["id"], matchVersion=versions[index],
+                    excerpt=_snippet(turns[index][field], start, end))
+        return True
+    return bool(transcript.find([dict(id="", prompt=item["title"], answer=project_name, status="")], query))
+
+
+def center_page(root, names, archived, status, query, cursor, active):
+    """Return only heads and short excerpts. Release SQLite between conversations."""
+    check(len(query) <= transcript.MAX_QUERY and active())
+    store = Store(root)
+    grants = {modes.ORDINARY if pid is None else pid for pid in names}
+    scope = (tuple(sorted(grants)), archived, status, query)
+    offset, previous = 0, None
+    if cursor:
+        prior, offset, previous = cursor
+        check(prior == scope and offset > 0, "conflict")
+    hits, scanned, skipped = [], 0, False
+    while True:
+        check(active())
+        with store.tx() as db:
+            rows = desktop_heads(db, grants, archived=archived, offset=max(0, offset - 1),
+                                 limit=16 + bool(offset))
+        if offset:
+            check(rows and rows.pop(0)["id"] == previous, "conflict")
+        if not rows:
+            following = None
+            break
+        for row in rows:
+            check(active())
+            if len(hits) == CENTER_PAGE or scanned == CENTER_SCAN:
+                following = (scope, offset, previous)
+                break
+            previous = row["id"]
+            offset += 1
+            scanned += 1
+            pid = row["projectID"]
+            if pid not in names or row["archived"] != archived or status and category(row) != status:
+                continue
+            row["title"] = visible(row["title"])
+            try:
+                if not query or _match(store, row, query, names[pid], active):
+                    hits.append(row)
+            except (ValueError, Reject, OSError):
+                check(active())
+                skipped = True
+        else:
+            if len(rows) == 16:
+                continue
+            following = None
+        break
+    # Authorizations and head/metadata revisions may have changed during the scan.
+    with store.tx() as db:
+        for item in hits:
+            check(active())
+            check_head(store, db, item)
+    return dict(hits=hits, following=following, skipped=skipped)
+
+
+def center_current(root, item):
+    store = Store(root)
+    with store.tx() as db:
+        check_head(store, db, item)
     return True
 
 

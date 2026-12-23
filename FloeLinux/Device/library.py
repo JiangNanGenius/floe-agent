@@ -35,12 +35,16 @@ def preview(db, grant, path):
     return dict(content=content, attachment=attachment)
 
 
-def decorate(db, t, out):
+def thread_table(db):
     db.execute(
         "CREATE TABLE IF NOT EXISTS desktop_threads("
         "grantID TEXT, thread TEXT, name TEXT, pinned INTEGER, archived INTEGER, "
         "revision TEXT, PRIMARY KEY(grantID,thread))"
     )
+
+
+def decorate(db, t, out):
+    thread_table(db)
     row = db.execute(
         "SELECT * FROM desktop_threads WHERE grantID=? AND thread=?", (t["grant"], out["thread"])
     ).fetchone()

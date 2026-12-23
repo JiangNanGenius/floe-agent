@@ -322,6 +322,56 @@ def view(t, brief=False):
     return item
 
 
+def desktop_heads(db, valid, *, limit, offset=0, archived=None):
+    """Apply the desktop limit to authorized conversation heads, never to individual turns."""
+    from conversation_move import eligible
+
+    library.thread_table(db)
+    grants = tuple(valid)
+    if not grants:
+        return []
+    markers = ",".join("?" for _ in grants)
+    # Sort identifiers only. A long answer must not be copied into the sort buffer.
+    rows = db.execute(
+        "SELECT t.id, t.grantID FROM tasks t LEFT JOIN desktop_threads d "
+        "ON t.grantID=d.grantID AND d.thread=coalesce(json_extract(CAST(t.body AS TEXT),'$.thread'), t.id) "
+        f"WHERE t.peer=? AND t.grantID IN ({markers}) "
+        "AND (t.grantID=? AND t.project=? OR EXISTS (SELECT 1 FROM grants g WHERE g.peer=t.peer "
+        "AND g.grantID=t.grantID AND g.project=t.project)) "
+        "AND json_type(CAST(t.body AS TEXT),'$.nextTask') IS NULL "
+        "AND json_extract(CAST(t.body AS TEXT),'$.localOnly')=1 "
+        "AND json_extract(CAST(t.body AS TEXT),'$.workbench')=1 "
+        "AND json_extract(CAST(t.body AS TEXT),'$.grantPeer')=? "
+        "AND (? IS NULL OR coalesce(d.archived,0)=?) "
+        "ORDER BY t.phase IN ('waiting','running','queued','cancelling') DESC, "
+        "coalesce(d.pinned,0) DESC,t.updated DESC,t.id LIMIT ? OFFSET ?",
+        (LOCAL, *grants, modes.ORDINARY, modes.ORDINARY, LOCAL, archived, archived, limit, offset),
+    )
+    heads = []
+    for row in rows:
+        t = load(db, row["id"], LOCAL, row["grantID"], local=True)
+        check(t["id"] == row["id"] and t["grant"] == row["grantID"] and t["peer"] == LOCAL, "notShared")
+        brief = view(t, True)
+        brief.update(thread=t.get("thread", t["id"]), title=t.get("threadTitle", brief["title"]))
+        library.decorate(db, t, brief)
+        brief["canMove"] = not brief["archived"] and eligible(t)
+        brief["taskMode"] = modes.mode(t)
+        brief["run"] = t["run"]
+        brief["version"] = t["version"]
+        brief["needsReview"] = t["phase"] in ("blocked", "failed", "interrupted") or bool(
+            t.get("uncertain") or (not brief["canStop"] and (t.get("backlog") or t.get("queue")))
+        )
+        brief["goalState"] = goal.state(t)
+        if brief["goalState"]:
+            brief["needsReview"] = brief["goalState"] in goal.NEEDS_REVIEW
+        if t["phase"] == "waiting":
+            brief["pending"] = "question" if "pendingQuestion" in t["card"] else "approval"
+        if t["phase"] == "cancelling":
+            brief["stopping"] = True
+        heads.append(brief)
+    return heads
+
+
 def state(store, db, native=False, target=None, project=None, desktop=False, local_ui=False):
     cfg = models.current(db)
     result = dict(platform="linux", device=cfg["name"], projects=[], tasks=[])
@@ -330,7 +380,6 @@ def state(store, db, native=False, target=None, project=None, desktop=False, loc
         result["planExecution"] = True
         result["goalExecution"] = True
         result["bulkArchive"] = True
-        from conversation_move import eligible
         result["moveThread"] = True
         result["taskModes"] = list(modes.MODES)
         result["modelBinding"] = cfg["binding"]
@@ -358,6 +407,9 @@ def state(store, db, native=False, target=None, project=None, desktop=False, loc
         if not result["projects"] and not desktop:
             result["notice"] = "Authorize a project with device ui-grant / 请在本机用 device ui-grant 授权项目"
         valid = {p["id"] for p in result["projects"]}
+        if desktop:
+            result["tasks"] = desktop_heads(db, valid | {modes.ORDINARY}, limit=100)
+            return result
         priority = (
             "CASE WHEN phase IN ('waiting','running','queued','cancelling') THEN 0 ELSE 1 END,"
             if desktop or native
@@ -391,27 +443,7 @@ def state(store, db, native=False, target=None, project=None, desktop=False, loc
                             title=view(t, True)["title"] or t.get("threadTitle", ""),
                             card=t["card"],
                         )
-                if desktop and t.get("nextTask"):
-                    continue
-                brief = view(t, True)
-                if desktop:
-                    brief.update(thread=t.get("thread", t["id"]), title=t.get("threadTitle", brief["title"]))
-                    library.decorate(db, t, brief)
-                    brief["canMove"] = not brief["archived"] and eligible(t)
-                    brief["taskMode"] = modes.mode(t)
-                    brief["run"] = t["run"]
-                    brief["version"] = t["version"]
-                    brief["needsReview"] = t["phase"] in ("blocked", "failed", "interrupted") or bool(
-                        t.get("uncertain") or (not brief["canStop"] and (t.get("backlog") or t.get("queue")))
-                    )
-                    brief["goalState"] = goal.state(t)
-                    if brief["goalState"]:
-                        brief["needsReview"] = brief["goalState"] in goal.NEEDS_REVIEW
-                    if t["phase"] == "waiting":
-                        brief["pending"] = "question" if "pendingQuestion" in t["card"] else "approval"
-                    if t["phase"] == "cancelling":
-                        brief["stopping"] = True
-                result["tasks"].append(brief)
+                result["tasks"].append(view(t, True))
     return {} if native else result
 
 

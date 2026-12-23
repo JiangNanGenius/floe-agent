@@ -107,11 +107,16 @@ def run():
         assert local.recheck(host.root, g, cid, stamp, active)
         assert local.message(host.root, g, cid, cid, "answer") == turns[-1]["answer"]
         assert local.message(host.root, g, cid, turns[1]["id"], "prompt") == "test 1 Test"
-        denied(lambda: local.message(host.root, g, cid, turns[0]["id"], "prompt"))
+        recent = [row["id"] for row in turn["history"]]
+        assert recent == [row["id"] for row in turns[1:-1]]
+        older, more, _ = local.earlier(host.root, g, cid, turn["run"], turn["thread"], recent, 1, active)
+        assert not more and [row["id"] for row in older] == [turns[0]["id"]]
+        assert older[0]["prompt"] == local.message(host.root, g, cid, older[0]["id"], "prompt") == "test 0 Test"
+        denied(lambda: local.message(host.root, g, task, older[0]["id"], "prompt"))
         denied(lambda: local.message(host.root, b, cid, cid, "answer"))
         denied(lambda: local.message(host.root, g, cid, cid, "activities"))
         denied(lambda: local.message(host.root, g, turns[0]["id"], cid, "prompt"))
-        print("PASS visible turn menu, scope, prior-turn limit, wrong field and chain rejection", flush=True)
+        print("PASS eight recent turns, earlier page, same-project isolation, scope, wrong field and chain rejection", flush=True)
         denied(lambda: local.search(host.root, b, cid, "Test", active))
         for ext in ("txt", "md"):
             leaf = "copy." + ext

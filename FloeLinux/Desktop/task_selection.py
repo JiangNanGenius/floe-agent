@@ -169,7 +169,7 @@ class Selection:
         self.update()
 
     def apply(self):
-        w, tr = self.w, self.ui.tr
+        w = self.w
         if not w.center or w.busy or not self.editing or self.applying or not self.chosen:
             return
         if self.scope[3] != w.center_find.get_text().strip() or self.scope[4] != w.search.get_text():
@@ -178,6 +178,18 @@ class Selection:
         items = [v for k, v in self.chosen.items() if self.rows.get(k) == v]
         if not items:
             return
+        self.submit(items)
+
+    def restore_one(self, task):
+        w = self.w
+        if not w.center or not w.archived or self.editing or self.applying or w.busy:
+            return
+        ref = snapshot(task)
+        if task["archived"] and ref and self.rows.get(task["id"]) == ref:
+            self.submit([ref])
+
+    def submit(self, items):
+        w, tr = self.w, self.ui.tr
         action = "restore" if w.archived else "archive"
         self.applying = w.busy = True
         self.tell()

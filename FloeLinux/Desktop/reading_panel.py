@@ -214,7 +214,7 @@ class Reader:
         )
         bar.append(self.use)
         self.cancel = Event()
-        self.origin = None
+        self.origin = self.center = None
         self.invalidate()
 
     def invalidate(self, *_):
@@ -229,14 +229,14 @@ class Reader:
         self.use.set_sensitive(False)
 
     def close(self):
-        self.origin = None
+        self.origin = self.center = None
         self.invalidate()
         self.layout.set_visible(False)
         self.entry.set_text("")
         self.w.earlier.sync()
         self.w.restore_scroll()
 
-    def show(self, query="", target=None):
+    def show(self, query="", target=None, *, center=None):
         w = self.w
         if w.page != "task" or not w.snapshot or w.busy:
             return
@@ -244,7 +244,7 @@ class Reader:
             w.remember()
             w.close_inspector()
         self.origin = (w.project, w.task, w.generation)
-        self.target = target
+        self.target, self.center = target, center
         self.layout.set_visible(True)
         w.earlier.sync()
         self.entry.set_text(query)
@@ -259,6 +259,7 @@ class Reader:
             and w.page == "task"
             and self.origin == (w.project, w.task, w.generation)
             and bool(w.snapshot)
+            and (not self.center or local.same_head(self.center, w.snapshot))
         )
 
     def lookup(self, *_):
@@ -268,7 +269,7 @@ class Reader:
         w, tr = self.w, self.ui.tr
         project, task, _ = self.origin
         query = self.entry.get_text()
-        active = self.cancel
+        active, center = self.cancel, self.center
         if not query.strip():
             self.status.set_text(tr("Enter text to find", "输入查找内容"))
             return
@@ -276,7 +277,7 @@ class Reader:
 
         def work():
             try:
-                return local.search(w.root, project, task, query, lambda: not active.is_set())
+                return local.search(w.root, project, task, query, lambda: not active.is_set(), center=center)
             except ValueError:
                 return False
 
@@ -334,7 +335,7 @@ class Reader:
         project, task, _ = self.origin
         self.cancel.set()
         active = self.cancel = Event()
-        stamp = self.stamp
+        stamp, center = self.stamp, self.center
         self.pos = (self.pos + direction) % len(self.hits)
         self.use.set_sensitive(False)
 
@@ -356,7 +357,7 @@ class Reader:
             else:
                 self.display()
 
-        w.async_call(lambda: local.recheck(w.root, project, task, stamp, lambda: not active.is_set()), finish)
+        w.async_call(lambda: local.recheck(w.root, project, task, stamp, lambda: not active.is_set(), center=center), finish)
 
     def display(self):
         n, key, start, end = self.hits[self.pos]

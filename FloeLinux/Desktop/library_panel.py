@@ -342,6 +342,10 @@ class Library:
         def apply(change, value=None):
             if not dialog.get_visible() or w.busy or not w.flush():
                 return
+            if change == "restore" and task and w.center:
+                dialog.close()
+                w.selection.restore_one(task)
+                return
             if project:
                 req = dict(mode="renameProject", projectID=project["id"], name=value, previous=project["name"])
             else:
@@ -454,7 +458,7 @@ class Library:
                 col.append(
                     ui.button(tr("Stop", "停止"), lambda: leave(lambda: self.stop(task)), "media-playback-stop")
                 )
-            if task["archived"] or task["canRemove"]:
+            if task["canRemove"] or (task["archived"] and not w.center):
                 archived = task["archived"]
                 col.append(
                     ui.button(
