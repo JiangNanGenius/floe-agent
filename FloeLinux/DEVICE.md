@@ -269,8 +269,18 @@ device inspect --task "$NEW_TASK" --run "$NEW_RUN"
 
 在「空间」的「文件」中选择允许文件访问的工作台项目，进入目录并预览 UTF-8 文本（最多 128 KiB）。目录扫描最多 1024 项，显示至多 128 项。新任务只能附上当前项目的合规文本，发送时会复核版本。切换浏览目录不会授权、切换任务或发送。工具箱在同一窗口的另一页。侧栏添加项目仍须主动授权，默认仅文字任务。
 
-项目菜单可改显示名、浏览文件、查看项目任务。会话菜单可改名、置顶、归档或恢复。永久删除需确认，移除本机工作台整个会话和草稿，已配对网页也无法再读取；保留项目文件与防重回执。正在执行或有未决事项时不可删除。归档仅影响桌面整理，不是撤权。Ctrl+N 新建，Ctrl+F 查当前会话，Ctrl+Shift+F 查任务和正文，Ctrl+B 折叠侧栏，Ctrl+Alt+0 打开空间，Ctrl+. 停止当前任务，Ctrl+, 设置，Ctrl+Q 退出桌面。
+项目菜单可改显示名、浏览文件、查看项目任务。会话菜单可改名、置顶、归档或恢复。永久删除需确认，移除本机工作台整个会话和草稿，已配对网页也无法再读取；保留项目文件与防重回执。正在执行或有未决事项时不可删除。归档仅影响桌面整理，不是撤权。Ctrl+N 新建，Ctrl+F 查当前会话，Ctrl+Shift+F 查任务和正文，Ctrl+B 折叠侧栏，Ctrl+Alt+0 切换任务文件，Ctrl+. 停止当前任务，Ctrl+, 设置，Ctrl+Q 退出桌面。
 
 In Space → Files, choose a workbench project with file access. Preview UTF-8 text up to 128 KiB. Each listing scans at most 1,024 entries and shows up to 128. Attach eligible text only to a new task in its own project. Sending rechecks the file version. Browsing never grants access or changes the selected task. Toolbox is the second tab. Adding a project still requires explicit authorization and grants text tasks only.
 
-The project menu opens files and project tasks and changes the display name. Pin, rename, archive or restore from conversation menus. Confirmed permanent deletion removes a settled conversation and drafts from the workbench including browser access, keeping project files and replay protection. Archiving only organizes desktop history. Ctrl+N starts a draft, Ctrl+F finds a turn, Ctrl+Shift+F searches tasks and text, Ctrl+B toggles the sidebar, Ctrl+Alt+0 opens Space, Ctrl+. stops the current task, Ctrl+, opens Settings and Ctrl+Q closes the desktop.
+The project menu opens files and project tasks and changes the display name. Pin, rename, archive or restore from conversation menus. Confirmed permanent deletion removes a settled conversation and drafts from the workbench including browser access, keeping project files and replay protection. Archiving only organizes desktop history. Ctrl+N starts a draft, Ctrl+F finds a turn, Ctrl+Shift+F searches tasks and text, Ctrl+B toggles the sidebar, Ctrl+Alt+0 toggles task files, Ctrl+. stops the current task, Ctrl+, opens Settings and Ctrl+Q closes the desktop.
+
+### 主窗和创意模式 · Main window and Creative
+
+新建任务、任务中心、空间和创意模式共用侧栏。任务中心可回到原会话。空间默认进入文件，顶栏切换文件与工具箱。任务内的文件检查器锁定当前项目，Ctrl+Alt+0 打开或关闭；宽窗可拖动分隔线，窄窗点左上返回。输入区可打开模型设置、选择项目、查看权限。未选项目时，回形针会先让你选择已有文件权限的项目。当前仅支持智能体执行。
+
+创意模式需发行版的 python3-pil 和可用字体。画布保存在本机状态目录的 creative 子目录。可添加文字、静态 PNG 或 JPEG，移动、重命名、导出新文件及从废纸篓恢复。仅支持简单单页画布。对于兼容的 Mac 快照，明确选择「另存基础副本」才会保存，副本不含原生编辑历史、同步和回执。复杂画布请在原应用中打开。
+
+New Task, Task Center, Space and Creative share the sidebar. Space starts on Files. Switch to Toolbox in the header. Ctrl+Alt+0 toggles the task file inspector for the current project. Drag its divider or use Back in a narrow window. The composer opens model settings, projects and permissions. Attaching before choosing a project lists only existing file grants. Only Agent execution is available.
+
+Creative requires python3-pil and a supported font. Local canvases live under creative in the state directory. Add text or still PNG/JPEG images, move items, rename, export new files and restore from Trash. Only simple single pages are supported. Compatible Mac snapshots require explicit approval to save a basic copy without native history, sync or receipts. Open complex documents in their original application.

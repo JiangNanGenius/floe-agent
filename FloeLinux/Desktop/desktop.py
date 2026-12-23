@@ -164,10 +164,19 @@ def titlebar(window, row, main=False):
 
 class Window:
     def __init__(self, app, args):
-        from library_panel import Library
+        from library_panel import Files, Library
 
         self.library = Library(self, sys.modules[__name__])
         self.center_scope = None
+        self.page = "task"
+        self.inspector_open = False
+        self.inspector_width = 340
+        self.art = self.tools = None
+        self.return_to = "task"
+        self.positions = {}
+        self.model_name = ""
+        self.space_files = Files(self, sys.modules[__name__])
+        self.task_files = Files(self, sys.modules[__name__], fixed=True)
         self.root = args.state_root
         self.pool = ThreadPoolExecutor(max_workers=2)
         self.win = gtk.ApplicationWindow(
@@ -184,8 +193,8 @@ class Window:
             ("find", "f", lambda: self.library.search(True)),
             ("search", "<Shift>f", self.library.search),
             ("sidebar", "b", self.toggle),
-            ("files", "<Alt>0", lambda: self.library.space(self.project)),
-            ("stop", "period", self.stop),
+            ("files", "<Alt>0", self.toggle_inspector),
+            ("stop", "period", lambda: self.page == "task" and self.stop()),
             ("quit", "q", self.win.close),
         ):
             action = gio.SimpleAction.new(name, None)
@@ -221,7 +230,7 @@ class Window:
         head = box(height_request=52, width_request=220, hexpand=False)
         self.rail_head = head
         head.set_css_classes(["rail-head"])
-        head.append(label("Floe Agent", "title", hexpand=True, margin_start=10))
+        head.append(box(hexpand=True))
         head.append(button(tr("Search", "搜索"), self.library.search, "system-search", only=True))
         head.append(button(tr("Hide sidebar", "收起侧栏"), self.toggle, "sidebar-show", only=True))
         frame.append(head)
@@ -235,12 +244,21 @@ class Window:
         self.center_name = tr("Task center", "任务中心")
         self.center_button = button(self.center_name, self.show_center, "view-list")
         self.rail.append(self.center_button)
-        self.rail.append(button(tr("Space", "空间"), lambda: self.library.space(self.project), "view-grid"))
+        self.space_button = button(tr("Space", "空间"), lambda: self.library.space(self.project), "view-grid")
+        self.art_button = button(tr("Creative", "创意模式"), self.creative, "applications-graphics")
+        self.rail.append(self.space_button)
+        self.rail.append(self.art_button)
+        for item in (self.new, self.center_button, self.space_button, self.art_button):
+            item.add_css_class("nav-link")
+        self.new.set_margin_top(8)
+        self.rail.append(gtk.Separator(margin_top=8, margin_bottom=6))
         self.nav = box(True)
         self.rail.append(scroll(self.nav))
         gear = button(tr("Settings", "设置"), self.settings, "gear", only=True)
         gear.set_halign(gtk.Align.START)
         gear.set_size_request(44, 44)
+        gear.get_child().get_first_child().set_pixel_size(21)
+        self.rail.append(gtk.Separator(margin_bottom=3))
         self.rail.append(gear)
 
         main = box(True, hexpand=True)
@@ -250,45 +268,103 @@ class Window:
         self.show_panel = button(tr("Show sidebar", "展开侧栏"), self.toggle, "sidebar-show", only=True)
         self.show_panel.set_visible(False)
         bar.append(self.show_panel)
-        self.title = label("", "title", hexpand=True, margin_start=6)
-        bar.append(self.title)
+        self.back = button(tr("Back", "返回"), self.back_to_page, "go-previous", only=True)
+        bar.append(self.back)
+        self.sections = box(spacing=0, width_request=168, homogeneous=True)
+        self.sections.set_valign(gtk.Align.CENTER)
+        self.sections.add_css_class("segmented")
+        self.files_tab = button(tr("Files", "文件"), lambda: self.navigate("files"))
+        self.tools_tab = button(tr("Toolbox", "工具箱"), self.open_tools)
+        for tab in (self.files_tab, self.tools_tab):
+            tab.get_child().get_first_child().set_xalign(0.5)
+        self.sections.append(self.files_tab)
+        self.sections.append(self.tools_tab)
+        bar.append(self.sections)
+        self.root_button = button(tr("Choose a project", "选择项目"), self.space_files.choose, "folder")
+        self.root_button.get_child().get_last_child().set_max_width_chars(17)
+        bar.append(self.root_button)
+        heading = box(True, 1, hexpand=True, margin_start=6, valign=gtk.Align.CENTER)
+        self.title = label("", "title")
+        self.title.add_css_class("page-heading")
+        self.subtitle = label("", "small")
+        heading.append(self.title)
+        heading.append(self.subtitle)
+        bar.append(heading)
         self.more = button(tr("Conversation actions", "会话操作"), self.current_menu, "view-more", only=True)
         bar.append(self.more)
         self.find_tasks = button(tr("Find tasks", "查找任务"), self.library.search, "system-search", only=True)
         bar.append(self.find_tasks)
         self.all_tasks = button(self.center_name, self.show_center, "go-previous", only=True)
         bar.append(self.all_tasks)
-        bar.append(button(tr("Projects", "工作区"), self.show_projects, "folder", only=True))
+        self.projects_button = button(tr("Projects", "工作区"), self.show_projects, "folder", only=True)
+        self.inspect_button = button(tr("Task files", "任务文件"), self.toggle_inspector, "folder-open", only=True)
+        bar.append(self.projects_button)
+        bar.append(self.inspect_button)
         bar.set_hexpand(True)
         frame.append(bar)
         titlebar(self.win, frame, True)
+        self.pages = gtk.Stack(hhomogeneous=False, vhomogeneous=False, hexpand=True, vexpand=True)
+        main.append(self.pages)
+        self.split = gtk.Paned(orientation=gtk.Orientation.HORIZONTAL)
+        self.split.set_resize_start_child(True)
+        self.split.set_resize_end_child(False)
+        self.split.set_shrink_start_child(False)
+        self.split.set_shrink_end_child(False)
+        self.pages.add_named(self.split, "task")
+        self.pages.add_named(self.space_files.page, "files")
         self.body = box(True, vexpand=True, margin_bottom=14)
-        main.append(self.body)
-
-        compact = None
-
-        def resize(*_):
-            nonlocal compact
-            narrow = self.win.get_width() < 780
-            if compact != narrow and self.win.get_width() > 0:
-                if narrow and self.rail.get_visible():
-                    self.toggle()
-                compact = narrow
-            pad = max(16, (main.get_width() - 800) // 2)
-            if self.body.get_margin_start() != pad:
-                self.body.set_margin_start(pad)
-                self.body.set_margin_end(pad)
-            return True
-
-        main.add_tick_callback(resize)
+        self.split.set_start_child(self.body)
+        self.split.set_end_child(self.task_files.page)
+        self.task_files.page.set_visible(False)
         self.overview = box(True, 8, margin_bottom=10)
         self.overview_scroll = scroll(self.overview)
-        self.body.append(self.overview_scroll)
+        self.pages.add_named(self.overview_scroll, "center")
+        self.compact_detail = False
+        self.layout_key = None
+
+        def resize(*_):
+            width = main.get_width()
+            if width <= 0:
+                return True
+            shown = self.page == "task" and self.inspector_open
+            narrow = shown and width < 760
+            key = (width, shown, narrow, self.page)
+            if key != self.layout_key:
+                self.body.set_visible(not narrow)
+                self.task_files.page.set_visible(shown)
+                self.compact_detail = narrow
+                self.layout_key = key
+                self.header()
+            if shown and not narrow:
+                limit = min(520, width - 436)
+                if self.last_split != width:
+                    self.split.set_position(width - min(limit, self.inspector_width))
+                    self.last_split = width
+                pos = self.split.get_position()
+                self.inspector_width = max(280, min(limit, width - pos))
+                if pos != width - self.inspector_width:
+                    self.split.set_position(width - self.inspector_width)
+            else:
+                self.last_split = None
+            for child, area in (
+                (self.body, self.body.get_width() + 2 * self.body.get_margin_start()),
+                (self.overview, width),
+            ):
+                pad = max(16, (area - 800) // 2)
+                if child.get_margin_start() != pad:
+                    child.set_margin_start(pad)
+                    child.set_margin_end(pad)
+            return True
+
+        self.last_split = None
+        main.add_tick_callback(resize)
         self.empty = box(True, 12, valign=gtk.Align.CENTER, halign=gtk.Align.CENTER, vexpand=True)
         logo = gtk.Image.new_from_file(str(HERE.parent / "public/brand.png"))
         logo.set_pixel_size(52)
         self.empty.append(logo)
-        self.empty.append(label(tr("What should Floe do today?", "今天想让 Floe 完成什么？"), "title"))
+        welcome = label(tr("What should Floe do today?", "今天想让 Floe 完成什么？"), "title")
+        welcome.add_css_class("page-heading")
+        self.empty.append(welcome)
         self.body.append(self.empty)
         thread = box(True, 20, margin_top=24, margin_bottom=24)
         self.feed = scroll(thread)
@@ -352,17 +428,26 @@ class Window:
         top.append(self.halt)
         top.append(self.send)
         self.composer.append(top)
-        bottom = box(spacing=8)
-        bottom.append(gtk.Image.new_from_icon_name("folder-symbolic"))
-        self.assign = button(tr("Choose a project", "选择项目"), self.pick_project)
-        bottom.append(self.assign)
-        self.scope = label("", "small", hexpand=True)
-        bottom.append(self.scope)
+        bottom = box(spacing=4)
+        self.model_button = button(tr("Model", "模型"), lambda: self.settings(1), "preferences-other")
+        self.model_label = self.model_button.get_child().get_last_child()
+        self.model_label.set_max_width_chars(14)
+        self.assign = button(tr("Choose a project", "选择项目"), self.pick_project, "folder")
+        self.scope = self.assign.get_child().get_last_child()
+        self.scope.set_max_width_chars(17)
+        self.mode_label = box(spacing=5)
+        self.mode_label.append(gtk.Image.new_from_icon_name("system-run-symbolic"))
+        self.mode_label.append(label(tr("Agent", "智能体"), "small"))
+        self.policy = button(tr("Permissions", "权限"), self.policy_details, "security-high")
+        for item in (self.model_button, self.assign, self.mode_label, self.policy):
+            item.add_css_class("composer-control")
+            bottom.append(item)
+        bottom.append(box(hexpand=True))
         self.strategy = button("", self.switch_mode)
         bottom.append(self.strategy)
         self.attach = button(
             tr("Attach text", "添加文本附件"),
-            lambda: self.attachments(next(p for p in self.state["projects"] if p["id"] == self.project)),
+            self.choose_attachment,
             "mail-attachment",
             only=True,
         )
@@ -404,6 +489,10 @@ class Window:
         if not self.busy:
             self.flush()
         self.closed = True
+        if self.art:
+            self.art.close()
+        if self.tools:
+            self.tools.jobs.close()
         self.pool.shutdown(wait=False, cancel_futures=True)
         return False
 
@@ -494,6 +583,8 @@ class Window:
         self.loading = True
         target = (self.project, self.task, self.generation)
 
+        last_binding = self.state and self.state.get("modelBinding")
+
         def read():
             state = self.call(action="desktop")
             detail = (
@@ -501,7 +592,13 @@ class Window:
                 if target[1] and any(p["id"] == target[0] for p in state["projects"])
                 else None
             )
-            return state, detail
+            model = None
+            if not last_binding or state.get("modelBinding") != last_binding:
+                try:
+                    model = self.call(action="provider", mode="read").get("model", "")
+                except (OSError, Reject, ValueError):
+                    model = ""
+            return state, detail, model
 
         def finish(value):
             self.loading = False
@@ -509,15 +606,22 @@ class Window:
                 self.refresh()
                 return
             if value:
-                state, detail = value
+                state, detail, model = value
+                if model is not None:
+                    self.model_name = model
                 if self.state == state and self.snapshot == detail and self.edit is not None:
                     return
                 for item in state["tasks"]:
                     # Older daemons do not publish native thread actions.
                     item.setdefault("pinned", False)
                 self.state, self.snapshot = state, detail
+                self.space_files.invalidate()
+                self.task_files.invalidate()
+                if self.inspector_open and self.project not in self.task_files.permitted():
+                    self.close_inspector()
                 if (
                     detail
+                    and self.page == "task"
                     and detail["nextTask"]
                     and not self.reading_history
                     and not self.contents()
@@ -544,7 +648,11 @@ class Window:
             else:
                 self.flush()
                 self.files = []
+                self.model_name = ""
                 self.state = self.snapshot = self.edit = None
+                self.space_files.invalidate()
+                self.task_files.invalidate()
+                self.close_inspector()
                 self.buf.set_text("")
             self.sidebar()
             self.render()
@@ -598,6 +706,136 @@ class Window:
         self.search.set_visible(True)
         self.search.grab_focus()
 
+    def remember(self):
+        if self.page == "task":
+            if self.task:
+                self.positions[self.task] = self.feed.get_vadjustment().get_value()
+            if self.edit:
+                self.saved_selection = (self.edit["operationID"], self.edit["cursor"], self.edit["anchor"])
+
+    def navigate(self, page):
+        if self.busy or not self.flush():
+            return
+        if page != self.page:
+            self.remember()
+        self.page = page
+        self.center = page == "center"
+        self.pages.set_visible_child_name(page)
+        self.sidebar()
+        self.render()
+        if page == "task":
+            self.saved_selection = None
+            if self.edit:
+                self.buf.select_range(
+                    self.buf.get_iter_at_offset(self.edit["cursor"]),
+                    self.buf.get_iter_at_offset(self.edit["anchor"]),
+                )
+            self.restore_scroll()
+
+    def restore_scroll(self):
+        task = self.task
+
+        def restore():
+            if not self.closed and self.page == "task" and self.task == task and task in self.positions:
+                self.feed.get_vadjustment().set_value(self.positions[task])
+            return False
+
+        glib.timeout_add(120, restore)
+
+    def open_space(self, project=None):
+        self.space_files.activate(project)
+        self.navigate("files")
+
+    def open_tools(self):
+        if not self.tools:
+            from toolbox_panel import Toolbox
+
+            self.tools = Toolbox(self, sys.modules[__name__], self.win)
+            self.pages.add_named(self.tools.layout, "tools")
+        self.navigate("tools")
+
+    def creative(self):
+        if self.busy or not self.flush():
+            return
+        if self.page != "creative":
+            self.return_to = self.page
+        if not self.art:
+            try:
+                from PIL import Image, ImageDraw, ImageFont  # noqa: F401
+                from creative_panel import Creative
+            except (ImportError, OSError):
+                dialog, body = self.modal(tr("Creative", "创意"), height=200)
+                body.append(
+                    label(
+                        tr("Install python3-pil to open Creative.", "请安装 python3-pil 以使用创意。"), wrap=True
+                    )
+                )
+                return
+            self.art = Creative(self, sys.modules[__name__], embedded=True, on_close=self.exit_creative)
+            self.pages.add_named(self.art.layout, "creative")
+        self.navigate("creative")
+
+    def exit_creative(self):
+        panel, self.art = self.art, None
+        if self.page == "creative":
+            self.navigate(self.return_to)
+        if panel:
+            self.pages.remove(panel.layout)
+
+    def close_inspector(self):
+        self.inspector_open = False
+        self.task_files.reset()
+        self.layout_key = None
+
+    def toggle_inspector(self):
+        if self.page != "task" or self.busy or not self.flush():
+            return
+        if self.inspector_open:
+            self.close_inspector()
+        elif self.project in self.task_files.permitted():
+            self.inspector_open = True
+            self.task_files.activate(self.project)
+
+    def back_to_page(self):
+        if self.page == "task":
+            self.close_inspector()
+        else:
+            self.navigate("task")
+
+    def space_root(self, name):
+        self.root_button.get_child().get_last_child().set_text(name or tr("Choose a project", "选择项目"))
+
+    def header(self):
+        task = self.page == "task"
+        space = self.page in ("files", "tools")
+        self.sections.set_visible(space)
+        self.root_button.set_visible(self.page == "files")
+        self.title.set_visible(not space)
+        self.back.set_visible(task and self.compact_detail)
+        self.projects_button.set_visible(task and not self.task and not self.project)
+        self.inspect_button.set_visible(
+            task and not self.compact_detail and self.project in self.task_files.permitted()
+        )
+        self.subtitle.set_visible(False)
+        self.more.set_visible(
+            bool(
+                task
+                and not self.compact_detail
+                and self.snapshot
+                and self.state
+                and any(v["thread"] == self.snapshot["thread"] and "metadata" in v for v in self.state["tasks"])
+            )
+        )
+        if task and self.task and not self.compact_detail:
+            p = next((p for p in (self.state or {}).get("projects", []) if p["id"] == self.project), None)
+            if p:
+                self.subtitle.set_text(self.project_name(p))
+                self.subtitle.set_visible(True)
+        if self.page == "creative":
+            self.title.set_text(tr("Creative", "创意"))
+        for b, selected in ((self.files_tab, self.page == "files"), (self.tools_tab, self.page == "tools")):
+            (b.add_css_class if selected else b.remove_css_class)("selected")
+
     def current_menu(self):
         if self.snapshot and self.state:
             task = next((t for t in self.state["tasks"] if t["thread"] == self.snapshot["thread"]), None)
@@ -608,8 +846,10 @@ class Window:
         row = box(margin_start=indent)
         active = t["id"] == self.task or self.snapshot and self.snapshot.get("thread") == t["thread"]
         item = button(
-            " ".join(t["title"].split()), lambda: self.select(t["projectID"], t["id"]),
-            "view-pin" if t["pinned"] else None, "selected" if active else None,
+            " ".join(t["title"].split()),
+            lambda: self.select(t["projectID"], t["id"]),
+            "view-pin" if t["pinned"] else None,
+            "selected" if active and self.page == "task" else None,
         )
         item.set_hexpand(True)
         row.append(item)
@@ -632,18 +872,67 @@ class Window:
                 return p["name"] + " · " + str(Path(*folder.parts[-depth:]))
         return p["name"] + " · " + p["id"][:8]
 
-    def pick_project(self):
-        if self.project or not self.state or not self.flush():
+    def policy_details(self):
+        dialog, items = self.modal(tr("Permissions", "权限"), height=300, width=440)
+        p = next((p for p in (self.state or {}).get("projects", []) if p["id"] == self.project), None)
+        if p:
+            items.append(label(self.project_name(p), "title"))
+        if not p:
+            items.append(
+                label(tr("Choose a project to check its permissions.", "选择项目后可查看权限。"), wrap=True)
+            )
+            items.append(
+                button(tr("Choose a project", "选择项目"), lambda: (dialog.close(), self.pick_project()), "folder")
+            )
+            return
+        items.append(label(p["folder"], "small", True, selectable=True))
+        items.append(
+            label(
+                tr("File changes require approval. Shell is off.", "文件变更需审批，未开放终端。")
+                if p and p["files"]
+                else tr("Text tasks only. No file or shell access.", "仅文字任务，不能访问文件或终端。"),
+                wrap=True,
+            )
+        )
+        items.append(
+            button(tr("Workbench projects", "工作台项目"), lambda: (dialog.close(), self.settings(2)), "folder")
+        )
+
+    def choose_attachment(self):
+        if not self.state or self.busy or self.task:
+            return
+        if not self.project:
+            self.pick_project(attach=True)
+            return
+        for p in self.state["projects"]:
+            if p["id"] == self.project and p["files"]:
+                self.attachments(p)
+
+    def pick_project(self, attach=False):
+        if self.busy or not self.state or not self.flush():
+            return
+        if self.task:
+            self.show_center(self.project)
             return
         dialog, col = self.modal(tr("Choose a project", "选择项目"), height=380)
 
         def choose(pid):
             dialog.close()
             self.select(pid)
+            if attach and self.project == pid:
+                self.choose_attachment()
 
-        for p in self.state["projects"]:
+        projects = [p for p in self.state["projects"] if not attach or p["files"]]
+        if attach and not projects:
+            col.append(label(tr("No projects allow file access.", "暂无允许访问文件的项目。"), wrap=True))
+        for p in projects:
             col.append(button(self.project_name(p), lambda pid=p["id"]: choose(pid), "folder"))
             col.append(label(p["folder"], "small", True))
+
+        if not attach:
+            col.append(
+                button(tr("Add project", "添加项目"), lambda: (dialog.close(), self.add_project()), "folder-new")
+            )
 
     def expand(self, project):
         self.expanded.symmetric_difference_update({project})
@@ -651,21 +940,25 @@ class Window:
 
     def sidebar(self):
         clear(self.nav)
-        self.new.remove_css_class("active")
-        self.center_button.remove_css_class("active")
+        for item, active in (
+            (self.new, self.page == "task" and not self.task),
+            (self.center_button, self.center),
+            (self.space_button, self.page in ("files", "tools")),
+            (self.art_button, self.page == "creative"),
+        ):
+            (item.add_css_class if active else item.remove_css_class)("active")
         if self.center:
-            self.center_button.add_css_class("active")
             self.show_overview()
-        elif not self.task and not self.project:
-            self.new.add_css_class("active")
         q = self.search.get_text().casefold()
         if not self.state:
             return
         header = box()
         header.append(label(tr("Projects", "工作区"), "section", hexpand=True))
-        header.append(button(tr("Add project", "添加项目"), self.add_project, "folder-new", only=True))
+        header.append(button(tr("Add project", "添加项目"), self.add_project, "list-add", only=True))
         self.nav.append(header)
-        recent = sorted((t for t in self.state["tasks"] if not t.get("archived")), key=lambda t: not t.get("pinned"))
+        recent = sorted(
+            (t for t in self.state["tasks"] if not t.get("archived")), key=lambda t: not t.get("pinned")
+        )
         for p in self.state["projects"]:
             pid = p["id"]
             title = self.project_name(p)
@@ -681,7 +974,11 @@ class Window:
                 only=True,
             )
             row.append(arrow)
-            item = button(title, lambda k=pid: self.select(k), style="selected" if pid == self.project else None)
+            item = button(
+                title,
+                lambda k=pid: self.select(k),
+                style="selected" if pid == self.project and self.page == "task" and not self.task else None,
+            )
             if title != p["name"]:
                 names = box(True, 2)
                 names.append(label(p["name"]))
@@ -709,13 +1006,7 @@ class Window:
             return
         self.center_scope = scope
         self.search.set_text("")
-        self.center = True
-        self.generation += 1
-        self.project = self.task = self.snapshot = self.edit = None
-        self.files = []
-        self.buf.set_text("")
-        self.sidebar()
-        self.render()
+        self.navigate("center")
         self.refresh()
 
     def show_overview(self):
@@ -802,7 +1093,15 @@ class Window:
             return
         if not self.flush():
             return
+        if (project, task) == (self.project, self.task) and self.page != "task":
+            self.navigate("task")
+            return
+        self.remember()
+        self.saved_selection = None
+        self.close_inspector()
         self.generation += 1
+        self.page = "task"
+        self.pages.set_visible_child_name("task")
         self.center = False
         self.project, self.task, self.snapshot = project, task, None
         self.reading_history = history
@@ -814,6 +1113,7 @@ class Window:
         self.render()
         if not task:
             self.input.grab_focus()
+        self.restore_scroll()
         self.refresh()
 
     def editor(self):
@@ -827,8 +1127,7 @@ class Window:
 
     def render(self):
         t = self.snapshot
-        self.overview_scroll.set_visible(self.center)
-        self.empty.set_visible(not self.center and not self.task)
+        self.empty.set_visible(not self.task)
         self.feed.set_visible(bool(self.task))
         past = t.get("history", []) if t else []
         if self.last_past != past:
@@ -845,9 +1144,12 @@ class Window:
                         )
                     )
             self.past.set_visible(bool(past))
-            if past:
+            if past and self.task not in self.positions:
+                target = self.task
 
                 def latest():
+                    if self.page != "task" or target != self.task:
+                        return False
                     adjustment = self.feed.get_vadjustment()
                     adjustment.set_value(adjustment.get_upper())
                     return False
@@ -856,10 +1158,12 @@ class Window:
         scope = next((p for p in (self.state or {}).get("projects", []) if p["id"] == self.center_scope), None)
         self.find_tasks.set_visible(self.center)
         self.all_tasks.set_visible(bool(self.center and self.center_scope))
-        self.more.set_visible(bool(t and "metadata" in t and self.state and any(v["thread"] == t["thread"] for v in self.state["tasks"])))
         self.title.set_text(
             (self.center_name + (" · " + self.project_name(scope) if scope else ""))
-            if self.center else " ".join(t["title"].split()) if t else tr("New task", "新建任务")
+            if self.center
+            else " ".join(t["title"].split())
+            if t
+            else tr("New task", "新建任务")
         )
         self.prompt.set_text(t["prompt"] if t else "")
         self.answer.set_text(t["answer"] if t else "")
@@ -906,16 +1210,24 @@ class Window:
                     button(tr("Copy", "复制"), lambda: self.win.get_clipboard().set(t["answer"]), "edit-copy")
                 )
         project = next((p for p in (self.state or {}).get("projects", []) if p["id"] == self.project), None)
-        self.assign.set_visible(not self.project)
-        self.assign.set_sensitive(bool(self.state and self.state["projects"] and self.edit and not self.busy))
-        self.scope.set_text(self.project_name(project) if project else "")
-        self.scope.set_tooltip_text(project["folder"] if project else None)
+        caption = self.model_name or tr("Set up model", "配置模型")
+        self.model_label.set_text(caption)
+        self.model_button.update_property([gtk.AccessibleProperty.LABEL], [tr("Model", "模型") + " · " + caption])
+        self.model_button.set_sensitive(bool(self.state and not self.busy))
+        self.model_button.set_tooltip_text(self.model_name or tr("Set up model", "配置模型"))
+        self.assign.set_sensitive(bool(self.state and not self.busy))
+        self.scope.set_text(self.project_name(project) if project else tr("Choose a project", "选择项目"))
+        self.assign.update_property([gtk.AccessibleProperty.LABEL], [self.scope.get_text()])
+        self.assign.set_tooltip_text(project["folder"] if project else tr("Choose a project", "选择项目"))
+        self.mode_label.set_visible(bool(not (t and t["canStop"]) and self.state))
+        self.policy.set_visible(bool(self.state))
+        self.policy.set_sensitive(not self.busy)
         live = bool(t and t["canStop"])
         self.controls(project, live)
         self.halt.set_visible(live)
         self.halt.set_sensitive(live and not self.busy)
         editable = not self.task or live or bool(t and t.get("follow"))
-        self.composer.set_visible(not self.center and (editable or bool(self.contents())))
+        self.composer.set_visible(editable or bool(self.contents()))
         self.input.set_editable(bool(self.edit and editable))
         self.enlarge.set_visible(editable)
         self.enlarge.set_sensitive(bool(self.edit and not self.busy))
@@ -936,6 +1248,7 @@ class Window:
         self.send.update_property([gtk.AccessibleProperty.LABEL], [caption])
         if self.state and not self.edit and not self.center:
             self.banner.set_text(tr("Draft unavailable", "无法打开草稿"))
+        self.header()
         self.enable()
 
     def switch_mode(self):
@@ -1054,8 +1367,10 @@ class Window:
         self.strategy.set_visible(live)
         self.strategy.set_sensitive(not self.busy)
         self.strategy.set_label(tr("Queue", "排队") if self.mode == "enqueue" else tr("Guide", "引导"))
-        self.attach.set_visible(bool(not self.task and project and project["files"]))
-        self.attach.set_sensitive(bool(self.edit and not self.busy and len(self.files) < 4))
+        self.attach.set_visible(not self.task)
+        self.attach.set_sensitive(
+            bool(self.edit and not self.busy and len(self.files) < 4 and (not project or project["files"]))
+        )
         clear(self.chips)
         if project and not self.task and self.edit and self.edit.get("legacy"):
             restore = button(
@@ -1237,7 +1552,7 @@ class Window:
             default_height=height,
             destroy_with_parent=True,
         )
-        if parent is None and self.edit and self.buf.get_has_selection():
+        if parent is None and self.page == "task" and self.edit and self.buf.get_has_selection():
             # A secondary GTK entry can claim X11 PRIMARY and collapse the editor's selection.
             mark = self.saved_selection = (
                 self.edit["operationID"],
@@ -1249,7 +1564,9 @@ class Window:
                 if self.saved_selection is mark:
                     self.saved_selection = None
                     if not self.closed and self.edit and self.edit["operationID"] == mark[0]:
-                        self.buf.select_range(self.buf.get_iter_at_offset(mark[1]), self.buf.get_iter_at_offset(mark[2]))
+                        self.buf.select_range(
+                            self.buf.get_iter_at_offset(mark[1]), self.buf.get_iter_at_offset(mark[2])
+                        )
 
             dialog.connect("unrealize", restore)
         dialog.add_css_class("floe")
@@ -1652,7 +1969,9 @@ class Window:
 
         error = label(wrap=True)
 
-        projects.append(button(tr("Add project", "添加项目"), lambda: self.add_project(dialog, error), "folder-new"))
+        projects.append(
+            button(tr("Add project", "添加项目"), lambda: self.add_project(dialog, error), "folder-new")
+        )
         projects.append(error)
 
     def add_project(self, dialog=None, error=None):

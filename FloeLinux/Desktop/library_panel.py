@@ -4,61 +4,31 @@
 from pathlib import PurePosixPath
 
 
-class Space:
-    def __init__(self, window, ui, project=None):
-        from toolbox_panel import Toolbox
+class Files:
+    """Independent browsing roots. A task inspector cannot switch projects."""
 
+    def __init__(self, window, ui, *, fixed=False):
         self.window, self.ui = window, ui
+        self.fixed = fixed
         self.generation = 0
         self.project = None
         self.folder = ""
-        self.owner = (window.project, window.task)
+        self.owner = None
+        self.projects = {}
+        self.page = ui.margins(ui.box(True, 10), 14)
+
+    def activate(self, project):
         self.projects = self.permitted()
-        tr, gtk = ui.tr, ui.gtk
-        shell = ui.box(True)
-        bar = ui.box(spacing=4, halign=gtk.Align.CENTER)
-        bar.add_css_class("toolbar")
-        shell.append(bar)
-        self.pages = gtk.Stack(vexpand=True, hhomogeneous=False, vhomogeneous=False)
-        shell.append(self.pages)
-        self.dialog, _ = window.modal(
-            tr("Space", "空间"),
-            panel=shell,
-            width=min(870, window.win.get_width() - 24),
-            height=min(645, window.win.get_height() - 24),
-        )
-        self.page = ui.margins(ui.box(True, 10), 16)
-        self.pages.add_named(self.page, "files")
-        self.tools = Toolbox(window, ui, self.dialog)
-        self.pages.add_named(self.tools.layout, "tools")
-        tabs = []
-
-        def switch(index):
-            self.pages.set_visible_child_name(("files", "tools")[index])
-            for i, b in enumerate(tabs):
-                (b.add_css_class if i == index else b.remove_css_class)("selected")
-
-        for i, (name, icon) in enumerate(
-            ((tr("Files", "文件"), "folder"), (tr("Toolbox", "工具箱"), "applications-utilities"))
-        ):
-            item = ui.button(name, lambda index=i: switch(index), icon)
-            tabs.append(item)
-            bar.append(item)
-        switch(0)
+        self.owner = self.window.project, self.window.task
         if project in self.projects:
             self.open(project)
         else:
             self.choose()
 
-        def watch():
-            if not self.dialog.get_visible():
-                return False
-            if self.permitted() != self.projects:
-                self.projects = self.permitted()
-                self.choose()
-            return True
-
-        ui.glib.timeout_add(250, watch)
+    def invalidate(self):
+        if self.projects != self.permitted():
+            self.projects = self.permitted()
+            self.choose()
 
     def permitted(self):
         return {p["id"]: p for p in (self.window.state or {}).get("projects", []) if p["files"]}
@@ -71,6 +41,11 @@ class Space:
         ui, tr = self.ui, self.ui.tr
         self.reset()
         self.project = None
+        if not self.fixed:
+            self.window.space_root(None)
+        if self.fixed:
+            self.page.append(ui.label(tr("File access unavailable", "无法访问项目文件"), "small", True))
+            return
         self.page.append(ui.label(tr("Choose a project", "选择项目"), "title"))
         items = ui.box(True, 5)
         self.page.append(ui.scroll(items))
@@ -82,7 +57,7 @@ class Space:
 
     def open(self, pid, folder="", file=None):
         ui, w, tr = self.ui, self.window, self.ui.tr
-        if pid not in self.permitted():
+        if pid not in self.permitted() or (self.fixed and pid != w.project):
             self.projects = self.permitted()
             self.choose()
             return
@@ -98,19 +73,25 @@ class Space:
             if folder
             else self.choose
         )
-        row.append(ui.button(tr("Back", "返回"), back, "go-previous", only=True))
-        row.append(ui.button(w.project_name(self.projects[pid]), self.choose, "folder"))
+        if folder or file:
+            row.append(ui.button(tr("Back", "返回"), back, "go-previous", only=True))
+        if self.fixed:
+            row.append(ui.label(tr("Files", "文件"), "title"))
+        else:
+            w.space_root(w.project_name(self.projects[pid]))
         row.append(ui.label(file or folder or "/", "small", hexpand=True))
         row.append(
             ui.button(tr("Reload", "重新加载"), lambda: self.open(pid, folder, file), "view-refresh", only=True)
         )
+        if self.fixed:
+            row.append(ui.button(tr("Close files", "关闭文件"), w.close_inspector, "window-close", only=True))
         content = ui.box(True, 4)
         self.page.append(ui.scroll(content))
         status = ui.label(tr("Loading…", "正在读取…"), "small", True)
         self.page.append(status)
 
         def current():
-            return self.dialog.get_visible() and generation == self.generation and pid in self.permitted()
+            return not w.closed and generation == self.generation and pid in self.permitted()
 
         def show(reply):
             if not current():
@@ -161,7 +142,8 @@ class Space:
                         w.files.append(meta)
                         w.changed()
                         w.render()
-                        self.dialog.close()
+                        w.close_inspector()
+                        w.navigate("task")
 
                     row.append(ui.button(tr("Attach to draft", "附到草稿"), attach, "mail-attachment", only=True))
                     status.set_text(tr("Attachments go to the model when you send.", "发送时，附件会交给模型。"))
@@ -189,7 +171,7 @@ class Library:
 
     def space(self, project=None):
         if not self.w.busy and self.w.flush():
-            Space(self.w, self.ui, project)
+            self.w.open_space(project)
 
     def menu(self, *, project=None, task=None):
         w, ui, tr = self.w, self.ui, self.ui.tr
@@ -324,7 +306,7 @@ class Library:
 
     def search(self, current=False):
         ui, w, tr = self.ui, self.w, self.ui.tr
-        thread = w.snapshot["thread"] if current and w.snapshot else None
+        thread = w.snapshot["thread"] if current and w.page == "task" and w.snapshot else None
         scope = w.project if thread else w.center_scope if w.center else None
         title = tr("Find in conversation", "查找当前会话") if thread else tr("Find tasks", "查找任务")
         dialog, col = w.modal(title, width=610, height=490)
