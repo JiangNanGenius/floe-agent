@@ -316,17 +316,21 @@ class Library:
 
     def menu(self, *, project=None, task=None):
         w, ui, tr = self.w, self.ui, self.ui.tr
+        if task and w.center and w.selection.editing:
+            return
         if w.busy or not w.flush():
             return
         title = w.project_name(project) if project else task["title"]
         dialog, col = w.modal(" ".join(title.split()), height=370, width=440)
 
         def leave(fn):
+            if not dialog.get_visible() or w.busy:
+                return
             dialog.close()
             fn()
 
         def apply(change, value=None):
-            if w.busy or not w.flush():
+            if not dialog.get_visible() or w.busy or not w.flush():
                 return
             if project:
                 req = dict(mode="renameProject", projectID=project["id"], name=value, previous=project["name"])

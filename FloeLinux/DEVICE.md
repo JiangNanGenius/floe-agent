@@ -355,3 +355,9 @@ Data & storage shows sizes for local databases, canvases and preferences without
 在可编辑的项目会话中打开「任务文件」，或从「空间 → 文件」打开同一项目。选择文字后点「追加选文」，也可追加全文或 Office 预览正文。文字加到原草稿末尾，发送前可修改。文件、权限或草稿已变化时请重新核对。截断的预览不能追加。新建页的草稿在项目间共用，请改用项目附件。
 
 In an editable project conversation, open Task files or the same project in Space → Files. Select text and choose Append selection, or append the full text or Office preview. Review the result at the end of your draft before sending. Recheck any changes to the file, access or draft. Partial previews cannot be appended. For a new task, use a project attachment because the home draft is shared.
+
+### 会话行菜单 / Conversation menus
+
+在侧栏或任务中心右键点击会话，或聚焦会话行后按 Shift+F10 或菜单键，即可打开「更多」。按 Esc 取消。多选时使用批量操作。仅有历史匹配、无法核对当前会话时请先打开查看。
+
+Right-click a conversation in the sidebar or Task center, or focus its row and press Shift+F10 or Menu to open More. Press Esc to cancel. Use bulk actions while selecting tasks. Open older search hits to review them if the current conversation is unavailable.

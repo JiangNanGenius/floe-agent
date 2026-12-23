@@ -955,9 +955,44 @@ class Window:
         )
         item.set_hexpand(True)
         row.append(item)
-        if "metadata" in t:
-            row.append(self.actions_button(task=t))
+        self.row_actions(row, t)
         return row
+
+    def row_actions(self, row, task, *, overview=False):
+        # Only the current authorized head has a menu. Never infer a target
+        # from a search excerpt, the open conversation, or the row's title.
+        if not task or "metadata" not in task or (overview and self.selection.editing):
+            return
+        more = self.actions_button(task=task)
+        row.append(more)
+        if self.center and not overview:
+            from gi.repository import GObject
+
+            flags = GObject.BindingFlags.SYNC_CREATE | GObject.BindingFlags.INVERT_BOOLEAN
+            self.selection.done.bind_property("visible", more, "sensitive", flags)
+
+        def open_menu():
+            if more.get_mapped() and more.is_sensitive() and not self.busy:
+                more.emit("clicked")
+
+        def pressed(gesture, count, x, y):
+            gesture.set_state(gtk.EventSequenceState.CLAIMED)
+            if count == 1:
+                open_menu()
+
+        def keyboard(_, key, code, mods):
+            if key == gdk.KEY_Menu or (key == gdk.KEY_F10 and mods & gdk.ModifierType.SHIFT_MASK):
+                open_menu()
+                return True
+            return False
+
+        right = gtk.GestureClick(button=3)
+        right.connect("pressed", pressed)
+        keys = gtk.EventControllerKey()
+        keys.connect("key-pressed", keyboard)
+        for controller in (right, keys):
+            controller.set_propagation_phase(gtk.PropagationPhase.CAPTURE)
+            row.add_controller(controller)
 
     def actions_button(self, **target):
         item = button(tr("More", "更多"), lambda: self.library.menu(**target), "view-more", only=True)
@@ -1199,6 +1234,7 @@ class Window:
                 result.set_hexpand(True)
                 row.append(result)
                 self.selection.add(row, result, task)
+                self.row_actions(row, task, overview=True)
                 self.overview.append(row)
             self.selection.finish()
             if data["offset"] is not None:
@@ -1290,8 +1326,7 @@ class Window:
                 entry.set_hexpand(True)
                 actions.append(entry)
                 self.selection.add(actions, entry, task)
-                if not self.selection.editing and "metadata" in task:
-                    actions.append(self.actions_button(task=task))
+                self.row_actions(actions, task, overview=True)
                 card.append(actions)
         self.selection.finish()
         if not any(grouped.values()):
