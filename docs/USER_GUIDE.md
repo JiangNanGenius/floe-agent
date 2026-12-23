@@ -282,7 +282,15 @@ Enable Proactive Assistant (Beta) in Settings and open Assistant in the sidebar.
 
 Save a new line such as `- [ ] Prepare a release action plan` and reopen Floe. Reply “Go ahead” and confirm to save a separate draft. Ask to automate similar new items in that file. Tap the avatar to open results or pause.
 
-Ask for a daily briefing at 8 am. Enable calendar access and the agenda switch to include events. If iOS suspended Floe, open Assistant to catch up today. Turning off Beta stops briefings and pauses tracking but keeps chats and drafts.
+Ask for a daily briefing at 8 am. Enable calendar access and the agenda switch to include events. If iOS suspended Floe, open Assistant to catch up today. Turning off Beta stops briefings and pauses tracking on this device but keeps chats and drafts.
+
+Tap the avatar at the top right of the assistant chat, or go to Settings → Proactive assistant → Assistant management. Under Memory and preferences, open Assistant memory to edit, pause or forget an entry. Assistant memory is separate from regular chats. Editing it leaves permissions and tasks unchanged.
+
+Try “Check my Quotes project for new files every day and prepare a draft without sending it.” Review the suggested computer, project and folder, then choose Just once or Keep checking. You can also pick an authorized project under Projects and devices → Follow on computer. For regular tasks, you still choose where to run them in Task Environment.
+
+The computer checks immediately. If you choose Keep checking, it checks again every 24 hours. It reads only MD, TXT and CSV files directly in that folder and prepares a quote draft or brief on the computer. It leaves the originals untouched and sends nothing out. Later checks produce drafts only for new or changed files.
+
+Once the computer accepts the task, your phone can go offline. Keep the Floe service running on the computer. Reconnect and open Ongoing tasks to see progress and drafts. If you stop a follow-up or turn off the assistant, work may continue until the computer confirms the stop.
 
 ### File assistants
 
