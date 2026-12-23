@@ -305,3 +305,15 @@ Task Center separates current and archived tasks. Search titles, prompts and ans
 Ctrl+F steps through matches in the current conversation. Ctrl+Shift+F searches across conversations. Reuse appends to an editable draft without sending. Export messages to a new .md or .txt file in the authorized project root. Limits are 4096 turns, 8 MiB each for messages and output, 256 query characters and 10,000 matches. Messages retain their text. No separate tool payloads or attachments are exported.
 
 Space and task files preview UTF-8 text up to 128 KiB or DOCX, XLSX and PPTX bodies up to 16 MiB. Edit supported simple fields in a new same-format copy in the same folder. Truncated views are read-only. Protected, damaged or complex files may be unavailable. This is a body preview, unsuitable for layout proofing or redaction. Earlier attachments require the original version and current access.
+
+### 新任务模式 · New task modes
+
+在本机桌面新建任务，选择工作区，在输入区底部选「智能体」「聊天」或「计划」。选择与首页草稿一起保存。已开始的会话、后续轮次、排队和续办保留原模式。切换模式请新建任务。旧服务未声明模式时只提供原智能体。
+
+- 智能体沿用项目权限和既有审批。
+- 聊天可以提问、读取项目授权的文本。计划还可以列出项目文件并提交建议计划。两者均不能写入项目或运行命令。未提交计划的轮次会标为失败。
+- 聊天和计划仅在本机工作台提供，浏览器不能列出、创建或停止这两类会话。远程任务的授权和能力不变。
+
+Choose Agent, Chat or Plan in the desktop composer before starting a new task. The selection is saved with the home draft. Existing conversations, queued turns and resumed work keep their mode. Start a new task to change it. Older services retain Agent behavior.
+
+Agent uses existing project permissions and approvals. Chat can ask questions and read authorized text. Plan can also list project files and submit a proposal. Neither mode can write project files or run commands. A turn without the required plan submission fails. Chat and Plan are local to this desktop. Browser and remote tasks do not gain these modes.

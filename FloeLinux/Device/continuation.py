@@ -3,6 +3,7 @@
 
 import os
 
+import conversation_mode as modes
 import models
 from files import Revision, parent, read_revision
 from store import Reject, check, decode, digest, encode, now, text, uid
@@ -116,6 +117,7 @@ def snapshot(store, db, grant, t):
     check(model["model"] and model["baseUrl"], "unavailable")
     return dict(
         **inventory(store, grant, t),
+        **({"taskMode": modes.mode(t), "plan": t.get("plan", "")} if modes.mode(t) != "agent" else {}),
         project=t["project"],
         grant=t["grant"],
         name=grant["name"],
@@ -140,6 +142,7 @@ def check_dispatch(store, db, grant, t):
     src = t["source"]
     original = load(db, src["task"], src["peer"], t["grant"], local=True)
     check(original["run"] == src["run"] and original["phase"] == "interrupted", "conflict")
+    check(modes.mode(original) == modes.mode(t), "conflict")
     check(digest(encode(snapshot(store, db, grant, original))) == t["reviewDigest"], "conflict")
 
 
@@ -159,7 +162,7 @@ def replay(db, operation, fingerprint):
 
 def cancel_private(db, t, operation):
     tables(db)
-    fingerprint = digest(encode(["stop", t["id"], t["run"]]))
+    fingerprint = modes.fingerprint(["stop", t["id"], t["run"]], modes.mode(t))
     result = replay(db, operation, fingerprint)
     if result:
         return result
@@ -186,9 +189,10 @@ def resume(store, db, t, grant, args, instruction):
     check(t["phase"] == "interrupted" and not t.get("stop"), "conflict")
     tables(db)
     source = dict(task=t["id"], run=t["run"], peer=t["peer"])
+    task_mode = modes.mode(t)
     if args.confirm:
         check(args.id and instruction)
-        fingerprint = digest(encode(["continue", source, args.confirm, instruction]))
+        fingerprint = modes.fingerprint(["continue", source, args.confirm, instruction], task_mode)
         result = replay(db, args.id, fingerprint)
         if result:
             return result
@@ -246,6 +250,10 @@ def resume(store, db, t, grant, args, instruction):
         queue=[],
         effectLog=1,
     )
+    if task_mode != "agent":
+        new["taskMode"] = task_mode
+        if task_mode == "plan" and t.get("plan"):
+            context["previousPlan"] = t["plan"][:4096]
     save(db, new)
     receipt = dict(operationID=args.id, state="accepted", conversationID=new["id"], runID=new["run"])
     db.execute("INSERT INTO local_ops VALUES(?,?,?,?)", (args.id, t["run"], fingerprint, encode(receipt)))

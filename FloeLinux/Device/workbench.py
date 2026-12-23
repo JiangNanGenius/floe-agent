@@ -6,9 +6,10 @@ import sys
 from pathlib import Path
 
 from continuation import access_task, cancel_private, replay, tables
+import conversation_mode as modes
 import models
 import library
-from store import Reject, check, decode, digest, encode, now, text, uid
+from store import Reject, check, decode, encode, now, text, uid
 from tasks import control, fields, load, save
 
 LOCAL = "workbench"
@@ -110,8 +111,9 @@ def draft(store, project, task, change=None, *, restore=None):
             ).fetchone()
             check(row, "notShared")
             grant = store.access(db, LOCAL, row["project"], project, workbench=True)
-        if task:
-            check(get_task(store, db, task)["grant"] == project, "notShared")
+        origin = get_task(store, db, task) if task else None
+        if origin:
+            check(origin["grant"] == project, "notShared")
         db.execute(
             "CREATE TABLE IF NOT EXISTS desktop_drafts(grantID TEXT, task TEXT, revision TEXT, body BLOB, "
             "PRIMARY KEY(grantID,task))"
@@ -124,6 +126,7 @@ def draft(store, project, task, change=None, *, restore=None):
         def load():
             data = _read(db, *key) or dict(revision=None, content="", anchor=0, cursor=0, operationID=uid())
             data.setdefault("mode", "enqueue")
+            data["taskMode"] = modes.mode(origin) if origin else modes.validate(data.get("taskMode", "agent"))
             if not task:
                 scoped = _read(db, project, FILES) if project else None
                 data.update(
@@ -145,6 +148,10 @@ def draft(store, project, task, change=None, *, restore=None):
         check(change["revision"] == saved["revision"], "conflict")
         check(len(change["content"].encode()) <= 1048576, "tooLarge")
         body = {k: change[k] for k in ("content", "anchor", "cursor", "operationID")}
+        body["taskMode"] = (
+            modes.inherited(origin, change)
+            if origin else modes.validate(change.get("taskMode", saved["taskMode"]))
+        )
         if task:
             body["mode"] = change.get("mode", "enqueue")
         else:
@@ -159,7 +166,7 @@ def draft(store, project, task, change=None, *, restore=None):
         return load()
 
 
-def consume_home(db, grant, revision, operation, prompt, attachments):
+def consume_home(db, grant, revision, operation, prompt, attachments, task_mode):
     # Check and consume inside the same SQLite transaction as creation. Neither
     # an older window nor a browser request can clear the user's current draft.
     saved = _read(db, "", "")
@@ -168,6 +175,7 @@ def consume_home(db, grant, revision, operation, prompt, attachments):
         saved
         and saved["revision"] == revision
         and saved["operationID"] == operation
+        and saved.get("taskMode", "agent") == task_mode
         and saved["content"] == prompt
         and attachments == (scoped["files"] if scoped else []),
         "conflict",
@@ -192,7 +200,7 @@ def guide(store, req):
         check(t["grant"] == uid(req["projectID"]), "notShared")
         op = uid(req["operationID"])
         content = text(req["text"], 16384)
-        fingerprint = digest(encode(["guide", t["grant"], t["id"], t["run"], content]))
+        fingerprint = modes.fingerprint(["guide", t["grant"], t["id"], t["run"], content], modes.inherited(t, req))
         tables(db)
         if not replay(db, op, fingerprint):
             cmd = dict(
@@ -210,8 +218,10 @@ def resolve(store, a, answer):
         t = get_task(store, db, a["task"])
         check(t["run"] == uid(a["run"]), "notShared")
         op = uid(a["id"])
-        fingerprint = digest(
-            encode(["resolve", t["run"], a.get("call"), a.get("request"), a.get("decision"), answer])
+        task_mode = modes.inherited(t, a)
+        check(task_mode == "agent" or answer is not None, "notShared")
+        fingerprint = modes.fingerprint(
+            ["resolve", t["run"], a.get("call"), a.get("request"), a.get("decision"), answer], task_mode
         )
         tables(db)
         prev = replay(db, op, fingerprint)
@@ -287,6 +297,7 @@ def state(store, db, native=False, target=None, project=None, desktop=False):
     cfg = models.current(db)
     result = dict(platform="linux", device=cfg["name"], projects=[], tasks=[])
     if desktop:
+        result["taskModes"] = list(modes.MODES)
         result["modelBinding"] = cfg["binding"]
         result["setup"] = not (
             cfg["executor"] and cfg.get("model") and cfg.get("baseUrl") and models.available(store, cfg)
@@ -315,13 +326,19 @@ def state(store, db, native=False, target=None, project=None, desktop=False):
             if desktop or native
             else ""
         )
+        # Filter before LIMIT so private turns cannot displace WebUI results.
+        web_filter = "" if desktop or native else (
+            "AND coalesce(json_extract(CAST(body AS TEXT), '$.taskMode'), 'agent')='agent' "
+        )
         for row in db.execute(
-            "SELECT body FROM tasks JOIN grants USING(peer,project,grantID) WHERE peer=? ORDER BY "
+            "SELECT body FROM tasks JOIN grants USING(peer,project,grantID) WHERE peer=? " + web_filter + "ORDER BY "
             + priority
             + "updated DESC LIMIT 100",
             (LOCAL,),
         ):
             t = decode(row[0])
+            if not (desktop or native) and t.get("taskMode", "agent") != "agent":
+                continue
             if t.get("workbench") and t["grant"] in valid:
                 if native and (not target or target == t["id"]) and (not project or project == t["grant"]):
                     if "card" in t and t["phase"] == "waiting":
@@ -338,6 +355,7 @@ def state(store, db, native=False, target=None, project=None, desktop=False):
                 if desktop:
                     brief.update(thread=t.get("thread", t["id"]), title=t.get("threadTitle", brief["title"]))
                     library.decorate(db, t, brief)
+                    brief["taskMode"] = modes.mode(t)
                     brief["run"] = t["run"]
                     brief["needsReview"] = t["phase"] in ("blocked", "failed", "interrupted") or bool(
                         t.get("uncertain") or (not brief["canStop"] and (t.get("backlog") or t.get("queue")))
@@ -350,7 +368,8 @@ def state(store, db, native=False, target=None, project=None, desktop=False):
     return {} if native else result
 
 
-def create(store, db, data, *, attachments=None, verify=None, expected_model=None, draft_revision=None):
+def create(store, db, data, *, attachments=None, verify=None, expected_model=None, draft_revision=None, task_mode="agent"):
+    modes.validate(task_mode)
     fields(data, "projectID operationID text")
     grant = uid(data["projectID"])
     op = uid(data["operationID"])
@@ -359,15 +378,21 @@ def create(store, db, data, *, attachments=None, verify=None, expected_model=Non
     check(row, "notShared")
     project = row["project"]
     permission = store.access(db, LOCAL, project, grant, workbench=True)
-    fingerprint = digest(encode(["workbench", grant, prompt] + ([attachments] if attachments else [])))
+    fingerprint = modes.fingerprint(["workbench", grant, prompt] + ([attachments] if attachments else []), task_mode)
     tables(db)
     previous = replay(db, op, fingerprint)
     if previous:
-        return get_task(store, db, previous["receipt"]["task"])
+        prior = get_task(store, db, previous["receipt"]["task"])
+        check(modes.mode(prior) == task_mode and prior["grant"] == grant, "conflict")
+        return prior
     cfg = models.current(db)
     check(expected_model is None or expected_model == cfg["binding"], "conflict")
     check(models.available(store, cfg), "unavailable")
     if attachments is not None:
+        if task_mode != "agent":
+            check(type(attachments) is list and len(attachments) <= 4)
+            for item in attachments:
+                library.excluded(db, permission, text(item["path"], 1024))
         verify(permission, attachments)
     check(db.execute("SELECT count(*) FROM tasks WHERE phase='queued'").fetchone()[0] < 32, "busy")
     t = dict(
@@ -378,6 +403,7 @@ def create(store, db, data, *, attachments=None, verify=None, expected_model=Non
         peer=LOCAL,
         grantPeer=LOCAL,
         workbench=True,
+        taskMode=task_mode,
         modelBinding=cfg["binding"],
         localOnly=True,
         version=0,
@@ -394,11 +420,11 @@ def create(store, db, data, *, attachments=None, verify=None, expected_model=Non
     save(db, t)
     db.execute("INSERT INTO local_ops VALUES(?,NULL,?,?)", (op, fingerprint, encode(dict(task=t["id"]))))
     if draft_revision is not None:
-        consume_home(db, grant, draft_revision, op, prompt, attachments)
+        consume_home(db, grant, draft_revision, op, prompt, attachments, task_mode)
     return t
 
 
-def api(store, method, path, body):
+def api(store, method, path, body, *, native=False):
     with store.tx() as db:
         if method == "GET" and path == "/api/state":
             return state(store, db)
@@ -407,6 +433,7 @@ def api(store, method, path, body):
         match = re.fullmatch(r"/api/tasks/([0-9a-fA-F-]{36})(/stop)?", path)
         check(match and method == ("POST" if match[2] else "GET"), "notFound")
         t = get_task(store, db, match[1])
+        check(native or modes.mode(t) == "agent", "notShared")
         if match[2]:
             fields(body, "operationID")
             cancel_private(db, t, uid(body["operationID"]))

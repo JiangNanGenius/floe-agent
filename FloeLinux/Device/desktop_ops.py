@@ -4,6 +4,7 @@
 import os
 from continuation import replay, tables
 from files import DENY, parent, read_file
+import conversation_mode as modes
 import models
 import library
 from store import Reject, check, digest, encode, now, text, uid
@@ -90,18 +91,22 @@ def history(db, t):
         check(
             prior.get("workbench")
             and prior.get("localOnly")
+            and modes.mode(prior) == modes.mode(t)
             and prior["phase"] == "completed"
             and prior["project"] == t["project"]
             and prior.get("nextTask") == t["id"]
             and prior.get("thread", prior["id"]) == thread,
             "notShared",
         )
+        answer = prior["output"]
+        if prior.get("plan"):
+            answer = prior["plan"] + "\n" + answer
         turns.append(
             dict(
                 id=prior["id"],
                 prompt=prior["prompt"][:2048],
-                answer=prior["output"][:4096],
-                partial=len(prior["prompt"]) > 2048 or len(prior["output"]) > 4096,
+                answer=answer[:4096],
+                partial=len(prior["prompt"]) > 2048 or len(answer) > 4096,
             )
         )
         t = prior
@@ -119,6 +124,7 @@ def messages(db, t):
 
 def details(db, t):
     result = view(t)
+    result.update(taskMode=modes.mode(t), plan=t.get("plan", ""))
     if not models.matches(models.current(db), t):
         result["modelChanged"] = True
     if t["phase"] == "waiting":
@@ -167,6 +173,7 @@ def advance(db, t):
         peer=LOCAL,
         grantPeer=LOCAL,
         workbench=True,
+        taskMode=modes.mode(t),
         modelBinding=models.current(db)["binding"],
         localOnly=True,
         previousTask=t["id"],
@@ -187,13 +194,21 @@ def advance(db, t):
     return child
 
 
+def mutation_hash(t, req):
+    value = modes.inherited(t, req)
+    payload = {k: v for k, v in req.items() if k != "taskMode"}
+    return modes.fingerprint(payload, value)
+
+
 def follow(store, db, t, req):
     op = uid(req["operationID"])
     tables(db)
-    fingerprint = digest(encode(req))
+    fingerprint = mutation_hash(t, req)
     prior = replay(db, op, fingerprint)
     if prior:
-        return load(db, prior["receipt"]["task"], LOCAL, t["grant"], local=True)
+        child = load(db, prior["receipt"]["task"], LOCAL, t["grant"], local=True)
+        check(child.get("previousTask") == t["id"] and modes.mode(child) == modes.mode(t), "conflict")
+        return child
     cfg = models.current(db)
     check(models.matches(cfg, t) and models.available(store, cfg), "conflict")
     check(t["phase"] == "completed" and not t.get("nextTask") and not t.get("backlog"), "conflict")
@@ -210,7 +225,7 @@ def follow(store, db, t, req):
 def manage(db, t, req):
     op = uid(req["operationID"])
     mode = req["mode"]
-    fingerprint = digest(encode(req))
+    fingerprint = mutation_hash(t, req)
     tables(db)
     if replay(db, op, fingerprint):
         return
@@ -283,9 +298,11 @@ def request(store, req):
                 verify=verify_attachments,
                 expected_model=req.get("modelBinding"),
                 draft_revision=req.get("draftRevision"),
+                task_mode=modes.validate(req.get("taskMode", "agent")),
             )
             return details(db, t)
         t = get_task(store, db, req["task"])
+        modes.inherited(t, req)
         if req["mode"] == "organize":
             return library.organize(db, t, req)
         if req["mode"] == "follow":

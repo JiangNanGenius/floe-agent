@@ -211,7 +211,9 @@ class Window:
         self.expanded = set()
         self.overrides = {}
         self.files = []
+        self.task_mode = "agent"
         self.mode = "enqueue"
+        self.persisted_operation = None
         self.edit = self.pending_save = None
         self.composing = False
         self.dark = (
@@ -394,8 +396,10 @@ class Window:
         self.reading_history = False
         self.prompt = label("", "pill", True, halign=gtk.Align.END, selectable=True)
         self.answer = label("", "answer", True, selectable=True)
+        self.plan_title = label(tr("Proposed plan", "建议计划"), "section")
+        self.plan = label("", "answer", True, selectable=True)
         self.phase = label("", "small")
-        for w in (self.prompt, self.answer, self.phase):
+        for w in (self.prompt, self.plan_title, self.plan, self.answer, self.phase):
             thread.append(w)
         self.actions = box(spacing=8)
         thread.append(self.actions)
@@ -454,9 +458,8 @@ class Window:
         self.assign = button(tr("Choose a project", "选择项目"), self.pick_project, "folder")
         self.scope = self.assign.get_child().get_last_child()
         self.scope.set_max_width_chars(17)
-        self.mode_label = box(spacing=5)
-        self.mode_label.append(gtk.Image.new_from_icon_name("system-run-symbolic"))
-        self.mode_label.append(label(tr("Agent", "智能体"), "small"))
+        self.mode_label = button(tr("Mode", "模式"), self.choose_task_mode, "system-run")
+        self.mode_names = {"agent": tr("Agent","智能体"), "chat": tr("Chat","聊天"), "plan": tr("Plan","计划")}
         self.policy = button(tr("Permissions", "权限"), self.policy_details, "security-high")
         for item in (self.model_button, self.assign, self.mode_label, self.policy):
             item.add_css_class("composer-control")
@@ -562,15 +565,19 @@ class Window:
             content=self.contents(),
             files=self.files.copy(),
             mode=self.mode,
+            taskMode=self.task_mode,
             cursor=self.buf.get_iter_at_mark(self.buf.get_insert()).get_offset(),
             anchor=self.buf.get_iter_at_mark(self.buf.get_selection_bound()).get_offset(),
         )
         if self.saved_selection and self.saved_selection[0] == self.edit["operationID"]:
             updated["cursor"], updated["anchor"] = self.saved_selection[1:]
-        if updated == self.edit:
+        # Undoing or retyping identical text can leave a fresh operation ID
+        # even when the editor and selection match the stored draft.
+        if updated == self.edit and self.edit["operationID"] == self.persisted_operation:
             return True
         try:
             self.edit = draft(Store(self.root), self.project, self.task, updated)
+            self.persisted_operation = self.edit["operationID"]
             return True
         except (OSError, ValueError, Reject, sqlite3.Error):
             self.banner.set_text(tr("Draft not saved. Copy it before leaving.", "草稿未保存，离开前请先复制。"))
@@ -578,6 +585,7 @@ class Window:
 
     def load_draft(self):
         self.files = []
+        self.task_mode = "agent"
         self.mode = "enqueue"
         self.edit = None
         self.buf.set_text("")
@@ -590,6 +598,8 @@ class Window:
             self.buf.get_iter_at_offset(row["cursor"]), self.buf.get_iter_at_offset(row["anchor"])
         )
         self.edit = row
+        self.persisted_operation = row["operationID"]
+        self.task_mode = row.get("taskMode", "agent")
         self.files = row.get("files", []).copy()
         self.mode = self.overrides.get(self.task, row.get("mode", "enqueue"))
 
@@ -694,6 +704,7 @@ class Window:
                 self.project
                 and self.state
                 and not self.state.get("setup")
+                and self.current_task_mode() in self.task_modes()
                 and self.edit
                 and live
                 and not self.busy
@@ -905,6 +916,41 @@ class Window:
                 return p["name"] + " · " + str(Path(*folder.parts[-depth:]))
         return p["name"] + " · " + p["id"][:8]
 
+    def task_modes(self):
+        declared = (self.state or {}).get("taskModes", ["agent"])
+        return [key for key in self.mode_names if key in declared]
+
+    def current_task_mode(self):
+        return (self.snapshot or {}).get("taskMode",self.task_mode)
+
+    def choose_task_mode(self):
+        if self.task or self.busy or not self.edit or not self.flush():
+            return
+        generation = self.generation
+        dialog,col = self.modal(tr("Mode","模式"),width=405,height=355)
+
+        def choose(mode):
+            if generation!=self.generation or self.task or not self.edit or self.busy or mode not in self.task_modes():
+                dialog.close()
+                return
+            if mode!=self.task_mode:
+                self.task_mode = mode
+                self.edit["operationID"] = uid()
+                self.flush()
+                self.render()
+            dialog.close()
+
+        hints = {
+            "agent": tr("Work within project permissions.","按项目权限执行任务。"),
+            "chat": tr("Answer questions. Read only.","回答问题，只读。"),
+            "plan": tr("Investigate and propose steps without executing them.","只读调查并提出计划，不执行。"),
+        }
+        for mode in self.task_modes():
+            col.append(button(self.mode_names[mode],lambda key=mode:choose(key),
+                              "object-select" if mode==self.task_mode else None,
+                              "selected" if mode==self.task_mode else None))
+            col.append(label(hints[mode],"small",True))
+
     def policy_details(self):
         dialog, items = self.modal(tr("Permissions", "权限"), height=300, width=440)
         p = next((p for p in (self.state or {}).get("projects", []) if p["id"] == self.project), None)
@@ -921,6 +967,8 @@ class Window:
         items.append(label(p["folder"], "small", True, selectable=True))
         items.append(
             label(
+                tr("Read-only. No file changes or commands.","只读，不修改文件或执行命令。")
+                if p["files"] and self.current_task_mode()!="agent" else
                 tr("File changes require approval. Shell is off.", "文件变更需审批，未开放终端。")
                 if p and p["files"]
                 else tr("Text tasks only. No file or shell access.", "仅文字任务，不能访问文件或终端。"),
@@ -1255,6 +1303,10 @@ class Window:
         )
         self.prompt.set_text(t["prompt"] if t else "")
         self.answer.set_text(t["answer"] if t else "")
+        plan = t.get("plan") if t and t.get("taskMode") == "plan" else ""
+        self.plan.set_text(plan or "")
+        self.plan_title.set_visible(bool(plan))
+        self.plan.set_visible(bool(plan))
         self.phase.set_text("")
         self.banner.set_text(
             self.state.get("notice", "")
@@ -1292,10 +1344,10 @@ class Window:
                     )
                 )
             if t.get("follow") or t["canStop"]:
-                self.actions.append(button(tr("Reuse message", "复用消息"), self.reuse, "edit-paste", only=True))
+                self.actions.append(button(tr("Reuse message", "复用消息"), self.reuse, "edit-paste"))
             if t["answer"]:
                 if t.get("follow") and not t.get("notice"):
-                    self.actions.append(button(tr("Reuse answer","复用回答"),lambda: self.reuse(t["answer"]),"edit-paste",only=True))
+                    self.actions.append(button(tr("Reuse answer","复用回答"),lambda: self.reuse(t["answer"]),"edit-paste"))
                 self.actions.append(
                     button(tr("Copy", "复制"), lambda: self.win.get_clipboard().set(t["answer"]), "edit-copy")
                 )
@@ -1309,7 +1361,19 @@ class Window:
         self.scope.set_text(self.project_name(project) if project else tr("Choose a project", "选择项目"))
         self.assign.update_property([gtk.AccessibleProperty.LABEL], [self.scope.get_text()])
         self.assign.set_tooltip_text(project["folder"] if project else tr("Choose a project", "选择项目"))
-        self.mode_label.set_visible(bool(not (t and t["canStop"]) and self.state))
+        mode = self.current_task_mode()
+        available = self.task_modes()
+        name = self.mode_names.get(mode,tr("Unavailable","不可用"))
+        self.mode_label.get_child().get_first_child().set_from_icon_name(
+            {"agent":"system-run-symbolic","chat":"mail-message-new-symbolic","plan":"view-list-symbolic"}.get(mode,"dialog-warning-symbolic")
+        )
+        self.mode_label.get_child().get_last_child().set_text(name)
+        self.mode_label.set_tooltip_text(tr("Mode","模式")+" · "+name)
+        self.mode_label.update_property([gtk.AccessibleProperty.LABEL],[self.mode_label.get_tooltip_text()])
+        self.mode_label.set_visible(bool(self.state and (not t or not t["canStop"] or mode!="agent")))
+        self.mode_label.set_sensitive(bool(not self.busy and not self.task and self.edit and (len(available)>1 or mode not in available)))
+        if self.state and mode not in available:
+            self.banner.set_text(tr("This service doesn't support the selected mode.","此服务不支持所选模式。"))
         self.policy.set_visible(bool(self.state))
         self.policy.set_sensitive(not self.busy)
         live = bool(t and t["canStop"])
@@ -1585,6 +1649,10 @@ class Window:
                 data["run"] = self.snapshot["run"]
                 self.mutate(lambda: self.call(action="compose", mode="enqueue", **data), data)
         else:
+            if self.task_mode not in self.task_modes() or self.edit.get("taskMode","agent") != self.task_mode:
+                return
+            if "taskModes" in self.state:
+                data["taskMode"] = self.task_mode
             data["modelBinding"] = self.state["modelBinding"]
             data["draftRevision"] = self.edit["revision"]
             data["files"] = self.files.copy()
@@ -1594,7 +1662,15 @@ class Window:
         if self.task and self.snapshot and self.snapshot["canStop"] and not self.busy:
             path = "/api/tasks/" + self.task + "/stop"
             data = dict(operationID=uid())
-            self.mutate(lambda: self.api(path, data))
+            task = self.task
+
+            def cancel():
+                # The stop reply has the compact API shape. Only a fresh native
+                # snapshot has the thread, mode and original review identifiers.
+                self.api(path, data)
+                return self.call(action="compose", mode="read", task=task)
+
+            self.mutate(cancel)
 
     def mutate(self, work, sent=None):
         self.busy = True

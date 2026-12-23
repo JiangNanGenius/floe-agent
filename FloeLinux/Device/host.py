@@ -139,7 +139,7 @@ class Host:
                     elif op == "provider":
                         reply = self.store.models.request(self.store, req, self.engine)
                     elif op == "ui":
-                        reply = workbench.api(self.store, req["method"], req["path"], req["body"])
+                        reply = workbench.api(self.store, req["method"], req["path"], req["body"], native=True)
                     elif op == "pending":
                         with self.store.tx() as db:
                             reply = workbench.state(
