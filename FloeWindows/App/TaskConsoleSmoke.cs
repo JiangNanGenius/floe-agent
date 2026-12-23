@@ -178,6 +178,7 @@ internal sealed partial class Workbench
         Require(taskContext.Text!.Contains("待回答") && taskContext.Text.Contains("Studio") &&
             taskContext.Text.Contains(Store.DeviceLabel(peer)), "Missing source or project");
         await Capture("question-zh");
+        Require(db.ScheduleOwner(id) == null && !db.LocalDelegationOwner(selected!), "Remote run became eligible for local execution");
         Require(answerBox?.IsFocused == true && !compose.IsVisible && live.Text != "正在处理…", "Question focus");
         prefs.Chinese = false;
         LayoutApp();

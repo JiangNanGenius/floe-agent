@@ -10,6 +10,8 @@ internal sealed partial class Store
     internal void PrepareQueue()
     {
         Exec("""
+            CREATE TABLE IF NOT EXISTS input_policy(
+                owner TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE, queued INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS pending_inputs(
                 owner TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
                 batch TEXT NOT NULL, id TEXT PRIMARY KEY, preview TEXT NOT NULL,
@@ -22,6 +24,21 @@ internal sealed partial class Store
             DELETE FROM pending_inputs WHERE EXISTS(
                 SELECT 1 FROM device_runs d WHERE d.owner=pending_inputs.owner AND d.run=pending_inputs.id)
             """);
+    }
+
+    internal Dictionary<string, bool> InputPolicies()
+    {
+        Dictionary<string, bool> result = [];
+        using var cmd = Cmd("SELECT owner,queued FROM input_policy");
+        using var rows = cmd.ExecuteReader();
+        while (rows.Read()) result.Add(rows.GetString(0), rows.GetBoolean(1));
+        return result;
+    }
+
+    internal void SetInputPolicy(string owner, bool? queued)
+    {
+        if (queued == null) Exec("DELETE FROM input_policy WHERE owner=@p0", owner);
+        else Exec("INSERT OR REPLACE INTO input_policy VALUES(@p0,@p1)", owner, queued.Value);
     }
 
     internal List<WaitingInput> Waiting(string owner)
@@ -67,11 +84,11 @@ internal sealed partial class Workbench
 {
     private StackPanel queuePanel = new();
     private Button delivery = new(), stopRun = new();
-    private readonly Dictionary<string, bool> queuePreference = [];
+    private readonly Dictionary<string, bool> queuePreference;
     private sealed record Batch(string Owner, string Run, string Id, ModelProfile Model, string Mode, string Root, long Stamp);
     private Batch? batch;
     private bool OwnBatch => ViewingRun && batch != null && batch.Owner == app.Active!.Id && batch.Run == app.Active.Run;
-    private bool QueueMode => OwnBatch && queuePreference.GetValueOrDefault(DraftKey, true);
+    private bool QueueMode => OwnBatch && queuePreference.GetValueOrDefault(DraftKey, prefs.QueueByDefault);
     private int queueRevision;
     private string? editingQueue;
     private (string? Id, string? Run, bool Local, int Revision)? shownQueue;
@@ -80,17 +97,21 @@ internal sealed partial class Workbench
     private Button PlaceDelivery(StackPanel options)
     {
         var owner = DraftKey;
-        Task Change(bool queued)
+        var button = Chip("queue", "", () => Task.CompletedTask, 112);
+        Task Change(bool? queued)
         {
-            if (DraftKey == owner && OwnBatch)
+            if (DraftKey == owner && OwnBatch && button == delivery)
             {
-                queuePreference[owner] = queued;
+                db.SetInputPolicy(owner, queued);
+                if (queued.HasValue) queuePreference[owner] = queued.Value;
+                else queuePreference.Remove(owner);
                 UpdateRunAction();
                 FocusComposer();
             }
             return Task.CompletedTask;
         }
-        var button = Menu(Chip("queue", "", () => Task.CompletedTask, 112),
+        Menu(button,
+            Item(T("跟随通用设置", "Use general setting"), () => Change(null)),
             Item(T("排队", "Queue"), () => Change(true)), Item(T("立即追加", "Steer now"), () => Change(false)));
         options.Children.Add(button);
         return button;

@@ -107,8 +107,10 @@ internal sealed partial class Runtime
                 state = "awaitingAnswer",
                 createdAt = Date(p.Created),
                 updatedAt = Date(p.Created),
-                questions = new[]{new {questionID=p.Id,text=Clip(p.Text,500),answerSensitivity="ordinary",
-                    options=Array.Empty<object>(),selectionMode="single",allowsFreeText=true,waitPolicy="required",
+                questions = new[]{new {questionID=p.Id,text=p.Card?.Text ?? Clip(p.Text,500),answerSensitivity="ordinary",
+                    options=(p.Card?.Options ?? []).Select(o => new { id=o.Id, label=o.Label, detail=o.Detail }),
+                    selectionMode=p.Card?.Multiple == true ? "multiple" : "single",
+                    allowsFreeText=p.Card?.Notes ?? true,waitPolicy="required",
                     status="pending",revision=1}}
             },
             lastTerminal = live || t.Run == null ? null : new
@@ -173,11 +175,10 @@ internal sealed partial class Runtime
                 return Reply("approval", new { operationID, resolution = accepted ? "accepted" : "notPending" });
             case "answerQuestion":
             case "cancelQuestion":
-                var answer = (string?)req["answer"]?["freeText"];
+                var answer = op == "answerQuestion" ? QuestionCard.DeviceAnswer(pending?.Card, req["answer"]) : null;
                 accepted = valid && pending?.Question == true && Identifier(pending.Id, (string?)target["requestID"])
                     && (op == "cancelQuestion" || (Identifier(pending.Id, (string?)target["questionID"]) &&
-                        (int?)target["expectedRevision"] == 1 && !string.IsNullOrWhiteSpace(answer) &&
-                        Encoding.UTF8.GetByteCount(answer) <= 8192))
+                        (int?)target["expectedRevision"] == 1 && answer != null))
                     && pending.Answer.TrySetResult(op == "cancelQuestion" ? null : answer);
                 return Reply("question", new { operationID, accepted, alreadySettled = !accepted });
             case "steer":

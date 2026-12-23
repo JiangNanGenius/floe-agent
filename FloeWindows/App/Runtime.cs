@@ -12,7 +12,7 @@ using Floe.Windows.Updates;
 namespace Floe.Windows;
 
 internal sealed record FileReview(string Tool, string Path, string Preview, bool Overwrite);
-internal sealed record Prompt(string Id, string Title, string Text, bool Question, long Created, FileReview? File = null)
+internal sealed record Prompt(string Id, string Title, string Text, bool Question, long Created, FileReview? File = null, QuestionCard? Card = null)
 {
     public TaskCompletionSource<string?> Answer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 }
@@ -74,11 +74,11 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
         if(Settings.Backup==id) Settings.Backup=null;
         Db.Save(Settings);
     }
-    private async Task<string?> Ask(string title, string text, bool question, CancellationToken token, FileReview? file = null)
+    private async Task<string?> Ask(string title, string text, bool question, CancellationToken token, FileReview? file = null, QuestionCard? card = null)
     {
         token.ThrowIfCancellationRequested();
         if (Pending != null) throw new InvalidOperationException("A request is pending.");
-        Pending = new(Guid.NewGuid().ToString(), title, text, question, Store.Now, file);
+        Pending = new(Guid.NewGuid().ToString(), title, text, question, Store.Now, file, card);
         Changed?.Invoke();
         try { return await Pending.Answer.Task.WaitAsync(token); }
         finally { Pending = null; Changed?.Invoke(); }
@@ -130,10 +130,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
         catch { Db.EndStep(current, id, "uncertain"); throw; }
         Changed?.Invoke();
     }
-    private static readonly JsonObject QuestionSchema = JsonNode.Parse("""
-        {"name":"user.ask","description":"Ask the user one plain text question and wait for an answer. Never request credentials.",
-         "parameters":{"type":"object","properties":{"question":{"type":"string"}},"required":["question"],"additionalProperties":false}}
-        """)!.AsObject();
+    private static readonly JsonObject QuestionSchema = BuildQuestionSchema();
     private void Activity(string text)
     {
         if (!Dispatcher.UIThread.CheckAccess()) { Dispatcher.UIThread.Post(() => Activity(text)); return; }
@@ -213,6 +210,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                     extra.Add(item!["name"]!.GetValue<string>()); tools.Add(item.DeepClone());
                 }
             }
+            AddDelegationTools(tools, current, model, source, webOperation);
             var allowed = tools.Select(t => t!["name"]!.GetValue<string>()).ToHashSet();
             if (allowed.Count != tools.Count) throw new InvalidDataException("Tool name conflict");
             token.ThrowIfCancellationRequested();
@@ -295,8 +293,10 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                                     }
                                 }
                                 if (name == "web.search") args["endpoint"] = searchUrl;
-                                result = name == "user.ask" ?
-                                    await Ask(T("需要你的回答", "Question"), (string)args["question"]!, true, token) ?? throw new InvalidOperationException("User declined") :
+                                result = name is "delegate" or "delegate.wait"
+                                    ? await RunDelegation(current, model, secret, source, webOperation, name, call, args, token)
+                                    : name == "user.ask" ?
+                                    await AskQuestions(args, token) :
                                     name is "checklist.updatePlan" or "checklist.readPlan" or "plan.submit" ? Plan(thread.Id, name, args) :
                                     extra.Contains(name) ? await extensions!.ExecuteAsync(name, args, thread.Mode, token) :
                                     await host!.ExecuteAsync(name, args, thread.Mode, token);
@@ -343,6 +343,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
         }
         finally
         {
+            await EndDelegations(current);
             if (Answer.Length > 0) Db.Append(thread.Id, new("assistant", Answer));
             Db.Put(current with { Updated = Store.Now, Outcome = outcome });
             try {

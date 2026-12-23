@@ -68,7 +68,7 @@ internal sealed partial class Runtime
     {
         "workspace.listDirectory" or "workspace.readFile" or "workspace.writeFile" or "workspace.createFile" or
         "workspace.applyPatch" or "web.search" or "web.fetch" or "user.ask" or "checklist.updatePlan" or
-        "checklist.readPlan" or "plan.submit" => name,
+        "checklist.readPlan" or "plan.submit" or "delegate" or "delegate.wait" => name,
         _ => "action"
     };
 
@@ -79,6 +79,8 @@ internal sealed partial class Runtime
         "workspace.writeFile" => T("替换文件内容", "Replace file contents"),
         "workspace.createFile" => T("创建文件", "Create file"),
         "workspace.applyPatch" => T("应用补丁", "Apply patch"),
+        "delegate" => T("委派子任务", "Delegate subtask"),
+        "delegate.wait" => T("等待子任务", "Wait for subtask"),
         "user.ask" => T("询问用户", "Ask a question"),
         "web.search" => T("搜索网页", "Search the web"),
         "web.fetch" => T("读取网页", "Read web page"),

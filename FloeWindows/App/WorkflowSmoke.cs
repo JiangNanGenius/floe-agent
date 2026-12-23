@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 using Avalonia.VisualTree;
+using System.Text.Json.Nodes;
 using Avalonia.Automation;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -9,6 +10,20 @@ namespace Floe.Windows;
 
 internal sealed partial class Workbench
 {
+    private TaskCompletionSource? browserBlocked, browserCancelled;
+
+    private async Task<TaskBrowserReader.Page> ReadBrowserFixture(string value, CancellationToken token)
+    {
+        if (!Program.Smoke || value != "https://example.invalid/reference") throw new InvalidDataException();
+        if (browserBlocked != null)
+        {
+            browserBlocked.TrySetResult();
+            try { await Task.Delay(Timeout.Infinite, token); }
+            finally { if (token.IsCancellationRequested) browserCancelled?.TrySetResult(); }
+        }
+        return TaskBrowserReader.Parse("status=200 finalURL=https://example.invalid/reference?edition=2 contentType=text/html bytes=68 format=html startCharacter=0 nextOffset=none\n<title>Studio</title><p>First section. Second section.</p>", token);
+    }
+
     private async Task CheckWorkflow(int port, Action<string, Window?> capture)
     {
         if (!Program.Smoke || app.Link != null || app.Active != null) throw new InvalidOperationException();
@@ -97,10 +112,16 @@ internal sealed partial class Workbench
         await Wait("admit first", () => ViewingRun && File.Exists(FileIn("first-ready")));
         var a = selected!;
         Require(workspaceAttachments.Count == 0, "admission clears old workspace version binding");
-        var displayed = db.DisplayHistory(a.Id).Single().Content;
-        Require(displayed.Contains("keep.txt") && !displayed.Contains("attachment-snapshot") &&
+        var shownMessage = db.DisplayHistory(a.Id).Single().Content;
+        Require(shownMessage.Contains("keep.txt") && !shownMessage.Contains("attachment-snapshot") &&
             db.History(a.Id).Single().Content.Contains("attachment-snapshot"), "verified attachment names only in the bubble");
         Require(QueueMode && stopRun.IsVisible && !app.Stopping && !preparing, "Ctrl Enter sends and releases composer");
+        void Policy(string label) => ((MenuFlyout)delivery.Flyout!).Items.OfType<MenuItem>().Single(i => (string?)i.Header == label)
+            .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        Policy("立即追加");
+        Require(!QueueMode && db.InputPolicies()[a.Id] == false, "conversation overrides the queue default");
+        Policy("跟随通用设置");
+        Require(QueueMode && !db.InputPolicies().ContainsKey(a.Id), "conversation returns to general preference");
         input.Text = "queued";
         await Pointer(send);
         await Wait("queued", () => db.Waiting(a.Id).Count == 1);
@@ -164,7 +185,13 @@ internal sealed partial class Workbench
         input.Text = "Project draft";
         await Pointer(newTask);
         Require(project == "" && input.Text == "" && db.RestoreSelection() == (null, ""), "independent home keeps project draft separate");
-        await Pointer(Named(projects, "Studio"));
+        Width = MinWidth; Height = MinHeight;
+        await Task.Delay(300);
+        capture("project-narrow", this);
+        await Pointer(Named(projects, "新建任务 · Studio"));
+        Require(project == root && selected == null && OwnedWindows.Count == 0, "project plus targets the named folder without a picker");
+        Width = 1180; Height = 800;
+        await Task.Delay(260);
         Require(input.Text == "Project draft", "project draft restored");
         await Task.Delay(180);
         var row = Named(projects, a.Title);
@@ -209,6 +236,144 @@ internal sealed partial class Workbench
         Esc();
         await Wait("return to task", () => OwnedWindows.Count == 0 && input.IsFocused);
         Require(input.Text == "Unsaved\n\nfirst" && selected?.Id == a.Id, "settings return to same conversation with draft and focus");
+        async Task<Window> ReadFixture()
+        {
+            var browse = ((MenuFlyout)more.Flyout!).Items.OfType<MenuItem>().Single(i => i.Header is "浏览网页");
+            browse.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            await Wait("browser", () => taskBrowser != null);
+            var win = taskBrowser!;
+            win.GetLogicalDescendants().OfType<TextBox>().First(x => !x.IsReadOnly).Text = "https://example.invalid/reference";
+            await Pointer(Named(win, "前往"));
+            return win;
+        }
+        var web = await ReadFixture();
+        await Wait("page text", () => web.GetLogicalDescendants().OfType<TextBox>().Any(x => x.IsReadOnly));
+        var article = web.GetLogicalDescendants().OfType<TextBox>().Single(x => x.IsReadOnly);
+        article.SelectionStart = article.Text!.IndexOf("Second", StringComparison.Ordinal);
+        article.SelectionEnd = article.SelectionStart + 6;
+        await Task.Delay(130);
+        capture("browser", web);
+        await Pointer(Named(web, "引用选文"));
+        await Wait("quote", () => taskBrowser == null);
+        Require(input.Text == "Unsaved\n\nfirst\n\n> Second\n来源 · https://example.invalid/reference" && app.Active == null,
+            "selected excerpt and source added to original draft only");
+        async Task BeginRead()
+        {
+            browserBlocked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            browserCancelled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            await ReadFixture();
+            await Wait("browser blocked", () => browserBlocked.Task.IsCompleted);
+        }
+        await BeginRead();
+        taskBrowser!.Close();
+        await Wait("browser close cancelled", () => browserCancelled!.Task.IsCompleted);
+        await BeginRead();
+        Select(other, "");
+        await Wait("browser switch cancelled", () => browserCancelled!.Task.IsCompleted);
+        Require(taskBrowser == null && input.Text == "Draft in B", "close or task switch cancels outstanding read without stale callbacks");
+        await Pointer(newTask);
+        input.Text = "choices";
+        mode = "chat";
+        await Pointer(send);
+        await Wait("choice 1", () => displayed?.Card?.Index == 1);
+        var activeQuestion = selected!;
+        var q = displayed!;
+        await Pointer(Named(review, "PDF"));
+        await Pointer(Named(review, "Text"));
+        Require(!q.Answer.Task.IsCompleted && q.Card!.Selection.SetEquals(["b"]), "single choice replaces without submitting");
+        var invalid = new JsonObject
+        {
+            ["operation"] = "answerQuestion",
+            ["target"] = new JsonObject { ["conversationID"] = activeQuestion.Id, ["runID"] = activeQuestion.Run,
+                ["requestID"] = q.Id, ["questionID"] = q.Id, ["expectedRevision"] = 1 }
+        };
+        async Task<bool> Rejected(string[] ids, string? custom = null)
+        {
+            invalid["operationID"] = Store.Uuid();
+            invalid["answer"] = new JsonObject { ["selectedOptionIDs"] = new JsonArray(ids.Select(x => (JsonNode)JsonValue.Create(x)!).ToArray()), ["customText"] = custom };
+            var result = await app.HandleRemote("fixture", invalid);
+            return (bool?)result["question"]?["accepted"] == false;
+        }
+        var detail = await app.HandleRemote("fixture", new JsonObject { ["operation"] = "taskDetail", ["conversationID"] = activeQuestion.Id });
+        var card = detail["detail"]?["pendingQuestion"]?["questions"]?[0];
+        Require(card?["options"]?.AsArray().Count == 2 && (string?)card?["options"]?[0]?["label"] == "PDF" &&
+            (string?)card["selectionMode"] == "single" && await Rejected(["a","a"]) && await Rejected(["c"]) &&
+            await Rejected(["a","b"]) && await Rejected(["a"], "other") && !q.Answer.Task.IsCompleted,
+            "device card and invalid IDs, duplicates, exclusivity");
+        var staleNext = Named(review, "下一步");
+        Select(other, "");
+        staleNext.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Require(input.Text == "Draft in B" && !q.Answer.Task.IsCompleted, "stale selection cannot settle another task");
+        Select(activeQuestion, activeQuestion.Root);
+        await Task.Delay(220);
+        capture("choice-single", this);
+        await Pointer(Named(review, "下一步"));
+        await Wait("choice 2", () => displayed?.Card?.Index == 2);
+        Require(await Rejected(["a"]) && !displayed!.Answer.Task.IsCompleted, "prior question cannot settle the next one");
+        await Pointer(Named(review, "Summary"));
+        await Pointer(Named(review, "Details"));
+        await Pointer(Named(review, "Details，已选"));
+        await Pointer(Named(review, "Appendix"));
+        var note = review.GetLogicalDescendants().OfType<TextBox>().Last();
+        note.Text = "short";
+        Select(other, "");
+        Select(activeQuestion, activeQuestion.Root);
+        await Task.Delay(220);
+        Require(displayed!.Card!.Selection.SetEquals(["a","c"]) && !displayed.Answer.Task.IsCompleted &&
+            review.GetLogicalDescendants().OfType<TextBox>().Last().Text == "short", "multiple choices and note survive task switch");
+        capture("choice-multiple", this);
+        await Pointer(Named(review, "回答"));
+        await Wait("question completion", () => app.Active == null);
+        Require(db.RunAnswer(selected!) == "answers verified", "only final answers reach the model once");
+        await Pointer(this.GetLogicalDescendants().OfType<Button>().Single(b => AutomationProperties.GetAutomationId(b) == "sidebar.settings"));
+        await Wait("general preferences", () => OwnedWindows.Count == 1);
+        var preferences = OwnedWindows.Single();
+        preferences.GetLogicalDescendants().OfType<ComboBox>().Single(b => AutomationProperties.GetName(b) == "运行中发送").SelectedIndex = 1;
+        await Pointer(Named(preferences, "保存"));
+        await Wait("saved preferences", () => OwnedWindows.Count == 0);
+        Require(!db.Load().QueueByDefault && !prefs.QueueByDefault, "default delivery preference saves from General");
+        StartSchedules();
+        await Pointer(remoteFilter);
+        await Pointer(Named(projects, "定时任务"));
+        await Wait("schedule dialog", () => scheduleListWindow != null);
+        var plans = scheduleListWindow!;
+        await Pointer(Named(plans, "新建"));
+        plans.GetLogicalDescendants().OfType<TextBox>().Single(b => AutomationProperties.GetName(b) == "任务内容").Text = "calendar";
+        await Pointer(Named(plans, "保存"));
+        var plan = db.ScheduleEntries().Single();
+        Require(plan.Owner == selected?.Id && plan.State == "enabled" && db.ScheduleHistory(plan.Id, 1).Count == 0,
+            "save schedule on original local conversation without starting it");
+        await Pointer(Named(plans, "暂停"));
+        Require(db.ScheduleEntries().Single().State == "paused", "pause from schedule center");
+        await Pointer(Named(plans, "恢复"));
+        Require(db.ScheduleEntries().Single().State == "enabled", "resume from schedule center");
+        await Task.Delay(180);
+        capture("schedules", plans);
+        await Pointer(Named(plans, "立即运行"));
+        await Wait("manual schedule", () => scheduleListWindow == null && app.Active == null && !scheduleStarting);
+        var proof = db.ScheduleHistory(plan.Id, 5).Single();
+        Require(proof.State == "completed" && db.RunAnswer(selected!) == "schedule completed" && proof.Run == selected!.Run,
+            "manual schedule receipt and original task result agree");
+        StopSchedules();
+        StartSchedules();
+        Require(db.ScheduleHistory(plan.Id, 5).Count == 1 && !scheduleStarting && scheduleClock.IsEnabled,
+            "schedule restart does not replay manual slot");
+        StopSchedules();
+        Require(!scheduleClock.IsEnabled, "shutdown stops polling");
+        await Pointer(newTask);
+        input.Text = "delegate-review";
+        await Pointer(send);
+        await Wait("delegation", () => selected?.Outcome == "completed" && app.Active == null);
+        Require(db.Delegations(selected!).Single() is { State: "ok", Answer: "child-only result" } && db.RunAnswer(selected!) == "combined result",
+            "child success and parent completion backed by separate receipts");
+        await Pointer(subagents);
+        await Wait("child detail", () => delegationWindow != null);
+        await Task.Delay(300);
+        capture("subagents", delegationWindow!);
+        await Pointer(Named(delegationWindow!, "完成"));
+        await Wait("child close", () => delegationWindow == null);
+        Select(other, "");
+        Require(!subagents.IsVisible && input.Text == "Draft in B", "child detail bound to original conversation");
         var restart = Directory.CreateDirectory(Path.Combine(db.DirectoryPath, "recovery")).FullName;
         using (var store = new Store(restart))
         {

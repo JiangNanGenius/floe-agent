@@ -102,6 +102,7 @@ internal sealed partial class Workbench : Window
     {
         app = runtime;
         db.PrepareQueue();
+        queuePreference = db.InputPolicies();
         KeyDown += Shortcuts;
         Title = "Floe Agent"; Width = 1180; Height = 800; MinWidth = 930; MinHeight = 600;
         Icon = new WindowIcon(AssetLoader.Open(new Uri("avares://FloeAgent/Floe.ico")));
@@ -137,6 +138,7 @@ internal sealed partial class Workbench : Window
         };
         Closing += (_, e) =>
         {
+            CloseTaskBrowser();
             if (Exiting) return;
             e.Cancel = true;
             if (prefs.Tray && OperatingSystem.IsWindows()) Hide(); else Dispatcher.UIThread.Post(Exit);
@@ -167,6 +169,7 @@ internal sealed partial class Workbench : Window
             if (Environment.GetCommandLineArgs().Contains("--tray") && prefs.Tray) Hide();
             try { if (prefs.Bridge) await app.Bridge(true); }
             catch (Exception e) { Notice(e.Message, true); }
+            StartSchedules();
             periodic.Start();
             await CheckUpdates(false);
         };
@@ -175,6 +178,7 @@ internal sealed partial class Workbench : Window
     public async void Exit()
     {
         if (Exiting) return;
+        CloseTaskBrowser();
         if (app.Active != null)
         {
             Reveal();
@@ -182,26 +186,33 @@ internal sealed partial class Workbench : Window
             closing = true;
             if (app.Active != null) { app.Stop(); return; }
         }
-        Exiting = true; periodic.Stop();
+        Exiting = true; periodic.Stop(); StopSchedules();
         try { await app.DisposeAsync(); }
         finally { ((IClassicDesktopStyleApplicationLifetime)Application.Current!.ApplicationLifetime!).Shutdown(Program.Result); }
     }
+    private Button subagents = new();
+    private (string?, string?, int)? delegationView;
     void LayoutApp()
     {
+        CloseTaskBrowser();
         var draft = input.Text; var query = search.Text;
         Background = Surface; Foreground = Ink;
         shell = GridOf("220,*");
         SidePanel(query);
         var column = Place(shell, GridOf("*", "52,*"), 1);
-        var top = GridOf("Auto,*,Auto,Auto");
+        var top = GridOf("Auto,*,Auto,Auto,Auto");
         top.MaxWidth = 800;
         var openSide = Place(top, IconAction("side", T("显示侧栏", "Show sidebar"), () => { SetSidebar(false); return Task.CompletedTask; }));
         sidebar.PropertyChanged += (_, e) => { if (e.Property == IsVisibleProperty) openSide.IsVisible = collapsed; };
         openSide.IsVisible = collapsed;
         title = Place(top, Single("", 15, true), 1);
-        Place(top, IconAction("folder", T("项目文件", "Project files"), () => BrowseWorkspace(project)), 2);
+        delegationView = null;
+        subagents = Place(top, ButtonOf(T("子代理", "Subagents"), ShowDelegations), 2);
+        subagents.Foreground = Accent;
+        Place(top, IconAction("folder", T("项目文件", "Project files"), () => BrowseWorkspace(project)), 3);
         more = Place(top, Menu(IconAction("more", T("更多操作", "More actions"), () => Task.CompletedTask),
-            Item(T("重命名", "Rename"), Rename), Item(T("删除会话", "Delete conversation"), Delete)), 3);
+            Item(T("浏览网页", "Browse web"), OpenTaskBrowser),
+            Item(T("重命名", "Rename"), Rename), Item(T("删除会话", "Delete conversation"), Delete)), 4);
         Place(column, new Border { Child = top, Padding = new(24, 0), BorderBrush = Edge, BorderThickness = new(0, 0, 0, 1) });
         var body = GridOf("*", "Auto,*,Auto,Auto,Auto");
         body.MaxWidth = 800;
@@ -310,7 +321,7 @@ internal sealed partial class Workbench : Window
     {
         if (selected == null || app.Active != null || !await Confirm(T("删除会话", "Delete conversation"),
             T("永久删除此会话的历史记录？项目文件会保留。", "Delete this history permanently? Project files are kept."))) return;
-        var id = selected.Id; db.Delete(id); ForgetWorkspaceAttachments(id); input.Text = ""; attachments.Clear(); drafts.Remove(id);
+        var id = selected.Id; db.Delete(id); queuePreference.Remove(id); ForgetWorkspaceAttachments(id); input.Text = ""; attachments.Clear(); drafts.Remove(id);
         Select(null, project);
         // Remove only our engine database, never workspace or file recovery copies.
         foreach (var suffix in new[] { "", "-wal", "-shm" }) File.Delete(Path.Combine(db.DirectoryPath, "Tasks", Guid.Parse(id).ToString(), "engine.sqlite" + suffix));
@@ -409,6 +420,7 @@ internal sealed partial class Workbench : Window
     {
         var before = selected;
         var oldDraft = DraftKey;
+        CloseTaskBrowser();
         selected = before == null
             ? new Conversation(Store.Uuid(), RuntimeText(message.Content.Trim().Split('\n')[0], 56), project, mode, Store.Now)
             : before with { Mode = mode };
@@ -450,6 +462,12 @@ internal sealed partial class Workbench : Window
         UpdateTaskContext();
         title.Text = selected?.Title ?? T("新建任务", "New task");
         more.IsVisible = selected != null && !busy;
+        var key = (selected?.Id, selected?.Run, app.DelegationRevision);
+        if (delegationView != key)
+        {
+            delegationView = key;
+            subagents.IsVisible = HasDelegations(selected);
+        }
         UpdateRunAction();
         status.Text = busy && !ViewingRun ? StateOf(app.Active!) + "  ·  " + app.Active!.Title :
             busy && origins.GetValueOrDefault(app.Active!.Id) == null ? StateOf(app.Active!) : "";

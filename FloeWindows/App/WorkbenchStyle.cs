@@ -24,6 +24,7 @@ internal sealed partial class Workbench
     {
         string lines = name switch
         {
+            "schedule" => "M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12 M12 6V12L16 14",
             "right" => "M9 5L16 12L9 19",
             "down" => "M5 9L12 16L19 9",
             "new" => "M11 4H5Q3 4 3 6V19Q3 21 5 21H18Q20 21 20 19V13 M9 15L10 11L19 2L22 5L13 14Z",
@@ -152,7 +153,7 @@ internal sealed partial class Workbench
 
     private void Shortcuts(object? sender, KeyEventArgs e)
     {
-        if (e.Handled || OwnedWindows.Count != 0 || e.KeyModifiers != KeyModifiers.Control) return;
+        if (e.Handled || OwnedWindows.Any(w => w != taskBrowser) || e.KeyModifiers != KeyModifiers.Control) return;
         switch (e.Key)
         {
             case Key.N: ResetHistory(); Select(null, ""); break;

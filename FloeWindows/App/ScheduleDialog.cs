@@ -1,0 +1,311 @@
+// SPDX-License-Identifier: MPL-2.0
+using Avalonia.Automation;
+using Avalonia.Input;
+
+namespace Floe.Windows;
+
+internal sealed partial class Workbench
+{
+    private string ScheduleLabel(string state) => state switch
+    {
+        "damaged" => T("无法读取此计划，已停止运行", "Unreadable schedule. Execution stopped."),
+        "enabled" => T("已启用", "Enabled"),
+        "paused" => T("已暂停", "Paused"),
+        "ended" => T("已结束", "Ended"),
+        "review" or "interrupted" => T("待核对，请查看原会话", "Needs review in the conversation"),
+        "folder" => T("项目目录不可用或已更换", "Project folder unavailable or replaced"),
+        "scope" => T("原会话或运行模式已改变", "Conversation or mode changed"),
+        "zone" => T("原时区不可用，请编辑", "Time zone unavailable. Edit the schedule."),
+        "model" => T("请切回原模型或编辑计划", "Restore the model or edit this schedule"),
+        "running" => T("运行中", "Running"),
+        "completed" => T("已完成", "Completed"),
+        "cancelled" => T("已停止", "Stopped"),
+        "failed" => T("失败，请查看会话", "Failed. Check the conversation."),
+        "skipped" => T("已跳过", "Skipped"),
+        "missed" => T("已错过，合并记录且未补发", "Missed. Grouped, not replayed."),
+        "upstream" => T("上游未成功，未运行", "Previous run did not succeed"),
+        _ => T("待核对", "Needs review")
+    };
+
+    private static string ScheduleTime(long utc, string zone)
+    {
+        var time = DateTimeOffset.FromUnixTimeMilliseconds(utc);
+        try { return TimeZoneInfo.ConvertTime(time, TimeZoneInfo.FindSystemTimeZoneById(zone)).ToString("yyyy-MM-dd HH:mm zzz"); }
+        catch (Exception ex) when (ex is TimeZoneNotFoundException or InvalidTimeZoneException)
+        { return time.ToString("yyyy-MM-dd HH:mm 'UTC'"); }
+    }
+
+    internal async Task ScheduleDialog()
+    {
+        string caption = T("定时任务", "Schedules");
+        try { InitializeSchedules(Store.Now); }
+        catch { Notice(T("无法打开定时任务，请检查可用空间。", "Could not open schedules. Check free space."), true); return; }
+        string[] kinds = [T("单次", "Once"), T("每天", "Daily"), T("每周", "Weekly"),
+            T("固定间隔", "Interval"), T("本轮成功后", "After this run succeeds")];
+        var window = Dialog(caption, new Border(), 690, 620);
+        window.MinWidth = 420; window.MinHeight = 380;
+        var grid = GridOf("*", "Auto,*,Auto");
+        grid.Margin = new(18);
+        var header = Place(grid, GridOf("*,Auto"));
+        var heading = Place(header, Text(caption, 19, true));
+        var actions = Place(header, new WrapPanel(), 1);
+        var body = new StackPanel { Spacing = 12, Margin = new(0, 14) };
+        var scroller = Place(grid, new ScrollViewer { Content = body }, 0, 1);
+        var footer = Place(grid, GridOf("*,Auto"), 0, 2);
+        var statusText = Place(footer, Text("", 13));
+        var bottom = Place(footer, new WrapPanel(), 1);
+        window.Content = grid;
+        bool listing = true;
+        string? openOwner = null;
+        var error = T("无法完成，请刷新后重试。", "Could not complete. Refresh and retry.");
+        Button ActionButton(string label, Action callback, bool primary = false) => Do(label, () =>
+        {
+            statusText.Text = "";
+            try { callback(); }
+            catch { statusText.Text = error; }
+        }, primary);
+        void Page(string title, bool main = false)
+        {
+            listing = main;
+            scheduleListWindow = main ? window : null;
+            heading.Text = title;
+            actions.Children.Clear();
+            body.Children.Clear();
+            bottom.Children.Clear();
+            statusText.Text = "";
+            scroller.ScrollToHome();
+        }
+        void Open(string id)
+        {
+            if (db.ScheduleOwner(id) == null) { statusText.Text = ScheduleLabel("scope"); return; }
+            openOwner = id;
+            window.Close();
+        }
+        void History(ScheduleEntry row)
+        {
+            Page(T("运行记录", "Run history"));
+            actions.Children.Add(ActionButton(T("返回", "Back"), ListPlans));
+            var plan = row.Plan;
+            body.Children.Add(Text(plan.Title, 16, true));
+            body.Children.Add(Text(plan.Prompt));
+            var receipts = db.ScheduleHistory(row.Id);
+            if (receipts.Count == 0) body.Children.Add(Text(T("暂无运行记录", "No runs yet")));
+            foreach (var receipt in receipts)
+            {
+                string kind = receipt.Kind switch { "manual" => T("手动", "Manual"), "follow" => kinds[4], _ => T("定时", "Scheduled") };
+                var times = ScheduleTime(receipt.Due ?? receipt.Started, plan.Pattern.Zone);
+                if (receipt.Ended != null && receipt.State is not ("skipped" or "missed"))
+                    times += " → " + ScheduleTime(receipt.Ended.Value, plan.Pattern.Zone);
+                body.Children.Add(Box(new StackPanel { Spacing = 5, Children = {
+                    Text(kind + "  ·  " + ScheduleLabel(receipt.State), 14, true), Text(times, 13)
+                }}, GroupColor));
+            }
+            bottom.Children.Add(ActionButton(T("打开会话", "Open chat"), () => Open(row.Owner), true));
+        }
+        void PauseOrResume(ScheduleEntry row)
+        {
+            if (row.State == "enabled") db.UpdateSchedule(row with { State = "paused" });
+            else
+            {
+                var owner = db.ScheduleOwner(row.Owner);
+                if (ScheduleBlock(row, owner) is { } reason) { statusText.Text = ScheduleLabel(reason); return; }
+                if (row.Plan.Pattern.Kind == ScheduleKind.AfterSuccess &&
+                    (owner?.Run != row.Plan.Pattern.Upstream || owner?.Outcome != "running"))
+                { statusText.Text = T("原运行已结束，请编辑计划。", "The original run ended. Edit this schedule."); return; }
+                if (row.Due <= Store.Now) db.RecordSchedule(row, Store.Now, "missed");
+                else db.UpdateSchedule(row with { State = "enabled" });
+            }
+            ListPlans();
+        }
+        void RunNow(ScheduleEntry row)
+        {
+            if (ScheduleBusy) { statusText.Text = T("已有任务在处理，请稍后再试。", "Busy. Retry after the active task finishes."); return; }
+            var owner = db.ScheduleOwner(row.Owner);
+            if (ScheduleBlock(row, owner) is { } reason) { statusText.Text = ScheduleLabel(reason); return; }
+            long now = Store.Now;
+            bool consume = row.State == "enabled" && row.Due <= now;
+            LaunchSchedule(row, owner!, now, !consume);
+            Open(row.Owner);
+        }
+        void ListPlans()
+        {
+            Page(caption, true);
+            actions.Children.Add(ActionButton(T("新建", "New"), () => Edit(null), true));
+            bottom.Children.Add(ActionButton(T("完成", "Done"), () => window.Close()));
+            var rows = db.ScheduleEntries();
+            if (rows.Count == 0)
+                body.Children.Add(Text(T("在当前会话中安排一次或重复任务。", "Schedule a one-time or recurring task in this conversation.")));
+            foreach (var row in rows)
+            {
+                var plan = row.Plan;
+                var pattern = plan.Pattern;
+                var owner = db.ScheduleOwner(row.Owner);
+                var latest = db.ScheduleHistory(row.Id, 1).FirstOrDefault();
+                bool active = latest?.State == "running";
+                string kind = pattern.Kind == ScheduleKind.Interval ? T($"每 {pattern.Hours} 小时", $"Every {pattern.Hours} h") : kinds[(int)pattern.Kind];
+                string state = active ? (owner?.Run == latest!.Run && owner != null ? StateOf(owner) : ScheduleLabel("review"))
+                    : row.State == "enabled" && row.Due <= Store.Now
+                    ? T("等待启动", "Waiting to start") : ScheduleLabel(row.State);
+                var card = new StackPanel { Spacing = 5 };
+                if (row.State != "damaged") card.Children.Add(Text(plan.Title, 16, true));
+                card.Children.Add(Text(row.State == "damaged" ? state : kind + "  ·  " + state));
+                if (row.Due is long due)
+                    card.Children.Add(Text(ScheduleTime(due, pattern.Zone) + "  ·  " + pattern.Zone, 13));
+                card.Children.Add(Text((owner?.Title ?? ScheduleLabel("scope")) + "  ·  " + plan.ModelName, 13));
+                if (latest != null && !active)
+                    card.Children.Add(Text(T("最近一次  ", "Last  ") + ScheduleLabel(latest.State), 13));
+                var controls = new WrapPanel();
+                controls.Children.Add(ActionButton(T("会话", "Chat"), () => Open(row.Owner)));
+                controls.Children.Add(ActionButton(T("记录", "History"), () => History(row)));
+                if (!active && row.State != "damaged")
+                {
+                    controls.Children.Add(ActionButton(T("编辑", "Edit"), () => Edit(row)));
+                    if (row.State != "ended" && (row.Due != null || pattern.Kind == ScheduleKind.AfterSuccess))
+                        controls.Children.Add(ActionButton(row.State == "enabled" ? T("暂停", "Pause") : T("恢复", "Resume"), () => PauseOrResume(row)));
+                    if (row.State == "enabled")
+                        controls.Children.Add(ActionButton(T("跳过一次", "Skip next"), () => { db.RecordSchedule(row, Store.Now, "skipped"); ListPlans(); }));
+                    if (pattern.Kind != ScheduleKind.AfterSuccess)
+                        controls.Children.Add(ActionButton(T("立即运行", "Run now"), () => RunNow(row)));
+                }
+                if (!active)
+                {
+                    controls.Children.Add(ButtonOf(T("删除", "Delete"), async () =>
+                    {
+                        try
+                        {
+                            if (!await ConfirmIn(window, T($"删除「{plan.Title}」和运行记录？原会话会保留。",
+                                $"Delete “{plan.Title}” and its run history? The conversation will remain."))) return;
+                            db.RemoveSchedule(row);
+                            ListPlans();
+                        }
+                        catch { statusText.Text = error; }
+                    }));
+                }
+                card.Children.Add(controls);
+                body.Children.Add(Box(card, GroupColor, 14, 14));
+            }
+            body.Children.Add(Text(T("应用或托盘运行时执行。休眠和退出期间错过的时段合并记录，不自动补发。",
+                "Runs while the app or tray is open. Missed times during sleep or exit are grouped and not replayed."), 13));
+        }
+        void Edit(ScheduleEntry? row)
+        {
+            var id = row?.Owner ?? selected?.Id;
+            var owner = id == null ? null : db.ScheduleOwner(id);
+            if (id != null && owner == null) { statusText.Text = ScheduleLabel("scope"); return; }
+            if (prefs.Current() is not { } profile) { statusText.Text = T("请先添加模型。", "Add a model first."); return; }
+            var original = row?.Plan;
+            var root = owner?.Root ?? project;
+            var taskMode = owner?.Mode ?? mode;
+            if (original != null && (root != original.Root || taskMode != original.Mode) ||
+                owner != null && owner.Id == selected?.Id && mode != taskMode)
+            { statusText.Text = T("请先核对会话的项目与模式。", "Check the conversation folder and mode first."); return; }
+            long stamp;
+            try { stamp = SchedulePlan.FolderStamp(root); }
+            catch { statusText.Text = ScheduleLabel("folder"); return; }
+            if (original != null && original.Stamp != stamp) { statusText.Text = ScheduleLabel("folder"); return; }
+            var pattern = original?.Pattern;
+            var wall = pattern?.Wall ?? DateTime.Now.AddMinutes(10);
+            var zones = TimeZoneInfo.GetSystemTimeZones().Select(t => t.Id).Prepend(TimeZoneInfo.Local.Id)
+                .Append("UTC").Distinct().ToList();
+            if (pattern != null && !zones.Contains(pattern.Zone)) zones.Insert(0, pattern.Zone);
+            var zone = new ComboBox { ItemsSource = zones, SelectedItem = pattern?.Zone ?? TimeZoneInfo.Local.Id, HorizontalAlignment = HorizontalAlignment.Stretch };
+            var titleBox = new TextBox { Text = original?.Title ?? "", Watermark = T("可选标题", "Optional title"), MaxLength = 150 };
+            var prompt = new TextBox { Text = original?.Prompt ?? "", AcceptsReturn = true, MinHeight = 84,
+                MaxHeight = 190, TextWrapping = TextWrapping.Wrap, Watermark = T("到时要做什么？", "What should happen?") };
+            var kind = new ComboBox { ItemsSource = kinds, SelectedIndex = (int)(pattern?.Kind ?? ScheduleKind.Once), HorizontalAlignment = HorizontalAlignment.Stretch };
+            var date = new CalendarDatePicker { SelectedDate = wall.Date };
+            var time = new TimePicker { SelectedTime = new TimeSpan(wall.Hour, wall.Minute, 0), ClockIdentifier = "24HourClock" };
+            var hours = new NumericUpDown { Value = pattern?.Hours ?? 6, Minimum = 1, Maximum = 168, Increment = 1, FormatString = "0" };
+            var interval = Field(T("间隔小时数", "Hours between runs"), hours);
+            date.MinWidth = 135;
+            date.Margin = new(0, 0, 8, 0);
+            var dates = new WrapPanel { Children = { date, time } };
+            var when = new StackPanel { Spacing = 6, Children = { dates, Text(T("时区", "Time zone"), 13), zone } };
+            var follow = Text(T("仅在当前会话正在执行的这一次任务成功后运行。", "Runs only if the current turn in this conversation succeeds."), 13);
+            void Timing()
+            {
+                interval.IsVisible = kind.SelectedIndex == (int)ScheduleKind.Interval;
+                follow.IsVisible = kind.SelectedIndex == (int)ScheduleKind.AfterSuccess;
+                when.IsVisible = !follow.IsVisible;
+            }
+            kind.SelectionChanged += (_, _) => Timing();
+            Timing();
+            Page(row == null ? T("新建定时任务", "New schedule") : T("编辑定时任务", "Edit schedule"));
+            string modeName = taskMode switch { "chat" => T("聊天", "Chat"), "plan" => T("计划", "Plan"), _ => T("智能体", "Agent") };
+            body.Children.Add(Text((owner?.Title ?? T("新会话", "New conversation")) + "  ·  " + modeName + "  ·  " + profile.Name));
+            if (root.Length > 0) body.Children.Add(Text(root, 13));
+            if (original != null && SchedulePlan.Fingerprint(profile) != original.ModelStamp)
+                body.Children.Add(Text(T("保存后将使用当前模型。", "Saving will switch this schedule to the current model.")));
+            prompt.TextChanged += (_, _) => { if (!string.IsNullOrWhiteSpace(prompt.Text)) statusText.Text = ""; };
+            AutomationProperties.SetName(titleBox, T("标题", "Title"));
+            AutomationProperties.SetName(prompt, T("任务内容", "Instructions"));
+            AutomationProperties.SetName(kind, T("重复", "Repeat"));
+            AutomationProperties.SetName(zone, T("时区", "Time zone"));
+            body.Children.Add(titleBox); body.Children.Add(prompt); body.Children.Add(kind);
+            body.Children.Add(when); body.Children.Add(interval); body.Children.Add(follow);
+            bottom.Children.Add(ActionButton(T("取消", "Cancel"), ListPlans));
+            bottom.Children.Add(ActionButton(T("保存", "Save"), () =>
+            {
+                var text = prompt.Text?.Trim() ?? "";
+                if (text.Length == 0) { statusText.Text = T("请输入任务内容。", "Enter instructions."); prompt.Focus(); return; }
+                var title = string.IsNullOrWhiteSpace(titleBox.Text) ? RuntimeText(text.Split('\n')[0], 40) : titleBox.Text.Trim();
+                if (prefs.Current() != profile || SchedulePlan.FolderStamp(root) != stamp ||
+                    id != null && db.ScheduleOwner(id) != owner)
+                { statusText.Text = T("会话或配置有变，请重新打开。", "Conversation or settings changed. Reopen this editor."); return; }
+                if (date.SelectedDate == null || time.SelectedTime == null || zone.SelectedItem is not string tz)
+                { statusText.Text = T("请检查日期、时间和时区。", "Check the date, time and time zone."); return; }
+                var frequency = (ScheduleKind)kind.SelectedIndex;
+                string? upstream = null;
+                if (frequency == ScheduleKind.AfterSuccess)
+                {
+                    if (owner?.Run == null || owner.Outcome != "running" || app.Active?.Run != owner.Run)
+                    { statusText.Text = T("请在当前会话运行中设置跟随。", "Choose follow-up during an active run."); return; }
+                    upstream = owner.Run;
+                }
+                var timing = new SchedulePattern(frequency, date.SelectedDate.Value.Date + time.SelectedTime.Value,
+                    tz, frequency == ScheduleKind.Interval ? (int)(hours.Value ?? 0) : 6, upstream);
+                if (timing.Hours is < 1 or > 168) { statusText.Text = T("间隔应为 1 至 168 小时。", "Choose 1 to 168 hours."); return; }
+                long now = Store.Now;
+                var due = timing == pattern ? row!.Due : timing.Next(now);
+                if (due == null && frequency != ScheduleKind.AfterSuccess)
+                { statusText.Text = T("请选择未来的时间。", "Choose a future time."); return; }
+                var plan = new SchedulePlan(title, text, timing, root, stamp, taskMode, profile.Name, SchedulePlan.Fingerprint(profile));
+                if (row == null)
+                {
+                    var create = owner == null ? new Conversation(Store.Uuid(), title, root, taskMode, now) : null;
+                    db.CreateSchedule(new(Store.Uuid(), owner?.Id ?? create!.Id, plan, due), create);
+                    if (create != null) LoadThreads();
+                }
+                else db.UpdateSchedule(row with { Plan = plan, Due = due, State = row.State == "paused" ? "paused" : "enabled" });
+                ListPlans();
+            }, true));
+            Dispatcher.UIThread.Post(() => prompt.Focus(), DispatcherPriority.Loaded);
+        }
+        void Reload()
+        {
+            if (!listing || !window.IsVisible) return;
+            try { ListPlans(); } catch { statusText.Text = error; }
+        }
+        window.KeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Escape || e.Handled) return;
+            e.Handled = true;
+            if (listing) window.Close(); else ReloadList();
+        };
+        void ReloadList() { try { ListPlans(); } catch { statusText.Text = error; } }
+        ReloadList();
+        var priorPrompt = app.Pending;
+        void PromptChanged()
+        {
+            if (priorPrompt == app.Pending) return;
+            priorPrompt = app.Pending;
+            Reload();
+        }
+        app.Changed += PromptChanged;
+        ScheduleChanged += Reload;
+        try { await window.ShowDialog(this); }
+        finally { scheduleListWindow = null; ScheduleChanged -= Reload; app.Changed -= PromptChanged; }
+        if (openOwner != null && db.ScheduleOwner(openOwner) is { } chat) Select(chat, chat.Root);
+        FocusComposer();
+    }
+}

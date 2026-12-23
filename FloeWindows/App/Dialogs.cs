@@ -182,6 +182,8 @@ internal sealed partial class Workbench
         };
         var language = new ComboBox { ItemsSource = new[] { "简体中文", "English" }, SelectedIndex = prefs.Chinese ? 0 : 1 };
         var tray = Switch(prefs.Tray);
+        var duringRun = new ComboBox { ItemsSource = new[] { T("排队", "Queue"), T("立即追加", "Steer now") },
+            SelectedIndex = prefs.QueueByDefault ? 0 : 1 };
         var notify = Switch(prefs.Notifications);
         var startup = Switch(Startup());
         startup.IsEnabled = OperatingSystem.IsWindows() && !Program.Smoke;
@@ -190,6 +192,7 @@ internal sealed partial class Workbench
         var extensions = new TextBox { Text = prefs.Extensions, AcceptsReturn = true, MinHeight = 85, MaxHeight = 165, TextWrapping = TextWrapping.Wrap };
         var general = new StackPanel { Spacing = 13, Children = {
             Group(Field(T("外观", "Appearance"), theme), Field(T("语言", "Language"), language),
+                Field(T("运行中发送", "During a task"), duringRun),
                 Field(T("关闭窗口时保留托盘", "Close to tray"), tray),
                 Field(T("任务通知", "Task notifications"), notify),
                 Field(T("登录时启动", "Start at sign-in"), startup)),
@@ -292,8 +295,8 @@ internal sealed partial class Workbench
         Place(footer, info);
         // Model edits commit separately. Do not require a second save to leave the list.
         var initialSettings = OtherSettings();
-        (int, int, bool?, bool?, bool?, string?, string?) OtherSettings() =>
-            (theme.SelectedIndex, language.SelectedIndex, tray.IsChecked, notify.IsChecked, startup.IsChecked,
+        (int, int, int, bool?, bool?, bool?, string?, string?) OtherSettings() =>
+            (theme.SelectedIndex, language.SelectedIndex, duringRun.SelectedIndex, tray.IsChecked, notify.IsChecked, startup.IsChecked,
                 searchService.Text, extensions.Text);
         bool DoneWithModels() => currentPage == 1 && !editor.IsVisible && OtherSettings() == initialSettings;
         void ShowPage(int index)
@@ -396,6 +399,7 @@ internal sealed partial class Workbench
             try
             {
                 if (startup.IsEnabled && startup.IsChecked != Startup()) Startup(startup.IsChecked);
+                prefs.QueueByDefault = duringRun.SelectedIndex == 0;
                 prefs.Tray = tray.IsChecked == true; prefs.Notifications = notify.IsChecked == true;
                 prefs.Chinese = language.SelectedIndex == 0;
                 prefs.Theme = theme.SelectedIndex switch { 1 => "Light", 2 => "Dark", _ => "System" };
@@ -411,7 +415,7 @@ internal sealed partial class Workbench
         w.KeyDown += (_, args) =>
         {
             if (args.Key != Key.Escape || args.Handled || protocol.IsDropDownOpen ||
-                theme.IsDropDownOpen || language.IsDropDownOpen) return;
+                theme.IsDropDownOpen || language.IsDropDownOpen || duringRun.IsDropDownOpen) return;
             args.Handled = true;
             if (editor.IsVisible && currentPage == 1) ShowModels();
             else w.Close();

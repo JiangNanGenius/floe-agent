@@ -37,6 +37,8 @@ internal sealed partial class Workbench
                 var value = TranscriptText(m.Content);
                 var label = value switch
                 {
+                    "delegate" => T("委派子任务", "Delegate subtask"),
+                    "delegate.wait" => T("等待子任务", "Wait for subtask"),
                     "user.ask" => T("询问用户", "Question"),
                     "workspace.createFile" => T("创建文件", "Create file"),
                     "workspace.writeFile" => T("替换文件内容", "Replace file contents"),

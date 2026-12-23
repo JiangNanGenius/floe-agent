@@ -69,23 +69,79 @@ internal sealed partial class Workbench
                     HorizontalAlignment = HorizontalAlignment.Stretch }
             }};
         }
+        var card = request.Card;
+        if (card is { Count: > 1 }) heading += $"  {card.Index}/{card.Count}";
+        var choices = card is { Options.Length: > 0 };
+        if (choices)
+        {
+            var items = new StackPanel { Spacing = 4, Children = { body } };
+            var buttons = new Dictionary<string, Button>();
+            void RenderChoices()
+            {
+                foreach (var choice in card!.Options)
+                {
+                    var b = buttons[choice.Id];
+                    bool on = card.Selection.Contains(choice.Id);
+                    var label = new StackPanel { Spacing = 2 };
+                    var mark = card.Multiple ? on ? "☑" : "☐" : on ? "◉" : "○";
+                    label.Children.Add(Text(mark + "   " + choice.Label, 14, on));
+                    if (choice.Detail != null) label.Children.Add(Text(choice.Detail, 12));
+                    b.Content = label;
+                    b.Background = on ? Tint : GroupColor;
+                    Hint(b, choice.Label + (on ? T("，已选", ", selected") : ""));
+                }
+            }
+            foreach (var choice in card!.Options)
+            {
+                var button = Do("", () =>
+                {
+                    if (!Current()) return;
+                    if (!card.Multiple)
+                    {
+                        card.Selection.Clear();
+                        card.Custom = "";
+                        answerBox!.Text = "";
+                    }
+                    if (!card.Selection.Add(choice.Id)) card.Selection.Remove(choice.Id);
+                    RenderChoices();
+                });
+                button.HorizontalAlignment = HorizontalAlignment.Stretch;
+                button.HorizontalContentAlignment = HorizontalAlignment.Left;
+                buttons.Add(choice.Id, button);
+                items.Children.Add(button);
+            }
+            RenderChoices();
+            body = items;
+            answerBox = new TextBox { Watermark = T("其他回答", "Other answer"), Text = card.Custom };
+            answerBox.TextChanging += (sender, _) =>
+            {
+                if (!Current() || sender != answerBox) return;
+                card.Custom = answerBox.Text ?? "";
+                if (!card.Multiple && !string.IsNullOrWhiteSpace(card.Custom)) { card.Selection.Clear(); RenderChoices(); }
+            };
+        }
+        else answerBox = null;
         var panel = new StackPanel { Margin = new(12), Spacing = 6, Children = {
             Text(heading, 15, true), new ScrollViewer { MaxHeight = 190, Content = body }
         }};
-        answerBox = null;
-        if (request.Question)
+        if (answerBox != null) panel.Children.Add(answerBox);
+        if (request.Question && (!choices || card!.Notes))
         {
-            var reply = new TextBox { Watermark = T("输入回答", "Your answer"), Text = answerDraft };
+            var reply = new TextBox { Watermark = choices ? T("备注（可选）", "Optional note") : T("输入回答", "Your answer"), Text = answerDraft };
             reply.TextChanging += (_, _) => { if (Current()) answerDraft = reply.Text ?? ""; };
             panel.Children.Add(reply);
-            answerBox = reply;
+            answerBox ??= reply;
         }
         panel.Children.Add(Row(Do(T("拒绝", "Decline"), () => Resolve(null)),
             Do(T("停止任务", "Stop task"), () => { if (Current()) app.Stop(); }),
-            Do(request.Question ? T("回答", "Answer") : T("仅允许一次", "Allow once"), () =>
+            Do(!request.Question ? T("仅允许一次", "Allow once") :
+                card != null && card.Index < card.Count ? T("下一步", "Next") : T("回答", "Answer"), () =>
             {
-                if (!request.Question || !string.IsNullOrWhiteSpace(answerBox?.Text))
-                    Resolve(request.Question ? answerBox?.Text : "allow");
+                if (!Current()) return;
+                if (!request.Question) { Resolve("allow"); return; }
+                var answer = QuestionCard.Validate(card, card?.Selection ?? [], card?.Custom, choices ? answerDraft : answerBox?.Text);
+                if (answer != null) Resolve(answer);
+                else Notice(T("请检查选择或回答长度。", "Check your selection or answer length."), true);
             }, true)));
         return panel;
     }

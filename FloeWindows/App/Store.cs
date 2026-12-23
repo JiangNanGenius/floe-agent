@@ -18,6 +18,7 @@ internal sealed class Preferences
     public string Extensions { get; set; } = "{\"skills\":[],\"mcp\":[]}";
     public bool Notifications { get; set; } = true;
     public bool Tray { get; set; } = true;
+    public bool QueueByDefault { get; set; } = true;
     public bool Bridge { get; set; }
     public bool Executor { get; set; }
     public bool Center { get; set; }

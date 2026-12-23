@@ -82,6 +82,7 @@ internal sealed partial class Workbench
         Add(CenterPage.Resume, T("需核对", "Review"));
         Add(CenterPage.Archived, T("归档", "Archived"));
         projects.Children.Add(pages);
+        projects.Children.Add(Nav("schedule", T("定时任务", "Schedules"), ScheduleDialog));
     }
 
     private void LoadThreads()
@@ -117,14 +118,17 @@ internal sealed partial class Workbench
             if (query.Length > 0 && !children.Any()) continue;
             var folder = Path.GetFileName(root);
             if (string.IsNullOrEmpty(folder)) folder = root;
-            var line = GridOf("*,Auto");
-            var start = Place(line, Nav("folder", folder, () =>
+            var line = GridOf("*,Auto,Auto");
+            Task StartProject()
             {
                 ResetHistory();
                 folded.Remove(root);
                 Select(null, root);
                 return Task.CompletedTask;
-            }));
+            }
+            var start = Place(line, Nav("folder", folder, StartProject));
+            var add = Place(line, IconAction("plus", T("新建任务 · ", "New task · ") + folder, StartProject), 1);
+            add.Background = Brushes.Transparent;
             if (selected == null && WorkspaceFolder.Paths.Equals(root, project)) NavStyle(start, "folder", folder, true);
             start.MinHeight = 34;
             ToolTip.SetTip(start, root);
@@ -137,7 +141,7 @@ internal sealed partial class Workbench
                         if (!folded.Remove(root)) folded.Add(root);
                         LoadThreads();
                         return Task.CompletedTask;
-                    }), 1);
+                    }), 2);
                 toggle.Background = Brushes.Transparent;
             }
             projects.Children.Add(line);

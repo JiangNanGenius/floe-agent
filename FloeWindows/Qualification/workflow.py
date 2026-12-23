@@ -34,7 +34,39 @@ class Model(BaseHTTPRequestHandler):
                 if self.server.finished.wait(.02):
                     return
 
-        if scenario == "first":
+        calls = None
+        tools_offered = [x["function"]["name"] for x in request.get("tools", [])]
+        if scenario == "subtask-review":
+            assert len(entries) == 1 and not tools_offered
+            result = "child-only result"
+        elif scenario == "delegate-review":
+            assert "delegate" in tools_offered
+            if request["messages"][-1]["role"] == "tool":
+                receipt = json.JSONDecoder().raw_decode(request["messages"][-1]["content"])[0]
+                assert receipt["status"] == "ok" and receipt["result"] == "child-only result"
+                result = "combined result"
+            else:
+                calls = [{"index": 0, "id": "child1", "type": "function", "function": {
+                    "name": "delegate", "arguments": json.dumps({"task":"subtask-review"})}}]
+        elif scenario == "calendar":
+            assert "delegate" not in tools_offered
+            result = "schedule completed"
+        elif scenario == "choices":
+            assert "delegate" not in tools_offered
+            tools = [m["content"] for m in request["messages"] if m["role"] == "tool"]
+            if not tools:
+                spec = {"questions": [
+                    {"question": "Format?", "options": [{"id": "a", "label": "PDF"}, {"id": "b", "label": "Text"}]},
+                    {"question": "Include?", "options": [{"id": "a", "label": "Summary"}, {"id": "b", "label": "Details"},
+                     {"id": "c", "label": "Appendix"}], "selection": "multiple", "allowsFreeText": True},
+                ]}
+                calls = [{"index": 0, "id": "q1", "type": "function", "function": {
+                    "name": "user.ask", "arguments": json.dumps(spec)}}]
+            else:
+                assert len(tools) == 1 and all(x in tools[0] for x in ["Text", "Summary", "Appendix", "short"])
+                assert all(x not in tools[0] for x in ["PDF", "Details"])
+                result = "answers verified"
+        elif scenario == "first":
             assert "attachment-snapshot" in last and "must-not-appear" not in last
             pause("first")
             result = "first result"
@@ -54,7 +86,8 @@ class Model(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        for delta, finish in ((dict(content=result), None), ({}, "stop")):
+        response = (dict(tool_calls=calls), "tool_calls") if calls else (dict(content=result), "stop")
+        for delta, finish in ((response[0], None), ({}, response[1])):
             chunk = dict(id="fixture", object="chat.completion.chunk", created=1, model="fixture",
                          choices=[dict(index=0, delta=delta, finish_reason=finish)])
             self.wfile.write(("data: " + json.dumps(chunk) + "\n\n").encode())
@@ -85,7 +118,8 @@ def main():
             raise SystemExit((root / "failure.log").read_text(encoding="utf-8"))
         assert code == 0
         print((root / "workflow-passed").read_text(encoding="utf-8"), end="")
-        assert server.seen == ["first", "queued", "steer-start", "change direction", "stop-start"], server.seen
+        assert server.seen == ["first", "queued", "steer-start", "change direction", "stop-start", "choices", "choices",
+                               "calendar", "delegate-review", "subtask-review", "delegate-review"], server.seen
         with sqlite3.connect(root / "desktop.sqlite") as db:
             assert db.execute("SELECT preview FROM pending_inputs").fetchall() == [("after cancellation",)]
         db.close()
