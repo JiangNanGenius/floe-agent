@@ -174,6 +174,15 @@ impl EndpointInner {
             .alpns(vec![ALPN.to_vec()])
             .relay_mode(relay_mode);
         if let Some(addr) = bind_address {
+            // bind_addr replaces only one family. An explicit loopback bind
+            // must not leave the opposite family's wildcard socket listening.
+            if addr.ip().to_canonical().is_loopback() {
+                // Gateway discovery has its own UDP sockets and is unnecessary
+                // on loopback. Keep relay selection independent of IP binds.
+                builder = builder
+                    .clear_ip_transports()
+                    .portmapper_config(iroh::endpoint::PortmapperConfig::Disabled);
+            }
             builder = builder
                 .bind_addr(addr)
                 .map_err(|e| (ErrorCode::Unavailable, format!("bind address: {e}")))?;
@@ -202,7 +211,7 @@ impl EndpointInner {
         self.endpoint
             .bound_sockets()
             .into_iter()
-            .find(|addr| addr.is_ipv4())
+            .min_by_key(|addr| !addr.is_ipv4())
             .map(|addr| addr.port())
     }
 
@@ -482,5 +491,41 @@ pub fn parse_address_json(text: &str) -> AbiResult<AddressJson> {
     match serde_json::from_str(text) {
         Ok(value) => Ok(value),
         Err(e) => invalid(format!("invalid address JSON: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_loopback_only(bind: &str) {
+        let requested: SocketAddr = bind.parse().unwrap();
+        let host = EndpointInner::bind(&[7; 32], RelaySelection::Disabled, None, Some(requested))
+            .expect("bind explicit loopback");
+        let sockets = host.endpoint.bound_sockets();
+        let port = host.listening_port();
+        let hints = host.address(true).unwrap();
+        host.close();
+        assert_eq!(sockets.len(), 1, "unexpected additional UDP listener");
+        let local = sockets[0];
+        assert_eq!(local.ip(), requested.ip());
+        assert_ne!(local.port(), 0);
+        assert_eq!(port, Some(local.port()));
+        assert!(hints.relayURL.is_none());
+        for hint in hints.directAddresses {
+            assert_eq!(hint.parse::<SocketAddr>().unwrap(), local);
+        }
+    }
+
+    #[test]
+    fn ipv4_loopback_has_no_ipv6_wildcard() {
+        assert_loopback_only("127.0.0.1:0");
+    }
+
+    #[test]
+    fn ipv6_loopback_has_no_ipv4_wildcard() {
+        if std::net::UdpSocket::bind("[::1]:0").is_ok() {
+            assert_loopback_only("[::1]:0");
+        }
     }
 }

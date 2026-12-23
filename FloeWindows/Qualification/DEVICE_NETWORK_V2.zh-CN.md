@@ -50,3 +50,13 @@ dotnet publish FloeWindows/App -c Release --self-contained true -r win-x64 -p:Re
 ## 待原生验证
 
 需在隔离 Windows 11 x64 环境编译当前 Rust DLL 和 Swift 子进程，验证 DPAPI、NTFS 硬链接与重解析点、托盘退出与恢复、开机启动、NSIS 安装卸载、版本切换、启动失败回滚及保留数据。另需真实跨网中继、网卡切换和移动端任务在途恢复验收。本轮未使用用户设备、发布安装包或改动线上更新源。
+
+## 追加验收 · 显式回环绑定
+
+早期库用于本机互通时，票据只列出 IPv4 回环地址，但进程仍有额外 IPv6 通配监听。先前互通结果只能证明本机通信成功，不能证明监听范围。Iroh 1.2.0 的单次 `bind_addr` 只替换对应地址族的默认绑定。首次只清除默认传输后，进程启动时仍观察到短暂的额外 UDP 套接字。
+
+[修复](../Link/native/floe-link-native/src/endpoint.rs)仅对显式回环地址清除两个默认 IP 传输并禁用网关端口映射探测，随后只绑定请求地址。无指定地址及普通网络地址的双栈配置保持原样。端口查询仍优先 IPv4，单 IPv6 回环时返回对应端口。中继选择独立保留，隔离测试须关闭中继。
+
+- 在原生库目录执行 `cargo fmt --all -- --check`、`cargo build --offline --locked -j 2`、`cargo test --lib --offline --locked -j 2 -- --test-threads=1`。两个原生回归均通过。IPv6 测试需要系统支持 IPv6 回环，本次 Mac 已实际运行。
+- 未启用进程级隔离时，通过 C ABI 分别创建 `127.0.0.1:0` 和 `[::1]:0` 端点。每个端点创建后用 `lsof -nP -a -p "$PID" -iUDP` 连续采样 20 次，均只有指定地址和 ABI 返回的端口。保留 ABI 1、21 个导出符号和原 Cargo.lock。常规公网及自选中继未联网测试。
+- 修复版 Mac arm64 库单独保存在证据子目录 `native-loopback`。SHA-256 为 `58e097d98426cf4424719508a1a48e021f1c46a9088ce1bd17bda18c99c79516`。上文复核命令中的 `native/` 改为 `native-loopback/` 即可检查新版本。旧库仅作历史对照。
