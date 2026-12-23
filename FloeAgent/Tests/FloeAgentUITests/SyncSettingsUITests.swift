@@ -36,8 +36,24 @@ final class SyncSettingsUITests: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any)["assistant.follow"].exists)
         activity.tap()
         XCTAssertTrue(app.descendants(matching: .any)["assistant.activity"].waitForExistence(timeout: 8))
-        app.navigationBars["Assistant activity"].buttons.firstMatch.tap()
-        app.buttons["assistant.close"].tap()
+        XCTAssertTrue(app.buttons["assistant.notes"].waitForExistence(timeout: 8))
+        let management = app.navigationBars["Assistant management"]
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "Assistant management"
+        shot.lifetime = .keepAlways
+        add(shot)
+        management.buttons["Done"].tap()
+        XCTAssertTrue(management.waitForNonExistence(timeout: 8))
+        let close = app.buttons["assistant.close"]
+        XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8))
+        let manage = app.buttons["assistant.settings.manage"]
+        XCTAssertTrue(manage.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        manage.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["assistant.activity"].waitForExistence(timeout: 8))
+        management.buttons["Done"].tap()
+        XCTAssertTrue(management.waitForNonExistence(timeout: 8))
         XCTAssertTrue(toggle.waitForExistence(timeout: 8))
         setSwitch(toggle, enabled: false)
         XCTAssertFalse(open.exists)

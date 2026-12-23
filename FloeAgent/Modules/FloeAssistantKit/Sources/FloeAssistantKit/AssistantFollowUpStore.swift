@@ -106,6 +106,12 @@ public struct AssistantFollowUpStore: Sendable {
                 table.add(column: "conversationID", .blob)
             }
         }
+        migrator.registerMigration("floe_assistant_context_v7") { db in
+            try db.execute(sql: """
+                CREATE TABLE assistantPrivateNote (id TEXT PRIMARY KEY, payload BLOB NOT NULL);
+                CREATE TABLE assistantPrivatePause (id INTEGER PRIMARY KEY CHECK(id = 1));
+                """)
+        }
         try migrator.migrate(database)
         self.database = database
     }

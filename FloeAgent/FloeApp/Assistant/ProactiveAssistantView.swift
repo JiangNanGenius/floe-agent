@@ -17,6 +17,7 @@ struct ProactiveAssistantSettings: View {
     @EnvironmentObject private var environment: AppEnvironment
     @AppStorage("floe.proactiveAssistant.enabled") private var enabled = false
     @State private var showingAssistant = false
+    @State private var managing = false
     @AppStorage("floe.proactiveAssistant.agenda") private var calendarEnabled = false
     @AppStorage("floe.proactiveAssistant.awaitingRemoteAck") private var remoteAck = false
     @AppStorage("floe.proactiveAssistant.stopRemote") private var stoppingRemote = false
@@ -49,16 +50,16 @@ struct ProactiveAssistantSettings: View {
                         Toggle(copyForAssistant("在本机显示今日日程和时间冲突", "Show today’s calendar and overlaps on this device"),
                                isOn: $calendarEnabled)
                     }
-                    NavigationLink(copyForAssistant("资料与记忆", "Sources and memory")) {
-                        MemoryView(center: environment.memoryCenter)
-                    }
+                    Button(copyForAssistant("助理管理", "Assistant management")) { managing = true }
+                        .accessibilityIdentifier("assistant.settings.manage")
                 } footer: {
-                    Text(copyForAssistant("关闭后暂停自动跟进，保留项目文件和已生成的草稿。",
-                                          "Turning this off pauses follow-ups and keeps your project files and drafts."))
+                    Text(copyForAssistant("关闭后停止自动跟进并向电脑请求停止。收到确认前，电脑可能仍在运行。",
+                                          "Turning this off requests a stop. Computers may keep working until they confirm."))
                 }
             }
         }
         .navigationTitle(copyForAssistant("主动助理 · Beta", "Proactive assistant · Beta"))
+        .sheet(isPresented: $managing) { AssistantActivityView(environment: environment) }
         .sheet(isPresented: $showingAssistant) {
             ProactiveAssistantView(environment: environment)
         }
@@ -132,25 +133,31 @@ struct ProactiveAssistantView: View {
                     }
                 }
                 ToolbarItem(placement: .principal) {
-                    Button { showingActivity = true } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "sparkles").foregroundStyle(.white)
-                                .frame(width: 32, height: 32).background(.blue.gradient, in: Circle())
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(copyForAssistant("Floe 助理", "Floe Assistant")).font(.headline)
-                                let count = assistant.rules.filter(\.enabled).count
-                                if !assistant.running.isEmpty || assistant.childActivities.contains(where: { $0.running }) {
-                                    Text(copyForAssistant("正在处理…", "Working…")).font(.caption)
-                                } else if count > 0 {
-                                    Text(copyForAssistant("正在跟进 \(count) 件事", "Following \(count)")).font(.caption)
-                                }
-                            }.lineLimit(1)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(copyForAssistant("Floe 助理", "Floe Assistant")).font(.headline)
+                        let count = assistant.rules.filter(\.enabled).count +
+                            (assistant.computer?.items.filter { !$0.once && $0.plan?.state == .active && $0.phase == .accepted }.count ?? 0)
+                        if !assistant.running.isEmpty || assistant.childActivities.contains(where: { $0.running }) {
+                            Text(copyForAssistant("正在处理…", "Working…")).font(.caption)
+                        } else if count > 0 {
+                            Text(copyForAssistant("正在跟进 \(count) 件事", "Following \(count)")).font(.caption)
                         }
-                    }.buttonStyle(.plain).accessibilityIdentifier("assistant.activityButton")
+                    }.lineLimit(1)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showingActivity = true } label: {
+                        Image(systemName: "sparkles").foregroundStyle(.white)
+                            .frame(width: 32, height: 32).background(.blue.gradient, in: Circle())
+                            .frame(width: 44, height: 44).contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(copyForAssistant("助理管理", "Assistant management"))
+                    .accessibilityIdentifier("assistant.activityButton")
                 }
             }
             .sheet(isPresented: $showingActivity) { AssistantActivityView(environment: environment) }
         }
+        .onChange(of: assistant.managementRequest) { _, _ in showingActivity = true }
         .task(id: retry) {
             failed = false
             do {
@@ -268,17 +275,15 @@ private struct AssistantActivityView: View {
                         }
                     }
                 }
+                AssistantManagementSections(assistant: assistant, workspace: workspace)
                 today
                 following
                 activity(assistant.jobs)
                 Section(copyForAssistant("授权与用量", "Access and usage")) {
                     AssistantUsageRow(assistant: assistant)
-                    NavigationLink(copyForAssistant("资料与记忆", "Sources and memory")) {
-                        MemoryView(center: workspace.environment.memoryCenter)
-                    }
                 }
             }
-            .navigationTitle(copyForAssistant("助理活动", "Assistant activity"))
+            .navigationTitle(copyForAssistant("助理管理", "Assistant management"))
             .accessibilityIdentifier("assistant.activity")
             .refreshable { await assistant.refresh() }
             .toolbar {
@@ -484,8 +489,10 @@ private struct AssistantActivityView: View {
                 }
             }
         } footer: {
-            Text(copyForAssistant("跟进选定文件中的变化和新增待办。恢复时会跳过暂停期间的变化。",
-                                  "Watch selected files for changes and new tasks. Resuming skips changes made while paused."))
+            if !assistant.rules.isEmpty {
+                Text(copyForAssistant("本机文件跟进恢复后，会跳过暂停期间的变化。",
+                                      "Local file follow-ups skip changes made while paused."))
+            }
         }
     }
 
