@@ -91,6 +91,7 @@ internal sealed partial class Store : IDisposable
         CREATE TABLE IF NOT EXISTS operations(peer TEXT,op TEXT,PRIMARY KEY(peer,op));
         UPDATE threads SET outcome='interrupted' WHERE outcome='running';
         """);
+        PreparePlanReviews();
         InitializeDeviceHistory();
         InitializeFollowUps();
         InitializeProgress();

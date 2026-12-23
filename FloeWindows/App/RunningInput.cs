@@ -157,16 +157,19 @@ internal sealed partial class Workbench
         queueRevision++;
     }
 
-    private async Task RunLocal(Conversation owner, Message message, WaitingInput? queued = null, ComposerDraft? consumedDraft = null)
+    private async Task RunLocal(Conversation owner, Message message, WaitingInput? queued = null, ComposerDraft? consumedDraft = null,
+        PlanReview? confirmedPlan = null)
     {
-        string run = queued?.Id ?? Store.Uuid();
+        string run = confirmedPlan?.Operation ?? queued?.Id ?? Store.Uuid();
         var group = new Batch(owner.Id, run, run, prefs.Current()!, owner.Mode, owner.Root, RootStamp(owner.Root));
         for (;;)
         {
             batch = group;
             try
             {
-                var runningTurn = app.Run(owner, message, group.Run, consumedDraft: consumedDraft);
+                var runningTurn = app.Run(owner, message, group.Run, consumedDraft: consumedDraft,
+                    localPlan: owner.Mode == "plan", confirmedPlan: confirmedPlan);
+                confirmedPlan = null;
                 consumedDraft = null;
                 if (!runningTurn.IsFaulted && queued != null)
                 {

@@ -316,7 +316,7 @@ internal sealed partial class Workbench
         send.IsEnabled = !updating && (active != null && !mine ||
             prefs.Current() != null && (!string.IsNullOrWhiteSpace(input.Text) || attachments.Count > 0) && !app.Stopping);
         send.Background = send.IsEnabled ? Blue : Brush.Parse("#677285");
-        retry.IsVisible = active == null && selected != null &&
+        retry.IsVisible = active == null && selected != null && !planPanel.IsVisible &&
             (!origins.TryGetValue(selected.Id, out var origin) || origin.Run != selected.Run) && selected.Outcome != "interrupted";
         RefreshQueue();
     }

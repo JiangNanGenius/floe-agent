@@ -17,13 +17,13 @@ internal sealed partial class Runtime
     ]
     """)!.AsArray();
 
-    internal string Plan(string owner, string name, JsonObject args)
+    internal string Plan(string owner, string name, JsonObject args, long? planStamp = null)
     {
         if (name == "plan.submit")
         {
             var plan = (string)args["plan"]!;
             if (string.IsNullOrWhiteSpace(plan) || plan.Length > 32000) throw new InvalidDataException("Invalid proposal");
-            Db.Append(owner, new("proposal", plan));
+            Db.SaveProposal(owner, plan, Active?.Run, planStamp);
             return "Plan submitted for review. Do not execute until the user switches to Agent.";
         }
         var last = Db.History(owner).LastOrDefault(m => m.Role == "checklist");

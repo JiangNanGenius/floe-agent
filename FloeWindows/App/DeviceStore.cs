@@ -38,12 +38,19 @@ internal sealed partial class Store
     internal bool Authorized(ProjectGrant g) =>
         g.Current() && Grants(g.Peer).Any(current => current == g);
 
-    internal void StartRun(Conversation t, Message prompt, ProjectGrant? source, string? creation = null, string? webOperation = null, ComposerDraft? consumedDraft = null)
+    internal void StartRun(Conversation t, Message prompt, ProjectGrant? source, string? creation = null, string? webOperation = null, ComposerDraft? consumedDraft = null, PlanReview? plan = null)
     {
         Exec("BEGIN IMMEDIATE");
         try
         {
-            bool adopt = source == null && webOperation == null && t.Mode == "agent" && t.Root.Length != 0 &&
+            if (plan != null)
+            {
+                if (source != null || creation != null || webOperation != null || consumedDraft != null)
+                    throw new InvalidOperationException();
+                AdmitProposal(t, plan);
+            }
+            Exec("UPDATE plan_reviews SET state='superseded' WHERE owner=@p0 AND state IN ('pending','confirmed')", t.Id);
+            bool adopt = source == null && webOperation == null && (t.Mode is "agent" or "plan") && t.Root.Length != 0 &&
                 IsNewReviewOwner(t) && FileReviewChoice(null, t.Root) == true;
             Put(t);
             if (adopt)

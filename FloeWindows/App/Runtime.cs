@@ -154,13 +154,19 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
             GuardExport(source.Root,(string?)args["path"]??"",name=="workspace.listDirectory",name=="workspace.createFile");
     }
 
-    public async Task Run(Conversation thread, Message prompt, string? reservedRun = null, ProjectGrant? source = null, string? creation = null, string? webOperation = null, ComposerDraft? consumedDraft = null)
+    public async Task Run(Conversation thread, Message prompt, string? reservedRun = null, ProjectGrant? source = null, string? creation = null, string? webOperation = null, ComposerDraft? consumedDraft = null,
+        bool localPlan = false, PlanReview? confirmedPlan = null)
     {
         if (Active != null) throw new InvalidOperationException(T("已有任务在运行。", "A task is running."));
         var model = Settings.Current() ?? throw new InvalidOperationException(T("请先添加模型。", "Add a model first."));
         if (thread.Root != "" && !Directory.Exists(thread.Root)) throw new DirectoryNotFoundException(thread.Root);
         var secret = Db.Key(model.Id);
-        var history = Db.History(thread.Id, true).Where(m => m.Role is "user" or "assistant").Append(prompt).ToList();
+        var history = Db.History(thread.Id, true).Where(m => m.Role is "user" or "assistant").ToList();
+        long? planStamp = localPlan && thread.Mode == "plan" && source == null && webOperation == null
+            ? Store.PlanStamp(thread.Root) : null;
+        // The proposal stays model-authored. Only the desktop confirmation is a user instruction.
+        if (confirmedPlan != null) history.Add(new("assistant", confirmedPlan.Body));
+        history.Add(prompt);
         if (!model.Vision && history.Any(m => m.Images?.Length > 0)) throw new InvalidOperationException(T("请选择支持图片的模型。", "Choose a model with image support."));
         started = Store.Now;
         var current = thread with { Updated = started, Run = reservedRun ?? Guid.NewGuid().ToString(), Outcome = "running" };
@@ -168,7 +174,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
             throw new UnauthorizedAccessException();
         if (webOperation != null && (source != null || thread.Root != "" || thread.Mode != "chat"))
             throw new UnauthorizedAccessException();
-        Db.StartRun(current, prompt, source, creation, webOperation, consumedDraft);
+        Db.StartRun(current, prompt, source, creation, webOperation, consumedDraft, confirmedPlan);
         Active = current; Answer = "";
         cancel = new(); var token = cancel.Token;
         Changed?.Invoke();
@@ -309,7 +315,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                                     ? await RunDelegation(current, model, secret, source, webOperation, name, call, args, token)
                                     : name == "user.ask" ?
                                     await AskQuestions(args, token) :
-                                    name is "checklist.updatePlan" or "checklist.readPlan" or "plan.submit" ? Plan(thread.Id, name, args) :
+                                    name is "checklist.updatePlan" or "checklist.readPlan" or "plan.submit" ? Plan(thread.Id, name, args, planStamp) :
                                     extra.Contains(name) ? await extensions!.ExecuteAsync(name, args, thread.Mode, token) :
                                     await host!.ExecuteAsync(name, args, thread.Mode, token);
                             }

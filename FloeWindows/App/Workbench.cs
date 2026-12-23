@@ -279,6 +279,8 @@ internal sealed partial class Workbench : Window
         }, 0, 2);
         review = Place(body, new Border { Background = Tint, CornerRadius = new(10), Margin = new(0, 4) }, 0, 3);
         var bottom = new StackPanel { Spacing = 5 };
+        planPanel = new Border { IsVisible = false };
+        bottom.Children.Add(planPanel);
         status = Text("", 12); status.Foreground = Muted;
         files = new WrapPanel();
         input = new TextBox
@@ -517,6 +519,7 @@ internal sealed partial class Workbench : Window
     {
         if (TemporaryChatActive) return;
         if (app.Active != null || selected == null || updating || (origins.TryGetValue(selected.Id, out var origin) && origin.Run == selected.Run) || selected.Outcome == "interrupted") return;
+        if (db.ReviewFor(selected) != null) return;
         if (db.History(selected.Id, true).LastOrDefault(m => m.Role == "user") is { } message)
             await Launch(message, false);
     }
