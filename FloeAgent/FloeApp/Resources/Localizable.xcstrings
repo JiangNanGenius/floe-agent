@@ -3649,55 +3649,55 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Small decisions: %lld seconds"
+            "value": "Auto-select after %lld seconds"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "小决定：%lld 秒"
+            "value": "自动选择等待时间：%lld 秒"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "小決定：%lld 秒"
+            "value": "自動選擇等待時間：%lld 秒"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "小さな決定: %lld 秒"
+            "value": "%lld 秒後に自動選択"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "작은 결정: %lld 초"
+            "value": "%lld초 후 자동 선택"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Petites décisions : %lld secondes"
+            "value": "Choix automatique après %lld s"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Kleine Entscheidungen: %lld Sekunden"
+            "value": "Automatische Auswahl nach %lld Sek."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pequeñas decisiones: %lld segundos"
+            "value": "Selección automática tras %lld s"
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pequenas decisões: %lld segundos"
+            "value": "Seleção automática após %lld s"
           }
         }
       }
@@ -3708,55 +3708,55 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "For small decisions with a displayed default. Important decisions still wait for your answer. Changes apply to new questions."
+            "value": "For optional questions with a default choice, Floe selects it when time runs out. Required questions still wait for your reply. Changes apply to new questions only."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "用于已显示默认值的小决定。重大决定仍等待你的回答。修改仅影响新问题。"
+            "value": "对于设有默认选项的非必答问题，超时后会自动采用默认选项。必答问题仍会等待你回答。更改仅对新问题生效。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "用於已顯示預設值的小決定。重大決定仍等待你的回答。修改僅影響新問題。"
+            "value": "對於設有預設選項的非必答問題，逾時後會自動採用預設選項。必答問題仍會等待你回答。變更僅適用於新問題。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "デフォルトが表示された小さな決定の場合。 重要な決定はまだあなたの答えを待っています。 変更は新しい質問に適用されます。"
+            "value": "任意の質問に既定の選択肢がある場合、時間切れになると自動で選択します。必須の質問は回答を待ちます。変更は新しい質問にのみ適用されます。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "표시된 기본값이 있는 작은 결정에 대해. 중요한 결정은 아직 귀하의 답변을 기다리고 있습니다. 변경 사항은 새로운 질문에 적용됩니다."
+            "value": "선택 사항인 질문에 기본 선택지가 있으면 시간이 지난 후 자동으로 선택합니다. 필수 질문은 답변을 기다립니다. 변경 사항은 새 질문에만 적용됩니다."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pour les petites décisions avec un défaut affiché. Les décisions importantes attendent toujours votre réponse. Les changements s'appliquent aux nouvelles questions."
+            "value": "Pour les questions facultatives avec un choix par défaut, Floe le sélectionne à la fin du délai. Les questions obligatoires attendent votre réponse. Ce réglage concerne les nouvelles questions uniquement."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Für kleine Entscheidungen mit einem angezeigten Standard. Wichtige Entscheidungen warten immer noch auf Ihre Antwort. Änderungen gelten für neue Fragen."
+            "value": "Bei optionalen Fragen mit einer Vorauswahl übernimmt Floe diese nach Ablauf der Zeit. Pflichtfragen warten auf Ihre Antwort. Änderungen gelten nur für neue Fragen."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Para pequeñas decisiones con un valor predeterminado mostrado. Las decisiones importantes aún esperan su respuesta. Los cambios se aplican a las nuevas preguntas."
+            "value": "En las preguntas opcionales con una opción predeterminada, Floe la selecciona al agotarse el tiempo. Las preguntas obligatorias esperan tu respuesta. Los cambios solo se aplican a las preguntas nuevas."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Para pequenas decisões com um padrão exibido. Decisões importantes ainda aguardam sua resposta. As alterações se aplicam a novas perguntas."
+            "value": "Nas perguntas opcionais com uma opção padrão, o Floe a seleciona quando o tempo acaba. As perguntas obrigatórias aguardam sua resposta. As alterações só se aplicam a novas perguntas."
           }
         }
       }
