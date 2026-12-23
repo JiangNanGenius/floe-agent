@@ -102,7 +102,7 @@
      "dest": "Sources/FloeCore/DesignCanvasMetadata.swift",
      "sha256": "0db6e380f8766ace81a5b147354bbe503bba781baea5e97c53299df787631da2",
      "patches": [
-      "windows-cf-import"
+      "windows-json-bool"
      ]
     },
     {
@@ -1441,7 +1441,7 @@
      "dest": "Sources/FloeProviders/Speech/SpeechTransport.swift",
      "sha256": "190f0f3cf8715245c52d2c2f16f2edea6c87ab513269ac664d43666a28ddee7a",
      "patches": [
-      "windows-cf-import"
+      "windows-json-number"
      ]
     },
     {

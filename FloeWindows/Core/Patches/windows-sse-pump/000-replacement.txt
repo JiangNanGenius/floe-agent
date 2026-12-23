@@ -26,7 +26,7 @@
                             compatibility.observeStreamEvent()
                             continuation.yield(event)
                         }
-                        #elseif os(Windows)
+                        #elseif os(Windows) || os(macOS)
                         // Real incremental streaming on Windows
                         // FoundationNetworking: the bounded
                         // URLSessionDataDelegate transport (FloeTransport)

@@ -46,7 +46,7 @@ public sealed class ToolHost : IDisposable
         _web = new WebTools(_output, _jobs);
     }
 
-    /// <summary>True when WSL is installed and the \\wsl$ namespace is reachable.</summary>
+    /// <summary>True when WSL has a registered default distribution for this user.</summary>
     public static bool HasWsl => HasWslLazy.Value;
 
     private static readonly Lazy<bool> HasWslLazy = new(ComputeHasWsl);
@@ -64,7 +64,12 @@ public sealed class ToolHost : IDisposable
             {
                 return false;
             }
-            return Directory.Exists(@"\\wsl$");
+            using var distributions = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
+                @"Software\Microsoft\Windows\CurrentVersion\Lxss");
+            if (distributions?.GetValue("DefaultDistribution") is not string id ||
+                !Guid.TryParse(id, out _)) return false;
+            using var selected = distributions.OpenSubKey(id);
+            return selected?.GetValue("DistributionName") is string { Length: > 0 };
         }
         catch (Exception)
         {
@@ -80,11 +85,18 @@ public sealed class ToolHost : IDisposable
         var array = new JsonArray();
         foreach (var descriptor in ToolCatalog.ForMode(parsed, hasWorkspace: _guard != null))
         {
+            var parameters = descriptor.Parameters.DeepClone();
+            var description = descriptor.Description;
+            if (descriptor.Name == "exec.shell" && !HasWsl)
+            {
+                parameters["properties"]!["host"]!["enum"] = new JsonArray("powershell", "cmd");
+                description = description.Replace("cmd, or wsl", "or cmd");
+            }
             array.Add(new JsonObject
             {
                 ["name"] = descriptor.Name,
-                ["description"] = descriptor.Description,
-                ["parameters"] = descriptor.Parameters.DeepClone(),
+                ["description"] = description,
+                ["parameters"] = parameters,
             });
         }
         return array;

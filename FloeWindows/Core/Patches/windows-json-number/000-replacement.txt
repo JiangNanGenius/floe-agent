@@ -1,0 +1,1 @@
+type(of: value) != type(of: NSNumber(value: true))

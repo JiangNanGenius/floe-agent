@@ -58,10 +58,10 @@ public static class GuardTests
             var outside = Path.Combine(Path.GetTempPath(), "floe-junction-target-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(outside);
             var link = Path.Combine(fx.Root, "outlink");
-            var mklink = Process.Start(new ProcessStartInfo
+            using var mklink = Process.Start(new ProcessStartInfo
             {
                 FileName = "cmd.exe",
-                ArgumentList = { "/d", "/c", $"mklink /J \"{link}\" \"{outside}\"" },
+                Arguments = $"/d /c mklink /J \"{link}\" \"{outside}\"",
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
                 CreateNoWindow = true,
@@ -69,12 +69,13 @@ public static class GuardTests
             await mklink.WaitForExitAsync();
             if (!Directory.Exists(link))
             {
-                throw new SkipException("could not create junction in this environment");
+                throw new Exception($"mklink could not create the test junction (exit {mklink.ExitCode}).");
             }
             var ex = Require.ThrowsAsync<HostToolException>(() =>
                 fx.Host.ExecuteAsync("workspace.createFile",
                     fx.Args(("path", "outlink/evil.txt"), ("content", "x")), "agent", CancellationToken.None));
             Require.True(ex.Code == HostErrorCode.Conflict, "junction escape is a conflict");
+            Require.True(!File.Exists(Path.Combine(outside, "evil.txt")), "no out-of-project write");
             Directory.Delete(link);
             Directory.Delete(outside, recursive: true);
         }));

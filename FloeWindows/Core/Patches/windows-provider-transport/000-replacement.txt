@@ -23,7 +23,7 @@
     /// configuration + retention policy) — the only place real incremental
     /// reads exist on FoundationNetworking.
     static func session(ephemeral: Bool) -> URLSession {
-        #if os(Windows)
+        #if os(Windows) || os(macOS)
         streamingSession(ephemeral: ephemeral)
         #else
         ephemeral ? ephemeralSession : .shared
@@ -40,7 +40,7 @@
     /// fails closed at read time (`sessionNotStreamable`) — never silently
     /// recreated.
     static func streamingProxy(for session: URLSession) -> URLSession {
-        #if os(Windows)
+        #if os(Windows) || os(macOS)
         if session === URLSession.shared { return streamingDefaultSession }
         if session === ephemeralSession { return streamingEphemeralSession }
         #endif
