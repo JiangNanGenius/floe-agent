@@ -306,7 +306,10 @@ fun SettingsSheet(
             val openVoicePage: (C03VoiceSettingsPage) -> Unit = { page ->
                 detailSubpage = SettingsSubpage.entries.first { it.voicePage == page }.name
             }
-            val modelRoleActions: @Composable () -> Unit = {
+            val headerActions: @Composable () -> Unit = {
+                if ((wide || compactDetailOpen) && activeExternal == null && active == FloeSettingsSection.DEVICE_SYNC) {
+                    DeviceLinkBetaBadge()
+                }
                 if ((wide || compactDetailOpen) &&
                     (nested == SettingsSubpage.MODEL_ROLES || active == FloeSettingsSection.AUXILIARY)
                 ) runtimeHost?.let { SettingsHostPages.ModelRoleActions(it.settings.roles) }
@@ -368,7 +371,7 @@ fun SettingsSheet(
                                     items(FloeSettingsSection.visibleCases, key = { "section-${it.name}" }) { entry ->
                                         FloeSidebarRow(
                                             icon = settingsIcon(entry),
-                                            label = settingsTitle(entry),
+                                            label = settingsEntryTitle(entry, selected = activeExternal == null && entry == active),
                                             selected = activeExternal == null && entry == active,
                                             onClick = { detailSubpage = null; section = entry.name },
                                             selectionStyle = FloeSelectionStyle.GRAY,
@@ -432,7 +435,7 @@ fun SettingsSheet(
                                 showColumnToggle = wideListCollapsed,
                                 onToggleColumns = { wideListCollapsed = false },
                                 onBack = if (nested != null || atSetupEntry) onBack else null,
-                                actions = modelRoleActions,
+                                actions = headerActions,
                             )
                             val slot = providerContent
                             if (nested != null) {
@@ -499,7 +502,7 @@ fun SettingsSheet(
                             compactDetail = compactDetailOpen,
                             onDone = onDismiss,
                             onBack = onBack,
-                            actions = modelRoleActions,
+                            actions = headerActions,
                         )
                         if (compactDetailOpen) {
                             val slot = providerContent
@@ -587,7 +590,7 @@ fun SettingsSheet(
                                 items(FloeSettingsSection.visibleCases, key = { "section-${it.name}" }) { entry ->
                                     FloeSidebarRow(
                                         icon = settingsIcon(entry),
-                                        label = settingsTitle(entry),
+                                        label = settingsEntryTitle(entry),
                                         selected = false,
                                         onClick = { detailSubpage = null; section = entry.name; compactDetailOpen = true },
                                         selectionStyle = FloeSelectionStyle.NONE,
@@ -1071,6 +1074,15 @@ private fun settingsIcon(section: FloeSettingsSection) = when (section) {
     FloeSettingsSection.REMOTE -> FloeIcons.DeviceLocal
     FloeSettingsSection.DEVICE_SYNC -> FloeIcons.DeviceLocal
     FloeSettingsSection.SYSTEM_CAPABILITIES -> FloeIcons.Gearshape
+}
+
+@Composable
+private fun settingsEntryTitle(section: FloeSettingsSection, selected: Boolean = false): String {
+    val title = settingsTitle(section)
+    // In two-column settings the selected page already shows the badge.
+    return if (section == FloeSettingsSection.DEVICE_SYNC && !selected) {
+        stringResource(R.string.device_link_beta_entry, title)
+    } else title
 }
 
 @Composable

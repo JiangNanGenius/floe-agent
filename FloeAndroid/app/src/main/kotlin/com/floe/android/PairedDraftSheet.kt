@@ -87,7 +87,8 @@ internal fun PairedDraftEntry(projectId: String, projectName: String) {
     var visible by remember(projectId) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
         FloeCapsuleButton(
-            label = stringResource(R.string.paired_draft_entry),
+            label = stringResource(R.string.device_link_beta_entry, stringResource(R.string.paired_draft_entry)),
+            maxLines = 2,
             onClick = { visible = true },
             modifier = Modifier.testTag("pairedDraft.entry"),
         )
@@ -843,6 +844,7 @@ private fun PairedDraftFrame(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                DeviceLinkBetaBadge()
                 FloeToolbarIconButton(FloeIcons.ChevronDown, stringResource(R.string.done), onClick = onDismiss)
             }
             FloeDivider()

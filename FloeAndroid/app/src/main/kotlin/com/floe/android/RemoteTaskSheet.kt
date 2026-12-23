@@ -399,6 +399,7 @@ private fun RemoteSheetFrame(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 FloeText(title, style = Floe.typography.title, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                DeviceLinkBetaBadge()
                 actions()
                 FloeToolbarIconButton(FloeIcons.ChevronDown, stringResource(R.string.done), onClick = onDismiss)
             }

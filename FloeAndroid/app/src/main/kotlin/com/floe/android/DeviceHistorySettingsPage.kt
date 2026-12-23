@@ -40,6 +40,7 @@ import com.floe.android.core.devicelink.DeviceWorkspaceReceipt
 import com.floe.android.design.Floe
 import com.floe.android.design.FloeActionRow
 import com.floe.android.design.FloeActivityIndicator
+import com.floe.android.design.FloeBadgePill
 import com.floe.android.design.FloeConfirmDialog
 import com.floe.android.design.FloeDivider
 import com.floe.android.design.FloeFormTextField
@@ -278,7 +279,7 @@ private fun PeerSheet(host: DeviceHistorySyncHost, state: DeviceHistorySyncState
     val centers by host.members.collectAsState()
     var showingRemoteTasks by remember(peer.id) { mutableStateOf(false) }
     LaunchedEffect(peer.id) { host.showLocalOffers(peer.id) }
-    DeviceSyncSheet(peer.name, onDismiss) {
+    DeviceSyncSheet(peer.name, onDismiss, showBeta = true) {
         SyncStatus(state)
         FloeSettingsSectionCard(null, caption = { SyncCaption(stringResource(R.string.device_v2_access)) }) {
             FloeActionRow(stringResource(R.string.device_v2_projects), { projectTasks = true }, enabled = canReceive)
@@ -494,14 +495,27 @@ private fun deviceSyncCopy(): DeviceHistorySyncCopy {
 }
 
 @Composable
-internal fun DeviceSyncSheet(title: String, onDismiss: () -> Unit, content: @Composable () -> Unit) {
+internal fun DeviceLinkBetaBadge() {
+    FloeBadgePill(stringResource(R.string.device_link_beta))
+}
+
+@Composable
+internal fun DeviceSyncSheet(
+    title: String,
+    onDismiss: () -> Unit,
+    showBeta: Boolean = false,
+    content: @Composable () -> Unit,
+) {
     FloePageSheet(visible = true, onDismiss = onDismiss,
         widthFraction = if (LocalConfiguration.current.screenWidthDp < 600) 1f else .76f,
         heightFraction = .88f) {
         Column(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                FloeText(title, style = Floe.typography.title, modifier = Modifier.weight(1f))
+                FloeText(title, style = Floe.typography.title, modifier = Modifier.weight(1f),
+                    maxLines = if (showBeta) 2 else Int.MAX_VALUE,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                if (showBeta) DeviceLinkBetaBadge()
                 FloeToolbarIconButton(FloeIcons.ChevronDown, stringResource(R.string.done), onClick = onDismiss)
             }
             FloeDivider()

@@ -45,7 +45,7 @@ internal fun DeviceProjectsSheet(host: DeviceHistorySyncHost, peer: DeviceHistor
             delay(if (selected == null) 4500 else 8000)
         }
     }
-    DeviceSyncSheet(peer.name, dismiss) {
+    DeviceSyncSheet(peer.name, dismiss, showBeta = true) {
         if (notice != 0) SyncCaption(stringResource(notice))
         FloeSettingsSectionCard(stringResource(R.string.device_v2_projects)) {
             projects.forEach { project ->
@@ -117,7 +117,7 @@ private fun ProjectTasks(host: DeviceHistorySyncHost, peer: DeviceHistoryPeer, g
         }
     }
 
-    DeviceSyncSheet(gateway.project.name, dismiss) {
+    DeviceSyncSheet(gateway.project.name, dismiss, showBeta = true) {
         SyncCaption(peer.name)
         if (notice != 0) SyncCaption(stringResource(notice))
         FloeSettingsSectionCard(null) {

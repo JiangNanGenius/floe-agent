@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="device_link_beta">Beta</string>
+    <string name="device_link_beta_entry">%1$s · Beta</string>
     <string name="device_history_settings">Device Sync</string>
     <string name="device_history_enable">Sync conversations</string>
     <string name="device_history_summary">Confirm pairing on both devices, then choose which conversation histories to share.</string>

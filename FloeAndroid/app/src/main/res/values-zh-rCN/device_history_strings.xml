@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="device_link_beta">Beta</string>
+    <string name="device_link_beta_entry">%1$s · Beta</string>
     <string name="device_history_settings">设备同步</string>
     <string name="device_history_enable">同步会话</string>
     <string name="device_history_summary">在两台设备上分别确认配对，再选择要共享的会话文字记录。</string>
