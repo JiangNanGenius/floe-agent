@@ -52,14 +52,12 @@ internal sealed partial class Workbench
             Window.MinWidth = 690; Window.MinHeight = 480;
             var root = GridOf("192,*");
             Place(root, new Border { Background = w.PanelColor, Child = new ScrollViewer { Content = rail } });
-            var title = w.Text(L("工具箱", "Toolbox"), 19, true);
-            title.Margin = new(12, 0, 0, 16);
-            rail.Children.Add(title);
+
             var main = Place(root, GridOf("*", "Auto,*"), 1);
             heading = Place(main, w.Text("", 21, true));
             heading.Margin = new(24, 23, 24, 15);
             Place(main, new ScrollViewer { Content = content }, 0, 1);
-            Window.Content = root;
+            InstallSpace(root);
             Calculator(Page("calc", L("计算器", "Calculator")));
             Units(Page("units", L("单位换算", "Unit converter")));
             TextTools(Page("json", L("JSON 格式化", "JSON formatter")), true);

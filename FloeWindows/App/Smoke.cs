@@ -29,6 +29,11 @@ internal sealed partial class Workbench
                 using var image = new Avalonia.Media.Imaging.RenderTargetBitmap(new PixelSize((int)window.Bounds.Width, (int)window.Bounds.Height));
                 image.Render(window); image.Save(Path.Combine(folder, name + ".png"));
             }
+            if (Environment.GetEnvironmentVariable("FLOE_TEST_DESKTOP") is { } stageName)
+            {
+                await DesktopNavigation(stageName, Screenshot);
+                return;
+            }
             if (Environment.GetEnvironmentVariable("FLOE_TEST_TOOLBOX") is { } language)
             {
                 await CheckToolbox(language == "zh", Screenshot);

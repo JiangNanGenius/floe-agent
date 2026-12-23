@@ -33,7 +33,15 @@ internal sealed partial class Workbench
         var edit = new TextBox { Text = initial };
         var panel = new StackPanel { Spacing = 16, Children = { Text(caption, 18, true), edit } };
         var w = Dialog(caption, panel);
-        panel.Children.Add(Do(T("保存", "Save"), () => w.Close(edit.Text), true));
+        void Save() { if (!string.IsNullOrWhiteSpace(edit.Text)) w.Close(edit.Text); }
+        panel.Children.Add(Row(Do(T("取消", "Cancel"), () => w.Close(null)), Do(T("保存", "Save"), Save, true)));
+        w.Opened += (_, _) => { edit.Focus(); edit.SelectAll(); };
+        w.KeyDown += (_, e) =>
+        {
+            if (e.Handled) return;
+            if (e.Key == Key.Escape) { e.Handled = true; w.Close(null); }
+            else if (e.Key == Key.Enter) { e.Handled = true; Save(); }
+        };
         return w.ShowDialog<string?>(this);
     }
     static Uri Endpoint(string raw)

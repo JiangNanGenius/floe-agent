@@ -261,6 +261,7 @@ internal sealed partial class Workbench : Window
             MaxHeight = 178,
             TextWrapping = TextWrapping.Wrap,
             Text = draft,
+            ClearSelectionOnLostFocus = false,
             Watermark = T("发消息给 Floe", "Message Floe"),
             BorderThickness = new(0),
             Background = Surface,
@@ -321,7 +322,7 @@ internal sealed partial class Workbench : Window
     {
         if(project.Length>0) {
             var panel = new StackPanel { Spacing = 14, Children = {
-                Row(Glyph("folder"), Text(Path.GetFileName(project), 18, true)), Plain(project) } };
+                Row(Glyph("folder"), Text(WorkspaceLabel(project), 18, true)), Plain(project) } };
             var dialog=Dialog(T("项目文件夹","Project folder"),panel,540,290);
             panel.Children.Add(ButtonOf(T("浏览文件", "Browse files"), () => { dialog.Close(false); return BrowseWorkspace(project); }));
             panel.Children.Add(ButtonOf(T("在文件管理器中打开","Open in File Explorer"),()=>{
@@ -340,21 +341,40 @@ internal sealed partial class Workbench : Window
         var folders = await StorageProvider.OpenFolderPickerAsync(new() { AllowMultiple = false });
         if (folders.FirstOrDefault()?.TryGetLocalPath() is { } path) Select(null, path);
     }
-    async Task Rename()
+    Task Rename() => selected is { } item ? RenameTarget(item) : Task.CompletedTask;
+    Task Delete() => selected is { } item ? DeleteTarget(item) : Task.CompletedTask;
+
+    private bool CanEditHistory(Conversation item) => !closing && !Exiting && app.Active?.Id != item.Id &&
+        item.Outcome != "running" && db.Threads().Any(t => t.Id == item.Id && t.Title == item.Title && t.Run == item.Run);
+
+    private async Task RenameTarget(Conversation item)
     {
-        if (selected == null || app.Active != null) return;
-        var value = await InputDialog(T("重命名会话", "Rename conversation"), selected.Title);
-        if (!string.IsNullOrWhiteSpace(value)) { selected = selected with { Title = RuntimeText(value.Trim(), 150) }; db.Put(selected); LoadThreads(); Refresh(); }
+        if (!CanEditHistory(item)) return;
+        var value = (await InputDialog(T("重命名会话", "Rename conversation"), item.Title))?.Trim();
+        if (string.IsNullOrEmpty(value) || !CanEditHistory(item)) return;
+        var name = RuntimeText(value,150);
+        if (!db.RenameHistory(item,name)) return;
+        if (selected?.Id == item.Id) selected = selected with { Title = name };
+        LoadThreads(); Refresh();
     }
-    async Task Delete()
+
+    private async Task DeleteTarget(Conversation item)
     {
-        if (selected == null || app.Active != null || !await Confirm(T("删除会话", "Delete conversation"),
-            T("永久删除此会话的历史记录？项目文件会保留。", "Delete this history permanently? Project files are kept."))) return;
-        var id = selected.Id; db.Delete(id);
-        draftSelections.Remove(id); readingOffsets.Remove(id); queuePreference.Remove(id); ForgetWorkspaceAttachments(id); input.Text = ""; attachments.Clear(); drafts.Remove(id);
-        Select(null, project);
-        // Remove only our engine database, never workspace or file recovery copies.
-        foreach (var suffix in new[] { "", "-wal", "-shm" }) File.Delete(Path.Combine(db.DirectoryPath, "Tasks", Guid.Parse(id).ToString(), "engine.sqlite" + suffix));
+        if (!CanEditHistory(item) || !await Confirm(T("删除会话", "Delete conversation"),
+            T($"永久删除「{item.Title}」的历史记录？项目文件会保留。", $"Permanently delete “{item.Title}”? Project files are kept.")) ||
+            !CanEditHistory(item) || !db.DeleteHistory(item)) return;
+        var id = item.Id;
+        draftSelections.Remove(id); readingOffsets.Remove(id); queuePreference.Remove(id);
+        ForgetWorkspaceAttachments(id); drafts.Remove(id);
+        if (selected?.Id == id)
+        {
+            input.Text = ""; attachments.Clear();
+            Select(null,project);
+        }
+        else LoadThreads();
+        if (!Guid.TryParse(id,out var key)) return;
+        foreach (var suffix in new[] { "", "-wal", "-shm" })
+            File.Delete(Path.Combine(db.DirectoryPath, "Tasks", key.ToString(), "engine.sqlite" + suffix));
     }
     async Task Attach()
     {
@@ -506,7 +526,9 @@ internal sealed partial class Workbench : Window
         }
         lastPrompt = app.Pending;
         UpdateTaskContext();
-        title.Text = selected?.Title ?? T("新建任务", "New task");
+        var caption = selected?.Title ?? T("新建任务", "New task");
+        title.Text = project == "" ? caption : caption + "  ·  " + WorkspaceLabel(project);
+        ToolTip.SetTip(title,title.Text);
         more.IsVisible = selected != null && !busy;
         var key = (selected?.Id, selected?.Run, app.DelegationRevision);
         if (delegationView != key)

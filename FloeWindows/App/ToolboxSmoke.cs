@@ -10,6 +10,24 @@ namespace Floe.Windows;
 
 internal sealed partial class Workbench
 {
+    private static async Task PressDesktopButton(Button button)
+    {
+        button.BringIntoView();
+        await Task.Delay(150);
+        if (!button.IsEffectivelyVisible || !button.IsEnabled) throw new InvalidOperationException("Inactive action");
+        var window = (Window)TopLevel.GetTopLevel(button)!;
+        var center = button.TranslatePoint(new Rect(button.Bounds.Size).Center, window)!.Value;
+        var hit = window.InputHitTest(center);
+        if (hit != button && (hit as Control)?.FindLogicalAncestorOfType<Button>() != button &&
+            button.GetVisualDescendants().All(x => x != hit)) throw new InvalidDataException("Hit test missed " + AutomationProperties.GetName(button));
+        var pointer = new Pointer(Avalonia.Input.Pointer.GetNextFreeId(), PointerType.Mouse, true);
+        button.RaiseEvent(new PointerPressedEventArgs(button, pointer, window, center, 1,
+            new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed), KeyModifiers.None));
+        button.RaiseEvent(new PointerReleasedEventArgs(button, pointer, window, center, 2,
+            new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.LeftButtonReleased), KeyModifiers.None, MouseButton.Left));
+        pointer.Dispose();
+    }
+
     private async Task CheckToolbox(bool zh, Action<string, Window?> capture)
     {
         if (!Program.Smoke) throw new InvalidOperationException();
@@ -32,22 +50,7 @@ internal sealed partial class Workbench
             }
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
         }
-        async Task Pointer(Button button)
-        {
-            await Task.Delay(150);
-            if (!button.IsEffectivelyVisible || !button.IsEnabled) throw new InvalidOperationException("Inactive action");
-            var window = (Window)TopLevel.GetTopLevel(button)!;
-            var center = button.TranslatePoint(new Rect(button.Bounds.Size).Center, window)!.Value;
-            var hit = window.InputHitTest(center);
-            if (hit != button && (hit as Control)?.FindLogicalAncestorOfType<Button>() != button &&
-                button.GetVisualDescendants().All(x => x != hit)) throw new InvalidDataException("Hit test missed " + AutomationProperties.GetName(button));
-            var pointer = new Pointer(Avalonia.Input.Pointer.GetNextFreeId(), PointerType.Mouse, true);
-            button.RaiseEvent(new PointerPressedEventArgs(button, pointer, window, center, 1,
-                new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed), KeyModifiers.None));
-            button.RaiseEvent(new PointerReleasedEventArgs(button, pointer, window, center, 2,
-                new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.LeftButtonReleased), KeyModifiers.None, MouseButton.Left));
-            pointer.Dispose();
-        }
+        Task Pointer(Button button) => PressDesktopButton(button);
         await Task.Delay(350);
         input.Text = "Keep this draft";
         capture("space" + suffix, this);
@@ -60,6 +63,7 @@ internal sealed partial class Workbench
         Task Click(string id) => Pointer(Get<Button>(id));
         TextBox Box(string id) => Get<TextBox>(id);
         await Task.Delay(240);
+        await Click("space-tools");
         var calc = Box("expression");
         calc.Text = "2+3*4";
         calc.RaiseEvent(new KeyEventArgs { RoutedEvent = KeyDownEvent, Key = Key.Enter });

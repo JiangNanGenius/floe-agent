@@ -80,10 +80,12 @@ internal sealed partial class Workbench
             workspaceAttachments.Remove(key);
     }
 
-    private async Task BrowseWorkspace(string root)
+    private async Task BrowseWorkspace(string root, Window? browseFrom = null)
     {
         if (closing || updating || Exiting) return;
         if (workspaceBrowser != null) { workspaceBrowser.Activate(); return; }
+        bool detached = browseFrom != null;
+        if (detached && root.Length == 0) return;
         if (root.Length == 0)
         {
             string pickerOwner = DraftKey;
@@ -96,7 +98,7 @@ internal sealed partial class Workbench
                 var row = Do("", () => picker.Close(path));
                 row.HorizontalAlignment = HorizontalAlignment.Stretch;
                 row.HorizontalContentAlignment = HorizontalAlignment.Left;
-                row.Content = new StackPanel { Children = { Text(Path.GetFileName(path), 14, true), Text(path, 12) } };
+                row.Content = new StackPanel { Children = { Text(WorkspaceLabel(path), 14, true), Text(path, 12) } };
                 body.Children.Add(row);
             }
             workspaceBrowser = picker;
@@ -115,7 +117,11 @@ internal sealed partial class Workbench
         if (!WorkspaceFolder.LocalName(root, out var normalized)) return;
         bool MatchesProject() => WorkspaceFolder.LocalName(project, out var current) &&
                                  WorkspaceFolder.Paths.Equals(normalized, current);
-        if (!MatchesProject())
+        if (detached)
+        {
+            if (!WorkspaceRoots().Contains(normalized, WorkspaceFolder.Paths)) return;
+        }
+        else if (!MatchesProject())
         {
             if (!WorkspaceRoots().Contains(normalized, WorkspaceFolder.Paths)) return;
             remoteOnly = false;
@@ -123,9 +129,9 @@ internal sealed partial class Workbench
             RememberWorkspace(normalized);
         }
         string draft = DraftKey, store = db.DirectoryPath;
-        string? owner = selected?.Id;
+        string? owner = detached ? null : selected?.Id;
         var window = new Window {
-            Title = Path.GetFileName(normalized), Icon = Icon,
+            Title = WorkspaceLabel(normalized), Icon = Icon,
             Width = 920, Height = 600, MinWidth = 610, MinHeight = 390,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Background = Surface, Foreground = Ink
@@ -152,7 +158,8 @@ internal sealed partial class Workbench
         var footer = Place(grid, GridOf("*,Auto"), 0, 2);
         var info = Place(footer, Text("", 12));
         info.Foreground = Muted;
-        Place(footer, Do(T("完成", "Done"), () => window.Close()), 1);
+        var done = Place(footer, Do(detached ? T("返回", "Back") : T("完成", "Done"), () => window.Close()), 1);
+        AutomationProperties.SetAutomationId(done, "workspace.done");
         AutomationProperties.SetAutomationId(list, "workspace.entries");
         AutomationProperties.SetAutomationId(view, "workspace.preview");
         AutomationProperties.SetAutomationId(info, "workspace.status");
@@ -162,7 +169,8 @@ internal sealed partial class Workbench
         Bitmap? bitmap = null;
         CancellationTokenSource? loading = null;
         List<WorkspaceFolder.Item> rows = [];
-        bool Current() => !closed && !Exiting && !closing && !updating && DraftKey == draft && MatchesProject();
+        bool Current() => !closed && !Exiting && !closing && !updating && DraftKey == draft &&
+            (detached ? browseFrom!.IsVisible : MatchesProject());
         CancellationToken Begin()
         {
             loading?.Cancel();
@@ -280,7 +288,7 @@ internal sealed partial class Workbench
 
                 async Task Use(bool attach)
                 {
-                    if (!Fresh(token)) return;
+                    if (!Fresh(token) || attach && detached) return;
                     actions.IsEnabled = false;
                     try
                     {
@@ -306,7 +314,7 @@ internal sealed partial class Workbench
                 actions.IsEnabled = true;
                 if (doc.External)
                     actions.Children.Add(ButtonOf(T("用默认应用打开", "Open in Default App"), () => Use(false)));
-                if (doc.Text != null || doc.Image)
+                if (!detached && (doc.Text != null || doc.Image))
                 {
                     var attach = ButtonOf(T("添加到本轮", "Attach to Turn"), () => Use(true), true);
                     AutomationProperties.SetAutomationId(attach, "workspace.attach");
@@ -345,7 +353,7 @@ internal sealed partial class Workbench
             ClearPreview();
         };
         workspaceBrowser = window;
-        try { await window.ShowDialog(this); }
+        try { await window.ShowDialog(browseFrom ?? this); }
         finally { workspaceBrowser = null; }
     }
 }

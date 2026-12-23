@@ -211,6 +211,7 @@ internal sealed partial class Workbench
         if (!inCenter) return;
         CenterCategories();
         if (!remoteOnly) return;
+        if (centerRoot != null) return;
         foreach (var unresolved in outstanding)
         {
             var alert = Text(unresolved.Project + "  ·  " + unresolved.Device + "\n" +
@@ -226,6 +227,7 @@ internal sealed partial class Workbench
     {
         DiscardTemporaryChat();
         Reveal();
+        centerRoot = null;
         centerPage = CenterPage.Remote;
         SetSidebar(false);
         search.Text = "";

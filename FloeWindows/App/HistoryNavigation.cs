@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 using Avalonia.VisualTree;
+using Avalonia.Automation;
 
 namespace Floe.Windows;
 
@@ -46,7 +47,7 @@ internal sealed partial class Workbench
     private bool remoteOnly
     {
         get => centerPage == CenterPage.Remote;
-        set => centerPage = value ? CenterPage.Remote : CenterPage.None;
+        set { centerRoot = null; centerPage = value ? CenterPage.Remote : CenterPage.None; }
     }
     private Grid sectionBar = new();
     private readonly HashSet<string> folded = new(WorkspaceFolder.Paths);
@@ -54,6 +55,7 @@ internal sealed partial class Workbench
     private void ResetHistory()
     {
         centerPage = CenterPage.None;
+        centerRoot = null;
         search.Text = "";
         search.IsVisible = false;
     }
@@ -69,6 +71,15 @@ internal sealed partial class Workbench
 
     private void CenterCategories()
     {
+        if (centerRoot is { } scope)
+        {
+            var label = T("所有项目", "All projects");
+            var clear = Do(label, () => { centerRoot = null; LoadThreads(); });
+            var summary = GridOf("*,Auto");
+            Place(summary,Single(WorkspaceLabel(scope),13,true)).VerticalAlignment = VerticalAlignment.Center;
+            Place(summary,clear,1).FontSize = 12;
+            projects.Children.Add(summary);
+        }
         var pages = new WrapPanel { Margin = new(0, 2, 0, 6) };
         void Add(CenterPage page, string title)
         {
@@ -101,6 +112,7 @@ internal sealed partial class Workbench
         {
             foreach (var t in items)
             {
+                if (centerRoot != null && !WorkspaceFolder.Paths.Equals(RootOf(t),centerRoot)) continue;
                 if (remoteOnly && !origins.ContainsKey(t.Id)) continue;
                 if (centerPage == CenterPage.Resume && t.Outcome is not ("failed" or "interrupted") &&
                     origins.GetValueOrDefault(t.Id)?.Uncertain != true && db.Waiting(t.Id).Count == 0) continue;
@@ -117,9 +129,9 @@ internal sealed partial class Workbench
         {
             var children = grouped[root];
             if (query.Length > 0 && !children.Any()) continue;
-            var folder = Path.GetFileName(root);
+            var folder = WorkspaceLabel(root);
             if (string.IsNullOrEmpty(folder)) folder = root;
-            var line = GridOf("*,Auto,Auto");
+            var line = GridOf("*,Auto,Auto,Auto");
             Task StartProject()
             {
                 ResetHistory();
@@ -132,6 +144,7 @@ internal sealed partial class Workbench
             add.Background = Brushes.Transparent;
             if (!TemporaryChatActive && selected == null && WorkspaceFolder.Paths.Equals(root, project)) NavStyle(start, "folder", folder, true);
             start.MinHeight = 34;
+            ProjectActions(start,root,StartProject);
             ToolTip.SetTip(start, root);
             if (query.Length == 0 && children.Any())
             {
@@ -145,6 +158,13 @@ internal sealed partial class Workbench
                     }), 2);
                 toggle.Background = Brushes.Transparent;
             }
+            var options = Place(line, IconAction("more",T("项目操作 · ","Project actions · ")+folder,() =>
+            {
+                if (start.IsAttachedToVisualTree()) start.ContextMenu!.Open(start);
+                return Task.CompletedTask;
+            }),3);
+            options.Padding = add.Padding = new(4);
+            foreach (var action in line.Children.OfType<Button>().Where(b => b != start)) action.Padding = new(5);
             projects.Children.Add(line);
             if (!folded.Contains(root) || query.Length != 0)
                 foreach (var t in children) projects.Children.Add(HistoryRow(t, Flag(t), true));
@@ -158,7 +178,7 @@ internal sealed partial class Workbench
         if (query.Length > 0 && items.Count == 0) threads.Children.Add(Caption(T("无匹配结果", "No matches")));
     }
 
-    private Button HistoryRow(Conversation t, string? flag, bool nested = false)
+    private Control HistoryRow(Conversation t, string? flag, bool nested = false)
     {
         string terms = search.Text?.Trim() ?? "";
         bool bodyMatch = terms.Length != 0 && !t.Title.Contains(terms, StringComparison.OrdinalIgnoreCase);
@@ -174,7 +194,7 @@ internal sealed partial class Workbench
         {
             if (terms != (search.Text?.Trim() ?? "")) return;
             search.Text = ""; search.IsVisible = false;
-            if (!remoteOnly) centerPage = CenterPage.None;
+            if (!remoteOnly) { centerPage = CenterPage.None; centerRoot = null; }
             folded.Remove(current.Root);
             Select(current, current.Root);
             if (bodyMatch) LocateInConversation(terms);
@@ -203,7 +223,7 @@ internal sealed partial class Workbench
         ToolTip.SetTip(row, (archived ? T("恢复并打开", "Restore and open") + "\n" : "") + t.Title + "\n" + t.Root);
         row.HorizontalAlignment = row.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         row.CornerRadius = new(22); row.Padding = new(13, 8);
-        if (nested) row.Margin = new(19, 0, 0, 0);
+        AutomationProperties.SetAutomationId(row,"history." + t.Id);
         if (current) row.Background = Blue;
 
         var menu = new ContextMenu();
@@ -224,13 +244,31 @@ internal sealed partial class Workbench
                     else LoadThreads();
                     return Task.CompletedTask;
                 }));
-            if (app.Active == null)
+            if (app.Active?.Id == t.Id)
             {
-                menu.Items.Add(Item(T("重命名", "Rename"), async () => { if (Latest() is { } latest) { Open(latest); await Rename(); } }));
-                menu.Items.Add(Item(T("删除会话", "Delete conversation"), async () => { if (Latest() is { } latest) { Open(latest); await Delete(); } }));
+                menu.Items.Add(Item(T("停止任务", "Stop task"), () =>
+                {
+                    if (Latest() is { } live && app.Active?.Id == live.Id && app.Active.Run == t.Run) app.Stop();
+                    return Task.CompletedTask;
+                }));
+            }
+            else
+            {
+                menu.Items.Add(Item(T("重命名", "Rename"), () => Latest() is { } a ? RenameTarget(a) : Task.CompletedTask));
+                menu.Items.Add(Item(T("删除会话", "Delete conversation"), () => Latest() is { } a ? DeleteTarget(a) : Task.CompletedTask));
             }
         }
         row.ContextMenu = menu;
-        return row;
+        var line = GridOf("*,Auto");
+        if (nested) line.Margin = new(16,0,0,0);
+        Place(line,row);
+        var options = Place(line,IconAction("more",T("更多操作 · ","More actions · ")+t.Title,() =>
+        {
+            if (Latest()!=null) menu.Open(row);
+            return Task.CompletedTask;
+        }),1);
+        options.Padding = new(6);
+        AutomationProperties.SetAutomationId(options,"history.actions."+t.Id);
+        return line;
     }
 }

@@ -161,16 +161,30 @@ internal sealed partial class Workbench
 
     private void Shortcuts(object? sender, KeyEventArgs e)
     {
-        if (e.Handled || OwnedWindows.Any(w => w != taskBrowser) || e.KeyModifiers != KeyModifiers.Control) return;
+        if (e.Handled || closing || Exiting || OwnedWindows.Any(w => w != taskBrowser)) return;
+        if (e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Alt) && e.Key == Key.D0 && !TemporaryChatActive)
+        {
+            e.Handled = true;
+            if (workspaceBrowser == null) _ = ProjectFilesShortcut();
+            return;
+        }
+        if (e.KeyModifiers != KeyModifiers.Control) return;
         switch (e.Key)
         {
             case Key.N: ResetHistory(); Select(null, ""); break;
             case Key.OemComma: _ = SettingsDialog(); break;
             case Key.F: FindTask(); break;
             case Key.B: SetSidebar(!collapsed); break;
+            case Key.OemPeriod when !TemporaryChatActive && ViewingRun && !app.Stopping: app.Stop(); break;
             default: return;
         }
         e.Handled = true;
+    }
+
+    private async Task ProjectFilesShortcut()
+    {
+        try { await BrowseWorkspace(project); }
+        catch { Notice(T("无法打开项目文件。", "Could not open project files."), true); }
     }
 
     private void SidePanel(string? query)
@@ -257,7 +271,7 @@ internal sealed partial class Workbench
             FocusComposer();
             return Task.CompletedTask;
         })).Append(Item(T("配置模型", "Configure models"), ModelSettings)).ToArray());
-        var folder = Chip("folder", project == "" ? T("会话文件夹", "Project folder") : Path.GetFileName(project), ChooseFolder);
+        var folder = Chip("folder", project == "" ? T("会话文件夹", "Project folder") : WorkspaceLabel(project), ChooseFolder);
         if (project != "") ToolTip.SetTip(folder, project);
         folder.IsVisible = mode != "chat";
         var options = Row(model, folder, modes, IconAction("chat", T("临时聊天", "Temporary chat"),

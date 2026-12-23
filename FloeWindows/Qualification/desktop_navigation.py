@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Isolated bilingual Avalonia navigation checks, followed by a real process restart."""
+from pathlib import Path
+import os
+import subprocess
+import sys
+import tempfile
+import uuid
+
+app, output = [Path(x).resolve() for x in sys.argv[1:]]
+output.mkdir(parents=True, exist_ok=True)
+for language in ('zh','en'):
+    with tempfile.TemporaryDirectory() as temp:
+        profile = uuid.uuid4().hex
+        root = Path(temp)/('FloeSmoke-'+profile)
+        for step in ('edit','reopen'):
+            stage = language+'-'+step
+            env = dict(os.environ,TEMP=temp,TMP=temp,TMPDIR=temp,FLOE_TEST_DRAFT_ID=profile,
+                       FLOE_TEST_DESKTOP=stage,FLOE_TEST_IMAGES=str(output))
+            result = subprocess.run([app,'--smoke-test'],cwd=temp,env=env,timeout=70)
+            log = root/(stage+'.log')
+            print(stage)
+            if log.exists():
+                print(log.read_text(),end='')
+            if (root/'failure.log').exists():
+                raise SystemExit((root/'failure.log').read_text())
+            if result.returncode or not log.exists():
+                raise SystemExit('App exited without completing '+stage)
