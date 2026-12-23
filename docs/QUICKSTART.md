@@ -1,13 +1,11 @@
-<!-- docs-updated: 2026-11-12 -->
+<!-- docs-updated: 2026-12-23 -->
 # From installation to your first result
 
 This guide covers iOS / iPadOS. Check the selected release for its actual capabilities. See the [shared guide](SHARED_GUIDE.md) for models, tasks and files.
 
-
 ## Choose an installation channel
 
 Open the [release centre](https://www.floe-agent.com/en/releases) and choose Floe Agent, Mac Bridge or iOS Bridge. Floe Agent is available on the App Store for iOS/iPadOS 26+; update through the store. GitHub iOS IPAs require your own signing and may carry newer features. Check [channel versions and verification dates](CURRENT_STATUS.md) before choosing an installer. [Apply on the website](https://www.floe-agent.com/en#beta) for TestFlight access; applying does not guarantee immediate eligibility.
-
 
 ## Complete an AI task
 
@@ -35,18 +33,20 @@ Add a working cloud model in model settings, then create a task and select its w
 
 **If it fails:** preserve read-only imports rather than treating successful import as editable support. Undo a failed geometry change to a recoverable state. See the [native 3D manual](USER_GUIDE.md#3d-models-one-unified-workbench).
 
-## Try a work in Space (newer builds)
+## Create and reopen a work in Space
 
-**Prepare:** an installer that includes Space; see the [workspace guide](WORKSPACES_GUIDE.md) for the required build and [channel status](CURRENT_STATUS.md) for availability. GitHub IPAs need your own signing.
+Use Space to keep a work after deleting a chat. To edit a project file, open the original in the IDE.
 
 1. Open **Space** from the sidebar and switch to Files. Tap **New** and create a drawing or a document; name it.
 2. Edit the work, then close it and reopen it from Continue working to confirm it saved.
 3. Open the work's assistant and ask it to summarize or continue the work; review any proposal before accepting it.
 4. Delete the test work and restore it from Recently Deleted to learn recovery.
 
-**If it fails:** confirm the build supports Space (Settings → Diagnostics & About). See [Space and specialist workbenches](WORKSPACES_GUIDE.md) for meetings, music, printing and the toolbox.
+If the work is missing, check Space → Files and Recently Deleted. See the [workbench guide](WORKSPACES_GUIDE.md).
 
 ## Choose the right Bridge
+
+To send work to a paired computer, see [Remote tasks](USER_GUIDE.md#remote-tasks). No Bridge installation is required for this route.
 
 | Product | Purpose | Before connecting |
 | --- | --- | --- |
