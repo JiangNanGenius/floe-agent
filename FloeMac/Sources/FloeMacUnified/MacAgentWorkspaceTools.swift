@@ -56,6 +56,7 @@ import ImageIO
 import PDFKit
 import Vision
 import FloeAgentRuntime
+import FloeDeviceSync
 import FloeCore
 import FloeModels
 import FloeTools
@@ -257,6 +258,8 @@ public enum MacAgentWorkspaceTools {
         runOutputArtifactRoot: URL? = nil,
         readOnly: Bool,
         chatOnly: Bool = false,
+        deviceFiles: Bool? = nil,
+        deviceAuthorization: (@Sendable () async -> Bool)? = nil,
         taskPolicy: TaskPolicy? = nil,
         delegationRegistry: SubagentRunnerRegistry? = nil,
         search: MacSearchAccess? = nil,
@@ -289,6 +292,7 @@ public enum MacAgentWorkspaceTools {
             workspaceRootURL: root, workspaceID: workspace.id,
             runOutputArtifactRoot: runOutputArtifactRoot,
             readOnly: readOnly || chatOnly,
+            deviceFiles: deviceFiles, deviceAuthorization: deviceAuthorization,
             search: search,
             conversations: chatOnly ? nil : conversations,
             imageInspectionAvailable: imageInspectionAvailable,
@@ -2968,12 +2972,15 @@ public struct MacAgentWorkspaceToolExecutor: ToolExecutor {
     public let workspaceRootURL: URL
     private let recoveryWorkspaceID: UUID?
     private let tools: [String: any MacAgentWorkspaceExecutable]
+    private let deviceAuthorization: (@Sendable () async -> Bool)?
 
     public var allDescriptors: [ToolCatalog.Descriptor] {
         tools.values.map(\.executionDescriptor).sorted { $0.name < $1.name }
     }
 
-    public init(workspaceRootURL: URL, workspaceID: UUID? = nil, runOutputArtifactRoot: URL? = nil, readOnly: Bool = false, search: MacSearchAccess? = nil,
+    public init(workspaceRootURL: URL, workspaceID: UUID? = nil, runOutputArtifactRoot: URL? = nil, readOnly: Bool = false,
+                deviceFiles: Bool? = nil, deviceAuthorization: (@Sendable () async -> Bool)? = nil,
+                search: MacSearchAccess? = nil,
                 conversations: FloeMacConversationToolCapability? = nil,
                 imageInspectionAvailable: Bool = false,
                 imageTools: MacTaskImageTools? = nil, videoTools: [AnyAgentTool] = [], browserTools: [AnyAgentTool] = [],
@@ -2983,14 +2990,27 @@ public struct MacAgentWorkspaceToolExecutor: ToolExecutor {
         let root = workspaceRootURL.resolvingSymlinksInPath().standardizedFileURL
         self.workspaceRootURL = root
         self.recoveryWorkspaceID = workspaceID
-        var table: [String: any MacAgentWorkspaceExecutable] = [
-            MacPublicWebFetch.name: MacPublicWebFetch(),
-            MacAgentWorkspaceTools.listDirectoryToolName: MacAgentWorkspaceListDirectoryTool(rootURL: root),
-            MacAgentWorkspaceTools.readFileToolName: MacAgentWorkspaceReadFileTool(rootURL: root),
-            MacAgentWorkspaceTools.inspectFileMetadataToolName: MacAgentWorkspaceInspectMetadataTool(rootURL: root),
-            MacAgentWorkspaceTools.searchFilesToolName: MacAgentWorkspaceSearchFilesTool(rootURL: root),
-            MacAgentWorkspaceTools.readDocumentToolName: MacAgentWorkspaceReadDocumentTool(rootURL: root),
-        ]
+        self.deviceAuthorization = deviceAuthorization
+        var table: [String: any MacAgentWorkspaceExecutable] = [MacPublicWebFetch.name: MacPublicWebFetch()]
+        if deviceFiles != false {
+            table[MacAgentWorkspaceTools.readFileToolName] = MacAgentWorkspaceReadFileTool(rootURL: root)
+            table[MacAgentWorkspaceTools.inspectFileMetadataToolName] = MacAgentWorkspaceInspectMetadataTool(rootURL: root)
+            table[MacAgentWorkspaceTools.readDocumentToolName] = MacAgentWorkspaceReadDocumentTool(rootURL: root)
+            if !readOnly {
+                table[MacAgentWorkspaceTools.createFileToolName] = MacAgentWorkspaceCreateFileTool(rootURL: root)
+                table[MacAgentWorkspaceTools.replaceTextToolName] = MacAgentWorkspaceReplaceTextTool(rootURL: root)
+                table[MacAgentWorkspaceTools.writeFileToolName] = MacAgentWorkspaceWriteFileTool(rootURL: root)
+                table[MacAgentWorkspaceTools.appendFileToolName] = MacAgentWorkspaceAppendFileTool(rootURL: root)
+            }
+        }
+        if deviceFiles != nil {
+            // Never instantiate personal, desktop or extension tools for a
+            // project grant. The runtime must also provide a live verifier.
+            self.tools = deviceAuthorization == nil ? [:] : table
+            return
+        }
+        table[MacAgentWorkspaceTools.listDirectoryToolName] = MacAgentWorkspaceListDirectoryTool(rootURL: root)
+        table[MacAgentWorkspaceTools.searchFilesToolName] = MacAgentWorkspaceSearchFilesTool(rootURL: root)
         if let search, search.isConfigured { table[MacSearchTool.name] = MacSearchTool(access: search) }
         if imageInspectionAvailable, !readOnly {
             table[MacAgentWorkspaceInspectImageTool.name] = MacAgentWorkspaceInspectImageTool(root: MacAgentWorkspaceRoot(root))
@@ -3016,10 +3036,6 @@ public struct MacAgentWorkspaceToolExecutor: ToolExecutor {
             for tool in MacNativeDesktopTools.available(rootURL: root, backend: computerUseBackend) {
                 table[tool.executionDescriptor.name] = tool
             }
-            table[MacAgentWorkspaceTools.createFileToolName] = MacAgentWorkspaceCreateFileTool(rootURL: root)
-            table[MacAgentWorkspaceTools.replaceTextToolName] = MacAgentWorkspaceReplaceTextTool(rootURL: root)
-            table[MacAgentWorkspaceTools.writeFileToolName] = MacAgentWorkspaceWriteFileTool(rootURL: root)
-            table[MacAgentWorkspaceTools.appendFileToolName] = MacAgentWorkspaceAppendFileTool(rootURL: root)
             table[MacAgentWorkspaceTools.applyPatchToolName] = MacAgentWorkspaceApplyPatchTool(rootURL: root, artifactRoot: runOutputArtifactRoot)
             table[MacAgentWorkspaceTools.createDirectoryToolName] = MacAgentWorkspaceCreateDirectoryTool(rootURL: root)
             if let runOutputArtifactRoot {
@@ -3056,6 +3072,16 @@ public struct MacAgentWorkspaceToolExecutor: ToolExecutor {
                 outputDigest: ""
             )
         }
+        if let deviceAuthorization {
+            struct PathArgument: Decodable { let path: String }
+            let permitted = call.toolName == MacPublicWebFetch.name ||
+                (try? JSONDecoder().decode(PathArgument.self, from: call.argumentsJSON))
+                    .map { DeviceTaskProject.permitsFilePath($0.path) } == true
+            guard permitted, await deviceAuthorization() else {
+                return ToolResult(callID: call.id, status: .denied,
+                                  outputSummary: "Project permission is unavailable.", outputDigest: "")
+            }
+        }
         if context.callOrigin?.kind == .delegatedChild || context.childExecution != nil {
             do {
                 guard tool.executionDescriptor.executionBoundary != .mainRunOnly else { throw CancellationError() }
@@ -3079,6 +3105,13 @@ public struct MacAgentWorkspaceToolExecutor: ToolExecutor {
                                               tool: call.toolName, callID: call.id, context: context)
             let output = try await MacTaskWriteHistory.$current.withValue(history) {
                 try await tool.run(argumentsJSON: call.argumentsJSON, context: context)
+            }
+            // A read may have awaited extraction while access was revoked.
+            // Discard its output before returning it to the model.
+            if let deviceAuthorization, !(await deviceAuthorization()) {
+                return ToolResult(callID: call.id, status: .denied,
+                                  outputSummary: "Project access changed. Check the task on the Mac before retrying.",
+                                  outputDigest: "", outcomeUnknown: tool.executionDescriptor.isSideEffecting)
             }
             let status: ToolResult.Status = context.cancellation.isCancelled
                 ? .cancelled

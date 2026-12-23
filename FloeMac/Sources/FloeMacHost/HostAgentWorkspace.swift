@@ -3431,6 +3431,14 @@ final class HostAgentWorkspace: ObservableObject {
     /// launched: they reach the session request directly, so draining the
     /// queue for one task never touches (or leaks through) the visible
     /// task's staged composer strip.
+    private struct NetworkLaunch {
+        let task: UUID
+        let run: UUID
+        let files: Bool
+        let authorized: @MainActor @Sendable () async -> Bool
+        let didStart: @MainActor (Bool) -> Void
+    }
+
     private func beginSend(_ text: String, runtime: FloeMacSelfRuntime,
                             provider: FloeMacSelfProviderBinding,
                             workspaceID: UUID? = nil, mode: HostAgentMode = .chat, criterion: String = "",
@@ -3439,7 +3447,7 @@ final class HostAgentWorkspace: ObservableObject {
                             queued: PendingUserInput? = nil, queuedGoal: ConversationGoal? = nil,
                             automaticGoal: (predecessor: UUID, goal: ConversationGoal)? = nil,
                             queuedAttachments: [HostAgentAttachmentDraft] = [],
-                            scheduled: ScheduledRun? = nil,
+                            scheduled: ScheduledRun? = nil, network: NetworkLaunch? = nil,
                             onAdmitted: (() -> Void)? = nil,
                             onVoiceReply: ((String?) -> Void)? = nil) -> Bool {
         #if FLOE_UNIFIED_MAC
@@ -3448,17 +3456,18 @@ final class HostAgentWorkspace: ObservableObject {
         #else
         let auxRoutes = FloeMacSelfAuxiliaryRoutes()
         #endif
-        let currentID = scheduled == nil ? automaticGoal?.goal.conversationID ?? queued?.conversationID ?? selectedID : nil
+        let independent = scheduled != nil || network != nil
+        let currentID = !independent ? automaticGoal?.goal.conversationID ?? queued?.conversationID ?? selectedID : nil
         #if FLOE_UNIFIED_MAC
         // A draft keeps its persisted stable task UUID, so its personal
         // safe-files root is the same one the file panes showed before the
         // first send; a saved task (or queued input) always uses its own id.
-        let taskID = scheduled?.occurrence.id ?? currentID ?? draftTaskID
+        let taskID = network?.task ?? scheduled?.occurrence.id ?? currentID ?? draftTaskID
         #else
         let taskID = currentID ?? UUID()
         #endif
         let originSelection = historySelection
-        guard (queued != nil || automaticGoal != nil || scheduled != nil ? liveRuns[taskID] == nil : !isSending),
+        guard (queued != nil || automaticGoal != nil || independent ? liveRuns[taskID] == nil : !isSending),
               !isTerminating, !changingTasks.contains(taskID) else { return false }
         let attachmentDraftID = attachmentDraftKey(for: currentID)
         let currentGoal = automaticGoal?.goal ?? queuedGoal ?? (mode == .goal && criterion.isEmpty && goal?.conversationID == currentID
@@ -3473,7 +3482,7 @@ final class HostAgentWorkspace: ObservableObject {
         let selectedProject = workspaces.first { $0.id == workspaceID && $0.kind == .project }
         #if FLOE_UNIFIED_MAC
         let scheduledPolicy = scheduled?.schedule.permissionJSON.flatMap { try? JSONDecoder().decode(DraftTaskPolicy.self, from: Data($0.utf8)) }
-        let initialPolicy = scheduled == nil ? DraftTaskPolicy(approvalMode: draftApprovalMode ?? defaultApprovalMode)
+        let initialPolicy = network != nil ? DraftTaskPolicy(approvalMode: .ask) : scheduled == nil ? DraftTaskPolicy(approvalMode: draftApprovalMode ?? defaultApprovalMode)
             : scheduledPolicy ?? DraftTaskPolicy()
         guard !savingApprovalMode, !savingChatReasoning else { return false }
         let draftReasoning: ChatReasoningPreference? = currentID == nil && scheduled == nil && mode == .chat ? chatReasoning : nil
@@ -3495,19 +3504,19 @@ final class HostAgentWorkspace: ObservableObject {
         // card, even before its handle lands; any durable restored card for an
         // earlier run steps aside.
         restoredQuestions.removeValue(forKey: taskID)
-        if selectedID == currentID, scheduled == nil {
+        if selectedID == currentID, !independent {
             notice = nil
             rejectedPrompt = nil
             #if FLOE_UNIFIED_MAC
             showsModelSettingsForFailure = false
             #endif
         }
-        let drafts = onVoiceReply != nil || continuingFromHistory || resumingGoal || acceptedPlan != nil || automaticGoal != nil || scheduled != nil ? []
+        let drafts = onVoiceReply != nil || continuingFromHistory || resumingGoal || acceptedPlan != nil || automaticGoal != nil || independent ? []
             : (queued != nil ? queuedAttachments : stagedAttachments)
         // Bind delegation to the same durable run as plan execution, queued
         // input, or a manually started round.
         let delegationRunID: UUID? = mode == .agent || mode == .goal
-            ? (checkpointRunID ?? acceptedPlan?.executionRunID ?? queued?.id ?? scheduled?.occurrence.id ?? UUID()) : nil
+            ? (checkpointRunID ?? acceptedPlan?.executionRunID ?? queued?.id ?? scheduled?.occurrence.id ?? network?.run ?? UUID()) : nil
         #if FLOE_UNIFIED_MAC
         let readOnly = mode == .plan || !allowsWorkspaceWrites
         let finalReview = mode != .chat && mode != .plan && verifyAgentAnswers
@@ -3516,6 +3525,7 @@ final class HostAgentWorkspace: ObservableObject {
         #endif
         Task {
             var admitted = false
+            defer { if !admitted { network?.didStart(false) } }
             var finishedNormally = false
             var voiceAnswer: String?
             #if FLOE_UNIFIED_MAC
@@ -3609,12 +3619,12 @@ final class HostAgentWorkspace: ObservableObject {
                 } else {
                     toolWorkspace = nil
                 }
-                let delegationRegistry = delegationRunID == nil ? nil : childSubagents.childRegistry
+                let delegationRegistry = delegationRunID == nil || network != nil ? nil : childSubagents.childRegistry
                 var skillScope = MacWorkbenchSkillScope.none
                 if let toolWorkspace, mode != .chat || provider.model.capabilities.contains(.tools) {
                     let grants = try await runtime.approvalGrantStore()
-                    let conversations = mode == .chat ? nil : try await runtime.conversationToolCapability()
-                    let mediaEnabled = !readOnly && (mode == .agent || mode == .goal)
+                    let conversations = network != nil || mode == .chat ? nil : try await runtime.conversationToolCapability()
+                    let mediaEnabled = network == nil && !readOnly && (mode == .agent || mode == .goal)
                     let images = mediaEnabled ? taskImages?.taskTools(conversationID: taskID, autonomous: auxiliaryPreferences.autonomousImageRouting == true) : nil
                     var videoTools: [AnyAgentTool] = []
                     if mediaEnabled, let taskVideos {
@@ -3627,10 +3637,10 @@ final class HostAgentWorkspace: ObservableObject {
                     var extensionTools: [AnyAgentTool] = []
                     var connectorBindings: [String: MacWorkbenchConnectorToolBinding] = [:]
                     var connectorOrigins: [String: MacWorkbenchConnectorToolOrigin] = [:]
-                    if mode != .chat, let workbenchSkills {
+                    if network == nil, mode != .chat, let workbenchSkills {
                         extensionTools = Self.skillTools(for: workbenchSkills, allowsNetwork: taskPolicy.networkAllowed != false)
                     }
-                    if !readOnly, mode != .chat, let connectors = workbenchConnectors {
+                    if network == nil, !readOnly, mode != .chat, let connectors = workbenchConnectors {
                         let published = connectors.publishedTools
                         connectorOrigins = connectors.toolOrigins
                         for tool in published {
@@ -3641,18 +3651,19 @@ final class HostAgentWorkspace: ObservableObject {
                         }
                         extensionTools.append(contentsOf: published)
                     }
-                    let memory = try await runtime.memoryLibrary()
+                    let memory = network == nil ? try await runtime.memoryLibrary() : nil
                     let binding = try MacAgentWorkspaceTools.binding(workspace: toolWorkspace,
                         privateTaskRootBase: personalTaskLeaseBase, runOutputArtifactRoot: runOutputArtifactRoot, readOnly: readOnly,
-                        chatOnly: mode == .chat, taskPolicy: taskPolicy, delegationRegistry: delegationRegistry,
+                        chatOnly: mode == .chat, deviceFiles: network?.files, deviceAuthorization: network?.authorized,
+                        taskPolicy: taskPolicy, delegationRegistry: delegationRegistry,
                         search: webSearch.access, conversations: conversations,
                         imageInspectionAvailable: provider.model.capabilities.contains(.vision) || auxRoutes.vision != nil,
                         imageTools: images, videoTools: videoTools,
-                        browserTools: { root in self.makeTaskBrowserTools?(taskID, root) ?? [] },
+                        browserTools: { root in network == nil ? self.makeTaskBrowserTools?(taskID, root) ?? [] : [] },
                         computerUseBackend: computerUseBackend,
                         extensionTools: extensionTools,
-                        memoryTools: memory.tools(conversationID: taskID,
-                            workspaceID: toolWorkspace.kind == .project ? toolWorkspace.id : nil, allowWrites: !readOnly),
+                        memoryTools: memory?.tools(conversationID: taskID,
+                            workspaceID: toolWorkspace.kind == .project ? toolWorkspace.id : nil, allowWrites: !readOnly) ?? [],
                         observeShellOutput: { [weak self] update in await self?.receiveShellOutput(update) }
                     ) { root, identities in
                         let context = MacProjectApprovalContext(grants: grants, workspaceID: toolWorkspace.id,
@@ -3661,6 +3672,7 @@ final class HostAgentWorkspace: ObservableObject {
                             networkStatus: self.networkStatus, connectorBindings: connectorBindings)
                         self.liveRuns[taskID]?.approvalContext = context
                         self.liveRuns[taskID]?.approvalMode = approvalMode
+                        if network != nil { return HumanApprovalPolicy() }
                         return context.policy(approvalMode, reviewer: self.reviewer)
                     }
                     tools = binding.allowedToolNames.isEmpty ? nil : binding
@@ -3688,7 +3700,7 @@ final class HostAgentWorkspace: ObservableObject {
                 } else {
                     tools = nil
                 }
-                if let delegationRunID, let tools {
+                if network == nil, let delegationRunID, let tools {
                     // Bind the child runner before the session can dispatch so
                     // the first provider turn already sees its delegation
                     // handlers; released in the defer below. The child
@@ -3704,7 +3716,7 @@ final class HostAgentWorkspace: ObservableObject {
                     )
                 }
                 let runContext = FloeMacSelfRunContext(
-                    workspaceName: toolWorkspace?.name,
+                    deviceProjectTask: network != nil, workspaceName: toolWorkspace?.name,
                     activeSkillIDs: Set(skillScope.skillIDs.sorted().filter { $0.utf8.count <= 128 }.prefix(64)),
                     skillInstructions: skillScope.instructions.map { String(decoding: $0.utf8.prefix(8192), as: UTF8.self) }
                 )
@@ -3764,6 +3776,7 @@ final class HostAgentWorkspace: ObservableObject {
                     #endif
                     return
                 }
+                if let network, !(await network.authorized()) { return }
                 let handle: FloeMacSelfSessionHandle
                 if resumingGoal {
                     handle = try await runtime.resumeGoalSession(request, provider: provider, tools: tools,
@@ -3775,7 +3788,7 @@ final class HostAgentWorkspace: ObservableObject {
                 }
                 admitted = true
                 let events = handle.events()
-                var hasOriginSelection: Bool { scheduled == nil && selectedID == currentID && historySelection == originSelection }
+                var hasOriginSelection: Bool { !independent && selectedID == currentID && historySelection == originSelection }
                 #if FLOE_UNIFIED_MAC
                 if let scheduled {
                     await taskSchedules.bindLaunched(occurrence: scheduled.occurrence, runID: handle.identity.runID,
@@ -3803,6 +3816,7 @@ final class HostAgentWorkspace: ObservableObject {
                 }
                 onAdmitted?()
                 liveRuns[taskID]?.handle = handle
+                network?.didStart(true)
                 if acceptsQuestions { await refreshQuestionCard(for: taskID) }
                 if liveRuns[taskID]?.stopping == true { cancelRun(handle, taskID: taskID) }
                 let admittedOwner: WorkspaceRecord?
@@ -4015,7 +4029,7 @@ final class HostAgentWorkspace: ObservableObject {
                 #if FLOE_MAC_HOST_SMOKE
                 if vault == nil { smokeRunDiagnostics.append("\(mode.rawValue): \(error)") }
                 #endif
-                guard admitted ? selectedID == taskID : (scheduled == nil && selectedID == currentID && historySelection == originSelection) else {
+                guard admitted ? selectedID == taskID : (!independent && selectedID == currentID && historySelection == originSelection) else {
                     return
                 }
                 if !admitted, queued == nil, acceptedPlan == nil, !resumingGoal, !continuingFromHistory { rejectedPrompt = text }
@@ -7274,6 +7288,138 @@ extension HostAgentWorkspace: MacTruncatedAnswerHosting {
                          workspaceID: selectedConversationWorkspace?.id, mode: mode,
                          continuingFromHistory: true, checkpointRunID: run.id, resumeModelID: explicitModelID,
                          continuingAnswer: true)
+    }
+}
+#endif
+
+#if FLOE_UNIFIED_MAC
+extension HostAgentWorkspace {
+    /// Capture persistent directory identity as well as the bookmark's target.
+    /// Project labels and paths supplied by a phone are never used for routing.
+    private func networkProjects() async -> [DeviceLocalProject] {
+        let records = workspaces.filter { $0.kind == .project }
+        let candidates = await Task.detached(priority: .utility) {
+            records.compactMap { record -> DeviceLocalProject? in
+                var stale = false
+                guard let url = try? URL(resolvingBookmarkData: record.rootBookmark,
+                    options: [.withSecurityScope, .withoutUI, .withoutMounting], relativeTo: nil, bookmarkDataIsStale: &stale),
+                    !stale else { return nil }
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                let root = url.resolvingSymlinksInPath()
+                guard let identity = DesignFreezeRegistry.fileIdentity(of: root) else { return nil }
+                let scope = FloeDigest.sha256Hex(Data("\(record.id)\0\(root.path)\0\(identity.device):\(identity.inode)".utf8))
+                return .init(id: record.id, name: String(record.name.prefix(128)), scope: scope)
+            }
+        }.value
+        return candidates.filter { candidate in
+            workspaces.contains { current in
+                current.id == candidate.id && current.kind == .project &&
+                    records.first(where: { $0.id == current.id })?.rootBookmark == current.rootBookmark
+            }
+        }
+    }
+
+    func attachNetworkTasks(_ sync: DeviceHistorySyncCenter, directory: URL) {
+        let host = DeviceTaskHost(directory: directory, projects: { [weak sync] peer in
+            guard let sync else { throw DeviceHistorySyncError.notShared }
+            return try await sync.grantedProjects(for: peer)
+        }, mutate: { [weak self] peer, request in
+            guard let self else { throw DeviceHistorySyncError.unavailable }
+            return try await self.networkMutation(peer, request)
+        }, snapshot: { [weak self] peer, request in
+            guard let self else { throw DeviceHistorySyncError.unavailable }
+            return try await self.networkSnapshot(peer, request)
+        }, result: { [weak self] peer, request in
+            guard let self else { throw DeviceHistorySyncError.unavailable }
+            return try await self.networkResult(peer, request)
+        })
+        sync.installTaskHost(host) { [weak self] in await self?.networkProjects() ?? [] }
+    }
+
+    private func networkOwner(_ peer: String, _ request: DeviceTaskRequest) async throws -> ConversationRecord {
+        guard let runtime, let id = request.conversationID ?? request.command?.conversationID,
+              let owner = try await runtime.workspaceForConversation(id), owner.id == request.projectID, owner.kind == .project,
+              let sync = deviceHistorySync, let project = try await sync.grantedProjects(for: peer).first(where: {
+                  $0.projectID == owner.id && $0.grantID == request.grantID
+              }), request.path == nil || project.files,
+              workspaces.contains(where: { $0.id == owner.id && $0.rootBookmark == owner.rootBookmark }),
+              let task = conversations.first(where: { $0.id == id && $0.isVisibleInOrdinaryList }) else {
+            throw DeviceHistorySyncError.notShared
+        }
+        return task
+    }
+
+    private func networkMutation(_ peer: String, _ request: DeviceTaskRequest) async throws -> DeviceTaskReceipt {
+        guard let operation = request.operationID, let project = request.projectID,
+              let runtime, !isTerminating, isReady else { throw DeviceHistorySyncError.unavailable }
+        if let command = request.command {
+            let task = try await networkOwner(peer, request)
+            if case .resolveApproval(_, _, _, _, let decision) = command,
+               decision.rememberFileScope != nil || decision.rememberToolScope != nil {
+                throw DeviceHistorySyncError.notShared
+            }
+            let response = try await runRemoteControl(command)
+            return .init(operationID: operation, state: .accepted, conversationID: task.id,
+                         runID: command.runID, response: response)
+        }
+        guard let text = request.text, let model = selectedPrimaryModelID,
+              let provider = taskModelChoices.first(where: { $0.model.id == model && $0.profile.isEnabled &&
+                  $0.model.isEnabled && $0.model.capabilities.contains(.tools) }),
+              let record = workspaces.first(where: { $0.id == project && $0.kind == .project })
+        else { return .init(operationID: operation, state: .rejected) }
+        guard let grant = try await deviceHistorySync?.grantedProjects(for: peer).first(where: {
+            $0.projectID == project && $0.grantID == request.grantID
+        }) else { throw DeviceHistorySyncError.notShared }
+        let id = UUID(), run = UUID()
+        let accepted = await withCheckedContinuation { continuation in
+            let launch = NetworkLaunch(task: id, run: run, files: grant.files, authorized: { [weak self] in
+                guard let self, let sync = self.deviceHistorySync,
+                      let grants = try? await sync.grantedProjects(for: peer),
+                      grants.contains(where: { $0.projectID == project && $0.grantID == request.grantID }),
+                      !self.isTerminating else { return false }
+                return self.workspaces.contains { $0.id == project && $0.rootBookmark == record.rootBookmark }
+            }, didStart: { continuation.resume(returning: $0) })
+            if !beginSend(text, runtime: runtime, provider: provider.binding(), workspaceID: project,
+                          mode: .agent, network: launch) { continuation.resume(returning: false) }
+        }
+        guard accepted else { return .init(operationID: operation, state: .rejected) }
+        if !conversations.contains(where: { $0.id == id }) { try? await reloadConversations(using: runtime) }
+        return .init(operationID: operation, state: .accepted, conversationID: id, runID: run)
+    }
+
+    private func networkSnapshot(_ peer: String, _ request: DeviceTaskRequest) async throws -> DeviceRemoteTaskDetail {
+        let task = try await networkOwner(peer, request)
+        if liveRuns[task.id] == nil, remoteTerminals[task.id] == nil, let runtime,
+           let record = try await runtime.recentRuns(conversationID: task.id, limit: 1).first,
+           let end = record.endedAt {
+            let terminal = try await runtime.deviceTerminal(conversationID: task.id, runID: record.id)
+            if terminal.confirmed && liveRuns[task.id] == nil {
+                remoteTerminals[task.id] = .init(receipt: terminal, startedAt: record.startedAt, finishedAt: end)
+            }
+        }
+        guard case .taskDetail(var detail) = try await remoteDetail(task) else { throw DeviceHistorySyncError.unavailable }
+        detail.pendingApproval?.rememberFileScopes = []
+        detail.pendingApproval?.rememberToolScopes = []
+        _ = try await networkOwner(peer, request)
+        return detail
+    }
+
+    private func networkResult(_ peer: String, _ request: DeviceTaskRequest) async throws -> Data {
+        let owner = try await networkOwner(peer, request)
+        guard let run = request.runID, let runtime else { throw DeviceHistorySyncError.notShared }
+        let receipt = try await runtime.deviceTerminal(conversationID: owner.id, runID: run)
+        guard receipt.confirmed, receipt.outcome == .completed else { throw DeviceHistorySyncError.unavailable }
+        let data: Data
+        if let path = request.path {
+            let root = try await acquireDeviceWorkspaceRoot(owner.id, receiving: false, terminalsAreBusy: { _ in false })
+            data = try await root.taskFile(path)
+        } else {
+            guard let result = try await runtime.voiceFinalAnswer(receipt) else { throw DeviceHistorySyncError.unavailable }
+            data = Data(SecretRedactor.redact(result).utf8)
+        }
+        _ = try await networkOwner(peer, request)
+        return data
     }
 }
 #endif

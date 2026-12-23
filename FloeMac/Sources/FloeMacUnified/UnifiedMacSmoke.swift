@@ -118,7 +118,171 @@ final class UnifiedMacSmoke {
         return paths
     }
 
+    private func networkSmoke(_ model: BridgeAppModel, endpoint: URL) async {
+        guard let agent = await readyFixtureWorkbench(model), let sync = agent.deviceHistorySync,
+              !sync.enabled, sync.peers.isEmpty, endpoint.host == "127.0.0.1",
+              agent.addProvider(name: "Loopback", endpoint: endpoint.absoluteString,
+                    protocolKind: .openAIChatCompletions, modelID: "v2-fixture", key: "",
+                    supportsTools: true, allowsPlainHTTP: true) else { finish(["setup": false]); return }
+        var checks = [String: Bool]()
+        var remote: DeviceHistorySyncCenter?
+        var phase = "setup"
+        do {
+            let folder = root.appendingPathComponent("DeviceProject")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            let test = folder.appendingPathComponent("readme.txt")
+            try Data("synthetic".utf8).write(to: test)
+            try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("link.txt"), withDestinationURL: test)
+            guard let workspace = await agent.addWorkspace(name: "Fixture", rootURL: folder, selectForNewTask: false) else {
+                throw DeviceHistorySyncError.unavailable
+            }
+            let selection = agent.selectedID
+            let database = try DatabaseManager.inMemory()
+            try await database.migrate()
+            let peer = deviceHistoryFixturePeer(store: SQLiteConversationStore(database: database))
+            remote = peer
+            let (mac, other) = try await pairDeviceHistoryFixtures(sync, peer)
+            checks["settings"] = await exerciseSettingsPage(.deviceSync, model: model)
+            phase = "permissions"
+            var roles = DeviceNetworkRoles()
+            roles.executor = true
+            await sync.setNetworkRoles(roles)
+            func send(_ r: DeviceTaskRequest) async throws -> DeviceTaskReply {
+                try await peer.deviceTask(r, from: mac.id)
+            }
+            func blocked(_ r: DeviceTaskRequest) async -> Bool {
+                do { _ = try await send(r); return false }
+                catch DeviceHistorySyncError.notShared { return true }
+                catch { return false }
+            }
+            checks["defaultDenied"] = await blocked(.directory)
+            guard let local = await sync.localProjects().first(where: { $0.id == workspace.id }) else {
+                throw DeviceHistorySyncError.unavailable
+            }
+            for files in [false, true] {
+                phase = files ? "files" : "text"
+                let label = phase
+                await sync.setTaskAccess(local, for: other.id, enabled: true, files: files)
+                guard let project = try await send(.directory).projects?.first, project.files == files else {
+                    throw DeviceHistorySyncError.notShared
+                }
+                let id = UUID()
+                let create = DeviceTaskRequest.create(project: project, operationID: id, text: files ? "QA-WRITE" : "QA-ASK")
+                let accepted = try await send(create).receipt
+                guard accepted?.state == .accepted, let task = accepted?.conversationID, let run = accepted?.runID else {
+                    throw DeviceHistorySyncError.unavailable
+                }
+                checks[label + "Receipt"] = try await send(.receipt(project: project, operationID: id)).receipt?.runID == run
+                checks[label + "Duplicate"] = try await send(create).receipt?.conversationID == task
+                checks[label + "NoGlobal"] = (try? await peer.remoteTaskDetail(task, from: mac.id)) == nil
+                var cursor: String?
+                var responded = false
+                for _ in 0..<180 {
+                    try await Task.sleep(for: .milliseconds(120))
+                    let progress = try await send(.progress(project: project, conversationID: task, after: cursor))
+                    cursor = progress.nextCursor
+                    guard let state = progress.detail else { continue }
+                    if let terminal = state.lastTerminal {
+                        checks[label + "Terminal"] = terminal.confirmed && terminal.outcome == .completed
+                        break
+                    }
+                    if !responded, let question = state.pendingQuestion, let item = question.currentQuestion {
+                        let answer = DeviceRemoteControlRequest.answerQuestion(operationID: UUID(), target: question.target(for: item),
+                                                                                answer: .init(selectedOptionIDs: ["report"]))
+                        let reply = try await send(.control(project: project, command: answer))
+                        checks["answer"] = reply.receipt?.state == .accepted
+                        responded = true
+                    } else if !responded, let card = state.pendingApproval, files {
+                        guard card.toolName == "workspace.createFile" else { throw DeviceHistorySyncError.invalidResponse }
+                        checks["noPersistentGrants"] = card.rememberToolScopes.isEmpty && card.rememberFileScopes.isEmpty
+                        let remember = DeviceRemoteControlRequest.resolveApproval(operationID: UUID(), conversationID: task,
+                            runID: run, callID: card.callID, decision: .allow(rememberTool: .project))
+                        checks["rememberDenied"] = await blocked(.control(project: project, command: remember))
+                        let allow = DeviceRemoteControlRequest.resolveApproval(operationID: UUID(), conversationID: task, runID: run,
+                                                                              callID: card.callID, decision: .allow())
+                        let reply = try await send(.control(project: project, command: allow))
+                        checks["approval"] = reply.receipt?.state == .accepted
+                        responded = true
+                    }
+                }
+                phase = label + "Result"
+                let reply = try await send(.result(project: project, conversationID: task, runID: run))
+                checks[label + "Result"] = reply.bytes == Data("Synthetic complete.".utf8)
+                let file = DeviceTaskRequest.result(project: project, conversationID: task, runID: run, path: "readme.txt")
+                if files {
+                    checks["file"] = try await send(file).bytes == Data("synthetic".utf8)
+                    checks["created"] = (try? String(contentsOf: folder.appendingPathComponent("answer.txt"), encoding: .utf8)) == "allowed"
+                    let link = DeviceTaskRequest.result(project: project, conversationID: task, runID: run, path: "link.txt")
+                    checks["linkDenied"] = (try? await send(link)) == nil
+                } else {
+                    checks["readDenied"] = await blocked(file)
+                    checks["noWrite"] = !FileManager.default.fileExists(atPath: folder.appendingPathComponent("answer.txt").path)
+                }
+                checks[label + "Unselected"] = agent.selectedID == selection
+                if files {
+                    phase = "localContinuation"
+                    await agent.select(task)
+                    guard agent.send("QA-LOCAL-CONTINUATION") else { throw DeviceHistorySyncError.unavailable }
+                    let limit = ContinuousClock.now + .seconds(12)
+                    while agent.isSending && ContinuousClock.now < limit { try await Task.sleep(for: .milliseconds(50)) }
+                    checks["localContinued"] = !agent.isSending && agent.messages.contains {
+                        $0.role == "assistant" && $0.content.contains("Local continuation only.")
+                    }
+                    checks["localRunPrivate"] = await blocked(.progress(project: project, conversationID: task, after: cursor))
+                    await agent.select(selection)
+                }
+                await sync.setTaskAccess(local, for: other.id, enabled: false)
+                checks[label + "Revoked"] = await blocked(.receipt(project: project, operationID: id))
+            }
+            phase = "revokeDuringApproval"
+            await sync.setTaskAccess(local, for: other.id, enabled: true, files: true)
+            guard let authorized = try await send(.directory).projects?.first else { throw DeviceHistorySyncError.unavailable }
+            let operation = UUID()
+            let create = DeviceTaskRequest.create(project: authorized, operationID: operation, text: "QA-WRITE-REVOKE")
+            guard let accepted = try await send(create).receipt, let task = accepted.conversationID,
+                  let run = accepted.runID else { throw DeviceHistorySyncError.unavailable }
+            var approval: DeviceRemoteApproval?
+            for _ in 0..<100 {
+                let reply = try await send(.progress(project: authorized, conversationID: task))
+                if let card = reply.detail?.pendingApproval { approval = card; break }
+                try await Task.sleep(for: .milliseconds(120))
+            }
+            guard let approval, approval.toolName == "workspace.createFile" else { throw DeviceHistorySyncError.unavailable }
+            let command = DeviceRemoteControlRequest.resolveApproval(operationID: UUID(), conversationID: task,
+                runID: run, callID: approval.callID, decision: .allow())
+            await sync.setTaskAccess(local, for: other.id, enabled: false)
+            checks["activeRevoked"] = await blocked(.control(project: authorized, command: command))
+            await sync.setTaskAccess(local, for: other.id, enabled: true, files: true)
+            guard let rotated = try await send(.directory).projects?.first else { throw DeviceHistorySyncError.unavailable }
+            checks["grantRotated"] = rotated.grantID != authorized.grantID
+            checks["staleControlDenied"] = await blocked(.control(project: rotated, command: command))
+            checks["staleReceiptDenied"] = await blocked(.receipt(project: rotated, operationID: operation))
+            // Even the Mac's local one-shot approval cannot revive a revoked tool binding.
+            await agent.select(task)
+            guard let card = agent.pendingApproval, card.runID == run else { throw DeviceHistorySyncError.unavailable }
+            await agent.resolveApproval(card, allow: true)
+            let limit = ContinuousClock.now + .seconds(12)
+            while agent.isSending && ContinuousClock.now < limit { try await Task.sleep(for: .milliseconds(50)) }
+            checks["revokedNotWritten"] = !agent.isSending && !FileManager.default.fileExists(atPath: folder.appendingPathComponent("revoked.txt").path)
+            phase = "replaceRoot"
+            try FileManager.default.moveItem(at: folder, to: root.appendingPathComponent("OriginalDeviceProject"))
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            checks["replacementDenied"] = await blocked(.directory)
+            checks["replacementReceiptDenied"] = await blocked(.receipt(project: rotated, operationID: operation))
+        } catch {
+            checks[phase] = false
+            if let reason = error as? DeviceHistorySyncError { checks[reason.rawValue] = false }
+        }
+        await remote?.pause()
+        await sync.pause()
+        finish(checks)
+    }
+
     func exercise(model: BridgeAppModel) async {
+        if CommandLine.arguments.contains("--network-v2-only"), let endpoint = projectTaskFixtureEndpoint {
+            await networkSmoke(model, endpoint: endpoint)
+            return
+        }
         if CommandLine.arguments.contains("--android-quote-lab-only") {
             guard let endpoint = projectTaskFixtureEndpoint else { finish(["ready": false]); return }
             await runQuoteLab(model, endpoint: endpoint)

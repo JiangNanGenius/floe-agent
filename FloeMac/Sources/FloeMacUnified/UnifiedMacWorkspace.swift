@@ -250,6 +250,7 @@ final class UnifiedMacWorkspace: NSObject, NSWindowDelegate, ObservableObject {
                         await workspace?.refreshReceivedDeviceHistory(id)
                     }
                 )
+                workspace.attachNetworkTasks(sync, directory: directory.appendingPathComponent("DeviceSync/TaskReceipts"))
                 workspace.taskSchedules.installPairedDrafts(sync, testSupport: testSupport)
                 workspace.deviceHistorySync = sync
             }

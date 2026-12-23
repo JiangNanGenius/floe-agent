@@ -887,14 +887,14 @@ public actor FloeMacSelfRuntime {
             let isCleanupConversation = cleanupProfile != nil
             let memoryPolicy: ConversationMemoryPolicy?
             let memoryPaused: Bool
-            if isOrdinaryConversation, !isCleanupConversation {
+            if isOrdinaryConversation, !isCleanupConversation, !request.context.deviceProjectTask {
                 let policy = ConversationMemoryPolicy(database: database)
                 memoryPolicy = try await policy.prepare(runID: runID, conversationID: resolvedConversationID)
                     ? policy : nil
                 memoryPaused = try await policy.isPaused(conversationID: resolvedConversationID)
             } else {
                 memoryPolicy = nil
-                memoryPaused = false
+                memoryPaused = request.context.deviceProjectTask
             }
             var memoryUnavailableTools: Set<String> = []
             if memoryPolicy != nil {
@@ -1160,7 +1160,7 @@ public actor FloeMacSelfRuntime {
                 runContext: runContext,
                 memoryPolicy: memoryPolicy,
                 memoryPaused: memoryPaused,
-                personalizationProvider: { try await personalization.liveSnapshot(workspaceID: personalizationWorkspaceID) }
+                personalizationProvider: request.context.deviceProjectTask ? nil : { @Sendable in try await personalization.liveSnapshot(workspaceID: personalizationWorkspaceID) }
             )
 
             // The durable prepared CAS happens before any process object can
@@ -3433,6 +3433,17 @@ public actor FloeMacSelfRuntime {
         let stores = try requireStores()
         return FloeMacMemoryLibrary(entries: stores.intelligence, runs: stores.runs, sources: sourceLibrary,
                                     documents: SQLitePersonalizationStore(database: database))
+    }
+
+    /// Reuse the strict terminal probe after relaunch. A last visible assistant
+    /// row alone is not sufficient evidence that a remote run completed.
+    public func deviceTerminal(conversationID: UUID, runID: UUID) async throws -> FloeMacSelfTerminalReceipt {
+        try ensureOpen()
+        try requireAuthority()
+        return try await database.reader { db in
+            try FloeMacSelfDurableRunProbe.evaluate(db: db, conversationID: conversationID,
+                                                    runID: runID, expectedUserMessageID: nil)
+        }
     }
 
     public func voiceFinalAnswer(_ receipt: FloeMacSelfTerminalReceipt) async throws -> String? {
