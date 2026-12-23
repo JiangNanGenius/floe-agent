@@ -20,7 +20,7 @@ internal sealed partial class Store
     {
         if (slot == ComposerDraft.Home) return true;
         using var cmd = Cmd("""
-            SELECT 1 FROM threads WHERE id=@p0 AND mode IN ('chat','agent','plan')
+            SELECT 1 FROM threads WHERE id=@p0 AND mode IN ('chat','agent','plan','goal')
               AND NOT EXISTS(SELECT 1 FROM web_runs WHERE owner=@p0)
               AND NOT EXISTS(SELECT 1 FROM device_owners WHERE owner=@p0)
               AND NOT EXISTS(SELECT 1 FROM device_origins WHERE owner=@p0)
@@ -49,7 +49,7 @@ internal sealed partial class Store
             try
             {
                 var draft = JsonSerializer.Deserialize<ComposerDraft>(DraftBytes(slot, (byte[])rows[1], false));
-                if (draft == null || draft.Slot != slot || draft.Mode is not ("agent" or "chat" or "plan") ||
+                if (draft == null || draft.Slot != slot || draft.Mode is not ("agent" or "chat" or "plan" or "goal") ||
                     draft.Text == null || draft.Files == null ||
                     draft.Files.Any(f => f == null || f.Project == null || !Path.IsPathFullyQualified(f.Path)))
                     throw new InvalidDataException();
@@ -136,7 +136,8 @@ internal sealed partial class Workbench
         {
             input.Text = saved.Text;
             attachments.AddRange(saved.Files);
-            mode = saved.Mode;
+            // Removing a goal may have committed just before the draft slot was refreshed.
+            mode = selected?.Mode == "goal" ? "goal" : selected != null && saved.Mode == "goal" ? selected.Mode : saved.Mode;
         }
         else input.Text = "";
     }

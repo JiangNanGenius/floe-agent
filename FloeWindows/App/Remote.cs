@@ -26,7 +26,7 @@ internal sealed partial class Runtime
             runID = t.Run,
             phase = live ? (Stopping ? "cancelling" : "running") : "ended",
             stopping = live && Stopping,
-            hasPendingQuestion = live && Pending?.Question == true,
+            hasPendingQuestion = live && Pending is { Question: true, LocalOnly: false },
             hasPendingApproval = live && Pending is { Question: false, LocalOnly: false },
             updatedAt = Date(t.Updated)
         };
@@ -157,7 +157,7 @@ internal sealed partial class Runtime
         var thread = rows.Single(t => Same(t.Id, (string?)target["conversationID"]));
         if (op == "taskDetail") return Reply("taskDetail", Detail(thread));
         var operationID = Guid.Parse((string)req["operationID"]!).ToString();
-        bool valid = Active?.Id == thread.Id && Same(Active.Run, (string?)target["runID"]) && !Stopping
+        bool valid = Active?.Mode != "goal" && Active?.Id == thread.Id && Same(Active.Run, (string?)target["runID"]) && !Stopping
             && (grant != null || Db.Admit(peer, operationID));
         if (valid && thread.Run != null && Db.WebConversation(thread.Id, thread.Run) != null)
             valid = false;

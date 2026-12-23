@@ -82,7 +82,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
     {
         token.ThrowIfCancellationRequested();
         if (Pending != null) throw new InvalidOperationException("A request is pending.");
-        Pending = new(Guid.NewGuid().ToString(), title, text, question, Store.Now, file, card, localOnly);
+        Pending = new(Guid.NewGuid().ToString(), title, text, question, Store.Now, file, card, localOnly || Active?.Mode == "goal");
         Changed?.Invoke();
         try { return await Pending.Answer.Task.WaitAsync(token); }
         finally { Pending = null; Changed?.Invoke(); }
@@ -155,7 +155,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
     }
 
     public async Task Run(Conversation thread, Message prompt, string? reservedRun = null, ProjectGrant? source = null, string? creation = null, string? webOperation = null, ComposerDraft? consumedDraft = null,
-        bool localPlan = false, PlanReview? confirmedPlan = null)
+        bool localPlan = false, PlanReview? confirmedPlan = null, GoalTurn? goal = null)
     {
         if (Active != null) throw new InvalidOperationException(T("已有任务在运行。", "A task is running."));
         var model = Settings.Current() ?? throw new InvalidOperationException(T("请先添加模型。", "Add a model first."));
@@ -166,7 +166,12 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
             ? Store.PlanStamp(thread.Root) : null;
         // The proposal stays model-authored. Only the desktop confirmation is a user instruction.
         if (confirmedPlan != null) history.Add(new("assistant", confirmedPlan.Body));
-        history.Add(prompt);
+        // Keep execution guidance out of the user's stored message.
+        history.Add(goal is { Verify: false } ? prompt with
+        {
+            Content = T("先检查现状，只处理未完成的部分，报告证据和阻碍。不要重复已完成的操作。\n\n",
+                "Inspect current progress first. Work only on unmet criteria. Report evidence and blockers. Do not repeat completed actions.\n\n") + prompt.Content
+        } : prompt);
         if (!model.Vision && history.Any(m => m.Images?.Length > 0)) throw new InvalidOperationException(T("请选择支持图片的模型。", "Choose a model with image support."));
         started = Store.Now;
         var current = thread with { Updated = started, Run = reservedRun ?? Guid.NewGuid().ToString(), Outcome = "running" };
@@ -174,33 +179,36 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
             throw new UnauthorizedAccessException();
         if (webOperation != null && (source != null || thread.Root != "" || thread.Mode != "chat"))
             throw new UnauthorizedAccessException();
-        Db.StartRun(current, prompt, source, creation, webOperation, consumedDraft, confirmedPlan);
+        Db.StartRun(current, prompt, source, creation, webOperation, consumedDraft, confirmedPlan, goal);
+        bool verifying = goal?.Verify == true;
+        var executionMode = goal == null ? thread.Mode : verifying ? "chat" : "agent";
         Active = current; Answer = "";
         cancel = new(); var token = cancel.Token;
         Changed?.Invoke();
         string outcome = "failed";
         try
         {
-            bool askFiles = source == null && webOperation == null && current.Mode == "agent" &&
+            bool askFiles = source == null && webOperation == null && executionMode == "agent" &&
                 Db.FileReviewChoice(current.Id, current.Root) == true;
             long projectStamp = askFiles ? ProjectGrant.RootStamp(current.Root) : 0;
             var searchUrl = Settings.SearchEndpoint;
             JsonArray tools = [];
-            if (model.Tools)
+            if (model.Tools && !verifying)
             {
                 tools.Add(QuestionSchema.DeepClone());
-                if (thread.Mode != "chat") foreach (var item in PlanningTools)
-                    if (thread.Mode == "plan" || (string?)item!["name"] != "plan.submit") tools.Add(item!.DeepClone());
+                if (executionMode != "chat") foreach (var item in PlanningTools)
+                    if (executionMode == "plan" || (string?)item!["name"] != "plan.submit") tools.Add(item!.DeepClone());
             }
             var state = Path.Combine(Db.DirectoryPath, "Tasks", thread.Id);
             Directory.CreateDirectory(state);
             if (model.Tools && webOperation == null)
             {
                 host = new ToolHost(thread.Root, state, Approve, Activity);
-                foreach (var item in host.Describe(thread.Mode))
+                foreach (var item in host.Describe(executionMode))
                 {
                     var descriptor = item!.DeepClone().AsObject();
                     var capability = (string)descriptor["name"]!;
+                    if (verifying && capability is not ("workspace.readFile" or "workspace.listDirectory")) continue;
                     if(source!=null && !RemoteTool(source,capability)) continue;
                     if (thread.Root.Length == 0 && capability is not ("web.search" or "web.fetch")) continue;
                     if (capability == "web.search")
@@ -214,11 +222,11 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                 }
             }
             var extra = new HashSet<string>();
-            if (source==null && model.Tools && thread.Mode == "agent")
+            if (source==null && model.Tools && executionMode == "agent")
             {
                 extensions = new ExtensionService(Path.Combine(Db.DirectoryPath, "Extensions"), Approve);
                 await extensions.ConfigureAsync(Settings.Extensions, token);
-                foreach (var item in extensions.Describe(thread.Mode))
+                foreach (var item in extensions.Describe(executionMode))
                 {
                     extra.Add(item!["name"]!.GetValue<string>()); tools.Add(item.DeepClone());
                 }
@@ -255,7 +263,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                     key = secret,
                     model = model.Model,
                     provider = model.Provider,
-                    mode = thread.Mode,
+                    mode = executionMode,
                     messages,
                     tools,
                     db = Path.Combine(state, "engine.sqlite"),
@@ -286,6 +294,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                             bool error = false; string result;
                             try
                             {
+                                if (goal != null && Store.PlanStamp(thread.Root) != goal.Stamp) throw new UnauthorizedAccessException();
                                 if (!allowed.Contains(name)) throw new UnauthorizedAccessException(name);
                                 if(source!=null)
                                 {
@@ -316,8 +325,8 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                                     : name == "user.ask" ?
                                     await AskQuestions(args, token) :
                                     name is "checklist.updatePlan" or "checklist.readPlan" or "plan.submit" ? Plan(thread.Id, name, args, planStamp) :
-                                    extra.Contains(name) ? await extensions!.ExecuteAsync(name, args, thread.Mode, token) :
-                                    await host!.ExecuteAsync(name, args, thread.Mode, token);
+                                    extra.Contains(name) ? await extensions!.ExecuteAsync(name, args, executionMode, token) :
+                                    await host!.ExecuteAsync(name, args, executionMode, token);
                             }
                             catch (Exception ex) when (ex is not OperationCanceledException)
                             {
@@ -365,16 +374,32 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
         finally
         {
             await EndDelegations(current);
-            if (Answer.Length > 0) Db.Append(thread.Id, new("assistant", Answer));
-            Db.Put(current with { Updated = Store.Now, Outcome = outcome });
-            try {
-                host?.Dispose();
-                if (extensions != null) await extensions.DisposeAsync();
-            } finally {
-                host=null;
-                extensions = null;
-                cancel.Dispose(); cancel = null; Active = null; Answer = "";
-                Changed?.Invoke(); Finished?.Invoke(outcome);
+            try
+            {
+                if (goal != null && token.IsCancellationRequested) outcome = "cancelled";
+                var finished = current with { Updated = Store.Now, Outcome = outcome };
+                if (goal != null) Db.FinishGoal(finished, Answer);
+                else
+                {
+                    if (Answer.Length > 0) Db.Append(thread.Id, new("assistant", Answer));
+                    Db.Put(finished);
+                }
+            }
+            catch { outcome = "failed"; throw; }
+            finally
+            {
+                try
+                {
+                    host?.Dispose();
+                    if (extensions != null) await extensions.DisposeAsync();
+                }
+                finally
+                {
+                    host = null;
+                    extensions = null;
+                    cancel.Dispose(); cancel = null; Active = null; Answer = "";
+                    Changed?.Invoke(); Finished?.Invoke(outcome);
+                }
             }
         }
     }

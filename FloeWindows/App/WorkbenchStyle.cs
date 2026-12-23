@@ -305,9 +305,12 @@ internal sealed partial class Workbench
         input.TextChanged += (sender, _) => { if (sender == input) UpdateRunAction(); };
         var composer = input;
         bool SameComposer() => input == composer && !TemporaryChatActive && !Exiting && !closing && !updating;
-        string ModeTitle(string id) => id switch { "agent" => T("智能体", "Agent"), "plan" => T("计划", "Plan"), _ => T("聊天", "Chat") };
+        string ModeTitle(string id) => id switch { "goal" => T("目标", "Goal"), "agent" => T("智能体", "Agent"), "plan" => T("计划", "Plan"), _ => T("聊天", "Chat") };
+        var optionsForTask = selected?.Mode == "goal" ? new[] { "goal" } :
+            selected == null ? new[] { "chat", "plan", "agent", "goal" } : new[] { "chat", "plan", "agent" };
         var modes = Menu(Chip("mode", ModeTitle(mode), () => Task.CompletedTask, 93),
-            new[] { "chat", "plan", "agent" }.Select(id => Item(ModeTitle(id), () => { if (!SameComposer()) return Task.CompletedTask; mode = id; LayoutApp(); FocusComposer(); return Task.CompletedTask; })).ToArray());
+            optionsForTask.Select(id => Item(ModeTitle(id), () => { if (!SameComposer()) return Task.CompletedTask; mode = id; LayoutApp(); FocusComposer(); return Task.CompletedTask; })).ToArray());
+        modes.IsEnabled = optionsForTask.Length > 1;
         AutomationProperties.SetAutomationId(modes, "composer.mode");
         var model = Chip("model", prefs.Current()?.Name ?? T("未配置模型", "Set up model"), () => Task.CompletedTask, 170);
         Menu(model, prefs.Models.Select(m => Item(RuntimeText(m.Name, 48), () =>

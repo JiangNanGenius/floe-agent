@@ -125,7 +125,7 @@ internal sealed partial class Workbench : Window
         };
         app.Finished += result =>
         {
-            if (prefs.Notifications && !closing)
+            if (prefs.Notifications && !closing && !runningGoal)
             {
                 var message = result switch
             {
@@ -281,6 +281,8 @@ internal sealed partial class Workbench : Window
         var bottom = new StackPanel { Spacing = 5 };
         planPanel = new Border { IsVisible = false };
         bottom.Children.Add(planPanel);
+        goalPanel = new Border { IsVisible = false };
+        bottom.Children.Add(goalPanel);
         status = Text("", 12); status.Foreground = Muted;
         files = new WrapPanel();
         input = new TextBox
@@ -448,6 +450,7 @@ internal sealed partial class Workbench : Window
         if (updating || closing || text == "" && attachments.Count == 0) return;
         var active = app.Active;
         if (active != null && (!ViewingRun || app.Pending != null || app.Stopping)) return;
+        if (active?.Mode == "goal" && db.GoalFor(active)?.State != "working") return;
         if (active != null && !QueueMode)
         {
             if (attachments.Count > 0)
@@ -480,6 +483,30 @@ internal sealed partial class Workbench : Window
         var originalMode=mode;
         var chosen=prefs.Current();
         var originalFiles=attachments.ToArray();
+        GoalTurn? turn = null;
+        if (mode == "goal")
+        {
+            if (active != null || TemporaryChatActive || OnPage) return;
+            if (owner != null)
+            {
+                if (db.GoalFor(owner) is not { State: "paused" or "blocked" or "review" } g ||
+                    Store.PlanStamp(project) != g.Stamp) return;
+                turn = new(g.Spec, g.Stamp, g);
+                text += "\n\n" + GoalInstruction(g.Spec, false);
+            }
+            else
+            {
+                var stamp = Store.PlanStamp(project);
+                if (stamp == null) { Notice(T("项目不可用。", "Project unavailable."), true); return; }
+                if (text.Length is 0 or > 4096)
+                { Notice(T("请填写目标，最多 4096 字。", "Enter a goal of up to 4,096 characters."), true); return; }
+                var spec = await GoalEditor(new(text, ""), true);
+                if (spec == null || TemporaryChatActive || OnPage || closing || Exiting || originalProject != project ||
+                    selected != null || input.Text != original || mode != originalMode || app.Active != null) return;
+                turn = new(spec, stamp.Value, null);
+                text = GoalInstruction(spec, false);
+            }
+        }
         var content = new StringBuilder(text); List<string> images = [];
         long total = 0;
         foreach (var path in originalFiles)
@@ -502,7 +529,7 @@ internal sealed partial class Workbench : Window
             }
         }
         if (owner!=selected || project!=originalProject || prefs.Current()!=chosen || original!=input.Text ||
-            !originalFiles.SequenceEqual(attachments) || Exiting || updating || app.Active != active || originalMode != mode) return;
+            !originalFiles.SequenceEqual(attachments) || TemporaryChatActive || OnPage || closing || Exiting || updating || app.Active != active || originalMode != mode) return;
         var message = new Message("user", content.ToString(), images.Count > 0 ? images.ToArray() : null,
             originalFiles.Length == 0 ? null : new AttachmentSummary(text, originalFiles.Select(f => Path.GetFileName(f)).ToArray()));
         if (active != null)
@@ -513,17 +540,17 @@ internal sealed partial class Workbench : Window
             input.Text = ""; attachments.Clear(); Refresh(); FocusComposer();
             return;
         }
-        await Launch(message);
+        await Launch(message, goal: turn);
     }
     async Task Retry()
     {
         if (TemporaryChatActive) return;
         if (app.Active != null || selected == null || updating || (origins.TryGetValue(selected.Id, out var origin) && origin.Run == selected.Run) || selected.Outcome == "interrupted") return;
-        if (db.ReviewFor(selected) != null) return;
+        if (mode == "goal" || selected.Mode == "goal" || db.ReviewFor(selected) != null) return;
         if (db.History(selected.Id, true).LastOrDefault(m => m.Role == "user") is { } message)
             await Launch(message, false);
     }
-    async Task Launch(Message message, bool consumeDraft = true)
+    async Task Launch(Message message, bool consumeDraft = true, GoalTurn? goal = null)
     {
         var before = selected;
         var oldDraft = DraftKey;
@@ -531,10 +558,11 @@ internal sealed partial class Workbench : Window
         CloseTextFlow();
         CloseTaskBrowser();
         selected = before == null
-            ? new Conversation(Store.Uuid(), RuntimeText(message.Content.Trim().Split('\n')[0], 56), project, mode, Store.Now)
+            ? new Conversation(Store.Uuid(), RuntimeText((goal?.Spec.Objective ?? message.Content).Trim().Split('\n')[0], 56), project, mode, Store.Now)
             : before with { Mode = mode };
         // StartRun atomically inserts the first message and conversation.
-        var run = RunLocal(selected, message, consumedDraft: consumed);
+        var run = goal == null ? RunLocal(selected, message, consumedDraft: consumed) :
+            RunGoal(selected, message, goal, consumed);
         if (run.IsFaulted)
         {
             selected = before;

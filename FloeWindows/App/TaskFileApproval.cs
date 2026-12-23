@@ -50,7 +50,7 @@ internal sealed partial class Workbench
     private void AddFilePolicy(StackPanel options)
     {
         filePolicy = null;
-        if (mode != "agent" || project.Length == 0 || TemporaryChatActive) return;
+        if (mode is not ("agent" or "goal") || project.Length == 0 || TemporaryChatActive) return;
         var owner = selected?.Id;
         var root = project;
         var editor = input;
@@ -70,7 +70,7 @@ internal sealed partial class Workbench
         AutomationProperties.SetAutomationId(choice, "composer.fileReview");
         Task Change(bool value)
         {
-            if (editor != input || owner != selected?.Id || root != project || mode != "agent" || OnPage ||
+            if (editor != input || owner != selected?.Id || root != project || mode is not ("agent" or "goal") || OnPage ||
                 TemporaryChatActive || Exiting || closing || updating || preparing || app.Active != null ||
                 choice != filePolicy) return Task.CompletedTask;
             try

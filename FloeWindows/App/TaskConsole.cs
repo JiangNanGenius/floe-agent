@@ -159,6 +159,7 @@ internal sealed partial class Workbench
             if (app.Pending is { } p) return p.Question ? T("待回答", "Needs an answer") : T("待审批", "Needs approval");
             return T("正在运行", "Running");
         }
+        if (t.Mode == "goal" && db.GoalFor(t) is { } goal) return GoalState(goal);
         return t.Outcome switch
         {
             "completed" => T("已完成", "Completed"),
@@ -172,7 +173,7 @@ internal sealed partial class Workbench
     private void UpdateTaskContext()
     {
         taskContext.IsVisible = false;
-        if (selected == null) return;
+        if (selected == null || selected.Mode == "goal" && db.GoalFor(selected)?.Closed == true) return;
         var origin = origins.GetValueOrDefault(selected.Id);
         if (origin == null && selected.Outcome != "interrupted")
         {
@@ -315,8 +316,12 @@ internal sealed partial class Workbench
         stopRun.IsEnabled = !app.Stopping;
         send.IsEnabled = !updating && (active != null && !mine ||
             prefs.Current() != null && (!string.IsNullOrWhiteSpace(input.Text) || attachments.Count > 0) && !app.Stopping);
+        if (selected?.Mode == "goal" && (active == null ?
+            db.GoalFor(selected)?.State is not ("paused" or "blocked" or "review") :
+            mine && db.GoalFor(active)?.State != "working"))
+            send.IsEnabled = false;
         send.Background = send.IsEnabled ? Blue : Brush.Parse("#677285");
-        retry.IsVisible = active == null && selected != null && !planPanel.IsVisible &&
+        retry.IsVisible = active == null && selected != null && !planPanel.IsVisible && selected.Mode != "goal" && mode != "goal" &&
             (!origins.TryGetValue(selected.Id, out var origin) || origin.Run != selected.Run) && selected.Outcome != "interrupted";
         RefreshQueue();
     }

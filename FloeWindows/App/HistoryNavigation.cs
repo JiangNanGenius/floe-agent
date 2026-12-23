@@ -130,8 +130,12 @@ internal sealed partial class Workbench
                 if ((Flag(t)=="archived") != (centerPage==CenterPage.Archived)) continue;
                 if (centerRoot!=null && !WorkspaceFolder.Paths.Equals(RootOf(t),centerRoot)) continue;
                 if (remoteOnly && !origins.ContainsKey(t.Id)) continue;
-                if (centerPage==CenterPage.Resume && t.Outcome is not ("failed" or "interrupted") &&
-                    origins.GetValueOrDefault(t.Id)?.Uncertain != true && db.Waiting(t.Id).Count == 0) continue;
+                if (centerPage == CenterPage.Resume)
+                {
+                    bool check = t.Mode == "goal" ? db.GoalFor(t)?.State is "paused" or "review" or "blocked" or "interrupted" :
+                        t.Outcome is "failed" or "interrupted";
+                    if (!check && origins.GetValueOrDefault(t.Id)?.Uncertain != true && db.Waiting(t.Id).Count == 0) continue;
+                }
                 displayedItems.Add(t);
                 centerRows.Children.Add(HistoryRow(t,Flag(t),center:true));
             }

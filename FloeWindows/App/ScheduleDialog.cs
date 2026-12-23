@@ -233,6 +233,7 @@ internal sealed partial class Workbench
             var original = row?.Plan;
             var root = owner?.Root ?? project;
             var taskMode = owner?.Mode ?? mode;
+            if (taskMode == "goal") { statusText.Text = T("请从普通任务设置定时。", "Schedule from a regular task."); return; }
             if (original != null && (root != original.Root || taskMode != original.Mode) ||
                 owner != null && owner.Id == selected?.Id && mode != taskMode)
             { statusText.Text = T("请先核对会话的项目与模式。", "Check the conversation folder and mode first."); return; }

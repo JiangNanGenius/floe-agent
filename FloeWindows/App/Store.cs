@@ -92,6 +92,7 @@ internal sealed partial class Store : IDisposable
         UPDATE threads SET outcome='interrupted' WHERE outcome='running';
         """);
         PreparePlanReviews();
+        PrepareGoals();
         InitializeDeviceHistory();
         InitializeFollowUps();
         InitializeProgress();

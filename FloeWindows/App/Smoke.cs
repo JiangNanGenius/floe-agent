@@ -29,6 +29,12 @@ internal sealed partial class Workbench
                 using var image = new Avalonia.Media.Imaging.RenderTargetBitmap(new PixelSize((int)window.Bounds.Width, (int)window.Bounds.Height));
                 image.Render(window); image.Save(Path.Combine(folder, name + ".png"));
             }
+            if (Environment.GetEnvironmentVariable("FLOE_TEST_GOAL_STAGE") is { } goalStage &&
+                int.TryParse(Environment.GetEnvironmentVariable("FLOE_TEST_GOAL_PORT"), out int goalPort) && goalPort is > 1023 and <= 65535)
+            {
+                await CheckGoals(goalStage, goalPort, Screenshot);
+                return;
+            }
             if (Environment.GetEnvironmentVariable("FLOE_TEST_PLAN_STAGE") is { } planStage &&
                 int.TryParse(Environment.GetEnvironmentVariable("FLOE_TEST_PLAN_PORT"), out int planPort) && planPort is > 1023 and <= 65535)
             {

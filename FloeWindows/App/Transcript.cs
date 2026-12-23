@@ -15,6 +15,7 @@ internal sealed partial class Workbench
     {
         transcript.Children.Clear();
         RefreshPlanPanel();
+        RefreshGoalPanel();
         if (selected == null) { live = Plain(""); return; }
         var messages = db.DisplayHistory(selected.Id);
         bool local = db.MaySaveDraft(selected.Id);
@@ -43,6 +44,8 @@ internal sealed partial class Workbench
                     "delegate.wait" => T("等待子任务", "Wait for subtask"),
                     "plan.submit" => app.ToolLabel(value),
                     "user.ask" => T("询问用户", "Question"),
+                    "goal.verify" => T("只读查证目标", "Check goal · Read only"),
+                    "workspace.readFile" => T("读取文件", "Read file"),
                     "workspace.createFile" => T("创建文件", "Create file"),
                     "workspace.writeFile" => T("替换文件内容", "Replace file contents"),
                     "workspace.applyPatch" => T("应用文件补丁", "Apply file patch"),
