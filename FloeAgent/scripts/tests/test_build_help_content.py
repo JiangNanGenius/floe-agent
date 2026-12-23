@@ -238,7 +238,9 @@ class GeneratorFixtureTests(unittest.TestCase):
         manifest = self.load_json("help/manifest.json")
         self.assertEqual(content["schemaVersion"], 1)
         self.assertEqual(content["id"], "floe.help.quickstart")
-        self.assertEqual(content["version"], "1.4.0")
+        self.assertEqual(content["version"], bhc.PACKAGE_VERSION)
+        contracts = ROOT / "FloeAgent/Sources/FloeCore/Help/HelpContracts.swift"
+        self.assertIn(f'let bundledVersion = "{bhc.PACKAGE_VERSION}"', contracts.read_text())
         self.assertEqual(content["kind"], "help")
         self.assertEqual(content["helpManifest"], "help/manifest.json")
         self.assertEqual(content["sourceRevision"], "")
@@ -257,6 +259,41 @@ class GeneratorFixtureTests(unittest.TestCase):
             self.assertEqual(resource["sha256"], hashlib.sha256(data).hexdigest())
             self.assertEqual(
                 resource["mimeType"], bhc.mime_for(resource["path"]), resource["path"])
+
+    def test_guided_workflows_are_reachable_offline_in_every_language(self):
+        for locale in bhc.LOCALES:
+            with self.subTest(locale=locale):
+                index = self.load_json(f"help/index/{locale}.json")
+                links = {(entry["articleID"], entry["sectionID"])
+                         for group in index["categories"] for entry in group["entries"]}
+                articles = {article["id"]: {s["id"]: s for s in article["sections"]}
+                            for article in index["articles"]}
+                for article, section, term in (
+                    ("user-manual", "section-1-2", ""),
+                    ("user-manual", "section-2-5", ""),
+                    ("user-manual", "section-6-1", "Notes.md"),
+                    ("user-manual", "section-12-1", ""),
+                    ("user-manual", "section-17", "Skill Hub"),
+                    ("workspaces", "section-5", "Moonraker"),
+                    ("workspaces", "section-6-2", "USB"),
+                    ("workspaces", "section-8-5", ".floeeda"),
+                ):
+                    self.assertIn((article, section), links)
+                    entry = articles[article][section]
+                    self.assertTrue(entry["text"].strip())
+                    self.assertIn(term, entry["text"])
+                basics = self.files[f"help/articles/{locale}/shared-basics.html"].decode()
+                self.assertIn("overview", articles["shared-basics"])
+                for target in ("quickstart", "user-manual", "workspaces"):
+                    self.assertIn(f'href="{target}.html"', basics)
+                quickstart = self.files[f"help/articles/{locale}/quickstart.html"].decode()
+                self.assertIn('href="user-manual.html#section-12-1"', quickstart)
+                self.assertIn("PWM", articles["workspaces"]["section-8-5"]["text"])
+                self.assertIn("CarPlay", articles["user-manual"]["section-16-1"]["text"])
+                self.assertNotIn("1.8.5", articles["workspaces"]["section-u1"]["text"])
+                if locale == "en":
+                    self.assertIn("mac bridge", articles["user-manual"]["section-1-3"]["aliases"])
+                    self.assertNotIn("bridge", articles["user-manual"]["section-2-2"]["aliases"])
 
     def test_categories_reference_real_sections(self):
         index = self.load_json("help/index/en.json")

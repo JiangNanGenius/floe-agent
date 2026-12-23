@@ -8,7 +8,9 @@ public struct DeviceTaskProject: Codable, Sendable, Identifiable, Hashable {
     public let grantID: UUID
     public let name: String
     public let files: Bool
-    public init(projectID: UUID, grantID: UUID, name: String, files: Bool) {
+    public let followVersion: Int?
+    public init(projectID: UUID, grantID: UUID, name: String, files: Bool, followVersion: Int? = nil) {
+        self.followVersion = followVersion
         self.projectID = projectID
         self.grantID = grantID
         self.name = name
@@ -17,7 +19,9 @@ public struct DeviceTaskProject: Codable, Sendable, Identifiable, Hashable {
 }
 
 public struct DeviceTaskRequest: Codable, Sendable {
-    public enum Operation: String, Codable, Sendable { case directory, create, control, receipt, progress, result }
+    public enum Operation: String, Codable, Sendable { case directory, create, control, receipt, progress, result
+        case followStart, followControl, followStatus
+    }
     public private(set) var version: Int
     public let operation: Operation
     public private(set) var projectID: UUID?
@@ -30,6 +34,37 @@ public struct DeviceTaskRequest: Codable, Sendable {
     public private(set) var after: String?
     public private(set) var offset: Int?
     public private(set) var path: String?
+
+    public private(set) var once: Bool?
+    public private(set) var folder: String?
+    public private(set) var kind: DeviceFollowKind?
+    public private(set) var action: DeviceFollowAction?
+    public private(set) var planID: UUID?
+    public private(set) var revision: Int?
+    var isFollowMutation: Bool { operation == .followStart || operation == .followControl }
+    var isMutation: Bool { isFollowMutation || operation == .create || operation == .control }
+
+    public static func followStart(project: DeviceTaskProject, operationID: UUID, folder: String, kind: DeviceFollowKind, once: Bool = false) -> Self {
+        var request = Self(.followStart, project, operationID)
+        request.once = once ? true : nil
+        request.folder = folder
+        request.kind = kind
+        return request
+    }
+    public static func followControl(project: DeviceTaskProject, operationID: UUID, planID: UUID,
+                                     action: DeviceFollowAction, revision: Int) -> Self {
+        var request = Self(.followControl, project, operationID)
+        request.planID = planID
+        request.action = action
+        request.revision = revision
+        return request
+    }
+    public static func followStatus(project: DeviceTaskProject, planID: UUID, after: String? = nil) -> Self {
+        var request = Self(.followStatus, project)
+        request.planID = planID
+        request.after = after
+        return request
+    }
 
     private init(_ operation: Operation, _ project: DeviceTaskProject? = nil, _ id: UUID? = nil) {
         self.version = 2
@@ -69,16 +104,28 @@ public struct DeviceTaskRequest: Codable, Sendable {
         return request
     }
 
+    var normalized: Self {
+        var request = self
+        if once == false { request.once = nil }
+        return request
+    }
+
     func validate() throws {
         guard version == 2 else { throw DeviceHistorySyncError.unsupportedVersion }
         let invalid = DeviceHistorySyncError.invalidResponse
         guard (projectID != nil) == (operation != .directory), (grantID != nil) == (operation != .directory),
-              (operationID != nil) == [.create, .control, .receipt].contains(operation),
+              (operationID != nil) == (isMutation || operation == .receipt),
+              once == nil || operation == .followStart,
+              (folder != nil) == (operation == .followStart), (kind != nil) == (operation == .followStart),
+              (planID != nil) == (operation == .followStatus || operation == .followControl),
+              (action != nil) == (operation == .followControl), (revision != nil) == (operation == .followControl),
+              (1...Int(Int32.max)).contains(revision ?? 1),
               (conversationID != nil) == [.progress, .result].contains(operation),
               (text != nil) == (operation == .create), (command != nil) == (operation == .control),
               (runID != nil) == (operation == .result), (offset != nil) == (operation == .result),
               (offset ?? 0) >= 0, path == nil || operation == .result,
-              after == nil || operation == .progress else { throw invalid }
+              after == nil || operation == .progress || operation == .followStatus else { throw invalid }
+        if let folder, !DeviceFollowPlan.permitsFolder(folder) { throw DeviceHistorySyncError.notShared }
         if let command {
             guard command.isMutation, command.operationID == operationID else { throw invalid }
             _ = try command.validated()
@@ -103,9 +150,11 @@ public struct DeviceTaskReceipt: Codable, Sendable {
     public var conversationID: UUID?
     public var runID: UUID?
     public var response: DeviceRemoteControlResponse?
+    public var planID: UUID?
 
     public init(operationID: UUID, state: State, conversationID: UUID? = nil,
-                runID: UUID? = nil, response: DeviceRemoteControlResponse? = nil) {
+                runID: UUID? = nil, response: DeviceRemoteControlResponse? = nil, planID: UUID? = nil) {
+        self.planID = planID
         self.operationID = operationID
         self.state = state
         self.conversationID = conversationID
@@ -121,6 +170,7 @@ public struct DeviceTaskReply: Codable, Sendable {
     public internal(set) var receipt: DeviceTaskReceipt?
     public internal(set) var nextCursor: String?
     public internal(set) var changed: Bool?
+    public internal(set) var plan: DeviceFollowPlan?
     public internal(set) var detail: DeviceRemoteTaskDetail?
     public internal(set) var offset: Int?
     public internal(set) var size: Int?
@@ -135,14 +185,25 @@ public struct DeviceTaskReply: Codable, Sendable {
 
     func validate(for request: DeviceTaskRequest) throws {
         let invalid = DeviceHistorySyncError.invalidResponse
-        guard version == 2, operation == request.operation else { throw invalid }
+        guard version == 2, operation == request.operation, plan == nil || operation == .followStatus else { throw invalid }
         switch operation {
         case .directory:
             guard let projects, projects.count <= 512, Set(projects.map(\.projectID)).count == projects.count,
                   projects.allSatisfy({ (1...1024).contains($0.name.utf8.count) }) else { throw invalid }
-        case .receipt, .create, .control:
-            guard let receipt, receipt.operationID == request.operationID,
-                  receipt.state != .accepted || receipt.conversationID != nil else { throw invalid }
+        case .followStatus:
+            guard let nextCursor, (1...160).contains(nextCursor.utf8.count), changed == (plan != nil),
+                  plan?.valid(for: request.planID) ?? (request.after == nextCursor),
+                  plan == nil || nextCursor != request.after else { throw invalid }
+        case .receipt, .create, .control, .followStart, .followControl:
+            guard let receipt, receipt.operationID == request.operationID else { throw invalid }
+            if let id = receipt.planID {
+                guard request.isFollowMutation || operation == .receipt,
+                      receipt.state == .accepted, receipt.conversationID == nil, receipt.runID == nil,
+                      receipt.response == nil, operation == .receipt || id == (request.planID ?? request.operationID)
+                else { throw invalid }
+            } else if receipt.state == .accepted && (receipt.conversationID == nil || request.isFollowMutation) {
+                throw invalid
+            }
             if let command = request.command, receipt.state == .accepted {
                 guard let response = receipt.response, receipt.conversationID == command.conversationID,
                       receipt.runID == command.runID else { throw invalid }
@@ -248,14 +309,16 @@ public final class DeviceTaskHost: Sendable {
     public typealias Mutation = @MainActor @Sendable (String, DeviceTaskRequest) async throws -> DeviceTaskReceipt
     public typealias Snapshot = @MainActor @Sendable (String, DeviceTaskRequest) async throws -> DeviceRemoteTaskDetail
     public typealias ResultBytes = @MainActor @Sendable (String, DeviceTaskRequest) async throws -> Data
+    let follow: DeviceFollowHost?
     private let ledger: DeviceCommandLedger
     private let projects: Projects
     private let mutation: Mutation
     private let snapshot: Snapshot
     private let result: ResultBytes
 
-    public init(directory: URL, projects: @escaping Projects, mutate: @escaping Mutation,
+    public init(directory: URL, follow: DeviceFollowHost? = nil, projects: @escaping Projects, mutate: @escaping Mutation,
                 snapshot: @escaping Snapshot, result: @escaping ResultBytes) {
+        self.follow = follow
         ledger = DeviceCommandLedger(directory: directory)
         self.projects = projects
         self.mutation = mutate
@@ -268,12 +331,16 @@ public final class DeviceTaskHost: Sendable {
         if request.operation != .directory {
             guard let project = list.first(where: { $0.projectID == request.projectID && $0.grantID == request.grantID }),
                   request.path == nil || project.files else { throw DeviceHistorySyncError.notShared }
+            if request.isFollowMutation || request.operation == .followStatus {
+                guard project.files else { throw DeviceHistorySyncError.notShared }
+                guard follow != nil else { throw DeviceHistorySyncError.unsupportedVersion }
+            }
         }
         return list
     }
 
     func handle(_ peer: String, payload: Data) async throws -> Data {
-        let request = try JSONDecoder().decode(DeviceTaskRequest.self, from: payload)
+        let request = try JSONDecoder().decode(DeviceTaskRequest.self, from: payload).normalized
         try request.validate()
         let allowed = try await authorize(peer, request)
         if request.operation == .control || request.operation == .result {
@@ -285,13 +352,41 @@ public final class DeviceTaskHost: Sendable {
         }
         var reply = DeviceTaskReply(request.operation)
         switch request.operation {
-        case .directory: reply.projects = allowed
-        case .create, .control, .receipt:
+        case .directory:
+            reply.projects = allowed.map { project in
+                .init(projectID: project.projectID, grantID: project.grantID, name: project.name,
+                      files: project.files, followVersion: follow != nil && project.files ? 1 : nil)
+            }
+        case .followStatus:
+            guard let follow else { throw DeviceHistorySyncError.unsupportedVersion }
+            let plan = try await follow.status(peer, request)
+            let cursor = try deviceDigest(deviceCanonical(plan))
+            reply.nextCursor = cursor
+            reply.changed = cursor != request.after
+            if cursor != request.after { reply.plan = plan }
+        case .create, .control, .receipt, .followStart, .followControl:
             if let existing = try await ledger.enter(peer, request) {
                 reply.receipt = existing
+                if existing.state == .pending, let follow, let committed = try await follow.recovered(peer, request) {
+                    reply.receipt = committed
+                }
             } else {
                 _ = try await authorize(peer, request)
-                let receipt = try await mutation(peer, request)
+                let receipt: DeviceTaskReceipt
+                if request.isFollowMutation, let follow {
+                    do { receipt = try await follow.apply(peer, request) }
+                    catch {
+                        if let id = request.operationID {
+                            try await ledger.finish(peer, request, .init(operationID: id, state: .rejected))
+                        }
+                        throw error
+                    }
+                    if request.operation == .followStart || request.action == .resume {
+                        Task(priority: .utility) { try? await follow.runDue() }
+                    }
+                } else {
+                    receipt = try await mutation(peer, request)
+                }
                 reply.receipt = receipt
                 try reply.validate(for: request)
                 try await ledger.finish(peer, request, receipt)
@@ -329,6 +424,11 @@ public final class DeviceTaskHost: Sendable {
         try reply.validate(for: request)
         let encoded = try deviceCanonical(reply)
         let current = try await authorize(peer, request)
+        if reply.receipt?.planID != nil {
+            guard follow != nil, current.contains(where: {
+                $0.projectID == request.projectID && $0.grantID == request.grantID && $0.files
+            }) else { throw DeviceHistorySyncError.notShared }
+        }
         if request.operation == .directory, current != allowed { throw DeviceHistorySyncError.notShared }
         return encoded
     }

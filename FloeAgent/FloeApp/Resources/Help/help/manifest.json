@@ -8,8 +8,8 @@
     "workspaces": "ios"
   },
   "id": "floe.help.quickstart",
-  "version": "1.4.0",
-  "sourceRevision": "de32aca14c13b555b4e8819e5b14c51cd3b55c7c",
+  "version": "1.5.1",
+  "sourceRevision": "ac6a2f29d5febe6f99a2830b4393e8569fb46bbf",
   "title": {
     "en": "Floe Help",
     "zh-Hans": "Floe 帮助中心",
@@ -48,20 +48,20 @@
     {
       "path": "help/articles/de/quickstart.html",
       "mimeType": "text/html; charset=utf-8",
-      "byteCount": 9392,
-      "sha256": "0003c6b2e79c9b0ea50a7ebc5996de2eca5580c916ba05c8802d5142e62aff46"
+      "byteCount": 9187,
+      "sha256": "c0c3cf3d565e966a4d6ded49a106f0d6e426f6651fd5bd93fdfc058738d9bb0b"
     },
     {
       "path": "help/articles/de/shared-basics.html",
       "mimeType": "text/html; charset=utf-8",
-      "byteCount": 6277,
-      "sha256": "6aad876ff9e7917e06d968f4cff409e10d01b7e1f086f0eea47bc5939b8c00eb"
+      "byteCount": 6201,
+      "sha256": "2c553414bf71e6a3474d3bde253a21265cbe9c21d2763f05c2c69ff3baee75b6"
     },
     {
       "path": "help/articles/de/user-manual.html",
       "mimeType": "text/html; charset=utf-8",
-      "byteCount": 139262,
-      "sha256": "b74a1ffe813f561a78de2d3173822e66578e94b18d0a1d3d3a76c38ae8426165"
+      "byteCount": 142657,
+      "sha256": "1e5a78180a44461a277d87091c7ec26e4cc87d83c0c7eec24313c875ca942b63"
     },
     {
       "path": "help/articles/de/voice.output.html",
@@ -72,8 +72,8 @@
     {
       "path": "help/articles/de/workspaces.html",
       "mimeType": "text/html; charset=utf-8",
-      "byteCount": 32673,
-      "sha256": "b6d02d37f3cab5ba48cb13c0dbf1afdf56ac34dbc5a0085cdd4c19d9a88955e5"
+      "byteCount": 31815,
+      "sha256": "bb47338404e99bbc7d0f1fb03c890a5223e77efdfa73e4bf9c7204e950ac499b"
     },
     {
       "path": "help/articles/en/environment.memory.html",
@@ -90,20 +90,20 @@
     {
       "path": "help/articles/en/quickstart.html",
       "mimeType": "text/html; charset=utf-8",
-      "byteCount": 7666,
-      "sha256": "83ac47658dddc0f8b072724f006b0aceb61fca8b2e4afb31b20bbcfa2371ec3d"
+      "byteCount": 7509,
+      "sha256": "f97bf9c937d9927980c502a6452290390842076c6f9495a2acc657be3623b89c"
     },
     {
       "path": "help/articles/en/shared-basics.html",
       "mimeType": "text/html; charset=utf-8",
-      "byteCount": 4973,
-      "sha256": "4e0d9bd085883805b69dfbe719bef3573693fe2be38cccadf92ed5136060fc11"
+      "byteCount": 4941,
+      "sha256": "53ff36cc48cde23dd91c3f095e67e791ef0e10494de9e8ef07e299521ced2e17"
     },
     {
       "path": "help/articles/en/user-manual.html",
       "mimeType": "text/html; charset=utf-8",
-      "byteCount": 114519,
-      "sha256": "cedaa6ffbcae7ab3d0ebb0df04803d979978158d7b71b67419e7189159e78ba7"
+      "byteCount": 117347,
+      "sha256": "318c077e4c103dd5ad3e736b922e1684498f1946d0cdca6433af8d1c9ac3f9a2"
     },
     {
       "path": "help/articles/en/voice.output.html",
@@ -114,8 +114,8 @@
     {
       "path": "help/articles/en/workspaces.html",
       "mimeType": "text/html; charset=utf-8",
-      "byteCount": 29700,
-      "sha256": "48c93554fd1d1cb001ab36e696a5292696a0d177239c5e05307229627da15bf7"
+      "byteCount": 29145,
+      "sha256": "7942c7cfa039fd5eeaa26e9cf157c944a5c5f3e65a1669f3a7654fa47eeb533c"
     },
     {
       "path": "help/articles/es/environment.memory.html",
@@ -132,20 +132,20 @@
     {
       "path": "help/articles/es/quickstart.html",
       "mimeType": "text/html; charset=utf-8",
-      "byteCount": 8797,
-      "sha256": "6bea7bf94c1fc84509e88ade04fb6eb9995afb2bae708c4f56f88e4c9483d099"
+      "byteCount": 8548,
+      "sha256": "c42f2f345e92adf54244cd3a63c4e64a7983bdf974f8c6c50a7880da55f89462"
     },
     {
       "path": "help/articles/es/shared-basics.html",
       "mimeType": "text/html; charset=utf-8",
-      "byteCount": 5898,
-      "sha256": "81925a8226ae7e6e455fc7fa53294f17a56a520cf6e594c3d2760d7371af2558"
+      "byteCount": 5798,
+      "sha256": "eabc21ce9d144298166f3a04e04ce017009d5433c40a3e2290ac3a3ee903d7ed"
     },
     {
       "path": "help/articles/es/user-manual.html",
       "mimeType": "text/html; charset=utf-8",
-      "byteCount": 135146,
-      "sha256": "c3d42ee1768ca864d2b24a1681536918dfaf0666d794d072b276be62094aa81d"
+      "byteCount": 137780,
+      "sha256": "d295995f8cd8438254f55bd4a6ac1ae9d4fd8cbd9630818ce759409cc596b267"
     },
     {
       "path": "help/articles/es/voice.output.html",
@@ -156,8 +156,8 @@
     {
       "path": "help/articles/es/workspaces.html",
       "mimeType": "text/html; charset=utf-8",
-      "byteCount": 32634,
-      "sha256": "edab25bea36a3e8312ee1e0ae1ee9db898a1d01b5efe830d01481237d01ecb02"
+      "byteCount": 31338,
+      "sha256": "edbb5ba01b88aeac1a1d2d54fdbaef528f1a4ed65addb147ccea49abc75ac3f9"
     },
     {
       "path": "help/articles/fr/environment.memory.html",
@@ -174,20 +174,20 @@
     {
       "path": "help/articles/fr/quickstart.html",
       "mimeType": "text/html; charset=utf-8",
-      "byteCount": 9573,
-      "sha256": "2287616e30ad91034f02510f55c17177707204a5603b31e3599612c7a353dc48"
+      "byteCount": 9302,
+      "sha256": "c53fbe10a16ffaf80c135f90952cd00f6bb390955772c3a3e4d50e38d663b47b"
     },
     {
       "path": "help/articles/fr/shared-basics.html",
       "mimeType": "text/html; charset=utf-8",
-      "byteCount": 6550,
-      "sha256": "240ab37d931e61e7d4d09e05024cd3f1be812021e7b2710c307508cb0596ad36"
+      "byteCount": 6464,
+      "sha256": "cb45d6f82ff641506362246c3101492a8d000f43bd9fe193b4b2d7f6a9203ccb"
     },
     {
       "path": "help/articles/fr/user-manual.html",
       "mimeType": "text/html; charset=utf-8",
-      "byteCount": 146456,
-      "sha256": "31bd87fb03da1a901a578cbecb623d0dc2823e18f33d7eb916dece494ed2f517"
+      "byteCount": 149401,
+      "sha256": "65a073e2e311b523bd470bf0c15db958d6deb4937ce4c16afee1539e5444ec1d"
     },
     {
       "path": "help/articles/fr/voice.output.html",
@@ -198,8 +198,8 @@
     {
       "path": "help/articles/fr/workspaces.html",
       "mimeType": "text/html; charset=utf-8",
-      "byteCount": 33993,
-      "sha256": "0989dbc9bec4ca3081a3da80be5f16446973a2e7d4c31d17d006280895ca7698"
+      "byteCount": 32861,
+      "sha256": "fb3f3c1d7e68f5581a483ca0fee125bb302c95daa4c66abfbfa6757083dbe456"
     },
     {
       "path": "help/articles/ja/environment.memory.html",
@@ -216,20 +216,20 @@
     {
       "path": "help/articles/ja/quickstart.html",
       "mimeType": "text/html; charset=utf-8",
-      "byteCount": 11008,
-      "sha256": "7cd9f23d4073d66d272fffda58cf8b37c07412ff5f9fbb621db26d0f691ea6fe"
+      "byteCount": 10848,
+      "sha256": "f3c1e425a674bc478654a8a1a28ff27c757f53a125468a4de848bf714f9bfc61"
     },
     {
       "path": "help/articles/ja/shared-basics.html",
       "mimeType": "text/html; charset=utf-8",
-      "byteCount": 7403,
-      "sha256": "83f34b63633e57b0d01a1863b36f6a1fb66cf140d35071e8718da61e69b1ded1"
+      "byteCount": 7185,
+      "sha256": "86e96c3f8325bb9f7003eb8bcebcc38fd22855ba05c2c9625e908c034cee1ef0"
     },
     {
       "path": "help/articles/ja/user-manual.html",
       "mimeType": "text/html; charset=utf-8",
-      "byteCount": 160641,
-      "sha256": "56760086dcf06d727ab2c25cfa15999e69734e4c145a970cd019f802efefdebb"
+      "byteCount": 164347,
+      "sha256": "730c7b2a617d76371e5a56e3347f1982f11e6b59fd951d0a098d5ecc3d9ac389"
     },
     {
       "path": "help/articles/ja/voice.output.html",
@@ -240,8 +240,8 @@
     {
       "path": "help/articles/ja/workspaces.html",
       "mimeType": "text/html; charset=utf-8",
-      "byteCount": 35697,
-      "sha256": "18b05c4404d11d18e86d153aaf1e8010716af30d07a0181611676c31ac37dde8"
+      "byteCount": 34545,
+      "sha256": "e0de1328e104a36f62933ed504fc9f69fba0299f626af50086fd3e173a1e6f97"
     },
     {
       "path": "help/articles/ko/environment.memory.html",
@@ -258,20 +258,20 @@
     {
       "path": "help/articles/ko/quickstart.html",
       "mimeType": "text/html; charset=utf-8",
-      "byteCount": 9311,
-      "sha256": "e01b6ff81c7e889ffb189d590485124298195039cbcffb8b6a7526223ee6d1bc"
+      "byteCount": 9173,
+      "sha256": "21f9be2656aa461ca7710b9517d1b474e928bd763a892015aee5a98e3a532052"
     },
     {
       "path": "help/articles/ko/shared-basics.html",
       "mimeType": "text/html; charset=utf-8",
-      "byteCount": 6191,
-      "sha256": "1a6d951fc3fad9d15961bc7999066d2a6083585a09f7a6d7fc0d616d362af610"
+      "byteCount": 6094,
+      "sha256": "62f302353845c61c90addfd9294bba54a44345b0d2bf4846d2bf6f16e6a26702"
     },
     {
       "path": "help/articles/ko/user-manual.html",
       "mimeType": "text/html; charset=utf-8",
-      "byteCount": 140215,
-      "sha256": "e84bfbcd59478f97deb41cbc7e884c372cb995b3343614bfa5dd088a9fc256df"
+      "byteCount": 143828,
+      "sha256": "bc48595bf02dc8add76b1afef0158d26ec14447f33d1ab5b92d67a97a8f9c1aa"
     },
     {
       "path": "help/articles/ko/voice.output.html",
@@ -282,8 +282,8 @@
     {
       "path": "help/articles/ko/workspaces.html",
       "mimeType": "text/html; charset=utf-8",
-      "byteCount": 32800,
-      "sha256": "4c45e16932e694f96b398c1eb882bdfa3a3e481f97987a92bb070637f541f471"
+      "byteCount": 31961,
+      "sha256": "b75f109a6333382abe5e157fd5bf737055c9e131d470f625a291a38b7354a035"
     },
     {
       "path": "help/articles/pt-BR/environment.memory.html",
@@ -300,20 +300,20 @@
     {
       "path": "help/articles/pt-BR/quickstart.html",
       "mimeType": "text/html; charset=utf-8",
-      "byteCount": 8581,
-      "sha256": "5d1451dea07b2aa34cb499c2fbbecf1454b4751226746d4753911c3fb76fbff2"
+      "byteCount": 8354,
+      "sha256": "4b8eb8c66e30b461974ee8d7f6bc1ee5732df15b9d2078bf7efa4f6fc28b8bfa"
     },
     {
       "path": "help/articles/pt-BR/shared-basics.html",
       "mimeType": "text/html; charset=utf-8",
-      "byteCount": 5644,
-      "sha256": "1db6cb3dc49572f77e4959c226b0af6419a81fd6fd1c17d4ce3d8839e4c49ca7"
+      "byteCount": 5558,
+      "sha256": "dd02248d87bedef1a83c2e4bf2c9fce264115997b67b24512781e27e998cd74b"
     },
     {
       "path": "help/articles/pt-BR/user-manual.html",
       "mimeType": "text/html; charset=utf-8",
-      "byteCount": 131248,
-      "sha256": "21c10f23e3a61fe57b6bcb0df50be273875b7b70faa9fbe811749c233a63bec8"
+      "byteCount": 133891,
+      "sha256": "b80391598a3ce60e083b291c89542f694f133d45335519b28662451336292c3e"
     },
     {
       "path": "help/articles/pt-BR/voice.output.html",
@@ -324,8 +324,8 @@
     {
       "path": "help/articles/pt-BR/workspaces.html",
       "mimeType": "text/html; charset=utf-8",
-      "byteCount": 32223,
-      "sha256": "20b0daa05f07b83c8450adfa48af526d767746c4cd646338034e152e0c51aeec"
+      "byteCount": 30999,
+      "sha256": "af1728c06ee489091f5fa7a9c72e6944665fcd15aff926987ff82c4612fb439b"
     },
     {
       "path": "help/articles/zh-Hans/environment.memory.html",
@@ -342,20 +342,20 @@
     {
       "path": "help/articles/zh-Hans/quickstart.html",
       "mimeType": "text/html; charset=utf-8",
-      "byteCount": 7155,
-      "sha256": "0d088cced328de627bebd9a8206c2f482b5884141ea5a6044546d13da5cdcbfa"
+      "byteCount": 7013,
+      "sha256": "7e57a1baecc5b1db4b4ca7f9993b3f41b062ab8863230f02379cf33a5e5ee34f"
     },
     {
       "path": "help/articles/zh-Hans/shared-basics.html",
       "mimeType": "text/html; charset=utf-8",
-      "byteCount": 4438,
-      "sha256": "50655f6336a71386042c2c10ef817ba1f2f6302061993aa28e9a5cfc962ca921"
+      "byteCount": 4403,
+      "sha256": "77e19b988af307f3c8cc136718d5b5944b8b927630d123f5bcd54ed7e58b5426"
     },
     {
       "path": "help/articles/zh-Hans/user-manual.html",
       "mimeType": "text/html; charset=utf-8",
-      "byteCount": 106985,
-      "sha256": "bc2bdc6dbdfc04ac401396b80969c0eb1c34a3dfa6abe6050df8a5e5b90f9efa"
+      "byteCount": 110212,
+      "sha256": "7fd3ee337274c7754e62a2af870addba06182fa0266a4c1d9c8bb42684d78eab"
     },
     {
       "path": "help/articles/zh-Hans/voice.output.html",
@@ -366,8 +366,8 @@
     {
       "path": "help/articles/zh-Hans/workspaces.html",
       "mimeType": "text/html; charset=utf-8",
-      "byteCount": 26811,
-      "sha256": "df20a8574a8ca6abcac6889b65a6dcff3a9dd0f5b25586eb1646535c4ee36226"
+      "byteCount": 26462,
+      "sha256": "1f6d1b81f47c22c4d4563ee9d8783176230c012495def0d2512ac019e433549c"
     },
     {
       "path": "help/articles/zh-Hant/environment.memory.html",
@@ -384,20 +384,20 @@
     {
       "path": "help/articles/zh-Hant/quickstart.html",
       "mimeType": "text/html; charset=utf-8",
-      "byteCount": 7164,
-      "sha256": "401ca1e060197e6b605d686fa2120d25e61386c556789bae4c94dc557a697e05"
+      "byteCount": 7022,
+      "sha256": "480027c8af6a496a1f7e26ef67abe1f9c2c22c6d09731f756fc7ad84cf4a1ccd"
     },
     {
       "path": "help/articles/zh-Hant/shared-basics.html",
       "mimeType": "text/html; charset=utf-8",
-      "byteCount": 4453,
-      "sha256": "26ec17bad8b71be2abc7ee18abb24c9bc1a8cafa3d550e89f7659ba777bcb7b9"
+      "byteCount": 4418,
+      "sha256": "177f925b06cea352b4beee48e09e6ec015d904739aa5ea18a0cbf9c747629c4e"
     },
     {
       "path": "help/articles/zh-Hant/user-manual.html",
       "mimeType": "text/html; charset=utf-8",
-      "byteCount": 107222,
-      "sha256": "21a23c61b513debd0b6c8327d99d14a0dbd628d68b92cff27b582970568e9a30"
+      "byteCount": 110574,
+      "sha256": "541a1af9be4268ef28d1363350bd5601f4b3f9f0e158850d96b56f9a848782ed"
     },
     {
       "path": "help/articles/zh-Hant/voice.output.html",
@@ -408,8 +408,8 @@
     {
       "path": "help/articles/zh-Hant/workspaces.html",
       "mimeType": "text/html; charset=utf-8",
-      "byteCount": 26826,
-      "sha256": "fae09998d22c2ba2919d03ce68ed71eb6e4673dc4857879dcf5c55ba0f9d54d7"
+      "byteCount": 26495,
+      "sha256": "152883fc860cf62023ea37d5ba22569c97c2b005a251da3e895de458d106133b"
     },
     {
       "path": "help/assets/guide/canvas-current.webp",
@@ -570,56 +570,56 @@
     {
       "path": "help/index/de.json",
       "mimeType": "application/json; charset=utf-8",
-      "byteCount": 177358,
-      "sha256": "fb7f4a33fd6e096d0fd0a8c9a68fc4b5af34db8b25f7bd162466c3d09186f9de"
+      "byteCount": 183133,
+      "sha256": "d9d7481aa84a7befcab2bb5d151333c85540246893cc0a60bbeaf29ca603e793"
     },
     {
       "path": "help/index/en.json",
       "mimeType": "application/json; charset=utf-8",
-      "byteCount": 145792,
-      "sha256": "9dd39b3b8866b0800a81c7bdc2fac78786a3cb5cb3cc50670ffb9c41c6dc3807"
+      "byteCount": 151369,
+      "sha256": "1722a1173fdca93678a75556170626c4a93d09e3b5d04ce1ac1be87e9e03fc69"
     },
     {
       "path": "help/index/es.json",
       "mimeType": "application/json; charset=utf-8",
-      "byteCount": 172341,
-      "sha256": "7dfca74c54de4bbb098fdc44408cf95cf3b10b2cb8c5253ce9e95361158c9571"
+      "byteCount": 176677,
+      "sha256": "ef8fef7d1fd522a5a9b4d6c1f13d2174d5e36d866f6b3e98d9a8302d96d9d759"
     },
     {
       "path": "help/index/fr.json",
       "mimeType": "application/json; charset=utf-8",
-      "byteCount": 180248,
-      "sha256": "cca75b79b5acb64a016fe60599577d5f08a24db49810e77a9a465ba8a4a637a6"
+      "byteCount": 185609,
+      "sha256": "e50a8d839be89452c2dbe7a3099f8e336f2274146b1a2c12cc09c3af0872f77d"
     },
     {
       "path": "help/index/ja.json",
       "mimeType": "application/json; charset=utf-8",
-      "byteCount": 207968,
-      "sha256": "091bbf4f9bd14843e59eb905d5c53bbce52ed1e31f1d8abe2f228b9e2d8ee707"
+      "byteCount": 213613,
+      "sha256": "448430c324f52441b12dfb8cb5be0ff759f4f066543d92fdaa86f69a91260d2a"
     },
     {
       "path": "help/index/ko.json",
       "mimeType": "application/json; charset=utf-8",
-      "byteCount": 179968,
-      "sha256": "2a73c45da6c4a776b346bba9a501e4e4ac1df4c74ecc034b2360277e67e55522"
+      "byteCount": 186088,
+      "sha256": "4e562f141c49f5e95b8e5ed45d66a1ae50b90855ad855803081fb101343de151"
     },
     {
       "path": "help/index/pt-BR.json",
       "mimeType": "application/json; charset=utf-8",
-      "byteCount": 167641,
-      "sha256": "43bedb321b3dee60d548d17e3c7312cee78b50b74316f99ee173f77255d44f2a"
+      "byteCount": 172121,
+      "sha256": "2a9457da20056ae09d7c693ab0328570a51d66566fb272ecea9cbe245ad7585d"
     },
     {
       "path": "help/index/zh-Hans.json",
       "mimeType": "application/json; charset=utf-8",
-      "byteCount": 135480,
-      "sha256": "61dc324a5cdd520d263d4cd4b0575e4f1e4e3894999b6afe1d297c60852db32e"
+      "byteCount": 141748,
+      "sha256": "678a1572cf4bd6c6bcf738da90fde6dd3beb7768c109b42b91572cb1d0e5b401"
     },
     {
       "path": "help/index/zh-Hant.json",
       "mimeType": "application/json; charset=utf-8",
-      "byteCount": 135792,
-      "sha256": "de3bb81d548c18835ffe0323ad87b5163776dfb163590c0420cd5eb0ddecc91e"
+      "byteCount": 142236,
+      "sha256": "0bc441a3dbc25ad338e33669c7d7edde5b8f9691c078bfa240fb80d8e85bedc4"
     },
     {
       "path": "help/styles/help.css",
@@ -630,56 +630,56 @@
     {
       "path": "index.de.md",
       "mimeType": "text/markdown; charset=utf-8",
-      "byteCount": 3625,
-      "sha256": "8aae7b2f204fbae633d2f357f905e7524a5eac445bce7aeff840562ce0d313a7"
+      "byteCount": 3321,
+      "sha256": "7041fcf871cb50fca0dd0ba670e844a07fed4c86034abac65b48828dd4b76287"
     },
     {
       "path": "index.es.md",
       "mimeType": "text/markdown; charset=utf-8",
-      "byteCount": 3731,
-      "sha256": "7df0a904388326f79beddd2ee1edb14ef627c9d242177fabee2608e89969d7df"
+      "byteCount": 3370,
+      "sha256": "b4ae81fd96bd16b912bc2065c0d8fdd94802e6abc06235bed8f48c0fb75277f9"
     },
     {
       "path": "index.fr.md",
       "mimeType": "text/markdown; charset=utf-8",
-      "byteCount": 3792,
-      "sha256": "3bc01688238aa3028fe23b0b0e363f2c768f71e95280e4d1beccf030234f267e"
+      "byteCount": 3470,
+      "sha256": "cd634b7635b876b34f74b5d640ba1ceee846d402f2c2e512beb83e9bef211fd7"
     },
     {
       "path": "index.ja.md",
       "mimeType": "text/markdown; charset=utf-8",
-      "byteCount": 4536,
-      "sha256": "7fb2cdd255631b07478a7dfc3af14a58d1781dea3ae7235c45191f5df676bdc2"
+      "byteCount": 4064,
+      "sha256": "883f7fae9119eadbe4f864abd5c88740fc6e9f3bae6d614ad9a3347252377d87"
     },
     {
       "path": "index.ko.md",
       "mimeType": "text/markdown; charset=utf-8",
-      "byteCount": 3737,
-      "sha256": "73152553aa0cb01d67c4038fc7af112dc6202a1085cfbbdcc6249a0e6a7162c0"
+      "byteCount": 3383,
+      "sha256": "377bc4dbc1fb8e4e77451f986056c41443e85a648c87979d61435aedfd5e89b6"
     },
     {
       "path": "index.md",
       "mimeType": "text/markdown; charset=utf-8",
-      "byteCount": 3095,
-      "sha256": "f77e6ca4c537cc19577a8781c1eeb2bf393e936bebfcae7aa46ae741bd2ae436"
+      "byteCount": 2842,
+      "sha256": "0209b07ac0dadc9e52a4a6f3e83f59454a8be193c47db4e45f7d96fa2d6055c1"
     },
     {
       "path": "index.pt-BR.md",
       "mimeType": "text/markdown; charset=utf-8",
-      "byteCount": 3532,
-      "sha256": "4bc8b3c913a741203301de714b2c93f5388ddc52828d1fc764b758dba4f6041a"
+      "byteCount": 3203,
+      "sha256": "b9dc29435948a3e1dd314706ba1a1f09b45d6e4abf00d3baf2734bd8520464c8"
     },
     {
       "path": "index.zh-Hans.md",
       "mimeType": "text/markdown; charset=utf-8",
-      "byteCount": 3038,
-      "sha256": "6b4af03d5c440f21ebeec9dabdbf16227cac24cc76ad97a7eca35d015ed93e83"
+      "byteCount": 2764,
+      "sha256": "e7bf7299a922bfd0e27f39be51cb7ff3e59d8921cc91a00177cb4840a8239441"
     },
     {
       "path": "index.zh-Hant.md",
       "mimeType": "text/markdown; charset=utf-8",
-      "byteCount": 3053,
-      "sha256": "b2d61240daf5101b8e39d069ddda621c33a532778eb5916f94f6bf1f60e24d5b"
+      "byteCount": 2779,
+      "sha256": "68d54732f81d32ea14a85326f2e706ebae03cd5b085e992453e0cb681fa96a5c"
     }
   ]
 }

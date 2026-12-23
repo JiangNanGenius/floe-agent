@@ -240,6 +240,7 @@ public final class DeviceHistorySyncCenter: ObservableObject {
     private var service: DeviceHistorySync?
     private let networkHost = DeviceNetworkHost()
     private var taskHost: DeviceTaskHost?
+    private var followLoop: Task<Void, Never>?
     private var listProjects: (@MainActor @Sendable () async -> [DeviceLocalProject])?
     @Published public private(set) var supportsProjectTasks = false
     @Published public private(set) var networkMembers: [DeviceNetworkMember] = []
@@ -1030,7 +1031,19 @@ extension DeviceHistorySyncCenter {
 
     public func installTaskHost(_ host: DeviceTaskHost,
                                 projects: @escaping @MainActor @Sendable () async -> [DeviceLocalProject]) {
+        followLoop?.cancel()
         taskHost = host
+        if let follow = host.follow {
+            followLoop = Task(priority: .utility) { [weak self, weak follow] in
+                while !Task.isCancelled, self != nil, follow != nil {
+                    // Do not depend on a connected phone, an active route or the center.
+                    if self?.enabled == true, self?.networkRoles.executor == true {
+                        try? await follow?.runDue()
+                    }
+                    try? await Task.sleep(for: .seconds(20))
+                }
+            }
+        }
         listProjects = projects
         supportsProjectTasks = true
         if let service { Task { do { try await configureNetwork(service) } catch { status = .unableToStart } } }
@@ -1069,6 +1082,30 @@ extension DeviceHistorySyncCenter {
         guard enabled, running, networkRoles.executor, !allowed.isEmpty else { throw DeviceHistorySyncError.notShared }
         return allowed
     }
+
+    #if os(macOS)
+    var supportsFollow: Bool { taskHost?.follow != nil }
+
+    func hostedPlans(_ project: DeviceLocalProject, peer: String) async throws -> [DeviceFollowPlan] {
+        guard let follow = taskHost?.follow, let grant = taskProject(project, for: peer), grant.files else {
+            throw DeviceHistorySyncError.notShared
+        }
+        let plans = try await follow.plans(peer, grant)
+        guard taskProject(project, for: peer) == grant else { throw DeviceHistorySyncError.notShared }
+        return plans
+    }
+
+    func changeHostedPlan(_ plan: DeviceFollowPlan, action: DeviceFollowAction,
+                          project: DeviceLocalProject, peer: String) async throws {
+        guard let follow = taskHost?.follow, let grant = taskProject(project, for: peer), grant.files else {
+            throw DeviceHistorySyncError.notShared
+        }
+        let request = DeviceTaskRequest.followControl(project: grant, operationID: UUID(), planID: plan.id,
+                                                      action: action, revision: plan.revision)
+        _ = try await follow.apply(peer, request)
+        if action == .resume { try await follow.runDue() }
+    }
+    #endif
 
     public func setTaskAccess(_ project: DeviceLocalProject, for peer: String, enabled: Bool, files: Bool = false) async {
         guard !busy, supportsProjectTasks else { return }
@@ -1228,7 +1265,7 @@ extension DeviceHistorySyncCenter {
                 if let used {
                     if taskChannels[peerID] === used { taskChannels.removeValue(forKey: peerID) }
                     used.close()
-                    if request.operation == .create || request.operation == .control {
+                    if request.isMutation {
                         throw DeviceHistorySyncError.disconnected
                     }
                 }

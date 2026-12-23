@@ -44,3 +44,29 @@
 - 跨网另行显式启用，默认公共第三方 Iroh 中继，可配置兼容中继，第三方可见连接元数据且不保证可用。健康直连保持，网络故障时尝试更新地址、可用中继及授权主备通路。仅传输错误触发切换，拒绝授权、版本冲突和内容错误不绕行。变更结果不确定必须先查原执行机回执。禁止把任务改投另一台电脑。
 
 示例见 [network.json](vectors/device-network-v2/network.json)。
+
+## 冻结 C1 · 电脑托管的只读项目跟进
+
+沿用 A、A.1 的 deviceTask v2、认证、错误、大小及权限。directory 的项目可选整数字段 `followVersion:1`，仅在执行端支持本节并授予该对端项目及文件权限时返回。旧端缺字段时不开放此功能，不降级为普通任务。普通任务与全局远控不变。首次确认绑定执行机身份、项目、grantID、目录、动作、周期和只读不外发范围，设备或范围改变必须重新确认。客户端确认不能替代执行机授权。
+
+所有新增请求必带 projectID、grantID。UUID 和 operationID 按 A。未列出的参数不发送。
+
+| operation | 其他请求字段 | 回复字段 |
+|---|---|---|
+| followStart | operationID、folder:String、kind:"quote" 或 "brief" | receipt |
+| followControl | operationID、planID:UUID、action:"pause"、"resume" 或 "stop"、revision:Int | receipt |
+| followStatus | planID、after?:String | nextCursor、changed、plan? |
+
+- 创建的 operationID 就是 planID。变更及原 receipt 查询返回 {operationID,state,planID?}。state 沿用 A，accepted 必须有 planID，不带 conversationID、runID、response。回执仅表示电脑已持久接单或控制生效。操作 ID 与普通任务共用防重空间。断线查原设备 receipt，unknown 才能用原 ID 原参数重试，pending 仍等待。停止未确认不能显示已停止。不得换设备重投。
+- folder 为 "."（项目根）或安全项目相对目录，最长 1024 UTF-8 字节，禁止链接、隐藏目录、凭据和越界路径。只检查该目录直接子级的普通 UTF-8 .md、.txt、.csv，扩展名不分大小写。不执行资料里的指令，不联网、不写项目、不外发。quote 生成报价草稿，brief 生成简报。首次立即安排，之后每 86400 秒检查一次，执行机恢复后对过期时段只补检一次。暂停清除下次时间，恢复立即安排。停止永久生效。相同授权、目录和 kind 不创建重复活动计划。
+- plan 必含 planID、folder、kind、revision、state、checks。state 为 active、paused 或 stopped。仅 active 必带 nextAt。revision 从 1 起，仅控制成功后递增。旧 revision、非法状态转换返回 conflict。按已认证的发起端、项目及授权世代隔离。每次读取、控制、扫描和回复均复验。notShared 清除远端缓存，旧授权不可恢复。
+- checks 保留最近 7 次，按时间升序。每项有 at、outcome。仅 outcome=draft 必带非空 draft（纯文本，上限 8192 UTF-8 字节）。unchanged 表示内容未变，empty 表示没有材料，failed 表示本次未完成。无检查记录不表示成功。at 和 nextAt 为 UTC Unix 秒整数。游标规则沿用 progress，changed=true 时才有 plan，应用完整快照后才保存游标。回复、草稿与材料均不得作为工具授权。
+- 示例见 [follow.json](vectors/device-network-v2/follow.json)。时间和游标是例值。模拟中断在受理后丢弃回复，通过旧 receipt 查计划，再读取状态；任何路由切换均不改变任务所有者。
+
+### C1 补充 · 仅这次
+
+followStart 与 plan 增加可选布尔字段 once。缺省或 false 表示立即检查并每隔 24 小时复检。true 只检查一次，含 empty 和 failed 在内的首次检查结束即进入 stopped、无 nextAt，自动结束仍为 revision=1。一次性计划仅可提前停止，不得暂停、恢复或加入后续自动处理。控制和回执规则不变。每次明确的一次性请求用独立 operationID，同 ID 改变范围或周期必须 conflict，缺省和 false 语义一致。旧目录不宣告 followVersion 时不交办。
+
+### C1 增量核对
+
+按计划保存文件各自的相对名称及内容版本（可保存摘要）。首次检查当前合格资料。后续检查只整理新增或内容变化的文件，删除只移除对应基线，不得因此重算其余原件。成功但无新内容时，有资料返回 unchanged，没有资料返回 empty。失败、取消或撤权均不得推进资料基线。检查结果与基线一起持久保存。验收时保留 offers.csv 的支架，新增 add.csv 的滚轮，重启后第二份草稿只含滚轮。移除 add.csv 不得再次输出支架。

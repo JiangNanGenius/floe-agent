@@ -5,7 +5,9 @@ import GRDB
 /// uses this predicate. The owning message must be aliased as `m`.
 public enum ConversationMemorySources {
     public static let eligibleMessageSQL = """
-        NOT EXISTS (SELECT 1 FROM conversation_memory_policy p
+        NOT EXISTS (SELECT 1 FROM conversations owner
+                    WHERE owner.id = m.conversation_id AND owner.personal_assistant = 1)
+        AND NOT EXISTS (SELECT 1 FROM conversation_memory_policy p
                     WHERE p.conversation_id = m.conversation_id AND p.paused = 1)
         AND (
             EXISTS (SELECT 1 FROM runs r WHERE r.id = m.run_id AND r.conversation_id = m.conversation_id

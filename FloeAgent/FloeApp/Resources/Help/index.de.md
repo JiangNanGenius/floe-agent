@@ -1,4 +1,4 @@
-# Floe Hilfe (floe.help.quickstart 1.4.0)
+# Floe Hilfe (floe.help.quickstart 1.5.1)
 
 Dies ist das Offline-Dokumentenpaket für das integrierte Floe-Hilfezentrum. Lesen Sie es in der App unter Einstellungen > Hilfe zu Inhalten, Suche und Bildern.
 
@@ -11,13 +11,13 @@ Dieser Leitfaden behandelt iOS / iPadOS. Überprüfen Sie die ausgewählte Versi
 - Erledige eine KI-Aufgabe
 - Code auf Ihrem Gerät ausführen
 - Erstellen und Speichern eines 3D-Modells
-- Versuchen Sie eine Arbeit im Weltraum (neuere Builds)
+- Werke im Bereich erstellen und erneut öffnen
 - Wählen Sie die richtige Brücke
 - Speichern, wiederherstellen und Hilfe erhalten
 
 ## Modelle, Aufgaben und Dateien
 
-Diese Arbeitsabläufe gelten für beide Ausgaben von Floe. Installation, Menüpositionen, Gerätezugriff, lokale Modelle und Editoren werden von der eigenen Anleitung jeder Plattform abgedeckt. Ein gemeinsamer Workflow bedeutet nicht, dass jede Plattform das Gleiche hat
+Von der Installation bis zum ersten Ergebnis
 
 - Übersicht
 - 1. Ein Cloud-Modell verbinden
@@ -60,13 +60,13 @@ Dieser Leitfaden behandelt iOS/iPadOS. Beginnen Sie mit Von der Installation bis
 
 - Übersicht
 - Welchen Build brauche ich?
-- 1. Speicherplatz: Ihre Dateien und Werke — 1.8.5
-- 2. Meetings: Aufzeichnung, Transkription, Protokolle - 1.8.5
-- 3. Musikprojekte — 1.8.5
-- 4. Diagramme und die gemischte Leinwand - 1.8.5
-- 5. Fertigung und 3D-Druck — 1.8.5
-- 6. Netzwerk-Toolbox - 1.8.5
-- 7. Chemieprojekte — 1.8.5
+- 1. Bereich: Ihre Dateien und Werke
+- 2. Meetings: Aufzeichnung, Transkription, Protokolle
+- 3. Musikprojekte
+- 4. Diagramme und die gemischte Leinwand
+- 5. Fertigung und 3D-Druck
+- 6. Netzwerk-Toolbox
+- 7. Chemieprojekte
 - 8. Zusätzliche Werkbänke und Bauanforderungen
 - Sparen, exportieren und helfen
 
@@ -96,4 +96,4 @@ Passen Sie an, wie viel Speicher die gemeinsam genutzte Linux-Laufzeit verbrauch
 
 ---
 Externe Links öffnen das öffentliche Floe-Agent-Repository und benötigen eine Netzwerkverbindung.
-Quellenrevision: de32aca14c13b555b4e8819e5b14c51cd3b55c7c
+Quellenrevision: ac6a2f29d5febe6f99a2830b4393e8569fb46bbf

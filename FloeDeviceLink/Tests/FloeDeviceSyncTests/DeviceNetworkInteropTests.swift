@@ -76,6 +76,21 @@ extension DeviceNetworkV2Tests {
             let channel = try await connect()
             let projects = try await channel.task(.directory).projects ?? []
             guard projects.count == 1, let project = projects.first else { throw LabError.invalidHost }
+            if env["FLOE_V2_FOLLOW"] == "1" {
+                guard project.files, project.followVersion == 1 else { throw LabError.invalidHost }
+                let reverse = env["FLOE_V2_NOTES_FIRST"] == "1"
+                let id = UUID()
+                let create = DeviceTaskRequest.followStart(project: project, operationID: id,
+                                                          folder: reverse ? "notes" : ".", kind: .quote)
+                _ = try await channel.task(create)
+                channel.close()
+                let recovered = try await connect()
+                defer { recovered.close() }
+                try await Self.followExchange(recovered, project: project, id: id, create: create, reverse: reverse,
+                                              revoke: env["FLOE_V2_REVOKE"] == "1" ? directory : nil)
+                await service.stop()
+                return
+            }
             print("V2 directory=1")
             let id = UUID()
             let create = DeviceTaskRequest.create(project: project, operationID: id,
@@ -153,5 +168,76 @@ extension DeviceNetworkV2Tests {
             throw error
         }
         await service.stop()
+    }
+}
+
+extension DeviceNetworkV2Tests {
+    static func followExchange(_ channel: DeviceNetworkChannel, project: DeviceTaskProject, id: UUID,
+                               create: DeviceTaskRequest, reverse: Bool, revoke: String?) async throws {
+        let query = DeviceTaskRequest.receipt(project: project, operationID: id)
+        var receipt = try await channel.task(query).receipt
+        for _ in 0..<40 where receipt?.state == .pending {
+            try await Task.sleep(for: .milliseconds(250))
+            receipt = try await channel.task(query).receipt
+        }
+        guard receipt?.state == .accepted, receipt?.planID == id,
+              try await channel.task(create).receipt?.planID == id else { throw LabError.missingReceipt }
+        print("C1 recovered=true replay=true")
+        func read(_ planID: UUID, state: DeviceFollowPlan.State, count: Int) async throws -> DeviceFollowPlan {
+            for _ in 0..<120 {
+                let status = try await channel.task(.followStatus(project: project, planID: planID))
+                if let plan = status.plan, plan.state == state, plan.checks.count >= count {
+                    return plan
+                }
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            throw LabError.noResult
+        }
+        var plan = try await read(id, state: .active, count: 1)
+        guard plan.once != true, plan.kind == .quote, plan.folder == create.folder, plan.checks.count == 1,
+              let draft = plan.checks.first?.draft, draft.contains("支架"), draft.contains("42") else { throw LabError.mismatch }
+        let status = try await channel.task(.followStatus(project: project, planID: id))
+        guard try await channel.task(.followStatus(project: project, planID: id, after: status.nextCursor)).changed == false
+        else { throw LabError.mismatch }
+        print("C1 draft=true subtotal=true cursor=true")
+        for (action, state) in [(DeviceFollowAction.pause, DeviceFollowPlan.State.paused), (.resume, .active), (.stop, .stopped)] {
+            let revision = plan.revision
+            let operation = UUID()
+            let command = DeviceTaskRequest.followControl(project: project, operationID: operation,
+                                                           planID: id, action: action, revision: revision)
+            guard try await channel.task(command).receipt?.planID == id,
+                  try await channel.task(.receipt(project: project, operationID: operation)).receipt?.planID == id
+            else { throw LabError.missingReceipt }
+            plan = try await read(id, state: state, count: action == .pause ? 1 : 2)
+            guard plan.revision == revision + 1, plan.checks.filter({ $0.outcome == .draft }).count == 1,
+                  action == .pause || plan.checks.last?.outcome == .unchanged else { throw LabError.mismatch }
+        }
+        print("C1 paused=true resumed=true unchanged=true stopped=true")
+        let once = UUID()
+        let start = DeviceTaskRequest.followStart(project: project, operationID: once,
+                                                  folder: reverse ? "." : "notes", kind: .brief, once: true)
+        guard try await channel.task(start).receipt?.planID == once else { throw LabError.missingReceipt }
+        let brief = try await read(once, state: .stopped, count: 1)
+        guard brief.kind == .brief, brief.once == true, brief.folder == start.folder, brief.checks.count == 1,
+              let body = brief.checks.first?.draft, reverse || body.contains("交期周五") else { throw LabError.mismatch }
+        print("C1 once=true brief=true")
+        if let revoke {
+            try Data("ready".utf8).write(to: URL(filePath: revoke).appendingPathComponent("result-verified"),
+                                         options: .withoutOverwriting)
+            var denied = false
+            for _ in 0..<120 {
+                do { _ = try await channel.task(query) }
+                catch DeviceHistorySyncError.notShared { denied = true; break }
+                try await Task.sleep(for: .milliseconds(500))
+            }
+            guard denied else { throw LabError.mismatch }
+            for target in [id, once] {
+                do {
+                    _ = try await channel.task(.followStatus(project: project, planID: target))
+                    throw LabError.mismatch
+                } catch DeviceHistorySyncError.notShared {}
+            }
+            print("C1 revoked=true")
+        }
     }
 }

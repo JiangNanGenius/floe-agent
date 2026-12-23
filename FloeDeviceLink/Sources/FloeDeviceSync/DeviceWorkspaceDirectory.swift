@@ -555,3 +555,75 @@ extension DeviceWorkspaceDirectory {
         return bytes
     }
 }
+
+extension DeviceWorkspaceDirectory {
+    private func followFolder(_ path: String) throws -> WorkspaceDescriptor {
+        guard DeviceFollowPlan.permitsFolder(path) else { throw DeviceHistorySyncError.notShared }
+        var current = descriptor
+        if path != "." {
+            for name in path.split(separator: "/") { current = try openDirectory(String(name), in: current) }
+        }
+        return current
+    }
+
+    func followBinding(_ folder: String) throws -> String {
+        let info = try followFolder(folder).info()
+        return deviceDigest(Data("\(lease.scope)\0\(info.st_dev):\(info.st_ino)".utf8))
+    }
+
+    func followInputs(_ folder: String, binding: String) async throws -> [DeviceFollowDraft.Input] {
+        let parent = try followFolder(folder)
+        let before = try DeviceWorkspaceFileStamp(parent.info())
+        guard try followBinding(folder) == binding,
+              deviceDigest(Data("\(lease.scope)\0\(before.device):\(before.inode)".utf8)) == binding
+        else { throw DeviceHistorySyncError.conflict }
+        let fd = dup(parent.number)
+        guard fd >= 0 else { throw WorkspaceDescriptor.failure() }
+        guard let entries = fdopendir(fd) else {
+            let error = WorkspaceDescriptor.failure()
+            close(fd)
+            throw error
+        }
+        defer { closedir(entries) }
+        var rows: [DeviceFollowDraft.Input] = []
+        var seen = 0, total: Int64 = 0
+        var stamps: [(String, DeviceWorkspaceFileStamp)] = []
+        while true {
+            try Task.checkCancellation()
+            errno = 0
+            guard let item = readdir(entries) else {
+                if errno != 0 { throw WorkspaceDescriptor.failure() }
+                break
+            }
+            seen += 1
+            guard seen <= 4096 else { throw DeviceHistorySyncError.tooLarge }
+            let raw = withUnsafePointer(to: &item.pointee.d_name) {
+                $0.withMemoryRebound(to: CChar.self, capacity: 256) { String(validatingCString: $0) }
+            }
+            guard let name = raw, DeviceFollowDraft.accepts(name) else { continue }
+            let path = folder == "." ? name : folder + "/" + name
+            guard DeviceTaskProject.permitsFilePath(path), let metadata = try info(in: parent, name: name),
+                  metadata.st_mode & S_IFMT == S_IFREG, metadata.st_nlink == 1, metadata.st_dev == identity.device else { continue }
+            let stamp = DeviceWorkspaceFileStamp(metadata)
+            total += stamp.size
+            guard rows.count < 64, (0...262144).contains(stamp.size), total <= 2 * 1024 * 1024
+            else { throw DeviceHistorySyncError.tooLarge }
+            try await validate()
+            guard try followBinding(folder) == binding,
+                  let file = try openFile(name, in: parent), try file.info().matches(stamp)
+            else { throw DeviceHistorySyncError.conflict }
+            let bytes = try read(file, offset: 0, count: Int(stamp.size))
+            guard bytes.count == stamp.size, try file.info().matches(stamp),
+                  let text = String(data: bytes, encoding: .utf8), !text.utf8.contains(0)
+            else { throw DeviceHistorySyncError.invalidResponse }
+            rows.append(.init(name: name, text: text))
+            stamps.append((name, stamp))
+        }
+        try await validate()
+        guard try followBinding(folder) == binding, try parent.info().matches(before) else { throw DeviceHistorySyncError.conflict }
+        for (name, stamp) in stamps {
+            guard let info = try info(in: parent, name: name), info.matches(stamp) else { throw DeviceHistorySyncError.conflict }
+        }
+        return rows.sorted { $0.name.utf8.lexicographicallyPrecedes($1.name.utf8) }
+    }
+}

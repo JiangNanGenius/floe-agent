@@ -15,7 +15,7 @@ import FloeDeviceLink
             }
             let cases: [Case]
         }
-        for file in ["tasks.json", "network.json"] {
+        for file in ["tasks.json", "network.json", "follow.json"] {
             let url = directory.appendingPathComponent(file)
             let rows = try JSONDecoder().decode(Sample.self, from: Data(contentsOf: url))
             for row in rows.cases {

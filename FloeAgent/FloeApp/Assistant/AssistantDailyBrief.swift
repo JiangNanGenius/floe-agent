@@ -41,10 +41,10 @@ enum AssistantDailyBrief {
     /// Handle one assistant chat action. Throws only for an unknown action;
     /// every user-facing failure is returned as a localized chat string so the
     /// host can render it directly.
-    static func chat(action: String, time: String?, upcoming: [TaskScheduleRecord]) async throws -> String {
+    static func chat(action: String, time: String?, upcoming: [TaskScheduleRecord], profile: AssistantPersonalContext = .init()) async throws -> String {
         switch action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "daily_set":
-            return await setDaily(time: time)
+            return await setDaily(time: time, profile: profile)
         case "daily_status":
             return status(upcoming: upcoming)
         case "daily_stop":
@@ -113,16 +113,25 @@ enum AssistantDailyBrief {
 
     // MARK: - Actions
 
-    private static func setDaily(time: String?) async -> String {
+    private static var noticeGeneration = UUID()
+
+    static func updateQuietHours(_ profile: AssistantPersonalContext) async {
+        if let time = scheduledTime { _ = await setDaily(time: time, profile: profile) }
+    }
+
+    private static func setDaily(time: String?, profile: AssistantPersonalContext) async -> String {
         guard permitted else { return disabledText() }
         guard let time, let parsed = parseTime(time) else {
             return t("时间格式应为 HH:mm（24 小时制），例如 07:30。", "Use the 24-hour HH:mm format, for example 07:30.")
         }
         UserDefaults.standard.set(parsed.text, forKey: timeKey)
+        let generation = UUID()
+        noticeGeneration = generation
         let notifications = UNUserNotificationCenter.current()
         notifications.removePendingNotificationRequests(withIdentifiers: ["assistant.daily"])
-        if await BackgroundRunCoordinator.currentNotificationAuthorization().canPresentAlert,
-           permitted, scheduledTime == parsed.text {
+        if !profile.quiet(hour: parsed.hour, minute: parsed.minute),
+           await BackgroundRunCoordinator.currentNotificationAuthorization().canPresentAlert,
+           generation == noticeGeneration, permitted, scheduledTime == parsed.text {
             let content = UNMutableNotificationContent()
             content.title = t("Floe 助理", "Floe Assistant")
             content.body = t("打开助理查看今天的安排。", "Open your assistant for today’s briefing.")

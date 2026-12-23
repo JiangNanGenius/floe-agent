@@ -6,6 +6,7 @@ import CryptoKit
 import FloeSkills
 import FloeCore
 import FloeAssistantKit
+import FloeDeviceSync
 import FloeCAD
 import FloeElectronicsCore
 import FloeElectronicsUI
@@ -756,6 +757,120 @@ extension Studio19ModelTests {
     }
 
     #if DEBUG
+    /// Only the wire peer is synthetic. Scope checks, chat ownership,
+    /// tool dispatch, human response validation and the ledger are real.
+    func testAssistantComputerScope() async throws {
+        let app = AppEnvironment.preview()
+        try await app.database.migrate()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let settings = UserDefaults.standard
+        let key = ProactiveAssistantCenter.enabledKey
+        let old = settings.object(forKey: key)
+        guard !settings.bool(forKey: key) else { throw XCTSkip("Preserve existing assistant") }
+        settings.set(true, forKey: key)
+        defer {
+            settings.set(old, forKey: key)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let center = app.proactiveAssistant
+        center.testDirectory = root
+        center.testDraft = { _ in throw AssistantError.invalidSelection }
+        center.testComputers = [("other", "Other"), ("preferred", "Studio Mac")]
+        let projectID = UUID()
+        let grant = UUID()
+        let project = DeviceTaskProject(projectID: projectID, grantID: grant, name: "报价项目", files: true, followVersion: 1)
+        var plans = [UUID: DeviceFollowPlan]()
+        var destinations = [String]()
+        center.testExchange = { request, peer in
+            var reply: [String: Any] = ["version": 2, "operation": request.operation.rawValue]
+            switch request.operation {
+            case .directory:
+                reply["projects"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode([project]))
+            case .followStart:
+                let id = try XCTUnwrap(request.operationID)
+                XCTAssertEqual(request.grantID, grant)
+                XCTAssertEqual(request.projectID, projectID)
+                XCTAssertEqual(request.kind, .quote)
+                XCTAssertNil(request.text)
+                XCTAssertNil(plans[id])
+                destinations.append(peer)
+                plans[id] = DeviceFollowPlan(planID: id, folder: try XCTUnwrap(request.folder), kind: .quote, revision: 1,
+                    state: request.once == true ? .stopped : .active, nextAt: request.once == true ? nil : 86_402,
+                    checks: [.init(at: 2, outcome: .draft, draft: "支架 42")], once: request.once)
+                reply["receipt"] = ["operationID": id.uuidString, "planID": id.uuidString, "state": "accepted"]
+            case .followStatus:
+                let plan = try XCTUnwrap(request.planID.flatMap { plans[$0] })
+                reply["nextCursor"] = "snapshot"
+                reply["changed"] = request.after == nil
+                if request.after == nil { reply["plan"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(plan)) }
+            default: throw DeviceHistorySyncError.invalidResponse
+            }
+            return try JSONDecoder().decode(DeviceTaskReply.self, from: JSONSerialization.data(withJSONObject: reply))
+        }
+        let id = try await center.openChat()
+        let registry = ToolRunnerRegistry()
+        registry.register(AssistantChatTool { args, context in try await center.perform(args, context: context) })
+        let runner = try XCTUnwrap(registry.runner(named: AssistantChatTool.name))
+        func invoke(_ owner: UUID, answer: String?, folder: String = ".", peer: String? = nil) async throws {
+            let run = UUID()
+            let text = "每天检查报价项目新资料，整理一份草稿，不外发"
+            try await app.runStore.saveRun(.init(id: run, conversationID: owner, state: "running", goal: text, startedAt: Date()))
+            try await app.conversationStore.appendMessage(.init(id: UUID(), conversationID: owner, role: "user",
+                content: text, createdAt: Date(), runID: run))
+            let token = CancellationToken()
+            let context = ToolContext(runID: run, toolCallID: UUID().uuidString, allowedToolNames: [AssistantChatTool.name],
+                                      cancellation: token, conversationID: owner)
+            var args: [String: Any] = ["action": "computer_follow", "workspaceID": projectID.uuidString, "kind": "quotation",
+                                       "path": folder, "once": false]
+            if let peer { args["peer"] = peer }
+            let payload = try JSONSerialization.data(withJSONObject: args)
+            let task = Task { try await runner.execute(argumentsJSON: payload, context: context) }
+            defer { task.cancel() }
+            let coordinator = app.userQuestions.coordinator
+            var prompt = false
+            for _ in 0..<(answer == nil ? 15 : 100) {
+                if let question = try await coordinator.pendingSnapshot(runID: run), let current = question.currentQuestion {
+                    prompt = true
+                    XCTAssertTrue(current.text.contains(peer == "other" ? "Other" : "Studio Mac"))
+                    XCTAssertTrue(current.text.contains("报价项目") && current.text.contains("24"))
+                    XCTAssertTrue(current.text.contains("CSV") && current.text.contains("MD"))
+                    XCTAssertEqual(Set(current.options.map(\.id)), Set(["allow", "once", "edit", "deny"]))
+                    let receipt = try await coordinator.submitHumanAnswer(target: question.target(for: current),
+                        answer: .init(selectedOptionIDs: [answer ?? "deny"]))
+                    XCTAssertTrue(receipt.accepted)
+                    break
+                }
+                try await Task.sleep(for: .milliseconds(40))
+            }
+            XCTAssertEqual(prompt, answer != nil)
+            let shouldReject = owner != id || answer == "edit" || answer == "deny"
+            do {
+                _ = try await task.value
+                XCTAssertFalse(shouldReject)
+            } catch { if !shouldReject { throw error } }
+        }
+        let ordinary = ConversationRecord(id: UUID(), title: "Floe", createdAt: Date(), updatedAt: Date())
+        try await app.conversationStore.saveConversation(ordinary)
+        try await invoke(ordinary.id, answer: nil)
+        try await center.saveNote(.init(category: .preference, text: "不要用 Studio Mac"))
+        try await invoke(id, answer: nil)
+        XCTAssertTrue(plans.isEmpty)
+        try await center.forgetNote(try XCTUnwrap(center.profile.notes.first))
+        try await center.saveNote(.init(category: .preference, text: "优先用 Studio Mac"))
+        let management = center.managementRequest
+        try await invoke(id, answer: "edit")
+        XCTAssertNotEqual(management, center.managementRequest)
+        XCTAssertTrue(plans.isEmpty)
+        try await invoke(id, answer: "once")
+        XCTAssertEqual(plans.values.filter { $0.once == true && $0.state == .stopped }.count, 1)
+        try await invoke(id, answer: "allow")
+        try await invoke(id, answer: nil)
+        try await invoke(id, answer: "deny", folder: "notes")
+        try await invoke(id, answer: "deny", peer: "other")
+        XCTAssertEqual(destinations, ["preferred", "preferred"])
+        XCTAssertEqual(plans.values.filter { $0.state == .active }.count, 1)
+    }
+
     func testAssistantLiveConversation() async throws {
         let bridge = try StudioModelTrial(.cad)
         let app = AppEnvironment.preview()

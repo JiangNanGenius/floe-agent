@@ -229,10 +229,10 @@ final class RemoteProjectSession {
         } catch { failed(error, token: token, wholePeer: listing) }
     }
 
-    func create(_ text: String) async {
+    func create(_ text: String, operationID: UUID = UUID()) async {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard conversation == nil, (1...65536).contains(text.utf8.count) else { return }
-        await begin(.create(text), id: UUID())
+        await begin(.create(text), id: operationID)
     }
 
     func control(_ command: DeviceRemoteControlRequest) async {

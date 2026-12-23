@@ -1,16 +1,16 @@
 {
   "schemaVersion": 1,
   "id": "floe.help.quickstart",
-  "version": "1.4.0",
+  "version": "1.5.1",
   "kind": "help",
   "minimumAppVersion": "1.7.0",
-  "sourceRevision": "de32aca14c13b555b4e8819e5b14c51cd3b55c7c",
+  "sourceRevision": "ac6a2f29d5febe6f99a2830b4393e8569fb46bbf",
   "containsScripts": false,
   "requiredCapabilities": [],
   "dependencies": [],
   "releaseNotes": {
-    "en": "Find the right workbench and follow illustrated steps for Canvas, Notes, editing, and export.",
-    "zh-Hans": "新增工作台用途对照与实测插图，补充画布、手记、编辑和导出步骤。"
+    "en": "Manage assistant memory and choose how often a computer checks a project.",
+    "zh-Hans": "了解如何管理助理记忆，以及如何让电脑单次或持续跟进项目。"
   },
   "title": {
     "en": "Floe Help",

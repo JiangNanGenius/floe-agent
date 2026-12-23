@@ -1,4 +1,4 @@
-<!-- docs-updated: 2026-12-14 -->
+<!-- docs-updated: 2026-12-23 -->
 # Space and specialist workbenches
 
 [简体中文](WORKSPACES_GUIDE.zh-CN.md) · [User manual](USER_GUIDE.md) · [Quickstart](QUICKSTART.md)
@@ -7,17 +7,11 @@ Task-based tutorials for Floe's personal library and dedicated workbenches: Spac
 
 ## Which build do I need?
 
-Floe's channels carry different feature sets. Labels below identify a workflow's release baseline; current channel versions and verification dates are maintained in [CURRENT_STATUS](CURRENT_STATUS.md):
-
-| Label | Where you get it | What it covers here |
-| --- | --- | --- |
-| **1.8.5 baseline** | [Original release](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.8.5); follow channel status when choosing a newer installer | Original tutorial baseline for Space, meetings, music, diagrams, manufacturing and printing, the toolbox, and chemistry. |
-| **1.8.6 additions** | [Published unsigned IPA](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.8.6); TestFlight availability is separate | LaTeX, schematic/PCB, biology and CAD engineering-analysis entries are included; advanced PCB and simulation work remains in progress. |
-| **Other specialist editors** | Check the selected release and integration record | GIS, font design, notation and Image Playground have separate scope and qualification; development changes are not automatically in your installer. |
+These instructions cover Floe 1.9.13 on iPhone and iPad. Some tools require compatible hardware or a local service.
 
 Find your installed version in Settings → Diagnostics & About. Per-channel availability is tracked in [release and installation status](CURRENT_STATUS.md); the [release centre](https://www.floe-agent.com/en/releases) lists every published build.
 
-## 1. Space: your files and works — **1.8.5**
+## 1. Space: your files and works
 
 ![Space overview on an iPad with the Overview, Notes, Files and Toolbox tabs (Simplified Chinese).](assets/guide/ipad-space-overview.png)
 
@@ -55,7 +49,7 @@ Choose a workbench in **Overview** based on what you want to make. Name the proj
 - Editors save into the work itself. Close and reopen a work from Continue working to confirm its latest state; recovery copies stay under Kept documents until you accept the saved file.
 - A work can carry its own assistant conversation (Work assistant, or Meeting assistant for meetings). That conversation is part of the work and keeps unsent drafts; granting assistant access to one work does not open any other file.
 
-## 2. Meetings: record, transcribe, minutes — **1.8.5**
+## 2. Meetings: record, transcribe, minutes
 
 Meetings combine a personal notebook, live recording, transcription and AI minutes in one work, opened from Notes.
 
@@ -77,7 +71,7 @@ Meetings combine a personal notebook, live recording, transcription and AI minut
 
 **Limits:** recordings stay on device by default; cloud transcription uses a service you explicitly select and is billed by that provider. Transcription quality follows your recognition settings (see the user manual §16).
 
-## 3. Music projects — **1.8.5**
+## 3. Music projects
 
 Space music works keep arrangement, keyboard, mixer and DJ workflows in one project.
 
@@ -96,22 +90,22 @@ The keyboard uses the available height for its keys. On wide screens, Show inspe
 
 **Limits:** AI-assisted editing uses your configured models; playback and rendering run on device and follow the project's real capabilities.
 
-## 4. Diagrams and the mixed canvas — **1.8.5**
+## 4. Diagrams and the mixed canvas
 
 **Diagram** works well when the sequence or relationship matters. For an approval process, give each action a shape and connect the shapes in order. Reopen the work from **Space → Files** to check that its shapes and links are complete. Review the assistant's proposed changes before applying them.
 
 **Creative Mode Canvas** keeps notes, images, documents and options for a topic together. Select an object to edit its content, or move it to rearrange the board. When comparing several image or drawing versions, keep the deliverables in their workbenches and use the canvas to record references and comparisons. See [the free-form editing walkthrough](USER_GUIDE.md#15-canvas-images-audio-and-video).
 
-## 5. Manufacturing and 3D printing — **1.8.5**
+## 5. Manufacturing and 3D printing
 
-Machining and printing open from a CAD document's **Manufacturing** entry.
+In CAD, use the tools menu to open slicing or CAM. After a model change, confirm geometry sync and recalculate before export.
 
 **Machining walkthrough:**
 
 1. Open your 2D/3D CAD design and enter Manufacturing. Choose the machine first.
 2. Set stock, coordinates and operations; the assistant can read back the current object and suggest operations within the task's permissions.
 3. Run the preview to watch material being removed along the toolpath; implemented collision checks are reported as they run.
-4. Save the result, export STL or the toolpath, and reopen the saved result to verify. Manufacturing-cell (multi-spindle/multi-turret) programs save independently and can be read back later.
+4. Review the toolpath and export it. CAM does not start a machine. A preview cannot rule out every collision.
 
 **3D printing walkthrough:**
 
@@ -120,16 +114,22 @@ Machining and printing open from a CAD document's **Manufacturing** entry.
 3. Pick a machine configuration: bed size, coordinate origin, nozzle offsets, custom start/end/tool-change G-code, and resin platform orientation for resin printers.
 4. Slice; a completed slice opens Preview automatically, and the saved result stays bound to those parameters. Export the G-code your printer expects and check it in your slicer or host.
 
-**Limits:** machining previews report implemented checks only — they are not a complete machine-safety certification. Native USB printer drivers are not included in this build; use your printer's normal transfer path. Physical printing and machining remain governed by your machine's real capabilities and safety rules.
+For Moonraker or OctoPrint, connect on the same local network. Review the G-code, send the file and check its status. Confirm the start on the printer. If sending stalls, check the printer queue before retrying.
 
-## 6. Network toolbox — **1.8.5**
+In CAD, search the variables panel and tap the reference count to inspect affected objects. Preview expression changes before committing them.
+
+In Slicing, select plates in the multi-plate review to slice only outdated results or re-slice all selected nonempty plates. Other plates retain their settings and results.
+
+In CAM, select multiple operations to move them up or down together or duplicate them. Cancel discards the draft. After applying changes, regenerate toolpaths before review and export.
+
+## 6. Network toolbox
 
 Open **Space → Toolbox**. Choose a shortcut at the top, use the categories below, or search by tool name in the upper right. Toolbox holds both network sessions and day-to-day measurement tools.
 
 ![Toolbox shortcuts, categories and search (Simplified Chinese).](assets/guide/ipad-toolbox.png)
 
 - **Diagnostics:** ping, traceroute, DNS, port checks, LAN discovery, Wi-Fi information and roaming checks. Wi-Fi names and BSSIDs are read only with system authorization; nothing scans until you start it.
-- **Connections and sessions:** HTTP, WebSocket and MQTT clients, a serial assistant (TCP, UDP or Bluetooth; USB needs a supported iPad and drivers not yet shipped), plus terminal and VNC remote workspaces.
+- Connections include HTTP, WebSocket, MQTT, TCP, UDP, Bluetooth, terminals and VNC.
 - **Analysis:** capture browser with packet-capture import (PCAP/PCAPNG); AI analysis reports progress, can be stopped, and times out honestly.
 - **Utilities:** JSON formatting, encoding conversion, QR codes and checksums.
 
@@ -153,41 +153,22 @@ A measurement covers one endpoint and path, not your whole network. Reports expo
 
 ![The protractor shows an angle reading and the calibration panel (Simplified Chinese).](assets/guide/ipad-protractor.png)
 
-## 7. Chemistry projects — **1.8.5**
+### USB serial on iPad
+
+In Space → Toolbox, open the serial assistant. USB appears only on supported iPads. Connect the adapter, select the device, match the baud rate and connect. If no port appears, check the data cable and allow Floe in iPad Settings → General → Drivers.
+
+## 7. Chemistry projects
 
 Create a **Chemistry project** from Space → New. The native structure editor saves structures into the project, calculation records stay attached to it, and structure images can be referenced from Notes. Heavy recalculation runs in your configured execution environment — check the environment before a long job.
 
 <a id="8-coming-in-the-next-update--next-update-not-in-public-builds"></a>
 ## 8. Additional workbenches and build requirements
 
-[1.8.6 release notes](releases/notes/RELEASE_NOTES_1.8.6_BUILD_326.md) record these additions to the published installer:
+Choose a project type in Space.
 
 - **LaTeX** — a project workbench, source folding and PDF full-text search, with retained reading/search state across full-screen changes.
 - **Electronics/PCB** — schematic/PCB editing, canvas interaction, design-rule checks and synchronization; PCB-to-schematic updates include a difference preview and confirmation.
 - **Biology and CAD engineering analysis** — additional native workbench entries in Space, with editing, preview and save/reopen work included in the release scope.
-
-Some advanced PCB and simulation operations remain in development; native USB serial drivers are not included in that build. These release notes do not establish that every specialist feature or later source change has shipped.
-
-For GIS, font design, notation and Image Playground, check the [specialist-editor integration plan](FLOE_GIS_SCORE_FONT_PREDEVELOPMENT.zh-CN.md), [active integration records](README.md) and the selected release notes. Availability is feature-specific; source integration alone does not establish delivery.
-
-### Multi-sheet schematics and engineering edits (development builds)
-
-Keep power, control and interface circuits on separate sheets in one `.floeeda` project that shares a single PCB.
-
-1. On the schematic, tap **+** in the sheet strip to add a sheet. Tap a name to switch sheets. Use **…** to rename or reorder the current sheet or create a subsheet. Search the sheet list by sheet name, reference designator or label.
-2. Select a net label and set its scope in Properties. **Local** connects within one sheet. For a shared signal, use matching **Global** labels at both ends.
-3. For a parent–child connection, set the label on the subsheet to **Hierarchical port**. Return to the parent sheet, tap **…**, choose the subsheet and port, then tap the canvas to place the pin. Run the electrical check to find unmatched ports.
-4. Save and reopen the same file in the IDE. Schematic exports include a numbered SVG for each sheet with its name in the filename.
-
-Select a hierarchical port to jump back to its pin on the parent. Renaming the pair updates both ends in one undo step. Keep a same-named signal in an unrelated circuit local to its own sheet.
-
-Ask the **project assistant** to “List unmatched ports by sheet, connect PWM only between Controller and Driver, then check and locate both ends.” In CAD, ask for a preview before changing a variable. Specify the plate to re-slice. Recalculate after changing CAM operations before exporting.
-
-In **CAD**, search the variables panel and tap the reference count to inspect affected objects. Preview expression changes before committing them.
-
-In **Slicing**, select plates in the multi-plate review to slice only outdated results or re-slice all selected nonempty plates. Other plates retain their settings and results.
-
-In **CAM**, select multiple operations to move them up or down together or duplicate them. Cancel discards the draft. After applying changes, regenerate toolpaths before review and export.
 
 ### Start a sketch in 3D Design
 
@@ -234,6 +215,21 @@ Available formats and workbench options depend on the installed build.
 ![The attribute table shows the saved text value 42 in the name field (Simplified Chinese).](assets/guide/ipad-map-attributes.png)
 
 ![The export result links to the generated GeoJSON file (Simplified Chinese).](assets/guide/ipad-map-export.png)
+
+### Multi-sheet PCB schematics
+
+Keep power, control and interface circuits on separate sheets in one .floeeda project that shares a single PCB.
+
+1. On the schematic, tap + in the sheet strip to add a sheet. Tap a name to switch sheets. Use「…」to rename or reorder the current sheet or create a subsheet. Search the sheet list by sheet name, reference designator or label.
+2. Select a net label and set its scope in Properties. Local connects within one sheet. For a shared signal, use matching Global labels at both ends.
+3. For a parent–child connection, set the label on the subsheet to Hierarchical port. Return to the parent sheet, tap …, choose the subsheet and port, then tap the canvas to place the pin. Run the electrical check to find unmatched ports.
+4. Save and reopen the same file in the IDE. Schematic exports include a numbered SVG for each sheet with its name in the filename.
+
+Select a hierarchical port to jump back to its pin on the parent. Renaming the pair updates both ends in one undo step. Keep a same-named signal in an unrelated circuit local to its own sheet.
+
+Ask the project assistant to “List unmatched ports by sheet, connect PWM only between Controller and Driver, then check and locate both ends.”
+
+Save the project. Open Review & deliver at the top of the assistant and choose the board if prompted. Fix blocking issues and check again. Open the report and ZIP before sharing. Keep drafts separate from final files.
 
 ## Saving, exporting and help
 

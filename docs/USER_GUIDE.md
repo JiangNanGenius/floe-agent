@@ -1,4 +1,4 @@
-<!-- docs-updated: 2026-11-24 -->
+<!-- docs-updated: 2026-12-23 -->
 
 > This guide covers iOS/iPadOS. Start with [From installation to your first result](QUICKSTART.md). App Store, GitHub/Feather and TestFlight versions are tracked with verification dates in [channel status](CURRENT_STATUS.md). GitHub IPAs require your own signing; TestFlight availability follows your group. See the [workspace guide](WORKSPACES_GUIDE.md) for build-specific features.
 
@@ -8,7 +8,6 @@
 See the [shared guide](SHARED_GUIDE.md) for model connections, first tasks, saving and feedback. This manual covers this platform’s interface and capabilities.
 
 [简体中文](USER_GUIDE.zh-CN.md) · [Documentation](README.md) · [Website manual](https://www.floe-agent.com/docs/en.html)
-
 
 Learn to use AI tasks, Notes, Office, Drawing Assistant, Canvas and media, and local and remote development in Floe. Designed for iPad and also available on iPhone, Floe requires iOS/iPadOS 26 or later.
 
@@ -94,6 +93,8 @@ A downloaded voice does not replace another voice you selected while waiting. In
 [↑ Back to contents](#contents)
 
 ### Help and guides
+
+Read offline in Settings → Help & Guides. Pull down in Settings → Updates. If an update is available for User Guide, tap Install. A guide update does not add app features.
 
 1. Tap the gear at the bottom of the sidebar, then open **Settings → Help & Guides**. Browse by topic or use **Search guides and settings** in the upper right. Built-in guides are available offline.
 2. Open an article and use the list icon to open **Contents**. Select a heading to jump to it. The magnifying glass searches the current article. Open **Format** for reading options, or tap an image to enlarge it.
@@ -185,11 +186,13 @@ Apple's system model is managed by the OS. Follow the availability reason shown 
 
 Downloaded MLX models are Beta. Download, load and inference are separate stages; start with short text before multi-turn work. The local path uses text and bounded OCR of attachments, not semantic image understanding. Linux guests and local models share device memory. Review any request to release resources; cancelling does not authorize stopping another task. Disabling keeps files; deleting removes downloads. Preserve current diagnostics after a crash instead of clearing all data.
 
+### Account balance and quota
+
+Swipe the controls below the message box to the last button. Tap the balance to refresh or manage the selected account. Set up a query if needed. Check the account and refresh time. A missing value does not mean zero.
+
 [↑ Back to contents](#contents)
 
 <!-- doc-anchor: section-7 -->
-Swipe horizontally across the controls below the message field. Tap the last button to see the current account balance, refresh it or manage queries. If queries are off, the button opens setup directly.
-
 ## 3. Tasks and workspace ownership
 
 On **New Task**, check the model, project, execution target, mode and permissions underneath the composer. Tap **Ask** to view task permissions. The speech bubble at the upper right starts a temporary chat. With no project, Floe uses a private task workspace. With a selected project, file actions belong to that project. Attach the material you need and describe the outcome, format, location and completion criteria.
@@ -202,6 +205,8 @@ Authorize external folders through the system file picker; writing a path in cha
 
 <!-- doc-anchor: section-8 -->
 ## 4. Conversation, Plan, Goal and recovery
+
+Set the delay in Settings → General → Question choices. Only new optional questions with a default can auto-select. Required questions wait for you.
 
 | Mode | Purpose | What to do |
 | --- | --- | --- |
@@ -232,11 +237,11 @@ Scroll up to read history without following new output; return to the bottom to 
 <!-- doc-anchor: section-9 -->
 ## 5. Permissions and verification
 
-On iPhone and iPad, Ask and Automatic both allow repeated moves, renames and recoverable overwrites in an authorized local workspace. You can name a single file directly, for example “delete report.txt”. Floe checks the path and file version. For a folder or a batch of existing files, review the list and confirm the batch once.
+In an authorized local workspace, Ask and Automatic allow recoverable moves, renames and overwrites. For a single deletion, specify the file. Review the list before deleting multiple existing files or a folder.
 
-Open **File recovery** in the IDE to restore one item or a batch. If a file now occupies the original path or someone has edited the replacement, keep the current contents before resolving the conflict. Automatic remote updates require an explicitly authorized project path and a verifiable server revision.
+Open File recovery in the IDE. Restore one item or a batch. If the path is occupied or a replacement has changed, keep the current file first. Remote writes need explicit project access and a verifiable server version.
 
-Reusable permission lasts for the current task by default. You can also allow a single use or remember the decision for a project. Revoke saved decisions in permission settings. Sensitive actions still require individual confirmation.
+Reusable grants last for this task by default. Choose once or save for the project. Revoke them in Permissions. Sensitive actions still need individual approval.
 
 Tool cards show the progress and results of actions. Review the target and effects when a permission request appears. Earlier tool activity loads as you scroll, without a separate history expansion button. Individual tool cards still expand to show their details.
 
@@ -271,11 +276,23 @@ Several task clients — the parent run and its children — may share one Linux
 
 Browse the task/project file panel, open text in the editor and save before running or sharing. Review conflicts: non-overlapping changes may merge; overlapping edits need a decision. A recovery copy does not mean the original was saved.
 
-**Proactive assistant.** Turn on Proactive assistant · Beta in Settings and open Assistant in the sidebar. This conversation stays available between visits. Send text, voice, images or files, or tap the plus button to reference a project. Try “Watch Notes.md in the North project.” Confirm the scope to start following changes from the current version.
+### Proactive assistant and daily briefing
 
-Add `- [ ] Prepare a release action plan` to that file. When the assistant reports the change, reply “Go ahead” and confirm to save a separate draft in the project. The original stays intact. Ask to handle similar items automatically to authorize future drafts for that file and type of work. Tap the avatar to see activity, open results, pause a follow-up or view paired computers.
+Enable Proactive Assistant (Beta) in Settings and open Assistant in the sidebar. Send text, voice, images or files. Tap + to reference a project. Ask “Watch Notes.md in my North project” and confirm the local file. Tracking starts now. Use Markdown or TXT.
 
-Ask “Tell me what’s on today at 8 every morning” to schedule a briefing. Calendar details require calendar access and the assistant’s agenda setting. iOS controls background execution. Opening Assistant catches up on today’s briefing if it’s due. Turning off Beta stops daily briefings and pauses follow-ups while keeping the conversation and drafts.
+Save a new line such as `- [ ] Prepare a release action plan` and reopen Floe. Reply “Go ahead” and confirm to save a separate draft. Ask to automate similar new items in that file. Tap the avatar to open results or pause.
+
+Ask for a daily briefing at 8 am. Enable calendar access and the agenda switch to include events. If iOS suspended Floe, open Assistant to catch up today. Turning off Beta stops briefings and pauses tracking on this device but keeps chats and drafts.
+
+Tap the avatar at the top right of the assistant chat, or go to Settings → Proactive assistant → Assistant management. Under Memory and preferences, open Assistant memory to edit, pause or forget an entry. Assistant memory is separate from regular chats. Editing it leaves permissions and tasks unchanged.
+
+Try “Check my Quotes project for new files every day and prepare a draft without sending it.” Review the suggested computer, project and folder, then choose Just once or Keep checking. You can also pick an authorized project under Projects and devices → Follow on computer. For regular tasks, you still choose where to run them in Task Environment.
+
+The computer checks immediately. If you choose Keep checking, it checks again every 24 hours. It reads only MD, TXT and CSV files directly in that folder and prepares a quote draft or brief on the computer. It leaves the originals untouched and sends nothing out. Later checks produce drafts only for new or changed files.
+
+Once the computer accepts the task, your phone can go offline. Keep the Floe service running on the computer. Reconnect and open Ongoing tasks to see progress and drafts. If you stop a follow-up or turn off the assistant, work may continue until the computer confirms the stop.
+
+### File assistants
 
 **File assistants.** Open the assistant inside a file to continue that file's existing conversation. Collapsing the panel keeps the draft. Later, find it by file type under **File Tasks** in the task centre; running work, approvals and pending work remain reachable from the global task entries. Send directly when idle. While a run is active, steer the current work or queue a follow-up; switch when needed.
 
@@ -341,6 +358,8 @@ Create a document through **Space → Files → + → Document…**, or import a
 
 <!-- doc-anchor: section-13 -->
 ## 9. Local terminal and Linux performance
+
+If Linux stalls, open Settings → Execution Environment → Linux Startup Log. Copy the last stage and note CPU and memory settings before retrying.
 
 task tools → Terminal → Local Workspace, with Remote SSH in the same panel. Confirm workspace ownership before commands that modify files.
 
@@ -416,6 +435,14 @@ Configure devices in Settings → Hosts & Remote Sessions. SSH, VNC, SSH-tunnel 
 Diagnose in order: reachability, DNS, port, authentication, then command/directory permissions. Query a long command using its returned task ID instead of launching it again. Temporary connections differ from saved hosts. BLE GATT support is not arbitrary classic Bluetooth serial support.
 
 Bluetooth initializes only when you explicitly scan or connect. A GATT UUID must be 4 or 8 hexadecimal digits, or a standard 128-bit UUID; malformed input returns an error before the system Bluetooth API.
+
+### Remote tasks
+
+1. In Settings → Sync, turn on Sync Across Devices. Open Pairing and Sharing and pair a compatible computer. On that computer, grant this device access to the project. File access is separate.
+2. Open Task Center → Remote tasks. Choose the computer and project. Send a request, answer questions and review approvals. You can add instructions or stop the task.
+3. After a disconnect, reopen the same task on the original computer from this list. Wait for the receipt before resending. Fetch the reply or an authorized file.
+
+No projects? Check the grant on that computer. If only legacy tasks appear, update the computer app. Revoking project access removes its local task data.
 
 [↑ Back to contents](#contents)
 
@@ -556,12 +583,12 @@ See [unified 3D and design migration](FLOE_UNIFIED_DESIGN_MIGRATION.md) for the 
 
 The same design workflow (brief → spec → frozen input → candidate → adopt/reject/variant → verified export) is available without creating another workspace:
 
-1. **Creative start**: Canvas home → Quick Start. In builds up to 1.7.30 (271) this opens the design request entry; from the 1.8 builds the same entry starts in ordinary natural language in the same task (see the note below). Saved requests, specs and candidates are preserved either way.
+1. On the Canvas home screen, tap Quick Start and describe your design. Continue in the same task.
 2. **Current file**: open a workspace file in File Preview → **Design workflow**. Live workspace files only; cloud/network copies are read-only and have no design owner.
 3. **Chat attachment**: long-press (or right-click) a file or image attachment in the message → **Design from this attachment**. The adopted result returns as a new attachment in that same original task; the original attachment is never modified.
 4. **Canvas node**: canvas view menu (⋯) → **Design workflow** — the existing Canvas panel.
 
-> **Newer builds (1.8.x).** The 1.8 builds start a design in ordinary natural language from the same task: describe what you want, with no type menu or mandatory goal/audience form, and continue with follow-up messages. It distinguishes three kinds of work — **create** a new result, **modify** within a frozen revision while keeping everything outside the scope, and **restructure** (which first asks what content, data, behavior and format must be preserved before anything is regenerated). Candidates are shown for preview/comparison and only adopt after you confirm; a revision conflict keeps your manual edits and never silently overwrites, and results for a chat attachment return to the original task. This is not in the App Store 1.7.74 build.
+Describe what to create or change. For a redesign, specify the content, data and format to keep. Compare candidates before accepting one. If the original changed, review your manual edits first. Attachment results return to the original chat.
 
 What to check in the panel:
 
@@ -591,6 +618,8 @@ Live input, file transcription and video subtitles are separate paths. Check tex
 
 ### Chat, voice conversations and read-aloud
 
+For CarPlay, set up voice and microphone access on iPhone while parked. In Floe on CarPlay, choose Start voice conversation. You can mute, interrupt or end the conversation.
+
 Choose **Chat** for conversation, writing and enabled tools within existing permissions, including search, reads, edits and execution. Fast answering is the default; the thinking control applies to this conversation. Using a tool does not by itself require switching to Agent.
 
 The microphone dictates an editable draft. The separate voice button opens voice conversations directly in the same chat and context. Ordinary chats save normally; existing temporary chats remain unsaved. Ordinary text and voice chat can use enabled tools within existing permissions, without an additional chat-only restriction. Protected reads and actions retain their existing authorization. Time comes from the current device clock; location is read on demand and is never inferred from the time zone. Mute, interrupt or end from the voice controls, expand the text history, or type and attach files while talking. Temporary chats keep their existing attachment restrictions. The Floe voice orb responds to microphone input and audio actually being played. Backgrounding or locking pauses voice; resume manually after returning.
@@ -614,7 +643,7 @@ Ask the assistant to transcribe an existing audio file or create a playable audi
 
 Open **Skill Hub** from the sidebar. **Discover** lists skills by category and opens their details and dependencies. **Installed** shows each skill’s version, enabled state and any available updates. Check the task’s capabilities and permissions when using a skill in a task.
 
-If an update check fails, you can still browse the last catalog that loaded successfully. On a first launch offline, Discover shows the curated catalog included with the app. Once online, tap Retry or check for updates in the toolbar. Checking for updates does not install new plugins.
+If Skill Hub cannot refresh, browse the last catalog or the built-in selection offline. Reconnect and tap Retry. Checking for updates does not install plugins.
 
 ![Skill Hub shows Discover, Installed, and the skill categories (Simplified Chinese).](assets/guide/ipad-skill-hub.png)
 
@@ -638,7 +667,9 @@ Skills supply methods; installation/enabling does not grant file, network or acc
 
 After connecting mail, verify account/folders read-only before sending. Check recipients, subject, body and attachments. See [mail](MAIL_CONNECTOR.md) and [Skill Hub](../skill-hub/README.md).
 
-Scheduled tasks live on Home under **Scheduled** (**Schedule task** adds one). Cadences are once, daily, weekly, a fixed interval, or **after a selected task run succeeds** — the last one fires exactly once for that run and does not follow the task forever. A schedule stores the model, workspace, environment and permission policy chosen when you create it, and every execution revalidates them before it runs; the assistant cannot grant itself extra authority through a schedule. iOS decides whether Floe may run in the background: when it is allowed, the due task starts automatically; otherwise the occurrence stays **Pending (waiting for the app to run)** and a notification reminds you to open Floe. That notification is a reminder, not proof of execution — check the schedule's history and the task's own run record. Missed repeats coalesce into the latest occurrence, and each scheduled row offers Run now, Enable/Disable and History.
+Open Task Center and tap the calendar to schedule a task. Each run checks the saved model, project, environment and permissions. A missed repeat may be combined with the next one. Check History for the actual run.
+
+Choose once, daily, weekly or a fixed interval. A schedule triggered by a successful run fires only once for that run. If pending, open Floe and check History.
 
 **Timers and multi-stage tasks.** Open **Space → Toolbox → Stopwatch and timers** to record stopwatch laps, or create several named countdowns and pause, resume or stop them. Manual timers are managed separately from chat tasks. Allow the system timer permission when prompted if you want system alarms.
 
@@ -675,7 +706,7 @@ In **Task Center → Background work**, tap **Start** to process the current que
 
 **Task Live Activities** has an independent switch, off by default. Enable it to see running tasks and their stages on the Lock Screen and supported Dynamic Island. Tap a Lock Screen task to return to it. The activity ends when work finishes, is cancelled, or the switch is turned off. This choice leaves PiP, screen feedback and location settings unchanged; temporary chats do not publish task content.
 
-**Push (newer builds, off by default).** Settings → Background execution → **Push** adds unified push for scheduled and background work, with version reminders. Device enrollment and actual receipt of notifications are still being verified, and background execution remains subject to system limits — treat in-app run history and schedule history as the record of what actually ran, not a delivered notification.
+Push is optional in Settings → Background Execution. A notification can remind you to reopen Floe. Check the task history for completion. iOS controls background time.
 
 With enhanced background, Picture in Picture, or screen feedback enabled, active tasks can request location in the background for weather or nearby searches. Floe requests location permission on first launch and supports approximate location. Background execution settings show location status; assistance ends when all eligible tasks and Linux environments have stopped. Denying location does not affect tasks that do not need it.
 
@@ -739,14 +770,13 @@ Include device, OS, App version/build, entry point, minimal steps, expected/actu
 <!-- doc-anchor: section-34 -->
 ## 22. Space and specialist workbenches
 
-The App Store baseline 1.7.74 covers §1–§21. Newer builds add **Space** — a personal library of files and editable works — plus dedicated workbenches. Install the newer-feature build from [GitHub Releases](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.8.5) (unsigned; sign it yourself) or check TestFlight; per-channel availability is tracked in [CURRENT_STATUS](CURRENT_STATUS.md).
+Open Space from the sidebar. Use the workbench guide below to choose an editor.
 
 - **Entry:** sidebar → **Space**. Sections: Overview (quick access, pinned works, folders, continue working), Notes (your Notes library), Files (list or thumbnails, filtered by type), Toolbox.
 - **Works:** documents, drawings/images, video, 2D/3D CAD, diagrams, music, meetings, chemistry projects, printing and manufacturing. Create from **New**, import existing files, and restore deleted items from Recently Deleted.
 - **Ownership:** works are stored on device, independent of chat task workspaces. Deleting a chat task never deletes Space works; deleting a work never touches task or project files.
 - **Assistants:** the Work assistant and the Meeting assistant answer within the current work's own conversation and keep unsent drafts; they can only write back into that work. Reopen the panel to continue the same conversation, or find it under **File Tasks** in the task centre.
-- **Manufacturing and 3D printing** open from a CAD document's Manufacturing entry; previews report implemented checks only and are not a complete machine-safety certification, and native USB drivers are not included yet.
-- **Push** for scheduled/background work lives under Settings → Background execution → **Push**, off by default; enrollment and notification receipt are still being verified.
+- In CAD, open the tools menu for slicing or CAM. Recheck the geometry before exporting.
 
 **Toolbox.** The swipeable top entries, categories, full list and search reach the same tools. Measurement, location, sensor, camera and everyday tools live here too. Grant access when prompted, start collection explicitly, and stop when finished. Unsupported hardware shows an unavailable state. The guide below explains calibration and limits for rulers, photo measurements and sensor readings.
 

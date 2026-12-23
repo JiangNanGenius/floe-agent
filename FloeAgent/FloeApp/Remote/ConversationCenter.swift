@@ -3911,6 +3911,7 @@ final class ConversationCenter: ObservableObject {
         let model = resolvedModel
         let workspaceStore = SQLiteWorkspaceStore(database: environment.database)
         let conversationRecord = try? await conversationStore.conversation(id: conversationID)
+        let personalThread = conversationRecord?.isPersonalAssistant == true
         let isNotesAssistant = conversationRecord?.purpose == .notes
         // Purpose commits with the conversation, before the entry point's
         // asynchronous environment check/bind. A first send or retry can
@@ -3920,7 +3921,7 @@ final class ConversationCenter: ObservableObject {
             .profile(conversationID: conversationID)
         let memoryPolicy: ConversationMemoryPolicy?
         let memoryPaused: Bool
-        if !isTemporary, runSurface == .ordinary, conversationRecord?.purpose == .ordinary,
+        if !isTemporary, !personalThread, runSurface == .ordinary, conversationRecord?.purpose == .ordinary,
            conversationRecord?.visibility == .normal, conversationRecord?.editorOwnership == nil,
            linuxCacheCleanupProfile == nil {
             let policy = ConversationMemoryPolicy(database: environment.database)
@@ -4208,12 +4209,16 @@ final class ConversationCenter: ObservableObject {
             } else { skills = installed }
             preparationStage("end:skills")
             preparationStage("begin:personalization")
-            personalization = await runtimePersonalizationContext(
-                query: memoryQuery,
-                workspaceID: canonicalWorkspaceID,
-                conversationID: conversationID,
-                memoryUseLease: memoryUseLease, includeIndexedSources: toolAccess != .chat
-            )
+            if personalThread {
+                personalization = RuntimePersonalizationContext(memory:
+                    environment.proactiveAssistant.personalHints(query: memoryQuery, project: canonicalWorkspaceID))
+            } else {
+                personalization = await runtimePersonalizationContext(
+                    query: memoryQuery, workspaceID: canonicalWorkspaceID,
+                    conversationID: conversationID, memoryUseLease: memoryUseLease,
+                    includeIndexedSources: toolAccess != .chat
+                )
+            }
             preparationStage("end:personalization")
             preparationStage("begin:plan_goal_overlay")
             let storedPlan = try? await environment.intelligenceStore.latestPlan(conversationID: conversationID)
@@ -4443,7 +4448,9 @@ final class ConversationCenter: ObservableObject {
         let toolboxCeiling = allowedToolNames ?? Set(availableDescriptors.map(\.name))
         allowedToolNames = toolboxCeiling.subtracting(ToolboxCenter.toolNames)
             .union(toolboxCeiling.intersection(nativeToolboxNames))
-        let personalThread = conversationRecord?.isPersonalAssistant == true
+        if personalThread {
+            allowedToolNames = allowedToolNames?.filter { !$0.hasPrefix("memory.") && !$0.hasPrefix("personalization.") }
+        }
         if personalThread && !UserDefaults.standard.bool(forKey: ProactiveAssistantCenter.enabledKey) {
             throw CancellationError()
         }
@@ -4906,7 +4913,7 @@ final class ConversationCenter: ObservableObject {
             memoryPolicy: memoryPolicy,
             memoryPaused: memoryPaused,
             personalizationProvider: Self.livePersonalizationProvider(
-                isTemporary: isTemporary,
+                isTemporary: isTemporary || personalThread,
                 store: environment.personalizationStore,
                 workspaceID: canonicalWorkspaceID
             ),
@@ -7855,7 +7862,11 @@ final class ConversationCenter: ObservableObject {
     ) async {
         // Temporary conversations never feed personalization cadence or the
         // post-run memory dream: no cross-conversation memory extraction.
-        if let conversationID, isTemporaryConversation(conversationID) { return }
+        if let conversationID {
+            guard !isTemporaryConversation(conversationID),
+                  let owner = try? await environment.conversationStore.conversation(id: conversationID),
+                  !owner.isPersonalAssistant else { return }
+        }
         try? await environment.personalizationService.recordActivity(
             completedRuns: completedRuns,
             userMessages: userMessages,
