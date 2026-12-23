@@ -207,10 +207,8 @@ internal sealed partial class Workbench
     private void LoadRemoteFilter(bool rowsOnly = false)
     {
         origins = db.DeviceOrigins(out var outstanding);
-        var active = app.Active;
         var label = T("任务中心", "Task center");
-        if (active != null) label += "  ·  " + StateOf(active);
-        else if (outstanding.Count > 0) label += T("  ·  需核对", "  ·  Review needed");
+        if (app.Active == null && outstanding.Count > 0) label += T("  ·  需核对", "  ·  Review needed");
         if (!rowsOnly)
         {
             NavStyle(newTask, "new", T("新建任务", "New task"), selected == null && project == "" && !OnPage && !TemporaryChatActive);
@@ -257,18 +255,11 @@ internal sealed partial class Workbench
         else if (lastFinishedRemote != null) ShowRemoteTasks();
     }
 
-    private void OpenActive()
-    {
-        if (app.Active is not { } active) return;
-        if (!origins.ContainsKey(active.Id)) remoteOnly = false;
-        search.Text = "";
-        Select(active, active.Root);
-    }
-
     private void RefreshDevicesInHistory()
     {
         LoadThreads();
         UpdateTaskContext();
+        UpdateActiveReturn(recheck: true);
     }
 
     private void UpdateRunAction()
@@ -280,23 +271,19 @@ internal sealed partial class Workbench
         {
             actions.Children.Remove(send);
             actions.Children.Remove(stopRun);
-            var label = active == null ? T("发送", "Send") : !mine ? T("查看任务", "View task") :
+            var label = !mine ? T("发送", "Send") :
                 queued ? T("加入队列", "Add to queue") : T("立即追加", "Steer now");
             Button action = null!;
             action = ButtonOf(label, async () =>
             {
                 if (!compose.IsVisible || action != send ||
                     target != (app.Active?.Id, app.Active?.Run, ViewingRun, QueueMode)) return;
-                if (active != null && !mine) OpenActive();
-                else await Submit();
+                if (active == null || mine) await Submit();
             }, true);
             Hint(action, label);
-            if (active == null || mine)
-            {
-                action.Content = Glyph(!mine ? "up" : queued ? "queue" : "steer", Brushes.White, 18);
-                action.CornerRadius = new(20);
-                action.Padding = new(10);
-            }
+            action.Content = Glyph(!mine ? "up" : queued ? "queue" : "steer", Brushes.White, 18);
+            action.CornerRadius = new(20);
+            action.Padding = new(10);
             action.Tag = target;
             send = Place(actions, action, 5);
             Button stop = null!;
@@ -320,8 +307,8 @@ internal sealed partial class Workbench
             }
         }
         stopRun.IsEnabled = !app.Stopping;
-        send.IsEnabled = !updating && (active != null && !mine ||
-            prefs.Current() != null && (!string.IsNullOrWhiteSpace(input.Text) || attachments.Count > 0) && !app.Stopping);
+        send.IsEnabled = !updating && (active == null || mine) &&
+            prefs.Current() != null && (!string.IsNullOrWhiteSpace(input.Text) || attachments.Count > 0) && !app.Stopping;
         if (selected?.Mode == "goal" && (active == null ?
             db.GoalFor(selected)?.State is not ("paused" or "blocked" or "review") :
             mine && db.GoalFor(active)?.State != "working"))

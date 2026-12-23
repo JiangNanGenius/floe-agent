@@ -100,6 +100,8 @@ internal sealed partial class Workbench : Window
 
     public Workbench(Runtime runtime)
     {
+        if (Program.Smoke && Environment.GetEnvironmentVariable("FLOE_TEST_RETURN_PORT") != null)
+            ShowActivated = false;
         app = runtime;
         db.PrepareQueue();
         queuePreference = db.InputPolicies();
@@ -228,7 +230,7 @@ internal sealed partial class Workbench : Window
         SidePanel(query);
         BuildStage();
         var column = conversation;
-        var top = GridOf("Auto,*,Auto,Auto,Auto,Auto");
+        var top = GridOf("Auto,*,Auto,Auto,Auto,Auto,Auto");
         top.MaxWidth = 800;
         var openSide = Place(top, IconAction("side", T("显示侧栏", "Show sidebar"), () => { SetSidebar(false); return Task.CompletedTask; }));
         sidebar.PropertyChanged += (_, e) => { if (e.Property == IsVisibleProperty) openSide.IsVisible = collapsed; };
@@ -254,6 +256,7 @@ internal sealed partial class Workbench : Window
             Item(T("定时任务", "Schedules"), ScheduleDialog),
             Item(T("导出会话", "Export conversation"), ChooseExport),
             Item(T("重命名", "Rename"), Rename), Item(T("删除会话", "Delete conversation"), Delete)), 5);
+        taskReturn = Place(top, new Border(), 6);
         Place(column, new Border { Child = top, Padding = new(24, 0), BorderBrush = Edge, BorderThickness = new(0, 0, 0, 1) });
         var body = GridOf("*", "Auto,*,Auto,Auto,Auto");
         body.MaxWidth = 800;
@@ -629,8 +632,8 @@ internal sealed partial class Workbench : Window
             subagents.IsVisible = HasDelegations(selected);
         }
         UpdateRunAction();
-        status.Text = busy && !ViewingRun ? StateOf(app.Active!) + "  ·  " + app.Active!.Title :
-            busy && origins.GetValueOrDefault(app.Active!.Id) == null ? StateOf(app.Active!) : "";
+        UpdateActiveReturn();
+        status.Text = ViewingRun && origins.GetValueOrDefault(app.Active!.Id) == null ? StateOf(app.Active!) : "";
         if (DraftUnavailable) status.Text = T("草稿无法恢复，自动保存已暂停。", "Could not restore drafts. Autosave paused.");
         else if (draftWriteFailed) status.Text = DraftFailure;
         status.IsVisible = status.Text.Length > 0;

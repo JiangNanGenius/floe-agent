@@ -63,6 +63,7 @@ internal sealed partial class Workbench
         var panel = new StackPanel { Spacing = 16 };
         var caption = T("放弃未发送的草稿？", "Discard unsent draft?");
         var dialog = exitPrompt = Dialog(caption, panel, 420, 220);
+        if (Program.Smoke && !ShowActivated) dialog.ShowActivated = false;
         var stay = Do(T("保留编辑", "Keep editing"), () => dialog.Close(false), true);
         panel.Children.Add(Text(caption, 18, true));
         panel.Children.Add(Plain(T("离开会清除临时聊天。", "Leaving clears this temporary chat.")));
@@ -148,6 +149,8 @@ internal sealed partial class Workbench
         s.Draft = s.Partial = s.Error = "";
         s.Profile = null;
         UnmountTemporary(s);
+        temporaryReturn = new();
+        UpdateActiveReturn();
         pending?.Cancel();
     }
 
@@ -267,7 +270,7 @@ internal sealed partial class Workbench
         var panel = s.Panel = Place(shell, GridOf("*", "52,*,Auto"), 1);
         panel.Background = Surface;
         bool Here() => temporary == s && s.Panel == panel;
-        var header = GridOf("Auto,*,Auto,Auto");
+        var header = GridOf("Auto,*,Auto,Auto,Auto");
         header.MaxWidth = 800;
         var reveal = Place(header, IconAction("side", T("显示侧栏", "Show sidebar"), () =>
         {
@@ -294,6 +297,8 @@ internal sealed partial class Workbench
             FocusComposer();
         }
         Place(header, Do(T("结束", "End"), EndChat), 3);
+        temporaryReturn = Place(header, new Border(), 4);
+        UpdateActiveReturn();
         Place(panel, new Border { Child = header, Padding = new(20, 0), BorderBrush = Edge, BorderThickness = new(0, 0, 0, 1) });
 
         var history = new StackPanel { MaxWidth = 780, Margin = new(22, 14), Spacing = 16 };

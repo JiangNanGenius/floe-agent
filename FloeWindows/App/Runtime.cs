@@ -23,6 +23,9 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
     public readonly Updater Updates = new();
     public LinkService? Link { get; private set; }
     public Conversation? Active { get; private set; }
+    private Func<bool>? revealRun;
+    internal bool CanRevealRun(Conversation run) =>
+        ReferenceEquals(run, Active) && !Stopping && revealRun?.Invoke() == true;
     public string Answer { get; private set; } = "";
     public Prompt? Pending { get; private set; }
     public bool Stopping => cancel?.IsCancellationRequested == true;
@@ -196,6 +199,11 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
             "workspace.writeFile" or "workspace.applyPatch";
         bool verifying = goal?.Verify == true;
         var executionMode = goal == null ? thread.Mode : verifying ? "chat" : "agent";
+        // Navigation is local and read-only. Check the original grant and
+        // receipt, without acquiring a new grant or changing a web session.
+        revealRun = () => (source == null || Settings.Executor && Db.Authorized(source) && Db.Owns(current, source)) &&
+            (webProject == null || !webProject.Revoked && Db.WebStamp(webProject.Root) == webProject.Stamp) &&
+            ReceiptMatches();
         Active = current; Answer = "";
         cancel = new(); var token = cancel.Token;
         Changed?.Invoke();
@@ -433,7 +441,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                 {
                     host = null;
                     extensions = null;
-                    cancel.Dispose(); cancel = null; Active = null; Answer = "";
+                    cancel.Dispose(); cancel = null; revealRun = null; Active = null; Answer = "";
                     Changed?.Invoke(); Finished?.Invoke(outcome);
                 }
             }

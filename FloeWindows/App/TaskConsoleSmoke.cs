@@ -166,7 +166,8 @@ internal sealed partial class Workbench
         {
             Require(selected?.Id == local.Id && !ViewingRun && input.Text == "Draft in A", "Lost local selection or draft");
             Require(displayed == null && review.Child == null && !terminal.IsVisible, "Cross-chat prompt or activity");
-            Require((string?)send.Content == T("查看任务", "View task") && !app.Stopping, "Cross-chat stop");
+            Require(!send.IsEnabled && !stopRun.IsVisible && !app.Stopping &&
+                ActionNamed(T("返回正在运行的任务", "Return to Running Task")).IsEnabled, "Cross-chat stop");
         }
         var staleSend = send;
         var id = await Start("请整理评审报告");
@@ -175,7 +176,7 @@ internal sealed partial class Workbench
         Click(staleSend);
         CheckBackground();
         await Capture("background-zh");
-        Click(send);
+        await PressDesktopButton(ActionNamed(T("返回正在运行的任务", "Return to Running Task")));
         Require(ViewingRun && selected?.Id == id && review.Child != null && !app.Stopping, "Open pending task");
         Require(taskContext.Text!.Contains("待回答") && taskContext.Text.Contains("Studio") &&
             taskContext.Text.Contains(Store.DeviceLabel(peer)), "Missing source or project");
@@ -227,7 +228,7 @@ internal sealed partial class Workbench
         var stopped = await Start("Check status");
         await WaitFor(() => app.Pending != null);
         CheckBackground();
-        Click(send);
+        await PressDesktopButton(ActionNamed(T("返回正在运行的任务", "Return to Running Task")));
         Require(ViewingRun && !app.Stopping && selected?.Id == stopped, "Stop navigation");
         Click(review.GetLogicalDescendants().OfType<Button>().Single(b => (string?)b.Content == "Stop task"));
         await app.OwnedRun!.WaitAsync(TimeSpan.FromSeconds(15));

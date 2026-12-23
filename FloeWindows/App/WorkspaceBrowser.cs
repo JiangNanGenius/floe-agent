@@ -439,8 +439,15 @@ internal sealed partial class Workbench
             if (e.Key == Key.F5) { e.Handled = true; await Load(folder, changes); }
             else if (e.Key == Key.Enter && list.IsKeyboardFocusWithin) { e.Handled = true; await Enter(); }
         };
+        blockDocumentExit = () =>
+        {
+            if (source == null || !documentDrafts.TryGetValue(source, out var edits) || edits.Count == 0) return false;
+            info.Text = T("请先另存或还原文档修改。", "Save a copy or reset your document edits first.");
+            return true;
+        };
         disposeBrowser=() =>
         {
+            blockDocumentExit = null;
             Activated-=OnActivation;
             closed=true;
             loading?.Cancel();

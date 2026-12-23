@@ -68,11 +68,12 @@ internal sealed partial class Workbench
         conversation=Place(stage,GridOf("*","52,*"));
         page=Place(stage,GridOf("*","52,*"));
         Grid.SetColumnSpan(page,3);
-        var bar=GridOf("Auto,*");
+        var bar=GridOf("Auto,*,Auto");
         pageExpand=Place(bar,IconAction("side",T("显示侧栏","Show sidebar"),() =>
         { SetSidebar(false); return Task.CompletedTask; }));
         pageExpand.IsVisible=collapsed;
         pageHeader=Place(bar,FillPanel(),1);
+        pageReturn=Place(bar,new Border(),2);
         Place(page,new Border { Child=bar, Padding=new(16,0), BorderThickness=new(0,0,0,1), BorderBrush=Edge });
         detail=Place(page,FillPanel(),0,1);
         divider=Place(stage,new GridSplitter { Background=Edge,ResizeDirection=GridResizeDirection.Columns,
@@ -122,6 +123,7 @@ internal sealed partial class Workbench
             notifications.Margin = OnPage || inspect ? new(0,0,0,60) : new(0,52,0,0);
         }
         page.IsVisible=OnPage;
+        UpdateActiveReturn();
         inspector.IsVisible=inspect;
         divider.IsVisible=split;
         conversation.IsVisible=!OnPage && (!inspect || split);
