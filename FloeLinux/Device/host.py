@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import desktop_ops
+import models
 import workbench
 from agent import Worker, sandbox_binary
 from browser import Browser
@@ -68,6 +69,7 @@ class Host:
         self.worker = Worker(store, self.engine, self.stop, key)
         with store.tx() as db:
             self.cfg = store.config(db)
+            store.models.key(models.current(db, False))
         if self.cfg["executor"]:
             check(self.engine.is_file() and self.cfg.get("model") and self.cfg.get("baseUrl"), "unavailable")
         self.ep = Endpoint(native(library), store.root, self.cfg["relay"], loopback)
@@ -133,6 +135,8 @@ class Host:
                     op = req["action"]
                     if op == "web":
                         reply = self.browser.status(req["mode"])
+                    elif op == "provider":
+                        reply = self.store.models.request(self.store, req, self.engine)
                     elif op == "ui":
                         reply = workbench.api(self.store, req["method"], req["path"], req["body"])
                     elif op == "pending":
@@ -199,15 +203,17 @@ class Host:
                 listener.listen(8)
                 listener.settimeout(0.4)
                 self.spawn(self.local, listener)
-                if self.cfg["executor"]:
-                    for _ in range(2):
-                        self.spawn(self.execute)
+                started = False
                 while not self.stop.is_set():
                     self.net.expire()
                     with self.store.tx() as db:
                         self.worker.cancel_queued(db)
                         if self.store.config(db) != self.cfg:
                             return
+                        if not started and models.current(db)["executor"]:
+                            for _ in range(2):
+                                self.spawn(self.execute)
+                            started = True
                     try:
                         conn = self.ep.accept()
                     except LinkError as exc:
@@ -230,7 +236,7 @@ class Host:
                     path.unlink()
 
 
-def daemon(store, library, engine, key, loopback=False):
+def daemon(store, library, engine, session, loopback=False):
     with (store.root / "service.lock").open("ab") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         quit = threading.Event()
@@ -243,8 +249,9 @@ def daemon(store, library, engine, key, loopback=False):
 
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, interrupt)
+        store.models = session
         while not quit.is_set():
-            current = Host(store, library, engine, key, loopback)
+            current = Host(store, library, engine, store.models, loopback)
             if quit.is_set():
                 current.stop.set()
             current.run()

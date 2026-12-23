@@ -4,6 +4,7 @@
 import os
 from continuation import replay, tables
 from files import DENY, parent, read_file
+import models
 from store import Reject, check, digest, encode, now, text, uid
 from tasks import control, fields, load, save
 from workbench import LOCAL, create, get_task, sent, view
@@ -110,6 +111,8 @@ def messages(db, t):
 
 def details(db, t):
     result = view(t)
+    if not models.matches(models.current(db), t):
+        result["modelChanged"] = True
     if t["phase"] == "waiting":
         card = t["card"]
         result["pendingID"] = (
@@ -123,7 +126,10 @@ def details(db, t):
         thread=t.get("thread", t["id"]),
         title=t.get("threadTitle", result["title"]),
         history=history(db, t),
-        follow=t["phase"] == "completed" and not t.get("nextTask") and not t.get("backlog"),
+        follow=not result.get("modelChanged")
+        and t["phase"] == "completed"
+        and not t.get("nextTask")
+        and not t.get("backlog"),
         backlog=t.get("backlog", []),
         nextTask=t.get("nextTask"),
         previousTask=t.get("previousTask"),
@@ -153,6 +159,7 @@ def advance(db, t):
         peer=LOCAL,
         grantPeer=LOCAL,
         workbench=True,
+        modelBinding=models.current(db)["binding"],
         localOnly=True,
         previousTask=t["id"],
         thread=t.get("thread", t["id"]),
@@ -172,13 +179,15 @@ def advance(db, t):
     return child
 
 
-def follow(db, t, req):
+def follow(store, db, t, req):
     op = uid(req["operationID"])
     tables(db)
     fingerprint = digest(encode(req))
     prior = replay(db, op, fingerprint)
     if prior:
         return load(db, prior["receipt"]["task"], LOCAL, t["grant"], local=True)
+    cfg = models.current(db)
+    check(models.matches(cfg, t) and models.available(store, cfg), "conflict")
     check(t["phase"] == "completed" and not t.get("nextTask") and not t.get("backlog"), "conflict")
     check(t["run"] == uid(req["run"]) and t["grant"] == uid(req["projectID"]), "notShared")
     t["backlog"] = [dict(id=uid(), text=text(req["text"], 16384))]
@@ -247,11 +256,18 @@ def request(store, req):
         if req["mode"] == "start":
             data = {k: req[k] for k in ("projectID", "operationID", "text")}
             files = req["files"]
-            t = create(store, db, data, attachments=files, verify=verify_attachments)
+            t = create(
+                store,
+                db,
+                data,
+                attachments=files,
+                verify=verify_attachments,
+                expected_model=req.get("modelBinding"),
+            )
             return details(db, t)
         t = get_task(store, db, req["task"])
         if req["mode"] == "follow":
-            t = follow(db, t, req)
+            t = follow(store, db, t, req)
         elif req["mode"] != "read":
             manage(db, t, req)
         return details(db, t)

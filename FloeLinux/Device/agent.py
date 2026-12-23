@@ -13,6 +13,7 @@ import time
 from functools import lru_cache
 from pathlib import Path
 
+import models
 from continuation import access_task, check_dispatch, record_stamp
 from desktop_ops import advance, attachment_prompt, messages
 from files import (
@@ -250,7 +251,8 @@ def shell(grant, command, poll, state):
 
 class Worker:
     def __init__(self, store, engine, stop, key=""):
-        self.store, self.engine, self.stop, self.key = store, engine, stop, key
+        self.store, self.engine, self.stop = store, engine, stop
+        self.credentials = key if isinstance(key, models.Session) else models.Session(store, key)
         # Accessed only while holding the store's BEGIN IMMEDIATE transaction.
         self.claimed = set()
 
@@ -301,12 +303,13 @@ class Worker:
                 return True
             try:
                 grant = access_task(self.store, db, t)
+                cfg = models.for_task(db, t)
+                check(models.matches(cfg, t) and models.available(self.store, cfg), "conflict")
                 check_dispatch(self.store, db, grant, t)
             except Reject:
                 t["reason"] = "reviewOrPermissionChanged"
                 finish(db, t, "blocked")
                 return True
-            cfg = self.store.config(db)
             stage = self.store.root / (".run-" + uid(t["run"]))
             stage.mkdir(mode=0o700)
             t["stageIdentity"] = list(verify_root(stage, True))
@@ -546,7 +549,7 @@ class Worker:
                 "start",
                 baseUrl=cfg["baseUrl"],
                 model=cfg["model"],
-                key=self.key,
+                key=self.credentials.key(cfg),
                 provider=cfg.get("provider", "chat"),
                 mode="agent",
                 conversationId=task.get("thread", task["id"]),

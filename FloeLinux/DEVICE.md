@@ -43,7 +43,7 @@ device configure --executor on --provider chat --base-url http://127.0.0.1:8080 
 
 设备包包含 `Desktop/` 和仓库共用的 `FloeWebUI/public/` 四个静态资源。服务和 WebUI 不依赖 GTK。仅桌面需要 GTK 4、Python GObject 绑定、SVG 和图标支持。Ubuntu 可使用 `python3-gi gir1.2-gtk-4.0 librsvg2-common adwaita-icon-theme fonts-noto-cjk`。桌面与常驻服务通过当前用户私有的 Unix 套接字通信。关闭浏览器入口或桌面窗口均不会停止任务。
 
-在同一目录和账号下，沿用上文的 `device` 函数。先初始化、配置模型并开启执行角色。选择空的专用工作目录并保留 PROJECT 的 UUID 供撤权使用。
+在同一目录和账号下，沿用上文的 `device` 函数。先初始化并启动服务。可以在桌面单独设置工作台模型，或从已开启执行角色的设备继承配置。选择空的专用工作目录并保留 PROJECT 的 UUID 供撤权使用。
 
 ```bash
 PROJECT=$(cat /proc/sys/kernel/random/uuid)
@@ -54,7 +54,19 @@ device list
 ./floe-linux desktop
 ```
 
-桌面默认使用 `~/.local/state/floe-linux`，可加 `--state-root DIR`、`--language zh|en` 或 `--theme light|dark`。可选执行 `python3 Scripts/install-desktop.py` 为本人安装应用菜单入口。安装器不会替换已有启动项。左下齿轮或 Ctrl+, 打开「通用」，可查看设备、添加纯文本工作台项目、开关 WebUI。开启时点「打开网页」，在「选项」取得一次性配对码。桌面关闭 WebUI 以后仍可独立使用。
+桌面默认使用 `~/.local/state/floe-linux`，可加 `--state-root DIR`、`--language zh|en` 或 `--theme light|dark`。可选执行 `python3 Scripts/install-desktop.py` 为本人安装应用菜单入口。安装器不会替换已有启动项。左下齿轮或 Ctrl+, 打开设置，默认进入「通用」。在「设备」中可查看设备状态和添加纯文本工作台项目。「通用」中的 WebUI 开关控制浏览器入口。开启时点「打开网页」，在「选项」取得一次性配对码。桌面关闭 WebUI 以后仍可独立使用。
+
+### 模型供应商 · Model providers
+
+首次使用可点「配置模型」，也可以在「设置 → 模型供应商」核对接口类型、服务地址和模型 ID。支持 OpenAI Chat Completions、OpenAI Responses 和 Anthropic Messages。使用 HTTPS，或仅对 127.0.0.1 和 ::1 使用 HTTP。地址中不要放凭据、查询参数或片段。保存只检查配置格式，下一次实际任务才连接模型。
+
+- 默认沿用设备执行配置。保存工作台模型后，桌面和已配对浏览器可以在已有授权项目中使用它。不会打开远程执行、远控、WebUI 或授予新项目。普通 CLI 对话和其他设备的任务仍使用原配置。选「恢复设备配置」可撤销覆盖。若设备执行角色关闭，恢复后工作台暂停执行，原记录保留。
+- 无需密钥时直接保存。有密钥时勾选「使用临时密钥」，最后输入密钥。只通过本机私有连接交给当前服务，关闭设置或桌面不停止服务。更改地址、接口或模型会清空输入框。要结束临时认证，请保存无需密钥的配置、恢复设备配置或停止该服务。重启后需要重新输入。设备命令行提供的密钥不复制给工作台覆盖配置。更改设备模型后如需密钥，请重启服务并重新提供。
+- 排队、运行、待回答、待审批或停止期间不能换模型。改变接口、地址或模型后，旧结果仍可查看，不能向新模型续发原任务或上下文。旧记录没有来源信息时，在切换后须新建任务。新的请求可能包含选中的附件和授权工具返回的数据，请先核对目标服务和项目。
+
+In **Settings → Model providers**, choose an API type, endpoint and model ID. Saving checks the format only. Use HTTPS or loopback HTTP with no embedded credentials. Leave temporary authentication off for keyless models. Enter a temporary key last. It stays in the running service until replaced, reset or stopped. Re-enter it after restart. Changing the device model also invalidates its startup key. Do not place credentials in URLs, drafts or command arguments.
+
+A workbench override applies only to the desktop and paired browsers in authorized projects. It does not enable remote execution or WebUI. **Use device settings** restores the existing executor configuration. Finish or stop active tasks before switching. Old results remain available within their grants, but a different provider cannot continue the old task.
 
 ### 桌面操作 · Desktop controls
 
@@ -101,7 +113,7 @@ REVIEW_ID=$(cat /proc/sys/kernel/random/uuid)
 device ui-review --task "$TASK" --run "$RUN" --call "$CALL" --decision deny --id "$REVIEW_ID"
 ```
 
-With the device service running, enable the executor and configure a model. Use `device ui-grant` to share only dedicated projects. Run `./floe-linux desktop` for the independent GTK window. The gear opens **General → WebUI**. Headless servers start WebUI automatically when safely detected. Explicit `web on` or `web off` survives restarts. Check `device web status`, use the same port over SSH and enter a short-lived code from `device web pair`. Every paired browser can access all workbench projects and tasks. Answer questions and review writes in the desktop app or local terminal. Closing WebUI revokes sessions and leaves tasks running.
+Start the device service and configure a workbench model or inherit an enabled device executor. Use `device ui-grant` to share only dedicated projects. Run `./floe-linux desktop` for the independent GTK window. The gear opens **General → WebUI**. Headless servers start WebUI automatically when safely detected. Explicit `web on` or `web off` survives restarts. Check `device web status`, use the same port over SSH and enter a short-lived code from `device web pair`. Every paired browser can access all workbench projects and tasks. Answer questions and review writes in the desktop app or local terminal. Closing WebUI revokes sessions and leaves tasks running.
 
 ## 配对、中心和授权
 

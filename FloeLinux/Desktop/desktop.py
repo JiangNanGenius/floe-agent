@@ -272,6 +272,13 @@ class Window:
         thread.append(self.upcoming)
         self.banner = label("", "small", True, margin_bottom=10)
         self.body.append(self.banner)
+        self.setup = button(
+            tr("Set up model", "配置模型"), lambda: self.settings(1), "preferences-other", "primary"
+        )
+        self.setup.set_halign(gtk.Align.CENTER)
+        self.setup.set_margin_bottom(12)
+        self.setup.set_visible(False)
+        self.body.append(self.setup)
         self.composer = box(True, 5)
         self.composer.add_css_class("compose")
         self.chips = box(True, 2)
@@ -511,6 +518,7 @@ class Window:
             bool(
                 self.project
                 and self.state
+                and not self.state.get("setup")
                 and self.edit
                 and live
                 and not self.busy
@@ -781,6 +789,12 @@ class Window:
             if self.state
             else tr("Service offline. Start Device Link on this computer.", "服务未连接，请在本机启动设备服务。")
         )
+        setup = bool(self.state and self.state.get("setup"))
+        self.setup.set_visible(setup)
+        if setup:
+            self.banner.set_text("")
+        elif t and t.get("modelChanged"):
+            self.banner.set_text(tr("Model changed. Start a new task.", "模型已更改，请新建任务。"))
         clear(self.actions)
         if t:
             status = t["status"]
@@ -1059,6 +1073,7 @@ class Window:
                 data["run"] = self.snapshot["run"]
                 self.mutate(lambda: self.call(action="compose", mode="enqueue", **data), data)
         else:
+            data["modelBinding"] = self.state["modelBinding"]
             data["files"] = self.files.copy()
             self.mutate(lambda: self.call(action="compose", mode="start", **data), data)
 
@@ -1105,18 +1120,18 @@ class Window:
 
         self.async_call(work, finish)
 
-    def modal(self, title, parent=None, height=600):
+    def modal(self, title, parent=None, height=600, *, panel=None, width=680):
         dialog = gtk.Window(
-            title=tr("Settings", "设置") if title == tr("General", "通用") else title,
+            title=title,
             modal=True,
             transient_for=parent or self.win,
-            default_width=680,
+            default_width=width,
             default_height=height,
             destroy_with_parent=True,
         )
         dialog.add_css_class("floe")
-        content = margins(box(True, 14), 22)
-        dialog.set_child(scroll(content))
+        content = panel if panel is not None else margins(box(True, 14), 22)
+        dialog.set_child(content if panel is not None else scroll(content))
         head = box(height_request=52)
         head.append(label(title, "title", hexpand=True, margin_start=22))
         titlebar(dialog, head)
@@ -1128,8 +1143,220 @@ class Window:
         dialog.present()
         return dialog, content
 
-    def settings(self):
-        dialog, col = self.modal(tr("General", "通用"))
+    def providers(self, dialog, col):
+        status = label(tr("Loading…", "正在读取…"), "small", True)
+        col.append(status)
+
+        def show(cfg):
+            if not dialog.get_visible():
+                return
+            if not cfg:
+                status.set_text(tr("Start the device service first.", "请先启动设备服务。"))
+                return
+            form = box(True, 14)
+            col.append(form)
+            form.add_css_class("card")
+            names = ("chat", "responses", "anthropic")
+            protocol = gtk.DropDown.new_from_strings(
+                ["OpenAI Chat Completions", "OpenAI Responses", "Anthropic Messages"]
+            )
+            protocol.set_selected(names.index(cfg["provider"]))
+            endpoint = gtk.Entry(text=cfg["baseUrl"], placeholder_text="https://…")
+            model = gtk.Entry(text=cfg["model"])
+            secret = gtk.PasswordEntry()
+            secret.set_property("placeholder-text", tr("For this service session only", "仅本次服务运行期间有效"))
+            auth = gtk.CheckButton(
+                label=tr("Use a temporary API key", "使用临时密钥"),
+                active=cfg["temporary"] or cfg["authenticated"],
+            )
+            secret.set_visible(auth.get_active())
+
+            def field(title, widget):
+                row = box(spacing=10)
+                row.append(label(title, width_request=106))
+                widget.set_hexpand(True)
+                widget.update_property([gtk.AccessibleProperty.LABEL], [title])
+                row.append(widget)
+                form.append(row)
+
+            if not cfg["model"]:
+                status.set_text(tr("Not configured", "未配置"))
+            else:
+                status.set_text(
+                    (tr("Workbench", "工作台") if cfg["custom"] else tr("Device settings", "设备配置"))
+                    + " · "
+                    + cfg["model"]
+                    + (
+                        tr(" · Key in memory", " · 已临时保存密钥")
+                        if cfg["authenticated"]
+                        else tr(" · Key required", " · 需要密钥")
+                        if cfg["temporary"]
+                        else tr(" · No key", " · 无密钥")
+                    )
+                )
+            field(tr("API type", "接口类型"), protocol)
+            field(tr("Endpoint", "服务地址"), endpoint)
+            field(tr("Model ID", "模型 ID"), model)
+            form.append(auth)
+            form.append(secret)
+
+            def clear_secret(*_):
+                secret.set_text("")
+                secret.set_visible(auth.get_active())
+
+            auth.connect("toggled", clear_secret)
+            endpoint.connect("changed", clear_secret)
+            model.connect("changed", clear_secret)
+            protocol.connect("notify::selected", clear_secret)
+            col.connect("unmap", clear_secret)
+            col.append(
+                label(
+                    tr(
+                        "Applies to the desktop and paired browsers. Remote execution stays unchanged.",
+                        "用于桌面和已配对浏览器，远程执行设置不变。",
+                    ),
+                    "small",
+                    True,
+                )
+            )
+            error = label("", wrap=True)
+            col.append(error)
+            buttons = box(spacing=10)
+            col.append(buttons)
+            saving = False
+            dialog.connect("close-request", lambda *_: saving)
+
+            def save(reset=False):
+                nonlocal saving
+                if saving:
+                    return
+                payload = dict(action="provider", mode="reset" if reset else "save", revision=cfg["revision"])
+                if not reset:
+                    if auth.get_active() and not secret.get_text():
+                        error.set_text(
+                            tr(
+                                "Enter the key again or turn off temporary authentication.",
+                                "请重新输入密钥，或关闭临时认证。",
+                            )
+                        )
+                        secret.grab_focus()
+                        return
+                    payload.update(
+                        provider=names[protocol.get_selected()],
+                        baseUrl=endpoint.get_text().strip(),
+                        model=model.get_text().strip(),
+                        key=secret.get_text() if auth.get_active() else "",
+                    )
+                clear_secret()
+                saving = True
+                dialog.get_child().set_sensitive(False)
+
+                def change():
+                    try:
+                        self.call(**payload)
+                        return "saved"
+                    except Reject as exc:
+                        return str(exc)
+                    finally:
+                        payload.clear()
+
+                def done(result):
+                    nonlocal saving
+                    saving = False
+                    dialog.get_child().set_sensitive(True)
+                    if result == "saved":
+                        dialog.close()
+                        self.refresh()
+                        return
+                    if result == "busy":
+                        error.set_text(tr("Finish or stop active tasks first.", "请先完成或停止当前任务。"))
+                    elif result == "conflict":
+                        error.set_text(
+                            tr("Settings changed. Reopen this window.", "设置已更改，请重新打开此窗口。")
+                        )
+                    elif not result or result == "unavailable":
+                        error.set_text(tr("Check the service and reopen settings.", "请检查服务并重新打开设置。"))
+                    else:
+                        error.set_text(
+                            tr(
+                                "Check the endpoint, model ID and key. Use HTTPS or loopback HTTP.",
+                                "请检查地址、模型 ID 和密钥。仅支持 HTTPS 或本机回环 HTTP。",
+                            )
+                        )
+
+                self.async_call(change, done)
+
+            if cfg["custom"]:
+                buttons.append(button(tr("Use device settings", "恢复设备配置"), lambda: save(True)))
+            buttons.append(box(hexpand=True))
+            buttons.append(button(tr("Cancel", "取消"), dialog.close))
+            buttons.append(button(tr("Save", "保存"), save, style="primary"))
+
+        self.async_call(lambda: self.call(action="provider", mode="read"), show)
+
+    def settings(self, initial=0):
+        categories = [tr("General", "通用"), tr("Model providers", "模型供应商"), tr("Devices", "设备")]
+        icons = ["gear", "preferences-other", "computer"]
+        layout = box()
+        rail = box(True, 6, width_request=182)
+        rail.add_css_class("rail")
+        rail.set_margin_top(0)
+        layout.append(rail)
+        main = box(True, hexpand=True)
+        layout.append(main)
+        selector = gtk.DropDown.new_from_strings(categories)
+        selector.update_property([gtk.AccessibleProperty.LABEL], [tr("Category", "分类")])
+        selector.set_visible(False)
+        main.append(margins(selector, 12))
+        pages = gtk.Stack(vexpand=True)
+        main.append(pages)
+        panels = []
+        choices = []
+        headings = []
+        for i, name in enumerate(categories):
+            page = margins(box(True, 14), 22)
+            heading = label(name, "title")
+            headings.append(heading)
+            page.append(heading)
+            pages.add_named(scroll(page), str(i))
+            panels.append(page)
+            choice = button(name, lambda idx=i: selector.set_selected(idx), icons[i])
+            if i == 0:
+                choice.set_margin_top(16)
+            rail.append(choice)
+            choices.append(choice)
+
+        def navigate(*_):
+            index = selector.get_selected()
+            pages.set_visible_child_name(str(index))
+            for j, item in enumerate(choices):
+                if index == j:
+                    item.add_css_class("selected")
+                else:
+                    item.remove_css_class("selected")
+
+        selector.set_selected(initial)
+        selector.connect("notify::selected", navigate)
+        navigate()
+
+        def resize(widget, _clock):
+            narrow = widget.get_width() < 690
+            if narrow != selector.get_visible():
+                rail.set_visible(not narrow)
+                selector.set_visible(narrow)
+                for heading in headings:
+                    heading.set_visible(not narrow)
+            return True
+
+        layout.add_tick_callback(resize)
+        dialog, _ = self.modal(
+            tr("Settings", "设置"),
+            panel=layout,
+            width=min(836, self.win.get_width() - 32),
+            height=min(560, self.win.get_height() - 30),
+        )
+        col, model_page, device_page = panels
+        self.providers(dialog, model_page)
         title = label(tr("Devices", "设备"), "title")
         card = box(True, 12)
         card.add_css_class("card")
@@ -1208,11 +1435,11 @@ class Window:
                     tr("Online  ·  Paired devices ", "在线  ·  已配对设备 ")
                     + str(n)
                     + "\n"
-                    + tr("Executor", "执行服务")
+                    + tr("Remote executor", "远程执行")
                     + "  "
                     + (tr("On", "已开启") if cfg["executor"] else tr("Off", "未开启"))
                     + "  ·  "
-                    + tr("Model", "模型")
+                    + tr("Device model", "设备模型")
                     + "  "
                     + (cfg.get("model") or tr("Not configured", "未配置"))
                 )
@@ -1283,10 +1510,10 @@ class Window:
             return True
 
         glib.timeout_add(1500, sync_status)
-        col.append(devices)
+        device_page.append(devices)
         projects = box(True, 10)
         projects.add_css_class("card")
-        col.append(projects)
+        device_page.append(projects)
         projects.append(label(tr("Workbench projects", "工作台项目"), "title"))
 
         error = label(wrap=True)

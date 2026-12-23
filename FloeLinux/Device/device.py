@@ -9,6 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import client
+import models
 import workbench
 from agent import sandbox_binary
 from continuation import access_task, cancel_private, project_changes, resume
@@ -184,12 +185,15 @@ def main():
             ),
         )
     if op == "serve":
-        key = ""
+        session = models.Session(store)
         if a.key_stdin:
             check(not sys.stdin.isatty())
             key = text(sys.stdin.buffer.readline(8194).decode().rstrip("\r\n"), 8192)
             check(key.isascii() and key.isprintable())
-        return daemon(store, library, engine, key, a.loopback)
+            if session.configured:
+                session.startup = key
+            del key
+        return daemon(store, library, engine, session, a.loopback)
     if op in ("members", "status", "ticket"):
         return query(store, action=op)
     if op == "request":
@@ -222,11 +226,12 @@ def main():
                 elif key == "relay" and value not in ("off", "public"):
                     value = https(value)
                 elif key == "baseUrl":
-                    value = https(value, True)
+                    value = models.endpoint(value)
                 else:
                     text(value, 128 if key == "name" else 512)
                 cfg[key] = value
             check(not cfg["primary"] or cfg["primary"] != cfg["backup"])
+            models.configure(db, cfg)
             store.update(db, **cfg)
         elif op == "pair":
             if db.execute("SELECT 1 FROM peers WHERE id=?", (peer,)).fetchone():

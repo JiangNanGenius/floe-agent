@@ -205,7 +205,9 @@ class Store:
             )
 
     def access(self, db, peer, project, grant, *, workbench=False):
-        check(self.config(db)["executor"], "notShared")
+        from models import current
+
+        check(current(db, workbench)["executor"], "notShared")
         if workbench:
             check(peer == "workbench", "notShared")
         else:

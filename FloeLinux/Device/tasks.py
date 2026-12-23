@@ -3,6 +3,7 @@
 
 import base64
 
+import models
 from files import read_file
 from store import Reject, check, decode, digest, encode, now, text, uid
 
@@ -264,6 +265,7 @@ class Tasks:
                             project=project,
                             grant=grant,
                             run=uid(),
+                            modelBinding=models.current(db, False)["binding"],
                             phase="queued",
                             version=0,
                             started=now(),

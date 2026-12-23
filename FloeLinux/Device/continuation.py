@@ -3,6 +3,7 @@
 
 import os
 
+import models
 from files import Revision, parent, read_revision
 from store import Reject, check, decode, digest, encode, now, text, uid
 from tasks import ACTIVE, control, detail, load, save
@@ -109,7 +110,8 @@ def project_changes(store, db, args):
 
 
 def snapshot(store, db, grant, t):
-    cfg = store.config(db)
+    cfg = models.for_task(db, t)
+    check(models.matches(cfg, t), "conflict")
     model = {k: cfg.get(k) for k in ("baseUrl", "provider", "model")}
     check(model["model"] and model["baseUrl"], "unavailable")
     return dict(
@@ -228,6 +230,7 @@ def resume(store, db, t, grant, args, instruction):
         peer="local",
         grantPeer=owner(t),
         localOnly=True,
+        modelBinding=models.for_task(db, t)["binding"],
         source=source,
         reviewDigest=fingerprint_review,
         project=t["project"],

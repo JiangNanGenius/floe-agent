@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from continuation import access_task, cancel_private, replay, tables
+import models
 from store import Reject, check, decode, digest, encode, now, text, uid
 from tasks import control, fields, load, save
 
@@ -229,13 +230,20 @@ def view(t, brief=False):
 
 
 def state(store, db, native=False, target=None, project=None, desktop=False):
-    cfg = store.config(db)
+    cfg = models.current(db)
     result = dict(platform="linux", device=cfg["name"], projects=[], tasks=[])
+    if desktop:
+        result["modelBinding"] = cfg["binding"]
+        result["setup"] = not (
+            cfg["executor"] and cfg.get("model") and cfg.get("baseUrl") and models.available(store, cfg)
+        )
     if not cfg.get("model") or not cfg.get("baseUrl"):
         result["notice"] = "Model not configured / 尚未配置模型"
     elif not cfg["executor"]:
         result["notice"] = "Executor off / 执行服务未开启"
     else:
+        if not models.available(store, cfg):
+            result["notice"] = "Sign in on the desktop / 请在桌面重新输入密钥"
         for row in db.execute("SELECT * FROM grants WHERE peer=? ORDER BY name", (LOCAL,)):
             try:
                 store.access(db, LOCAL, row["project"], row["grantID"], workbench=True)
@@ -287,7 +295,7 @@ def state(store, db, native=False, target=None, project=None, desktop=False):
     return {} if native else result
 
 
-def create(store, db, data, *, attachments=None, verify=None):
+def create(store, db, data, *, attachments=None, verify=None, expected_model=None):
     fields(data, "projectID operationID text")
     grant = uid(data["projectID"])
     op = uid(data["operationID"])
@@ -301,6 +309,9 @@ def create(store, db, data, *, attachments=None, verify=None):
     previous = replay(db, op, fingerprint)
     if previous:
         return get_task(store, db, previous["receipt"]["task"])
+    cfg = models.current(db)
+    check(expected_model is None or expected_model == cfg["binding"], "conflict")
+    check(models.available(store, cfg), "unavailable")
     if attachments is not None:
         verify(permission, attachments)
     check(db.execute("SELECT count(*) FROM tasks WHERE phase='queued'").fetchone()[0] < 32, "busy")
@@ -312,6 +323,7 @@ def create(store, db, data, *, attachments=None, verify=None):
         peer=LOCAL,
         grantPeer=LOCAL,
         workbench=True,
+        modelBinding=cfg["binding"],
         localOnly=True,
         version=0,
         phase="queued",
