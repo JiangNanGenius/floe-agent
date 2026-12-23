@@ -1,6 +1,6 @@
 # PROVENANCE — FloeWindows/Core
 
-## Inputs (all tracked in this repository; nothing fetched at build time)
+## Tracked inputs (see Package.resolved for the SwiftPM download)
 
 | Input | Origin | Role |
 | --- | --- | --- |
@@ -44,33 +44,19 @@ re-verify every patch anchor below.
 | `windows-tool-capture` | `FloeAgentRuntime/ToolResultCaptureStore.swift` | Same ucrt shim |
 | `windows-design-freeze` | `FloeCore/DesignFreezeRegistry.swift` | `stat()` helpers → `FileManager` attributes; `fileIdentity` returns nil (no dev/inode on Windows) |
 | `grdb-windows-corelibs` | `GRDB/.../Foundation/{NSString,Date,Decimal,NSData}.swift` | Take the corelibs branch on Windows (`|| os(Windows)`), matching upstream's existing UUID/URL/NSNumber conditions |
+| `grdb-dispatch-flags` | `GRDB/Core/DispatchQueueActor.swift` | Select the portable dispatch flags |
+| `windows-json-bool`, `windows-json-number` | `DesignCanvasMetadata.swift`, `SpeechTransport.swift` | Identify NSNumber booleans without Apple CoreFoundation APIs |
+| `windows-network-import` | `ASRConfiguration.swift`, `AlibabaSpeechAdapter.swift`, `OpenAITranscriptionAdapter.swift` | Import FoundationNetworking where available |
+| `windows-no-app-group` | `WidgetTaskSnapshot.swift` | Disable Apple app group lookup on Windows |
 
-Apple platforms take the original code paths unchanged; the macOS twin
-build compiles the same generated tree with only the import hunk visible.
+## Verification
 
-## Verification status (this delivery)
-
-- **macOS Swift 6.4 (Xcode 27.3)**: `swift build` green for all 13 targets;
-  `swift test` green (12 tests: wire codec + engine tool loop/cancel/steer
-  through a script adapter); `scripts/mock_endpoint_test.py` PASS for
-  `chat`, `responses`, `anthropic` against the real executable over
-  loopback SSE with a scripted tool call.
-- **Windows x64 Swift 6.4.4**: built by the coordinator's CI (snapshot).
-  Windows-only branches (`#if os(Windows)` above) do not typecheck on
-  macOS; they were authored against the vendored `FloeTransport` API and
-  ucrt surface and syntax-checked with `swiftc -parse`.
-
-### Known Windows first-build risks (CI will confirm; fixes are local)
-
-1. `private typealias mode_t = UInt32` in the two ucrt shims — harmless if
-   ucrt already exports `mode_t`; a redeclaration error would mean deleting
-   the alias line.
-2. `FileHandle.standardInput.availableData` — present in
-   swift-corelibs-foundation for Windows; if its Windows implementation
-   misbehaves on pipes, switch the pump to `read(upToCount: 1)`.
-3. GRDB's vendored `StatementAuthorizer` already imports `ucrt` under
-   `os(Windows)`; the four Foundation support patches mirror upstream's own
-   Windows conditions.
+The [Windows x64 build](https://github.com/JiangNanGenius/floe-agent/actions/runs/51267633235)
+compiled the host with Swift 6.4.4 and passed 12 Swift tests. The installed
+executable streamed from loopback endpoints for Chat Completions, Responses
+and Anthropic Messages, including a scripted tool exchange. The macOS test
+host also exercises the incremental transport. All patches apply only to
+generated Windows project inputs, leaving the shared source files untouched.
 
 ## Secret handling
 

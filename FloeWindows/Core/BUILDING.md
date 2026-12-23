@@ -26,7 +26,9 @@ Public preview `1.0.0-preview.1`. Swift 6.4 (Swift 6.4.4 x64 verified in CI).
 ```powershell
 cd floe-agent\FloeWindows\Core
 py -3 prepare.py            # materialize Generated\ (fails closed on drift)
-swift build -c release -j 4
+$flags = @('--build-system','native','--jobs','6','-c','release','-Xcc','-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH','-Xcxx','-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH')
+swift build @flags --product FloeCoreHost
+swift test @flags
 # artifact: .build\release\FloeCoreHost.exe
 ```
 
@@ -48,14 +50,12 @@ py -3 scripts\mock_endpoint_test.py .build\release\FloeCoreHost.exe
 Expected: `PASS chat / responses / anthropic` — loopback only, no external
 network, no real keys.
 
-## CI shape (Windows)
+## Windows CI
 
-1. `py -3 prepare.py --check`
-2. `swift build -c release`
-3. `py -3 scripts\mock_endpoint_test.py <exe>` (loopback end-to-end)
-
-XCTest on Windows is not required for v1; the XCTest suites run on the
-macOS/Linux twin in CI where XCTest is mature.
+The [workflow](../../.github/workflows/windows-preview.yml) builds the product,
+runs the Swift tests, packages the app and repeats the provider checks on
+the installed copy. The loopback servers exercise real adapters without
+sending requests to a commercial provider.
 
 ## The three provider protocols
 

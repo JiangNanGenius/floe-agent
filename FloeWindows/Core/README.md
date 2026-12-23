@@ -22,7 +22,7 @@ engine database.
 | `scripts/mock_endpoint_test.py` | Offline end-to-end test: loopback mock provider (all 3 protocols, SSE + tools) driving the built executable |
 | `tools/build_manifest.py` | Re-derives `manifest/sources.json` after upstream movement (re-run + re-verify patches) |
 
-## Reused upstream authority (this is not a rewrite)
+## Shared Swift sources
 
 `prepare.py` copies the **actual tracked upstream sources** byte-identically,
 minus the documented patch sites:
@@ -33,10 +33,10 @@ minus the documented patch sites:
   `CompatToolNames` (canonical dotted ⇄ wire-safe mapping), bounded HTTP.
 - `FloeAgent/Sources/FloeModels` / `FloeCore` — shared conversation/event/
   provider models.
-- `FloeAgent/Sources/FloeAgentRuntime`, `FloeTools`, `FloeSecurity`,
-  `FloePersistence` (+ vendored GRDB 7.8.0 / SQLite amalgamation and the
-  incremental `FloeTransport` from `FloeAndroid/shared`) — persistence,
-  approval and tool value layers, compiled as libraries.
+- `FloePersistence`, `FloeSecurity`, GRDB, SQLite and `FloeTransport`
+  support the engine's storage and incremental network transport.
+- `FloeTools` and `FloeAgentRuntime` are additional Swift package targets.
+  The Windows executable uses the C# host for tool execution and approval.
 - File selection = cross-module reachability from the host entry points
   (see `tools/build_manifest.py`): app/UI/storage-domain files that nothing
   references are excluded from v1. Re-add on demand with a patch site.
@@ -79,8 +79,5 @@ Exactly one run active per process. Full contract and C# integration notes:
 - Engine history persists conversation + message rows through the runtime's
   own `SQLiteConversationStore`; tool exchanges are stored as bounded
   `role: "tool"` records.
-- The runtime libraries (`FloeAgentRuntime`, `FloeTools`, `FloeSecurity`)
-  compile into the package as reused authority; the v1 host loop drives the
-  provider adapters directly rather than embedding
-  `ConversationRunService` (which pulls in environment/subagent ownership
-  the headless host does not need yet).
+- The Windows loop calls provider adapters directly. The headless engine
+  does not embed `ConversationRunService` or manage subagents.
