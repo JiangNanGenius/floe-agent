@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Text.Json;
 using System.Security.Cryptography;
 
 namespace Floe.Windows.Updates;
@@ -15,6 +16,7 @@ public sealed class UpdateDownloader
     private static readonly HashSet<string> AllowedHosts = new(StringComparer.OrdinalIgnoreCase)
     {
         "github.com",
+        "api.github.com",
         "raw.githubusercontent.com",
         "objects.githubusercontent.com",
         "media.githubusercontent.com",
@@ -22,7 +24,25 @@ public sealed class UpdateDownloader
         "codeload.github.com",
     };
 
+    private const string Api = "https://api.github.com/repos/JiangNanGenius/floe-agent";
     private readonly UpdateOptions _options;
+    private readonly Func<HttpMessageHandler> _createHandler = CreateHandler;
+    internal UpdateDownloader(UpdateOptions options, Func<HttpMessageHandler> create) : this(options)
+    {
+        _createHandler = create;
+    }
+    private static bool TransportFailure(Exception failure, CancellationToken token) =>
+        !token.IsCancellationRequested && failure switch
+        {
+            OperationCanceledException => true,
+            HttpRequestException e when e.StatusCode.HasValue =>
+                e.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests ||
+                (int)e.StatusCode >= 500,
+            HttpRequestException e => e.HttpRequestError is HttpRequestError.ConnectionError or
+                HttpRequestError.NameResolutionError or HttpRequestError.ResponseEnded or HttpRequestError.HttpProtocolError or HttpRequestError.Unknown,
+            HttpIOException e => e.HttpRequestError == HttpRequestError.ResponseEnded,
+            _ => false
+        };
 
     public UpdateDownloader(UpdateOptions options)
     {
@@ -31,7 +51,17 @@ public sealed class UpdateDownloader
 
     public async Task<string> DownloadFeedAsync(CancellationToken token)
     {
-        var bytes = await DownloadAsync(new Uri(_options.FeedUrl), expectedSize: null, expectedSha256: null, token);
+        byte[] bytes;
+        try
+        {
+            bytes = await DownloadAsync(new Uri(_options.FeedUrl), null, null, token);
+        }
+        catch (Exception e) when (_options.FeedUrl == UpdateConstants.DefaultFeedUrl && TransportFailure(e, token))
+        {
+            // Resolve the same path on the same repository through GitHub's
+            // contents endpoint. Both callers verify the signed envelope.
+            bytes = await DownloadAsync(new Uri(Api + "/contents/FloeWindows/feed/preview.json?ref=main"), null, null, token);
+        }
         return System.Text.Encoding.UTF8.GetString(bytes);
     }
 
@@ -46,7 +76,16 @@ public sealed class UpdateDownloader
         var tempPath = Path.Combine(destinationDirectory, artifact.Name + ".part-" + Guid.NewGuid().ToString("N"));
         try
         {
-            await DownloadToFileAsync(new Uri(artifact.Url), artifact.Size, artifact.Sha256, tempPath, token);
+            try
+            {
+                await DownloadToFileAsync(new Uri(artifact.Url), artifact.Size, artifact.Sha256, tempPath, token);
+            }
+            catch (Exception e) when (_options.FeedUrl == UpdateConstants.DefaultFeedUrl && TransportFailure(e, token))
+            {
+                File.Delete(tempPath);
+                var url = await AlternateAsset(artifact, token);
+                await DownloadToFileAsync(url, artifact.Size, artifact.Sha256, tempPath, token);
+            }
             return tempPath;
         }
         catch
@@ -56,9 +95,32 @@ public sealed class UpdateDownloader
         }
     }
 
+    private async Task<Uri> AlternateAsset(FeedArtifact artifact, CancellationToken token)
+    {
+        // The signed URL binds the repository, immutable tag and filename.
+        // Only a numeric asset ID may come from unsigned API metadata.
+        const string prefix = UpdateConstants.ReleaseAssetBase + "/";
+        if (!artifact.Url.StartsWith(prefix, StringComparison.Ordinal)) throw new PayloadIntegrityException("Unapproved release path");
+        var parts = artifact.Url[prefix.Length..].Split('/');
+        if (parts.Length != 2 || parts[1] != artifact.Name ||
+            !System.Text.RegularExpressions.Regex.IsMatch(parts[0], @"\Afloe-windows-v[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+\z"))
+            throw new PayloadIntegrityException("Unexpected preview tag or asset");
+        var bytes = await DownloadAsync(new Uri(Api + "/releases/tags/" + parts[0]), null, null, token);
+        using var doc = JsonDocument.Parse(bytes);
+        var release = doc.RootElement;
+        if (release.GetProperty("tag_name").GetString() != parts[0] || release.GetProperty("draft").GetBoolean() ||
+            !release.GetProperty("prerelease").GetBoolean()) throw new PayloadIntegrityException("Release mismatch");
+        var asset = release.GetProperty("assets").EnumerateArray().Single(a => a.GetProperty("name").GetString() == artifact.Name);
+        var id = asset.GetProperty("id").GetInt64();
+        if (id <= 0 || asset.GetProperty("browser_download_url").GetString() != artifact.Url ||
+            asset.GetProperty("size").GetInt64() != artifact.Size || asset.GetProperty("digest").GetString() != "sha256:" + artifact.Sha256)
+            throw new PayloadIntegrityException("Release metadata does not match the signed feed");
+        return new Uri(Api + "/releases/assets/" + id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    }
+
     private async Task<byte[]> DownloadAsync(Uri uri, long? expectedSize, string? expectedSha256, CancellationToken token)
     {
-        using var handler = CreateHandler();
+        using var handler = _createHandler();
         using var client = new HttpClient(handler) { Timeout = _options.HttpTimeout };
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(_options.HttpTimeout);
@@ -73,7 +135,7 @@ public sealed class UpdateDownloader
 
     private async Task DownloadToFileAsync(Uri uri, long expectedSize, string expectedSha256, string destinationPath, CancellationToken token)
     {
-        using var handler = CreateHandler();
+        using var handler = _createHandler();
         using var client = new HttpClient(handler) { Timeout = _options.HttpTimeout };
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(_options.HttpTimeout);
@@ -120,6 +182,13 @@ public sealed class UpdateDownloader
         {
             ValidateTransport(current);
             using var request = new HttpRequestMessage(HttpMethod.Get, current);
+            request.Headers.UserAgent.ParseAdd("FloeAgent-Windows/1.0");
+            if (current.Host == "api.github.com")
+            {
+                var path = current.AbsolutePath;
+                request.Headers.Accept.ParseAdd(path.Contains("/contents/") ? "application/vnd.github.raw+json" :
+                    path.Contains("/releases/assets/") ? "application/octet-stream" : "application/vnd.github+json");
+            }
             var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
             var status = (int)response.StatusCode;
             if (status is >= 300 and < 400)

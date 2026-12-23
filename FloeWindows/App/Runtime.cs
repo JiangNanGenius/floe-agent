@@ -39,12 +39,39 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
     {
         if (enable && Link == null)
         {
-            var service = new LinkService(Path.Combine(Db.DirectoryPath, "DeviceLink"), Remote);
-            try { await service.StartAsync(); Link = service; }
-            catch { await service.DisposeAsync(); throw; }
+            var service = new LinkService(Path.Combine(Db.DirectoryPath, "DeviceLink"), Remote,
+                new RelayPolicy(Settings.AcrossNetworks, Settings.AcrossNetworks ? Settings.CustomRelay : null));
+            service.SetTaskHost(Settings.Executor,(peer,request)=>DispatchTask(service,peer,request));
+            try
+            {
+                await service.StartAsync();
+                Link=service;
+                await ApplyNetwork();
+            }
+            catch { Link=null; await service.DisposeAsync(); throw; }
         }
         else if (!enable && Link is { } old) { Link = null; await old.DisposeAsync(); }
         Settings.Bridge = enable; Db.Save(Settings);
+    }
+    internal async Task ApplyNetwork()
+    {
+        Db.Save(Settings);
+        if (Link is not {} service) return;
+        service.SetTaskHost(Settings.Executor,(peer,request)=>DispatchTask(service,peer,request));
+        await service.ConfigureNetworkAsync(new Floe.Windows.Link.NetworkPolicy(Environment.MachineName,Settings.Center,Settings.Executor,
+            Settings.Forwarder,Settings.Primary,Settings.Backup,Settings.Members,Settings.ForwardPeers),
+            service.Peers.Where(p=>Db.Grants(p.Id).Count!=0).Select(p=>p.Id));
+    }
+
+    internal void ForgetPermissions(string id)
+    {
+        Link?.InvalidateAccess();
+        Db.Withdraw(id);
+        Settings.Members.Remove(id);
+        Settings.ForwardPeers.Remove(id);
+        if(Settings.Primary==id) Settings.Primary=null;
+        if(Settings.Backup==id) Settings.Backup=null;
+        Db.Save(Settings);
     }
     private async Task<string?> Ask(string title, string text, bool question, CancellationToken token)
     {
@@ -95,7 +122,21 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
         if (!Dispatcher.UIThread.CheckAccess()) { Dispatcher.UIThread.Post(() => Activity(text)); return; }
         Output?.Invoke(text);
     }
-    public async Task Run(Conversation thread, Message prompt)
+    // Native shell, extensions and background jobs could read arbitrary host
+    // files. A project grant cannot delegate those local privileges.
+    internal static bool RemoteTool(ProjectGrant source,string name) =>
+        name is "user.ask" or "web.fetch" or "web.search" or "checklist.readPlan" or "checklist.updatePlan" ||
+        (source.Files && name is "workspace.listDirectory" or "workspace.readFile" or "workspace.createFile" or
+            "workspace.writeFile" or "workspace.applyPatch");
+
+    internal void CheckRemoteTool(ProjectGrant source,string name,JsonObject args)
+    {
+        if(!Settings.Executor || !Db.Authorized(source) || !RemoteTool(source,name)) throw new UnauthorizedAccessException();
+        if(name.StartsWith("workspace.",StringComparison.Ordinal))
+            GuardExport(source.Root,(string?)args["path"]??"",name=="workspace.listDirectory",name=="workspace.createFile");
+    }
+
+    public async Task Run(Conversation thread, Message prompt, string? reservedRun = null, ProjectGrant? source = null)
     {
         if (Active != null) throw new InvalidOperationException(T("已有任务在运行。", "A task is running."));
         var model = Settings.Current() ?? throw new InvalidOperationException(T("请先添加模型。", "Add a model first."));
@@ -104,8 +145,10 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
         var history = Db.History(thread.Id, true).Where(m => m.Role is "user" or "assistant").Append(prompt).ToList();
         if (!model.Vision && history.Any(m => m.Images?.Length > 0)) throw new InvalidOperationException(T("请选择支持图片的模型。", "Choose a model with image support."));
         started = Store.Now;
-        var current = thread with { Updated = started, Run = Guid.NewGuid().ToString(), Outcome = "running" };
-        Db.Put(current); Db.Append(thread.Id, prompt);
+        var current = thread with { Updated = started, Run = reservedRun ?? Guid.NewGuid().ToString(), Outcome = "running" };
+        if(source!=null && (!Settings.Executor || !Db.Authorized(source) || source.Root!=thread.Root))
+            throw new UnauthorizedAccessException();
+        Db.StartRun(current,prompt,source);
         Active = current; Answer = "";
         cancel = new(); var token = cancel.Token;
         Changed?.Invoke();
@@ -129,6 +172,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                 {
                     var descriptor = item!.DeepClone().AsObject();
                     var capability = (string)descriptor["name"]!;
+                    if(source!=null && !RemoteTool(source,capability)) continue;
                     if (thread.Root.Length == 0 && capability is not ("web.search" or "web.fetch")) continue;
                     if (capability == "web.search")
                     {
@@ -141,7 +185,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                 }
             }
             var extra = new HashSet<string>();
-            if (model.Tools && thread.Mode == "agent")
+            if (source==null && model.Tools && thread.Mode == "agent")
             {
                 extensions = new ExtensionService(Path.Combine(Db.DirectoryPath, "Extensions"), Approve);
                 await extensions.ConfigureAsync(Settings.Extensions, token);
@@ -211,6 +255,17 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                             try
                             {
                                 if (!allowed.Contains(name)) throw new UnauthorizedAccessException(name);
+                                if(source!=null)
+                                {
+                                    CheckRemoteTool(source,name,args);
+                                    if(name is "workspace.writeFile" or "workspace.applyPatch" or "workspace.createFile")
+                                    {
+                                        // A scoped, one-shot review never grants a standing tool permission.
+                                        if(await Ask(T("更改项目文件","Change project file"),name+"\n"+args.ToJsonString(),false,token)!="allow")
+                                            throw new UnauthorizedAccessException();
+                                        CheckRemoteTool(source,name,args);
+                                    }
+                                }
                                 if (name == "web.search") args["endpoint"] = searchUrl;
                                 result = name == "user.ask" ?
                                     await Ask(T("需要你的回答", "Question"), (string)args["question"]!, true, token) ?? throw new InvalidOperationException("User declined") :

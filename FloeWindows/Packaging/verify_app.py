@@ -76,7 +76,7 @@ def main():
             if db.execute("SELECT count(*) FROM threads").fetchone()[0]:
                 raise SystemExit("Deleted chat was restored")
         db.close()
-        for name in ("welcome", "conversation"):
+        for name in ("welcome", "devices", "conversation"):
             if not (folder / f"{name}.png").read_bytes().startswith(b"\x89PNG"):
                 raise SystemExit("Missing window evidence")
         print("Passed", binary.name, hashlib.sha256(binary.read_bytes()).hexdigest(),

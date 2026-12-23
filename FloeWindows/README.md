@@ -2,7 +2,19 @@
 
 Windows 11 x64 · 1.0.0 Preview 1
 
-## 使用
+## 开发中 · Device Link v2
+
+以下功能尚未进入 Preview 1 安装包。打开「设备」后可分别开启中心、任务执行和密文转发，设置主备中心。先在两端配对并核对设备标识，再在执行电脑为对方授权指定项目。兼容的移动端可以交办任务、查看进度、回答提问、审批、追加指令、停止和取回结果。读取项目文件需另行开启，写入需逐次批准。更改授权范围或在本机接手后，旧授权无法再读取后续任务内容。
+
+跨网连接默认关闭。开启后优先直连，默认尝试第三方公共 Iroh 中继，也可填写兼容的 HTTPS 中继。第三方可见连接元数据，可能限流或不可用。Floe 不提供联网账号、信令、中继或任务存储服务。详见[当前验收记录](Qualification/DEVICE_NETWORK_V2.zh-CN.md)。
+
+## In development · Device Link v2
+
+These changes are pending release. In Devices, select directory, execution and encrypted forwarding roles independently, then choose primary and backup directories. Pair and verify the IDs on both sides. On the executing computer, grant a specific project to the peer. Compatible mobile clients can start, follow, answer, approve, steer and stop tasks and retrieve results. File access requires a separate grant and each write needs review. A local follow-up stays private to the desktop unless global remote control was separately granted.
+
+Cross-network mode is opt-in. It prefers direct paths and can use third-party public Iroh relays or a compatible HTTPS relay of your choice. Relays see connection metadata, may rate limit traffic and have no availability guarantee. Floe hosts no accounts, signaling, relays or tasks.
+
+## 使用 Preview 1
 
 1. 在 [Windows 预览版](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.0-preview.1) 下载 `Floe-Agent-Setup-1.0.0-preview.1-x64.exe` 和同名的 `.sha256`。用 PowerShell 的 `Get-FileHash` 核对 SHA-256。安装包暂无 Authenticode 签名，Windows 可能提示未知发布者。请确认下载来源和摘要再安装。
 2. 在设置中添加模型，选择 OpenAI Chat Completions、OpenAI Responses 或 Anthropic Messages，填写服务地址、模型 ID 和自己的密钥。密钥由当前用户的 Windows DPAPI 保护。按模型实际能力开启图片输入、工具调用。测试连接检查模型列表接口。实际推理取决于所选服务。
@@ -12,7 +24,7 @@ Windows 11 x64 · 1.0.0 Preview 1
 
 会话、工具记录和设置保存在 `%LOCALAPPDATA%\FloeAgent\Data`，卸载时保留。项目文件留在原路径。消息、附件以及工具返回的内容可能发送至配置的模型或扩展服务，请先确认分享范围。
 
-## Getting started
+## Getting started with Preview 1
 
 1. Download `Floe-Agent-Setup-1.0.0-preview.1-x64.exe` and its `.sha256` file from the [Windows preview release](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.0-preview.1). Check the SHA-256 with PowerShell's `Get-FileHash`. This preview has no Authenticode signature. Windows may display an unknown publisher warning. Verify the source and digest before installing.
 2. In Settings, add a provider URL, model ID and API key. Choose OpenAI Chat Completions, OpenAI Responses or Anthropic Messages. Windows DPAPI protects keys for your account. Enable images and tools according to the selected model. The connection test uses the model list endpoint. Inference depends on your provider.

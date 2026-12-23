@@ -193,58 +193,6 @@ internal sealed partial class Workbench
         form.Children.Add(Row(Do(T("取消", "Cancel"), () => w.Close(false)), Do(T("确认", "Confirm"), () => w.Close(true), true)));
         return w.ShowDialog<bool>(owner);
     }
-    async Task DevicesDialog()
-    {
-        var form = new StackPanel { Spacing = 14 };
-        var w = Dialog(T("设备", "Devices"), form, 580, 580);
-        var info = Text("", 13);
-        var devices = new StackPanel { Spacing = 8 };
-        void List()
-        {
-            devices.Children.Clear();
-            if (app.Link is not { } service) return;
-            foreach (var peer in service.Peers)
-            {
-                devices.Children.Add(Text(string.IsNullOrWhiteSpace(peer.Name) ? T("已配对设备", "Paired device") : peer.Name, 15, true));
-                devices.Children.Add(Plain(peer.Id));
-                devices.Children.Add(Row(ButtonOf(peer.Trusted ? T("取消远程控制", "Disable control") : T("允许远程控制", "Allow control"), async () =>
-                {
-                    if (peer.Trusted || await ConfirmIn(w, T("该设备可查看任务内容、批准本机命令、发送指令并停止任务。仅允许可信设备。", "This device can view tasks, approve host commands, steer and stop runs. Allow only trusted devices.")))
-                    {
-                        await service.SetTrustedAsync(peer.Id, !peer.Trusted); List();
-                    }
-                }), ButtonOf(T("解除配对", "Unpair"), async () => { await service.RevokeAsync(peer.Id); List(); })));
-            }
-        }
-        var own = new TextBox { IsReadOnly = true, TextWrapping = TextWrapping.Wrap, MaxHeight = 100 };
-        var other = new TextBox { Watermark = T("粘贴对方的配对信息", "Paste peer pairing information"), TextWrapping = TextWrapping.Wrap, MaxHeight = 100 };
-        var toggle = new CheckBox { Content = T("启用 Bridge", "Enable Bridge"), IsChecked = app.Link != null };
-        async Task Sync()
-        {
-            try
-            {
-                toggle.IsEnabled = false;
-                await app.Bridge(toggle.IsChecked == true); List();
-                own.Text = app.Link == null ? "" : await app.Link.PairingTextAsync();
-                info.Text = "";
-            }
-            catch (Exception ex) { info.Text = ex.Message; toggle.IsChecked = app.Link != null; }
-            finally { toggle.IsEnabled = true; }
-        }
-        toggle.Click += async (_, _) => await Sync();
-        form.Children.Add(Text(T("连接其他设备", "Connect devices"), 20, true)); form.Children.Add(toggle);
-        form.Children.Add(Text(T("互换配对信息，核对指纹后再授权。", "Exchange pairing information and verify fingerprints before granting control.")));
-        form.Children.Add(own); form.Children.Add(other);
-        form.Children.Add(Row(ButtonOf(T("复制本机信息", "Copy pairing info"), async () => { if (Clipboard != null) await Clipboard.SetTextAsync(own.Text); }),
-            ButtonOf(T("添加设备", "Pair"), async () =>
-            {
-                try { if (app.Link != null) { info.Text = await app.Link.PairAsync(other.Text ?? ""); List(); } }
-                catch (Exception ex) { info.Text = ex.Message; }
-            }, true)));
-        form.Children.Add(info); form.Children.Add(devices);
-        if (app.Link != null) await Sync();
-        await w.ShowDialog(this);
-    }
     private bool checking;
     async Task CheckUpdates(bool manual)
     {
@@ -260,11 +208,11 @@ internal sealed partial class Workbench
             if (version == null) { if (manual) Notice(T("已是最新版本。", "Up to date.")); return; }
             if (app.Active != null) { Notice(T("任务结束后可以更新。", "Update after the current task finishes.")); return; }
             if (!await Confirm(T("发现新版本", "Update available"), T($"安装 {version} 并重启？", $"Install {version} and restart?")) || app.Active != null) return;
-            updating = true; Refresh(); Notice(T("正在下载更新…", "Downloading update…"));
+            app.Installing = updating = true; Refresh(); Notice(T("正在下载更新…", "Downloading update…"));
             await app.Updates.InstallAsync(limit.Token);
             Exit();
         }
         catch (Exception e) { if (manual || updating) Notice(e.Message, true); }
-        finally { checking = false; updating = false; if (!Exiting) Refresh(); }
+        finally { checking = false; app.Installing = updating = false; if (!Exiting) Refresh(); }
     }
 }

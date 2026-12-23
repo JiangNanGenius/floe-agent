@@ -11,6 +11,17 @@ Trust model: one fixed public feed serves a **single signed envelope**
 verify, repeat the pinned product identity (`Floe.Agent` / `preview` /
 `x64`), and pass monotonic build ordering is refused, never ignored.
 
+## Automatic source selection (pending release)
+
+The default feed tries raw GitHub first. On a transport failure or HTTP
+404, 408, 429 or 5xx, the updater requests the same file and branch via
+GitHub Contents. A failed release download can resolve the same tag and
+asset through the Releases API. The signed URL, name, size and SHA-256
+must match the metadata before fetching the numeric asset ID. Both routes
+enforce the same redirect policy, signature, build version and staged hash.
+Cancellation, access denial, a rejected redirect or integrity failure ends
+the attempt. Both paths depend on GitHub availability and API quotas.
+
 ## Layout (per user)
 
 ```

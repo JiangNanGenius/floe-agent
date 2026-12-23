@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: MPL-2.0
+using Floe.Windows.Link;
+using Floe.Windows.Host;
+using System.Text.Json.Nodes;
+
+namespace Floe.Windows;
+
+internal sealed record ProjectGrant(string Peer, string Project, string Id, string Root, long Stamp, bool Files)
+{
+    internal string Name => Path.GetFileName(Root);
+    internal static long RootStamp(string root)
+    {
+        if (!Path.IsPathFullyQualified(root) || root.StartsWith(@"\\") ||
+            Path.GetPathRoot(root) == root || !Directory.Exists(root))
+            throw new DeviceFailure("notShared");
+        for (var d = new DirectoryInfo(root); d != null; d = d.Parent)
+            if ((d.Attributes & FileAttributes.ReparsePoint) != 0) throw new DeviceFailure("notShared");
+        return Directory.GetCreationTimeUtc(root).Ticks;
+    }
+    internal bool Current()
+    {
+        try { return Stamp == RootStamp(Root); }
+        catch (Exception e) when (e is DeviceFailure or IOException or UnauthorizedAccessException) { return false; }
+    }
+}
+
+internal sealed partial class Store
+{
+    internal static string Uuid() => Guid.NewGuid().ToString("D").ToUpperInvariant();
+
+    internal bool Owns(Conversation t, ProjectGrant grant)
+    {
+        using var c = Cmd("SELECT 1 FROM device_owners WHERE owner=@p0 AND run=@p1 AND peer=@p2 AND project=@p3",
+            t.Id, t.Run, grant.Peer, grant.Project);
+        return c.ExecuteScalar() != null;
+    }
+
+    internal bool Authorized(ProjectGrant g) =>
+        g.Current() && Grants(g.Peer).Any(current => current == g);
+
+    internal void StartRun(Conversation t, Message prompt, ProjectGrant? source)
+    {
+        Exec("BEGIN IMMEDIATE");
+        try
+        {
+            Put(t);
+            Append(t.Id, prompt);
+            Exec("INSERT INTO device_runs VALUES(@p0,@p1,last_insert_rowid())", t.Id, t.Run);
+            if (source != null) Exec("INSERT INTO device_owners VALUES(@p0,@p1,@p2,@p3)", t.Id, t.Run, source.Peer, source.Project);
+            Exec("COMMIT");
+        }
+        catch { Exec("ROLLBACK"); throw; }
+    }
+
+    // Older desktop profiles have no run boundaries. Do not return their
+    // previous assistant message as a result of a later, failed run.
+    internal string? RunAnswer(Conversation t)
+    {
+        if (t.Outcome != "completed" || t.Run == null) return null;
+        using var c = Cmd("""
+            SELECT content FROM messages m JOIN device_runs r ON m.owner=r.owner
+            WHERE m.owner=@p0 AND r.run=@p1 AND m.seq>r.first_seq AND m.role='assistant'
+            AND NOT EXISTS(SELECT 1 FROM device_runs newer WHERE newer.owner=r.owner AND newer.first_seq>r.first_seq)
+            ORDER BY m.seq DESC LIMIT 1
+            """, t.Id, t.Run);
+        return c.ExecuteScalar() as string;
+    }
+
+    internal List<ProjectGrant> Grants(string peer)
+    {
+        using var cmd = Cmd("SELECT * FROM device_grants WHERE peer=@p0 ORDER BY root LIMIT 512", peer);
+        using var r = cmd.ExecuteReader();
+        List<ProjectGrant> items = [];
+        while (r.Read()) items.Add(new(peer, r.GetString(1), r.GetString(2), r.GetString(3), r.GetInt64(4), r.GetBoolean(5)));
+        return items;
+    }
+    internal ProjectGrant Grant(string peer, string path, bool files)
+    {
+        var root = new WorkspaceGuard(path).Root;
+        long stamp = ProjectGrant.RootStamp(root);
+        var all = Grants(peer);
+        var prior = all.FirstOrDefault(x => StringComparer.OrdinalIgnoreCase.Equals(x.Root, root));
+        if (prior == null && all.Count >= 512) throw new DeviceFailure("tooLarge");
+        var grant = new ProjectGrant(peer, prior?.Project ?? Uuid(), Uuid(), root, stamp, files);
+        Exec("BEGIN IMMEDIATE");
+        try
+        {
+            if (prior != null) Withdraw(peer, prior.Project);
+            Exec("INSERT INTO device_grants VALUES(@p0,@p1,@p2,@p3,@p4,@p5)",
+                peer, grant.Project, grant.Id, root, stamp, files);
+            Exec("COMMIT");
+            return grant;
+        }
+        catch { Exec("ROLLBACK"); throw; }
+    }
+    internal void Withdraw(string peer, string? project = null) =>
+        Exec("DELETE FROM device_grants WHERE peer=@p0 AND (@p1 IS NULL OR project=@p1)", peer, project);
+
+    internal JsonObject? Receipt(ProjectGrant g, string id, string? fingerprint)
+    {
+        using var c = Cmd("SELECT project,grant_id,fingerprint,reply FROM device_receipts WHERE peer=@p0 AND op=@p1", g.Peer, id);
+        using var r = c.ExecuteReader();
+        if (!r.Read()) return null;
+        if (r.GetString(0) != g.Project || r.GetString(1) != g.Id ||
+            fingerprint != null && r.GetString(2) != fingerprint) throw new DeviceFailure("conflict");
+        return JsonNode.Parse(r.GetString(3))!.AsObject();
+    }
+
+    internal void Reserve(ProjectGrant g, string id, string fingerprint)
+    {
+        // Both protocols share the operation tombstone. Keep it on revocation,
+        // while deleting the grant-specific receipt and any response body.
+        Exec("BEGIN IMMEDIATE");
+        try
+        {
+            if (!Admit(g.Peer, id.ToLowerInvariant())) throw new DeviceFailure("conflict");
+            var pending = new JsonObject { ["state"] = "pending", ["operationID"] = id };
+            Exec("INSERT INTO device_receipts VALUES(@p0,@p1,@p2,@p3,@p4,@p5)",
+                g.Peer, id, g.Project, g.Id, fingerprint, pending.ToJsonString());
+            Exec("COMMIT");
+        }
+        catch { Exec("ROLLBACK"); throw; }
+    }
+    internal void Finish(ProjectGrant g, string id, JsonObject receipt)
+    {
+        if (Exec("UPDATE device_receipts SET reply=@p0 WHERE peer=@p1 AND op=@p2 AND grant_id=@p3",
+            receipt.ToJsonString(), g.Peer, id, g.Id) != 1) throw new DeviceFailure("notShared");
+    }
+}

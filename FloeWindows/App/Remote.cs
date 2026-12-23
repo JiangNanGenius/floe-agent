@@ -13,6 +13,7 @@ internal sealed partial class Runtime
     static string Clip(string text, int count) => text.Length <= count ? text :
         text[..(char.IsHighSurrogate(text[count - 1]) ? count - 1 : count)];
     static bool Same(string? a, string? b) => Guid.TryParse(a, out var x) && Guid.TryParse(b, out var y) && x == y;
+    static bool Identifier(string a, string? b) => a == b || Same(a,b);
     private long revision;
     private object Summary(Conversation t)
     {
@@ -30,21 +31,22 @@ internal sealed partial class Runtime
             updatedAt = Date(t.Updated)
         };
     }
-    private object Detail(Conversation t)
+    private object Detail(Conversation t, bool cursor = false)
     {
         var live = t.Id == Active?.Id;
         var p = live ? Pending : null;
         var history = Db.History(t.Id);
-        string output = live ? Answer : history.LastOrDefault(m => m.Role == "assistant")?.Content ?? "";
+        string output = live ? Answer : cursor ? Db.RunAnswer(t) ?? "" :
+            history.LastOrDefault(m => m.Role == "assistant")?.Content ?? "";
         string? prompt = history.LastOrDefault(m => m.Role == "user")?.Content;
         var visible = Clip(output, 64000);
-        revision = Math.Max(revision + 1, Store.Now);
+        if (!cursor) revision = Math.Max(revision + 1, Store.Now);
         return new
         {
             conversationID = t.Id,
             title = Clip(t.Title, 240),
-            version = revision,
-            fetchedAt = Date(Store.Now),
+            version = cursor ? 0 : revision,
+            fetchedAt = Date(cursor ? t.Updated : Store.Now),
             run = t.Run == null ? null : new
             {
                 runID = t.Run,
@@ -105,11 +107,11 @@ internal sealed partial class Runtime
     private async Task<JsonObject> Remote(string peer, JsonObject req)
     {
         if (!Dispatcher.UIThread.CheckAccess()) return await Dispatcher.UIThread.InvokeAsync(() => Remote(peer, req));
-        if (Link == null || !Link.Peers.Any(p => p.Id == peer && p.Trusted) || (int?)req["version"] != 1)
+        if (!Settings.Executor || Link == null || !Link.Peers.Any(p => p.Id == peer && p.Trusted) || (int?)req["version"] != 1)
             throw new UnauthorizedAccessException();
         return await HandleRemote(peer, req);
     }
-    internal async Task<JsonObject> HandleRemote(string peer, JsonObject req)
+    internal async Task<JsonObject> HandleRemote(string peer, JsonObject req, bool reserved = false)
     {
         static JsonObject Reply(string kind, object value) => new()
         {
@@ -137,7 +139,7 @@ internal sealed partial class Runtime
         if (op == "taskDetail") return Reply("taskDetail", Detail(thread));
         var operationID = Guid.Parse((string)req["operationID"]!).ToString();
         bool valid = Active?.Id == thread.Id && Same(Active.Run, (string?)target["runID"]) && !Stopping
-            && Db.Admit(peer, operationID);
+            && (reserved || Db.Admit(peer, operationID));
         var pending = Pending;
         bool accepted;
         switch (op)
@@ -145,7 +147,7 @@ internal sealed partial class Runtime
             case "resolveApproval":
                 var decision = req["decision"]!;
                 var allow = (bool)decision["allow"]!;
-                accepted = valid && pending?.Question == false && pending.Id == (string?)req["callID"]
+                accepted = valid && pending?.Question == false && Identifier(pending.Id, (string?)req["callID"])
                     && decision["rememberFileScope"] == null && decision["rememberToolScope"] == null
                     && (!allow || (pending.Text.Length <= 8100 && pending.Title.Length <= 500))
                     && pending.Answer.TrySetResult(allow ? "allow" : null);
@@ -153,8 +155,8 @@ internal sealed partial class Runtime
             case "answerQuestion":
             case "cancelQuestion":
                 var answer = (string?)req["answer"]?["freeText"];
-                accepted = valid && pending?.Question == true && pending.Id == (string?)target["requestID"]
-                    && (op == "cancelQuestion" || (pending.Id == (string?)target["questionID"] &&
+                accepted = valid && pending?.Question == true && Identifier(pending.Id, (string?)target["requestID"])
+                    && (op == "cancelQuestion" || (Identifier(pending.Id, (string?)target["questionID"]) &&
                         (int?)target["expectedRevision"] == 1 && !string.IsNullOrWhiteSpace(answer) &&
                         Encoding.UTF8.GetByteCount(answer) <= 8192))
                     && pending.Answer.TrySetResult(op == "cancelQuestion" ? null : answer);

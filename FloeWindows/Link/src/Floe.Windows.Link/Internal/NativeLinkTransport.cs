@@ -14,9 +14,9 @@ namespace Floe.Windows.Link.Internal;
 /// </summary>
 internal sealed class NativeLinkTransport : ILinkTransport
 {
-    private const uint RelayPublicIroh = 1;
-    private const ulong IoTimeoutMs = 30_000;
-    private const ulong HeartbeatMs = 5_000;
+
+    private const ulong IoTimeoutMs = 3_000;
+    private const ulong HeartbeatMs = 1_000;
     private const int NativeUnavailable = -1;
     private const int NativeTimedOut = -13;
 
@@ -29,14 +29,16 @@ internal sealed class NativeLinkTransport : ILinkTransport
         _handle = new(handle);
     }
 
-    public static ILinkTransport Factory(byte[] identity)
+    public static ILinkTransport Factory(byte[] identity) => Open(identity, new RelayPolicy());
+    internal static ILinkTransport Open(byte[] identity, RelayPolicy relay, bool loopbackOnly=false)
     {
+        relay.Validate();
         try
         {
             NativeMethods.Check(
                 NativeMethods.FloeEndpointCreate(
-                    identity, (nuint)identity.Length, RelayPublicIroh,
-                    customRelayUrl: null, bindAddress: null, out IntPtr handle),
+                    identity, (nuint)identity.Length, relay.Mode,
+                    customRelayUrl: relay.Custom, bindAddress: loopbackOnly ? "127.0.0.1:0" : null, out IntPtr handle),
                 () => "Bind device link endpoint");
             return new NativeLinkTransport(handle);
         }
@@ -46,6 +48,15 @@ internal sealed class NativeLinkTransport : ILinkTransport
                 LinkErrorCode.NativeUnavailable,
                 "floe_link_native.dll was not found. Build native/floe-link-native " +
                 $"(see FloeWindows/Link/README.md) and place the x64 DLL next to the assembly. {e.Message}");
+        }
+    }
+
+    internal int Port
+    {
+        get
+        {
+            NativeMethods.Check(NativeMethods.FloeEndpointListeningPort(_handle,out var port),()=>"Read UDP port");
+            return port;
         }
     }
 

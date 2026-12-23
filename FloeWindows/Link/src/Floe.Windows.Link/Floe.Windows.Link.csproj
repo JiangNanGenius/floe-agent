@@ -22,6 +22,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Floe.Windows.Link.Tests" />
+    <InternalsVisibleTo Include="Floe.Windows.DeviceTests" />
   </ItemGroup>
 
 </Project>

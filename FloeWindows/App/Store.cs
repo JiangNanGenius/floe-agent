@@ -19,6 +19,15 @@ internal sealed class Preferences
     public bool Notifications { get; set; } = true;
     public bool Tray { get; set; } = true;
     public bool Bridge { get; set; }
+    public bool Executor { get; set; }
+    public bool Center { get; set; }
+    public bool Forwarder { get; set; }
+    public bool AcrossNetworks { get; set; }
+    public string? CustomRelay { get; set; }
+    public string? Primary { get; set; }
+    public string? Backup { get; set; }
+    public HashSet<string> Members { get; set; } = [];
+    public HashSet<string> ForwardPeers { get; set; } = [];
     public long LastCheck { get; set; }
     public ModelProfile? Current() => Models.Find(m => m.Id == Selected);
     public string T(string zh, string en) => Chinese ? zh : en;
@@ -29,7 +38,7 @@ internal record Message(string Role, string Content, string[]? Images = null);
 
 // One connection and one writer, owned by the application dispatcher.
 // The host transcript is also the history supplied to a newly spawned Swift process.
-internal sealed class Store : IDisposable
+internal sealed partial class Store : IDisposable
 {
     internal readonly string DirectoryPath;
     private readonly SqliteConnection db;
@@ -45,6 +54,19 @@ internal sealed class Store : IDisposable
         db.Open();
         Exec("""
         PRAGMA journal_mode=WAL;
+        PRAGMA synchronous=FULL;
+        PRAGMA secure_delete=ON;
+        CREATE TABLE IF NOT EXISTS device_grants(peer TEXT,project TEXT,grant_id TEXT UNIQUE,root TEXT,stamp INTEGER,files INTEGER,
+          PRIMARY KEY(peer,project), UNIQUE(peer,root));
+        CREATE TABLE IF NOT EXISTS device_receipts(peer TEXT,op TEXT,project TEXT,grant_id TEXT,fingerprint TEXT,reply TEXT, PRIMARY KEY(peer,op));
+        CREATE TABLE IF NOT EXISTS device_owners(owner TEXT REFERENCES threads(id) ON DELETE CASCADE,run TEXT,peer TEXT,project TEXT,
+          PRIMARY KEY(owner,run));
+        CREATE TABLE IF NOT EXISTS device_runs(owner TEXT REFERENCES threads(id) ON DELETE CASCADE,run TEXT,first_seq INTEGER,
+          PRIMARY KEY(owner,run));
+        CREATE TRIGGER IF NOT EXISTS erase_device_ownership AFTER DELETE ON device_grants
+          BEGIN DELETE FROM device_owners WHERE peer=OLD.peer AND project=OLD.project; END;
+        CREATE TRIGGER IF NOT EXISTS erase_receipts AFTER DELETE ON device_grants
+          BEGIN DELETE FROM device_receipts WHERE grant_id=OLD.grant_id; END;
         CREATE TABLE IF NOT EXISTS preferences(k TEXT PRIMARY KEY,v TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS threads(id TEXT PRIMARY KEY,title TEXT,root TEXT,mode TEXT,updated INTEGER,run TEXT,outcome TEXT);
         CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY,owner TEXT REFERENCES threads(id) ON DELETE CASCADE,role TEXT,content TEXT,images TEXT);

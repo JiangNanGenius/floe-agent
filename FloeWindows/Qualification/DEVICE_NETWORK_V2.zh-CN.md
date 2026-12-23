@@ -1,0 +1,52 @@
+# Windows 设备网络 v2 验收记录
+
+2026-12-23 · 本地开发版，基线 `bb772556a`。已发布的 Preview 1 仍使用旧协议。工作流仅新增共享向量的检出目录和触发路径。未触发远端构建。
+
+## 代码审核入口
+
+- [公共约定](../../docs/FLOE_DEVICE_NETWORK_V2.zh-CN.md)与 [12 个任务样本、6 个网络样本](../../docs/vectors/device-network-v2/)由各端共用。v1 全局远控和 v2 项目授权分开检查。
+- [设备设置](../App/DevicesDialog.cs)分别控制三个角色、跨网中继、主备中心、配对、项目和文件授权。[网络引擎](../Link/src/Floe.Windows.Link/Internal/NetworkEngine.cs)维持主备连接。[目录](../Link/src/Floe.Windows.Link/DeviceNetwork.cs)只保留短期租约和密文队列。
+- [任务宿主](../App/DeviceTasks.cs)调用[桌面执行入口](../App/Runtime.cs)。[回执和归属](../App/DeviceStore.cs)绑定对端、授权和运行轮次。变更先持久化 pending，未知结果由客户端先查回执。撤权清理回执及访问关系，保留防重记录和本机任务。离线不取消本机执行。
+- 项目任务可使用提问、清单、公开网页和获准的项目文件工具。每次写入独立审批。项目远控不开放本机 shell、后台作业或扩展。用户在原会话另开本地轮次后，原项目权限不能读取或控制该轮次。
+- [更新下载](../Updates/src/UpdateDownloader.cs)在指定网络故障时切换 GitHub 下载路径。仍需通过独立签名、版本、制品身份、长度、SHA-256 和落盘复验。
+
+## 本轮实测
+
+macOS arm64，.NET 10.0.405，Rust 1.98.1，Iroh 1.2.0。使用隔离目录、合成项目、回环模型和原有 Swift 执行核心。原始日志与截图保存在本地证据目录 `floewin/network-v2`。
+
+| 证据 | 结果 |
+|---|---|
+| `linkv2.log` | 托管测试 65/65，包含两组公共向量、未授权转发、发送者伪造、租约、队列、拒绝后不换源 |
+| `scoped-tasks.log` | 42 项通过。涵盖实际进程调用、重启后回执、参数冲突、防重、游标、分片校验、撤权、换根、同会话本地接手、答题、审批、追加和停止 |
+| `interop-2.log` | 复用 `ac165960e` 的 Swift 客户端。丢弃创建回复、断开重连、查询回执和重发原请求只执行一次。三轮模型请求，答题和拒绝写入均生效。20 字节结果验真，保留配对时撤项目权限后回执和结果均被拒绝 |
+| `routes-3.log` | 四个真实本机 Iroh 端点，内层认证和密文 exchange 成功。20 轮强制关闭主中心连接后验证备中心、原连接与备用连接，最长 3058 ms，恢复主中心最长 3736 ms。主中心撤权时备中心仍在线，未绕行。未测物理换网或跨网任务在途切换 |
+| `ui-smoke.log`、`ui/` | macOS 上打开实际工作台和设备面板，SQLite、旧协议动作和 Swift 流式回复通过 |
+| `ota-rehearsal.log`、`scoped-tasks.log` | 隔离测试密钥和本地服务验证错误签名、错误通道、版本和篡改拒绝。模拟 GitHub 故障后通过备用接口读取真实签名清单并校验留存的 117797208 字节 Preview 1 ZIP。未访问线上渠道 |
+| `win-x64.log`、`win-x64.sha256` | 锁定依赖交叉编译 win-x64，检查 EXE、CoreCLR、SQLite、libsodium 的 x86-64 PE 类型。此次交叉编译不含 Windows Swift 和 Rust 产物 |
+
+## 复验
+
+在仓库根目录运行。Mac 验证时使用独立源码副本和已缓存依赖，避免覆盖 Windows 锁文件。将构建好的同平台 FloeCoreHost 及依赖置于测试宿主旁的 Core 目录，原生 Iroh 库放在测试宿主旁。Windows 目标框架为 net10.0-windows。可设 `FLOE_OTA_ARCHIVE` 指向留存的 Preview 1 ZIP。
+
+```sh
+dotnet test FloeWindows/Link/tests/Floe.Windows.Link.Tests
+dotnet build FloeWindows/Qualification/DeviceTasks
+python3 FloeWindows/Qualification/device_tasks.py "$TEST_APP" --routes
+python3 FloeWindows/Qualification/ota.py
+python3 FloeWindows/Packaging/verify_app.py "$APP" "$EVIDENCE/ui"
+python3 FloeWindows/Qualification/interop.py --app "$TEST_APP" --swift-cache "$SWIFT_CACHE" --scratch "$SCRATCH"
+dotnet publish FloeWindows/App -c Release --self-contained true -r win-x64 -p:RestoreLockedMode=true -p:EnableWindowsTargeting=true -o "$SCRATCH/win-x64"
+```
+
+`TEST_APP` 为 Floe.Windows.DeviceTests.dll 的绝对路径，`APP` 为同平台应用程序。互通脚本仅用于 Mac，独占现有 SwiftPM 测试缓存并使用 `--skip-build`。仅在隔离的本机目录使用，配对信息通过匿名进程管道及受限 FIFO 传送。
+
+共享库使用 `cargo build --offline --locked -j 6` 构建。归档包含 Cargo.toml、Cargo.lock、四个 Rust 源文件和 C 头文件。七项与当前源码逐字节相同。ABI 1，21 个导出符号。Mac 动态库 SHA-256 为 `d51591845320d957327c15a893ed1fe6c877774d40da4aadf54490e787e9aa4b`。将 `EVIDENCE` 设为上述本地证据目录的绝对路径即可复核。
+
+```sh
+(cd FloeWindows/Link/native/floe-link-native && shasum -a 256 -c "$EVIDENCE/native/source.sha256")
+(cd "$EVIDENCE/native" && shasum -a 256 -c library.sha256)
+```
+
+## 待原生验证
+
+需在隔离 Windows 11 x64 环境编译当前 Rust DLL 和 Swift 子进程，验证 DPAPI、NTFS 硬链接与重解析点、托盘退出与恢复、开机启动、NSIS 安装卸载、版本切换、启动失败回滚及保留数据。另需真实跨网中继、网卡切换和移动端任务在途恢复验收。本轮未使用用户设备、发布安装包或改动线上更新源。

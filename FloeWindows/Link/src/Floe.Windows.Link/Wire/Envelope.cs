@@ -17,6 +17,8 @@ public enum EnvelopeOperation
     AttachmentFile,
     RemoteControl,
     ProjectDraft,
+    DeviceTask,
+    DeviceNetwork,
 }
 
 /// <summary>Decoded v1 outer envelope request (the frozen
@@ -59,6 +61,8 @@ public sealed class EnvelopeReply
     /// <summary>true = remote control granted to this peer, false = supported
     /// but not granted, null = omit (this host always hosts a handler, so it
     /// always sends a boolean).</summary>
+    public int? TaskVersion { get; set; }
+    public int? NetworkVersion { get; set; }
     public bool? RemoteControl { get; set; }
     public byte[]? RemotePayload { get; set; }
 
@@ -78,6 +82,8 @@ public static class EnvelopeCodec
     private static readonly IReadOnlyDictionary<string, EnvelopeOperation> Operations =
         new Dictionary<string, EnvelopeOperation>(StringComparer.Ordinal)
         {
+            ["deviceTask"] = EnvelopeOperation.DeviceTask,
+            ["deviceNetwork"] = EnvelopeOperation.DeviceNetwork,
             ["offers"] = EnvelopeOperation.Offers,
             ["prepare"] = EnvelopeOperation.Prepare,
             ["preparePage"] = EnvelopeOperation.PreparePage,
@@ -93,6 +99,8 @@ public static class EnvelopeCodec
 
     private static string Wire(EnvelopeOperation operation) => operation switch
     {
+        EnvelopeOperation.DeviceTask => "deviceTask",
+        EnvelopeOperation.DeviceNetwork => "deviceNetwork",
         EnvelopeOperation.Offers => "offers",
         EnvelopeOperation.Prepare => "prepare",
         EnvelopeOperation.PreparePage => "preparePage",
@@ -193,6 +201,9 @@ public static class EnvelopeCodec
         }
 
         byte[]? remotePayload = JsonStrict.OptionalBase64(json, "remotePayload", WireError.MalformedRequest);
+        if (operation is EnvelopeOperation.DeviceTask or EnvelopeOperation.DeviceNetwork &&
+            (json.Count != 3 || remotePayload == null || (string?)json["remotePayload"] != Convert.ToBase64String(remotePayload)))
+            throw new WireException(WireError.InvalidResponse);
         return new EnvelopeRequest
         {
             Operation = operation,
@@ -278,6 +289,8 @@ public static class EnvelopeCodec
         JsonStrict.Put(json, "hasMore", reply.HasMore);
         // Unlike attachmentTransfer, an explicit false is meaningful: the peer
         // supports remote control but has not granted this device.
+        JsonStrict.Put(json, "taskVersion", reply.TaskVersion);
+        JsonStrict.Put(json, "networkVersion", reply.NetworkVersion);
         JsonStrict.Put(json, "remoteControl", reply.RemoteControl);
         JsonStrict.Put(json, "remotePayload",
             reply.RemotePayload is null ? null : JsonValue.Create(JsonStrict.ToBase64(reply.RemotePayload)));
@@ -318,6 +331,8 @@ public static class EnvelopeCodec
             NextCursor = JsonStrict.OptionalString(json, "nextCursor", WireError.InvalidResponse),
             Through = JsonStrict.OptionalInt64(json, "through", WireError.InvalidResponse),
             HasMore = JsonStrict.OptionalBool(json, "hasMore", WireError.InvalidResponse),
+            TaskVersion = JsonStrict.OptionalInt32(json, "taskVersion", WireError.InvalidResponse),
+            NetworkVersion = JsonStrict.OptionalInt32(json, "networkVersion", WireError.InvalidResponse),
             RemoteControl = JsonStrict.OptionalBool(json, "remoteControl", WireError.InvalidResponse),
             RemotePayload = JsonStrict.OptionalBase64(json, "remotePayload", WireError.InvalidResponse),
         };

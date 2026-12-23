@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/windows-preview.yml'
       - 'FloeWindows/**'
+      - 'docs/vectors/device-network-v2/**'
       - '!FloeWindows/feed/**'
     branches: [main, codex/windows-preview-1]
 permissions:
@@ -27,6 +28,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             FloeWindows
+            docs/vectors/device-network-v2
             FloeAgent/Sources
             FloeAgent/ThirdParty/swift-crypto
             FloeAndroid/shared

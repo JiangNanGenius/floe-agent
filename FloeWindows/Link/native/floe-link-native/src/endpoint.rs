@@ -202,8 +202,8 @@ impl EndpointInner {
         self.endpoint
             .bound_sockets()
             .into_iter()
+            .find(|addr| addr.is_ipv4())
             .map(|addr| addr.port())
-            .next()
     }
 
     pub fn address(&self, include_direct_addresses: bool) -> AbiResult<AddressJson> {
@@ -321,8 +321,9 @@ impl EndpointInner {
             return Ok(None);
         };
         let connection = run(async move {
-            incoming
+            timeout(Duration::from_secs(5), incoming)
                 .await
+                .map_err(|_| (ErrorCode::TimedOut, "handshake timed out".to_string()))?
                 .map_err(|e| (ErrorCode::Unavailable, format!("incoming connection: {e}")))
         })??;
         Ok(Some(self.validate(connection, None)?))
@@ -442,8 +443,9 @@ impl ConnectionInner {
         };
         let payload = payload.to_vec();
         run(async move {
-            send.write_all(&payload)
+            timeout(Duration::from_secs(5), send.write_all(&payload))
                 .await
+                .map_err(|_| (ErrorCode::TimedOut, "response timed out".to_string()))?
                 .map_err(|e| (ErrorCode::Unavailable, format!("write: {e}")))?;
             send.finish()
                 .map_err(|e| (ErrorCode::Unavailable, format!("finish: {e}")))?;

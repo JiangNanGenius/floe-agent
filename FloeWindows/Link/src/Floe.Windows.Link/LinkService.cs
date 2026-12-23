@@ -27,7 +27,7 @@ namespace Floe.Windows.Link;
 /// mutation operationIDs must echo the request; encoded size ≤ 900 KiB.</description></item>
 /// </list>
 /// </summary>
-public sealed class LinkService : IAsyncDisposable
+public sealed partial class LinkService : IAsyncDisposable
 {
     private readonly LinkEngine _engine;
 
@@ -42,14 +42,15 @@ public sealed class LinkService : IAsyncDisposable
     /// the authenticated peer ID and the unwrapped v1 request; returns the
     /// unwrapped v1 response. Throwing produces an <c>unavailable</c>
     /// failure reply to the peer.</param>
+    /// <param name="relay">LAN only unless the user enables cross-network access.</param>
     public LinkService(
         string dataDirectory,
-        Func<string, JsonObject, Task<JsonObject>> handle)
+        Func<string, JsonObject, Task<JsonObject>> handle, RelayPolicy? relay = null)
     {
         ArgumentNullException.ThrowIfNull(handle);
         _engine = new LinkEngine(
             new FileVault(dataDirectory),
-            NativeLinkTransport.Factory,
+            key => NativeLinkTransport.Open(key, relay ?? new RelayPolicy()),
             handle);
     }
 

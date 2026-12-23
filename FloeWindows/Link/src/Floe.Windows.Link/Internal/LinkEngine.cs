@@ -12,7 +12,7 @@ namespace Floe.Windows.Link.Internal;
 /// per-connection serve loops. Default-deny: an authenticated but untrusted
 /// peer is refused at the connection boundary and again per request.
 /// </summary>
-internal sealed class LinkEngine : IAsyncDisposable
+internal sealed partial class LinkEngine : IAsyncDisposable
 {
     private static readonly TimeSpan AcceptRetryDelay = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan OnlineWait = TimeSpan.FromSeconds(15);
@@ -151,6 +151,12 @@ internal sealed class LinkEngine : IAsyncDisposable
             PersistLocked();
         }
         RefreshBrokerTrust();
+        await ConfigureAsync(null).ConfigureAwait(false);
+        await DisconnectPeerAsync(id).ConfigureAwait(false);
+    }
+
+    internal async Task DisconnectPeerAsync(string id)
+    {
         foreach (KeyValuePair<ILinkConnection, string> session in _sessions)
         {
             if (string.Equals(session.Value, id, StringComparison.Ordinal))
@@ -168,6 +174,7 @@ internal sealed class LinkEngine : IAsyncDisposable
         }
         _disposed = true;
         _broker.Stop();
+        await ConfigureAsync(null).ConfigureAwait(false);
         if (_stopping is not null)
         {
             await _stopping.CancelAsync().ConfigureAwait(false);
@@ -279,6 +286,10 @@ internal sealed class LinkEngine : IAsyncDisposable
                 EnvelopeRequest request = EnvelopeCodec.DecodeRequest(payload);
                 reply = await DispatchAsync(peerId, request).ConfigureAwait(false);
             }
+            catch (DeviceFailure e)
+            {
+                reply = EnvelopeReply.Failed(e.Code);
+            }
             catch (WireException e) when (e.Error == WireError.MalformedRequest)
             {
                 // Undecodable request: end the serve loop without a failure
@@ -316,9 +327,15 @@ internal sealed class LinkEngine : IAsyncDisposable
                 return Task.FromResult(new EnvelopeReply
                 {
                     Offers = new JsonArray(),
-                    RemoteControl = _broker.IsTrusted(peerId),
+                    RemoteControl = ExecutionEnabled && _broker.IsTrusted(peerId),
+                    TaskVersion = ExecutionEnabled && TaskHost != null ? 2 : null,
+                    NetworkVersion = NetworkHost != null ? 2 : null,
                 });
+            case EnvelopeOperation.DeviceTask:
+            case EnvelopeOperation.DeviceNetwork:
+                return DispatchDeviceAsync(peerId, request);
             case EnvelopeOperation.RemoteControl:
+                if (!ExecutionEnabled) return Task.FromResult(EnvelopeReply.Failed("notShared"));
                 return DispatchRemoteControlAsync(peerId, request);
             case EnvelopeOperation.ProjectDraft:
                 // Draft hosting is a Mac-host feature; refuse like a peer
@@ -371,6 +388,7 @@ internal sealed class LinkEngine : IAsyncDisposable
 
     private void PersistLocked()
     {
+        Interlocked.Increment(ref AccessGeneration);
         _vault.SavePeers(_peers);
     }
 

@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: MPL-2.0
+using System.Net;
+using System.Text;
+using System.Security.Cryptography;
+using System.Text.Json;
+using Floe.Windows.Updates;
+
+static class UpdateRoutes
+{
+    const string Tag = "floe-windows-v1.0.0-preview.1";
+    const string Name = "Floe-Agent-1.0.0-preview.1-win-x64.zip";
+    sealed class Handler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage r, CancellationToken token)
+        { token.ThrowIfCancellationRequested(); return Task.FromResult(respond(r)); }
+    }
+
+    internal static async Task Verify(string path)
+    {
+        var original = File.ReadAllBytes("FloeWindows/feed/preview.json");
+        var options = UpdateOptions.Default;
+        byte[] bytes = "synthetic immutable artifact"u8.ToArray();
+        var payload = new FeedArtifact
+        {
+            Name = Name,
+            Size = bytes.Length,
+            Url = $"{UpdateConstants.ReleaseAssetBase}/{Tag}/{Name}",
+            Sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes))
+        };
+        string scenario = "normal";
+        var hits = new List<string>();
+        HttpResponseMessage Respond(HttpRequestMessage r)
+        {
+            var url = r.RequestUri!;
+            hits.Add(url.Host + url.AbsolutePath);
+            HttpResponseMessage Ok(byte[] b) => new(HttpStatusCode.OK) { Content = new ByteArrayContent(b) };
+            if (url.Host == "raw.githubusercontent.com" || url.Host == "github.com")
+            {
+                if (scenario == "unsigned") return Ok("{}"u8.ToArray());
+                if (scenario == "denied") return new(HttpStatusCode.Forbidden);
+                if (scenario == "tamper") return Ok(new byte[bytes.Length]);
+                if (scenario == "redirect") return new(HttpStatusCode.Redirect) { Headers = { Location = new Uri("https://invalid.example/") } };
+                return new(HttpStatusCode.ServiceUnavailable);
+            }
+            if (url.Host != "api.github.com") throw new InvalidOperationException();
+            if (url.AbsolutePath.Contains("/contents/") && r.Headers.Accept.ToString() == "application/vnd.github.raw+json")
+                return Ok(original);
+            if (url.AbsolutePath.EndsWith("/releases/tags/" + Tag))
+                return Ok(JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    tag_name = Tag,
+                    draft = false,
+                    prerelease = true,
+                    assets = new[]{new{name=Name,id=500,size=bytes.Length,browser_download_url=payload.Url,
+                        digest="sha256:"+(scenario=="digest"?"bad":payload.Sha256)}}
+                }));
+            if (url.AbsolutePath.EndsWith("/releases/assets/500") && r.Headers.Accept.ToString() == "application/octet-stream")
+                return Ok(scenario == "second-tamper" ? new byte[bytes.Length] : bytes);
+            throw new InvalidOperationException();
+        }
+        var service = new UpdateDownloader(options, () => new Handler(Respond));
+        var feed = await service.DownloadFeedAsync(default);
+        var verified = FeedVerifier.VerifyEnvelope(feed, options);
+        if (hits.Count != 2 || verified.Arch != "x64" || verified.Channel != "preview") throw new Exception();
+        hits.Clear();
+        string destination = await service.DownloadArtifactAsync(payload, path, default);
+        if (hits.Count != 3 || !File.ReadAllBytes(destination).SequenceEqual(bytes)) throw new Exception();
+        File.Delete(destination);
+        foreach (var item in new[] { "denied", "tamper", "unsigned", "redirect", "digest", "second-tamper" })
+        {
+            scenario = item; hits.Clear();
+            try
+            {
+                if (item == "unsigned") FeedVerifier.VerifyEnvelope(await service.DownloadFeedAsync(default), options);
+                else await service.DownloadArtifactAsync(payload, path, default);
+                throw new Exception("Accepted invalid artifact");
+            }
+            catch (Exception ex) when (ex is UpdateException or HttpRequestException)
+            {
+                if (hits.Count != (item == "digest" ? 2 : item == "second-tamper" ? 3 : 1) || Directory.EnumerateFiles(path, "*.part-*").Any())
+                    throw new Exception("Incorrect fallback or leaked partial");
+            }
+        }
+        if (Environment.GetEnvironmentVariable("FLOE_OTA_ARCHIVE") is { } archive)
+        {
+            payload = verified.Releases.Single(r => r.Artifacts.Payload?.Name == Name).Artifacts.Payload!;
+            bytes = File.ReadAllBytes(archive);
+            scenario = "normal";
+            hits.Clear();
+            destination = await service.DownloadArtifactAsync(payload, path, default);
+            if (hits.Count != 3 || new FileInfo(destination).Length != payload.Size) throw new InvalidDataException();
+            File.Delete(destination);
+            Console.WriteLine($"PASS signed preview archive via simulated API fallback {payload.Size} {payload.Sha256}");
+        }
+        Console.WriteLine("PASS OTA fallback, signature, API asset identity, no bypass on denial, redirect or tampering");
+    }
+}

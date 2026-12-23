@@ -12,13 +12,25 @@ internal sealed partial class Workbench
         {
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
             if (!IsVisible || Bounds.Width <= 0 || input.Bounds.Width <= 0) throw new InvalidOperationException("Window layout");
-            void Screenshot(string name)
+            void Screenshot(string name, Window? window=null)
             {
                 if (Environment.GetEnvironmentVariable("FLOE_TEST_IMAGES") is not { } folder) return;
-                using var image = new Avalonia.Media.Imaging.RenderTargetBitmap(new PixelSize((int)Bounds.Width, (int)Bounds.Height));
-                image.Render(this); image.Save(Path.Combine(folder, name + ".png"));
+                window ??= this;
+                using var image = new Avalonia.Media.Imaging.RenderTargetBitmap(new PixelSize((int)window.Bounds.Width, (int)window.Bounds.Height));
+                image.Render(window); image.Save(Path.Combine(folder, name + ".png"));
             }
             Screenshot("welcome");
+            var showDevices = DevicesDialog();
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+            var devices = OwnedWindows.Single();
+            try
+            {
+                if (!devices.IsVisible || devices.Bounds.Width <= 0 || app.Link != null)
+                    throw new InvalidOperationException("Device network dialog");
+                Screenshot("devices",devices);
+            }
+            finally { devices.Close(); }
+            await showDevices;
             var t = db.New("Windows · 测试", db.DirectoryPath, "chat");
             db.Append(t.Id, new("user", "hello"));
             db.Append(t.Id, new("assistant", "**Hello**\n\n- Hello\n\n" + new string((char)96, 3) + "cs\nvar test = 1;\n" + new string((char)96, 3)));

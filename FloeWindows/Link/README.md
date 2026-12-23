@@ -7,9 +7,14 @@ existing Apple (`FloeDeviceLink`, iroh-ffi **1.2.0**) and Android
 `Floe.Windows.Link` hosts the Floe **`remoteControl` v1** protocol: an
 authenticated peer (paired Apple/Android device) can list tasks, page, read
 details, resolve approvals, answer/cancel questions, steer and stop runs on
-this Windows host through the coordinator's callback. History and file
-sharing are intentionally **not** offered (`offers: []`); no history/files
-cross this implementation.
+this Windows host through the coordinator's callback. The v1 history catalog stays empty (`offers: []`).
+
+The working tree also supports [Device Network v2](../../docs/FLOE_DEVICE_NETWORK_V2.zh-CN.md).
+`SetTaskHost` advertises project-scoped task operations separately from v1 trust.
+`ConfigureNetworkAsync` supplies discovery and opaque packet forwarding policy.
+Explicit per-peer project grants live in the app. File results require file permission.
+An authenticated inner Iroh session enforces the same identity checks through a
+forwarder. Public and custom relays are opt-in through `RelayPolicy`.
 
 ## Layout
 
@@ -17,7 +22,7 @@ cross this implementation.
 FloeWindows/Link/
 ├── README.md                       (this file)
 ├── src/Floe.Windows.Link/          .NET 10 library, namespace Floe.Windows.Link
-│   ├── LinkService.cs              public API (exact shape below)
+│   ├── LinkService.cs              public API
 │   ├── Wire/                       frozen v1 envelope + remoteControl codec,
 │   │                               pairing ticket (floe-device: handshake)
 │   ├── Vault/                      DPAPI-protected identity + peer store
@@ -26,7 +31,7 @@ FloeWindows/Link/
 └── tests/Floe.Windows.Link.Tests/  managed tests; no native DLL or DPAPI needed
 ```
 
-## Public API (exact shape)
+## v1 entry points
 
 ```csharp
 namespace Floe.Windows.Link;
@@ -38,7 +43,7 @@ public sealed class LinkService : IAsyncDisposable
     public LinkService(
         string dataDirectory,
         Func<string, System.Text.Json.Nodes.JsonObject,
-             Task<System.Text.Json.Nodes.JsonObject>> handle);
+             Task<System.Text.Json.Nodes.JsonObject>> handle, RelayPolicy? relay = null);
 
     public Task StartAsync();                       // bind + listen (idempotent)
     public Task<string> PairingTextAsync();         // local "floe-device:" ticket ("" if offline)
@@ -63,7 +68,7 @@ public sealed class LinkException : Exception       // single failure type
 Func<string, JsonObject, Task<JsonObject>> handle
    │        │                └─ unwrapped v1 RESPONSE (you build it)
    │        └─ unwrapped v1 REQUEST (deep copy; safe to keep)
-   └─ authenticated peer Iroh endpoint ID (canonical lowercase base32;
+   └─ authenticated peer Iroh endpoint ID (canonical native ID;
       always the TLS identity of the connection, never peer text)
 ```
 
@@ -136,7 +141,7 @@ dotnet test tests\Floe.Windows.Link.Tests\Floe.Windows.Link.Tests.csproj -c Rele
 ```
 
 The test suite is fully managed (in-memory loopback transport speaks the
-real envelope bytes end-to-end; the frozen cross-language vectors come from
+real envelope bytes end-to-end; the v2 vectors live in `docs/vectors/device-network-v2` and the legacy vectors come from
 `FloeAndroid/app/src/test/resources/devicesync/wire-examples.json`), so it
 runs on any OS without the native DLL. DPAPI `FileVault` tests self-skip off
 Windows.
