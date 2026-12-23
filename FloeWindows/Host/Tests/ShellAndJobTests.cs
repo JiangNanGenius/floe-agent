@@ -54,7 +54,7 @@ public static class ShellAndJobTests
             Require.Windows("exec.shell");
             using var fx = HostFixture.Workspace();
             var result = await fx.Host.ExecuteAsync("exec.shell",
-                fx.Args(("command", "findstr \"^\""), ("host", "cmd"), ("stdin", "piped-line")),
+                fx.Args(("command", "findstr \"^\""), ("host", "cmd"), ("stdin", "piped-line\r\n")),
                 "agent", CancellationToken.None);
             Require.Contains(result, "piped-line", "stdin delivered");
         }));
@@ -136,7 +136,7 @@ public static class ShellAndJobTests
             Require.Windows("exec.shell");
             using var fx = HostFixture.Workspace();
             var started = await fx.Host.ExecuteAsync("exec.shell",
-                fx.Args(("command", "echo jobmark & timeout /t 30 /nobreak >NUL & echo jobdone"),
+                fx.Args(("command", "echo jobmark & ping -n 30 127.0.0.1 >NUL & echo jobdone"),
                     ("host", "cmd"), ("background", true)), "agent", CancellationToken.None);
             Require.Contains(started, "jobID=job-", "background returns job id");
             var jobId = started.Split(' ').First(field => field.StartsWith("jobID=", StringComparison.Ordinal))[6..];
@@ -144,6 +144,14 @@ public static class ShellAndJobTests
             var status = await fx.Host.ExecuteAsync("jobs.status", fx.Args(("jobID", jobId)), "agent", CancellationToken.None);
             Require.Contains(status, "status=running", "job running");
 
+            var received = false;
+            for (int i = 0; i < 80 && !received; i++)
+            {
+                var snapshot = await fx.Host.ExecuteAsync("jobs.result", fx.Args(("jobID", jobId)), "agent", CancellationToken.None);
+                received = snapshot.Split("[stdout]\n").Last().Contains("jobmark", StringComparison.Ordinal);
+                if (!received) await Task.Delay(50);
+            }
+            Require.True(received, "received first echo before cancellation");
             var cancelled = await fx.Host.ExecuteAsync("jobs.cancel", fx.Args(("jobID", jobId)), "agent", CancellationToken.None);
             Require.Contains(cancelled, "status=cancelled", "cancel acknowledged");
 
@@ -152,7 +160,7 @@ public static class ShellAndJobTests
 
             var result = await fx.Host.ExecuteAsync("jobs.result", fx.Args(("jobID", jobId)), "agent", CancellationToken.None);
             Require.Contains(result, "jobmark", "captured output readable");
-            Require.True(!result.Contains("jobdone", StringComparison.Ordinal), "killed before second echo");
+            Require.True(!result.Split("[stdout]\n").Last().Contains("jobdone", StringComparison.Ordinal), "killed before second echo");
         }));
 
         checks.Add(Test.Check("jobs.submit.wait.false.then.collect", async () =>

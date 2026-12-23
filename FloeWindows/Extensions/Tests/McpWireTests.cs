@@ -88,7 +88,7 @@ public static class McpWireTests
         checks.Add(Test.Check("wire.call.is_error.throws", async () =>
         {
             await using var fx = ExtensionFixture.Create();
-            using var server = SingleToolServer(Tool("search", "Search"), callResult:
+            using var server = SingleToolServer([Tool("search", "Search")], callResult:
                 "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"boom\"}]}}");
             fx.ApproveNext(true);
             await using var service = LoopbackService(fx, server);
@@ -103,7 +103,7 @@ public static class McpWireTests
         checks.Add(Test.Check("wire.call.jsonrpc.error.throws", async () =>
         {
             await using var fx = ExtensionFixture.Create();
-            using var server = SingleToolServer(Tool("search", "Search"), callResult:
+            using var server = SingleToolServer([Tool("search", "Search")], callResult:
                 "{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{\"code\":-32602,\"message\":\"invalid arguments\"}}");
             fx.ApproveNext(true);
             await using var service = LoopbackService(fx, server);
@@ -300,9 +300,9 @@ public static class McpWireTests
     private static string InitResult(long id) =>
         "{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"serverInfo\":{\"name\":\"s\",\"version\":\"1\"}}}";
 
-    private static string ListResult(long id, string toolsJson, string? nextCursor = "\"page-2\"") =>
+    private static string ListResult(long id, string toolsJson, string? nextCursor = null) =>
         "{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"result\":{\"tools\":" + toolsJson +
-        (nextCursor == null ? "}" : ",\"nextCursor\":" + nextCursor + "}") + "}";
+        (nextCursor == null ? "}" : ",\"nextCursor\":" + System.Text.Json.JsonSerializer.Serialize(nextCursor) + "}") + "}";
 
     private static string MethodOf(string body)
     {

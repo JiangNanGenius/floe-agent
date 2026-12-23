@@ -34,6 +34,9 @@ EXPECTED_COMMAND = "echo hello"
 # Scripted model behaviour: one tool call, then a final answer. The arguments
 # and expected result are fixed so the test can assert exact wire events.
 
+WIRE_TOOL_NAME = "exec.shell"  # canonical dotted name (custom profile)
+
+
 def chat_completion_events() -> list[bytes]:
     call_id = "call_mock_1"
     args = json.dumps({"command": EXPECTED_COMMAND})
@@ -48,7 +51,7 @@ def chat_completion_events() -> list[bytes]:
         {"id": "chatcmpl-mock", "object": "chat.completion.chunk", "created": 1,
          "model": MODEL,
          "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": call_id,
-            "type": "function", "function": {"name": "exec_shell", "arguments": args[:half]}}]},
+            "type": "function", "function": {"name": WIRE_TOOL_NAME, "arguments": args[:half]}}]},
             "finish_reason": None}]},
         {"id": "chatcmpl-mock", "object": "chat.completion.chunk", "created": 1,
          "model": MODEL,
@@ -78,11 +81,11 @@ def responses_events() -> list[bytes]:
     args = json.dumps({"command": EXPECTED_COMMAND})
     events = [
         {"type": "response.output_item.done", "item": {"type": "function_call",
-         "call_id": call_id, "name": "exec_shell", "arguments": args}},
+         "call_id": call_id, "name": WIRE_TOOL_NAME, "arguments": args}},
         {"type": "response.completed",
          "response": {"id": "resp-mock", "status": "completed",
                       "output": [{"type": "function_call", "call_id": call_id,
-                                  "name": "exec_shell", "arguments": args}]}},
+                                  "name": WIRE_TOOL_NAME, "arguments": args}]}},
     ]
     return [f"data: {json.dumps(e)}\n\n".encode() for e in events]
 
@@ -101,9 +104,10 @@ def anthropic_events() -> list[bytes]:
     args = json.dumps({"command": EXPECTED_COMMAND})
     events = [
         {"type": "content_block_start", "index": 0,
-         "content_block": {"type": "tool_use", "id": call_id, "name": "exec_shell",
+         "content_block": {"type": "tool_use", "id": call_id, "name": WIRE_TOOL_NAME,
                            "input": {}}},
-        {"type": "input_json_delta", "index": 0, "partial_json": args},
+        {"type": "content_block_delta", "index": 0,
+         "delta": {"type": "input_json_delta", "partial_json": args}},
         {"type": "content_block_stop", "index": 0},
         {"type": "message_delta", "delta": {"stop_reason": "tool_use"}},
         {"type": "message_stop"},
@@ -133,7 +137,10 @@ class MockHandler(BaseHTTPRequestHandler):
 
     def _auth_ok(self) -> bool:
         auth = self.headers.get("Authorization", "")
-        return auth == f"Bearer {API_KEY}"
+        if auth == f"Bearer {API_KEY}":
+            return True
+        # Anthropic speaks x-api-key.
+        return self.headers.get("x-api-key", "") == API_KEY
 
     def _sse(self, events: list[bytes]):
         self.send_response(200)
@@ -206,10 +213,15 @@ def run_case(host_bin: str, provider: str, port: int, workdir: str) -> None:
                                   "required": ["command"]}}],
         "db": db_path, "conversationId": conversation_id,
     }
+    MockHandler.lock.acquire()
+    MockHandler.request_count = 0
+    MockHandler.lock.release()
     proc = subprocess.Popen(
         [host_bin], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=subprocess.PIPE, cwd=workdir)
 
+    deadline = threading.Timer(75, proc.kill)
+    deadline.start()
     transcript = []
     try:
         proc.stdin.write((json.dumps(start_op) + "\n").encode())
@@ -242,6 +254,7 @@ def run_case(host_bin: str, provider: str, port: int, workdir: str) -> None:
         if not os.path.exists(db_path):
             raise AssertionError(f"engine DB was not created: {db_path}")
     finally:
+        deadline.cancel()
         proc.stdin.close()
         try:
             proc.wait(timeout=10)

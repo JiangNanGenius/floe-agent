@@ -44,6 +44,7 @@ public sealed partial class ShellTools
             throw HostToolException.Denied($"exec.shell host={request.Host} command={request.Command}");
         }
 
+        token.ThrowIfCancellationRequested();
         var process = Launch(request, token, out var jobHandle);
 
         if (request.Background)
@@ -76,7 +77,15 @@ public sealed partial class ShellTools
         var capture = new BoundedCapture(request.MaxOutputBytes);
         var fgStdoutPump = PumpAsync(process.StandardOutput, "stdout", capture, _output, null, token);
         var fgStderrPump = PumpAsync(process.StandardError, "stderr", capture, _output, null, token);
-        return await AwaitAndSummarizeAsync(process, fgStdoutPump, fgStderrPump, capture, request, token).ConfigureAwait(false);
+        try
+        {
+            return await AwaitAndSummarizeAsync(process, fgStdoutPump, fgStderrPump, capture, request, token).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (jobHandle != IntPtr.Zero) NativeMethods.CloseHandle(jobHandle);
+            process.Dispose();
+        }
     }
 
     // MARK: - Process lifecycle
@@ -89,6 +98,7 @@ public sealed partial class ShellTools
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             RedirectStandardInput = true,
+            StandardInputEncoding = new UTF8Encoding(false),
             StandardOutputEncoding = StreamEncoding,
             StandardErrorEncoding = StreamEncoding,
             WorkingDirectory = request.WorkingDirectory,
@@ -100,14 +110,15 @@ public sealed partial class ShellTools
         {
             case "cmd":
                 start.FileName = Path.Combine(system, "cmd.exe");
-                start.ArgumentList.Add("/d");
-                start.ArgumentList.Add("/s");
-                start.ArgumentList.Add("/c");
-                start.ArgumentList.Add("chcp 65001 >NUL & " + request.Command);
+                // cmd parses its own quoting after /s /c. ArgumentList's CRT
+                // escaping would turn quoted command arguments into literal backslashes.
+                start.Arguments = "/d /s /c \"chcp 65001 >NUL & " + request.Command + "\"";
                 break;
             case "wsl":
                 start.FileName = Path.Combine(system, "wsl.exe");
-                start.ArgumentList.Add("--");
+                start.ArgumentList.Add("--exec");
+                start.ArgumentList.Add("/bin/sh");
+                start.ArgumentList.Add("-c");
                 start.ArgumentList.Add(request.Command);
                 break;
             default: // powershell
@@ -151,35 +162,21 @@ public sealed partial class ShellTools
             }
         }
 
-        if (request.Stdin != null)
-        {
-            try
-            {
-                process.StandardInput.Write(request.Stdin);
-                process.StandardInput.Close();
-            }
-            catch (IOException)
-            {
-                // The child may have closed stdin already; not a failure.
-            }
-            catch (InvalidOperationException)
-            {
-                // Process exited before stdin was delivered.
-            }
-        }
-        else
-        {
-            try
-            {
-                process.StandardInput.Close();
-            }
-            catch (InvalidOperationException)
-            {
-                // already closed
-            }
-        }
-
+        _ = WriteInputAsync(process, request.Stdin, token);
         return process;
+    }
+
+    private static async Task WriteInputAsync(Process process, string? data, CancellationToken token)
+    {
+        try
+        {
+            await using var writer = process.StandardInput;
+            if (data != null) await writer.WriteAsync(data.AsMemory(), token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or OperationCanceledException)
+        {
+            // The child may exit before consuming all input.
+        }
     }
 
     private static async Task<string> AwaitAndSummarizeAsync(

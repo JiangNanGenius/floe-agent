@@ -59,6 +59,12 @@ jobs:
         id: setup
         if: ${{ !cancelled() }}
         run: ./FloeWindows/Packaging/bootstrap.ps1
+      - name: Check installer script with the desktop output
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          $dir = "$env:GITHUB_WORKSPACE\FloeWindows\App\bin\Release\net10.0-windows\win-x64"
+          makensis.exe /V2 "/XSetCompress off" "/DOUT_DIR=$env:RUNNER_TEMP" "/DPUBLISH_DIR=$dir" FloeWindows/Updates/setup/FloeAgent.nsi
+          if ($LASTEXITCODE) { throw 'Setup compiler check failed' }
       - name: Cache Windows native dependencies
         if: ${{ !cancelled() && hashFiles('FloeWindows/Link/native/floe-link-native/Cargo.toml') != '' }}
         id: rust-cache
@@ -74,6 +80,10 @@ jobs:
         if: ${{ !cancelled() && hashFiles('FloeWindows/Link/native/floe-link-native/Cargo.toml') != '' }}
         working-directory: FloeWindows/Link/native/floe-link-native
         run: |
+          if ("${{ steps.rust-cache.outputs.cache-hit }}" -eq 'true' -and (Test-Path target/release/floe_link_native.dll)) {
+            Write-Host "Restored the exact locked transport. The native pairing test will run against this DLL."
+            exit 0
+          }
           cargo build --locked --release -j 4
           if ($LASTEXITCODE) { throw 'Transport build failed' }
           cargo test --locked --release -j 4

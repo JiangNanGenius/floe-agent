@@ -45,6 +45,10 @@
 RequestExecutionLevel user
 Unicode true
 SetCompressor /SOLID lzma
+!include "x64.nsh"
+!include "LogicLib.nsh"
+Icon "..\..\App\Floe.ico"
+UninstallIcon "..\..\App\Floe.ico"
 
 Name "${APP_NAME} ${APP_VERSION}"
 OutFile "${OUT_DIR}\Floe-Agent-Setup-${APP_VERSION}-x64.exe"
@@ -66,6 +70,10 @@ UninstallPage instfiles
 ; Neutralise the built-in /D install-dir override: the root is fixed so the
 ; application and the updater always resolve the same installation.
 Function .onInit
+  ${IfNot} ${RunningX64}
+    MessageBox MB_ICONSTOP "Floe Agent requires 64-bit Windows." /SD IDOK
+    Abort
+  ${EndIf}
   StrCpy $INSTDIR "$LOCALAPPDATA\${APP_NAME}"
 FunctionEnd
 
@@ -88,9 +96,20 @@ Function IsInstallRootEmpty
     Exch $R0
 FunctionEnd
 
+Function un.onInit
+  StrCpy $INSTDIR "$LOCALAPPDATA\${APP_NAME}"
+  IfFileExists "$INSTDIR\${MARKER_FILE}" +2 0
+    Abort "Floe Agent installation marker missing."
+FunctionEnd
+
 Section "Floe Agent" SecApp
+  StrCpy $INSTDIR "$LOCALAPPDATA\${APP_NAME}"
   SetOutPath "$INSTDIR"
 
+  System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR")i.r0'
+  IntOp $0 $0 & 0x400
+  StrCmp $0 0 +2
+    Abort "Installation folder must not be a reparse point."
   ; Overinstall policy: only an installation carrying our marker is replaced.
   ; Anything else at the fixed root is left untouched and reported.
   IfFileExists "$INSTDIR\${MARKER_FILE}" owned 0
@@ -146,13 +165,24 @@ Section "Floe Agent" SecApp
   IntCmp $0 0 +3
     DetailPrint "Failed to stage the current link (exit $0)."
     Abort "Installation failed while creating the current link."
-  IfFileExists "$INSTDIR\current" 0 +5
+  IfFileExists "$INSTDIR\current\*.*" 0 promote
+    ClearErrors
     Rename "$INSTDIR\current" "$INSTDIR\current.old"
+    IfErrors failed
+  promote:
+    ClearErrors
     Rename "$INSTDIR\current.new" "$INSTDIR\current"
+    IfErrors restore
+    IfFileExists "$INSTDIR\current\${ENTRYPOINT}" ready restore
+  restore:
+    IfFileExists "$INSTDIR\current.old\*.*" 0 failed
+    Rename "$INSTDIR\current.old" "$INSTDIR\current"
+  failed:
+    Abort "Could not activate Floe Agent."
+  ready:
+    IfFileExists "$INSTDIR\current.old\*.*" 0 +3
     nsExec::ExecToLog '"${JUNCTION_EXE}" /d /c rmdir "$INSTDIR\current.old"'
     Pop $0
-    Goto +2
-  Rename "$INSTDIR\current.new" "$INSTDIR\current"
 
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
@@ -176,6 +206,19 @@ Section /o "Desktop shortcut" SecDesktop
 SectionEnd
 
 Section "Uninstall"
+  StrCpy $INSTDIR "$LOCALAPPDATA\${APP_NAME}"
+  IfFileExists "$INSTDIR\${MARKER_FILE}" +2 0
+    Abort "Missing installation marker."
+  !macro CheckUninstallDir DIR
+    System::Call 'kernel32::GetFileAttributesW(w "${DIR}")i.r0'
+    IntCmp $0 -1 +4
+    IntOp $0 $0 & 0x400
+    StrCmp $0 0 +2
+    Abort "Refusing to remove a redirected directory."
+  !macroend
+  !insertmacro CheckUninstallDir "$INSTDIR"
+  !insertmacro CheckUninstallDir "$INSTDIR\versions"
+  !insertmacro CheckUninstallDir "$INSTDIR\updates"
   ; Move out of the installation root so it can be removed entirely.
   SetOutPath "$TEMP"
 
@@ -184,7 +227,7 @@ Section "Uninstall"
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APP_NAME}"
 
   ; Remove the current junction WITHOUT recursing into its target.
-  IfFileExists "$INSTDIR\current" 0 +3
+  IfFileExists "$INSTDIR\current\*.*" 0 +3
     nsExec::ExecToLog '"${JUNCTION_EXE}" /d /c rmdir "$INSTDIR\current"'
     Pop $0
 

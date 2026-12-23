@@ -202,6 +202,7 @@ PATCHES: dict[str, list[str]] = {
     "FloeTools/RunOutputSnapshotStore.swift": ["windows-runoutput-snapshot"],
     "FloeAgentRuntime/ToolResultCaptureStore.swift": ["windows-tool-capture"],
     "FloeCore/DesignFreezeRegistry.swift": ["windows-design-freeze"],
+    "GRDB/Core/DispatchQueueActor.swift": ["grdb-dispatch-flags"],
     "GRDB/Core/Support/Foundation/NSString.swift": ["grdb-windows-corelibs"],
     "GRDB/Core/Support/Foundation/Date.swift": ["grdb-windows-corelibs"],
     "GRDB/Core/Support/Foundation/Decimal.swift": ["grdb-windows-corelibs"],

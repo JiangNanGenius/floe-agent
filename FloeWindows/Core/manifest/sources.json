@@ -2028,7 +2028,9 @@
      "src": "FloeAndroid/shared/Sources/GRDB/Core/DispatchQueueActor.swift",
      "dest": "Sources/GRDB/Core/DispatchQueueActor.swift",
      "sha256": "6cb28de31504d7b2aed7ae816b72c4cc3ddfdee99bdd2d0493451402ef0fd8a6",
-     "patches": []
+     "patches": [
+      "grdb-dispatch-flags"
+     ]
     },
     {
      "src": "FloeAndroid/shared/Sources/GRDB/Core/FetchRequest.swift",

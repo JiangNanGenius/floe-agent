@@ -19,7 +19,10 @@ public static class UpdateApplyMode
     /// process; exitCode is the code Main should return. Normal application
     /// startup is unaffected.
     /// </summary>
-    public static bool TryHandleApply(string[] args, out int exitCode, UpdateOptions? options = null)
+    public static bool TryHandleApply(string[] args, out int exitCode) =>
+        TryHandleApply(args, out exitCode, UpdateOptions.Default);
+
+    public static bool TryHandleApply(string[] args, out int exitCode, UpdateOptions options)
     {
         var index = Array.FindIndex(args, static a =>
             string.Equals(a, ApplyArgument, StringComparison.Ordinal));
@@ -29,7 +32,6 @@ public static class UpdateApplyMode
             return false;
         }
 
-        options ??= UpdateOptions.Default;
         var allowed = new InstallLayout(options.InstallRoot).StateFilePath;
         exitCode = index == 0 && args.Length == 2 && string.Equals(args[1], allowed, StringComparison.OrdinalIgnoreCase)
             ? RunApplyAsync(allowed, options).GetAwaiter().GetResult() : 3;

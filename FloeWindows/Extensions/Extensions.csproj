@@ -22,7 +22,7 @@
     <Product>Floe Windows Extensions</Product>
     <Description>Configurable SKILL.md skills and Streamable HTTP MCP servers with explicit approval. No embedded secrets, no autoexec.</Description>
     <Platforms>x64</Platforms>
-    <PlatformTarget>x64</PlatformTarget>
+    <PlatformTarget Condition="'$(OS)' == 'Windows_NT'">x64</PlatformTarget>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <WarningLevel>4</WarningLevel>
     <Deterministic>true</Deterministic>

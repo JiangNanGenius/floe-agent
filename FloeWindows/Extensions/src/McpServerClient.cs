@@ -17,7 +17,6 @@
 // trust root), and no ambient credentials (cookies, auth headers) are ever
 // attached. Failures throw ExtensionException with stable codes.
 
-using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -237,7 +236,7 @@ internal sealed class McpServerClient : IDisposable
                 $"MCP server \"{_serverName}\" returned HTTP {status} for {method}: {snippet}");
         }
 
-        var payload = await ReadBoundedBodyAsync(response, token).ConfigureAwait(false);
+        var payload = await ReadBoundedBodyAsync(response, id, token).ConfigureAwait(false);
         var message = ParseMessage(payload, response.Content.Headers.ContentType?.MediaType, id);
         if (message["error"] is JsonObject error)
         {
@@ -300,8 +299,13 @@ internal sealed class McpServerClient : IDisposable
         return response;
     }
 
-    private async Task<byte[]> ReadBoundedBodyAsync(HttpResponseMessage response, CancellationToken token)
+    private async Task<byte[]> ReadBoundedBodyAsync(HttpResponseMessage response, long id, CancellationToken token)
     {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(_options.RequestTimeout);
+        token = deadline.Token;
+        var sse = string.Equals(response.Content.Headers.ContentType?.MediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase);
+        int block = 0;
         var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
         await using (stream.ConfigureAwait(false))
         {
@@ -310,7 +314,23 @@ internal sealed class McpServerClient : IDisposable
             int count;
             while ((count = await stream.ReadAsync(buffer.AsMemory(read, buffer.Length - read), token).ConfigureAwait(false)) > 0)
             {
+                var start = read;
                 read += count;
+                if (sse && read <= _options.MaxResponseBytes)
+                {
+                    for (int i = start; i < read; i++)
+                    {
+                        if (buffer[i] != '\n' || i < 1 ||
+                            (buffer[i-1] != '\n' && !(i >= 2 && buffer[i-1] == '\r' && buffer[i-2] == '\n'))) continue;
+                        var fragment = buffer.AsSpan(block, i + 1 - block).ToArray();
+                        block = i + 1;
+                        try
+                        {
+                            if (ParseEventStream(fragment, id) is JsonObject reply && MatchesId(reply, id)) return fragment;
+                        }
+                        catch (ExtensionException) { /* keepalive or another notification */ }
+                    }
+                }
                 if (read > _options.MaxResponseBytes)
                 {
                     throw ExtensionException.TooLarge(
@@ -325,8 +345,12 @@ internal sealed class McpServerClient : IDisposable
     {
         try
         {
-            var bytes = await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false);
-            var text = Encoding.UTF8.GetString(bytes, 0, Math.Min(bytes.Length, 256));
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(5));
+            await using var content = await response.Content.ReadAsStreamAsync(deadline.Token).ConfigureAwait(false);
+            var bytes = new byte[256];
+            int read = await content.ReadAsync(bytes, deadline.Token).ConfigureAwait(false);
+            var text = Encoding.UTF8.GetString(bytes, 0, read);
             return ExtensionConfig.Shorten(text.Trim());
         }
         catch (Exception)
@@ -361,6 +385,7 @@ internal sealed class McpServerClient : IDisposable
         {
             throw Protocol($"MCP server \"{_serverName}\" returned a non-object JSON-RPC message");
         }
+        if (!MatchesId(message, expectedId)) throw Protocol("MCP response ID mismatch");
         if ((string?)message["jsonrpc"] != "2.0")
         {
             throw Protocol("MCP server returned a message without jsonrpc \"2.0\"");

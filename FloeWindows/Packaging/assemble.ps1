@@ -27,6 +27,14 @@ try {
 Copy-Item "$root\Link\native\floe-link-native\target\release\floe_link_native.dll" $Output
 Copy-Item "$root\..\LICENSE" "$Output\LICENSE.txt"
 Copy-Item "$root\NOTICE.md" $Output
+$licenses = New-Item -ItemType Directory "$Output\Licenses"
+foreach ($name in 'LICENSE.txt','NOTICE.txt') {
+    Copy-Item "$root\..\FloeAgent\ThirdParty\swift-crypto\$name" "$licenses\swift-crypto-$name"
+}
+$runtimeRoot = Split-Path (Split-Path $runtime)
+Get-ChildItem $runtimeRoot -File -Recurse -Include '*LICENSE*.txt','*NOTICE*.txt' | ForEach-Object {
+    Copy-Item $_.FullName "$licenses\Swift-$($_.Name)" -Force
+}
 if ((Get-ChildItem -Path $Output -Recurse -File -Include '*.pdb','*.pfx','*.key','*.sqlite','*.pem').Count) {
     throw 'Unexpected private or debug payload'
 }

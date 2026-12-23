@@ -276,7 +276,7 @@ public sealed class ExtensionService : IAsyncDisposable
 
         var approved = await ApproveSafelyAsync(
             "MCP tool",
-            $"Allow calling tool \"{toolName}\" on MCP server \"{server.Name}\" with these arguments?\n{BoundArguments(args)}",
+            $"Allow calling extension tool \"{fullName}\" (MCP server \"{server.Name}\", tool \"{toolName}\") with these arguments?\n{BoundArguments(args)}",
             token).ConfigureAwait(false);
         if (!approved)
         {

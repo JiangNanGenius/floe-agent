@@ -95,8 +95,8 @@ public static class ModeAndApprovalTests
             var call = server.Requests.Last(r => MethodOf(r.Body) == "tools/call");
             Require.Contains(call.Body, "\"name\":\"search\"", "remote tool name sent");
             Require.Contains(call.Body, "floe", "arguments forwarded");
-            Require.Equal(2, fx.Approvals.Count, "exactly two approvals: configure + call");
-            Require.Contains(fx.Approvals[1].Text, "mcp", "call approval shows the tool");
+            Require.Equal("2", fx.Approvals.Count.ToString(), "exactly two approvals: configure + call");
+            Require.Contains(fx.Approvals[1].Text, "mcp.Docs.search", "call approval shows the full tool name");
             Require.Contains(fx.Approvals[1].Text, "floe", "call approval shows the arguments");
         }));
 

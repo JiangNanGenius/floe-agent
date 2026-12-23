@@ -205,7 +205,10 @@ public actor ProviderRunEngine {
                     case .reasoningSummary(let summary):
                         roundReasoning += summary.text
                         emit(.delta(summary.text))
-                    case .toolRequest(let call):
+                    case .toolRequest(var call):
+                        // Providers emit wire-safe names; the wire protocol
+                        // and runtime history use canonical dotted names.
+                        call.toolName = CompatToolNames.canonicalName(call.toolName, request: request)
                         roundCalls.append(call)
                     case .error(let normalized):
                         providerError = normalized.providerMessage.isEmpty

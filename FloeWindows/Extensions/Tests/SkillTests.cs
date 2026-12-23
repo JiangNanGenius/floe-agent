@@ -189,7 +189,7 @@ public static class SkillTests
         checks.Add(Test.Check("mode.parse.enforces.lowercase", async () =>
         {
             await using var fx = ExtensionFixture.Create();
-            var ex = Require.Throws<ExtensionException>(() => fx.Service.Describe("Agent"));
+            var ex = Require.Throws<ExtensionException>(() => Task.FromResult(fx.Service.Describe("Agent")));
             Require.Contains(ex.Message, "lowercase", "mode error is actionable");
         }));
     }

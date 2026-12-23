@@ -31,6 +31,8 @@ foreach ($file in (Get-Content "$root\out\windows-payload.json" -Raw | ConvertFr
         throw "Installed bytes mismatch: $($file.path)"
     }
 }
+python "$root\Core\scripts\mock_endpoint_test.py" "$installation\current\Core\FloeCoreHost.exe"
+if ($LASTEXITCODE) { throw 'Installed provider protocol tests failed' }
 python "$PSScriptRoot\verify_app.py" "$app" "$evidence"
 if ($LASTEXITCODE) { throw 'Installed application failed' }
 python "$PSScriptRoot\verify_wire.py" "$evidence\control.json"

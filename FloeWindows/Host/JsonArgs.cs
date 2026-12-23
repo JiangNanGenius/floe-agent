@@ -84,7 +84,8 @@ public sealed class JsonArgs
         }
         if (node is JsonValue value)
         {
-            if (value.TryGetValue<double>(out var number))
+            if (value.TryGetValue<int>(out var whole)) return whole;
+            if (value.TryGetValue<double>(out var number) && double.IsFinite(number))
             {
                 return number;
             }
