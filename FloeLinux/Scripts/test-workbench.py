@@ -145,7 +145,9 @@ def run():
         g = host.run("ui-grant", "--workspace", str(project), "--project", p, "--name", "Lab", "--files")
         gid = g["grantID"]
         state = request("/api/state", token=token)
-        assert state == native() and state["projects"] == [dict(id=gid, name="Lab")]
+        web_id = state["projects"][0]["id"]
+        assert web_id != gid and state["projects"] == [dict(id=web_id, name="Lab")]
+        assert native()["projects"] == [dict(id=gid, name="Lab")]
         second = root / "second"
         second.mkdir()
         project_b = uid()
@@ -164,7 +166,7 @@ def run():
         refused(lambda: draft(store, gid, None, initial))
         public = encode(request("/api/state", token=token))
         assert str(second).encode() not in public and b"Unpublished" not in public
-        make = dict(operationID=uid(), text="Write a report", projectID=gid)
+        make = dict(operationID=uid(), text="Write a report", projectID=web_id)
         request("/api/tasks", dict(make, projectID=uid()), 403, token=token)
         request("/api/tasks", dict(make, path="../state"), 400, token=token)
         task = request("/api/tasks", make, token=token)
@@ -217,7 +219,7 @@ def run():
         request("/api/state", status=401, token=token)
         token = pair(issue())
         done = request(path, token=token)
-        assert done == native(path) and done["answer"] == "42" and not list(project.iterdir())
+        assert done == dict(native(path), projectID=web_id) and done["answer"] == "42" and not list(project.iterdir())
         assert len(host.run("tasks")["tasks"]) == 1
         print(
             "PASS disable during question, native answer and deny, no file, re-pair, same durable result",

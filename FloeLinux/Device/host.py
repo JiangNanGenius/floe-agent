@@ -16,6 +16,7 @@ import follow
 import models
 import temporary
 import workbench
+import web_scope
 from agent import Worker, sandbox_binary
 from browser import Browser
 from link import Endpoint, LinkError, native
@@ -146,6 +147,8 @@ class Host:
                         return
                     if op == "web":
                         reply = self.browser.status(req["mode"])
+                    elif op == "web-scope":
+                        reply = web_scope.request(self.store, req)
                     elif op == "provider":
                         reply = self.store.models.request(self.store, req, self.engine)
                     elif op == "ui":

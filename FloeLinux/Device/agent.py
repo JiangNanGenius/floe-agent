@@ -17,6 +17,7 @@ import conversation_mode as modes
 import goal
 import library
 import models
+import web_scope
 from continuation import access_task, check_dispatch, record_stamp
 from desktop_ops import advance, attachment_prompt, browse, messages
 from files import (
@@ -69,6 +70,13 @@ def sandbox_binary():
         return str(executable) if probe.returncode == 0 else None
     except (OSError, subprocess.TimeoutExpired):
         return None
+
+
+def execution_access(store, db, t):
+    # Desktop history stays available after revocation. Execution uses the live intersection.
+    if "webOrigin" in t:
+        return web_scope.verify(store, db, t)
+    return access_task(store, db, t)
 
 
 def schemas(grant, workbench=False, task_mode="agent"):
@@ -311,7 +319,7 @@ class Worker:
                 finish(db, t, "cancelled")
                 return True
             try:
-                grant = access_task(self.store, db, t)
+                grant = execution_access(self.store, db, t)
                 cfg = models.for_task(db, t)
                 check(models.matches(cfg, t) and models.available(self.store, cfg), "conflict")
                 modes.mode(t)
@@ -340,7 +348,7 @@ class Worker:
                     check(not self.stop.is_set(), "interrupted")
                     latest = load(db, t["id"], t["peer"], local=True)
                     check(latest["phase"] == "running" and latest["run"] == t["run"], "cancelled")
-                    grant = access_task(self.store, db, latest)
+                    grant = execution_access(self.store, db, latest)
                     cfg = models.for_task(db, latest)
                     check(goal.matches(cfg, latest) and models.available(self.store, cfg), "conflict")
                     text(latest["output"], 1048576)
@@ -365,7 +373,7 @@ class Worker:
                 outcome = "cancelled"
                 reason = "stopRequested"
             try:
-                access_task(self.store, db, t)
+                execution_access(self.store, db, t)
             except Reject:
                 outcome = "blocked"
                 reason = "permissionRevoked"
@@ -400,7 +408,7 @@ class Worker:
         def current(db):
             check(not self.stop.is_set(), "interrupted")
             t = load(db, task["id"], task["peer"], local=True)
-            access_task(self.store, db, t)
+            execution_access(self.store, db, t)
             check(t["run"] == rid and t["grant"] == task["grant"] and modes.mode(t) == task_mode, "conflict")
             if task.get("goal"):
                 check(goal.matches(models.current(db), t) and bool(t["goal"].get("checking")) == checking,
@@ -516,6 +524,20 @@ class Worker:
                     check(type(value) is bool and (not value or "options" in args))
                 else:
                     text(value, 32768)
+            if "webOrigin" in task:
+                with self.store.tx() as db:
+                    current(db)
+                    check(name == "user.question" or grant["files"] and
+                          name in ("files.read", "files.list", "files.create", "files.edit"), "notShared")
+                    if "path" in args:
+                        library.excluded(db, grant, args["path"])
+                    if name == "files.list":
+                        page = browse(grant, "", exclude=library.excluded(db, grant, ""))
+                        return text(encode([e["name"] for e in page["entries"] if not e["folder"]]).decode(), 65536)
+                    if name == "files.read":
+                        data = read_file(grant, args["path"], 65536)
+                        observed[args["path"]] = digest(data)
+                        return data.decode()
             if checking or task_mode != "agent":
                 with self.store.tx() as db:
                     t = current(db)
@@ -562,6 +584,8 @@ class Worker:
             with self.store.tx() as db:
                 t = current(db)
                 check(time.monotonic() < until, "timeout")
+                if "webOrigin" in task:
+                    library.excluded(db, grant, args["path"])
                 if version is not None:
                     updated, identity = apply_edit(
                         grant, args["path"], args["content"], version, self.store.root, approval, rid

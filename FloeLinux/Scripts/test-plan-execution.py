@@ -65,6 +65,8 @@ class Plans(unittest.TestCase):
 
     def setUp(self):
         base["Modes"].setUp(self)
+        self.native(action="web-scope", mode="set", projectID=self.grant, revision="", shared=True, files=True)
+        self.assertEqual(len(workbench.api(self.store, "GET", "/api/state", {})["projects"]), 1)
         self.model()
 
     def model(self, review=False):

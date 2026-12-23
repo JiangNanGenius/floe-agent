@@ -10,11 +10,12 @@ import conversation_mode as modes
 import goal
 import models
 import library
+import web_scope
 from store import Reject, check, decode, encode, now, text, uid
 from tasks import control, fields, load, save
 
 LOCAL = "workbench"
-ACTIONS = ("web", "ui-grant", "ui-revoke", "ui-review", "ui-answer")
+ACTIONS = ("web", "web-project", "ui-grant", "ui-revoke", "ui-review", "ui-answer")
 
 
 def arguments(sub):
@@ -22,7 +23,10 @@ def arguments(sub):
     w.add_argument("setting", choices=["status", "pair", "on", "off", "auto"])
     for op in ACTIONS[1:]:
         p = sub.add_parser(op, allow_abbrev=False)
-        if op in ("ui-grant", "ui-revoke"):
+        if op == "web-project":
+            p.add_argument("--project", required=True, type=uid)
+            p.add_argument("--access", required=True, choices=["off", "text", "files"])
+        elif op in ("ui-grant", "ui-revoke"):
             p.add_argument("--project", required=True, type=uid)
             if op == "ui-grant":
                 p.add_argument("--workspace", required=True, type=Path)
@@ -51,12 +55,22 @@ def cli(store, a, query):
             check(a.setting != "pair", "unavailable")
             with store.tx() as db:
                 return dict(online=False, enabled=False, preference=preference(db))
+    if a.action == "web-project":
+        with store.tx() as db:
+            row = db.execute("SELECT grantID FROM grants WHERE peer=? AND project=?", (LOCAL, a.project)).fetchone()
+            check(row and a.access in ("text", "files", "off"), "notShared")
+            web_scope.change(db, row["grantID"], a.access != "off", a.access == "files")
+            return dict(projectID=a.project, access=a.access)
     if a.action == "ui-grant":
         with store.tx() as db:
             grant = store.grant(db, LOCAL, a.project, a.name, a.workspace, a.files, False, workbench=True)
+            web_scope.change(db, grant, True, a.files)
             return dict(projectID=a.project, grantID=grant)
     if a.action == "ui-revoke":
         with store.tx() as db:
+            web_scope.table(db)
+            db.execute("DELETE FROM web_projects WHERE grantID IN "
+                       "(SELECT grantID FROM grants WHERE peer=? AND project=?)", (LOCAL, a.project))
             store.forget_drafts(db, a.project)
             check(
                 db.execute("DELETE FROM grants WHERE peer=? AND project=?", (LOCAL, a.project)).rowcount,
@@ -229,6 +243,8 @@ def resolve(store, a, answer):
     # Native desktop and local CLI only. No corresponding HTTP endpoint.
     with store.tx() as db:
         t = get_task(store, db, a["task"])
+        if "webOrigin" in t:
+            web_scope.verify(store, db, t)
         check(t["run"] == uid(a["run"]), "notShared")
         op = uid(a["id"])
         task_mode = modes.inherited(t, a)
@@ -306,7 +322,7 @@ def view(t, brief=False):
     return item
 
 
-def state(store, db, native=False, target=None, project=None, desktop=False):
+def state(store, db, native=False, target=None, project=None, desktop=False, local_ui=False):
     cfg = models.current(db)
     result = dict(platform="linux", device=cfg["name"], projects=[], tasks=[])
     if desktop:
@@ -326,6 +342,8 @@ def state(store, db, native=False, target=None, project=None, desktop=False):
     else:
         if not models.available(store, cfg):
             result["notice"] = "Sign in on the desktop / 请在桌面重新输入密钥"
+        if not (desktop or native or local_ui):
+            return web_scope.listing(store, db, result, view)
         for row in db.execute("SELECT * FROM grants WHERE peer=? ORDER BY name", (LOCAL,)):
             try:
                 store.access(db, LOCAL, row["project"], row["grantID"], workbench=True)
@@ -343,8 +361,8 @@ def state(store, db, native=False, target=None, project=None, desktop=False):
             if desktop or native
             else ""
         )
-        # Filter before LIMIT so private turns cannot displace WebUI results.
-        web_filter = "" if desktop or native else (
+        # Preserve the local UI compatibility projection for older native clients.
+        legacy_filter = "" if desktop or native else (
             "AND coalesce(json_extract(CAST(body AS TEXT), '$.taskMode'), 'agent')='agent' "
             "AND json_type(CAST(body AS TEXT), '$.sourcePlan') IS NULL "
             "AND json_type(CAST(body AS TEXT), '$.goalLocal') IS NULL "
@@ -352,13 +370,13 @@ def state(store, db, native=False, target=None, project=None, desktop=False):
         for row in db.execute(
             "SELECT tasks.body FROM tasks LEFT JOIN grants USING(peer,project,grantID) "
             "WHERE peer=? AND (grants.grantID IS NOT NULL OR (project=? AND grantID=?)) "
-            + web_filter + "ORDER BY "
+            + legacy_filter + "ORDER BY "
             + priority
             + "updated DESC LIMIT 100",
             (LOCAL, modes.ORDINARY if desktop or native else None, modes.ORDINARY),
         ):
             t = decode(row[0])
-            if not (desktop or native) and not web_visible(t):
+            if not (desktop or native) and not legacy_ui_visible(t):
                 continue
             if t.get("workbench") and (t["grant"] in valid or (desktop or native) and modes.is_ordinary(t)):
                 if native and (not target or target == t["id"]) and (not project or project == modes.project_id(t)):
@@ -394,18 +412,22 @@ def state(store, db, native=False, target=None, project=None, desktop=False):
     return {} if native else result
 
 
-def web_visible(task):
+def legacy_ui_visible(task):
     return ("sourcePlan" not in task and "goalLocal" not in task
             and not modes.is_ordinary(task) and modes.mode(task) == "agent")
 
 
 def create(
     store, db, data, *, ordinary=False, attachments=None, verify=None,
-    expected_model=None, draft_revision=None, task_mode="agent",
+    expected_model=None, draft_revision=None, task_mode="agent", web=False,
 ):
     modes.validate(task_mode)
     fields(data, "projectID operationID text")
     grant = modes.ORDINARY if ordinary else uid(data["projectID"])
+    if web:
+        check(not ordinary and task_mode == "agent" and attachments is None and draft_revision is None)
+        revision = grant
+        grant = web_scope.resolve(store, db, revision)["grantID"]
     op = uid(data["operationID"])
     prompt = text(data["text"], 16384)
     if ordinary:
@@ -417,12 +439,15 @@ def create(
         check(row, "notShared")
         project = row["project"]
         permission = store.access(db, LOCAL, project, grant, workbench=True)
-    fingerprint = modes.fingerprint(["workbench", grant, prompt] + ([attachments] if attachments else []), task_mode)
+    payload = ["web", revision, grant, prompt] if web else ["workbench", grant, prompt]
+    fingerprint = modes.fingerprint(payload + ([attachments] if attachments else []), task_mode)
     tables(db)
     previous = replay(db, op, fingerprint)
     if previous:
         prior = get_task(store, db, previous["receipt"]["task"])
         check(modes.mode(prior) == task_mode and prior["grant"] == grant, "conflict")
+        if web:
+            web_scope.verify(store, db, prior)
         return prior
     cfg = models.current(db)
     if ordinary:
@@ -436,6 +461,8 @@ def create(
                 library.excluded(db, permission, text(item["path"], 1024))
         verify(permission, attachments)
     t = queued_task(db, project, grant, prompt, task_mode, cfg["binding"], ordinary)
+    if web:
+        t["webOrigin"] = web_scope.origin(t, revision)
     if attachments:
         t["attachments"] = attachments
     save(db, t)
@@ -476,14 +503,16 @@ def queued_task(db, project, grant, prompt, task_mode, model_binding, ordinary):
 def api(store, method, path, body, *, native=False):
     with store.tx() as db:
         if method == "GET" and path == "/api/state":
-            return state(store, db)
+            return state(store, db, local_ui=native)
         if method == "POST" and path == "/api/tasks":
-            return view(create(store, db, body))
+            t = create(store, db, body, web=not native)
+            return view(t) if native else dict(view(t), projectID=t["webOrigin"]["revision"])
         match = re.fullmatch(r"/api/tasks/([0-9a-fA-F-]{36})(/stop)?", path)
         check(match and method == ("POST" if match[2] else "GET"), "notFound")
         t = get_task(store, db, match[1])
-        check(native or web_visible(t), "notShared")
+        if not native:
+            web_scope.verify(store, db, t)
         if match[2]:
             fields(body, "operationID")
             cancel_private(db, t, uid(body["operationID"]))
-        return view(t)
+        return view(t) if native else dict(view(t), projectID=t["webOrigin"]["revision"])

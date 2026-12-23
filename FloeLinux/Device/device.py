@@ -52,6 +52,7 @@ Follow-ups / 项目跟进
 Workbench / 工作台
   web {status,pair,on,off,auto}
   ui-grant ui-revoke ui-review ui-answer
+  web-project --project UUID --access {off,text,files}
 Remote / 远端
   projects create receipt progress result
   follow-start follow-status follow-control

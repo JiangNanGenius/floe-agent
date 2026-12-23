@@ -153,7 +153,9 @@ class Modes(unittest.TestCase):
         self.assertEqual(self.native(action="desktop")["taskModes"],list(modes.MODES))
         a = self.start("chat")
         b = self.start("plan")
-        body = dict(operationID=uid(),projectID=self.grant,text="normal")
+        self.native(action="web-scope", mode="set", projectID=self.grant, revision="", shared=True, files=False)
+        shared = workbench.api(self.store, "GET", "/api/state", {})["projects"][0]["id"]
+        body = dict(operationID=uid(),projectID=shared,text="normal")
         api = lambda method,path,body=None: workbench.api(self.store,method,path,body or {})
         with self.assertRaises(Reject):
             api("POST","/api/tasks",dict(body,taskMode="chat"))

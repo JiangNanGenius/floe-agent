@@ -373,6 +373,8 @@ class Goals(unittest.TestCase):
         self.step(self.send(self.change(t,"continue")))
 
     def test_private_even_after_removal(self):
+        self.native(action="web-scope", mode="set", projectID=self.grant, revision="", shared=True, files=False)
+        shared = workbench.api(self.store, "GET", "/api/state", {})["projects"][0]["id"]
         req = self.start()
         with self.assertRaises(Reject):
             workbench.api(self.store,"POST","/api/tasks",req)
@@ -411,7 +413,7 @@ class Goals(unittest.TestCase):
         self.assertIsNone(follow["goal"])
         self.step_regular(follow)
         visible = workbench.api(self.store,"POST","/api/tasks",
-                                dict(operationID=uid(),text="other",projectID=self.grant))
+                                dict(operationID=uid(),text="other",projectID=shared))
         state = workbench.api(self.store,"GET","/api/state",{})
         self.assertEqual([x["id"] for x in state["tasks"]],[visible["id"]])
 

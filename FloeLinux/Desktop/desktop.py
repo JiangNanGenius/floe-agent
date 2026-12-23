@@ -20,6 +20,7 @@ import reading_panel
 import message_menu
 import plan_execution
 import goal_panel
+import web_projects
 import task_selection
 from store import Reject, Store, uid
 from workbench import LOCAL, draft
@@ -2168,10 +2169,12 @@ class Window:
         endpoint = label(wrap=True, selectable=True)
         web.append(endpoint)
         control.set_tooltip_text(
-            tr("Paired browsers can use every workbench project.", "已配对浏览器可访问全部工作台项目。")
+            tr("Allow local browser connections.", "允许本机浏览器连接。")
         )
         actions = box(spacing=10)
         more = gtk.Expander(label=tr("Options", "选项"), child=actions)
+        scope = web_projects.WebProjects(self, sys.modules[__name__], dialog)
+        web.append(scope.expander)
         web.append(more)
         observed = None
         updating = False
@@ -2278,6 +2281,8 @@ class Window:
         def sync_status():
             if self.closed or not dialog.get_visible():
                 return False
+            if scope.expander.get_expanded():
+                scope.refresh()
             if not updating:
 
                 def check_status(status):
@@ -2312,8 +2317,8 @@ class Window:
         body.append(
             label(
                 tr(
-                    "Allow text tasks in the desktop and paired browsers.",
-                    "允许桌面和已配对浏览器在此项目执行文字任务。",
+                    "Allow desktop text tasks. Share separately in WebUI settings.",
+                    "允许桌面文字任务。网页共享需在 WebUI 设置中另行开启。",
                 ),
                 wrap=True,
             )

@@ -43,7 +43,7 @@ device configure --executor on --provider chat --base-url http://127.0.0.1:8080 
 
 设备包包含 `Desktop/` 和仓库共用的 `FloeWebUI/public/` 四个静态资源。服务和 WebUI 不依赖 GTK。仅桌面需要 GTK 4、Python GObject 绑定、SVG 和图标支持。Ubuntu 可使用 `python3-gi gir1.2-gtk-4.0 librsvg2-common adwaita-icon-theme fonts-noto-cjk`。桌面与常驻服务通过当前用户私有的 Unix 套接字通信。关闭浏览器入口或桌面窗口均不会停止任务。
 
-在同一目录和账号下，沿用上文的 `device` 函数。先初始化并启动服务。可以在桌面单独设置工作台模型，或从已开启执行角色的设备继承配置。选择空的专用工作目录并保留 PROJECT 的 UUID 供撤权使用。
+在同一目录和账号下，沿用上文的 `device` 函数。先初始化并启动服务。可以在桌面单独设置工作台模型，或从已开启执行角色的设备继承配置。下例的 ui-grant 会同时授权桌面和网页。仅供桌面使用时，从桌面添加项目。选择空的专用工作目录并保留 PROJECT 的 UUID 供撤权使用。
 
 ```bash
 PROJECT=$(cat /proc/sys/kernel/random/uuid)
@@ -54,7 +54,7 @@ device list
 ./floe-linux desktop
 ```
 
-桌面默认使用 `~/.local/state/floe-linux`，可加 `--state-root DIR`、`--language zh|en` 或 `--theme light|dark`。可选执行 `python3 Scripts/install-desktop.py` 为本人安装应用菜单入口。安装器不会替换已有启动项。左下齿轮或 Ctrl+, 打开设置，默认进入「通用」。在「设备」中可查看设备状态和添加纯文本工作台项目。「通用」中的 WebUI 开关控制浏览器入口。开启时点「打开网页」，在「选项」取得一次性配对码。桌面关闭 WebUI 以后仍可独立使用。
+桌面默认使用 `~/.local/state/floe-linux`，可加 `--state-root DIR`、`--language zh|en` 或 `--theme light|dark`。可选执行 `python3 Scripts/install-desktop.py` 为本人安装应用菜单入口。安装器不会替换已有启动项。左下齿轮或 Ctrl+, 打开设置，默认进入「通用」。在「设备」中可查看设备状态和添加仅桌面可用的文字项目。「通用」中的 WebUI 开关控制浏览器入口。开启时点「打开网页」，在「选项」取得一次性配对码。桌面关闭 WebUI 以后仍可独立使用。
 
 ### 模型供应商 · Model providers
 
@@ -82,9 +82,15 @@ A workbench override applies to the desktop and, within authorized projects, pai
 
 Task center opens the original workbench conversation for pending requests, review, stop and results. With a configured model, send directly from **No project**. Conversations persist in local history. You can search, continue, archive and restore them. Without a project the model can answer, ask questions and propose plans, with no files, commands or device access. To work in a project, click **No project** and choose one. After revocation, explicitly switch conversations or start a new task. Click a project name to select it or its arrow for history. New tasks share home text and selection. Attachments stay with their original project grant. Conversation drafts stay separate. Use **Restore previous project draft** with an empty composer to import a pre-upgrade draft. Switching or restoring never sends a message. Enter adds a line. Ctrl+Enter sends, queues another turn by default during a run, or guides the active run when selected. Stop is separate. Queued turns only advance after success. Follow-ups use up to eight preceding turns from this conversation. Select answers and submit them separately from file approval. Desktop drafts stay in the private local database. New tasks with file access can include up to four UTF-8 project files (32 KiB each, 64 KiB total) sent to the configured model.
 
-**已配对浏览器可以访问全部工作台授权项目及其智能体任务**，包括桌面在项目中新建的智能体任务。无项目会话、聊天和计划模式不向浏览器开放。列表显示最近 100 项中的可见工作台任务。浏览器可创建、查看和停止任务，不能改变权限、审批、输入任意路径或直接运行命令。仅授权可信浏览器。请使用独立系统账户隔离不同操作者。远程设备权限和工作台授权互不推导，原 CLI 历史和本机只读续办内容不会投影到网页。
+**网页只显示明确共享的项目和当前授权下从网页发起的任务。** 桌面历史、无项目会话、聊天、计划、目标和远程任务不会共享。桌面在「设置 → 通用 → WebUI → 共享项目」按项目开关，先开文字任务，需要时再开文件访问。同名的共享项目以网页上的编号对应，本机还显示目录后缀。旧授权没有来源记录的项目需重新选择。切换权限或撤回共享后，原授权下的网页任务不再显示。仅关闭 WebUI 会断开浏览器，保留项目授权，已接单的任务继续运行。
 
-默认只允许文字任务。需要模型读文件时才给 `ui-grant` 加 `--files`，新建和替换仍需逐次在本机审核，工作台不开放 Shell。用 `device ui-revoke --project "$PROJECT"` 撤销项目。重新授权会产生新的授权标识。授权失效后不能再读取旧任务，请自行保护已取回的内容。
+`device ui-grant` 同时授权工作台和网页，默认仅文字，`--files` 同时允许两边访问项目文件。以下命令只修改已有项目的网页权限，按需选择一条。files 要求桌面本身已有文件权限，写入仍需在本机逐次审批。网页不能自行授权、审批或运行命令。用 `device ui-revoke --project "$PROJECT"` 撤销整个工作台项目。只配对可信浏览器，撤权不能收回已取回的内容。
+
+```bash
+device web-project --project "$PROJECT" --access text
+device web-project --project "$PROJECT" --access files
+device web-project --project "$PROJECT" --access off
+```
 
 右键点消息或回答，或聚焦后按 Shift+F10 打开菜单。也可点消息旁的更多按钮。复制只取显示的文字。复用会把内容追加到当前草稿末尾，仍需手动发送。临时聊天只能追加到当前临时草稿。在查找结果中，工具栏的更多按钮作用于当前命中的消息。
 
@@ -130,7 +136,9 @@ REVIEW_ID=$(cat /proc/sys/kernel/random/uuid)
 device ui-review --task "$TASK" --run "$RUN" --call "$CALL" --decision deny --id "$REVIEW_ID"
 ```
 
-Start the device service and configure a workbench model or inherit an enabled device executor. Use `device ui-grant` to share only dedicated projects. Run `./floe-linux desktop` for the independent GTK window. The gear opens **General → WebUI**. Headless servers start WebUI automatically when safely detected. Explicit `web on` or `web off` survives restarts. Check `device web status`, use the same port over SSH and enter a short-lived code from `device web pair`. Each paired browser can access all authorized workbench projects and their Agent tasks. Unassigned conversations, Chat and Plan stay private to the desktop. Answer questions and review writes in the desktop app or local terminal. Closing WebUI revokes sessions and leaves tasks running.
+Start the device service and configure a workbench model or inherit an enabled device executor. Use `device ui-grant` to share only dedicated projects. Run `./floe-linux desktop` for the independent GTK window. The gear opens **General → WebUI**. Headless servers start WebUI automatically when safely detected. Explicit `web on` or `web off` survives restarts. Check `device web status`, use the same port over SSH and enter a short-lived code from `device web pair`. Under **WebUI → Shared projects**, share specific projects with paired browsers. Only web tasks created under the current permission are visible there. Desktop history stays private. Shared projects with matching names use the same numbers in the browser and on the desktop. Folder suffixes stay local. Select older projects again if their sharing history is unknown. Changing or revoking access hides previous web tasks. Turning WebUI off retains project permissions.
+
+Adding a project in the desktop app keeps it local. The CLI command `device ui-grant` grants text access to both desktop and web, with optional `--files` for both. For an existing project use `device web-project --project "$PROJECT" --access text` to share text tasks, `files` to allow file access within desktop permissions, or `off` to stop sharing. Each write requires local approval. Answer questions and review writes in the desktop app or local terminal. Closing WebUI revokes sessions and leaves tasks running.
 
 ## 配对、中心和授权
 
