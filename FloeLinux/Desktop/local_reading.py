@@ -154,3 +154,32 @@ def export(root, project, task, title, leaf, zh, active):
         grant = binding(store, db, project)
         check(thread(db, store, project, task, active)[1] == stamp)
         return publish(db, grant, leaf, directory, data, active), len(data)
+
+
+def message(root, project, task, source, field):
+    """Read exactly one visible message, including the full version of a clipped prior turn."""
+    store = Store(root)
+    with store.tx() as db:
+        selected = get_task(store, db, task)
+        check(modes.project_id(selected) == project and field in ("prompt", "answer"))
+        row = selected
+        for _ in range(8):
+            if row["id"] == source:
+                break
+            check(row.get("previousTask"))
+            prior = get_task(store, db, row["previousTask"])
+            check(
+                prior.get("nextTask") == row["id"]
+                and prior["phase"] == "completed"
+                and prior["project"] == selected["project"]
+                and modes.project_id(prior) == project
+                and modes.mode(prior) == modes.mode(selected)
+                and prior.get("thread", prior["id"]) == selected.get("thread", task)
+            )
+            row = prior
+        check(row["id"] == source)
+        if field == "prompt":
+            return row["prompt"]
+        if source != task and row.get("plan"):
+            return row["plan"] + "\n" + row["output"]
+        return row["output"]

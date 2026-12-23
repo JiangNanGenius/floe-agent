@@ -86,6 +86,10 @@ Task center opens the original workbench conversation for pending requests, revi
 
 默认只允许文字任务。需要模型读文件时才给 `ui-grant` 加 `--files`，新建和替换仍需逐次在本机审核，工作台不开放 Shell。用 `device ui-revoke --project "$PROJECT"` 撤销项目。重新授权会产生新的授权标识。授权失效后不能再读取旧任务，请自行保护已取回的内容。
 
+右键点消息或回答，或聚焦后按 Shift+F10 打开菜单。也可点消息旁的更多按钮。复制只取显示的文字。复用会把内容追加到当前草稿末尾，仍需手动发送。临时聊天只能追加到当前临时草稿。在查找结果中，工具栏的更多按钮作用于当前命中的消息。
+
+Right-click a message or answer, press Shift+F10 while focused, or use its More button. Copy takes the displayed text. Reuse appends to the current draft without sending it. Temporary Chat keeps reused text in the current temporary draft. In search, the toolbar menu targets the current match.
+
 ### 临时聊天 · Temporary Chat
 
 在新建任务顶栏点气泡。仅在本机工作台有可用模型时启用。临时聊天使用单独的输入区，只处理文字，不使用项目、附件、文件、命令、联网搜索或设备工具。发送会把当前对话交给已配置的模型，服务商可能保留请求。每条输入最多 16 KiB，回复最多 128 KiB，最多 32 轮，对话编码后最多 512 KiB。

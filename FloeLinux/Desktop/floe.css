@@ -51,3 +51,7 @@ window.floe { background: @canvas; color: @ink; font-size: 14px; }
 .floe button.quick-card { padding: 16px; border: 1px solid @line; border-radius: 16px; }
 .floe .link-label { color: @accent; font-weight: bold; }
 .floe .filterbar { padding: 10px 14px; border-bottom: 1px solid @line; }
+.floe .message-more button { color: @muted; padding: 4px; min-width: 22px; min-height: 22px; }
+.floe .message-more image { color: @muted; }
+popover.message-actions { background-color: @sidebar; }
+popover.message-actions > contents { background: @sidebar; color: @ink; border: 1px solid @line; border-radius: 8px; box-shadow: none; }

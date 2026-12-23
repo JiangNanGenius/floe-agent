@@ -3,6 +3,7 @@
 
 import threading
 import temporary
+import message_menu
 from store import Reject
 
 
@@ -134,8 +135,12 @@ class TemporaryChat:
         turn = self.turn = temporary.Turn()
         bubble = self.ui.label(prompt, "pill", True, halign=self.ui.gtk.Align.END)
         response = self.ui.label("…", "answer", True, selectable=True)
-        self.transcript.append(bubble)
-        self.transcript.append(response)
+        prompt_row = message_menu.private(self, bubble, len(self.messages))
+        answer_row = message_menu.private(self, response, len(self.messages) + 1)
+        prompt_row.get_first_child().set_visible(False)
+        answer_row.get_last_child().set_visible(False)
+        self.transcript.append(prompt_row)
+        self.transcript.append(answer_row)
         self.notice.set_text("")
         self.buf.set_text("")
         self.scroll_down()
@@ -168,7 +173,7 @@ class TemporaryChat:
             self.turn = None
             if not answer:
                 self.keep_requested = False
-                self.remove_pending(prompt, bubble, response)
+                self.remove_pending(prompt, prompt_row, answer_row)
                 self.notice.set_text(
                     tr(
                         "No complete reply. Check the model and try again.",
@@ -178,6 +183,8 @@ class TemporaryChat:
             else:
                 self.messages = [*messages, dict(role="assistant", content=answer)]
                 response.set_text(answer)
+                prompt_row.get_first_child().set_visible(True)
+                answer_row.get_last_child().set_visible(True)
                 self.scroll_down()
                 if self.keep_requested:
                     self.keep_requested = False
@@ -185,7 +192,7 @@ class TemporaryChat:
             self.enable()
             self.input.grab_focus()
 
-        self.pending = (prompt, bubble, response)
+        self.pending = (prompt, prompt_row, answer_row)
         self.w.async_call(lambda: turn.send(self.w.root, self.channel, messages, accept), finish)
 
     def remove_pending(self, prompt, bubble, response):

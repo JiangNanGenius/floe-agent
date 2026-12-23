@@ -16,6 +16,7 @@ sys.path.insert(0, str(HERE.parent / "Tools"))
 sys.path.insert(0, str(HERE))
 from host import query
 import reading_panel
+import message_menu
 from store import Reject, Store, uid
 from workbench import LOCAL, draft
 
@@ -408,7 +409,9 @@ class Window:
         self.plan_title = label(tr("Proposed plan", "建议计划"), "section")
         self.plan = label("", "answer", True, selectable=True)
         self.phase = label("", "small")
-        for w in (self.prompt, self.plan_title, self.plan, self.answer, self.phase):
+        self.prompt_row = message_menu.regular(self, sys.modules[__name__], self.prompt, "prompt")
+        self.answer_row = message_menu.regular(self, sys.modules[__name__], self.answer, "answer")
+        for w in (self.prompt_row, self.plan_title, self.plan, self.answer_row, self.phase):
             thread.append(w)
         self.actions = box(spacing=8)
         thread.append(self.actions)
@@ -1324,15 +1327,11 @@ class Window:
             self.last_past = (past,bool(t and t.get("follow")))
             clear(self.past)
             for turn in past:
-                self.past.append(label(turn["prompt"], "pill", True, halign=gtk.Align.END, selectable=True))
-                self.past.append(label(turn["answer"], "answer", True, selectable=True))
-                if t.get("follow"):
-                    row = box(spacing=4)
-                    for field, caption in (("prompt", tr("Reuse message","复用消息")), ("answer", tr("Reuse answer","复用回答"))):
-                        if turn[field]:
-                            row.append(button(caption,lambda cid=turn["id"],k=field:reading_panel.reuse_turn(
-                                self,sys.modules[__name__],cid,k),"edit-paste"))
-                    self.past.append(row)
+                for field in ("prompt", "answer"):
+                    if not turn[field]:
+                        continue
+                    value = label(turn[field], "pill" if field == "prompt" else "answer", True, selectable=True)
+                    self.past.append(message_menu.regular(self, sys.modules[__name__], value, field, turn["id"]))
                 if turn["partial"]:
                     self.past.append(
                         button(
@@ -1362,7 +1361,8 @@ class Window:
             if t
             else tr("New task", "新建任务")
         )
-        self.prompt.set_visible(bool(t))
+        self.prompt_row.set_visible(bool(t))
+        self.answer_row.set_visible(bool(t and t["answer"]))
         self.prompt.set_text(t["prompt"] if t else "")
         self.answer.set_text(t["answer"] if t else "")
         plan = t.get("plan") if t and t.get("taskMode") == "plan" else ""
@@ -1405,14 +1405,7 @@ class Window:
                         "primary",
                     )
                 )
-            if t.get("follow") or t["canStop"]:
-                self.actions.append(button(tr("Reuse message", "复用消息"), self.reuse, "edit-paste"))
-            if t["answer"]:
-                if t.get("follow") and not t.get("notice"):
-                    self.actions.append(button(tr("Reuse answer","复用回答"),lambda: self.reuse(t["answer"]),"edit-paste"))
-                self.actions.append(
-                    button(tr("Copy", "复制"), lambda: self.win.get_clipboard().set(t["answer"]), "edit-copy")
-                )
+        self.actions.set_visible(bool(t and t["status"] == "waiting"))
         project = next((p for p in (self.state or {}).get("projects", []) if p["id"] == self.project), None)
         caption = self.model_name or tr("Set up model", "配置模型")
         self.model_label.set_text(caption)
@@ -1687,14 +1680,16 @@ class Window:
 
                 pending.append(button(tr("Return to queue", "移回队列"), demote, "list-add", only=True))
             self.upcoming.append(pending)
-        for key, title in (
-            ("previousTask", tr("Previous turn", "上一轮")),
-            ("nextTask", tr("Next turn", "下一轮")),
-        ):
-            if t.get(key):
-                self.upcoming.append(
-                    button(title, lambda cid=t[key]: self.select(t["projectID"], cid, history=True))
-                )
+        if t.get("previousTask") or t.get("nextTask"):
+            turns = box(spacing=4, halign=gtk.Align.CENTER)
+            for key, title, icon in (
+                ("previousTask", tr("Previous turn", "上一轮"), "go-previous"),
+                ("nextTask", tr("Next turn", "下一轮"), "go-next"),
+            ):
+                if t.get(key):
+                    turns.append(button(title, lambda cid=t[key]: self.select(t["projectID"], cid, history=True),
+                                        icon, only=True))
+            self.upcoming.append(turns)
 
     def submit(self):
         self.enable()

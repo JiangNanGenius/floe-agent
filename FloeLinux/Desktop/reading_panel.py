@@ -5,6 +5,7 @@ from pathlib import PurePosixPath
 from threading import Event
 
 import local_reading as local
+import message_menu
 
 
 def watch(w, ui, dialog, current):
@@ -174,28 +175,6 @@ def preview_attachment(w, ui, meta):
     w.async_call(lambda: local.attachment(w.root, project, cid, meta), finish)
 
 
-def reuse_turn(w, ui, cid, field):
-    project, task, generation = w.project, w.task, w.generation
-
-    def active():
-        return (
-            not w.closed and w.page == "task" and (project, task, generation) == (w.project, w.task, w.generation)
-        )
-
-    def get():
-        rows, _, _ = local.search(w.root, project, task, "", active)
-        return next(t[field] for t in rows if t["id"] == cid)
-
-    def finish(value):
-        if active():
-            if value:
-                w.reuse(value)
-            else:
-                w.banner.set_text(ui.tr("Turn unavailable", "无法读取该轮次"))
-
-    w.async_call(get, finish)
-
-
 class Reader:
     """Inline reader. Retain the normal feed and draft below the current lookup."""
 
@@ -230,8 +209,10 @@ class Reader:
         self.buffer = self.view.get_buffer()
         self.mark = self.buffer.create_tag("hit", background="#3478ee", foreground="white")
         self.layout.append(ui.scroll(self.view))
-        self.use = ui.button(tr("Reuse in draft", "复用到草稿"), lambda: self.move(0, True), "edit-paste")
-        self.layout.append(self.use)
+        self.use = message_menu.menu(
+            ui, self.view, self.actions, tr("Match actions", "匹配项操作")
+        )
+        bar.append(self.use)
         self.cancel = Event()
         self.origin = None
         self.invalidate()
@@ -322,7 +303,31 @@ class Reader:
 
         w.async_call(work, finish)
 
-    def move(self, direction, reuse=False):
+    def actions(self, point):
+        if not self.hits or not self.current():
+            return None, False, False
+        token, pos = self.cancel, self.pos
+        n, field, *_ = self.hits[pos]
+        if point is not None:
+            # A pointer targets the actual message. The toolbar and keyboard target the current hit.
+            x, y = self.view.window_to_buffer_coords(self.ui.gtk.TextWindowType.WIDGET, *point)
+            valid, where = self.view.get_iter_at_location(x, y)
+            if not valid:
+                return None, False, False
+            field = "answer" if where.get_offset() >= self.answer_at else "prompt"
+        if not self.turns[n][field]:
+            return None, False, False
+
+        def apply(reuse):
+            if not token.is_set() and self.current() and pos == self.pos:
+                self.move(0, "reuse" if reuse else "copy", field)
+
+        return apply, self.editable(), bool(self.w.contents())
+
+    def editable(self):
+        return bool(self.w.edit and self.w.input.get_editable() and not self.w.busy and not self.w.composing)
+
+    def move(self, direction, action=None, field=None):
         if not self.hits or not self.current():
             return
         w = self.w
@@ -339,11 +344,15 @@ class Reader:
             if not ok:
                 self.invalidate()
                 self.status.set_text(self.ui.tr("Conversation changed. Search again.", "会话已更改，请重新查找。"))
-            elif reuse:
-                n, key, *_ = self.hits[self.pos]
-                value = self.turns[n][key]
-                self.close()
-                w.reuse(value)
+            elif action:
+                n = self.hits[self.pos][0]
+                value = self.turns[n][field]
+                self.use.set_sensitive(True)
+                if action == "copy":
+                    w.win.get_clipboard().set(value)
+                elif self.editable():
+                    self.close()
+                    w.reuse(value)
             else:
                 self.display()
 
@@ -356,7 +365,8 @@ class Reader:
         prefix = tr("You", "你") + "\n"
         middle = "\n\nFloe\n"
         body = prefix + turn["prompt"] + middle + turn["answer"]
-        offset = len(prefix) + (len(turn["prompt"]) + len(middle) if key == "answer" else 0)
+        self.answer_at = len(prefix) + len(turn["prompt"]) + len(middle)
+        offset = self.answer_at if key == "answer" else len(prefix)
         self.count.set_text(f"{self.pos + 1}/{len(self.hits)}")
         self.status.set_text(tr("Turn ", "轮次 ") + str(n + 1) + "/" + str(len(self.turns)))
         self.buffer.set_text(body)
@@ -365,4 +375,4 @@ class Reader:
         self.buffer.apply_tag(self.mark, left, right)
         self.buffer.place_cursor(left)
         self.view.scroll_to_mark(self.buffer.get_insert(), 0.08, True, 0, 0.32)
-        self.use.set_sensitive(bool(self.w.edit and self.w.input.get_editable() and not self.w.busy))
+        self.use.set_sensitive(True)

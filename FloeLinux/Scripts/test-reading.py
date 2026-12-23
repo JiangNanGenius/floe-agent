@@ -87,6 +87,13 @@ def run():
         turns, stamp, hits = search()
         assert len(turns) == 10 and len(hits) == 20 and hits[1] == (0, "prompt", 7, 11)
         assert local.recheck(host.root, g, cid, stamp, active)
+        assert local.message(host.root, g, cid, cid, "answer") == turns[-1]["answer"]
+        assert local.message(host.root, g, cid, turns[1]["id"], "prompt") == "test 1 Test"
+        denied(lambda: local.message(host.root, g, cid, turns[0]["id"], "prompt"))
+        denied(lambda: local.message(host.root, b, cid, cid, "answer"))
+        denied(lambda: local.message(host.root, g, cid, cid, "activities"))
+        denied(lambda: local.message(host.root, g, turns[0]["id"], cid, "prompt"))
+        print("PASS visible turn menu, scope, prior-turn limit, wrong field and chain rejection", flush=True)
         denied(lambda: local.search(host.root, b, cid, "Test", active))
         for ext in ("txt", "md"):
             leaf = "copy." + ext
@@ -107,6 +114,7 @@ def run():
         snapshot = read()
         host.run("ui-revoke", "--project", project)
         denied(search)
+        denied(lambda: local.message(host.root, g, cid, cid, "answer"))
         denied(read)
         denied(lambda: save("revoked.txt"))
         assert not (folder / "docs" / "revoked.txt").exists()
