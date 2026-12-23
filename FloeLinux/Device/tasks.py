@@ -90,6 +90,8 @@ def detail(t):
 
 def finish(db, t, phase):
     t["phase"] = phase
+    if phase != "failed":
+        t.pop("nativeInput", None)
     for key in ("card", "expires", "decision"):
         t.pop(key, None)
     save(db, t)

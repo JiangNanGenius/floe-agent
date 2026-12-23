@@ -2,6 +2,8 @@
 """Desktop-only local operations. No browser or Device Link entry points."""
 
 import os
+import re
+import workbench
 from continuation import replay, tables
 from files import DENY, parent, read_file
 import conversation_mode as modes
@@ -131,6 +133,69 @@ def messages(db, t):
     ]
 
 
+# A failed run cannot follow. Only the local GTK owner may transfer its
+# original text to an empty new-task composer. No new socket mutation.
+_PRIVATE = re.compile(
+    r"⟨credential:|-----BEGIN [^-\n]*PRIVATE KEY-----|\bBearer\s+\S+|\bsk-[\w-]{12,}|"
+    r"(?:api[_ -]?key|access[_ -]?token|password|secret|token|密钥|密码)\s*(?:[\x22\x27]\s*)?[:=：]\s*\S",
+    re.I,
+)
+
+
+def failed_offer(db, t, info, cfg):
+    if (t["phase"] != "failed" or info["archived"] or not library.removable(t)
+            or not t.get("nativeInput") or not cfg.get("model") or not cfg.get("baseUrl")
+            or cfg["binding"] != t.get("modelBinding") or not cfg["executor"]
+            or t.get("peer") != LOCAL or t.get("grantPeer") != LOCAL
+            or t.get("workbench") is not True or t.get("localOnly") is not True
+            or any(k in t for k in ("nextTask", "goal", "goalLocal", "source", "sourcePlan",
+                                    "executionTask", "plan", "stop", "webOrigin", "inFlight"))
+            or t.get("taskMode") not in ("agent", "chat") or not t["prompt"].strip()
+            or _PRIVATE.search(t["prompt"])):
+        return None
+    if workbench.input_stamp(t) != t["nativeInput"]:
+        return None
+    if not db.execute(
+        "SELECT 1 FROM tasks WHERE id=? AND run=? AND project=? AND grantID=? AND peer=? AND phase='failed'",
+        (t["id"], t["run"], t["project"], t["grant"], LOCAL),
+    ).fetchone():
+        return None
+    if "attachments" in t:
+        return "attachments"
+    workbench.draft_table(db)
+    # Home text is shared. Files and legacy drafts are per grant. Never
+    # import, consume or clear any of those when recovering a prompt.
+    versions = []
+    for slot in ((t["grant"], t["id"]), ("", ""), (t["grant"], workbench.FILES), (t["grant"], "")):
+        row = workbench._read(db, *slot)
+        if row and (row.get("content") or row.get("files")):
+            return "occupied"
+        versions.append(row and row["revision"])
+    return digest(encode([t["nativeInput"], t["version"], info["metadata"], cfg.get("revision"), versions]))
+
+
+def edit_failed(store, detail, source_revision):
+    """Final check and home text write under one BEGIN IMMEDIATE, after UI fencing."""
+    # This is the sole synchronous write in the GTK callback. Don't wait for
+    # a slow worker or another window, including when acquiring the commit lock.
+    with store.tx(timeout=0.025) as db:
+        t = get_task(store, db, detail["id"])
+        modes.require_project(t, detail["projectID"])
+        check(t["id"] == detail["id"] and t["run"] == detail["run"] and t["prompt"] == detail["prompt"]
+              and modes.mode(t) == detail["taskMode"] and t.get("thread", t["id"]) == detail["thread"], "conflict")
+        info = library.decorate(db, t, dict(thread=detail["thread"], title=""))
+        stamp = failed_offer(db, t, info, models.current(db))
+        check(stamp and len(stamp) == 64 and stamp == detail["failedPrompt"], "conflict")
+        source = workbench._read(db, t["grant"], t["id"])
+        check((source and source["revision"]) == source_revision, "conflict")
+        end = len(text(t["prompt"], 16384))
+        body = dict(content=t["prompt"], operationID=uid(), cursor=end, anchor=end, taskMode=modes.mode(t))
+        workbench._put(db, "", "", body)
+        # Use the committed revision directly. A second draft read would wait
+        # on the normal lock timeout or accidentally load another window's edit.
+        return dict(workbench._read(db, "", ""), files=[], project=detail["projectID"], legacy=None, mode="enqueue")
+
+
 def details(store, db, t):
     result = view(t)
     result.update(taskMode=modes.mode(t), plan=t.get("plan", ""))
@@ -161,6 +226,10 @@ def details(store, db, t):
         revision=t.get("order", 0),
     )
     library.decorate(db, t, result)
+    if t["phase"] == "failed":
+        cfg = models.current(db)
+        if models.available(store, cfg):
+            result["failedPrompt"] = failed_offer(db, t, result, cfg)
     result["goal"] = goal.describe(store, db, t, result)
     if len(encode(result)) > 975000:
         result["answer"] = t["output"][:35000]
@@ -284,6 +353,10 @@ def advance(db, t):
         child["goalModelRevision"] = t["goalModelRevision"]
     if "sourcePlan" in t:
         child["sourcePlan"] = t["sourcePlan"]
+    if child["taskMode"] in ("agent", "chat") and not any(
+        k in t for k in ("goalLocal", "sourcePlan", "webOrigin", "source")
+    ):
+        child["nativeInput"] = workbench.input_stamp(child)
     t["nextTask"] = child["id"]
     save(db, child)
     return child

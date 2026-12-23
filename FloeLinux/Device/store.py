@@ -120,7 +120,7 @@ class Store:
         check(self.path.is_file(), "unavailable")
 
     @contextlib.contextmanager
-    def tx(self):
+    def tx(self, *, timeout=3):
         check(verify_root(self.root, True) == self.identity, "notShared")
         if os.path.lexists(self.path):
             st = self.path.lstat()
@@ -131,7 +131,7 @@ class Store:
                 and stat.S_IMODE(st.st_mode) == 0o600,
                 "notShared",
             )
-        db = sqlite3.connect(self.path, timeout=3, isolation_level=None)
+        db = sqlite3.connect(self.path, timeout=timeout, isolation_level=None)
         db.row_factory = sqlite3.Row
         try:
             db.execute("PRAGMA synchronous=FULL")

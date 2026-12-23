@@ -440,6 +440,12 @@ class Window:
         self.setup.set_margin_bottom(12)
         self.setup.set_visible(False)
         self.body.append(self.setup)
+        self.failed_request = None
+        self.failed_button = button(tr("Edit in New Task", "在新任务中编辑"), self.edit_failed, "document-edit")
+        self.failed_button.set_halign(gtk.Align.START)
+        self.failed_button.set_margin_bottom(8)
+        self.failed_button.set_visible(False)
+        self.body.append(self.failed_button)
         self.body.append(self.goals.card)
         self.composer = box(True, 5)
         self.composer.add_css_class("compose")
@@ -507,6 +513,8 @@ class Window:
         top.insert_child_after(self.enlarge, overlay)
         self.input.set_tooltip_text(tr("Ctrl+Enter to send", "Ctrl+回车发送"))
         self.composer.append(bottom)
+        self.feed.connect("notify::visible", self.sync_failed)
+        self.body.connect("notify::visible", self.sync_failed)
         self.body.append(self.composer)
         keys = gtk.EventControllerKey()
         keys.set_propagation_phase(gtk.PropagationPhase.CAPTURE)
@@ -565,6 +573,8 @@ class Window:
         return self.buf.get_text(*self.buf.get_bounds(), False)
 
     def changed(self, *_):
+        if self.snapshot and self.snapshot.get("failedPrompt"):
+            self.sync_failed()
         self.enable()
         if self.edit is None:
             return
@@ -613,7 +623,7 @@ class Window:
             self.banner.set_text(tr("Draft not saved. Copy it before leaving.", "草稿未保存，离开前请先复制。"))
             return False
 
-    def load_draft(self, *, moved=False):
+    def load_draft(self, *, moved=False, prepared_home=None):
         self.files = []
         self.task_mode = "agent"
         self.mode = "enqueue"
@@ -621,7 +631,10 @@ class Window:
         if not moved:
             self.buf.set_text("")
         try:
-            row = draft(Store(self.root), self.project, self.task)
+            if prepared_home is None:
+                row = draft(Store(self.root), self.project, self.task)
+            else:
+                row = prepared_home
         except (OSError, ValueError, Reject, sqlite3.Error):
             self.buf.set_text("")
             return
@@ -753,6 +766,77 @@ class Window:
             return True
         return False
 
+    def sync_failed(self, *_):
+        task, state = self.snapshot or {}, self.state or {}
+        offer = task.get("failedPrompt")
+        visible = bool(
+            offer and self.task and self.task == task["id"] and self.project == task["projectID"]
+            and task["status"] == "failed" and not task.get("nextTask") and not task.get("archived")
+            and not task.get("modelChanged") and self.page == "task" and not self.temp
+            and self.body.get_visible() and self.feed.get_visible() and not self.closed
+        )
+        self.failed_button.set_visible(visible)
+        if not visible:
+            self.failed_request = None
+            return None
+        enabled = bool(
+            len(offer) == 64 and not self.busy and not self.composing and self.edit
+            and not self.contents() and not self.files and not self.edit.get("files")
+            and not self.edit["content"] and not state.get("setup") and not task.get("attachments")
+            and self.scope_available(state, self.project) and task["taskMode"] in ("agent", "chat")
+            and task["taskMode"] in self.task_modes()
+            and any(row["id"] == self.task and row.get("run") == task["run"]
+                    and row["projectID"] == self.project and row["status"] == "failed"
+                    and not row.get("archived") for row in state["tasks"])
+        )
+        if not enabled:
+            self.failed_request = None
+        title = tr("Edit in New Task", "在新任务中编辑")
+        if offer == "attachments":
+            title = tr("Attachments can’t be restored. Start a new task.", "无法恢复原附件，请新建任务。")
+        elif offer == "occupied":
+            title = tr("Keep or clear the existing draft first.", "请先处理已有草稿或附件。")
+        self.failed_button.set_tooltip_text(title)
+        self.failed_button.set_sensitive(enabled and self.failed_request is None)
+        if enabled:
+            return (self.generation, self.project, self.task, task["run"], offer, state["modelBinding"],
+                    self.edit["operationID"], self.edit["revision"])
+
+    def edit_failed(self):
+        from desktop_ops import edit_failed
+
+        target = self.sync_failed()
+        if not target or self.failed_request is not None:
+            return
+        detail = self.snapshot
+        token = self.failed_request = object()
+        self.failed_button.set_sensitive(False)
+
+        def finish(current):
+            if token is not self.failed_request:
+                return
+            self.failed_request = None
+            if self.sync_failed() != target:
+                return
+            if current == detail:
+                try:
+                    home = edit_failed(Store(self.root), detail, target[-1])
+                except sqlite3.OperationalError:
+                    self.banner.set_text(tr("Couldn’t save the draft. Try again.", "暂时无法保存草稿，请重试。"))
+                    return
+                except (Reject, OSError, sqlite3.Error, ValueError):
+                    pass
+                else:
+                    self._switch(self.project, None, False, home)
+                    return
+            self.banner.set_text(tr("Task or draft changed. Check before editing.",
+                                    "任务或草稿已变化，请核对后再编辑。"))
+            self.refresh()
+
+        # No writes from the worker. Check the service's live model session,
+        # then recheck the exact task and both draft revisions on the UI turn.
+        self.async_call(lambda: self.call(action="compose", mode="read", task=detail["id"]), finish)
+
     def enable(self, *_):
         self.hint.set_visible(self.buf.get_char_count() == 0)
         live = not self.task or self.snapshot and (self.snapshot["canStop"] or self.snapshot.get("follow"))
@@ -775,6 +859,8 @@ class Window:
 
     def preedit(self, _input, text):
         self.composing = bool(text)
+        if self.snapshot and self.snapshot.get("failedPrompt"):
+            self.sync_failed()
         self.enable()
 
     def toggle(self):
@@ -1374,10 +1460,11 @@ class Window:
                 self.overview.append(button(tr("New task","新建任务"),lambda:self.select(self.center_scope),"document-new"))
 
     def select(self, project, task=None, *, history=False):
-        if self.busy:
+        if self.busy or not self.flush():
             return
-        if not self.flush():
-            return
+        self._switch(project, task, history)
+
+    def _switch(self, project, task, history, prepared_home=None):
         if self.temp:
             self.temp.discard()
         if (project, task) == (self.project, self.task) and self.page != "task":
@@ -1402,7 +1489,7 @@ class Window:
         if project:
             self.expanded.add(project)
         self.composing = False
-        self.load_draft()
+        self.load_draft(prepared_home=prepared_home)
         self.sidebar()
         self.render()
         if not task:
@@ -1425,6 +1512,7 @@ class Window:
         if self.reader.origin and not self.reader.current():
             self.reader.close()
         self.earlier.sync()
+        self.sync_failed()
         past = t.get("history", []) if t else []
         if self.last_past != (past,bool(t and t.get("follow"))):
             self.last_past = (past,bool(t and t.get("follow")))
@@ -1479,6 +1567,9 @@ class Window:
             self.banner.set_text("")
         elif t and t.get("modelChanged"):
             self.banner.set_text(tr("Model changed. Start a new task.", "模型已更改，请新建任务。"))
+        if t and t.get("failedPrompt") == "attachments" and not setup:
+            self.banner.set_text(tr("Attachments can’t be restored. Start a new task.",
+                                    "无法恢复原附件，请新建任务。"))
         clear(self.actions)
         if t:
             status = t["status"]

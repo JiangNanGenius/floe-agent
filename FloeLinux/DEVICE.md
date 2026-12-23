@@ -419,3 +419,13 @@ Open More on a message or reply in a local conversation and choose Copy code. Fo
 本机会话超过最近八轮历史时，滚到记录顶部，点「加载更早的消息」。每页最多八轮。用左右箭头翻页，点「最新消息」直达最近一轮。长消息可点「查看完整轮次」。在窗口内切换查找或返回会话时保留阅读位置。翻页不会增加发送给模型的内容。
 
 Scroll to the top of a local conversation with more than eight prior turns and choose Load Earlier Messages. Use the arrows to page through up to eight turns at a time, or choose Latest message to jump to the most recent turn. Choose View full turn for a long message. Your reading position is kept when you search or return in the same window. Paging does not expand the model context.
+
+### 在新任务中编辑 / Edit in New Task
+
+本机 Agent 或聊天会话的最新一轮失败后，在输入区上方点「在新任务中编辑」。Floe 会在原项目和模式下填入本轮提示词。个人任务仍不选项目。检查、修改后再手动发送，原失败记录保留。
+
+首页文字草稿在项目间共用，附件按项目分开。原会话或首页已有草稿、附件或待发内容时不会覆盖。无法核实原输入、原任务带附件或模型与权限已失效时，请自行新建任务。中断任务仍按原流程核对续办。
+
+If the latest turn in a local Agent or Chat conversation fails, choose **Edit in New Task** above the composer. Review the original prompt in the same project and mode, then send it manually. Personal tasks stay outside projects. The failed run stays in history.
+
+New tasks share one text draft across projects. Attachments stay with their project. Floe won’t overwrite drafts, attachments or pending messages. Start a new task yourself if the original input can’t be verified, the failed run had attachments, or the original model or access is unavailable. For interrupted runs, use the existing review and resume flow.

@@ -11,7 +11,7 @@ import goal
 import models
 import library
 import web_scope
-from store import Reject, check, decode, encode, now, text, uid
+from store import Reject, check, decode, digest, encode, now, text, uid
 from tasks import control, fields, load, save
 
 LOCAL = "workbench"
@@ -468,11 +468,21 @@ def create(
         t["webOrigin"] = web_scope.origin(t, revision)
     if attachments:
         t["attachments"] = attachments
+    if attachments is not None and not web and task_mode in ("agent", "chat"):
+        t["nativeInput"] = input_stamp(t)
     save(db, t)
     db.execute("INSERT INTO local_ops VALUES(?,NULL,?,?)", (op, fingerprint, encode(dict(task=t["id"]))))
     if draft_revision is not None:
         consume_home(db, grant, draft_revision, op, prompt, attachments, task_mode)
     return t
+
+
+def input_stamp(t):
+    """Bind the submitted native user text before context, files or tools are added."""
+    return digest(encode([
+        t["id"], t["run"], t.get("thread"), t.get("previousTask"), t["project"], t["grant"],
+        t["taskMode"], t["modelBinding"], t["prompt"], t.get("attachments", []),
+    ]))
 
 
 def queued_task(db, project, grant, prompt, task_mode, model_binding, ordinary):
