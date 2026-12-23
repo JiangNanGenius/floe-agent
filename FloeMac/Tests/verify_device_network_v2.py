@@ -69,6 +69,9 @@ def main(app, out):
     required.update({"noPersistentGrants", "rememberDenied", "localContinued", "localRunPrivate",
                      "activeRevoked", "grantRotated", "staleControlDenied", "staleReceiptDenied",
                      "revokedNotWritten", "replacementDenied", "replacementReceiptDenied"})
+    required.update("follow" + check for check in [
+        "Capability", "NoFiles", "Hidden", "Receipt", "Replay", "Quote", "Pause", "Increment",
+        "Stop", "Once", "Unmodified"])
     if "unavailableRead" not in fixture.reviews:
         raise RuntimeError("Model did not receive the expected refusal for the unavailable read")
     if not required.issubset(checks) or not all(value is True for value in checks.values()) or fixture.errors:

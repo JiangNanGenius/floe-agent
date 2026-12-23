@@ -7326,8 +7326,64 @@ extension HostAgentWorkspace {
         }
     }
 
+    // A project lease for local read-only follow-up. No agent session, global
+    // tool permissions or authorization based on a path sent by the client.
+    private func followRoot(_ sync: DeviceHistorySyncCenter, peer: String, project: UUID,
+                            grant: UUID) async throws -> DeviceWorkspaceRoot {
+        guard isReady, !isTerminating, sync.enabled, sync.networkRoles.executor,
+              let record = workspaces.first(where: { $0.kind == .project && $0.id == project }),
+              let release = admit() else { throw DeviceHistorySyncError.notShared }
+        do {
+            let bookmark = record.rootBookmark
+            let url = try await Task.detached(priority: .utility) {
+                var stale = false
+                let url = try URL(resolvingBookmarkData: bookmark,
+                    options: [.withSecurityScope, .withoutMounting, .withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale)
+                guard !stale else { throw DeviceHistorySyncError.unavailable }
+                return url
+            }.value
+            let access = url.startAccessingSecurityScopedResource()
+            let root = url.resolvingSymlinksInPath()
+            guard let identity = DesignFreezeRegistry.fileIdentity(of: root) else {
+                if access { url.stopAccessingSecurityScopedResource() }
+                throw DeviceHistorySyncError.unavailable
+            }
+            let scope = FloeDigest.sha256Hex(Data("\(project)\0\(root.path)\0\(identity.device):\(identity.inode)".utf8))
+            let member = DeviceLocalProject(id: project, name: String(record.name.prefix(128)), scope: scope)
+            let verify: @MainActor @Sendable () throws -> Void = { [weak self, weak sync] in
+                guard let self, let sync, self.isReady, !self.isTerminating, sync.enabled,
+                      sync.networkRoles.executor, let allowed = sync.taskProject(member, for: peer),
+                      allowed.files, allowed.grantID == grant,
+                      self.workspaces.contains(where: { $0.kind == .project && $0.id == project && $0.rootBookmark == bookmark })
+                else { throw DeviceHistorySyncError.notShared }
+            }
+            do { try verify() } catch {
+                if access { url.stopAccessingSecurityScopedResource() }
+                throw error
+            }
+            return DeviceWorkspaceRoot(scope: scope, url: root, guardCurrent: {
+                try await verify()
+                guard let current = DesignFreezeRegistry.fileIdentity(of: root),
+                      current.device == identity.device, current.inode == identity.inode else {
+                    throw DeviceHistorySyncError.notShared
+                }
+            }, mutate: { _, _ in throw DeviceHistorySyncError.notShared }, release: {
+                if access { url.stopAccessingSecurityScopedResource() }
+                Task { @MainActor in release() }
+            })
+        } catch {
+            release()
+            throw error
+        }
+    }
+
     func attachNetworkTasks(_ sync: DeviceHistorySyncCenter, directory: URL) {
-        let host = DeviceTaskHost(directory: directory, projects: { [weak sync] peer in
+        let follow = DeviceFollowHost(directory: directory.appendingPathComponent("ProjectFollow")) {
+            [weak self, weak sync] peer, project, grant in
+            guard let self, let sync else { throw DeviceHistorySyncError.notShared }
+            return try await self.followRoot(sync, peer: peer, project: project, grant: grant)
+        }
+        let host = DeviceTaskHost(directory: directory, follow: follow, projects: { [weak sync] peer in
             guard let sync else { throw DeviceHistorySyncError.notShared }
             return try await sync.grantedProjects(for: peer)
         }, mutate: { [weak self] peer, request in

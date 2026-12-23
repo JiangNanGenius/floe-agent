@@ -118,6 +118,63 @@ final class UnifiedMacSmoke {
         return paths
     }
 
+    private func followSmoke(_ project: DeviceTaskProject, folder: URL, peer: DeviceHistorySyncCenter,
+                             endpointID: String) async throws -> [String: Bool] {
+        var checks: [String: Bool] = [:]
+        func send(_ request: DeviceTaskRequest) async throws -> DeviceTaskReply {
+            try await peer.deviceTask(request, from: endpointID)
+        }
+        func read(_ id: UUID, count: Int) async throws -> DeviceFollowPlan {
+            for _ in 0..<80 {
+                if let plan = try await send(.followStatus(project: project, planID: id)).plan, plan.checks.count >= count {
+                    return plan
+                }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            throw DeviceHistorySyncError.unavailable
+        }
+        let source = folder.appendingPathComponent("offers.csv")
+        let original = Data("项目,数量,单价\n支架,3,14\n".utf8)
+        try original.write(to: source, options: .withoutOverwriting)
+        let notes = folder.appendingPathComponent("notes")
+        try FileManager.default.createDirectory(at: notes, withIntermediateDirectories: false)
+        let brief = notes.appendingPathComponent("brief.md")
+        try Data("交期周五".utf8).write(to: brief, options: .withoutOverwriting)
+        let id = UUID()
+        let start = DeviceTaskRequest.followStart(project: project, operationID: id, folder: ".", kind: .quote)
+        _ = try await send(start)
+        checks["followReceipt"] = try await send(.receipt(project: project, operationID: id)).receipt?.planID == id
+        checks["followReplay"] = try await send(start).receipt?.planID == id
+        let first = try await read(id, count: 1)
+        let draft = first.checks.first?.draft ?? ""
+        checks["followQuote"] = first.checks.count == 1 && draft.contains("支架") && draft.contains("42") && !draft.contains("交期周五")
+        let newFile = folder.appendingPathComponent("add.csv")
+        for (index, action) in [DeviceFollowAction.pause, .resume, .stop].enumerated() {
+            let request = DeviceTaskRequest.followControl(project: project, operationID: UUID(), planID: id,
+                                                         action: action, revision: index + 1)
+            guard try await send(request).receipt?.planID == id else { throw DeviceHistorySyncError.unavailable }
+            let state = try await read(id, count: action == .pause ? 1 : 2)
+            switch action {
+            case .pause:
+                checks["followPause"] = state.state == .paused && state.nextAt == nil
+                try Data("项目,数量,单价\n滚轮,5,13".utf8).write(to: newFile, options: .withoutOverwriting)
+            case .resume:
+                let change = state.checks.last?.draft ?? ""
+                checks["followIncrement"] = state.state == .active && change.contains("滚轮") &&
+                    change.contains("65") && !change.contains("支架")
+            case .stop:
+                checks["followStop"] = state.state == .stopped && state.nextAt == nil && state.revision == 4
+            }
+        }
+        let once = UUID()
+        _ = try await send(.followStart(project: project, operationID: once, folder: "notes", kind: .brief, once: true))
+        let report = try await read(once, count: 1)
+        checks["followOnce"] = report.once == true && report.state == .stopped && report.nextAt == nil &&
+            report.checks.count == 1 && report.checks.first?.draft?.contains("交期周五") == true
+        checks["followUnmodified"] = try Data(contentsOf: source) == original && Data(contentsOf: brief) == Data("交期周五".utf8)
+        return checks
+    }
+
     private func networkSmoke(_ model: BridgeAppModel, endpoint: URL) async {
         guard let agent = await readyFixtureWorkbench(model), let sync = agent.deviceHistorySync,
               !sync.enabled, sync.peers.isEmpty, endpoint.host == "127.0.0.1",
@@ -165,6 +222,17 @@ final class UnifiedMacSmoke {
                 await sync.setTaskAccess(local, for: other.id, enabled: true, files: files)
                 guard let project = try await send(.directory).projects?.first, project.files == files else {
                     throw DeviceHistorySyncError.notShared
+                }
+                if files {
+                    phase = "projectFollow"
+                    checks["followCapability"] = project.followVersion == 1
+                    let followChecks = try await followSmoke(project, folder: folder, peer: peer, endpointID: mac.id)
+                    checks.merge(followChecks, uniquingKeysWith: { _, value in value })
+                    phase = label
+                } else {
+                    let denied = DeviceTaskRequest.followStart(project: project, operationID: UUID(), folder: ".", kind: .quote)
+                    checks["followNoFiles"] = await blocked(denied)
+                    checks["followHidden"] = project.followVersion == nil
                 }
                 let id = UUID()
                 let create = DeviceTaskRequest.create(project: project, operationID: id, text: files ? "QA-WRITE" : "QA-ASK")
