@@ -57,6 +57,8 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
     internal async Task ApplyNetwork()
     {
         Db.Save(Settings);
+        RecheckFollowUp();
+        FollowUpsChanged?.Invoke();
         if (Link is not {} service) return;
         service.SetTaskHost(Settings.Executor,(peer,request)=>DispatchTask(service,peer,request));
         await service.ConfigureNetworkAsync(new Floe.Windows.Link.NetworkPolicy(Environment.MachineName,Settings.Center,Settings.Executor,
@@ -68,6 +70,8 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
     {
         Link?.InvalidateAccess();
         Db.Withdraw(id);
+        RecheckFollowUp();
+        FollowUpsChanged?.Invoke();
         Settings.Members.Remove(id);
         Settings.ForwardPeers.Remove(id);
         if(Settings.Primary==id) Settings.Primary=null;
@@ -359,6 +363,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
     }
     public async ValueTask DisposeAsync()
     {
+        await CloseFollowUps();
         await SetWeb(false);
         Stop();
         if (Link != null) await Link.DisposeAsync();

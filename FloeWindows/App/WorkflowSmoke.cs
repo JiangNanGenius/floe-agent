@@ -343,10 +343,43 @@ internal sealed partial class Workbench
         await Wait("saved preferences", () => OwnedWindows.Count == 0);
         Require(!db.Load().QueueByDefault && !prefs.QueueByDefault, "default delivery preference saves from General");
         StartSchedules();
+        bool wasExecutor = prefs.Executor, wasBridge = prefs.Bridge;
+        prefs.Bridge = prefs.Executor = true;
+        var followRoot = Directory.CreateDirectory(Path.Combine(db.DirectoryPath, "Quotes")).FullName;
+        File.WriteAllText(Path.Combine(followRoot, "offers.csv"), "项目,数量,单价\n支架,3,14\n卡扣,2,\n");
+        var share = db.Grant("Studio", followRoot, true);
+        string follow = Store.Uuid();
+        var accepted = await app.DeviceTask(share.Peer, new()
+        {
+            ["version"] = 2, ["operation"] = "followStart", ["projectID"] = share.Project,
+            ["grantID"] = share.Id, ["operationID"] = follow, ["folder"] = ".", ["kind"] = "quote"
+        }, () => true);
+        Require((string?)accepted["receipt"]?["planID"] == follow, "follow-up admitted without ordinary schedule");
+        Hide();
+        await app.PollFollowUps(Store.Now / 1000, id => id == share.Peer);
+        Require(!IsVisible && app.Active == null && db.FollowUpHistory(follow).Single().Outcome == "draft",
+            "hidden host checks local project without conversation or model");
+        Reveal();
+        await Task.Delay(300);
         await Pointer(remoteFilter);
         await Pointer(Named(projects, "定时任务"));
         await Wait("schedule dialog", () => scheduleListWindow != null);
         var plans = scheduleListWindow!;
+        var preview = plans.GetLogicalDescendants().OfType<Expander>().Single();
+        preview.IsExpanded = true;
+        await Task.Delay(450);
+        var quote = plans.GetLogicalDescendants().OfType<SelectableTextBlock>().Single(t => t.Text?.Contains("支架") == true);
+        Require(quote.IsEffectivelyVisible && quote.Text!.Contains("42") && quote.Text.Contains("待核对"),
+            "schedule center shows known subtotal and missing price");
+        capture("follow-up", plans);
+        await Pointer(Named(plans, "停止跟进"));
+        Require(db.FollowUps(follow).Single() is { State: "stopped", Next: null, Revision: 2 } &&
+            db.ScheduleEntries().Count == 0, "local follow-up stop isolated from ordinary scheduler");
+        await Task.Delay(300);
+        capture("follow-up-stopped", plans);
+        prefs.Bridge = wasBridge; prefs.Executor = wasExecutor;
+        app.ForgetPermissions(share.Peer);
+        Require(!plans.GetLogicalDescendants().OfType<Expander>().Any(), "revoked draft leaves open schedule view");
         await Pointer(Named(plans, "新建"));
         plans.GetLogicalDescendants().OfType<TextBox>().Single(b => AutomationProperties.GetName(b) == "任务内容").Text = "calendar";
         await Pointer(Named(plans, "保存"));

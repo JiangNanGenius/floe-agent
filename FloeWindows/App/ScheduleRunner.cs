@@ -12,6 +12,7 @@ internal sealed partial class Workbench
     internal void StartSchedules()
     {
         if (scheduleClock.IsEnabled || Exiting) return;
+        app.FollowUpsChanged += WakeFollowUps;
         scheduleClock.Tick += ScheduleTick;
         scheduleClock.Start();
         ScheduleTick(null, EventArgs.Empty);
@@ -21,6 +22,7 @@ internal sealed partial class Workbench
     {
         scheduleClock.Stop();
         scheduleClock.Tick -= ScheduleTick;
+        app.FollowUpsChanged -= WakeFollowUps;
         scheduleReady = false;
     }
 
@@ -33,11 +35,27 @@ internal sealed partial class Workbench
         scheduleReady = true;
     }
 
+    private void WakeFollowUps() => Dispatcher.UIThread.Post(() =>
+    {
+        if (scheduleClock.IsEnabled && !closing && !Exiting) CheckFollowUps();
+    });
+
+    private async void CheckFollowUps()
+    {
+        if (app.Link is not { } link || closing || Exiting || updating) return;
+        try { await app.PollFollowUps(Store.Now / 1000, peer => app.Link == link && link.Peers.Any(p => p.Id == peer)); }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            if (!Exiting && !closing) Notice(T("项目跟进未完成，请查看定时任务。", "Project check incomplete. See Schedules."), true);
+        }
+    }
+
     private void ScheduleTick(object? sender, EventArgs e)
     {
         if (Exiting || closing) return;
         try
         {
+            CheckFollowUps();
             SchedulePoll(Store.Now);
             scheduleWarning = false;
         }

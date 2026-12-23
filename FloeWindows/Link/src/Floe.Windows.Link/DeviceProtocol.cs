@@ -65,6 +65,9 @@ public static class DeviceProtocol
         string[] extra = op switch
         {
             "directory" => [],
+            "followStart" => ["operationID", "folder", "kind", "once"],
+            "followControl" => ["operationID", "planID", "revision", "action"],
+            "followStatus" => ["planID", "after"],
             "create" => ["operationID", "text"],
             "control" => ["operationID", "command"],
             "receipt" => ["operationID"],
@@ -82,7 +85,17 @@ public static class DeviceProtocol
         foreach (string key in extra.Where(k => k.EndsWith("ID", StringComparison.Ordinal)).Append("projectID").Append("grantID"))
             r[key] = Id(r, key);
         if (op == "create") Text(r, "text", 65536);
-        if (op == "progress" && r.ContainsKey("after")) Text(r, "after", 160);
+        if (op == "followStart")
+        {
+            Text(r, "folder", 1024);
+            if (Text(r, "kind", 16) is not ("quote" or "brief") ||
+                r.ContainsKey("once") && (r["once"] is not JsonValue once || !once.TryGetValue<bool>(out _)))
+                throw new DeviceFailure("invalidResponse");
+        }
+        if (op == "followControl" && (Text(r, "action", 16) is not ("pause" or "resume" or "stop") ||
+            r["revision"] is not JsonValue value || !value.TryGetValue<int>(out int revision) || revision < 1))
+            throw new DeviceFailure("invalidResponse");
+        if (op is "progress" or "followStatus" && r.ContainsKey("after")) Text(r, "after", 160);
         if (op == "result")
         {
             if (r["offset"] is not JsonValue val || !val.TryGetValue<long>(out var n) || n < 0)

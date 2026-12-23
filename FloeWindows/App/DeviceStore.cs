@@ -128,6 +128,12 @@ internal sealed partial class Store
                 && DeviceProtocol.Id(data, "operationID") == id)
             {
                 if ((string?)data["state"] == "rejected") return data;
+                if ((string?)data["state"] == "accepted" && data.ContainsKey("planID"))
+                {
+                    if (data.Count != 3) throw new InvalidOperationException();
+                    DeviceProtocol.Id(data, "planID");
+                    return data;
+                }
                 if ((string?)data["state"] is "accepted" or "pending")
                 {
                     if (data["conversationID"] != null || (string?)data["state"] == "accepted")

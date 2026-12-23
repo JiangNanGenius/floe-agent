@@ -45,13 +45,17 @@ internal sealed partial class Runtime
         if (op == "directory")
         {
             if (grants.Count == 0 && Link?.Peers.Any(p => p.Id == peer && p.Trusted) != true) throw new DeviceFailure("notShared");
-            reply["projects"] = JsonSerializer.SerializeToNode(grants.Where(g => g.Current()).Select(g => new
+            var projects = new JsonArray();
+            foreach (var g in grants.Where(g => g.Current()))
             {
-                projectID = g.Project,
-                grantID = g.Id,
-                name = g.Name,
-                files = g.Files
-            }));
+                var project = new JsonObject
+                {
+                    ["projectID"] = g.Project, ["grantID"] = g.Id, ["name"] = g.Name, ["files"] = g.Files
+                };
+                if (g.Files) project["followVersion"] = 1;
+                projects.Add(project);
+            }
+            reply["projects"] = projects;
             if (!allowed()) throw new DeviceFailure("notShared");
             return reply;
         }
@@ -65,7 +69,9 @@ internal sealed partial class Runtime
                 grant.Root, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
                 ?? throw new DeviceFailure("notShared");
         }
-        if (op is "create" or "control" or "receipt")
+        if (op is "followStart" or "followControl" or "followStatus")
+            HandleFollowUp(grant, request, reply);
+        else if (op is "create" or "control" or "receipt")
         {
             var oid = (string)request["operationID"]!;
             string? fingerprint = op == "receipt" ? null : Fingerprint(request);
@@ -109,6 +115,7 @@ internal sealed partial class Runtime
                 Grant();
                 Db.Finish(grant, oid, receipt);
             }
+            if (receipt?["planID"] is JsonValue plan) Db.SharedFollowUp(grant, plan.GetValue<string>());
             reply["receipt"] = receipt ?? new JsonObject { ["operationID"] = oid, ["state"] = "unknown" };
         }
         else

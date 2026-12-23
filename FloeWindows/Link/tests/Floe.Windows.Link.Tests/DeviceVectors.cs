@@ -10,6 +10,7 @@ public class DeviceVectors
     [Theory]
     [InlineData("tasks", 12)]
     [InlineData("network", 6)]
+    [InlineData("follow", 17)]
     public void Contract(string group, int count)
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);
@@ -28,9 +29,9 @@ public class DeviceVectors
         foreach (var c in cases)
         {
             var req = EnvelopeCodec.DecodeRequest(JsonSerializer.SerializeToUtf8Bytes(c!["wireRequest"]));
-            Assert.Equal(group == "tasks" ? EnvelopeOperation.DeviceTask : EnvelopeOperation.DeviceNetwork, req.Operation);
+            Assert.Equal(group != "network" ? EnvelopeOperation.DeviceTask : EnvelopeOperation.DeviceNetwork, req.Operation);
             Assert.True(JsonNode.DeepEquals(c["wireRequest"], JsonNode.Parse(EnvelopeCodec.EncodeRequest(req))));
-            var body = group == "tasks" ? DeviceProtocol.TaskRequest(req.RemotePayload!) : DeviceProtocol.Decode(req.RemotePayload!);
+            var body = group != "network" ? DeviceProtocol.TaskRequest(req.RemotePayload!) : DeviceProtocol.Decode(req.RemotePayload!);
             Assert.True(JsonNode.DeepEquals(c["request"], body));
             if (c["failure"] is { } failure)
             {

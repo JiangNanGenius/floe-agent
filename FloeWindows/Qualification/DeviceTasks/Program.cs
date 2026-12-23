@@ -5,6 +5,14 @@ using System.Security.Cryptography;
 using Floe.Windows;
 using Floe.Windows.Link;
 
+if (args.Length == 1 && args[0] == "--follow-wake")
+{
+    await FollowUpTests.Wake(); return;
+}
+if (args.Length == 1 && args[0] == "--follow")
+{
+    await FollowUpTests.Verify(); return;
+}
 if (args.Length == 2 && args[0] == "--interrupt")
 {
     await Recovery.Interrupt(args[1]); return;

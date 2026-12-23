@@ -83,6 +83,7 @@ internal sealed partial class Store : IDisposable
         UPDATE threads SET outcome='interrupted' WHERE outcome='running';
         """);
         InitializeDeviceHistory();
+        InitializeFollowUps();
         InitializeProgress();
     }
     private SqliteCommand Cmd(string sql, params object?[] args)

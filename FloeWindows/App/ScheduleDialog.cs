@@ -133,7 +133,8 @@ internal sealed partial class Workbench
             actions.Children.Add(ActionButton(T("新建", "New"), () => Edit(null), true));
             bottom.Children.Add(ActionButton(T("完成", "Done"), () => window.Close()));
             var rows = db.ScheduleEntries();
-            if (rows.Count == 0)
+            var remote = db.FollowUps();
+            if (rows.Count == 0 && remote.Count == 0)
                 body.Children.Add(Text(T("在当前会话中安排一次或重复任务。", "Schedule a one-time or recurring task in this conversation.")));
             foreach (var row in rows)
             {
@@ -184,8 +185,44 @@ internal sealed partial class Workbench
                 card.Children.Add(controls);
                 body.Children.Add(Box(card, GroupColor, 14, 14));
             }
-            body.Children.Add(Text(T("应用或托盘运行时执行。休眠和退出期间错过的时段合并记录，不自动补发。",
+            if (rows.Count != 0) body.Children.Add(Text(T("应用或托盘运行时执行。休眠和退出期间错过的时段合并记录，不自动补发。",
                 "Runs while the app or tray is open. Missed times during sleep or exit are grouped and not replayed."), 13));
+            if (remote.Count > 0) body.Children.Add(Text(T("项目跟进", "Project follow-ups"), 16, true));
+            foreach (var plan in remote)
+            {
+                if (db.FollowUpGrant(plan) is not { } grant) continue;
+                string source = DeviceName(new(Store.DeviceLabel(grant.Peer), "", false, false, grant.Peer, true));
+                string name = plan.Kind == "quote" ? T("报价草稿", "Quote draft") : T("项目简报", "Project brief");
+                string state = plan.State switch
+                {
+                    "stopped" => T("已停止", "Stopped"),
+                    "paused" => T("已暂停", "Paused"),
+                    _ => plan.Once ? T("仅这次", "Once") : T("每 24 小时", "Every 24 hours")
+                };
+                var card = new StackPanel { Spacing = 6 };
+                card.Children.Add(Text(name + "  ·  " + state, 15, true));
+                card.Children.Add(Text(source + "  ·  " + grant.Name + (plan.Folder == "." ? "" : "/" + plan.Folder), 13));
+                if (plan.Next is long due)
+                    card.Children.Add(Text(T("下次检查  ", "Next check  ") +
+                        ScheduleTime(checked(due * 1000), TimeZoneInfo.Local.Id), 13));
+                foreach (var check in db.FollowUpHistory(plan.Id).AsEnumerable().Reverse())
+                {
+                    string label = check.Outcome switch
+                    {
+                        "unchanged" => T("无变化", "Unchanged"),
+                        "empty" => T("暂无资料", "No material"),
+                        "draft" => T("查看草稿", "View draft"),
+                        _ => T("检查未完成", "Check failed")
+                    };
+                    string heading = ScheduleTime(checked(check.At * 1000), TimeZoneInfo.Local.Id) + "  ·  " + label;
+                    if (check.Draft == null) card.Children.Add(Text(heading, 13));
+                    else card.Children.Add(new Expander { Header = heading, HorizontalAlignment = HorizontalAlignment.Stretch,
+                        Content = new SelectableTextBlock { Text = check.Draft, TextWrapping = TextWrapping.Wrap } });
+                }
+                if (plan.State != "stopped")
+                    card.Children.Add(ActionButton(T("停止跟进", "Stop follow-up"), () => app.StopLocalFollowUp(plan)));
+                body.Children.Add(Box(card, GroupColor, 14, 14));
+            }
         }
         void Edit(ScheduleEntry? row)
         {
@@ -303,8 +340,9 @@ internal sealed partial class Workbench
         }
         app.Changed += PromptChanged;
         ScheduleChanged += Reload;
+        app.FollowUpsChanged += Reload;
         try { await window.ShowDialog(this); }
-        finally { scheduleListWindow = null; ScheduleChanged -= Reload; app.Changed -= PromptChanged; }
+        finally { scheduleListWindow = null; app.FollowUpsChanged -= Reload; ScheduleChanged -= Reload; app.Changed -= PromptChanged; }
         if (openOwner != null && db.ScheduleOwner(openOwner) is { } chat) Select(chat, chat.Root);
         FocusComposer();
     }
