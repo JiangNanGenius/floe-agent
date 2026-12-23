@@ -70,6 +70,7 @@ internal sealed partial class Store : IDisposable
           BEGIN DELETE FROM device_receipts WHERE grant_id=OLD.grant_id; END;
         CREATE TABLE IF NOT EXISTS preferences(k TEXT PRIMARY KEY,v TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS threads(id TEXT PRIMARY KEY,title TEXT,root TEXT,mode TEXT,updated INTEGER,run TEXT,outcome TEXT);
+        CREATE TABLE IF NOT EXISTS history_flags(owner TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,kind TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY,owner TEXT REFERENCES threads(id) ON DELETE CASCADE,role TEXT,content TEXT,images TEXT);
         CREATE TABLE IF NOT EXISTS attachment_summaries(
             seq INTEGER PRIMARY KEY REFERENCES messages(seq) ON DELETE CASCADE, summary TEXT NOT NULL) WITHOUT ROWID;
@@ -143,11 +144,12 @@ internal sealed partial class Store : IDisposable
     public void Delete(string id) => Exec("DELETE FROM threads WHERE id=@p0 AND outcome IS NOT 'running'", id);
     public List<Message> History(string id, bool images = false)
     {
-        using var cmd = Cmd($"SELECT role,content,{(images ? "images" : "NULL")} FROM messages WHERE owner=@p0 ORDER BY seq", id);
+        using var cmd = Cmd($"SELECT role,content,{(images ? "images,summary" : "NULL,NULL")} FROM messages LEFT JOIN attachment_summaries USING(seq) WHERE owner=@p0 ORDER BY seq", id);
         using var r = cmd.ExecuteReader();
         List<Message> items = [];
         while (r.Read()) items.Add(new(r.GetString(0), r.GetString(1), r.IsDBNull(2) ? null :
-            JsonSerializer.Deserialize<string[]>(r.GetString(2))));
+            JsonSerializer.Deserialize<string[]>(r.GetString(2)), r.IsDBNull(3) ? null :
+            JsonSerializer.Deserialize<AttachmentSummary>(r.GetString(3))));
         return items;
     }
     public void Append(string id, Message message)
@@ -171,11 +173,15 @@ internal sealed partial class Store : IDisposable
         {
             var role = rows.GetString(0);
             string content = rows.GetString(1);
+            AttachmentSummary? display = null;
             if (role == "user" && !rows.IsDBNull(2) &&
                 JsonSerializer.Deserialize<AttachmentSummary>(rows.GetString(2)) is { } summary)
+            {
+                display = summary;
                 content = (summary.Text.Length > 0 ? summary.Text + "\n\n" : "") +
                     string.Join("\n", summary.Names.Select(name => "▤  " + name));
-            result.Add(new(role, content));
+            }
+            result.Add(new(role, content, Attachments: display));
         }
         return result;
     }

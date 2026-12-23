@@ -237,7 +237,7 @@ internal sealed partial class Workbench
             var name = Path.GetFileName(path);
             var remove = IconAction("remove", T("移除附件 ", "Remove attachment ") + name, () =>
             {
-                if (files == panel && attachments.Remove(path)) { Refresh(); FocusComposer(); }
+                if (files == panel && attachments.Remove(path)) { workspaceAttachments.Remove((DraftKey, path)); Refresh(); FocusComposer(); }
                 return Task.CompletedTask;
             });
             var label = Single(name, 12);

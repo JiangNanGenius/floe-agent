@@ -105,7 +105,8 @@ internal sealed partial class Workbench : Window
         KeyDown += Shortcuts;
         Title = "Floe Agent"; Width = 1180; Height = 800; MinWidth = 930; MinHeight = 600;
         Icon = new WindowIcon(AssetLoader.Open(new Uri("avares://FloeAgent/Floe.ico")));
-        selected = db.Threads().FirstOrDefault(); project = selected?.Root ?? ""; mode = selected?.Mode ?? "agent";
+        (selected, project) = db.RestoreSelection();
+        mode = selected?.Mode ?? "agent";
         LayoutApp();
         app.Changed += Refresh;
         app.Output += text =>
@@ -198,7 +199,7 @@ internal sealed partial class Workbench : Window
         sidebar.PropertyChanged += (_, e) => { if (e.Property == IsVisibleProperty) openSide.IsVisible = collapsed; };
         openSide.IsVisible = collapsed;
         title = Place(top, Single("", 15, true), 1);
-        Place(top, IconAction("folder", T("项目文件夹", "Project folder"), ChooseFolder), 2);
+        Place(top, IconAction("folder", T("项目文件", "Project files"), () => BrowseWorkspace(project)), 2);
         more = Place(top, Menu(IconAction("more", T("更多操作", "More actions"), () => Task.CompletedTask),
             Item(T("重命名", "Rename"), Rename), Item(T("删除会话", "Delete conversation"), Delete)), 3);
         Place(column, new Border { Child = top, Padding = new(24, 0), BorderBrush = Edge, BorderThickness = new(0, 0, 0, 1) });
@@ -254,42 +255,6 @@ internal sealed partial class Workbench : Window
         Content = shell; displayed = null; running = false;
         LoadThreads(); ReadHistory(); Refresh();
     }
-    void LoadThreads()
-    {
-        threads.Children.Clear();
-        LoadRemoteFilter();
-        var items = db.Threads(search.Text ?? "").Where(t => !remoteOnly || origins.ContainsKey(t.Id)).ToList();
-        if (remoteOnly && items.Count == 0)
-            threads.Children.Add(Text(T("没有匹配的远程任务", "No matching remote tasks"), 13));
-        projects.Children.Clear();
-        foreach (var root in db.Threads().Select(t => t.Root).Prepend(project).Where(s => s.Length > 0).Distinct().Take(3))
-        {
-            var b = Nav("folder", Path.GetFileName(root), () => { remoteOnly = false; Select(null, root); return Task.CompletedTask; });
-            b.MinHeight = 34;
-            ToolTip.SetTip(b, root);
-            projects.Children.Add(b);
-        }
-        foreach (var t in items)
-        {
-            var b = Do("", () => Select(t, t.Root));
-            bool current = selected?.Id == t.Id;
-            var label = Single((app.Active?.Id == t.Id ? "●  " : "") + t.Title, 13, current);
-            if (current) label.Foreground = Brushes.White;
-            if (origins.TryGetValue(t.Id, out var origin))
-            {
-                var detail = Single(StateOf(t) + "  ·  " +
-                    (origin.Run == t.Run ? DeviceName(origin) : T("本机接手", "Local follow-up")), 11);
-                detail.Foreground = current ? Brushes.White : Muted;
-                b.Content = new StackPanel { Spacing = 2, Children = { label, detail } };
-            }
-            else b.Content = label;
-            ToolTip.SetTip(b, t.Title + "\n" + t.Root);
-            b.HorizontalAlignment = b.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-            b.CornerRadius = new(22); b.Padding = new(14, 8);
-            if (current) b.Background = Blue;
-            threads.Children.Add(b);
-        }
-    }
     void Select(Conversation? next, string root)
     {
         if (next != null && next.Id == selected?.Id && next.Run == selected.Run)
@@ -299,7 +264,11 @@ internal sealed partial class Workbench : Window
         if (!string.IsNullOrEmpty(input.Text) || attachments.Count > 0 || mode != (selected?.Mode ?? "agent"))
             drafts[DraftKey] = (input.Text ?? "", attachments.ToArray(), mode);
         else drafts.Remove(DraftKey);
-        selected = next; project = root; mode = next?.Mode ?? "agent";
+        selected = next; project = next?.Root ?? root;
+        RememberWorkspace(project);
+        try { db.RememberSelection(selected, project); }
+        catch (Microsoft.Data.Sqlite.SqliteException) { Notice(T("无法保存侧栏位置。", "Could not save sidebar selection."), true); }
+        mode = next?.Mode ?? "agent";
         attachments.Clear();
         if (drafts.Remove(DraftKey, out var saved))
         {
@@ -314,6 +283,7 @@ internal sealed partial class Workbench : Window
             var panel = new StackPanel { Spacing = 14, Children = {
                 Row(Glyph("folder"), Text(Path.GetFileName(project), 18, true)), Plain(project) } };
             var dialog=Dialog(T("项目文件夹","Project folder"),panel,540,290);
+            panel.Children.Add(ButtonOf(T("浏览文件", "Browse files"), () => { dialog.Close(false); return BrowseWorkspace(project); }));
             panel.Children.Add(ButtonOf(T("在文件管理器中打开","Open in File Explorer"),()=>{
                 if(!Directory.Exists(project))throw new DirectoryNotFoundException(project);
                 Process.Start(new ProcessStartInfo(project){UseShellExecute=true});
@@ -340,7 +310,7 @@ internal sealed partial class Workbench : Window
     {
         if (selected == null || app.Active != null || !await Confirm(T("删除会话", "Delete conversation"),
             T("永久删除此会话的历史记录？项目文件会保留。", "Delete this history permanently? Project files are kept."))) return;
-        var id = selected.Id; db.Delete(id); input.Text = ""; attachments.Clear(); drafts.Remove(id);
+        var id = selected.Id; db.Delete(id); ForgetWorkspaceAttachments(id); input.Text = ""; attachments.Clear(); drafts.Remove(id);
         Select(null, project);
         // Remove only our engine database, never workspace or file recovery copies.
         foreach (var suffix in new[] { "", "-wal", "-shm" }) File.Delete(Path.Combine(db.DirectoryPath, "Tasks", Guid.Parse(id).ToString(), "engine.sqlite" + suffix));
@@ -399,11 +369,8 @@ internal sealed partial class Workbench : Window
         foreach (var path in originalFiles)
         {
             var file = new FileInfo(path);
-            await using var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read,4096,true);
-            var size=stream.Length;
-            if ((total += size) > 8 * 1024 * 1024) throw new IOException(T("附件合计最多 8 MB。", "Attachments may total up to 8 MB."));
-            var dataBytes=new byte[(int)size];
-            await stream.ReadExactlyAsync(dataBytes);
+            var dataBytes = await ReadAttachmentBytes(path, 8L * 1024 * 1024 - total);
+            total += dataBytes.Length;
             var mime = file.Extension.ToLowerInvariant() switch { ".png" => "png", ".jpg" or ".jpeg" => "jpeg", ".webp" => "webp", _ => null };
             if (mime != null)
             {
@@ -426,6 +393,7 @@ internal sealed partial class Workbench : Window
         {
             if (!QueueMode || !ViewingRun || app.Stopping || app.Pending != null) return;
             Enqueue(active, message);
+            ForgetWorkspaceAttachments(DraftKey);
             input.Text = ""; attachments.Clear(); Refresh(); FocusComposer();
             return;
         }
@@ -440,6 +408,7 @@ internal sealed partial class Workbench : Window
     async Task Launch(Message message, bool consumeDraft = true)
     {
         var before = selected;
+        var oldDraft = DraftKey;
         selected = before == null
             ? new Conversation(Store.Uuid(), RuntimeText(message.Content.Trim().Split('\n')[0], 56), project, mode, Store.Now)
             : before with { Mode = mode };
@@ -451,7 +420,9 @@ internal sealed partial class Workbench : Window
             await run;
             return;
         }
-        if (consumeDraft) { input.Text = ""; attachments.Clear(); }
+        try { db.RememberSelection(selected, project); }
+        catch (Microsoft.Data.Sqlite.SqliteException) { Notice(T("无法保存侧栏位置。", "Could not save sidebar selection."), true); }
+        if (consumeDraft) { ForgetWorkspaceAttachments(oldDraft); input.Text = ""; attachments.Clear(); }
         console.Text = ""; terminal.IsVisible = false;
         if (before == null) LayoutApp(); else Refresh();
         preparing = false;

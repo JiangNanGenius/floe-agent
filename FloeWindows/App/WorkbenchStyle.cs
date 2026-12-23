@@ -24,6 +24,8 @@ internal sealed partial class Workbench
     {
         string lines = name switch
         {
+            "right" => "M9 5L16 12L9 19",
+            "down" => "M5 9L12 16L19 9",
             "new" => "M11 4H5Q3 4 3 6V19Q3 21 5 21H18Q20 21 20 19V13 M9 15L10 11L19 2L22 5L13 14Z",
             "list" => "M3 5L4.5 6.5L7 3 M11 5H21 M3 12L4.5 13.5L7 10 M11 12H21 M4 19H6 M11 19H21",
             "folder" => "M2 7Q2 5 4 5H10L12 8H20Q22 8 22 10V18Q22 20 20 20H4Q2 20 2 18Z M2 10H22",
@@ -153,7 +155,7 @@ internal sealed partial class Workbench
         if (e.Handled || OwnedWindows.Count != 0 || e.KeyModifiers != KeyModifiers.Control) return;
         switch (e.Key)
         {
-            case Key.N: remoteOnly = false; Select(null, ""); break;
+            case Key.N: ResetHistory(); Select(null, ""); break;
             case Key.OemComma: _ = SettingsDialog(); break;
             case Key.F: FindTask(); break;
             case Key.B: SetSidebar(!collapsed); break;
@@ -164,7 +166,7 @@ internal sealed partial class Workbench
 
     private void SidePanel(string? query)
     {
-        var side = GridOf("*", "52,Auto,Auto,Auto,Auto,Auto,Auto,*,Auto");
+        var side = GridOf("*", "52,Auto,Auto,Auto,Auto,*,Auto");
         var tools = Place(side, Row(
             IconAction("search", T("搜索会话", "Search conversations") + "  Ctrl+F", () => { FindTask(); return Task.CompletedTask; }),
             IconAction("side", T("收起侧栏", "Hide sidebar") + "  Ctrl+B", () => { SetSidebar(true); return Task.CompletedTask; })));
@@ -172,22 +174,31 @@ internal sealed partial class Workbench
         tools.Margin = new(0, 0, 8, 0);
         search = Place(side, new TextBox { Watermark = T("搜索会话", "Search conversations"), Text = query,
             IsVisible = !string.IsNullOrEmpty(query), Margin = new(8, 0, 8, 8), CornerRadius = new(12) }, 0, 1);
-        search.TextChanged += (_, _) => LoadThreads();
+        var filtered = search.Text;
+        search.TextChanged += (source, _) =>
+        {
+            if (source != search || filtered == search.Text) return;
+            filtered = search.Text;
+            LoadThreads();
+        };
         search.KeyDown += (_, e) => { if (e.Key == Key.Escape) { search.Text = ""; search.IsVisible = false; FocusComposer(); e.Handled = true; } };
-        newTask = Place(side, Do("", () => { remoteOnly = false; Select(null, ""); }), 0, 2);
+        newTask = Place(side, Do("", () => { ResetHistory(); Select(null, ""); }), 0, 2);
         newTask.Margin = new(8, 7, 8, 2);
-        remoteFilter = Place(side, Do("", ToggleRemote), 0, 3);
+        remoteFilter = Place(side, Do("", ToggleTaskCenter), 0, 3);
         remoteFilter.Margin = new(8, 1, 8, 6);
-        var group = Place(side, GridOf("*,Auto"), 0, 4);
+        var group = sectionBar = Place(side, GridOf("*,Auto"), 0, 4);
         group.Margin = new(16, 8, 10, 0);
         Place(group, new Border { Height = 1, VerticalAlignment = VerticalAlignment.Top, Background = Edge }).Margin = new(0,0,-6,0);
-        Place(group, Caption(T("工作区", "Workspaces"))).Margin = new(0,10,0,0);
+        var spaces = Place(group, ButtonOf("", () => BrowseWorkspace("")));
+        spaces.Content = Caption(T("工作区", "Workspaces"));
+        spaces.Padding = new(0, 6); spaces.Margin = new(0,10,0,0);
+        Hint(spaces, T("浏览工作区", "Browse workspaces"));
         Place(group, IconAction("plus", T("选择项目文件夹", "Choose project folder"), PickProject), 1).Margin = new(0,10,0,0);
-        projects = Place(side, new StackPanel { Margin = new(8, 0) }, 0, 5);
-        Place(side, Caption(T("最近会话", "Recent chats")), 0, 6).Margin = new(16, 16, 0, 8);
+        projects = new StackPanel { Spacing = 2 };
         threads = new StackPanel { Spacing = 2 };
-        Place(side, new ScrollViewer { Content = threads, Margin = new(8, 0, 8, 6) }, 0, 7);
-        var footer = Place(side, GridOf("*", "1,44"), 0, 8);
+        var history = new StackPanel { Children = { projects, threads } };
+        Place(side, new ScrollViewer { Content = history, Margin = new(8, 0, 8, 6) }, 0, 5);
+        var footer = Place(side, GridOf("*", "1,44"), 0, 6);
         Place(footer, new Border { Background = Edge });
         var settings = Place(footer, IconAction("settings", T("设置", "Settings"), SettingsDialog), 0, 1);
         settings.Width = settings.Height = 44;

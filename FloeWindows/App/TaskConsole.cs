@@ -5,7 +5,6 @@ namespace Floe.Windows;
 
 internal sealed partial class Workbench
 {
-    private bool remoteOnly;
     private Button remoteFilter = new();
     private TextBlock taskContext = new();
     private Dictionary<string, DeviceOrigin> origins = [];
@@ -13,7 +12,7 @@ internal sealed partial class Workbench
     private Prompt? lastPrompt;
     private bool stopping;
     private string? lastFinishedRemote;
-    private string DraftKey => selected?.Id ?? "new/";
+    private string DraftKey => selected?.Id ?? "new/" + project;
     private bool ViewingRun => app.Active is { } active && selected?.Id == active.Id && selected.Run == active.Run;
 
     private Border compose = new();
@@ -144,13 +143,13 @@ internal sealed partial class Workbench
     {
         origins = db.DeviceOrigins(out var outstanding);
         var active = app.Active;
-        var label = T("远程任务", "Remote tasks");
-        if (active != null && origins.GetValueOrDefault(active.Id)?.Run == active.Run)
-            label += "  ·  " + T(StateOf(active), "1");
+        var label = T("任务中心", "Task center");
+        if (active != null) label += "  ·  " + StateOf(active);
         else if (outstanding.Count > 0) label += T("  ·  需核对", "  ·  Review needed");
-        else if (origins.Count > 0) label += "  ·  " + origins.Count;
-        NavStyle(newTask, "new", T("新建任务", "New task"), selected == null && !remoteOnly);
-        NavStyle(remoteFilter, "list", label, remoteOnly && (selected == null || !origins.ContainsKey(selected.Id)));
+        NavStyle(newTask, "new", T("新建任务", "New task"), selected == null && project == "" && !inCenter);
+        NavStyle(remoteFilter, "list", label, inCenter);
+        if (!inCenter) return;
+        CenterCategories();
         if (!remoteOnly) return;
         foreach (var unresolved in outstanding)
         {
@@ -161,19 +160,13 @@ internal sealed partial class Workbench
         }
     }
 
-    private void ToggleRemote()
-    {
-        remoteOnly = !remoteOnly;
-        search.Text = "";
-        LoadThreads();
-    }
-
     // Tray and workbench share navigation. Always resolve the conversation
     // again rather than acting on the row a notification originally displayed.
     internal void ShowRemoteTasks()
     {
         Reveal();
-        remoteOnly = true;
+        centerPage = CenterPage.Remote;
+        SetSidebar(false);
         search.Text = "";
         LoadThreads();
         var rows = db.Threads().Where(t => origins.ContainsKey(t.Id)).ToList();

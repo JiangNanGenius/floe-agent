@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 using Microsoft.Win32;
 using System.Text.Json.Nodes;
-using System.Net.Http.Headers;
+using Avalonia.Input;
+using Avalonia.Automation;
 
 namespace Floe.Windows;
 
@@ -42,19 +43,6 @@ internal sealed partial class Workbench
             throw new InvalidDataException("Use HTTPS or localhost.");
         return uri;
     }
-    static async Task TestModel(ModelProfile model, string key)
-    {
-        using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(25) };
-        var request = new HttpRequestMessage(HttpMethod.Get, new Uri(Endpoint(model.BaseUrl), "models"));
-        if (model.Provider == "anthropic")
-        {
-            request.Headers.Add("anthropic-version", "2023-06-01");
-            request.Headers.Add("x-api-key", key);
-        }
-        else if (key != "") request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
-        using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
-        response.EnsureSuccessStatusCode();
-    }
     static bool Startup(bool? set = null)
     {
         if (!OperatingSystem.IsWindows()) return false;
@@ -73,66 +61,120 @@ internal sealed partial class Workbench
     {
         var form = new StackPanel { Spacing = 10 };
         var w = Dialog(T("Floe Agent 设置", "Floe Agent Settings"), new Border(), 850, 610);
-        w.MinWidth = 710;
+        string draftKey = DraftKey;
+        var draftText = input.Text;
+        int start = input.SelectionStart, end = input.SelectionEnd, caret = input.CaretIndex;
+        bool refreshLayout = false;
+        int currentPage = 0;
+        w.MinWidth = 570;
         w.MinHeight = 430;
         w.Background = Dark ? Surface : Brush.Parse("#F2F2F6");
-        int editingIndex = -1;
         var name = new TextBox { Watermark = T("名称", "Name") };
-        var url = new TextBox { Watermark = "https://api.openai.com/v1" };
+        const string initialUrl = "https://api.openai.com/v1";
+        var url = new TextBox { Watermark = initialUrl };
         var model = new TextBox { Watermark = T("模型 ID", "Model ID") };
         var protocol = new ComboBox { ItemsSource = new[] { "OpenAI Chat Completions", "OpenAI Responses", "Anthropic Messages" } };
-        var key = new TextBox { PasswordChar = '●', Watermark = T("API 密钥，留空保留原密钥", "API key, leave blank to keep existing") };
+        var key = new TextBox { PasswordChar = '●', IsUndoEnabled = false };
         var clear = Switch(false);
         var tools = Switch(true);
         var vision = Switch(false);
+        var useDefault = Switch(false);
         var info = Text("", 13);
+        var statusLine = Text("", 13);
+        var list = new StackPanel { Spacing = 6 };
         ModelProfile? existing = null;
-        void Load()
+        CancellationTokenSource? checkingModel = null;
+        Button test = null!, remove = null!, cancel = null!, save = null!;
+        void ResetCheck()
         {
-            existing = prefs.Models.ElementAtOrDefault(editingIndex);
-            name.Text = existing?.Name ?? ""; url.Text = existing?.BaseUrl ?? "https://api.openai.com/v1";
-            model.Text = existing?.Model ?? ""; key.Text = ""; clear.IsChecked = false;
-            protocol.SelectedIndex = existing?.Provider switch { "responses" => 1, "anthropic" => 2, _ => 0 };
-            tools.IsChecked = existing?.Tools ?? true; vision.IsChecked = existing?.Vision ?? false; info.Text = "";
+            var old = checkingModel;
+            checkingModel = null;
+            old?.Cancel();
+            statusLine.Text = "";
+            statusLine.IsVisible = false;
+            test.Content = T("测试连接", "Test connection");
         }
-        bool Edited() => editingIndex >= 0 && (
-            name.Text != (existing?.Name ?? "") || url.Text != (existing?.BaseUrl ?? "https://api.openai.com/v1") ||
+        static int ApiIndex(ModelProfile? m) => m?.Provider switch { "responses" => 1, "anthropic" => 2, _ => 0 };
+        bool DefaultFor(ModelProfile? m) => prefs.Current() == null || m?.Id == prefs.Selected;
+        bool Edited() => name.Text != (existing?.Name ?? "") || url.Text != (existing?.BaseUrl ?? initialUrl) ||
             model.Text != (existing?.Model ?? "") || !string.IsNullOrEmpty(key.Text) || clear.IsChecked == true ||
             tools.IsChecked != (existing?.Tools ?? true) || vision.IsChecked != (existing?.Vision ?? false) ||
-            protocol.SelectedIndex != (existing?.Provider switch { "responses" => 1, "anthropic" => 2, _ => 0 }));
-        ModelProfile Read()
+            protocol.SelectedIndex != ApiIndex(existing) || useDefault.IsChecked != DefaultFor(existing);
+
+        ModelProfile? ReadModel(out string? keyChange)
         {
-            var id = model.Text?.Trim();
-            if (string.IsNullOrWhiteSpace(id)) throw new InvalidDataException(T("请输入模型 ID。", "Enter a model ID."));
-            if (clear.IsChecked == true && !string.IsNullOrEmpty(key.Text))
-                throw new InvalidDataException(T("请只选择清除密钥或输入新密钥。", "Either remove the key or enter a new one."));
-            var endpoint = Endpoint(url.Text ?? "").AbsoluteUri.TrimEnd('/');
+            keyChange = null;
+            var id = model.Text?.Trim() ?? "";
+            if (id.Length == 0 || id.Any(char.IsControl))
+            { Invalid(1, model, T("请输入模型 ID。", "Enter a model ID.")); return null; }
+            string endpoint;
+            try { endpoint = Endpoint(url.Text?.Trim() ?? "").AbsoluteUri.TrimEnd('/'); }
+            catch
+            {
+                Invalid(1, url, T("请填写 HTTPS 或本机地址，不含密钥和查询参数。",
+                    "Use HTTPS or localhost without credentials or a query."));
+                return null;
+            }
+            var entered = key.Text?.Trim() ?? "";
+            if (!string.IsNullOrEmpty(key.Text) && (entered.Length == 0 || entered.Any(char.IsControl) || clear.IsChecked == true))
+            { Invalid(1, key, T("请检查密钥或选择清除。", "Check the key or choose to remove it.")); return null; }
+            keyChange = clear.IsChecked == true ? "" : entered.Length == 0 ? null : entered;
+            if (existing != null && keyChange == null && existing.BaseUrl.TrimEnd('/') != endpoint && db.HasKey(existing.Id))
+            {
+                Invalid(1, key, T("服务地址已改变，请重新输入或清除密钥。",
+                    "Enter a new key or remove the saved key for the changed endpoint."));
+                return null;
+            }
             return new(existing?.Id ?? Guid.NewGuid().ToString(), string.IsNullOrWhiteSpace(name.Text) ? id : name.Text.Trim(),
                 endpoint, id, protocol.SelectedIndex switch { 1 => "responses", 2 => "anthropic", _ => "chat" },
                 tools.IsChecked == true, vision.IsChecked == true);
         }
-        string Secret(ModelProfile next)
+        async Task Probe()
         {
-            if (clear.IsChecked == true) return "";
-            if (!string.IsNullOrEmpty(key.Text)) return key.Text.Trim();
-            if (existing != null && existing.BaseUrl != next.BaseUrl && db.HasKey(next.Id))
-                throw new InvalidDataException(T("服务地址已改变，请重新输入或清除密钥。", "Enter a new key or clear it for the changed endpoint."));
-            return db.Key(next.Id);
-        }
-        var test = ButtonOf(T("测试连接", "Test connection"), async () =>
-        {
-            try { var next = Read(); await TestModel(next, Secret(next)); info.Text = T("模型列表接口连接成功。", "Model list endpoint reachable."); }
-            catch (Exception e) { info.Text = e.Message; }
-        });
-        var remove = ButtonOf(T("移除模型", "Remove model"), async () =>
-        {
-            if (existing == null) return;
-            if (await ConfirmIn(w, T("移除此模型及密钥？", "Remove this model and its key?")))
+            if (checkingModel != null) { ResetCheck(); return; }
+            ModelProfile? next;
+            string? change;
+            try { next = ReadModel(out change); }
+            catch { Invalid(1, key, T("无法读取密钥设置。", "Could not read the key settings.")); return; }
+            if (next == null) return;
+            using var source = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+            string result;
+            try
             {
-                db.SaveKey(existing.Id, null); prefs.Models.Remove(existing); prefs.Selected = prefs.Models.FirstOrDefault()?.Id;
-                db.Save(prefs); w.Close();
+                checkingModel = source;
+                info.Text = "";
+                test.Content = T("取消测试", "Cancel test");
+                statusLine.Text = T("正在获取模型列表…", "Checking the model list…");
+                statusLine.IsVisible = true;
+                using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
+                result = await CheckModel(client, next, change ?? db.Key(next.Id), source.Token);
             }
-        });
+            catch (OperationCanceledException) { result = T("连接超时，请重试。", "Connection timed out. Try again."); }
+            catch (System.Text.Json.JsonException) { result = T("列表格式不符，请检查地址和接口类型。", "Unexpected model list. Check the endpoint and API type."); }
+            catch (HttpRequestException) { result = T("连接失败，请检查网络和地址后重试。", "Check your connection and endpoint, then retry."); }
+            catch { result = T("无法检查连接，请核对地址和密钥。", "Could not check the connection. Check the endpoint and key."); }
+            if (checkingModel != source) return;
+            checkingModel = null;
+            test.Content = T("测试连接", "Test connection");
+            statusLine.Text = result;
+            statusLine.IsVisible = true;
+            Dispatcher.UIThread.Post(() => statusLine.BringIntoView(), DispatcherPriority.Loaded);
+        }
+        bool Commit(ModelProfile? before, ModelProfile? after, bool select, string? change = null)
+        {
+            ResetCheck();
+            try
+            {
+                db.CommitModel(prefs, before, after, select, change);
+                refreshLayout = true;
+                return true;
+            }
+            catch
+            {
+                info.Text = T("未保存。请检查密钥和本地存储后重试。", "Not saved. Check your key and local storage, then retry.");
+                return false;
+            }
+        }
         var theme = new ComboBox
         {
             ItemsSource = new[] { T("跟随系统", "System"), T("浅色", "Light"), T("深色", "Dark") },
@@ -163,51 +205,76 @@ internal sealed partial class Workbench
             Plain("""{"skills":[],"mcp":[{"name":"Docs","url":"https://example.org/mcp"}]}"""), extensions } });
         Control InputRow(string label, Control field)
         {
-            var row = GridOf("112,*");
+            var row = GridOf("84,*");
             Place(row, Text(label, 14));
-            Place(row, field, 1);
-            Avalonia.Automation.AutomationProperties.SetName(field, label);
+            Place(row, field, 1).HorizontalAlignment = HorizontalAlignment.Stretch;
+            AutomationProperties.SetName(field, label);
             return row;
         }
-        var removeKey = Group(Field(T("清除已保存的密钥", "Remove saved key"), clear));
-        var editor = new StackPanel { Spacing = 10, Children = {
+        var removeKey = Field(T("清除已保存的密钥", "Remove saved key"), clear);
+        var modelActions = new WrapPanel();
+        var editor = new StackPanel { Spacing = 10, IsVisible = false, Children = {
             Group(InputRow(T("名称", "Name"), name), InputRow(T("接口类型", "API type"), protocol),
                 InputRow(T("服务地址", "Endpoint"), url), InputRow(T("模型 ID", "Model ID"), model),
                 InputRow(T("API 密钥", "API key"), key)),
-            Group(Field(T("工具调用", "Tools"), tools), Field(T("图片输入", "Images"), vision)),
-            removeKey, Row(test, remove)
+            removeKey, modelActions, statusLine,
+            Group(Field(T("设为默认模型", "Set as default"), useDefault),
+                Field(T("工具调用", "Tools"), tools), Field(T("图片输入", "Images"), vision))
         }};
-        var list = new StackPanel { Spacing = 4 };
         var modelsPage = new StackPanel { Spacing = 10, Children = { list, editor }};
-        var back = Do(T("返回模型列表", "Back to models"), () => { list.IsVisible = true; editor.IsVisible = false; });
-        editor.Children.Insert(0, back);
-        void Edit(int index)
+        void Edit(ModelProfile? item)
         {
-            if (editingIndex != index)
-            {
-                if (Edited())
-                {
-                    info.Text = T("请先保存正在编辑的模型。", "Save the current model before editing another.");
-                    index = editingIndex;
-                }
-                else { editingIndex = index; Load(); }
-            }
-            editor.IsVisible = true;
-            list.IsVisible = false;
-            remove.IsVisible = existing != null;
-            removeKey.IsVisible = existing != null && db.HasKey(existing.Id);
+            existing = item;
+            ResetCheck();
+            info.Text = "";
+            name.Text = item?.Name ?? "";
+            url.Text = item?.BaseUrl ?? initialUrl;
+            model.Text = item?.Model ?? "";
+            key.Text = "";
+            clear.IsChecked = false;
+            protocol.SelectedIndex = ApiIndex(item);
+            tools.IsChecked = item?.Tools ?? true;
+            vision.IsChecked = item?.Vision ?? false;
+            useDefault.IsChecked = DefaultFor(item);
+            useDefault.IsEnabled = !DefaultFor(item);
+            remove.IsVisible = item != null;
+            removeKey.IsVisible = item != null && db.HasKey(item.Id);
             key.Watermark = removeKey.IsVisible ? T("留空保留原密钥", "Leave blank to keep the saved key") :
                 T("填写服务所需的密钥", "Enter a key if required");
+            editor.IsVisible = true;
+            list.IsVisible = false;
+            ShowPage(1);
+            Dispatcher.UIThread.Post(() => { if (editor.IsVisible && currentPage == 1) name.Focus(); }, DispatcherPriority.Loaded);
         }
-        for (int i = 0; i < prefs.Models.Count; ++i)
+        void ShowModels(string message = "")
         {
-            int index = i;
-            var item = prefs.Models[i];
-            list.Children.Add(Nav("model", item.Name + "  ·  " + item.Model, () => { Edit(index); return Task.CompletedTask; }));
+            ResetCheck();
+            existing = null;
+            key.Text = "";
+            editor.IsVisible = false;
+            list.IsVisible = true;
+            list.Children.Clear();
+            foreach (var item in prefs.Models)
+            {
+                var row = GridOf("*,Auto");
+                Place(row, Nav("model", item.Name + "  ·  " + item.Model, () => { Edit(item); return Task.CompletedTask; }));
+                if (item.Id == prefs.Selected)
+                    Place(row, Text(T("默认", "Default"), 13, true), 1).Foreground = Blue;
+                else
+                {
+                    var select = Do(T("设为默认", "Set default"), () =>
+                    {
+                        if (Commit(item, item, true)) ShowModels(T("已切换默认模型。", "Default model changed."));
+                    });
+                    AutomationProperties.SetName(select, T($"将 {item.Name} 设为默认", $"Set {item.Name} as default"));
+                    Place(row, select, 1);
+                }
+                list.Children.Add(row);
+            }
+            list.Children.Add(Nav("plus", T("添加模型", "Add model"), () => { Edit(null); return Task.CompletedTask; }));
+            ShowPage(1);
+            info.Text = message;
         }
-        list.Children.Add(Nav("plus", T("添加模型", "Add model"), () => { Edit(prefs.Models.Count); return Task.CompletedTask; }));
-        editor.IsVisible = false;
-        if (openModels && prefs.Models.Count == 0) Edit(0);
         var devices = new Border();
         var pages = new (string Icon, string Name, Control Body)[] {
             ("settings", T("通用", "General"), general), ("model", T("模型供应商", "Model providers"), modelsPage),
@@ -215,7 +282,7 @@ internal sealed partial class Workbench
             ("devices", T("设备", "Devices"), devices)
         };
         var nav = new StackPanel { Spacing = 4, Margin = new(10, 19) };
-        var layout = GridOf("194,*", "*,Auto");
+        var layout = GridOf("184,*", "*,Auto");
         var buttons = new List<Button>();
         var heading = Text("", 19, true);
         var content = new StackPanel { Margin = new(22, 20), Spacing = 17, Children = { heading, form } };
@@ -223,14 +290,22 @@ internal sealed partial class Workbench
         var footer = Place(layout, GridOf("*,Auto"), 1, 1);
         footer.Margin = new(22, 10, 22, 18);
         Place(footer, info);
-        int currentPage = 0;
+        // Model edits commit separately. Do not require a second save to leave the list.
+        var initialSettings = OtherSettings();
+        (int, int, bool?, bool?, bool?, string?, string?) OtherSettings() =>
+            (theme.SelectedIndex, language.SelectedIndex, tray.IsChecked, notify.IsChecked, startup.IsChecked,
+                searchService.Text, extensions.Text);
+        bool DoneWithModels() => currentPage == 1 && !editor.IsVisible && OtherSettings() == initialSettings;
         void ShowPage(int index)
         {
+            if (currentPage != index) { ResetCheck(); info.Text = ""; }
             currentPage = index;
+            cancel.IsVisible = index == 1 && editor.IsVisible;
+            save.Content = DoneWithModels() ? T("完成", "Done") : T("保存", "Save");
             footer.IsVisible = pages[index].Body != devices;
             if (!footer.IsVisible) devices.Child ??= DevicesPage(w);
             form.Children.Clear();
-            heading.Text = pages[index].Name;
+            heading.Text = cancel.IsVisible ? (existing == null ? T("添加模型", "Add model") : T("编辑模型", "Edit model")) : pages[index].Name;
             form.Children.Add(pages[index].Body);
             for (int i = 0; i < buttons.Count; i++)
                 buttons[i].Background = i == index ? Tint : Brushes.Transparent;
@@ -250,12 +325,46 @@ internal sealed partial class Workbench
         void Invalid(int page, TextBox field, string message)
         {
             ShowPage(page);
-            if (page == 1) Edit(editingIndex);
             info.Text = message;
             Dispatcher.UIThread.Post(() => { field.Focus(); field.BringIntoView(); }, DispatcherPriority.Loaded);
         }
-        Place(footer, Do(T("保存", "Save"), () =>
+        test = ButtonOf(T("测试连接", "Test connection"), Probe);
+        test.Background = GroupColor;
+        foreach (var field in new[] { url, model, key }) field.TextChanged += (_, _) => ResetCheck();
+        protocol.SelectionChanged += (_, _) => ResetCheck();
+        clear.IsCheckedChanged += (_, _) =>
         {
+            key.IsEnabled = clear.IsChecked != true;
+            if (!key.IsEnabled) key.Text = "";
+            ResetCheck();
+        };
+        remove = ButtonOf(T("移除模型", "Remove model"), async () =>
+        {
+            if (existing is not { } original) return;
+            ResetCheck();
+            var message = T($"移除「{original.Name}」及其密钥？", $"Remove “{original.Name}” and its key?");
+            if (original.Id == prefs.Selected && prefs.Models.FirstOrDefault(x => x.Id != original.Id) is { } fallback)
+                message += T($" 默认模型将改为「{fallback.Name}」。", $" The default will change to “{fallback.Name}”.");
+            if (await ConfirmIn(w, message) && w.IsVisible && existing == original && Commit(original, null, false))
+                ShowModels(T("已移除模型。", "Model removed."));
+        });
+        modelActions.Children.Add(test);
+        modelActions.Children.Add(remove);
+        cancel = Do(T("取消", "Cancel"), () => ShowModels());
+        save = Do(T("保存", "Save"), () =>
+        {
+            if (DoneWithModels()) { w.Close(); return; }
+            if (currentPage == 1 && editor.IsVisible)
+            {
+                try
+                {
+                    var item = ReadModel(out var change);
+                    if (item != null && Commit(existing, item, useDefault.IsChecked == true, change))
+                        ShowModels(T("模型已保存。", "Model saved."));
+                }
+                catch { info.Text = T("无法读取模型配置，请重试。", "Could not read the profile. Try again."); }
+                return;
+            }
             var config = prefs.Extensions;
             var searchUrl = searchService.Text?.Trim() ?? "";
             if (config != extensions.Text)
@@ -274,51 +383,56 @@ internal sealed partial class Workbench
                 try { if (Endpoint(searchUrl).Scheme != Uri.UriSchemeHttps) throw new InvalidDataException(); }
                 catch { Invalid(2, searchService, T("请输入有效的 HTTPS 搜索地址。", "Enter a valid HTTPS search URL.")); return; }
             }
-            ModelProfile? next = null;
-            if (Edited())
+            if (editor.IsVisible && Edited())
             {
-                if (string.IsNullOrWhiteSpace(model.Text))
-                { Invalid(1, model, T("请输入模型 ID。", "Enter a model ID.")); return; }
-                try { _ = Endpoint(url.Text ?? ""); }
-                catch { Invalid(1, url, T("请检查模型服务地址。", "Check the model endpoint.")); return; }
                 try
                 {
-                    next = Read();
-                    if (existing != null && next.BaseUrl != existing.BaseUrl) _ = Secret(next);
+                    if (ReadModel(out _) != null)
+                        Invalid(1, name, T("请核对模型改动，再点保存。", "Review your model changes, then save."));
                 }
-                catch (Exception ex) { Invalid(1, key, ex.Message); return; }
-                if (currentPage != 1 || !editor.IsVisible)
-                {
-                    Invalid(1, name, T("请核对模型改动，再点保存。", "Review your model changes, then save."));
-                    return;
-                }
+                catch { Invalid(1, key, T("请检查密钥设置。", "Check the key settings.")); }
+                return;
             }
             try
             {
                 if (startup.IsEnabled && startup.IsChecked != Startup()) Startup(startup.IsChecked);
-                if (next != null)
-                {
-                    if (clear.IsChecked == true || !string.IsNullOrWhiteSpace(key.Text))
-                        db.SaveKey(next.Id, Secret(next));
-                    if (existing != null) prefs.Models[editingIndex] = next;
-                    else prefs.Models.Add(next);
-                    prefs.Selected = next.Id;
-                }
                 prefs.Tray = tray.IsChecked == true; prefs.Notifications = notify.IsChecked == true;
                 prefs.Chinese = language.SelectedIndex == 0;
                 prefs.Theme = theme.SelectedIndex switch { 1 => "Light", 2 => "Dark", _ => "System" };
                 prefs.SearchEndpoint = searchUrl;
                 prefs.Extensions = config;
                 db.Save(prefs);
+                refreshLayout = true;
                 w.Close();
             }
-            catch (Exception ex) { info.Text = ex.Message; }
-        }, true), 1);
+            catch { info.Text = T("设置未保存，请检查系统权限和可用空间。", "Settings not saved. Check permissions and free space."); }
+        }, true);
+        Place(footer, Row(cancel, save), 1);
+        w.KeyDown += (_, args) =>
+        {
+            if (args.Key != Key.Escape || args.Handled || protocol.IsDropDownOpen ||
+                theme.IsDropDownOpen || language.IsDropDownOpen) return;
+            args.Handled = true;
+            if (editor.IsVisible && currentPage == 1) ShowModels();
+            else w.Close();
+        };
+        w.Closed += (_, _) => { ResetCheck(); key.Text = ""; };
         w.Content = layout;
-        ShowPage(openModels ? 1 : 0);
+        ShowModels();
+        if (!openModels) ShowPage(0);
+        else if (prefs.Models.Count == 0) Edit(null);
         await w.ShowDialog(this);
         if (devices.Child != null) RefreshDevicesInHistory();
-        Program.ApplyTheme(prefs); LayoutApp();
+        if (refreshLayout) { Program.ApplyTheme(prefs); LayoutApp(); }
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!IsVisible || OwnedWindows.Any() || DraftKey != draftKey) return;
+            FocusComposer();
+            if (input.Text != draftText || displayed != null) return;
+            input.CaretIndex = caret;
+            input.SelectionStart = start;
+            input.SelectionEnd = end;
+        }, DispatcherPriority.Loaded);
     }
     static void ValidateConfig(JsonObject obj)
     {
