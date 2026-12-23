@@ -47,6 +47,10 @@ Local confirmation applies to that revision. Unsent additions in the composer st
 
 ## 4. Find the sentence again
 
+In a long conversation, choose **Load Earlier Messages** at the top. Use **Latest message** to return to the current reply. Browsing earlier pages does not resend those messages to the model.
+
+To copy a snippet on Windows, select the copy icon in the upper-right corner of the code block. On Linux, open **More** on the message. If it contains several blocks, select one by number and language, then choose **Copy code**.
+
 Press **Ctrl+F** in the conversation and search for “Pine Grove”. On Windows, **F3** and **Shift+F3** step between matches. In Task center, Toolbox or the Canvas list, **Ctrl+F** focuses that page’s search. With focus in the Linux file pane, type `brief` to filter listed filenames. The pane does not search inside files.
 
 Switch to a different regular task. Press **Ctrl+Shift+F** and search for “Pine Grove”. Check the project and task in the Windows sidebar or Linux **Find tasks**, then open the matching conversation. Verify that the original message contains the phrase. If you left it unsent, check the original draft instead.
@@ -71,7 +75,13 @@ brief.txt is unchanged.
 
 Confirm plans and review goals on the local computer. After a pause or interruption, inspect any files already created before deciding whether to continue.
 
-## 6. Organize multiple tasks on Windows
+## 6. Organize your conversations
+
+Start a separate chat outside any project. Send “Reply with just the word Ready.” Wait for the reply, then leave a line in the draft. Open the conversation menu in the sidebar or Task center and choose **Move to Workspace…**. Check the parent folders if two projects have the same name. **Selecting a project moves the conversation immediately.** Open it in the project and check the messages and draft. To move it back, choose **Personal Task** from the same menu.
+
+Files stay where they are. The next message uses the permissions of the new location. Running or archived tasks and conversations with attachments or file operations may be ineligible.
+
+### Archive and restore multiple tasks on Windows
 
 1. After the exercise, open **Task center**, choose the project and filter by keyword. Choose **Select** and tick two eligible practice tasks. **Select all** applies only to eligible rows in the current results. Running tasks cannot be selected. Changing the project, category or query clears the selection.
 2. Choose **Archive**. Open **Archived**, select those rows again and choose **Restore**. Use **Done** or **Esc** to exit selection mode. If the batch did not go through, refresh the list and check each task’s state before selecting again.
