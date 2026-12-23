@@ -133,6 +133,20 @@ internal sealed partial class Workbench : Window
         {
             notifications = new WindowNotificationManager(this) { MaxItems = 2, Position = NotificationPosition.TopRight };
             if (Program.Smoke) { await SmokeTest(); return; }
+            if (OperatingSystem.IsWindows())
+            {
+                await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+                if (Environment.GetCommandLineArgs().Contains("--floe-update-health"))
+                {
+                    if (IsVisible && input.Bounds.Width > 0 && File.Exists(Path.Combine(AppContext.BaseDirectory, "Core", "FloeCoreHost.exe")))
+                        Floe.Windows.Updates.StartupHealth.NotifyReady();
+                }
+                else
+                {
+                    try { await app.Updates.RunStartupRecoveryAsync(CancellationToken.None); }
+                    catch (Exception ex) { Notice(ex.Message, true); }
+                }
+            }
             if (Environment.GetCommandLineArgs().Contains("--tray") && prefs.Tray) Hide();
             try { if (prefs.Bridge) await app.Bridge(true); }
             catch (Exception e) { Notice(e.Message, true); }
@@ -284,6 +298,18 @@ internal sealed partial class Workbench : Window
     }
     async Task ChooseFolder()
     {
+        if(project.Length>0) {
+            var panel=new StackPanel{Spacing=14,Children={Text(T("当前项目","Current project"),18,true),Plain(project)}};
+            var dialog=Dialog(T("项目文件夹","Project folder"),panel,540,290);
+            panel.Children.Add(ButtonOf(T("在文件管理器中打开","Open in File Explorer"),()=>{
+                if(!Directory.Exists(project))throw new DirectoryNotFoundException(project);
+                Process.Start(new ProcessStartInfo(project){UseShellExecute=true});
+                dialog.Close(false);return Task.CompletedTask;
+            }));
+            panel.Children.Add(Row(Do(T("新建独立会话","New chat without project"),()=>{dialog.Close(false);Select(null,"");}),
+                Do(T("切换文件夹","Change folder"),()=>dialog.Close(true),true)));
+            if(!await dialog.ShowDialog<bool>(this))return;
+        }
         var folders = await StorageProvider.OpenFolderPickerAsync(new() { AllowMultiple = false });
         if (folders.FirstOrDefault()?.TryGetLocalPath() is { } path) Select(null, path);
     }
@@ -308,7 +334,15 @@ internal sealed partial class Workbench : Window
         foreach (var file in result) if (file.TryGetLocalPath() is { } path && !attachments.Contains(path)) attachments.Add(path);
         Refresh();
     }
+    private bool preparing;
     async Task Submit()
+    {
+        if(preparing && app.Active==null)return;
+        preparing=true;
+        try {await PrepareInput();}
+        finally {preparing=false;}
+    }
+    async Task PrepareInput()
     {
         var text = input.Text?.Trim() ?? "";
         if (updating || closing || text == "" && attachments.Count == 0) return;
@@ -319,26 +353,36 @@ internal sealed partial class Workbench : Window
             return;
         }
         if (prefs.Current() == null) { await SettingsDialog(); return; }
+        var owner=selected;
+        var originalProject=project;
+        var chosen=prefs.Current();
+        var originalFiles=attachments.ToArray();
         var content = new StringBuilder(text); List<string> images = [];
         long total = 0;
-        foreach (var path in attachments)
+        foreach (var path in originalFiles)
         {
             var file = new FileInfo(path);
-            if ((total += file.Length) > 8 * 1024 * 1024) throw new IOException(T("附件合计最多 8 MB。", "Attachments may total up to 8 MB."));
+            await using var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read,4096,true);
+            var size=stream.Length;
+            if ((total += size) > 8 * 1024 * 1024) throw new IOException(T("附件合计最多 8 MB。", "Attachments may total up to 8 MB."));
+            var dataBytes=new byte[(int)size];
+            await stream.ReadExactlyAsync(dataBytes);
             var mime = file.Extension.ToLowerInvariant() switch { ".png" => "png", ".jpg" or ".jpeg" => "jpeg", ".webp" => "webp", _ => null };
             if (mime != null)
             {
                 if (!prefs.Current()!.Vision) throw new InvalidOperationException(T("请启用模型的图片能力。", "Enable image support for this model."));
-                images.Add("data:image/" + mime + ";base64," + Convert.ToBase64String(await File.ReadAllBytesAsync(path)));
+                images.Add("data:image/" + mime + ";base64," + Convert.ToBase64String(dataBytes));
                 content.Append("\n[").Append(file.Name).Append(']');
             }
             else
             {
-                string data = await File.ReadAllTextAsync(path, new UTF8Encoding(false, true));
+                string data = new UTF8Encoding(false, true).GetString(dataBytes);
                 if (data.Contains('\0')) throw new InvalidDataException(T("请选择文本或图片。", "Select text or images."));
                 content.Append("\n\n--- ").Append(file.Name).Append(" ---\n").Append(data);
             }
         }
+        if (owner!=selected || project!=originalProject || prefs.Current()!=chosen || text!=(input.Text?.Trim()??"") ||
+            !originalFiles.SequenceEqual(attachments) || Exiting || updating || app.Active!=null) return;
         await Launch(new("user", content.ToString(), images.Count > 0 ? images.ToArray() : null));
     }
     async Task Retry()
@@ -351,8 +395,9 @@ internal sealed partial class Workbench : Window
     {
         selected ??= db.New(RuntimeText(message.Content.Trim().Split('\n')[0], 56), project, mode);
         selected = selected with { Mode = mode };
-        input.Text = ""; attachments.Clear(); console.Text = ""; terminal.IsVisible = false;
-        await app.Run(selected, message);
+        var run=app.Run(selected,message);
+        if(!run.IsFaulted) { input.Text=""; attachments.Clear();console.Text="";terminal.IsVisible=false; Refresh(); }
+        await run;
     }
     void Refresh()
     {

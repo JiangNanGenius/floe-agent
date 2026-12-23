@@ -6,6 +6,7 @@ global using Avalonia.Media;
 global using Avalonia.Threading;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Styling;
+using Floe.Windows.Updates;
 using Avalonia.Themes.Fluent;
 
 namespace Floe.Windows;
@@ -19,6 +20,18 @@ internal sealed class Program : Application
     [STAThread]
     public static int Main(string[] args)
     {
+        if (OperatingSystem.IsWindows() && !Smoke)
+        {
+            int apply = Array.IndexOf(args, "--floe-update-apply");
+            if (apply >= 0)
+            {
+                var allowed = new InstallLayout(UpdateOptions.Default.InstallRoot).StateFilePath;
+                if (args.Length != 2 || apply != 0 || !string.Equals(args[1], allowed, StringComparison.OrdinalIgnoreCase))
+                    return 3;
+                return UpdateApplyMode.TryHandleApply(args, out var code) ? code : 3;
+            }
+            StartupHealth.RegisterPendingFromCommandLine(args);
+        }
         using var guard = new Mutex(true, @"Local\FloeAgent.Desktop." + (Smoke ? Environment.ProcessId.ToString() : "main"), out var first);
         if (!first) return 2;
         AppBuilder.Configure<Program>().UsePlatformDetect().StartWithClassicDesktopLifetime(args, ShutdownMode.OnExplicitShutdown);

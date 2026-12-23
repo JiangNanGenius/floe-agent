@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: MPL-2.0
+# Release-bound Windows runner. Build first, test the installed package, then expose the exact bytes as CI artifacts.
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path "$PSScriptRoot\..").Path
+$version = '1.0.0-preview.1'
+$build = 1
+$payload = "$root\out\app"
+$release = New-Item -ItemType Directory "$root\out\release"
+$evidence = New-Item -ItemType Directory -Force "$root\out\evidence"
+$installer = "$release\Floe-Agent-Setup-$version-x64.exe"
+$archive = "$release\Floe-Agent-$version-win-x64.zip"
+$manifest = [ordered]@{ identity='Floe.Agent'; channel='preview'; arch='x64'; version=$version; build=$build; entryPoint='FloeAgent.exe' }
+$manifest | ConvertTo-Json | Set-Content "$payload\.floe-install.json" -Encoding utf8NoBOM
+[IO.Compression.ZipFile]::CreateFromDirectory($payload, $archive, [IO.Compression.CompressionLevel]::Optimal, $false)
+makensis.exe /V2 "/DAPP_VERSION=$version" "/DAPP_BUILD=$build" "/DPUBLISH_DIR=$payload" "/DOUT_DIR=$release" "$root\Updates\setup\FloeAgent.nsi"
+if ($LASTEXITCODE -or !(Test-Path $installer)) { throw 'NSIS failed' }
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+    throw 'Clean installation acceptance requires the disposable Windows CI user'
+}
+$installation = "$env:LOCALAPPDATA\Floe Agent"
+if (Test-Path $installation) { throw 'Expected a clean user profile' }
+function Invoke-FloeSetup([string]$path) {
+    $process = Start-Process -FilePath $path -ArgumentList '/S' -PassThru
+    if (!$process.WaitForExit(180000) -or $process.ExitCode -ne 0) { throw "Installation step failed: $path" }
+}
+Invoke-FloeSetup $installer
+$app = "$installation\current\FloeAgent.exe"
+if (!(Test-Path $app)) { throw 'Start entry missing after installation' }
+foreach ($file in (Get-Content "$root\out\windows-payload.json" -Raw | ConvertFrom-Json)) {
+    if ((Get-FileHash -LiteralPath "$installation\current\$($file.path)").Hash -ne $file.sha256) {
+        throw "Installed bytes mismatch: $($file.path)"
+    }
+}
+python "$PSScriptRoot\verify_app.py" "$app" "$evidence"
+if ($LASTEXITCODE) { throw 'Installed application failed' }
+python "$PSScriptRoot\verify_wire.py" "$evidence\control.json"
+if ($LASTEXITCODE) { throw 'Remote task wire compatibility failed' }
+$sentinel = "$env:LOCALAPPDATA\FloeAgent\Data\sentinel"
+New-Item -ItemType Directory -Force (Split-Path $sentinel) | Out-Null
+Set-Content $sentinel 'keep'
+Invoke-FloeSetup "$installation\uninstall.exe"
+for ($i=0; $i -lt 45 -and (Test-Path $app); $i++) { Start-Sleep 1 }
+if ((Test-Path $app) -or !(Test-Path $sentinel) -or (Get-Content $sentinel) -ne 'keep') { throw 'Uninstall failed to preserve user files' }
+$hashes = @{}
+foreach($file in $installer,$archive) {
+    $hashes[[IO.Path]::GetFileName($file)] = (Get-FileHash $file).Hash.ToLowerInvariant()
+}
+[ordered]@{ source=$env:GITHUB_SHA; run=$env:GITHUB_RUN_ID; build=$build; version=$version; hashes=$hashes } |
+  ConvertTo-Json | Set-Content "$release\windows-build.json" -Encoding utf8NoBOM

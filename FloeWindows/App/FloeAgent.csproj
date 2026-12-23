@@ -20,7 +20,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../Host/Host.csproj"/>
-    <ProjectReference Include="../Link/Link.csproj"/>
+    <ProjectReference Include="../Link/src/Floe.Windows.Link/Floe.Windows.Link.csproj"/>
     <ProjectReference Include="../Extensions/Extensions.csproj"/>
     <ProjectReference Include="../Updates/Updates.csproj"/>
   </ItemGroup>

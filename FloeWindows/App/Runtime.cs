@@ -121,10 +121,12 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
             }
             var state = Path.Combine(Db.DirectoryPath, "Tasks", thread.Id);
             Directory.CreateDirectory(state);
-            if (model.Tools && thread.Root.Length != 0)
+            if (model.Tools)
             {
                 host = new ToolHost(thread.Root, state, Approve, Activity);
-                foreach (var item in host.Describe(thread.Mode)) tools.Add(item!.DeepClone());
+                foreach (var item in host.Describe(thread.Mode))
+                    if(thread.Root.Length>0 || (string?)item!["name"] is "web.search" or "web.fetch")
+                        tools.Add(item!.DeepClone());
             }
             var extra = new HashSet<string>();
             if (model.Tools && thread.Mode == "agent")
@@ -241,11 +243,15 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
         {
             if (Answer.Length > 0) Db.Append(thread.Id, new("assistant", Answer));
             Db.Put(current with { Updated = Store.Now, Outcome = outcome });
-            host?.Dispose(); host = null;
-            if (extensions != null) await extensions.DisposeAsync();
-            extensions = null;
-            cancel.Dispose(); cancel = null; Active = null; Answer = "";
-            Changed?.Invoke(); Finished?.Invoke(outcome);
+            try {
+                host?.Dispose();
+                if (extensions != null) await extensions.DisposeAsync();
+            } finally {
+                host=null;
+                extensions = null;
+                cancel.Dispose(); cancel = null; Active = null; Answer = "";
+                Changed?.Invoke(); Finished?.Invoke(outcome);
+            }
         }
     }
     public async ValueTask DisposeAsync()

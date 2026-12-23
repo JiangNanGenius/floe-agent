@@ -49,6 +49,27 @@ internal sealed partial class Workbench
                 if (messages.Last().Content != "Floe · 验证通过" || db.Threads().Single().Outcome != "completed")
                     throw new InvalidOperationException("Engine fixture: " + messages.Last().Content);
             }
+            if(Environment.GetEnvironmentVariable("FLOE_TEST_IMAGES") is {} output)
+            {
+                var samples=new JsonArray();
+                foreach (var operation in new[]{"listTasks","listPage","taskDetail","resolveApproval","answerQuestion","cancelQuestion","steer","stop"})
+                {
+                    var run=Guid.NewGuid().ToString();
+                    var req=new JsonObject {["version"]=1,["operation"]=operation,["conversationID"]=t.Id,["runID"]=run,
+                        ["operationID"]=Guid.NewGuid().ToString(),["offset"]=0,["callID"]="approval",["requestID"]="pending",
+                        ["decision"]=new JsonObject {["allow"]=false},["text"]="Please review",
+                        ["target"]=new JsonObject{["conversationID"]=t.Id,["runID"]=run,["requestID"]="pending",["questionID"]="one",["expectedRevision"]=1},
+                        ["answer"]=new JsonObject {["selectedOptionIDs"]=new JsonArray(),["freeText"]="ok"}};
+                    var response=await app.HandleRemote("test",req);
+                    if(response["steer"]?["accepted"]?.GetValue<bool>()==true ||
+                        response["stop"]?["accepted"]?.GetValue<bool>()==true ||
+                        response["approval"]?["resolution"]?.GetValue<string>()=="accepted" ||
+                        response["question"]?["accepted"]?.GetValue<bool>()==true)
+                        throw new InvalidOperationException("Stale remote operation");
+                    samples.Add(new JsonObject{["request"]=req,["response"]=response});
+                }
+                File.WriteAllText(Path.Combine(output,"control.json"),samples.ToJsonString());
+            }
             db.Delete(t.Id);
             if (db.History(t.Id).Count != 0) throw new InvalidOperationException("Delete");
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);

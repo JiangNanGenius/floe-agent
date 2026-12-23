@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    OFFLINE TEST HARNESS ONLY - never shipped.
+    Publishes as FloeAgent.exe so the updater's entry-point contract is
+    exercised end to end. Configuration arrives explicitly from the test
+    driver through environment variables read HERE (harness code), keeping
+    the shipped library's defaults pure.
+  -->
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>FloeAgent</AssemblyName>
+    <RootNamespace>Floe.Windows.Updates.TestHost</RootNamespace>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\Updates.csproj" />
+  </ItemGroup>
+
+</Project>

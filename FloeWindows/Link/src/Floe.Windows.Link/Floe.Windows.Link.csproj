@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>Floe.Windows.Link</AssemblyName>
+    <RootNamespace>Floe.Windows.Link</RootNamespace>
+    <Description>Windows DeviceLink transport for Floe (iroh QUIC, remoteControl v1 host). No UI.</Description>
+    <Version>1.0.0-preview.1</Version>
+    <PackageVersion>1.0.0-preview.1</PackageVersion>
+    <!-- The native transport (floe_link_native.dll) ships x64 only; any
+         CPU target runs it correctly on Windows x64. -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- Public API XML docs are intentionally enforced only where written;
+         missing-doc (CS1591) must not fail release builds. -->
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <!-- No package dependencies: DPAPI is reached via crypt32 P/Invoke. -->
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Floe.Windows.Link.Tests" />
+  </ItemGroup>
+
+</Project>
