@@ -1,7 +1,7 @@
-<!-- docs-updated: 2026-11-08 -->
+<!-- docs-updated: 2026-12-24 -->
 # 统一 3D 与共享设计流程：迁移与恢复
 
-本页说明旧版 3D 场景如何转换为统一的原生文档，以及更新前后的备份与核对。当前 App Store 与较新 GitHub／Feather 安装包分别更新，请先查看[当前版本](CURRENT_STATUS.md)。已有原生文档和画布不需要因阅读本页而重新转换；不要用仅有的一份重要原件测试迁移。
+本页说明旧版 3D 场景如何转换为统一的原生文档，以及更新前后的备份与核对。当前 App Store 与较新 GitHub／Feather 安装包分别更新，请先查看[当前版本](PUBLIC_DOWNLOADS.zh-CN.md)。已有原生文档和画布不需要因阅读本页而重新转换；不要用仅有的一份重要原件测试迁移。
 
 [使用手册](USER_GUIDE.zh-CN.md) · [当前设计流程](FLOE_DESIGN_WORKFLOW.zh-CN.md) · [工作台分步教程](WORKSPACES_GUIDE.zh-CN.md)
 
@@ -65,4 +65,4 @@
 
 ## 9. 当前设计工作流
 
-创建设计、修改原件、比较方案及保存重开的现行用法见[设计流程](FLOE_DESIGN_WORKFLOW.zh-CN.md)。专用编辑器与工程的入口、适用版本和导出限制见[工作台教程](WORKSPACES_GUIDE.zh-CN.md)。这些教程不要求你手工修改已有文档结构或重新输入模型密钥；后续开发中的能力会单独标注。
+创建设计、修改原件、比较方案及保存重开的现行用法见[设计流程](FLOE_DESIGN_WORKFLOW.zh-CN.md)。专用编辑器与工程的入口、适用版本和导出限制见[工作台教程](WORKSPACES_GUIDE.zh-CN.md)。这些教程不要求你手工修改已有文档结构或重新输入模型密钥。

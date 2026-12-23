@@ -1,4 +1,4 @@
-<!-- docs-updated: 2026-12-14 -->
+<!-- docs-updated: 2026-12-24 -->
 # Video editing · Synchronize a twelve-second timeline
 
 [简体中文](MEDIA_WORKSHOP.zh-CN.md) · [Download the workshop files](https://www.floe-agent.com/docs/workshop.zip) · [All workshops](WORKSHOP.md)
@@ -16,8 +16,6 @@ Create a project in Space → Overview → Video. Import `cuts.mp4` once from th
 | C | Purple, 880 Hz | 8 to 12 | 240–359 | 8.5 to 11.5 |
 
 Place the playhead at four seconds, select the clip and split. Select the remaining right segment and split again at project time eight seconds. Inspect both cuts for gaps, black frames and repeated colours. Segment B should start at four seconds with source in 4 and source length 4. Section C starts at 8 × 30 = frame 240. Frame 239 still belongs to B.
-
-![Select the main clip, split and inspect the boundaries.](assets/guide/ipad-video-split.png)
 
 ## 2. Distinguish the three timing fields
 

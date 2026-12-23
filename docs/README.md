@@ -1,6 +1,6 @@
 # Floe Agent 文档索引 / Documentation Index
 
-按用途选择入口。安装版本集中记录在 [CURRENT_STATUS](CURRENT_STATUS.md)；计划、源码和已交付能力分别阅读。 / Choose an entry by purpose. Channel snapshots live in CURRENT_STATUS; plans, source and shipped capabilities have separate evidence.
+按平台核对[公开下载](PUBLIC_DOWNLOADS.zh-CN.md)，再选择对应指南。 / Check [public downloads](PUBLIC_DOWNLOADS.md) before choosing a guide.
 
 <a id="任务式快速开始--guided-quickstart"></a>
 ## 使用手册 / User manuals
@@ -14,6 +14,8 @@
 | 进阶练习 / Guided projects | [地图分析与论文](FIELD_REPORT.zh-CN.md) · [自动化与 MCP](AUTOMATION_LAB.zh-CN.md) | [Map analysis and reports](FIELD_REPORT.md) · [Automation and MCP](AUTOMATION_LAB.md) |
 | iOS / iPadOS | [实用教程](IOS_RECIPES.zh-CN.md) · [官网目录](https://www.floe-agent.com/docs/ios/zh.html) · [快速开始](QUICKSTART.zh-CN.md) · [完整手册](USER_GUIDE.zh-CN.md) | [Practical tutorials](IOS_RECIPES.md) · [Website index](https://www.floe-agent.com/docs/ios/en.html) · [Quickstart](QUICKSTART.md) · [Full manual](USER_GUIDE.md) |
 | Mac | [官网目录](https://www.floe-agent.com/docs/mac/zh.html) · [安装、检索与任务恢复](MAC_GUIDE.zh-CN.md) | [Website index](https://www.floe-agent.com/docs/mac/en.html) · [Setup, search and recovery](MAC_GUIDE.md) |
+| Windows 11 x64 | [公开预览版安装与首个任务](WINDOWS_GUIDE.zh-CN.md) | [Public preview setup and first task](WINDOWS_GUIDE.md) |
+| Linux | [移动端运行环境与 WSL](LINUX_GUIDE.zh-CN.md) | [Mobile runtimes and WSL](LINUX_GUIDE.md) |
 | Android | [官网目录](https://www.floe-agent.com/docs/android/zh.html) · [使用与本机 ADB](ANDROID_GUIDE.zh-CN.md) | [Website index](https://www.floe-agent.com/docs/android/en.html) · [Guide and self-ADB](ANDROID_GUIDE.md) |
 
 下表为 iOS/iPadOS 专题；Android 以其专用指南为准。 / The topics below cover iOS/iPadOS; use the separate Android guide for Android workflows.
@@ -32,7 +34,7 @@
 
 ## 安装与帮助 / Installation & help
 
-[渠道版本与核实日期 / Channel snapshots](CURRENT_STATUS.md) · [Feather / AltStore](FEATHER_SOURCE.md) · [支持 / Support](../SUPPORT.zh-CN.md) / [English](../SUPPORT.md) · [安全 / Security](../SECURITY.zh-CN.md) / [English](../SECURITY.md)
+[公开下载](PUBLIC_DOWNLOADS.zh-CN.md) · [Public downloads](PUBLIC_DOWNLOADS.md) · [Feather / AltStore](FEATHER_SOURCE.md) · [支持 / Support](../SUPPORT.zh-CN.md) / [English](../SUPPORT.md) · [安全 / Security](../SECURITY.zh-CN.md) / [English](../SECURITY.md)
 
 <a id="开发与档案--engineering--archives"></a>
 <a id="当前有效阅读与维护入口"></a>
@@ -72,7 +74,7 @@
 ## 历史与证据 / History & evidence
 
 - [历史文档索引 / Historical documents](history/README.md)：旧实施状态、退役运行时、旧工作流与原始手册；保留原路径及引用。
-- [发布档案 / Release archive](releases/README.md)：逐版说明、TestFlight 文案、交付和失败记录。
+- [发布档案 / Release archive](releases/README.md)：逐版说明、交付和失败记录。
 - [组件与 App 资格记录 / Qualification](qualification/) · [原始证据 / Evidence](evidence/) · [验证附件 / Validation](validation/) · [公测资料 / Beta materials](public-beta/)：按对应源码、目标和日期读取。
 
 <a id="写作约定"></a>
@@ -85,4 +87,4 @@
 | 历史参考 / Historical reference | 顶部标明适用范围与替代入口，从历史索引访问；原路径保留。 / Mark scope and successor at the top; retain paths. |
 | 发布与验收证据 / Release & acceptance evidence | 保留原始结果和失败；后续结果另记，不将旧候选改成已通过。 / Preserve original outcomes and failures; record later evidence separately. |
 
-渠道版本只在 CURRENT_STATUS 维护；其他入口引用它。日期表示文档核对或证据发生时间，不等于新一轮验收。迁移或删除文件前，先检查 Markdown、脚本、工作流及网站引用；第三方文档和许可随其上游保持。 / Maintain channel snapshots in one place. A documentation date is not fresh product acceptance. Check links and automated consumers before moving or deleting files; preserve upstream documentation and licenses.
+面向用户的安装渠道见[公开下载](PUBLIC_DOWNLOADS.zh-CN.md)。日期表示文档核对或证据发生时间，不等于新一轮验收。迁移或删除文件前，先检查 Markdown、脚本、工作流及网站引用；第三方文档和许可随其上游保持。 / See [public downloads](PUBLIC_DOWNLOADS.md) for installation channels. A documentation date is not fresh product acceptance. Check links and automated consumers before moving or deleting files; preserve upstream documentation and licenses.

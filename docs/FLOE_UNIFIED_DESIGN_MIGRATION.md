@@ -1,7 +1,7 @@
-<!-- docs-updated: 2026-11-08 -->
+<!-- docs-updated: 2026-12-24 -->
 # Unified 3D and shared design workflow — migration and recovery
 
-This page explains conversion of legacy 3D scenes into native documents, plus backup and verification around an update. The App Store and newer GitHub/Feather installers update separately; check [current versions](CURRENT_STATUS.md) first. Existing native documents and canvases do not need conversion merely because you read this page. Do not test migration on the only copy of important work.
+This page explains conversion of legacy 3D scenes into native documents, plus backup and verification around an update. The App Store and newer GitHub/Feather installers update separately; check [current versions](PUBLIC_DOWNLOADS.md) first. Existing native documents and canvases do not need conversion merely because you read this page. Do not test migration on the only copy of important work.
 
 [Manual](USER_GUIDE.md) · [Current design workflow](FLOE_DESIGN_WORKFLOW.md) · [Workspace walkthroughs](WORKSPACES_GUIDE.md)
 
@@ -65,4 +65,4 @@ The lighting and shadow disclosures are shown in the migration sheet and recorde
 
 ## 9. Current design workflow
 
-See the [design workflow](FLOE_DESIGN_WORKFLOW.md) for creating, revising, comparing, saving and reopening work, and the [workspace tutorials](WORKSPACES_GUIDE.md) for entry points, build availability and export limits. They do not require manual document-schema edits or re-entering model keys. Features still in development are marked separately.
+See the [design workflow](FLOE_DESIGN_WORKFLOW.md) for creating, revising, comparing, saving and reopening work, and the [workspace tutorials](WORKSPACES_GUIDE.md) for entry points, build availability and export limits. They do not require manual document-schema edits or re-entering model keys.

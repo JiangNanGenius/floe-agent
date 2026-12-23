@@ -1,9 +1,9 @@
-<!-- docs-updated: 2026-11-08 -->
+<!-- docs-updated: 2026-12-24 -->
 # 设计工作流：从目标到可以重开的成果
 
 [English](FLOE_DESIGN_WORKFLOW.md) · [完整手册](USER_GUIDE.zh-CN.md) · [空间与专用工作台](WORKSPACES_GUIDE.zh-CN.md)
 
-本页讲解如何创建、修改、核对和保存设计。App Store 正式版与较新的 GitHub／Feather 安装包分别更新；专用工作台教程以 1.8.5（325）为较新功能基线，后续编辑器的开发进展单独标注，见[当前版本](CURRENT_STATUS.md)。
+本页讲解如何创建、修改、核对和保存设计。App Store 正式版与较新的 GitHub／Feather 安装包分别更新；专用工作台教程以 1.8.5（325）为较新功能基线，见[当前版本](PUBLIC_DOWNLOADS.zh-CN.md)。
 
 ## 先选真正需要的工作区
 

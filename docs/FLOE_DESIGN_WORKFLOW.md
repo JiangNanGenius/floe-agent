@@ -1,9 +1,9 @@
-<!-- docs-updated: 2026-11-08 -->
+<!-- docs-updated: 2026-12-24 -->
 # Design workflow: from a goal to a result you can reopen
 
 [简体中文](FLOE_DESIGN_WORKFLOW.zh-CN.md) · [Full manual](USER_GUIDE.md) · [Space and specialist workspaces](WORKSPACES_GUIDE.md)
 
-Create, revise, inspect and save real designs. The App Store release and newer GitHub/Feather installers update separately. Specialist workspace tutorials use 1.8.5 (325) as their newer-feature baseline and mark later editor development separately; see [current versions](CURRENT_STATUS.md).
+Create, revise, inspect and save real designs. The App Store release and newer GitHub/Feather installers update separately. Specialist workspace tutorials use 1.8.5 (325) as their newer-feature baseline; see [current versions](PUBLIC_DOWNLOADS.md).
 
 ## Choose the workspace for the result
 

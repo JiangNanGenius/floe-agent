@@ -7,7 +7,6 @@
 
 <p align="center">
   <a href="https://apps.apple.com/app/id6801209053"><img src="docs/images/install/app-store.svg" alt="从 App Store 获取 Floe Agent 正式版" width="144" height="56"></a>
-  <a href="https://www.floe-agent.com/?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=beta_readme_zh#beta"><img src="docs/images/install/testflight.svg" alt="前往官网申请 TestFlight 内测" width="144" height="56"></a>
   <a href="https://altdirect.app/?url=https%3A%2F%2Fraw.githubusercontent.com%2FJiangNanGenius%2Ffloe-agent%2Fmain%2Ffeather.json"><img src="docs/images/install/self-signing-zh.svg" alt="自签名商店：Feather 与 AltStore" width="144" height="56"></a>
   <a href="https://discord.gg/qRJJAV8hzT"><img src="docs/images/install/discord-zh.png" alt="加入 Discord 社区" width="144" height="56"></a>
 </p>
@@ -24,15 +23,19 @@
 
 ## 开始使用
 
-在[版本中心](https://www.floe-agent.com/releases?utm_source=github&utm_medium=referral&utm_campaign=readme_zh)选择适合自己设备的版本。
+在[版本中心](https://www.floe-agent.com/releases?utm_source=github&utm_medium=referral&utm_campaign=readme_zh)查看移动端与伴随程序的历史版本。
 
 | 产品 | 安装与介绍 | 使用前了解 |
 | --- | --- | --- |
-| **Floe Agent · iOS / iPadOS** | [App Store 正式版](https://apps.apple.com/app/id6801209053) · [申请 TestFlight](https://www.floe-agent.com/?utm_source=github&utm_medium=referral&utm_campaign=beta_readme_zh#beta) · [GitHub IPA 版本](https://www.floe-agent.com/releases?platform=ios&utm_source=github&utm_medium=referral&utm_campaign=readme_zh) | iOS/iPadOS 26+。商店可用性以所在地区为准，内测以实际测试组为准；GitHub IPA 需要自行签名。 |
-| **Floe Agent · Android** | [下载 Full APK](https://www.floe-agent.com/releases?platform=android&utm_source=github&utm_medium=referral&utm_campaign=readme_zh) · [安装指南](docs/ANDROID_GUIDE.zh-CN.md) | Android 9+ ARM64，自行分发。测试版标记及安装要求以所选发布说明为准。 |
-| **Floe Agent · Mac** | [下载 Mac 版](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.40) | 支持 Apple 芯片和 macOS 15 或更新版本。现有 Floe Bridge 用户可选择「检查更新」直接升级。 |
+| **Floe Agent · iOS / iPadOS** | [App Store](https://apps.apple.com/app/id6801209053) · [GitHub IPA 1.9.11](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.9.11) | iOS / iPadOS 26+。商店版本因地区而异。GitHub IPA 需自行签名。 |
+| **Floe Agent · Android** | [1.0.36 Full APK](https://github.com/JiangNanGenius/floe-agent/releases/tag/android/v1.0.36) · [安装指南](docs/ANDROID_GUIDE.zh-CN.md) | Android 9+ ARM64。首次安装选 full-arm64-v8a.apk。 |
+| **Floe Agent · Mac** | [1.11.40 DMG](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.40) · [使用指南](docs/MAC_GUIDE.zh-CN.md) | Apple 芯片，macOS 15+。已有 Agent 或 Bridge 可选择「检查更新」。 |
+| **Windows 11 x64** | [1.0.0-preview.1 公开预览版](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.0-preview.1) · [安装指南](docs/WINDOWS_GUIDE.zh-CN.md) | 选 Setup EXE。暂无 Authenticode 签名，请先核对来源和 SHA-256。 |
+| **Linux 环境** | [移动端终端与 Windows WSL](docs/LINUX_GUIDE.zh-CN.md) | 只列已核实的运行环境。 |
 
-App Store、TestFlight 和 GitHub 各自更新。请结合所选发布说明及[带日期的渠道状态](docs/CURRENT_STATUS.md)选择版本；GitHub 已发布不代表 Apple 渠道已经可用。
+跨设备跟进电脑任务（Beta） · [Mac](docs/MAC_GUIDE.zh-CN.md#device-sync) · [Windows](docs/WINDOWS_GUIDE.zh-CN.md#device-link)
+
+查看[公开下载与版本选择](docs/PUBLIC_DOWNLOADS.zh-CN.md)，按安装渠道核对功能与更新方式。
 
 <details>
 <summary>伴随应用 · Floe Bridge 与 Floe iOS Bridge</summary>
@@ -111,7 +114,7 @@ https://raw.githubusercontent.com/JiangNanGenius/floe-agent/main/feather.json
 
 - **图纸与 3D** — 在 iOS/iPadOS 上编辑二维图纸与原生 3D 模型，通过作品助手继续修改，再展示或导出成果。 [二维图纸](docs/USER_GUIDE.zh-CN.md#14-工程图纸与图纸助手) · [3D 工作台](docs/USER_GUIDE.zh-CN.md#3d-模型统一工作台)
 - **画布与媒体** — 在画布中组织素材，通过专用编辑器处理图像、视频与音频项目。 [画布与媒体](docs/USER_GUIDE.zh-CN.md#15-画布图像音视频)
-- **语音与会议** — 口述草稿、进行语音对话，录制会议，通过所选服务转写并整理笔记。 [语音](docs/USER_GUIDE.zh-CN.md#16-语音输入与转录) · [会议流程](docs/WORKSPACES_GUIDE.zh-CN.md#2-会议录音转写与纪要--185)
+- **语音与会议** — 口述草稿、进行语音对话，录制会议，通过所选服务转写并整理笔记。 [语音](docs/USER_GUIDE.zh-CN.md#16-语音输入与转录) · [会议流程](docs/WORKSPACES_GUIDE.zh-CN.md#2-会议录音转写与纪要)
 - **技能与自动化** — 查找已审阅的技能，管理依赖与版本，连接已配置的 MCP 和自动化服务。 [网页版 Skill Hub](https://www.floe-agent.com/skills?utm_source=github&utm_medium=referral&utm_campaign=readme_zh) · [技能与 MCP](docs/USER_GUIDE.zh-CN.md#17-skillsmcp邮件与自动任务)
 
 [空间与专用工作台](docs/WORKSPACES_GUIDE.zh-CN.md)还提供图示、音乐、LaTeX、GIS、电子设计、加工与打印准备等流程，按所选构建开放。**各平台、各版本的功能范围不同。** Android 的手机控制、自身 ADB、项目 Linux 与外部编辑器协作有独立说明，CAD/3D 预览与 iOS 原生建模编辑器分别介绍。
@@ -122,10 +125,12 @@ https://raw.githubusercontent.com/JiangNanGenius/floe-agent/main/feather.json
 
 - **第一个成果** — [快速开始](docs/QUICKSTART.zh-CN.md) · [English quickstart](docs/QUICKSTART.md)
 - **iOS / iPadOS** — [官网指南目录](https://www.floe-agent.com/docs/ios/zh.html?utm_source=github&utm_medium=referral&utm_campaign=ios_docs_readme_zh) · [完整手册](docs/USER_GUIDE.zh-CN.md) · [工作台教程](docs/WORKSPACES_GUIDE.zh-CN.md)
+- **Windows 11 x64** — [公开预览版安装与文件任务](docs/WINDOWS_GUIDE.zh-CN.md)
+- **Linux** — [选择移动端运行环境或 Windows WSL](docs/LINUX_GUIDE.zh-CN.md)
 - **Android** — [官网指南目录](https://www.floe-agent.com/docs/android/zh.html?utm_source=github&utm_medium=referral&utm_campaign=android_guide_readme_zh) · [Android 手册](docs/ANDROID_GUIDE.zh-CN.md) · [Android 9/10 USB 激活](docs/ANDROID_GUIDE.zh-CN.md#32-android-910电脑-usb-初始化)
 - **共通操作** — [模型、任务与文件](docs/SHARED_GUIDE.zh-CN.md)
 - **两款 Bridge** — [Mac Bridge](docs/USER_GUIDE.zh-CN.md#mac-bridge-快速开始) · [iOS Bridge](FloeIOSBridge/INSTALL.zh-CN.md)
-- **版本与安装** — [版本中心](https://www.floe-agent.com/releases?utm_source=github&utm_medium=referral&utm_campaign=readme_zh) · [渠道状态](docs/CURRENT_STATUS.md) · [软件源与签名](docs/FEATHER_SOURCE.md)
+- **版本与安装** — [版本中心](https://www.floe-agent.com/releases?utm_source=github&utm_medium=referral&utm_campaign=readme_zh) · [渠道状态](docs/PUBLIC_DOWNLOADS.zh-CN.md) · [软件源与签名](docs/FEATHER_SOURCE.md)
 - **故障排查** — [常见问题](docs/USER_GUIDE.zh-CN.md#20-常见问题与排查顺序) · [支持说明](SUPPORT.md)
 - **参与开发** — [工程指南](FloeAgent/README.md) · [架构](docs/ARCHITECTURE_OVERVIEW.md) · [文档中心](docs/README.md)
 

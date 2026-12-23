@@ -1,9 +1,9 @@
-<!-- docs-updated: 2026-12-14 -->
+<!-- docs-updated: 2026-12-24 -->
 # Practical tutorials for iPhone and iPad
 
 [简体中文](IOS_RECIPES.zh-CN.md) · [Installation and models](QUICKSTART.md) · [Full manual](USER_GUIDE.md) · [Space and workbenches](WORKSPACES_GUIDE.md)
 
-These examples use [1.8.101](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.8.101). Versions vary by channel. Check the installed version in Settings if a control is missing.
+These examples use [GitHub 1.8.101](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.8.101). Versions vary by channel. Check the installed version in Settings if a control is missing.
 
 ## Turn a sentence into a file
 
@@ -32,7 +32,7 @@ On recent iPhone builds, use the top of Space to switch between Overview, Notes,
 1. On iPhone open Space → Toolbox and search for Navigation. In a regular chat with route planning, try “Walk from the station to the library, pass through the park and stop at the café.” Grant location access if using your current position.
 2. Check the city for each result. Compare alternatives and distinguish pass-through points from stops. Long routes show an overall estimate across segments. Open transit legs in Apple Maps.
 3. Save your route and reopen it from the original conversation. Review proposed changes to remaining stops before confirming them.
-4. Saved routes can sync with an authorized conversation to a paired device. Opt-in location tracks stay on this device, where you can view and delete them.
+4. With Device Sync (Beta), saved routes can travel with an authorized conversation to a paired device. Opt-in location tracks stay on this device, where you can view and delete them.
 
 ## Linux startup, packages and diagnostics
 

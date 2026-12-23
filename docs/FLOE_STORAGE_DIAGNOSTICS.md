@@ -1,7 +1,7 @@
-<!-- docs-updated: 2026-11-08 -->
+<!-- docs-updated: 2026-12-24 -->
 # Storage, cleanup and diagnostic reports
 
-[简体中文](FLOE_STORAGE_DIAGNOSTICS.zh-CN.md) · [Manual](USER_GUIDE.md) · [Current versions](CURRENT_STATUS.md)
+[简体中文](FLOE_STORAGE_DIAGNOSTICS.zh-CN.md) · [Manual](USER_GUIDE.md) · [Current versions](PUBLIC_DOWNLOADS.md)
 
 Inspect Floe's own data, reclaim space and provide useful fault reports. Available controls vary by installed build; see the [specialist workspace tutorials](WORKSPACES_GUIDE.md) for newer projects.
 

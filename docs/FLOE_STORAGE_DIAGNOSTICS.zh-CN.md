@@ -1,7 +1,7 @@
-<!-- docs-updated: 2026-11-08 -->
+<!-- docs-updated: 2026-12-24 -->
 # 存储统计、清理与诊断报告
 
-[English](FLOE_STORAGE_DIAGNOSTICS.md) · [使用手册](USER_GUIDE.zh-CN.md) · [当前版本](CURRENT_STATUS.md)
+[English](FLOE_STORAGE_DIAGNOSTICS.md) · [使用手册](USER_GUIDE.zh-CN.md) · [当前版本](PUBLIC_DOWNLOADS.zh-CN.md)
 
 本页说明怎样查看 Floe 自己的数据、腾出空间，以及提交有用的故障材料。界面与可用操作随安装版本变化，较新工作台见[专用教程](WORKSPACES_GUIDE.zh-CN.md)。
 
