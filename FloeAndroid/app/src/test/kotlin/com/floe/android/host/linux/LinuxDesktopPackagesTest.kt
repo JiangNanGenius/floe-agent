@@ -15,6 +15,11 @@ class LinuxDesktopPackagesTest {
             fun stub(name: String, body: String) {
                 tmp.resolve(name).apply { writeText("#!/bin/bash\n$body\n"); setExecutable(true) }
             }
+            stub("dpkg", when (mode) {
+                "interrupted" -> "echo unpacked"
+                "auditFailed" -> "exit 2"
+                else -> "exit 0"
+            })
             stub("dpkg-query", if (mode == "installed") "echo installed" else "exit 1")
             stub("apt-get", """
                 echo "call" >> calls
@@ -56,6 +61,17 @@ class LinuxDesktopPackagesTest {
         assertEquals(0 to listOf("index","download","network","switching","index","download","apply","done"),
             simulate("timeout"))
         assertEquals(0 to listOf("done"), simulate("installed"))
+    }
+
+    @Test fun interruptedSetupIsNotAutomaticallyReplayed() {
+        for (mode in listOf("interrupted", "auditFailed"))
+            assertEquals(1 to listOf("dependency"), simulate(mode))
+    }
+
+    @Test fun recoveryNoticeSurvivesCoalescedTerminalOutput() {
+        val output = "FLOE_APT:$nonce:switching:100\r\nFLOE_APT:$nonce:index:0\r\n"
+        assertEquals(LinuxDesktopPackages.Progress("index", 0, true), LinuxDesktopPackages.progress(output, nonce))
+        assertNull(LinuxDesktopPackages.progress(output, "a".repeat(32)))
     }
 
     @Test fun doNotReplayApplyOrTouchCustomRepositories() {

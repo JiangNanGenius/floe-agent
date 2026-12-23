@@ -74,6 +74,14 @@ internal fun LinuxDesktopSheet(host: RuntimeHost, taskID: String, workspaceID: S
             Column(Modifier.fillMaxSize().background(Floe.colors.readingSurface).safeDrawingPadding()) {
                 val owned = state.workspaceID.equals(workspaceID, true)
                 val viewer = state.vnc?.takeIf { owned }
+                val problem = when (state.failure) {
+                    "runtime_lost" -> R.string.desktop_runtime_lost
+                    "software_unavailable" -> R.string.desktop_application_missing
+                    else -> R.string.linux_desktop_operation_failed
+                }
+                LaunchedEffect(owned, state.failure) {
+                    if (owned && state.failure == "software_unavailable") softwareVisible = true
+                }
                 if (viewer != null && !softwareVisible) {
                     // The shared viewer bar is the only chrome: it closes
                     // (hides) the viewer, never stops the session; Stop stays
@@ -101,7 +109,7 @@ internal fun LinuxDesktopSheet(host: RuntimeHost, taskID: String, workspaceID: S
                                     }
                                 } else if (filesFailed || state.failure != null) {
                                     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-                                        FloeText(stringResource(R.string.linux_desktop_operation_failed),
+                                        FloeText(stringResource(if (filesFailed) R.string.linux_desktop_operation_failed else problem),
                                             style = Floe.typography.metadata, color = Floe.colors.destructive)
                                     }
                                 }
@@ -223,7 +231,7 @@ internal fun LinuxDesktopSheet(host: RuntimeHost, taskID: String, workspaceID: S
                                 FloeText(stringResource(R.string.linux_software_busy), color = Floe.colors.secondaryLabel)
                             }
                             if (owned && state.failure != null && state.packages == null) {
-                                FloeText(stringResource(R.string.linux_desktop_operation_failed), color = Floe.colors.secondaryLabel)
+                                FloeText(stringResource(problem), color = Floe.colors.secondaryLabel)
                             }
                             // Compact choice presentation: one wrapping chip
                             // flow replaces the five full-width pill rows. All
@@ -254,7 +262,7 @@ internal fun LinuxDesktopSheet(host: RuntimeHost, taskID: String, workspaceID: S
                             // five apps remain installable; same gate and
                             // service.application(app, true) callback).
                             if (owned && state.phase == "running") {
-                                FloeCapsuleAction(stringResource(R.string.linux_desktop_install_software),
+                                FloeCapsuleAction(stringResource(R.string.desktop_install_for_project, selectedApp),
                                     onClick = { service.application(selectedApp, true) },
                                     enabled = state.softwareOperation == null)
                             }

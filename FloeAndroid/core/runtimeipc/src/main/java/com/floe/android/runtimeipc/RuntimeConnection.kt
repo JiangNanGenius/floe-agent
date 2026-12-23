@@ -22,6 +22,9 @@ class RuntimeConnection(
     context: Context,
     private val foregroundPermit: IBinder? = null,
     private val workspaceGrant: IBinder? = null,
+    // Only for a bounded, user-started interactive workload. Ordinary
+    // readiness and idle connections keep the default binding priority.
+    private val interactive: Boolean = false,
 ) : Closeable {
     private val context = context.applicationContext
     val packages = RuntimePackages.forCore(context.packageName)
@@ -145,7 +148,7 @@ class RuntimeConnection(
                             Intent().setComponent(
                                 ComponentName(packages.runtime, RuntimePackages.SERVICE)),
                             connection,
-                            Context.BIND_AUTO_CREATE,
+                            Context.BIND_AUTO_CREATE or (if (interactive) Context.BIND_IMPORTANT else 0),
                         )
                         if (!accepted) {
                             lifetime.bindRefused()

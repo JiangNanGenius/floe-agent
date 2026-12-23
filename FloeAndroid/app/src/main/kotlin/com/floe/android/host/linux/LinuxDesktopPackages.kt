@@ -60,6 +60,10 @@ floe_packages() (
     phase index update || return ${'$'}?
     phase download --download-only -y --no-install-recommends install "${'$'}@"
   }
+  if command -v dpkg >/dev/null; then
+    audit=${'$'}(dpkg --audit 2>&1) || { say dependency 1; exit 1; }
+    test -z "${'$'}audit" || { say dependency 1; exit 1; }
+  fi
   if command -v dpkg-query >/dev/null; then
     missing=0
     for pkg in "${'$'}@"; do
@@ -86,11 +90,13 @@ floe_packages() (
 export -f floe_packages
 """.trim()
 
-    data class Progress(val stage: String, val value: Int)
+    data class Progress(val stage: String, val value: Int, val switched: Boolean = false)
     fun progress(output: CharSequence, nonce: String): Progress? {
         if (!nonce.matches(Regex("[a-f0-9]{32}"))) return null
         val match = Regex("(?m)^FLOE_APT:$nonce:(index|download|apply|switching|network|locked|verify|space|missing|dependency|failed|source|done):([0-9]{1,7})\\r?\\n")
             .findAll(output).lastOrNull() ?: return null
-        return Progress(match.groupValues[1], match.groupValues[2].toInt())
+        // The switch and the next stage can arrive in a single PTY read.
+        return Progress(match.groupValues[1], match.groupValues[2].toInt(),
+            output.contains("FLOE_APT:$nonce:switching:"))
     }
 }

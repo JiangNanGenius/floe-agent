@@ -2,6 +2,7 @@
 package com.floe.android.host.linux
 
 import android.graphics.Bitmap
+import com.floe.android.runtimeipc.RuntimeConnection
 import android.os.SystemClock
 import com.floe.android.feature.remote.RemoteVncUi
 import com.floe.android.host.G04WorkspaceBridgeClient
@@ -41,6 +42,38 @@ internal class LinuxDesktopHost(private val host: RuntimeHost) {
     private val vncClient = C05VNCClient()
     private val profiles = C05RemoteClient()
     private var task: Job? = null
+    @Volatile private var runtime: RuntimeConnection? = null
+
+    // A replacement Binder can be ready before the first terminal poll. Do
+    // not let it complete a handshake or a package action for the former PTY.
+    private suspend fun watchRuntime() {
+        val startup = currentCoroutineContext().job
+        val owned = RuntimeConnection(host.appContext, interactive = true)
+        runtime = owned
+        owned.onPeerLost = {
+            if (runtime === owned) {
+                // The startup owns serial until the handshake finishes. Wake
+                // it now, rather than waiting for its 20-minute install timer.
+                startup.cancel(DesktopRuntimeLost())
+                scope.launch(Dispatchers.IO) {
+                    serial.withLock {
+                        if (runtime === owned && !stopped) finishLostRuntime()
+                    }
+                }
+            }
+        }
+        owned.connect().get(10, java.util.concurrent.TimeUnit.SECONDS)
+        currentCoroutineContext().ensureActive()
+    }
+
+    private class DesktopRuntimeLost : CancellationException("desktop_runtime_lost")
+
+    private suspend fun finishLostRuntime() {
+        stopped = true
+        if (cleanup()) mutable.value = state.value.copy(phase = "failed", vnc = null,
+            failure = "runtime_lost", failureStage = "guest_components", failureCode = "runtime_lost",
+            packages = null, recoveredDownload = false, softwareOperation = null, lastStartedApplication = null)
+    }
     private var frames: Job? = null
     private var inputJob: Job? = null
     private var input: C05VNCInputLane? = null
@@ -94,6 +127,8 @@ internal class LinuxDesktopHost(private val host: RuntimeHost) {
                 val binding = G04WorkspaceBridgeClient.bindExisting(host, taskID) { live() }
                 check(binding.workspaceID.equals(workspaceID, ignoreCase = true))
                 val terminal = checkNotNull(host.workspaceTerminal)
+                stage = "runtime_connection"
+                watchRuntime()
                 stage = "terminal"
                 var refusal: TerminalActionReply? = null
                 val tab = terminal.openTab(taskID, workspaceID, 120, 36,
@@ -133,13 +168,14 @@ internal class LinuxDesktopHost(private val host: RuntimeHost) {
                     val received = StringBuilder()
                     outputClose = terminal.addOutputListener(token) { bytes ->
                         synchronized(received) {
+                            if (!live() || terminalID != token) return@synchronized
                             received.append(String(bytes, Charsets.UTF_8))
                             if (received.length > 65_536) received.delete(0, received.length - 32_768)
                             val packageToken = if (!ready.isCompleted) nonce else softwareNonce
                             if (packageToken != null && live() && terminalID == token) {
                                 LinuxDesktopPackages.progress(received, packageToken)?.let { progress ->
                                     mutable.value = state.value.copy(packages = progress,
-                                        recoveredDownload = state.value.recoveredDownload || progress.stage == "switching")
+                                        recoveredDownload = state.value.recoveredDownload || progress.switched)
                                 }
                             }
                             if (!ready.isCompleted) LinuxDesktopStartupProtocol.failure(received, nonce)?.let { failure ->
@@ -242,7 +278,12 @@ internal class LinuxDesktopHost(private val host: RuntimeHost) {
                 if (!cleanup()) return@withLock
                 mutable.value = state.value.copy(phase = "failed", vnc = null, failure = "desktop_start_failed",
                     failureStage = stage, failureCode = "timeout")
-            } catch (cancelled: CancellationException) { if (!stopped) cleanup(); throw cancelled }
+            } catch (cancelled: CancellationException) {
+                if (!stopped) {
+                    if (cancelled is DesktopRuntimeLost) finishLostRuntime() else cleanup()
+                }
+                throw cancelled
+            }
             catch (failure: Exception) {
                 // Codes and the fixed stage are safe diagnostics; exception messages,
                 // guest output, paths and credentials must never enter Android logs.
@@ -329,8 +370,11 @@ internal class LinuxDesktopHost(private val host: RuntimeHost) {
                 reportOperationFailure("application", timeout)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) {
-                if (epoch == admittedEpoch && terminalID == token)
-                    mutable.value = state.value.copy(softwareOperation = null, failure = "software_operation_failed")
+                if (live() && epoch == admittedEpoch && terminalID == token) {
+                    val missing = failure is CommandFailure && failure.code == "application_missing"
+                    mutable.value = state.value.copy(softwareOperation = null,
+                        failure = if (missing) "software_unavailable" else "software_operation_failed")
+                }
                 reportOperationFailure("application", failure)
             } finally { fileOpens.remove(operationID) }
         }
@@ -618,6 +662,10 @@ internal class LinuxDesktopHost(private val host: RuntimeHost) {
     }
 
     private suspend fun cleanup(): Boolean = withContext(NonCancellable + Dispatchers.IO) {
+        val previous = runtime
+        runtime = null
+        previous?.onPeerLost = null
+        previous?.close()
         val opening = fileOpens.values.toList()
         fileOpens.clear()
         opening.forEach { it.cancel() }; opening.forEach { it.join() }
