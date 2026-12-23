@@ -38,7 +38,8 @@ internal sealed partial class Store
     internal bool Authorized(ProjectGrant g) =>
         g.Current() && Grants(g.Peer).Any(current => current == g);
 
-    internal void StartRun(Conversation t, Message prompt, ProjectGrant? source, string? creation = null, string? webOperation = null, ComposerDraft? consumedDraft = null, PlanReview? plan = null, GoalTurn? goal = null, WebProject? webProject = null)
+    internal void StartRun(Conversation t, Message prompt, ProjectGrant? source, string? creation = null, string? webOperation = null, ComposerDraft? consumedDraft = null, PlanReview? plan = null, GoalTurn? goal = null, WebProject? webProject = null,
+        bool localEditor = false)
     {
         Exec("BEGIN IMMEDIATE");
         try
@@ -77,6 +78,10 @@ internal sealed partial class Store
                     webOperation, webProject?.Id ?? "", t.Root, webProject?.Stamp ?? 0, webProject?.Files == true ? 1 : 0);
             }
             if (source != null) RecordOrigin(t, source, creation);
+            Exec("DELETE FROM local_prompt_sources WHERE owner=@p0", t.Id);
+            if (localEditor && source == null && creation == null && webOperation == null && webProject == null &&
+                consumedDraft != null && plan == null && goal == null)
+                BindPromptSource(t, prompt);
             if (consumedDraft != null)
             {
                 if (source != null || webOperation != null ||

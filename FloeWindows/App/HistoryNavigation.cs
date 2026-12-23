@@ -112,6 +112,7 @@ internal sealed partial class Workbench
     {
         // Avalonia may deliver queued TextChanged after the store is closed.
         if (Exiting) return;
+        RefreshFailedPrompt();
         renderedSidebarFilter = search.Text?.Trim() ?? "";
         renderedTaskFilter = inCenter ? centerQuery.Text?.Trim() ?? "" : "";
         projects.Children.Clear();

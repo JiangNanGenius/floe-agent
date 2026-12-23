@@ -324,6 +324,7 @@ internal sealed partial class Workbench
             mine && db.GoalFor(active)?.State != "working"))
             send.IsEnabled = false;
         send.Background = send.IsEnabled ? Blue : Brush.Parse("#677285");
+        if (failedPrompt.Child is Button edit) edit.IsEnabled = CanEditFailedInput();
         retry.IsVisible = active == null && selected != null && !hasPlanReceipt && selected.Mode != "goal" && mode != "goal" &&
             (!origins.TryGetValue(selected.Id, out var origin) || origin.Run != selected.Run) && selected.Outcome != "interrupted";
         RefreshQueue();

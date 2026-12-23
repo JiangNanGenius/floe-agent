@@ -77,6 +77,7 @@ internal sealed partial class Workbench
             {
                 db.ChooseFileReview(owner, root, value);
                 Update(value);
+                RefreshFailedPrompt();
                 FocusComposer();
             }
             catch (Microsoft.Data.Sqlite.SqliteException)

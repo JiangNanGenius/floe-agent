@@ -183,7 +183,8 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
             webOperation != null && (source != null || Web?.Enabled != true || history.Count != 1 ||
             thread.Root != (webProject?.Root ?? "") || thread.Mode != (webFiles ? "agent" : "chat")))
             throw new UnauthorizedAccessException();
-        Db.StartRun(current, prompt, source, creation, webOperation, consumedDraft, confirmedPlan, goal, webProject);
+        Db.StartRun(current, prompt, source, creation, webOperation, consumedDraft, confirmedPlan, goal, webProject,
+            localEditor: consumedDraft != null && (secret.Length == 0 || !prompt.Content.Contains(secret, StringComparison.Ordinal)));
         // Closing the listener detaches the browser. An explicit project revocation
         // instead cancels the run and fences outstanding desktop approvals.
         bool ReceiptMatches() => webOperation == null || Db.WebRunMatches(current.Id, current.Run!, webOperation, webProject);

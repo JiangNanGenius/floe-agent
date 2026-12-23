@@ -101,6 +101,7 @@ internal sealed partial class Store : IDisposable
         InitializeDeviceHistory();
         InitializeFollowUps();
         InitializeProgress();
+        PreparePromptSources();
     }
     private SqliteCommand Cmd(string sql, params object?[] args)
     {

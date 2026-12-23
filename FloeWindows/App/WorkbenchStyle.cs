@@ -368,6 +368,8 @@ internal sealed partial class Workbench
             Place(hint, ButtonOf(T("配置模型", "Set up model"), ModelSettings), 2).Background = GroupColor;
             bottom.Children.Add(Box(hint, PendingSurface, 10));
         }
+        failedPrompt = new Border { IsVisible = false, HorizontalAlignment = HorizontalAlignment.Left };
+        bottom.Children.Add(failedPrompt);
         bottom.Children.Add(compose);
         bottom.Children.Add(status);
     }

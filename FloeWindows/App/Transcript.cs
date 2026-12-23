@@ -54,6 +54,28 @@ internal sealed partial class Workbench
         catch (Exception ex) when (ex is System.Text.Json.JsonException or InvalidOperationException) { return null; }
     }
 
+    // Providers sometimes return a full proxy page (or its truncated prefix).
+    // Only project errors, keeping selection, copy and find on the same text.
+    private string TranscriptBody(Message message)
+    {
+        if (message.Role == "error")
+        {
+            var head = message.Content[..Math.Min(message.Content.Length, 4096)];
+            const RegexOptions options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking;
+            var page = Regex.Match(head,
+                @"\A[\s\uFEFF]*(?:(?:HTTP(?:/[\d.]+)?\s+(?:error\s+)?)?([45]\d\d)\b[^<\r\n]*\s*)?(?:<!doctype\s+html\b|<html(?:\s|>))", options);
+            if (page.Success && Regex.IsMatch(head, @"<html(?:\s|>)", options) &&
+                Regex.IsMatch(head, @"<(?:head|body|title|/html)(?:\s|>)", options))
+            {
+                var code = page.Groups[1].Value;
+                if (code.Length == 0)
+                    code = Regex.Match(head, @"<(?:title|h1|p)>\s*(?:error code:\s*|HTTP\s+)?([45]\d\d)\b", options).Groups[1].Value;
+                return T("模型服务请求失败", "Model request failed") + (code.Length == 0 ? "" : $" (HTTP {code})");
+            }
+        }
+        return TranscriptText(message.Content);
+    }
+
     private Control RenderMessage(Message m, bool local)
     {
         if (m.Role == "unreadable") return Text(T("消息无法读取", "Message unavailable"), 13);
@@ -71,7 +93,7 @@ internal sealed partial class Workbench
             tool.Foreground = Muted; tool.FontSize = 12; tool.LineHeight = 19;
             return FoldText(tool, 3);
         }
-        var content = TranscriptText(m.Content);
+        var content = TranscriptBody(m);
         var stack = new StackPanel { Spacing = 6 };
         SelectableTextBlock? userText = null;
         if (m.Role == "user")
@@ -95,7 +117,7 @@ internal sealed partial class Workbench
             stack.Children.Add(answer);
         }
         if (content.Length > 0)
-            stack.Children.Add(MessageActions(content, m.Role, m.Attachments, userText, local));
+            stack.Children.Add(MessageActions(content, m.Role, m.Role == "user" ? m.Attachments : null, userText, local));
         return stack;
     }
     SelectableTextBlock Plain(string value) => new()
@@ -294,7 +316,7 @@ internal sealed partial class Workbench
         if (message.Role == "unreadable") return [];
         if (message.Role == "checklist") return ChecklistText(message) is { } plan ? [.. plan.Steps] : [];
         if (message.Role == "activity") return [ActivityText(message)];
-        var value = TranscriptText(message.Content);
+        var value = TranscriptBody(message);
         if (message.Role is "user" or "error") return [value];
         List<string> lines = [];
         RenderAnswer(null, value, lines);
