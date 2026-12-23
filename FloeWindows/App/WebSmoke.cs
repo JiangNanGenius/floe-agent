@@ -21,6 +21,7 @@ internal sealed partial class Workbench
         {
             if (!ok) throw new InvalidDataException(scenario);
             results.Add("PASS " + scenario);
+            File.AppendAllText(Path.Combine(db.DirectoryPath, "web-checks.log"), "PASS " + scenario + "\n");
         }
         async Task Wait(Func<bool> test)
         {
@@ -31,7 +32,7 @@ internal sealed partial class Workbench
         async Task Toggle(bool enable)
         {
             Button Named(string name) => this.GetLogicalDescendants().OfType<Button>()
-                .Single(b => AutomationProperties.GetName(b) == name);
+                .Single(b => b.IsEffectivelyVisible && AutomationProperties.GetName(b) == name);
             static void Click(Button b) => b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             var lang = T("-zh", "-en");
             if (enable)
@@ -210,6 +211,164 @@ internal sealed partial class Workbench
         await Request(stopRoute, 200, stop);
         await app.OwnedRun!.WaitAsync(TimeSpan.FromSeconds(12));
         Check((string?)(await Request(stopRoute, 200, stop))["status"] == "cancelled", "stop and same-operation retry");
+        // The harness owns this temporary directory. No user's project is opened.
+        var lab = Path.Combine(Path.GetTempPath(), "FloeWeb-" + Store.Uuid());
+        string Root(string parent) => Directory.CreateDirectory(Path.Combine(lab, parent, "Studio")).FullName;
+        var first = Root("Alpha");
+        var other = Root("Beta");
+        var desk = db.New("Desktop-only", first, "agent");
+        db.Append(desk.Id, new("assistant", "Desktop-only history"));
+        db.RememberLocalRoot(first);
+        db.RememberLocalRoot(other);
+        File.WriteAllText(Path.Combine(first, "note.txt"), "Only Alpha");
+        File.WriteAllText(Path.Combine(other, "note.txt"), "Only Beta");
+        File.WriteAllText(Path.Combine(first, ".env"), "Hidden fixture");
+        const string projectLabel = "Alpha/Studio";
+        async Task SettingsAccess(string? control, string? shot = null)
+        {
+            var gear = this.GetLogicalDescendants().OfType<Button>().Single(b =>
+                b.IsEffectivelyVisible && AutomationProperties.GetName(b) == T("设置", "Settings"));
+            await PressDesktopButton(gear);
+            await Wait(() => OwnedWindows.Count == 1);
+            var dialog = OwnedWindows.Single();
+            try
+            {
+                if (!prefs.Chinese) dialog.Width = dialog.MinWidth;
+                await Task.Delay(320);
+                Button Find(string name) => dialog.GetLogicalDescendants().OfType<Button>().Single(b =>
+                    b.IsEffectivelyVisible && AutomationProperties.GetName(b) == name);
+                var allow = (CheckBox)Find(projectLabel);
+                Check(Find("Beta/Studio") is CheckBox { IsChecked: false }, "sibling project stays private");
+                if (control != null)
+                {
+                    await PressDesktopButton(Find(control));
+                    await Task.Delay(220);
+                }
+                if (shot != null)
+                {
+                    Find(projectLabel).BringIntoView();
+                    await Task.Delay(280);
+                    capture(shot, dialog);
+                }
+                if (control == null) Check(allow.IsChecked == false, "new activation defaults to no grants");
+            }
+            finally { dialog.Close(); }
+            await Wait(() => OwnedWindows.Count == 0);
+        }
+        async Task<string> Project()
+        {
+            var s = await Request("/api/state");
+            var data = s.ToJsonString();
+            var list = s["projects"]!.AsArray();
+            Check(list.Count == 2 && (string?)list[1]!["name"] == "Studio" &&
+                !data.Contains(desk.Id) && !data.Contains("Desktop-only") && !data.Contains("Beta/") && !data.Contains("Alpha/") &&
+                !data.Contains("FloeWeb-"), "only the selected relative display name, no desktop history or absolute paths");
+            return (string)list[1]!["id"]!;
+        }
+        JsonObject Job(string name, string id)
+        {
+            var j = Create(name);
+            j["projectID"] = id;
+            return j;
+        }
+        async Task<string> Start(JsonObject request)
+        {
+            var item = await Request("/api/tasks", 200, request.ToJsonString());
+            var route = "/api/tasks/" + (string)item["id"]!;
+            Check(item["projectID"]!.ToString() == request["projectID"]!.ToString() &&
+                db.Threads().Single(t => t.Id == item["id"]!.ToString()).Root == first, "project and run bound to new task");
+            return route;
+        }
+        async Task Finish(string route, string answer)
+        {
+            await app.OwnedRun!.WaitAsync(TimeSpan.FromSeconds(12));
+            var item = await Request(route);
+            Check((string?)item["status"] == "completed" && (string?)item["answer"] == answer, "project result " + answer);
+        }
+        async Task<Button> Approval(string route)
+        {
+            await Wait(() => app.Pending?.File != null);
+            OpenActive();
+            await Wait(() => review.IsEffectivelyVisible && taskContext.Text?.Contains("WebUI") == true);
+            await Task.Delay(220);
+            Check(app.Pending!.LocalOnly && (string?)(await Request(route))["status"] == "waiting", "desktop-only file review");
+            await Request(route + "/approve", 404, "{}");
+            return review.GetLogicalDescendants().OfType<Button>().Single(b => b.Content as string == "仅允许一次");
+        }
+        Check((await Request("/api/state"))["projects"]!.AsArray().Count == 1, "registration grants nothing");
+        await SettingsAccess(projectLabel, "project-no-files-zh");
+        string plain = await Project();
+        var firstJob = Job("no-files", plain);
+        var plainRoute = await Start(firstJob);
+        await Finish(plainRoute, "No file tools");
+        await Request("/api/tasks/" + desk.Id, 404);
+        var oldGrant = app.Web.Tasks.Access(first)!;
+        await SettingsAccess(projectLabel + " 文件", "project-files-zh");
+        var allowed = await Project();
+        Check(plain != allowed && oldGrant.Revoked && !app.Web.Tasks.Change(first, oldGrant.Stamp, oldGrant, false, false),
+            "file change rotates grant and stale settings cannot revoke its replacement");
+        await Request(plainRoute, 403);
+        await Request("/api/tasks", 403, firstJob.ToJsonString());
+        firstJob["projectID"] = allowed;
+        await Request("/api/tasks", 409, firstJob.ToJsonString());
+        var read = Job("read", allowed);
+        var readRoute = await Start(read);
+        await Finish(readRoute, "Only Alpha");
+        Check((string?)(await Request("/api/tasks", 200, read.ToJsonString()))["answer"] == "Only Alpha", "read replay returns original receipt");
+        await Finish(await Start(Job("hidden", allowed)), "Blocked");
+        var write = Job("write", allowed);
+        var writeRoute = await Start(write);
+        var approve = await Approval(writeRoute);
+        capture("web-approval-zh", this);
+        string output = Path.Combine(first, "written.txt");
+        Check(!File.Exists(output), "no preapproval file");
+        await PressDesktopButton(approve);
+        await Finish(writeRoute, "Saved");
+        await Request("/api/tasks", 200, write.ToJsonString());
+        Check(File.ReadAllText(output) == "Approved" && !File.Exists(Path.Combine(other, "written.txt")), "one approved file only");
+        var declineRoute = await Start(Job("decline", allowed));
+        await Approval(declineRoute);
+        await PressDesktopButton(review.GetLogicalDescendants().OfType<Button>().Single(b => b.Content as string == "拒绝"));
+        await Finish(declineRoute, "Blocked");
+        Check(!File.Exists(Path.Combine(first, "decline.txt")), "declined write not applied");
+        var editRoute = await Start(Job("edit", allowed));
+        var edit = await Approval(editRoute);
+        File.WriteAllText(output, "Changed locally");
+        await PressDesktopButton(edit);
+        await Finish(editRoute, "Blocked");
+        Check(File.ReadAllText(output) == "Changed locally", "desktop edits made during approval are retained");
+        var revokedRoute = await Start(Job("revoke", allowed));
+        var stale = await Approval(revokedRoute);
+        await SettingsAccess(projectLabel);
+        stale.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await app.OwnedRun!.WaitAsync(TimeSpan.FromSeconds(12));
+        await Request(revokedRoute, 403);
+        await Request(readRoute, 403);
+        await Request("/api/tasks", 403, write.ToJsonString());
+        state = await Request("/api/state");
+        Check(!state.ToJsonString().Contains(allowed) && !File.Exists(Path.Combine(first, "revoke.txt")),
+            "revoked project and tasks disappear and pending approval is inert");
+        await SettingsAccess(projectLabel);
+        await SettingsAccess(projectLabel + " 文件");
+        var replacement = await Project();
+        Check(replacement != allowed, "regrant cannot revive old project");
+        await Request(readRoute, 403);
+        var driftRoute = await Start(Job("drift", replacement));
+        var drift = await Approval(driftRoute);
+        Directory.Move(first, first + "-prior");
+        Directory.CreateDirectory(first);
+        await PressDesktopButton(drift);
+        await app.OwnedRun!.WaitAsync(TimeSpan.FromSeconds(12));
+        await Request(driftRoute, 403);
+        Check(!File.Exists(Path.Combine(first, "drift.txt")) && !File.Exists(Path.Combine(first + "-prior", "drift.txt")) &&
+            (await Request("/api/state"))["projects"]!.AsArray().Count == 1, "root changed during approval fences both folders");
+        Check(db.History(desk.Id).Single().Content == "Desktop-only history" && !prefs.Executor && !prefs.Bridge,
+            "desktop history and remote settings untouched");
+        await SettingsAccess(projectLabel);
+        await SettingsAccess("Beta/Studio", "shared-duplicates-zh");
+        var duplicates = (await Request("/api/state"))["projects"]!.AsArray();
+        Check(duplicates.Count == 3 && duplicates.Skip(1).Select(p => (string)p!["name"]!).Order()
+            .SequenceEqual(new[] { "1 · Studio", "2 · Studio" }), "shared duplicates numbered without parent names");
         var kept = await Request("/api/tasks", 200, Create("continue").ToJsonString());
         await Wait(() => app.Pending?.Question == true);
         string unused = app.Web.NewTicket();
@@ -228,6 +387,11 @@ internal sealed partial class Workbench
         state = await Request("/api/state");
         Check(state["tasks"]!.AsArray().Count == 0 && (string?)state["projects"]![0]!["id"] != projectID,
             "fresh activation rejects old credentials and hides earlier tasks");
+        Check(state["projects"]!.AsArray().Count == 1, "reopening starts with independent chat only");
+        await SettingsAccess(null, "registered-en");
+        await SettingsAccess(projectLabel);
+        await SettingsAccess(projectLabel + " files", "shared-en");
+        await Request(readRoute, 404);
         create["projectID"] = (string)state["projects"]![0]!["id"]!;
         await Request("/api/tasks", 409, create.ToJsonString());
         await Toggle(false);

@@ -16,9 +16,13 @@ Cross-network mode is opt-in. It prefers direct paths and can use third-party pu
 
 ## 开发中 · WebUI
 
-左下角齿轮 → 通用 → WebUI。开启后点「打开网页」，只连接本机浏览器。网页可开始、查看和停止本次开启后创建的独立对话，提问在桌面回答。网页不能读取项目文件、运行命令或审批。关闭会断开网页，已启动的任务继续运行。重新加载后从桌面再次打开。每次启动应用时默认关闭。
+左下角齿轮 → 通用 → WebUI → 打开网页。默认关闭，每次开启只提供独立对话。可在桌面勾选已登记的项目，另开「文件」后，网页任务能按相对路径读取项目文本，写入逐次在桌面确认。网页只能查看和停止本次开启后在授权范围内新建的网页任务。提问在桌面回答，网页不能审批或运行命令。同名共享项目用编号区分。
 
-Open the gear at the bottom left, choose General, enable WebUI and select **Open in Browser**. The local browser can start, view and stop independent chats created while WebUI is on. Answer questions on the desktop. The browser has no file, command or approval access. Turning WebUI off disconnects the browser and leaves tasks running. Reopen from the desktop after reloading the page. WebUI starts off each time the app launches.
+取消项目或更改文件许可会停止该范围的运行并移除网页访问。关闭 WebUI 会断开本机浏览器，已接单的任务留在桌面继续。刷新网页后可从桌面重新打开。
+
+Open the bottom-left gear → General → WebUI → Open in Browser. WebUI starts off. Each activation starts with independent chat only. Select registered projects on the desktop. Enable Files separately to let new tasks read project text by relative path. Confirm each write and answer questions on the desktop. The browser can view and stop only new WebUI tasks in the current scope. It cannot approve actions or run commands. Shared projects with matching names are numbered.
+
+Removing a project or changing Files stops its active web task and removes browser access to its previous tasks. Turning WebUI off disconnects the local browser and leaves accepted tasks running on the desktop. Reopen from the desktop after reloading.
 
 [本地验证记录](Qualification/WEBUI.zh-CN.md)
 

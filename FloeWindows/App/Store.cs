@@ -87,6 +87,8 @@ internal sealed partial class Store : IDisposable
         CREATE TABLE IF NOT EXISTS attachment_summaries(
             seq INTEGER PRIMARY KEY REFERENCES messages(seq) ON DELETE CASCADE, summary TEXT NOT NULL) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS web_runs(owner TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,run TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS web_bindings(owner TEXT PRIMARY KEY REFERENCES web_runs(owner) ON DELETE CASCADE,
+          run TEXT NOT NULL,operation TEXT UNIQUE NOT NULL,project TEXT NOT NULL,root TEXT NOT NULL,stamp INTEGER NOT NULL,files INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS transcript ON messages(owner,seq);
         CREATE TABLE IF NOT EXISTS operations(peer TEXT,op TEXT,PRIMARY KEY(peer,op));
         UPDATE threads SET outcome='interrupted' WHERE outcome='running';

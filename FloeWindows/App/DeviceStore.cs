@@ -38,13 +38,20 @@ internal sealed partial class Store
     internal bool Authorized(ProjectGrant g) =>
         g.Current() && Grants(g.Peer).Any(current => current == g);
 
-    internal void StartRun(Conversation t, Message prompt, ProjectGrant? source, string? creation = null, string? webOperation = null, ComposerDraft? consumedDraft = null, PlanReview? plan = null, GoalTurn? goal = null)
+    internal void StartRun(Conversation t, Message prompt, ProjectGrant? source, string? creation = null, string? webOperation = null, ComposerDraft? consumedDraft = null, PlanReview? plan = null, GoalTurn? goal = null, WebProject? webProject = null)
     {
         Exec("BEGIN IMMEDIATE");
         try
         {
             if (goal != null && (source != null || creation != null || webOperation != null || plan != null))
                 throw new InvalidOperationException();
+            if (webProject != null && webOperation == null) throw new UnauthorizedAccessException();
+            if (webOperation != null)
+            {
+                if (source != null || creation != null || webProject != null && (!IsNewReviewOwner(t) ||
+                    !webProject.Current(this) || webProject.Root != t.Root ||
+                    t.Mode != (webProject.Files ? "agent" : "chat"))) throw new UnauthorizedAccessException();
+            }
             AdmitGoal(t, goal);
             if (plan != null)
             {
@@ -66,6 +73,8 @@ internal sealed partial class Store
             {
                 if (!Admit("local-web", webOperation)) throw new WebError(409, "Operation conflict");
                 Exec("INSERT INTO web_runs VALUES(@p0,@p1)", t.Id, t.Run);
+                Exec("INSERT INTO web_bindings VALUES(@p0,@p1,@p2,@p3,@p4,@p5,@p6)", t.Id, t.Run,
+                    webOperation, webProject?.Id ?? "", t.Root, webProject?.Stamp ?? 0, webProject?.Files == true ? 1 : 0);
             }
             if (source != null) RecordOrigin(t, source, creation);
             if (consumedDraft != null)

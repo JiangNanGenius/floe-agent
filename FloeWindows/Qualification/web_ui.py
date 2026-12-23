@@ -16,15 +16,45 @@ class LocalModel(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         assert self.path == "/v1/chat/completions" and body["model"] == "fixture"
-        assert {item["function"]["name"] for item in body["tools"]} == {"user.ask"}
+        tools = {t["function"]["name"].replace("_", "."): t["function"]["name"] for t in body["tools"]}
+        users = [m["content"] for m in body["messages"] if m["role"] == "user"]
+        prompt = users[0][0]["text"] if isinstance(users[0], list) else users[0]
+        prompt = prompt.splitlines()[0]
+        assert len(users) == 1 and "Desktop-only" not in str(body) and "Hidden fixture" not in str(body)
+        access = prompt in {"read", "hidden", "write", "decline", "edit", "revoke", "drift"}
+        files = {"workspace.readFile", "workspace.createFile", "workspace.writeFile", "workspace.applyPatch"}
+        assert set(tools) == (files | {"user.ask"} if access else {"user.ask"}), (list(tools),access,len(prompt))
         results = [item["content"] for item in body["messages"] if item["role"] == "tool"]
-        if not results:
+        if prompt == "no-files":
+            delta, finish = {"content": "No file tools"}, "stop"
+        elif not results:
+            if prompt in {"read", "hidden"}:
+                name, args = "workspace.readFile", {"path": ".env" if prompt == "hidden" else "note.txt"}
+            elif prompt == "edit":
+                name, args = "workspace.writeFile", {"path": "written.txt", "content": "Replace"}
+            elif access:
+                name = "workspace.createFile"
+                args = {"path": "written.txt" if prompt == "write" else prompt + ".txt", "content": "Approved"}
+            else:
+                name, args = "user.ask", {"question": "Which format?"}
             delta = {"tool_calls": [{"index": 0, "id": "offline", "type": "function", "function": {
-                "name": "user.ask", "arguments": json.dumps({"question": "Which format?"})}}]}
+                "name": tools[name], "arguments": json.dumps(args)}}]}
             finish = "tool_calls"
         else:
-            assert len(results) == 1 and "Report" in results[0]
-            delta, finish = {"content": "Web fixture complete"}, "stop"
+            assert len(results) == 1
+            if prompt == "read":
+                assert "Only Alpha" in results[0] and "Only Beta" not in results[0]
+                answer = "Only Alpha"
+            elif prompt == "write":
+                assert "written.txt" in results[0]
+                answer = "Saved"
+            elif prompt in {"hidden", "decline", "edit"}:
+                assert "操作未执行" in results[0] or "Operation unavailable" in results[0]
+                answer = "Blocked"
+            else:
+                assert "Report" in results[0]
+                answer = "Web fixture complete"
+            delta, finish = {"content": answer}, "stop"
         self.server.turns += 1
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -54,11 +84,13 @@ def main():
             server.shutdown()
         root = Path(folder) / ("FloeSmoke-" + str(proc.pid))
         if (root / "failure.log").exists():
+            if (root / "web-checks.log").exists():
+                print((root / "web-checks.log").read_text(), end="")
             raise SystemExit((root / "failure.log").read_text())
-        if code or server.turns != 5:
+        if code or server.turns != 18:
             raise SystemExit(f"WebUI smoke failed, exit {code}, model requests {server.turns}")
         print((root / "web-passed").read_text(), end="")
-        print("PASS five local model turns and only the question tool")
+        print("PASS 18 local model requests and per-grant tools")
 
 
 if __name__ == "__main__":

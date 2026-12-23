@@ -177,9 +177,12 @@ internal sealed partial class Workbench
         var origin = origins.GetValueOrDefault(selected.Id);
         if (origin == null && selected.Outcome != "interrupted")
         {
-            if (selected.Root == "" && selected.Run != null && db.WebConversation(selected.Id, selected.Run) != null)
+            if (selected.Run != null && db.WebConversation(selected.Id, selected.Run) != null)
             {
-                taskContext.Text = "WebUI   ·   " + StateOf(selected) + "   ·   " + T("独立对话，无文件访问", "Independent chat, no file access");
+                var scope = selected.Root == "" ? T("独立对话，无文件访问", "Independent chat, no file access")
+                    : WorkspaceLabel(selected.Root) + "   ·   " + (selected.Mode == "agent"
+                        ? T("文件写入需确认", "Writes require approval") : T("无文件访问", "No file access"));
+                taskContext.Text = "WebUI   ·   " + StateOf(selected) + "   ·   " + scope;
                 taskContext.IsVisible = true;
             }
             return;

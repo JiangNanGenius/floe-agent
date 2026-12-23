@@ -82,7 +82,8 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
     {
         token.ThrowIfCancellationRequested();
         if (Pending != null) throw new InvalidOperationException("A request is pending.");
-        Pending = new(Guid.NewGuid().ToString(), title, text, question, Store.Now, file, card, localOnly || Active?.Mode == "goal");
+        Pending = new(Guid.NewGuid().ToString(), title, text, question, Store.Now, file, card, localOnly || Active?.Mode == "goal" ||
+            Active is { Run: { } run } active && Db.WebConversation(active.Id, run) != null);
         Changed?.Invoke();
         try { return await Pending.Answer.Task.WaitAsync(token); }
         finally { Pending = null; Changed?.Invoke(); }
@@ -155,7 +156,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
     }
 
     public async Task Run(Conversation thread, Message prompt, string? reservedRun = null, ProjectGrant? source = null, string? creation = null, string? webOperation = null, ComposerDraft? consumedDraft = null,
-        bool localPlan = false, PlanReview? confirmedPlan = null, GoalTurn? goal = null)
+        bool localPlan = false, PlanReview? confirmedPlan = null, GoalTurn? goal = null, WebProject? webProject = null)
     {
         if (Active != null) throw new InvalidOperationException(T("已有任务在运行。", "A task is running."));
         var model = Settings.Current() ?? throw new InvalidOperationException(T("请先添加模型。", "Add a model first."));
@@ -177,9 +178,21 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
         var current = thread with { Updated = started, Run = reservedRun ?? Guid.NewGuid().ToString(), Outcome = "running" };
         if(source!=null && (!Settings.Executor || !Db.Authorized(source) || source.Root!=thread.Root))
             throw new UnauthorizedAccessException();
-        if (webOperation != null && (source != null || thread.Root != "" || thread.Mode != "chat"))
+        bool webFiles = webProject?.Files == true;
+        if (webProject != null && (webOperation == null || Web?.Tasks.Owns(webProject) != true) ||
+            webOperation != null && (source != null || Web?.Enabled != true || history.Count != 1 ||
+            thread.Root != (webProject?.Root ?? "") || thread.Mode != (webFiles ? "agent" : "chat")))
             throw new UnauthorizedAccessException();
-        Db.StartRun(current, prompt, source, creation, webOperation, consumedDraft, confirmedPlan, goal);
+        Db.StartRun(current, prompt, source, creation, webOperation, consumedDraft, confirmedPlan, goal, webProject);
+        // Closing the listener detaches the browser. An explicit project revocation
+        // instead cancels the run and fences outstanding desktop approvals.
+        bool ReceiptMatches() => webOperation == null || Db.WebRunMatches(current.Id, current.Run!, webOperation, webProject);
+        void CheckWebRun()
+        {
+            if (webProject?.Current(Db) == false || !ReceiptMatches()) throw new UnauthorizedAccessException();
+        }
+        static bool WebFile(string tool) => tool is "workspace.readFile" or "workspace.createFile" or
+            "workspace.writeFile" or "workspace.applyPatch";
         bool verifying = goal?.Verify == true;
         var executionMode = goal == null ? thread.Mode : verifying ? "chat" : "agent";
         Active = current; Answer = "";
@@ -188,7 +201,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
         string outcome = "failed";
         try
         {
-            bool askFiles = source == null && webOperation == null && executionMode == "agent" &&
+            bool askFiles = webFiles || source == null && webOperation == null && executionMode == "agent" &&
                 Db.FileReviewChoice(current.Id, current.Root) == true;
             long projectStamp = askFiles ? ProjectGrant.RootStamp(current.Root) : 0;
             var searchUrl = Settings.SearchEndpoint;
@@ -196,18 +209,19 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
             if (model.Tools && !verifying)
             {
                 tools.Add(QuestionSchema.DeepClone());
-                if (executionMode != "chat") foreach (var item in PlanningTools)
+                if (webOperation == null && executionMode != "chat") foreach (var item in PlanningTools)
                     if (executionMode == "plan" || (string?)item!["name"] != "plan.submit") tools.Add(item!.DeepClone());
             }
             var state = Path.Combine(Db.DirectoryPath, "Tasks", thread.Id);
             Directory.CreateDirectory(state);
-            if (model.Tools && webOperation == null)
+            if (model.Tools && (webOperation == null || webFiles))
             {
                 host = new ToolHost(thread.Root, state, Approve, Activity);
                 foreach (var item in host.Describe(executionMode))
                 {
                     var descriptor = item!.DeepClone().AsObject();
                     var capability = (string)descriptor["name"]!;
+                    if (webFiles && !WebFile(capability)) continue;
                     if (verifying && capability is not ("workspace.readFile" or "workspace.listDirectory")) continue;
                     if(source!=null && !RemoteTool(source,capability)) continue;
                     if (thread.Root.Length == 0 && capability is not ("web.search" or "web.fetch")) continue;
@@ -222,7 +236,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                 }
             }
             var extra = new HashSet<string>();
-            if (source==null && model.Tools && executionMode == "agent")
+            if (webOperation == null && source==null && model.Tools && executionMode == "agent")
             {
                 extensions = new ExtensionService(Path.Combine(Db.DirectoryPath, "Extensions"), Approve);
                 await extensions.ConfigureAsync(Settings.Extensions, token);
@@ -268,7 +282,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                     tools,
                     db = Path.Combine(state, "engine.sqlite"),
                     conversationId = thread.Id
-                }, token);
+                }, token, CheckWebRun);
                 var calls = new HashSet<string>();
                 for (; ; )
                 {
@@ -278,6 +292,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                     if ((int?)e["v"] != 1 || !string.Equals((string?)e["id"], current.Run, StringComparison.OrdinalIgnoreCase))
                         throw new InvalidDataException("Unexpected response");
                     var text = (string?)e["text"] ?? "";
+                    if (webOperation != null) CheckWebRun();
                     switch ((string?)e["event"])
                     {
                         case "delta":
@@ -296,6 +311,13 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                             {
                                 if (goal != null && Store.PlanStamp(thread.Root) != goal.Stamp) throw new UnauthorizedAccessException();
                                 if (!allowed.Contains(name)) throw new UnauthorizedAccessException(name);
+                                string? version = null;
+                                if (webOperation != null && name != "user.ask")
+                                {
+                                    if (!webFiles || !WebFile(name)) throw new UnauthorizedAccessException();
+                                    version = await WebTarget(current.Root, name, args, token);
+                                    CheckWebRun();
+                                }
                                 if(source!=null)
                                 {
                                     CheckRemoteTool(source,name,args);
@@ -319,6 +341,18 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                                     stepState = "declined";
                                     throw new UnauthorizedAccessException();
                                 }
+                                if (webOperation != null)
+                                {
+                                    if (version != null)
+                                    {
+                                        if (version != await WebTarget(current.Root, name, args, token))
+                                            throw new UnauthorizedAccessException();
+                                        if (name != "workspace.createFile" && args["expectedSHA256"] == null)
+                                            args["expectedSHA256"] = version;
+                                    }
+                                    token.ThrowIfCancellationRequested();
+                                    CheckWebRun();
+                                }
                                 if (name == "web.search") args["endpoint"] = searchUrl;
                                 result = name is "delegate" or "delegate.wait"
                                     ? await RunDelegation(current, model, secret, source, webOperation, name, call, args, token)
@@ -331,7 +365,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                             catch (Exception ex) when (ex is not OperationCanceledException)
                             {
                                 error = true;
-                                result = ex.Message;
+                                result = webOperation == null ? ex.Message : T("操作未执行。", "Operation unavailable.");
                                 if (stepState != "declined") stepState = ex is UnauthorizedAccessException ? "blocked" : "failed";
                             }
                             Db.EndStep(current, step, stepState);
@@ -340,7 +374,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                                 ? ToolLabel(name) + " · " + StepState(stepState, false)
                                 : name + (error ? " · " + result : "");
                             Db.Append(thread.Id, new("activity", activity));
-                            await Send(new { v = 1, op = "result", id = current.Run, callId = call, text = result, error }, token);
+                            await Send(new { v = 1, op = "result", id = current.Run, callId = call, text = result, error }, token, CheckWebRun);
                             break;
                         case "done": outcome = "completed"; return;
                         case "error": throw new InvalidOperationException(text);
@@ -378,7 +412,8 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
             {
                 if (goal != null && token.IsCancellationRequested) outcome = "cancelled";
                 var finished = current with { Updated = Store.Now, Outcome = outcome };
-                if (goal != null) Db.FinishGoal(finished, Answer);
+                if (!ReceiptMatches()) outcome = "failed";
+                else if (goal != null) Db.FinishGoal(finished, Answer);
                 else
                 {
                     if (Answer.Length > 0) Db.Append(thread.Id, new("assistant", Answer));

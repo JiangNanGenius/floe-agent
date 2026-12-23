@@ -24,7 +24,7 @@ internal sealed class LocalWeb(Runtime runtime) : IAsyncDisposable
     private WebApplication? server;
     private string? ticket, token;
     private DateTimeOffset ticketExpiry, tokenExpiry;
-    private readonly WebTasks tasks = new(runtime);
+    internal WebTasks Tasks { get; } = new(runtime);
     internal string Origin { get; private set; } = "";
     internal bool Enabled => server != null && Origin.Length != 0;
 
@@ -139,7 +139,7 @@ internal sealed class LocalWeb(Runtime runtime) : IAsyncDisposable
                 }
                 if (token == null || DateTimeOffset.UtcNow >= tokenExpiry || auth != "Bearer " + token)
                     throw new WebError(401, "Pair again");
-                return tasks.Request(path, body);
+                return Tasks.Request(path, body);
             }
             var result = await Dispatcher.UIThread.InvokeAsync(Dispatch);
             await ctx.Response.WriteAsJsonAsync(result, ctx.RequestAborted);
