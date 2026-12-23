@@ -24,7 +24,7 @@ internal sealed partial class Workbench
             if (app.Web is not { Enabled: true } server) return;
             try
             {
-                var labels = db.WebLabels();
+                var labels = db.RegisteredLabels();
                 var shared = server.Tasks.PublicNames();
                 if (labels.Count == 0) return;
                 projects.Children.Add(Text(T("项目", "Projects"), 13, true));

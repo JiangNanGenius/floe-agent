@@ -334,7 +334,7 @@ internal sealed partial class Workbench : Window
         // The ordinary slot was already flushed on entry to temporary chat.
         bool leavingTemporary = TemporaryChatActive;
         DiscardTemporaryChat();
-        if (next != null && next.Id == selected?.Id && next.Run == selected.Run)
+        if (next != null && next.Id == selected?.Id && next.Run == selected.Run && next.Root == selected.Root)
         {
             LeavePage(); LoadThreads(); FocusComposer(); return;
         }

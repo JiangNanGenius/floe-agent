@@ -82,6 +82,8 @@ internal sealed partial class Store : IDisposable
         CREATE TABLE IF NOT EXISTS composer_drafts(
           slot TEXT PRIMARY KEY,owner TEXT REFERENCES threads(id) ON DELETE CASCADE,body BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS file_reviews(slot TEXT PRIMARY KEY,owner TEXT REFERENCES threads(id) ON DELETE CASCADE);
+        CREATE TABLE IF NOT EXISTS task_moves(owner TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+           revision INTEGER NOT NULL,root TEXT NOT NULL,stamp INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS history_flags(owner TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,kind TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY,owner TEXT REFERENCES threads(id) ON DELETE CASCADE,role TEXT,content TEXT,images TEXT);
         CREATE TABLE IF NOT EXISTS attachment_summaries(

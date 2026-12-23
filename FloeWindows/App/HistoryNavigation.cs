@@ -119,6 +119,7 @@ internal sealed partial class Workbench
         centerActions.Children.Clear();
         LoadRemoteFilter();
         var flags = db.HistoryFlags();
+        var web = db.WebDraftOwners();
         string? Flag(Conversation t) => flags.GetValueOrDefault(t.Id);
         var query = renderedSidebarFilter;
         var items = db.Threads(query).Where(t=>Flag(t)!="archived")
@@ -141,7 +142,7 @@ internal sealed partial class Workbench
             }
             BatchButton(displayedItems, flags);
             foreach (var t in displayedItems)
-                centerRows.Children.Add(HistoryRow(t,Flag(t),center:true));
+                centerRows.Children.Add(HistoryRow(t,Flag(t),web,center:true));
             selection?.Refresh?.Invoke();
             centerRows.VerticalAlignment=centerRows.Children.Count==0 ? VerticalAlignment.Center : VerticalAlignment.Top;
             if (centerRows.Children.Count==0)
@@ -208,18 +209,18 @@ internal sealed partial class Workbench
             foreach (var action in line.Children.OfType<Button>().Where(b => b != start)) action.Padding = new(5);
             projects.Children.Add(line);
             if (!folded.Contains(root) || query.Length != 0)
-                foreach (var t in children) projects.Children.Add(HistoryRow(t, Flag(t), true));
+                foreach (var t in children) projects.Children.Add(HistoryRow(t, Flag(t), web, true));
         }
         var registered = roots.ToHashSet(WorkspaceFolder.Paths);
         var others = items.Where(t => !registered.Contains(RootOf(t)));
         var heading = Caption(T("最近会话", "Recent chats"));
         heading.Margin = new(8, 16, 0, 8);
         threads.Children.Add(heading);
-        foreach (var t in others) threads.Children.Add(HistoryRow(t, Flag(t)));
+        foreach (var t in others) threads.Children.Add(HistoryRow(t, Flag(t), web));
         if (query.Length > 0 && items.Count == 0) threads.Children.Add(Caption(T("无匹配结果", "No matches")));
     }
 
-    private Control HistoryRow(Conversation t, string? flag, bool nested = false, bool center = false)
+    private Control HistoryRow(Conversation t, string? flag, HashSet<string> web, bool nested = false, bool center = false)
     {
         var field = center ? centerQuery : search;
         string terms = field.Text?.Trim() ?? "";
@@ -315,6 +316,11 @@ internal sealed partial class Workbench
             else
             {
                 menu.Items.Add(Item(T("重命名", "Rename"), () => Latest() is { } a ? RenameTarget(a) : Task.CompletedTask));
+                if (t.Mode is "chat" or "agent" && t.Outcome is null or "completed" or "cancelled" &&
+                    !origins.ContainsKey(t.Id) && !web.Contains(t.Id))
+                    menu.Items.Add(Item(T("移动任务…", "Move task…"), () =>
+                        MoveConversation(t, () => row.IsAttachedToVisualTree() && row.IsEffectivelyVisible &&
+                            terms == (field.Text?.Trim() ?? "") && selection == null)));
                 menu.Items.Add(Item(T("删除会话", "Delete conversation"), () => Latest() is { } a ? DeleteTarget(a) : Task.CompletedTask));
             }
         }

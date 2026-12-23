@@ -8,6 +8,7 @@ import tempfile
 import uuid
 
 app, output = [Path(x).resolve() for x in sys.argv[1:3]]
+move_only = sys.argv[3:] == ['--move']
 batch_only = sys.argv[3:] == ["--batch"]
 files_only = sys.argv[3:] == ['--files']
 output.mkdir(parents=True, exist_ok=True)
@@ -15,7 +16,7 @@ for language in (('zh','en') if files_only else ('zh','zh-compact','en')):
     with tempfile.TemporaryDirectory() as temp:
         profile = uuid.uuid4().hex
         root = Path(temp)/('FloeSmoke-'+profile)
-        for step in (('handoff',) if files_only else ('batch','audit') if batch_only else ('edit','reopen')):
+        for step in (('move','moved') if move_only else ('handoff',) if files_only else ('batch','audit') if batch_only else ('edit','reopen')):
             stage = language+'-'+step
             env = dict(os.environ,TEMP=temp,TMP=temp,TMPDIR=temp,FLOE_TEST_DRAFT_ID=profile,
                        FLOE_TEST_DESKTOP=stage,FLOE_TEST_IMAGES=str(output))

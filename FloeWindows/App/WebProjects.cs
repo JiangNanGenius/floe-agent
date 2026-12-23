@@ -56,7 +56,7 @@ internal sealed partial class Store
         return cmd.ExecuteScalar() == null ? null : PlanStamp(root);
     }
 
-    internal Dictionary<string, string> WebLabels()
+    internal Dictionary<string, string> RegisteredLabels()
     {
         EnsureWorkspaceRegistry();
         var names = new Dictionary<string, string>(WorkspaceFolder.Paths);

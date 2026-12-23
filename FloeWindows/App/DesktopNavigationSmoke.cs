@@ -68,6 +68,11 @@ internal sealed partial class Workbench
         File.AppendAllText(output,$"CLIENT {Bounds.Width}x{Bounds.Height}\n");
         var root=Path.Combine(db.DirectoryPath,"Projects");
         string alpha=Path.Combine(root,"Alpha"), beta=Path.Combine(root,"Beta");
+        if (stage.EndsWith("move") || stage.EndsWith("moved"))
+        {
+            await CheckConversationMove(stage, capture, Expect, Wait);
+            return;
+        }
         if (stage.EndsWith("batch") || stage.EndsWith("audit"))
         {
             var left = Path.Combine(alpha,"Studio");

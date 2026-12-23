@@ -22,9 +22,14 @@ internal sealed partial class Store
         if (entry.Flag != "archived" || t.Mode is not ("agent" or "chat") ||
             t.Outcome is not (null or "completed" or "cancelled") ||
             !Guid.TryParseExact(t.Id, "D", out var key) || key.ToString() != t.Id || !MaySaveDraft(t.Id)) return false;
+        using var draft = Cmd("SELECT 1 FROM composer_drafts WHERE owner=@p0", t.Id);
+        return draft.ExecuteScalar() == null && NoTaskDependencies(t);
+    }
+
+    private bool NoTaskDependencies(Conversation t)
+    {
         using var pending = Cmd("""
-            SELECT 1 FROM composer_drafts WHERE owner=@p0
-            UNION ALL SELECT 1 FROM pending_inputs WHERE owner=@p0
+            SELECT 1 FROM pending_inputs WHERE owner=@p0
             UNION ALL SELECT 1 FROM plan_reviews WHERE owner=@p0
             UNION ALL SELECT 1 FROM local_goals WHERE owner=@p0
             """, t.Id);
