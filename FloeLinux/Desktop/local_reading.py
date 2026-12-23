@@ -2,6 +2,7 @@
 """Local owner operations. No socket methods, extra grants or model context."""
 
 import os
+import stat
 from pathlib import PurePosixPath
 
 import conversation_mode as modes
@@ -48,7 +49,15 @@ def read_document(root, project, path, active):
             if not any(ord(c) < 32 and c not in "\t\n\r" for c in value["text"]):
                 attachment = read_attachment(grant, path)[0]
                 check(attachment["version"] == stamp[1])
-    return dict(content=value["text"], attachment=attachment, view=value, stamp=stamp, data=raw)
+        with parent(grant, path) as (folder, leaf):
+            meta = os.stat(leaf, dir_fd=folder, follow_symlinks=False)
+            movable = (
+                stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1 and meta.st_uid == os.geteuid()
+                and bool(meta.st_mode & stat.S_IWUSR) and not meta.st_mode & 0o7000
+                and os.fstat(folder).st_uid == os.geteuid()
+                and [meta.st_dev,meta.st_ino,meta.st_ctime_ns,meta.st_mtime_ns] == stamp[1]
+            )
+    return dict(content=value["text"], attachment=attachment, view=value, stamp=stamp, data=raw, movable=movable)
 
 
 def publish(db, grant, target, directory, data, active):

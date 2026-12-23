@@ -5,6 +5,7 @@ from pathlib import PurePosixPath
 
 import local_reading
 import reading_panel
+import transfer_panel
 
 
 class Files:
@@ -141,6 +142,12 @@ class Files:
                             "document-save-as",
                         )
                     )
+                if transfer_panel.supported(reply):
+                    def transfer():
+                        if current():
+                            transfer_panel.show(self, pid, file, reply, current)
+
+                    content.append(ui.button(tr("Move or rename", "移动或重命名"), transfer, "folder"))
                 content.append(ui.label(value or tr("Empty file", "空文件"), "answer", True, selectable=True))
                 if value:
                     row.append(
