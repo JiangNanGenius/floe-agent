@@ -198,6 +198,7 @@ internal sealed partial class Workbench
         }
         if (e.Key == Key.Escape && (OnPage || workspaceBrowser != null) && !search.IsFocused)
         {
+            if (inCenter && selection != null) { EndSelection(); e.Handled=true; return; }
             if (workspaceBrowser != null && fileBack?.Invoke() == true) { e.Handled=true; return; }
             if (inCreative) ReturnFromCreative(); else ReturnToTask(); e.Handled=true; return;
         }

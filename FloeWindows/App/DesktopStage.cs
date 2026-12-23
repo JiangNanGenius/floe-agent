@@ -90,6 +90,8 @@ internal sealed partial class Workbench
         centerQuery.TextChanged+=(sender,_)=>{ if (sender==centerQuery && inCenter) FilterChanged(); };
         centerFilters=Place(barCenter,new WrapPanel { VerticalAlignment=VerticalAlignment.Center });
         centerActions=Place(barCenter,new StackPanel { Orientation=Orientation.Horizontal,Spacing=4 },2);
+        batchBar=Place(centerView,new WrapPanel { IsVisible=false, Margin=new(0,4,0,0) },0,1);
+        Grid.SetColumnSpan(batchBar,2);
         centerRows=new StackPanel { Spacing=2 };
         var results=Place(centerView,new ScrollViewer { Content=centerRows, Margin=new(0,8,0,0) },0,2);
         Grid.SetColumnSpan(results,2);
@@ -149,6 +151,7 @@ internal sealed partial class Workbench
         CloseFiles();
         inCreative=false;
         inSpace=false;
+        selection=null;
         centerPage=CenterPage.None;
         centerRoot=null;
         detail.Content=null;
@@ -160,6 +163,7 @@ internal sealed partial class Workbench
         CloseFiles();
         inCreative=false;
         inSpace=false;
+        selection=null;
         centerPage=CenterPage.None;
         centerRoot=null;
         centerQuery.Text="";

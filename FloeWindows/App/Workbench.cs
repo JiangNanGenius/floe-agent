@@ -401,20 +401,28 @@ internal sealed partial class Workbench : Window
             T($"永久删除「{item.Title}」的历史记录？项目文件会保留。", $"Permanently delete “{item.Title}”? Project files are kept.")) ||
             !CanEditHistory(item) || !db.DeleteHistory(item)) return;
         var id = item.Id;
-        draftSelections.Remove(id); readingOffsets.Remove(id); queuePreference.Remove(id);
-        ForgetWorkspaceAttachments(id); drafts.Remove(id);
+        ClearDeletedTask(id);
         if (selected?.Id == id)
         {
             input.Text = ""; attachments.Clear();
             Select(null,project);
         }
         else LoadThreads();
+    }
+    private void ClearDeletedTask(string id, HashSet<string>? protectedRoots = null)
+    {
+        draftSelections.Remove(id); readingOffsets.Remove(id); queuePreference.Remove(id);
+        ForgetWorkspaceAttachments(id); drafts.Remove(id);
         if (!Guid.TryParse(id,out var key)) return;
         try
         {
             var tasks = new DirectoryInfo(Path.Combine(db.DirectoryPath,"Tasks"));
             var folder = new DirectoryInfo(Path.Combine(tasks.FullName,key.ToString()));
             if (!tasks.Exists || !folder.Exists) return;
+            // A workspace rooted in app storage must not be treated as disposable cache.
+            if (protectedRoots != null)
+                for (var ancestor = folder; ancestor != null; ancestor = ancestor.Parent)
+                    if (protectedRoots.Contains(ancestor.FullName)) return;
             if (((tasks.Attributes | folder.Attributes) & FileAttributes.ReparsePoint) != 0)
                 throw new IOException();
             foreach (var suffix in new[] { "", "-wal", "-shm" })

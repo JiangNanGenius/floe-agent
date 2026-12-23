@@ -54,6 +54,7 @@ internal sealed partial class Workbench
 
     private void ResetHistory()
     {
+        selection=null;
         centerPage = CenterPage.None;
         centerRoot = null;
         search.Text = "";
@@ -91,7 +92,6 @@ internal sealed partial class Workbench
         Add(CenterPage.Remote,T("远程任务 Beta","Remote tasks Beta"));
         Add(CenterPage.Resume,T("需核对","Review"));
         Add(CenterPage.Archived,T("已归档","Archived"));
-        centerActions.Children.Add(Nav("schedule",T("定时任务","Schedules"),ScheduleDialog));
     }
 
     private string renderedSidebarFilter = "", renderedTaskFilter = "";
@@ -113,6 +113,7 @@ internal sealed partial class Workbench
         renderedTaskFilter = inCenter ? centerQuery.Text?.Trim() ?? "" : "";
         projects.Children.Clear();
         threads.Children.Clear();
+        if (!inCenter) selection = null;
         centerFilters.Children.Clear();
         centerRows.Children.Clear();
         centerActions.Children.Clear();
@@ -137,9 +138,11 @@ internal sealed partial class Workbench
                     if (!check && origins.GetValueOrDefault(t.Id)?.Uncertain != true && db.Waiting(t.Id).Count == 0) continue;
                 }
                 displayedItems.Add(t);
-                centerRows.Children.Add(HistoryRow(t,Flag(t),center:true));
             }
-            BatchButton(displayedItems);
+            BatchButton(displayedItems, flags);
+            foreach (var t in displayedItems)
+                centerRows.Children.Add(HistoryRow(t,Flag(t),center:true));
+            selection?.Refresh?.Invoke();
             centerRows.VerticalAlignment=centerRows.Children.Count==0 ? VerticalAlignment.Center : VerticalAlignment.Top;
             if (centerRows.Children.Count==0)
             {
@@ -254,9 +257,16 @@ internal sealed partial class Workbench
             var source = origin == null ? (t.Root == "" ? "" : WorkspaceLabel(t.Root)) :
                 origin.Run == t.Run ? DeviceName(origin) : T("本机接手", "Local follow-up");
             var match = terms.Length == 0 ? StateOf(t) : bodyMatch ? T("正文", "Message") : T("标题", "Title");
+            if (center && selection != null && origin == null && WorkspaceFolder.LocalName(t.Root, out var path))
+            {
+                var parent = Path.GetFileName(Path.GetDirectoryName(path));
+                if (!string.IsNullOrEmpty(parent)) source = Path.Combine(parent, source);
+            }
             var detail = Single(match + (source.Length == 0 ? "" : "  ·  " + source), 11);
             detail.Foreground = current ? Accent : Muted;
-            row.Content = new StackPanel { Spacing = 2, Children = { label, detail } };
+            var content = new StackPanel { Spacing = 2, Children = { label, detail } };
+            if (center && selection is { } s) return SelectionRow(s,t,flag,content);
+            row.Content = content;
         }
         else row.Content = label;
         Hint(row, archived ? T("恢复 ", "Restore ") + t.Title : t.Title);
@@ -271,6 +281,11 @@ internal sealed partial class Workbench
             row.CornerRadius=new(6); row.Padding=new(16,9);
         }
 
+        if (selection != null)
+        {
+            if (nested) row.Margin = new(16,0,0,0);
+            return row;
+        }
         var menu = new ContextMenu();
         if (archived) menu.Items.Add(Item(T("恢复", "Restore"), () => { Restore(); return Task.CompletedTask; }));
         else
