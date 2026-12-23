@@ -1,0 +1,16 @@
+        let base = root.standardizedFileURL.resolvingSymlinksInPath()
+        var directory = open(base.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard directory >= 0 else { throw FloeError.notFound("Saved content is unavailable") }
+        defer { close(directory) }
+        for part in parts.dropLast() {
+            let next = openat(directory, String(part), O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+            guard next >= 0 else { throw FloeError.unauthorized }
+            close(directory); directory = next
+        }
+        let descriptor = openat(directory, String(parts.last!), O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+        guard descriptor >= 0 else { throw FloeError.notFound("Saved content is unavailable") }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var facts = stat()
+        guard fstat(descriptor, &facts) == 0, (facts.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG),
+              facts.st_nlink == 1, facts.st_size == byteCount else { throw FloeError.unauthorized }

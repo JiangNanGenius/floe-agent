@@ -14,7 +14,7 @@ public static class ModeAndStandaloneTests
         {
             using var fx = HostFixture.Workspace();
             var names = Names(fx.Host.Describe("chat"));
-            Require.Equal(3, names.Count.ToString(), "chat tool count");
+            Require.Equal("3", names.Count.ToString(), "chat tool count");
             Require.True(names.Contains("web.search") && names.Contains("web.fetch")
                 && names.Contains("workspace.readFile"), "chat set is web+readFile");
         }));
@@ -23,7 +23,7 @@ public static class ModeAndStandaloneTests
         {
             using var fx = HostFixture.Workspace();
             var names = Names(fx.Host.Describe("plan"));
-            Require.Equal(5, names.Count.ToString(), "plan tool count");
+            Require.Equal("5", names.Count.ToString(), "plan tool count");
             Require.True(names.Contains("workspace.listDirectory") && names.Contains("workspace.searchFiles"),
                 "plan adds investigation tools");
         }));
@@ -73,7 +73,7 @@ public static class ModeAndStandaloneTests
             foreach (var mode in new[] { "chat", "plan", "agent" })
             {
                 var names = Names(fx.Host.Describe(mode));
-                Require.Equal(2, names.Count.ToString(), $"standalone {mode} tool count");
+                Require.Equal("2", names.Count.ToString(), $"standalone {mode} tool count");
                 Require.True(names.Contains("web.search") && names.Contains("web.fetch"),
                     $"standalone {mode} is web-only");
             }
@@ -83,14 +83,14 @@ public static class ModeAndStandaloneTests
         {
             using var fx = HostFixture.Standalone();
             var none = CancellationToken.None;
-            var execError = await Require.ThrowsAsync<HostToolException>(() =>
+            var execError = Require.ThrowsAsync<HostToolException>(() =>
                 fx.Host.ExecuteAsync("exec.shell", fx.Args(("command", "echo hi")), "agent", none));
             Require.Contains(execError.Message, "standalone", "exec failure names standalone");
-            var writeError = await Require.ThrowsAsync<HostToolException>(() =>
+            var writeError = Require.ThrowsAsync<HostToolException>(() =>
                 fx.Host.ExecuteAsync("workspace.createFile",
                     fx.Args(("path", "a.txt"), ("content", "x")), "agent", none));
             Require.Contains(writeError.Message, "standalone", "write failure names standalone");
-            var downloadError = await Require.ThrowsAsync<HostToolException>(() =>
+            var downloadError = Require.ThrowsAsync<HostToolException>(() =>
                 fx.Host.ExecuteAsync("network.download",
                     fx.Args(("url", "https://example.com/f"), ("destination", "f.bin")), "agent", none));
             Require.Contains(downloadError.Message, "standalone", "download failure names standalone");
@@ -99,7 +99,7 @@ public static class ModeAndStandaloneTests
         checks.Add(Test.Check("plan.mode.blocks.mutation", async () =>
         {
             using var fx = HostFixture.Workspace();
-            var ex = await Require.ThrowsAsync<HostToolException>(() =>
+            var ex = Require.ThrowsAsync<HostToolException>(() =>
                 fx.Host.ExecuteAsync("workspace.createFile",
                     fx.Args(("path", "a.txt"), ("content", "x")), "plan", CancellationToken.None));
             Require.Contains(ex.Message, "plan", "mutation refused in plan mode");

@@ -17,7 +17,7 @@ public static class WebNetworkTests
         checks.Add(Test.Check("web.fetch.blocks.plain.http", async () =>
         {
             using var fx = HostFixture.Workspace();
-            var ex = await Require.ThrowsAsync<HostToolException>(() =>
+            var ex = Require.ThrowsAsync<HostToolException>(() =>
                 fx.Host.ExecuteAsync("web.fetch", fx.Args(("url", "http://example.com/")), "agent", CancellationToken.None));
             Require.True(ex.Code == HostErrorCode.NetworkBlocked, "http blocked without localNetwork");
         }));
@@ -35,7 +35,7 @@ public static class WebNetworkTests
                 "https://10.0.0.5/",
             })
             {
-                var ex = await Require.ThrowsAsync<HostToolException>(() =>
+                var ex = Require.ThrowsAsync<HostToolException>(() =>
                     fx.Host.ExecuteAsync("web.fetch", fx.Args(("url", url)), "agent", CancellationToken.None));
                 Require.True(ex.Code == HostErrorCode.NetworkBlocked, $"{url} blocked");
             }
@@ -47,7 +47,7 @@ public static class WebNetworkTests
             // Validation passes the policy; the connection itself fails on this
             // CI host, which proves the opt-in reached the transport instead of
             // the policy wall.
-            var ex = await Require.ThrowsAsync<HostToolException>(() =>
+            var ex = Require.ThrowsAsync<HostToolException>(() =>
                 fx.Host.ExecuteAsync("web.fetch",
                     fx.Args(("url", "http://192.0.2.1/"), ("localNetwork", true), ("timeout", 3)),
                     "agent", CancellationToken.None));
@@ -58,7 +58,7 @@ public static class WebNetworkTests
         checks.Add(Test.Check("web.search.requires.endpoint", async () =>
         {
             using var fx = HostFixture.Workspace();
-            var ex = await Require.ThrowsAsync<HostToolException>(() =>
+            var ex = Require.ThrowsAsync<HostToolException>(() =>
                 fx.Host.ExecuteAsync("web.search", fx.Args(("query", "floe")), "agent", CancellationToken.None));
             Require.True(ex.Code == HostErrorCode.ValidationFailed, "missing endpoint is a clear validation error");
             Require.Contains(ex.Message, "endpoint", "error names the endpoint argument");
@@ -67,7 +67,7 @@ public static class WebNetworkTests
         checks.Add(Test.Check("web.search.rejects.non.https.endpoint", async () =>
         {
             using var fx = HostFixture.Workspace();
-            var ex = await Require.ThrowsAsync<HostToolException>(() =>
+            var ex = Require.ThrowsAsync<HostToolException>(() =>
                 fx.Host.ExecuteAsync("web.search",
                     fx.Args(("query", "x"), ("endpoint", "http://search.example.com/")), "agent", CancellationToken.None));
             Require.True(ex.Code == HostErrorCode.ValidationFailed, "endpoint must be https");
@@ -78,7 +78,7 @@ public static class WebNetworkTests
             using var fx = HostFixture.Workspace();
             await fx.Host.ExecuteAsync("workspace.createFile",
                 fx.Args(("path", "out.bin"), ("content", "existing")), "agent", CancellationToken.None);
-            var ex = await Require.ThrowsAsync<HostToolException>(() =>
+            var ex = Require.ThrowsAsync<HostToolException>(() =>
                 fx.Host.ExecuteAsync("network.download",
                     fx.Args(("url", "http://127.0.0.1/file"), ("destination", "out.bin")),
                     "agent", CancellationToken.None));
@@ -88,7 +88,7 @@ public static class WebNetworkTests
         checks.Add(Test.Check("download.blocks.private.targets", async () =>
         {
             using var fx = HostFixture.Workspace();
-            var ex = await Require.ThrowsAsync<HostToolException>(() =>
+            var ex = Require.ThrowsAsync<HostToolException>(() =>
                 fx.Host.ExecuteAsync("network.download",
                     fx.Args(("url", "https://169.254.169.254/x"), ("destination", "x.bin")),
                     "agent", CancellationToken.None));

@@ -1,0 +1,94 @@
+                        #if os(Linux)
+                        var parser = SSEParser()
+                        // FoundationNetworking has no bytes(for:). Apple
+                        // platforms keep the existing actual streaming path.
+                        let (data, response) = try await session.data(for: currentRequest)
+                        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                            let body = String(decoding: data.prefix(4096), as: UTF8.self)
+                            try Task.checkCancellation()
+                            if retryUnsupportedThinking,
+                               let replacement = compatibility.replacementRequest(currentRequest, status: http.statusCode, body: body) {
+                                try Task.checkCancellation()
+                                FloeLogger(category: .providers).info("providerCompatibilityRetry field=thinking httpStatus=\(http.statusCode)")
+                                currentRequest = replacement
+                                continue responseAttempt
+                            }
+                            continuation.yield(SSEEvent(event: "__http_error__", data: "\(http.statusCode)\n\(body)"))
+                            continuation.finish()
+                            return
+                        }
+                        try Task.checkCancellation()
+                        for event in parser.feed(data) {
+                            compatibility.observeStreamEvent()
+                            continuation.yield(event)
+                        }
+                        for event in try parser.finish() {
+                            compatibility.observeStreamEvent()
+                            continuation.yield(event)
+                        }
+                        #elseif os(Windows)
+                        // Real incremental streaming on Windows
+                        // FoundationNetworking: the bounded
+                        // URLSessionDataDelegate transport (FloeTransport)
+                        // feeds the ORIGINAL SSEParser with the same event
+                        // semantics as the Apple bytes(for:) path —
+                        // thinking-field compatibility retry, the
+                        // __http_error__ sentinel and cancellation all
+                        // preserved. No buffered body is ever replayed as a
+                        // stream.
+                        let byteStream: IncrementalByteStream
+                        do {
+                            byteStream = try StreamingTransport.stream(
+                                currentRequest,
+                                via: ProviderTransport.streamingProxy(for: session),
+                                maxBufferedBytes: 8 * 1024 * 1024)
+                        } catch {
+                            continuation.finish(throwing: error)
+                            return
+                        }
+                        let http = try await byteStream.httpResponse()
+                        if !(200..<300).contains(http.statusCode) {
+                            var data = Data()
+                            do {
+                                for try await chunk in byteStream {
+                                    data.append(chunk.prefix(max(0, 4096 - data.count)))
+                                    if data.count >= 4096 { break }
+                                }
+                            } catch {
+                                // Truncated error body: the status line is
+                                // still the honest signal (same as the
+                                // Apple path).
+                            }
+                            byteStream.cancelOwned()
+                            let body = String(decoding: data.prefix(4096), as: UTF8.self)
+                            try Task.checkCancellation()
+                            if retryUnsupportedThinking,
+                               let replacement = compatibility.replacementRequest(currentRequest, status: http.statusCode, body: body) {
+                                try Task.checkCancellation()
+                                FloeLogger(category: .providers).info("providerCompatibilityRetry field=thinking httpStatus=\(http.statusCode)")
+                                currentRequest = replacement
+                                continue responseAttempt
+                            }
+                            continuation.yield(SSEEvent(event: "__http_error__", data: "\(http.statusCode)\n\(body)"))
+                            continuation.finish()
+                            return
+                        }
+                        try Task.checkCancellation()
+                        var parser = SSEParser()
+                        do {
+                            for try await chunk in byteStream {
+                                try Task.checkCancellation()
+                                for event in parser.feed([UInt8](chunk)) {
+                                    compatibility.observeStreamEvent()
+                                    continuation.yield(event)
+                                }
+                            }
+                            for event in try parser.finish() {
+                                compatibility.observeStreamEvent()
+                                continuation.yield(event)
+                            }
+                        } catch is CancellationError {
+                            byteStream.cancelOwned()
+                            continuation.finish()
+                            return
+                        }

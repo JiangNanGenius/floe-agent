@@ -10,6 +10,14 @@
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <RootNamespace>Floe.Windows</RootNamespace>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(OS)' == 'Windows_NT' Or '$(EnableWindowsTargeting)' == 'true'">
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+  </PropertyGroup>
+  <ItemGroup>
+    <Using Remove="System.Windows.Forms"/>
+    <Using Remove="System.Drawing"/>
+  </ItemGroup>
   <ItemGroup>
     <AvaloniaResource Include="Floe.ico"/>
     <PackageReference Include="Avalonia.Desktop" Version="11.3.24"/>

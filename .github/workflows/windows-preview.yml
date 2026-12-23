@@ -20,6 +20,8 @@ jobs:
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
       CARGO_PROFILE_RELEASE_DEBUG: '0'
     steps:
+      - name: Preserve upstream source hashes
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
@@ -59,7 +61,8 @@ jobs:
           ./Probe.exe
       - name: Cache Windows native dependencies
         if: ${{ !cancelled() && hashFiles('FloeWindows/Link/native/floe-link-native/Cargo.toml') != '' }}
-        uses: actions/cache@v5
+        id: rust-cache
+        uses: actions/cache/restore@v5
         with:
           path: |
             ~/.cargo/registry
@@ -67,17 +70,33 @@ jobs:
           key: win-x64-iroh-v1-${{ hashFiles('FloeWindows/Link/native/floe-link-native/Cargo.*', 'FloeWindows/Link/native/floe-link-native/src/*.rs') }}
           restore-keys: win-x64-iroh-v1-
       - name: Compile authenticated Windows device transport
+        id: transport
         if: ${{ !cancelled() && hashFiles('FloeWindows/Link/native/floe-link-native/Cargo.toml') != '' }}
         working-directory: FloeWindows/Link/native/floe-link-native
         run: |
-          cargo build --release -j 4
+          cargo build --locked --release -j 4
           if ($LASTEXITCODE) { throw 'Transport build failed' }
-          cargo test --release -j 4
+          cargo test --locked --release -j 4
           if ($LASTEXITCODE) { throw 'Transport tests failed' }
-      - name: Export dependency lock
-        if: ${{ !cancelled() && hashFiles('FloeWindows/Link/native/floe-link-native/Cargo.lock') != '' }}
-        uses: actions/upload-artifact@v4
+      - name: Save compiled native dependencies
+        if: ${{ !cancelled() && steps.transport.outcome == 'success' && steps.rust-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v5
         with:
-          name: windows-rust-lock
-          path: FloeWindows/Link/native/floe-link-native/Cargo.lock
-          retention-days: 3
+          path: |
+            ~/.cargo/registry
+            FloeWindows/Link/native/floe-link-native/target
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
+      - name: Pair native QUIC endpoints, grant, revoke and reopen with DPAPI
+        if: ${{ !cancelled() && steps.transport.outcome == 'success' }}
+        timeout-minutes: 4
+        run: dotnet run --project FloeWindows/Qualification/NativeLink -c Release
+      - name: Compile shared Swift engine and test the message protocol
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        working-directory: FloeWindows/Core
+        run: |
+          python prepare.py
+          if ($LASTEXITCODE) { throw 'Shared input verification failed' }
+          swift build --jobs 6 -c release --product FloeCoreHost
+          if ($LASTEXITCODE) { throw 'Swift engine build failed' }
+          swift test --jobs 6 -c release
+          if ($LASTEXITCODE) { throw 'Swift tests failed' }

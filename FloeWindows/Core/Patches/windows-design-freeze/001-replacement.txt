@@ -1,0 +1,10 @@
+    static func isRegularFile(_ url: URL) -> Bool {
+        #if os(Windows)
+        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+        return attributes?[.type] as? FileAttributeType == .typeRegular
+        #else
+        var statBuffer = stat()
+        guard stat(url.path, &statBuffer) == 0 else { return false }
+        return (statBuffer.st_mode & S_IFMT) == S_IFREG
+        #endif
+    }

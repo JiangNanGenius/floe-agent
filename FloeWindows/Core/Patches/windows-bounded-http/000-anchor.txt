@@ -1,0 +1,6 @@
+        #if os(Linux)
+        let (data, response) = try await session.data(for: request)
+        guard data.count <= maxBytes else {
+            throw FloeError.validationFailed("Provider response exceeds \(maxBytes) bytes")
+        }
+        return (data, response)

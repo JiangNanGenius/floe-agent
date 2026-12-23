@@ -17,8 +17,9 @@
     <Version>1.0.0-preview.1</Version>
     <Product>Floe Windows Host</Product>
     <Description>Floe native Windows tool host: workspace file tools, bounded shell execution and public web tools.</Description>
-    <Platforms>x64</Platforms>
-    <PlatformTarget>x64</PlatformTarget>
+    <!-- AnyCPU IL: the product target is Windows 11 x64; CI packs/windows-specific hosts
+         reference it from x64 projects. Platform pinning here would break cross-platform
+         console test runs. -->
   </PropertyGroup>
 
   <ItemGroup>

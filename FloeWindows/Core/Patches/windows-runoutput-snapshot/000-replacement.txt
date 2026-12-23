@@ -1,0 +1,30 @@
+#if os(Windows)
+// MARK: - Windows POSIX portability shim (file scope)
+//
+// ucrt exposes no `lstat`, `S_IFMT` family or `stat` struct to Swift, so
+// the store's lstat-based call sites get same-contract file-scope stand-ins.
+// Mask values match the POSIX octal constants, keeping every unchanged call
+// site's meaning. `st_nlink` is always 1: Windows has no nlink semantics;
+// the SHA-256 digest bindings remain the integrity check.
+private struct stat {
+    var st_mode: UInt32 = 0
+    var st_size: Int64 = 0
+    var st_nlink: UInt32 = 1
+}
+private typealias mode_t = UInt32
+private let S_IFMT: UInt32 = 0o170000
+private let S_IFREG: UInt32 = 0o100000
+private let S_IFDIR: UInt32 = 0o040000
+private func lstat(_ path: String, _ info: inout stat) -> Int32 {
+    guard let attributes = try? FileManager.default.attributesOfItem(atPath: path) else {
+        return -1
+    }
+    let type = attributes[.type] as? FileAttributeType
+    info.st_mode = type == .typeRegular ? S_IFREG
+        : (type == .typeDirectory ? S_IFDIR : 0)
+    info.st_size = Int64((attributes[.size] as? Int) ?? -1)
+    return 0
+}
+#endif
+
+public struct RunOutputCaps: Sendable, Hashable {

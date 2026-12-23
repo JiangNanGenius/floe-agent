@@ -47,6 +47,8 @@ public class LoopbackEndToEndTests
         string clientTicket = PairingTicket.Encode(
             await client.LocalAddressAsync(includeDirectAddresses: true, CancellationToken.None));
         string clientId = await service.PairAsync(clientTicket);
+        Assert.False(service.Peers.Single().Trusted);
+        await service.SetTrustedAsync(clientId, true);
         string serviceTicket = await service.PairingTextAsync();
         LinkAddress serviceAddress = PairingTicket.Decode(serviceTicket, client.CanonicalEndpointId);
         ILinkConnection connection = await client.ConnectAsync(serviceAddress, CancellationToken.None);

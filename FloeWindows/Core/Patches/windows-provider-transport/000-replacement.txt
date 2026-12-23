@@ -1,0 +1,39 @@
+    /// FoundationNetworking (Windows) mirrors of the two provider sessions.
+    /// Configurations are identical to the originals; the incremental
+    /// delegate must be installed at creation time, so these mirrors host
+    /// it. They mirror the Apple `.shared` / ephemeral ownership: module
+    /// owned, never invalidated by a request.
+    static let streamingDefaultSession: URLSession =
+        StreamingTransport.makeSession(configuration: .default)
+    static let streamingEphemeralSession: URLSession =
+        StreamingTransport.makeSession(configuration: ephemeralConfiguration())
+
+    /// The session a request must travel on: the dedicated ephemeral session
+    /// for temporary conversations, the shared ordinary session otherwise.
+    /// On Windows both map to their streaming mirrors (identical
+    /// configuration + retention policy) — the only place real incremental
+    /// reads exist on FoundationNetworking.
+    static func session(ephemeral: Bool) -> URLSession {
+        #if os(Windows)
+        streamingSession(ephemeral: ephemeral)
+        #else
+        ephemeral ? ephemeralSession : .shared
+        #endif
+    }
+
+    /// The streaming mirror itself.
+    static func streamingSession(ephemeral: Bool) -> URLSession {
+        ephemeral ? streamingEphemeralSession : streamingDefaultSession
+    }
+
+    /// Map the two module-owned session identities to their streaming
+    /// mirrors. A genuinely custom caller session is returned UNCHANGED and
+    /// fails closed at read time (`sessionNotStreamable`) — never silently
+    /// recreated.
+    static func streamingProxy(for session: URLSession) -> URLSession {
+        #if os(Windows)
+        if session === URLSession.shared { return streamingDefaultSession }
+        if session === ephemeralSession { return streamingEphemeralSession }
+        #endif
+        return session
+    }

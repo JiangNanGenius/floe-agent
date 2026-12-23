@@ -14,42 +14,42 @@ internal static class NativeMethods
 {
     private const string Lib = "floe_link_native";
 
-    static NativeMethods()
+    // P/Invoke retains a reference during blocking QUIC calls, even if
+    // revocation or application shutdown concurrently disposes a handle.
+    internal sealed class EndpointHandle : Microsoft.Win32.SafeHandles.SafeHandleZeroOrMinusOneIsInvalid
     {
-        // Resolve floe_link_native.dll next to the assembly when present;
-        // otherwise fall back to the default load order (PATH, app dir).
-        try
-        {
-            string? probe = Path.Combine(AppContext.BaseDirectory, "floe_link_native.dll");
-            if (File.Exists(probe))
-            {
-                NativeLibrary.Load(probe);
-            }
-        }
-        catch (Exception)
-        {
-            // Leave resolution to the default loader so the caller receives
-            // the standard DllNotFoundException mapped by NativeLinkTransport.
-        }
+        internal EndpointHandle(IntPtr value) : base(true) => SetHandle(value);
+        protected override bool ReleaseHandle() => FloeEndpointFree(handle) == 0;
+    }
+    internal sealed class ConnectionHandle : Microsoft.Win32.SafeHandles.SafeHandleZeroOrMinusOneIsInvalid
+    {
+        internal ConnectionHandle(IntPtr value) : base(true) => SetHandle(value);
+        protected override bool ReleaseHandle() { FloeConnectionFree(handle); return true; }
     }
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
     [DllImport(Lib, EntryPoint = "floe_link_abi_version", ExactSpelling = true)]
     public static extern uint FloeLinkAbiVersion();
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
     [DllImport(Lib, EntryPoint = "floe_link_last_error", ExactSpelling = true)]
     public static extern IntPtr FloeLinkLastError();
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
     [DllImport(Lib, EntryPoint = "floe_link_string_free", ExactSpelling = true)]
     public static extern void FloeLinkStringFree(IntPtr ptr);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
     [DllImport(Lib, EntryPoint = "floe_link_buffer_free", ExactSpelling = true)]
     public static extern void FloeLinkBufferFree(IntPtr ptr, nuint len);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
     [DllImport(Lib, EntryPoint = "floe_canonical_endpoint_id", ExactSpelling = true)]
     public static extern int FloeCanonicalEndpointId(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string value,
         out IntPtr outPtr);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
     [DllImport(Lib, EntryPoint = "floe_endpoint_create", ExactSpelling = true)]
     public static extern int FloeEndpointCreate(
         [MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 1)] byte[] secretKey,
@@ -59,65 +59,80 @@ internal static class NativeMethods
         [MarshalAs(UnmanagedType.LPUTF8Str)] string? bindAddress,
         out IntPtr outHandle);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
     [DllImport(Lib, EntryPoint = "floe_endpoint_free", ExactSpelling = true)]
     public static extern int FloeEndpointFree(IntPtr handle);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
     [DllImport(Lib, EntryPoint = "floe_endpoint_id", ExactSpelling = true)]
-    public static extern int FloeEndpointId(IntPtr handle, out IntPtr outPtr);
+    public static extern int FloeEndpointId(EndpointHandle handle, out IntPtr outPtr);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
     [DllImport(Lib, EntryPoint = "floe_endpoint_relay_urls", ExactSpelling = true)]
-    public static extern int FloeEndpointRelayUrls(IntPtr handle, out IntPtr outPtr);
+    public static extern int FloeEndpointRelayUrls(EndpointHandle handle, out IntPtr outPtr);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
     [DllImport(Lib, EntryPoint = "floe_endpoint_listening_port", ExactSpelling = true)]
-    public static extern int FloeEndpointListeningPort(IntPtr handle, out ushort port);
+    public static extern int FloeEndpointListeningPort(EndpointHandle handle, out ushort port);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
     [DllImport(Lib, EntryPoint = "floe_endpoint_address", ExactSpelling = true)]
-    public static extern int FloeEndpointAddress(IntPtr handle, int includeDirectAddresses, out IntPtr outPtr);
+    public static extern int FloeEndpointAddress(EndpointHandle handle, int includeDirectAddresses, out IntPtr outPtr);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
     [DllImport(Lib, EntryPoint = "floe_endpoint_wait_online", ExactSpelling = true)]
-    public static extern int FloeEndpointWaitOnline(IntPtr handle, ulong timeoutMs);
+    public static extern int FloeEndpointWaitOnline(EndpointHandle handle, ulong timeoutMs);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
     [DllImport(Lib, EntryPoint = "floe_endpoint_accept", ExactSpelling = true)]
     public static extern int FloeEndpointAccept(
-        IntPtr handle, ulong timeoutMs, out IntPtr outConnection);
+        EndpointHandle handle, ulong timeoutMs, out IntPtr outConnection);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
     [DllImport(Lib, EntryPoint = "floe_endpoint_connect", ExactSpelling = true)]
     public static extern int FloeEndpointConnect(
-        IntPtr handle,
+        EndpointHandle handle,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string peerJson,
         ulong timeoutMs,
         out IntPtr outConnection);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
     [DllImport(Lib, EntryPoint = "floe_connection_free", ExactSpelling = true)]
     public static extern void FloeConnectionFree(IntPtr handle);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
     [DllImport(Lib, EntryPoint = "floe_connection_remote_id", ExactSpelling = true)]
-    public static extern int FloeConnectionRemoteId(IntPtr handle, out IntPtr outPtr);
+    public static extern int FloeConnectionRemoteId(ConnectionHandle handle, out IntPtr outPtr);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
     [DllImport(Lib, EntryPoint = "floe_connection_accept_request", ExactSpelling = true)]
     public static extern int FloeConnectionAcceptRequest(
-        IntPtr handle, ulong timeoutMs, out IntPtr outPayload, out nuint outLen);
+        ConnectionHandle handle, ulong timeoutMs, out IntPtr outPayload, out nuint outLen);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
     [DllImport(Lib, EntryPoint = "floe_connection_respond", ExactSpelling = true)]
     public static extern int FloeConnectionRespond(
-        IntPtr handle,
+        ConnectionHandle handle,
         [MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 2)] byte[] payload,
         nuint len);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
     [DllImport(Lib, EntryPoint = "floe_connection_discard", ExactSpelling = true)]
-    public static extern int FloeConnectionDiscard(IntPtr handle);
+    public static extern int FloeConnectionDiscard(ConnectionHandle handle);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
     [DllImport(Lib, EntryPoint = "floe_connection_request", ExactSpelling = true)]
     public static extern int FloeConnectionRequest(
-        IntPtr handle,
+        ConnectionHandle handle,
         [MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 2)] byte[] payload,
         nuint len,
         ulong timeoutMs,
         out IntPtr outPayload,
         out nuint outLen);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
     [DllImport(Lib, EntryPoint = "floe_connection_close", ExactSpelling = true)]
-    public static extern int FloeConnectionClose(IntPtr handle, ulong errorCode);
+    public static extern int FloeConnectionClose(ConnectionHandle handle, ulong errorCode);
 
     public static string ReadStringAndFree(IntPtr ptr)
     {

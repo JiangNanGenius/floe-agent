@@ -112,7 +112,7 @@ internal sealed class LinkEngine : IAsyncDisposable
         lock (_gate)
         {
             _peers.RemoveAll(p => string.Equals(p.Id, id, StringComparison.Ordinal));
-            _peers.Add(new StoredPeer(id, Name: string.Empty, Trusted: true, address));
+            _peers.Add(new StoredPeer(id, Name: string.Empty, Trusted: false, address));
             PersistLocked();
         }
         RefreshBrokerTrust();
@@ -216,9 +216,7 @@ internal sealed class LinkEngine : IAsyncDisposable
                 {
                     return;
                 }
-                await Task.Delay(AcceptRetryDelay, cancellationToken)
-                    .ContinueWith(_ => { }, TaskContinuationOptions.OnlyOnFaulted)
-                    .ConfigureAwait(false);
+                await Task.Delay(AcceptRetryDelay, cancellationToken).ConfigureAwait(false);
                 continue;
             }
             catch (Exception)

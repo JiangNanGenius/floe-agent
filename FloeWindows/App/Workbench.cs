@@ -113,12 +113,19 @@ internal sealed partial class Workbench : Window
         };
         app.Finished += result =>
         {
-            if (prefs.Notifications && !closing) Notice(result switch
+            if (prefs.Notifications && !closing)
+            {
+                var message = result switch
             {
                 "completed" => T("任务完成", "Task completed"),
                 "cancelled" => T("已停止", "Stopped"),
-                _ => T("任务未完成", "Task failed")
-            });
+                    _ => T("任务未完成", "Task failed")
+                };
+                Notice(message);
+#if WINDOWS
+                if (!IsActive) Program.Notify(message);
+#endif
+            }
             if (closing) Exit();
         };
         Closing += (_, e) =>
@@ -129,8 +136,11 @@ internal sealed partial class Workbench : Window
         };
         ActualThemeVariantChanged += (_, _) => Dispatcher.UIThread.Post(LayoutApp);
         periodic.Tick += async (_, _) => await CheckUpdates(false);
+        bool initialized = false;
         Opened += async (_, _) =>
         {
+            if (initialized) return;
+            initialized = true;
             notifications = new WindowNotificationManager(this) { MaxItems = 2, Position = NotificationPosition.TopRight };
             if (Program.Smoke) { await SmokeTest(); return; }
             if (OperatingSystem.IsWindows())

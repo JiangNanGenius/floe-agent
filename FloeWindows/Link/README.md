@@ -110,7 +110,7 @@ bounds and echoes only.
 
 ## Trust model (default denied)
 
-- `PairAsync` stores the peer and grants trust (`Trusted = true`).
+- `PairAsync` stores the peer without control until explicitly granted (`Trusted = false`).
 - A **paired** peer may connect; an unpaired peer is closed at the
   connection boundary without entering any handler.
 - `offers` replies advertise `remoteControl: true/false` per peer trust.

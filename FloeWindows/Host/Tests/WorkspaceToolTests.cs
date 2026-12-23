@@ -24,7 +24,7 @@ public static class WorkspaceToolTests
             using var fx = HostFixture.Workspace();
             await fx.Host.ExecuteAsync("workspace.createFile",
                 fx.Args(("path", "a.txt"), ("content", "v1")), "agent", CancellationToken.None);
-            var ex = await Require.ThrowsAsync<HostToolException>(() =>
+            var ex = Require.ThrowsAsync<HostToolException>(() =>
                 fx.Host.ExecuteAsync("workspace.createFile",
                     fx.Args(("path", "a.txt"), ("content", "v2")), "agent", CancellationToken.None));
             Require.True(ex.Code == HostErrorCode.AlreadyExists, "second create conflicts");
@@ -39,7 +39,7 @@ public static class WorkspaceToolTests
             using var fx = HostFixture.Workspace();
             await fx.Host.ExecuteAsync("workspace.createFile",
                 fx.Args(("path", "a.txt"), ("content", "original")), "agent", CancellationToken.None);
-            var stale = await Require.ThrowsAsync<HostToolException>(() =>
+            var stale = Require.ThrowsAsync<HostToolException>(() =>
                 fx.Host.ExecuteAsync("workspace.writeFile",
                     fx.Args(("path", "a.txt"), ("content", "new"), ("expectedSHA256", new string('0', 64))),
                     "agent", CancellationToken.None));
@@ -86,7 +86,7 @@ public static class WorkspaceToolTests
                 fx.Args(("path", "a.txt"), ("content", "one\ntwo\nthree\n")), "agent", CancellationToken.None);
             var before = fx.ReadFileText("a.txt");
             var bad = "--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n one\n-MISMATCH\n+new\n";
-            var ex = await Require.ThrowsAsync<HostToolException>(() =>
+            var ex = Require.ThrowsAsync<HostToolException>(() =>
                 fx.Host.ExecuteAsync("workspace.applyPatch",
                     fx.Args(("path", "a.txt"), ("patch", bad)), "agent", CancellationToken.None));
             Require.True(ex.Code == HostErrorCode.ValidationFailed, "hunk mismatch refused");
@@ -183,7 +183,7 @@ public static class WorkspaceToolTests
             await fx.Host.ExecuteAsync("workspace.createFile",
                 fx.Args(("path", "a.txt"), ("content", "by-tool")), "agent", CancellationToken.None);
             File.WriteAllText(Path.Combine(fx.Root, "a.txt"), "by-user");
-            var ex = await Require.ThrowsAsync<HostToolException>(() =>
+            var ex = Require.ThrowsAsync<HostToolException>(() =>
                 fx.Host.ExecuteAsync("workspace.undo", fx.Args(), "agent", CancellationToken.None));
             Require.True(ex.Code == HostErrorCode.Conflict, "changed file refused");
             Require.Equal("by-user", fx.ReadFileText("a.txt"), "user data preserved");
@@ -208,7 +208,7 @@ public static class WorkspaceToolTests
             using var fx = HostFixture.Workspace();
             await fx.Host.ExecuteAsync("workspace.createFile",
                 fx.Args(("path", "a.txt"), ("content", "x")), "agent", CancellationToken.None);
-            var ex = await Require.ThrowsAsync<HostToolException>(() =>
+            var ex = Require.ThrowsAsync<HostToolException>(() =>
                 fx.Host.ExecuteAsync("workspace.writeFile",
                     fx.Args(("path", "a.txt"), ("content", "y"), ("expectedMtime", 1.0)), "agent", CancellationToken.None));
             Require.True(ex.Code == HostErrorCode.Conflict, "stale mtime conflicts");

@@ -1,0 +1,10 @@
+    static func isDirectory(_ path: String) -> Bool {
+        #if os(Windows)
+        let attributes = try? FileManager.default.attributesOfItem(atPath: path)
+        return attributes?[.type] as? FileAttributeType == .typeDirectory
+        #else
+        var statBuffer = stat()
+        guard stat(path, &statBuffer) == 0 else { return false }
+        return (statBuffer.st_mode & S_IFMT) == S_IFDIR
+        #endif
+    }

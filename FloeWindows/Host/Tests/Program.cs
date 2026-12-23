@@ -46,7 +46,7 @@ public static class Require
         }
     }
 
-    public static T Throws<T>(Func<Task> action, string message) where T : Exception
+    public static T Throws<T>(Func<Task> action, string message = "") where T : Exception
     {
         try
         {
@@ -63,7 +63,10 @@ public static class Require
         throw new Exception($"assertion failed: {message}: expected {typeof(T).Name}, nothing thrown");
     }
 
-    public static T Throws<T>(Action action, string message) where T : Exception
+    public static T ThrowsAsync<T>(Func<Task> action, string message = "") where T : Exception =>
+        Throws<T>(action, message);
+
+    public static T Throws<T>(Action action, string message = "") where T : Exception
     {
         try
         {

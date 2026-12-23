@@ -23,10 +23,11 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path,
+    # tests/ -> Updates -> FloeWindows -> repo root (3 levels up).
+    [string]$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path,
     [string]$WorkDir,
     [string]$DotNet = "dotnet",
-    [string]$Python = "python3"
+    [string]$Python = "python"
 )
 
 Set-StrictMode -Version Latest
@@ -35,7 +36,7 @@ $ErrorActionPreference = "Stop"
 # --------------------------------------------------------------------------- setup
 $UpdatesSrc = Join-Path $RepoRoot "FloeWindows/Updates"
 if (-not $WorkDir) {
-    $WorkDir = Join-Path ([Path]::GetTempPath()) ("floe-updates-tests-" + [Guid]::NewGuid().ToString("N"))
+    $WorkDir = Join-Path ([IO.Path]::GetTempPath()) ("floe-updates-tests-" + [Guid]::NewGuid().ToString("N"))
 }
 New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
 $WorkDir = (Resolve-Path $WorkDir).Path
@@ -89,7 +90,9 @@ function Get-CurrentName {
     if (-not (Test-Path $link)) { return $null }
     $target = (Get-Item $link).Target
     if (-not $target) { return $null }
-    return (Split-Path $target[0] -Leaf)
+    # .Target is a single string on some pwsh builds; [0] would return a char.
+    if ($target -is [array]) { return (Split-Path $target[0] -Leaf) }
+    return (Split-Path ([string]$target) -Leaf)
 }
 
 function Get-UserDataMarker { Join-Path $UserData "starts.log" }
@@ -143,14 +146,39 @@ function ConvertTo-UnsignedFeed([array]$Releases) {
     }
 }
 
+function Invoke-SignFeed([string]$UnsignedPath, [string]$OutPath, [string]$Seed) {
+    # The raw 32-byte seed goes to sign.py stdin through a process stream;
+    # it never passes through the PowerShell pipeline.
+    $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
+    $startInfo.FileName = $Python
+    $startInfo.ArgumentList.Add((Join-Path $Workspace "sign.py"))
+    $startInfo.ArgumentList.Add("--feed")
+    $startInfo.ArgumentList.Add($UnsignedPath)
+    $startInfo.ArgumentList.Add("--out")
+    $startInfo.ArgumentList.Add($OutPath)
+    $startInfo.UseShellExecute = $false
+    $startInfo.RedirectStandardInput = $true
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    $startInfo.CreateNoWindow = $true
+
+    $process = [System.Diagnostics.Process]::Start($startInfo)
+    $seedBytes = [byte[]](Get-Content $Seed -AsByteStream -ReadCount 0)
+    $process.StandardInput.BaseStream.Write($seedBytes, 0, $seedBytes.Length)
+    $process.StandardInput.BaseStream.Close()
+    $stdout = $process.StandardOutput.ReadToEnd()
+    $stderr = $process.StandardError.ReadToEnd()
+    $process.WaitForExit()
+    return @{ ExitCode = $process.ExitCode; Output = ($stdout + $stderr).Trim() }
+}
+
 function Publish-SignedFeed([array]$Releases) {
     $unsigned = Join-Path $WorkDir "preview.unsigned.json"
     (ConvertTo-UnsignedFeed $Releases | ConvertTo-Json -Depth 8) |
         Set-Content -Path $unsigned -Encoding utf8NoBom
     $signed = Join-Path $ServerRoot "preview.json"
-    $seedBytes = Get-Content $SeedPath -AsByteStream -Raw
-    $seedBytes | & $Python (Join-Path $Workspace "sign.py") --feed $unsigned --out $signed | Out-Null
-    Assert-True ($global:LASTEXITCODE -eq 0) "sign.py failed"
+    $result = Invoke-SignFeed -UnsignedPath $unsigned -OutPath $signed -Seed $SeedPath
+    Assert-True ($result.ExitCode -eq 0) "sign.py failed: $($result.Output)"
     return $signed
 }
 
@@ -357,9 +385,8 @@ function Scenario-SignerRefusesKeyMismatch {
         Set-Content $unsigned -Encoding utf8NoBom
     $out = Join-Path $WorkDir "mismatch.signed.json"
     if (Test-Path $out) { Remove-Item $out -Force }
-    $badSeed = Get-Content $BadSeedPath -AsByteStream -Raw
-    $badSeed | & $Python (Join-Path $Workspace "sign.py") --feed $unsigned --out $out | Out-Null
-    Assert-True ($global:LASTEXITCODE -eq 2) "sign.py must exit 2 on key mismatch, got $global:LASTEXITCODE"
+    $result = Invoke-SignFeed -UnsignedPath $unsigned -OutPath $out -Seed $BadSeedPath
+    Assert-True ($result.ExitCode -eq 2) "sign.py must exit 2 on key mismatch, got $($result.ExitCode): $($result.Output)"
     Assert-True (-not (Test-Path $out)) "sign.py must not write output on key mismatch"
 }
 
@@ -405,7 +432,7 @@ try {
     finally { Pop-Location }
 
     New-Item -ItemType Directory -Force -Path $ServerRoot | Out-Null
-    $listener = [System.Net.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+    $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
     $listener.Start()
     $script:Port = ($listener.LocalEndpoint).Port
     $listener.Stop()

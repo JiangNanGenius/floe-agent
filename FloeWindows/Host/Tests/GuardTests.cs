@@ -14,7 +14,7 @@ public static class GuardTests
         checks.Add(Test.Check("guard.rejects.parent.escape", async () =>
         {
             using var fx = HostFixture.Workspace();
-            var ex = await Require.ThrowsAsync<HostToolException>(() =>
+            var ex = Require.ThrowsAsync<HostToolException>(() =>
                 fx.Host.ExecuteAsync("workspace.createFile",
                     fx.Args(("path", "../escape.txt"), ("content", "x")), "agent", CancellationToken.None));
             Require.Contains(ex.Message, "escapes", "parent traversal refused");
@@ -24,7 +24,7 @@ public static class GuardTests
         {
             using var fx = HostFixture.Workspace();
             var outside = Path.Combine(Path.GetTempPath(), "floe-outside-" + Guid.NewGuid().ToString("N"), "x.txt");
-            var ex = await Require.ThrowsAsync<HostToolException>(() =>
+            var ex = Require.ThrowsAsync<HostToolException>(() =>
                 fx.Host.ExecuteAsync("workspace.createFile",
                     fx.Args(("path", outside), ("content", "x")), "agent", CancellationToken.None));
             Require.Contains(ex.Message, "workspace-relative", "absolute path refused");
@@ -35,7 +35,7 @@ public static class GuardTests
             using var fx = HostFixture.Workspace();
             foreach (var bad in new[] { "file.txt.", "file.txt ", "CON.txt", "con", "a.txt:stream", "wild*.txt", "~/x.txt" })
             {
-                var ex = await Require.ThrowsAsync<HostToolException>(() =>
+                var ex = Require.ThrowsAsync<HostToolException>(() =>
                     fx.Host.ExecuteAsync("workspace.createFile",
                         fx.Args(("path", bad), ("content", "x")), "agent", CancellationToken.None));
                 Require.True(ex.Code == HostErrorCode.ValidationFailed, $"hazard '{bad}' refused with validation");
@@ -45,7 +45,7 @@ public static class GuardTests
         checks.Add(Test.Check("guard.rejects.dotdot.segment", async () =>
         {
             using var fx = HostFixture.Workspace();
-            var ex = await Require.ThrowsAsync<HostToolException>(() =>
+            var ex = Require.ThrowsAsync<HostToolException>(() =>
                 fx.Host.ExecuteAsync("workspace.createFile",
                     fx.Args(("path", "sub/../../escape.txt"), ("content", "x")), "agent", CancellationToken.None));
             Require.Contains(ex.Message, "escapes", "dotdot escape refused");
@@ -71,7 +71,7 @@ public static class GuardTests
             {
                 throw new SkipException("could not create junction in this environment");
             }
-            var ex = await Require.ThrowsAsync<HostToolException>(() =>
+            var ex = Require.ThrowsAsync<HostToolException>(() =>
                 fx.Host.ExecuteAsync("workspace.createFile",
                     fx.Args(("path", "outlink/evil.txt"), ("content", "x")), "agent", CancellationToken.None));
             Require.True(ex.Code == HostErrorCode.Conflict, "junction escape is a conflict");
@@ -100,7 +100,7 @@ public static class GuardTests
         {
             using var fx = HostFixture.Workspace();
             fx.WriteFileBytes("bin.dat", new byte[] { 0x48, 0x65, 0x00, 0xFF, 0x10 });
-            var ex = await Require.ThrowsAsync<HostToolException>(() =>
+            var ex = Require.ThrowsAsync<HostToolException>(() =>
                 fx.Host.ExecuteAsync("workspace.readFile", fx.Args(("path", "bin.dat")), "agent", CancellationToken.None));
             Require.Contains(ex.Message, "binary", "NUL bytes refused");
         }));

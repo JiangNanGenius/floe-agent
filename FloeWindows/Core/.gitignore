@@ -1,0 +1,11 @@
+# FloeWindows/Core — generated inputs and build scratch
+#
+# prepare.py materializes the tracked upstream source slices into Generated/.
+# Nothing under Generated/ is tracked; it is rebuilt deterministically from
+# pinned upstream bytes (see manifest/sources.json and PROVENANCE.md).
+
+Generated/
+.build/
+.swiftpm/
+*.xcodeproj
+xcuserdata/

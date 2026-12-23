@@ -24,7 +24,7 @@ param(
     [int]$Build = 1,
     [string]$OutDir = "out",
     [string]$UpdatesDir = $PSScriptRoot,
-    [string]$Python = "python3"
+    [string]$Python = "python"
 )
 
 Set-StrictMode -Version Latest
@@ -125,5 +125,5 @@ Write-Host "  payload:   $payloadPath"
 Write-Host "  unsigned:  $unsignedPath"
 Write-Host ""
 Write-Host "next: sign the feed (private key via stdin, never on disk):"
-Write-Host "  python3 `"$UpdatesDir\sign.py`" --feed `"$unsignedPath`" --out preview.json"
+Write-Host "  $Python `"$UpdatesDir\sign.py`" --feed `"$unsignedPath`" --out preview.json"
 Write-Host "then commit the signed feed at FloeWindows/feed/preview.json, tag $tag and upload both artifacts."

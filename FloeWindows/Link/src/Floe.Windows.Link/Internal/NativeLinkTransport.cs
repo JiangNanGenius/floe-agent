@@ -20,13 +20,13 @@ internal sealed class NativeLinkTransport : ILinkTransport
     private const int NativeUnavailable = -1;
     private const int NativeTimedOut = -13;
 
-    private readonly IntPtr _handle;
+    private readonly NativeMethods.EndpointHandle _handle;
     private string? _localEndpointId;
     private IReadOnlyList<string>? _relayUrls;
 
     private NativeLinkTransport(IntPtr handle)
     {
-        _handle = handle;
+        _handle = new(handle);
     }
 
     public static ILinkTransport Factory(byte[] identity)
@@ -58,7 +58,7 @@ internal sealed class NativeLinkTransport : ILinkTransport
                 NativeMethods.Check(
                     NativeMethods.FloeEndpointId(_handle, out IntPtr ptr),
                     () => "Read endpoint ID");
-                _localEndpointId = NativeMethods.ReadStringAndFree(ptr);
+                _localEndpointId = JsonSerializer.Deserialize<string>(NativeMethods.ReadStringAndFree(ptr)) ?? throw new InvalidDataException();
             }
             return _localEndpointId;
         }
@@ -82,10 +82,11 @@ internal sealed class NativeLinkTransport : ILinkTransport
 
     public string CanonicalEndpointId(string value)
     {
+        if (value.Contains('\0')) throw new LinkException(LinkErrorCode.InvalidPairingText, "Invalid ID");
         NativeMethods.Check(
             NativeMethods.FloeCanonicalEndpointId(value, out IntPtr ptr),
             () => "Canonicalize endpoint ID");
-        return NativeMethods.ReadStringAndFree(ptr);
+        return JsonSerializer.Deserialize<string>(NativeMethods.ReadStringAndFree(ptr)) ?? throw new InvalidDataException();
     }
 
     public Task<LinkAddress> LocalAddressAsync(bool includeDirectAddresses, CancellationToken cancellationToken) =>
@@ -144,22 +145,22 @@ internal sealed class NativeLinkTransport : ILinkTransport
 
     public ValueTask DisposeAsync()
     {
-        NativeMethods.FloeEndpointFree(_handle);
+        _handle.Dispose();
         return ValueTask.CompletedTask;
     }
 
     private sealed class NativeLinkConnection : ILinkConnection
     {
-        private readonly IntPtr _handle;
+        private readonly NativeMethods.ConnectionHandle _handle;
         private int _disposed;
 
         public NativeLinkConnection(IntPtr handle)
         {
-            _handle = handle;
+            _handle = new(handle);
             NativeMethods.Check(
                 NativeMethods.FloeConnectionRemoteId(_handle, out IntPtr ptr),
                 () => "Read remote ID");
-            RemoteEndpointId = NativeMethods.ReadStringAndFree(ptr);
+            RemoteEndpointId = JsonSerializer.Deserialize<string>(NativeMethods.ReadStringAndFree(ptr)) ?? throw new InvalidDataException();
         }
 
         public string RemoteEndpointId { get; }
@@ -212,7 +213,7 @@ internal sealed class NativeLinkTransport : ILinkTransport
         {
             if (Interlocked.Exchange(ref _disposed, 1) == 0)
             {
-                NativeMethods.FloeConnectionFree(_handle);
+                _handle.Dispose();
             }
             return ValueTask.CompletedTask;
         }

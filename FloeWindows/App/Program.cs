@@ -17,6 +17,12 @@ internal sealed class Program : Application
     internal static string DataPath => Smoke ? Path.Combine(Path.GetTempPath(), "FloeSmoke-" + Environment.ProcessId) :
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FloeAgent", "Data");
     internal static int Result;
+#if WINDOWS
+    private static System.Windows.Forms.NotifyIcon? notificationIcon;
+    internal static void Notify(string message) =>
+        notificationIcon?.ShowBalloonTip(5000, "Floe Agent", message, System.Windows.Forms.ToolTipIcon.Info);
+    private static EventWaitHandle? activate;
+#endif
     [STAThread]
     public static int Main(string[] args)
     {
@@ -33,7 +39,13 @@ internal sealed class Program : Application
             StartupHealth.RegisterPendingFromCommandLine(args);
         }
         using var guard = new Mutex(true, @"Local\FloeAgent.Desktop." + (Smoke ? Environment.ProcessId.ToString() : "main"), out var first);
+#if WINDOWS
+        using var signal = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\FloeAgent.Reveal." + (Smoke ? Environment.ProcessId.ToString() : "main"));
+        if (!first) { if (!args.Contains("--tray")) signal.Set(); return 0; }
+        activate = signal;
+#else
         if (!first) return 2;
+#endif
         AppBuilder.Configure<Program>().UsePlatformDetect().StartWithClassicDesktopLifetime(args, ShutdownMode.OnExplicitShutdown);
         return Result;
     }
@@ -48,21 +60,35 @@ internal sealed class Program : Application
             var runtime = new Runtime(store, settings);
             var window = new Workbench(runtime);
             desktop.MainWindow = window;
-            var open = new NativeMenuItem(settings.T("打开 Floe", "Open Floe"));
-            var quit = new NativeMenuItem(settings.T("退出", "Quit"));
-            var tray = new TrayIcon
+#if WINDOWS
+            var registration = ThreadPool.RegisterWaitForSingleObject(activate!, (_, _) =>
+                Dispatcher.UIThread.Post(window.Reveal), null, Timeout.Infinite, false);
+            if (!Smoke)
             {
-                Icon = window.Icon,
-                ToolTipText = "Floe Agent",
-                Menu = new NativeMenu { Items = { open, new NativeMenuItemSeparator(), quit } },
-                IsVisible = !Smoke
-            };
-            TrayIcon.SetIcons(this, new TrayIcons { tray });
-            open.Click += (_, _) => window.Reveal();
-            tray.Clicked += (_, _) => window.Reveal();
-            quit.Click += (_, _) => window.Exit();
+                var menu = new System.Windows.Forms.ContextMenuStrip();
+                menu.Items.Add(settings.T("打开 Floe", "Open Floe"), null, (_, _) => window.Reveal());
+                menu.Items.Add(settings.T("退出", "Quit"), null, (_, _) => window.Exit());
+                notificationIcon = new System.Windows.Forms.NotifyIcon
+                {
+                    Icon = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!),
+                    Text = "Floe Agent",
+                    ContextMenuStrip = menu,
+                    Visible = true
+                };
+                notificationIcon.MouseClick += (_, e) =>
+                {
+                    if (e.Button == System.Windows.Forms.MouseButtons.Left) window.Reveal();
+                };
+                notificationIcon.BalloonTipClicked += (_, _) => window.Reveal();
+                desktop.Exit += (_, _) =>
+                {
+                    notificationIcon.Dispose();
+                    menu.Dispose();
+                };
+            }
+            desktop.Exit += (_, _) => registration.Unregister(null);
+#endif
             desktop.ShutdownRequested += (_, e) => { if (!window.Exiting) { e.Cancel = true; window.Exit(); } };
-            desktop.Exit += (_, _) => tray.Dispose();
         }
         base.OnFrameworkInitializationCompleted();
     }

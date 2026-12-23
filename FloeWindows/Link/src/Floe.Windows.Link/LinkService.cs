@@ -74,7 +74,7 @@ public sealed class LinkService : IAsyncDisposable
     /// while no relay or direct address is available yet.</summary>
     public Task<string> PairingTextAsync() => _engine.PairingTextAsync();
 
-    /// <summary>Parse a peer's pairing text, store it trusted, and return its
+    /// <summary>Parse a peer's pairing text, store it without granting remote control, and return its
     /// canonical endpoint ID.</summary>
     /// <exception cref="LinkException"><see cref="LinkErrorCode.InvalidPairingText"/>
     /// when the text is not a valid v1 ticket.</exception>

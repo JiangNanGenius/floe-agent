@@ -1,0 +1,1 @@
+public struct ToolResultCapture: Sendable, Equatable {

@@ -46,9 +46,9 @@ pub unsafe extern "C" fn floe_link_string_free(ptr: *mut c_char) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn floe_link_buffer_free(ptr: *mut u8, _len: usize) {
+pub unsafe extern "C" fn floe_link_buffer_free(ptr: *mut u8, len: usize) {
     if !ptr.is_null() {
-        drop(unsafe { Box::from_raw(ptr) });
+        drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, len)) });
     }
 }
 

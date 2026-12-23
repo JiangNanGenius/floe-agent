@@ -16,11 +16,11 @@ public static class ShellAndJobTests
             using var fx = HostFixture.Workspace();
             fx.ApproveNext(false);
             var command = "echo marker-123";
-            var ex = await Require.ThrowsAsync<HostToolException>(() =>
+            var ex = Require.ThrowsAsync<HostToolException>(() =>
                 fx.Host.ExecuteAsync("exec.shell", fx.Args(("command", command), ("host", "cmd")),
                     "agent", CancellationToken.None));
             Require.True(ex.Code == HostErrorCode.Denied, "unapproved command denied");
-            Require.Equal(1, fx.Approvals.Count.ToString(), "one approval asked");
+            Require.Equal("1", fx.Approvals.Count.ToString(), "one approval asked");
             var (_, detail) = fx.Approvals[0];
             Require.Equal("high", fx.Approvals[0].Risk, "shell risk is high");
             Require.Contains(detail, command, "approval shows the exact command");
@@ -54,7 +54,7 @@ public static class ShellAndJobTests
             Require.Windows("exec.shell");
             using var fx = HostFixture.Workspace();
             var result = await fx.Host.ExecuteAsync("exec.shell",
-                fx.Args(("command", "findstr \"^\"", "host", "cmd"), ("stdin", "piped-line")),
+                fx.Args(("command", "findstr \"^\""), ("host", "cmd"), ("stdin", "piped-line")),
                 "agent", CancellationToken.None);
             Require.Contains(result, "piped-line", "stdin delivered");
         }));
@@ -95,7 +95,7 @@ public static class ShellAndJobTests
         {
             Require.Windows("exec.shell");
             using var fx = HostFixture.Workspace();
-            var ex = await Require.ThrowsAsync<HostToolException>(() =>
+            var ex = Require.ThrowsAsync<HostToolException>(() =>
                 fx.Host.ExecuteAsync("exec.shell",
                     fx.Args(("command", "echo x"), ("env", fx.Args(("PATH", "C:\\")))),
                     "agent", CancellationToken.None));
@@ -106,7 +106,7 @@ public static class ShellAndJobTests
         {
             Require.Windows("exec.shell");
             using var fx = HostFixture.Workspace();
-            var ex = await Require.ThrowsAsync<HostToolException>(() =>
+            var ex = Require.ThrowsAsync<HostToolException>(() =>
                 fx.Host.ExecuteAsync("exec.shell",
                     fx.Args(("command", "echo x"), ("cwd", "..")), "agent", CancellationToken.None));
             Require.True(ex.Code == HostErrorCode.ValidationFailed, "cwd dotdot refused");
@@ -124,7 +124,7 @@ public static class ShellAndJobTests
             }
             else
             {
-                var ex = await Require.ThrowsAsync<HostToolException>(() =>
+                var ex = Require.ThrowsAsync<HostToolException>(() =>
                     fx.Host.ExecuteAsync("exec.shell",
                         fx.Args(("command", "echo x"), ("host", "wsl")), "agent", CancellationToken.None));
                 Require.True(ex.Code == HostErrorCode.Unsupported, "wsl refused when unavailable");
@@ -200,7 +200,7 @@ public static class ShellAndJobTests
         {
             Require.Windows("exec.shell");
             using var fx = HostFixture.Workspace();
-            var ex = await Require.ThrowsAsync<HostToolException>(() =>
+            var ex = Require.ThrowsAsync<HostToolException>(() =>
                 fx.Host.ExecuteAsync("jobs.submit",
                     fx.Args(("tool", "exec.localPython"), ("arguments", "{}")), "agent", CancellationToken.None));
             Require.True(ex.Code == HostErrorCode.ValidationFailed, "unsupported target refused");
