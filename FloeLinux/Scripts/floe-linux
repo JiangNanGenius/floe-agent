@@ -2,6 +2,10 @@
 # SPDX-License-Identifier: MPL-2.0
 set -eu
 dir=$(dirname "$(readlink -f "$0")")
+if [ "${1:-}" = tools ]; then
+    shift
+    exec /usr/bin/python3 -IB "$dir/Tools/floe_tools.py" "$@"
+fi
 if [ "${1:-}" = desktop ]; then
     shift
     exec /usr/bin/python3 -IB "$dir/Desktop/desktop.py" "$@"
@@ -11,6 +15,6 @@ if [ "${1:-}" = device ]; then
     exec /usr/bin/python3 -IB "$dir/Device/device.py" "$@"
 fi
 if [ "${1:-}" = --help ] || [ "${1:-}" = -h ]; then
-    printf '%s\n' '  desktop                              Workbench / 桌面工作台' '  device --state-root DIR --help       Device Link / 设备与项目任务'
+    printf '%s\n' '  tools                                Toolbox / 工具箱' '  desktop                              Workbench / 桌面工作台' '  device --state-root DIR --help       Device Link / 设备与项目任务'
 fi
 exec "$dir/floe-linux-core" "$@"

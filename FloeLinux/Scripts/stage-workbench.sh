@@ -5,7 +5,8 @@ set -euo pipefail
 dest=${1:?bundle directory required}
 [[ -d "$dest" ]]
 cd "$(dirname "$0")/.."
+bash Scripts/stage-tools.sh "$dest"
 install -d "$dest/public" "$dest/Desktop" "$dest/Scripts"
 install -m644 ../FloeWebUI/public/{index.html,app.css,app.js,brand.png} "$dest/public/"
-install -m644 Desktop/{desktop.py,floe.css,*-symbolic.svg} "$dest/Desktop/"
+install -m644 Desktop/{desktop.py,toolbox_panel.py,floe.css,*-symbolic.svg} "$dest/Desktop/"
 install -m755 Scripts/install-desktop.py "$dest/Scripts/"

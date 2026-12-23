@@ -35,6 +35,37 @@ floe-linux bridge digest --mode bridge --input "$HOME/floe-work"
 - 超时默认 300 秒，`--timeout` 接受 1 至 86400 秒。取消、超时、SIGINT 或 SIGTERM 会停止同组进程。另建会话、主动脱离进程组的程序和宿主遭 SIGKILL 不受此保证。不要用它启动守护进程。强制中断后先检查外部影响。
 - `probe --mode bridge` 与 `probe --mode execution` 分开列出入口。Bridge 不打开任务状态。状态目录包括明文会话、输出和日志，请保护好文件权限。`--owner` 是任务标签，不能隔离同一系统账户下的用户。
 
+## 离线工具箱 · Offline toolbox
+
+桌面打开「空间 → 工具箱」，无需启动设备服务或配置模型。计算器支持括号、乘方、常用科学函数和角度或弧度。计算后点「换算」带入结果，点本次窗口内的历史算式可复用。存储容量按十进制 MB 和二进制 MiB 分开。文本结果可复制，或点「用作输入」后撤销。输入限 256 KiB，结果超过 16384 字符只显示预览，可复制全文。
+
+两种解压包均附带独立的 `floe-tools` 命令，只需 Python 3.11+，原有 CLI 的依赖不变。带设备组件的包还可用 `floe-linux tools`。文本通过标准输入读取，保留换行。JSON 超限、重复键或格式错误时不会改写原稿。文本编码按 UTF-8 处理，URL 按单个组件处理。
+
+```bash
+printf '2+3*4' | floe-tools calc
+floe-tools units
+printf '1.5' | floe-tools convert h min
+printf '1' | floe-tools convert MiB B
+printf '{"b":2,"a":1}' | floe-tools text sort
+printf '中文+\n' | floe-tools text url-encode | floe-tools text url-decode
+floe-tools sha256 ./sample.bin
+floe-tools sha256 ./sample.bin --check < SHA256SUMS
+```
+
+文件校验仅流式读取用户选中的本地普通文件。可输入裸 SHA-256、GNU 或 BSD 清单。清单只按文件名匹配，多个同名条目会报错，不读取清单中的其他路径。命令行按 Ctrl+C 取消，退出码 0 表示完成或匹配，1 表示不一致，2 表示输入或文件错误。
+
+Open **Space → Toolbox** on the desktop or run **floe-tools** with Python 3.11+ in either bundle. No model, GTK dependency for CLI, or device service is required. The device bundle also accepts **floe-linux tools**. Text commands preserve UTF-8 input including newlines. Use **Use as input** and **Undo** to reuse text. The desktop accepts 256 KiB and previews 16,384 characters. Copy retrieves the full result. Check one local file against a raw SHA-256 or a GNU/BSD list. Ambiguous basenames are rejected. Exit codes are 0 for success, 1 for mismatch and 2 for invalid input or file errors. Ctrl+C cancels verification.
+
+### 可选二维码 · Optional QR codes
+
+如需使用二维码，可自行通过发行版软件源安装 `qrencode`，再重新打开工具箱。系统提供 `/usr/bin/qrencode` 时才显示二维码入口和 `floe-tools qr`。默认纠错 M、倍率 8，输入最多 1024 字节，PNG 边长不超过 4096 像素。请另存为新文件。不会自动安装组件。
+
+Install your distribution’s `qrencode` package to enable **QR code** and `floe-tools qr`. Reopen the toolbox after installation. UTF-8 input comes from stdin. The defaults are M and 8×. Use a new local PNG filename. Input is limited to 1024 bytes and images to 4096 pixels per side.
+
+```bash
+floe-tools qr --level M --scale 8 --output ./code.png < message.txt
+```
+
 ## 对话
 
 预先配置 FLOE_MODEL、FLOE_ENDPOINT 和服务所需的 FLOE_API_KEY。通过进程环境注入密钥，程序不保存凭据。仅使用可信完整接口 URL，例如自管服务的 https://example.org/v1/chat/completions 或 http://127.0.0.1:8080/v1/chat/completions。仅回环 IP 允许 HTTP。拒绝重定向、URL 凭据和查询参数。显式 `--model`、`--endpoint` 优先，切换服务前请同步切换密钥。

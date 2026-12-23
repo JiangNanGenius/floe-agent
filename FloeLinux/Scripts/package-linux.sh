@@ -54,6 +54,8 @@ if [[ -n "${FLOE_DEVICE_BIN:-}" ]]; then
         ! grep -F -e 'not found' -e "$runtime/" "$stage/$file.libs" || exit 1
     done
     env -u LD_LIBRARY_PATH "$dest/floe-linux" device --help >/dev/null
+else
+    bash Scripts/stage-tools.sh "$dest"
 fi
 cp README.md "$dest/"
 mkdir -p "$dest/Scripts"

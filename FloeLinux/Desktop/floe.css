@@ -34,3 +34,7 @@ window.floe { background: @canvas; color: @ink; font-size: 14px; }
 .floe .overview-group { background: @sidebar; padding: 4px; border-radius: 14px; }
 .floe button.overview-item { padding: 11px 14px; }
 .floe windowhandle .main-actions { border-bottom: 1px solid @line; }
+.floe .calc-result { color: @ink; font-size: 22px; font-weight: 600; }
+.floe button.calc-key { background: @sidebar; border-radius: 10px; }
+.floe button.calc-key:hover { background: @hover; }
+.floe button.calc-key:active { color: @accent; }

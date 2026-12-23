@@ -12,6 +12,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "Device"))
+sys.path.insert(0, str(HERE.parent / "Tools"))
+sys.path.insert(0, str(HERE))
 from host import query
 from store import Reject, Store, uid
 from workbench import LOCAL, draft
@@ -214,6 +216,8 @@ class Window:
         self.center_name = tr("Task center", "任务中心")
         self.center_button = button(self.center_name, self.show_center, "view-list")
         self.rail.append(self.center_button)
+        self.rail.append(label(tr("Space", "空间"), "section"))
+        self.rail.append(button(tr("Toolbox", "工具箱"), self.toolbox, "applications-utilities"))
         self.nav = box(True)
         self.rail.append(scroll(self.nav))
         gear = button(tr("Settings", "设置"), self.settings, "gear", only=True)
@@ -1318,6 +1322,11 @@ class Window:
             buttons.append(button(tr("Save", "保存"), save, style="primary"))
 
         self.async_call(lambda: self.call(action="provider", mode="read"), show)
+
+    def toolbox(self):
+        from toolbox_panel import Toolbox
+
+        Toolbox(self, sys.modules[__name__])
 
     def settings(self, initial=0):
         categories = [tr("General", "通用"), tr("Model providers", "模型供应商"), tr("Devices", "设备")]
