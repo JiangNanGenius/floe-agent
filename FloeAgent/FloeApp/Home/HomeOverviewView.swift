@@ -81,6 +81,9 @@ struct HomeOverviewView: View {
                     Label(scheduleText(zh: "任务成果与工程", en: "Results and projects"), systemImage: "shippingbox")
                 }
                 .accessibilityIdentifier("taskCenter.results")
+                if viewModel.environment.persistenceReady, let host = viewModel.environment.deviceHistorySync {
+                    RemoteTaskCenterButton(center: host.center, journal: host.remoteJournal, folder: host.remoteResults)
+                }
                 if assistantEnabled {
                     Button { showAssistant = true } label: {
                         Label(scheduleText(zh: "助理跟进", en: "Assistant follow-ups"), systemImage: "sparkles")

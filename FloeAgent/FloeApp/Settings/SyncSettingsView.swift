@@ -31,7 +31,7 @@ struct SyncSettingsView: View {
     var body: some View {
         Form {
             if center.environment.persistenceReady, let host = center.environment.deviceHistorySync {
-                DeviceHistorySyncSection(center: host.center)
+                DeviceHistorySyncSection(center: host.center, journal: host.remoteJournal, folder: host.remoteResults)
             }
 
             Section {
@@ -289,6 +289,9 @@ struct SyncSettingsView: View {
 
 private struct DeviceHistorySyncSection: View {
     @ObservedObject var center: DeviceHistorySyncCenter
+    let journal: RemoteWorkJournal
+    let folder: URL
+    @State private var storageError = false
 
     var body: some View {
         Section {
@@ -313,6 +316,16 @@ private struct DeviceHistorySyncSection: View {
                     .frame(minHeight: FloeTheme.minimumTarget)
                 }
                 .accessibilityIdentifier("settings.sync.device_history.devices")
+                NavigationLink {
+                    RemoteWorkDevices(center: center, journal: journal, folder: folder)
+                } label: {
+                    Label(remoteLabel("远程任务", "Remote tasks"), systemImage: "desktopcomputer")
+                        .frame(minHeight: FloeTheme.minimumTarget)
+                }
+                .accessibilityIdentifier("settings.sync.remoteTasks")
+                if storageError {
+                    Text(remoteLabel("请检查本机存储后重试。", "Check device storage and retry."))
+                }
             }
 
             if center.status == .unableToStart {
@@ -324,6 +337,12 @@ private struct DeviceHistorySyncSection: View {
             Text("settings.sync.device_history")
         } footer: {
             Text("settings.sync.device_history.footer")
+        }
+        .onChange(of: center.peers.map(\.id)) { _, ids in
+            do {
+                try journal.prune { !ids.contains($0.peer) }
+                storageError = false
+            } catch { storageError = true }
         }
     }
 }

@@ -41,6 +41,9 @@ public struct DeviceHistoryPeer: Codable, Identifiable, Sendable, Equatable {
     var attachmentConsents: Set<UUID>? = nil
     /// Independent per-peer remote-control consent on the controlled Mac.
     /// Absent or `false` keeps remote control off, including after re-pairing.
+    var taskGrants: [UUID: DeviceTaskGrant]?
+    public internal(set) var directoryAccess: Bool?
+    public internal(set) var forwardingAccess: Bool?
     var remoteControlTrusted: Bool? = nil
     // Rotating this grant isolates old drafts and stops old automatic rules.
     public internal(set) var projectDraftGrant: UUID? = nil
@@ -105,6 +108,7 @@ public final class DeviceHistorySyncCenter: ObservableObject {
         var customRelayURL: URL?
         var peers: [DeviceHistoryPeer] = []
         var listeningPort: UInt16?
+        var network: DeviceNetworkRoles?
     }
 
     public enum Status: Equatable {
@@ -234,6 +238,17 @@ public final class DeviceHistorySyncCenter: ObservableObject {
     }
 
     private var service: DeviceHistorySync?
+    private let networkHost = DeviceNetworkHost()
+    private var taskHost: DeviceTaskHost?
+    private var listProjects: (@MainActor @Sendable () async -> [DeviceLocalProject])?
+    @Published public private(set) var supportsProjectTasks = false
+    @Published public private(set) var networkMembers: [DeviceNetworkMember] = []
+    @Published public private(set) var connectedCenters: Set<String> = []
+    private var networkEpoch = UUID()
+    private var networkLoops: [Task<Void, Never>] = []
+    private var directoryByCenter: [String: [DeviceNetworkMember]] = [:]
+    private var relayByCenter: [String: DeviceNetworkRelay] = [:]
+    private var taskChannels: [String: DeviceNetworkChannel] = [:]
     private var receiveTask: Task<Void, Never>?
     private var remoteClients: [String: DeviceRemoteControlClient] = [:]
     private var remoteClientTokens: [String: UUID] = [:]
@@ -294,6 +309,7 @@ public final class DeviceHistorySyncCenter: ObservableObject {
 
     public func pause() async {
         running = false
+        stopNetworkLoops()
         activationPending = false
         revision += 1
         receiveTask?.cancel()
@@ -375,6 +391,8 @@ public final class DeviceHistorySyncCenter: ObservableObject {
         }
         var next = settings
         next.peers.removeAll { $0.id == peerID }
+        if next.network?.primary == peerID { next.network?.primary = nil }
+        if next.network?.backup == peerID { next.network?.backup = nil }
         await update(next, rebind: false)
     }
 
@@ -786,8 +804,12 @@ public final class DeviceHistorySyncCenter: ObservableObject {
         busy = true
         defer { finishWork() }
         do {
+            let needsRoutes = next.network != settings.network ||
+                next.peers.map(\.address) != settings.peers.map(\.address)
             try save(next)
             if !rebind, let service {
+                try await configureNetwork(service)
+                if needsRoutes { startNetworkLoops(service) }
                 try await service.replaceShares(shares, workspaces: workspaceShares, versions: workspaceVersions,
                                                 attachments: attachmentShares, remoteControls: remoteControlPeers)
                 status = .ready
@@ -818,6 +840,7 @@ public final class DeviceHistorySyncCenter: ObservableObject {
     }
 
     private func restart() async throws {
+        stopNetworkLoops()
         revision += 1
         let revision = revision
         await closeRemoteClients()
@@ -862,6 +885,7 @@ public final class DeviceHistorySyncCenter: ObservableObject {
                                         remoteControlPeers: remoteControlPeers,
                                         remoteControlProtocolVersion: remoteControlProtocolVersion)
         self.service = service
+        try await configureNetwork(service)
         await service.installProjectDraftHandler { [weak self] peer, data in
             guard let self else { throw DeviceHistorySyncError.disconnected }
             return try await self.respondToDraft(peer: peer, data: data, revision: revision)
@@ -871,6 +895,7 @@ public final class DeviceHistorySyncCenter: ObservableObject {
         guard revision == self.revision else { return }
         status = .ready
         await refreshPairingCode()
+        if revision == self.revision { startNetworkLoops(service) }
     }
 
     // MARK: - Remote task control (independent of conversation/file shares)
@@ -997,5 +1022,218 @@ public final class DeviceHistorySyncCenter: ObservableObject {
             operationID: operationID, conversationID: taskID, runID: runID))
         guard case .stop(let receipt) = response else { throw DeviceHistorySyncError.invalidResponse }
         return receipt
+    }
+}
+
+extension DeviceHistorySyncCenter {
+    public var networkRoles: DeviceNetworkRoles { settings.network ?? DeviceNetworkRoles() }
+
+    public func installTaskHost(_ host: DeviceTaskHost,
+                                projects: @escaping @MainActor @Sendable () async -> [DeviceLocalProject]) {
+        taskHost = host
+        listProjects = projects
+        supportsProjectTasks = true
+        if let service { Task { do { try await configureNetwork(service) } catch { status = .unableToStart } } }
+    }
+
+    public func setNetworkRoles(_ roles: DeviceNetworkRoles) async {
+        guard !busy, !loadFailed, (1...128).contains(roles.name.utf8.count),
+              roles.primary == nil || roles.primary != roles.backup,
+              [roles.primary, roles.backup].compactMap({ $0 }).allSatisfy({ shares[$0] != nil }),
+              !roles.executor || supportsProjectTasks else { return }
+        var next = settings
+        next.network = roles
+        await update(next, rebind: false)
+    }
+
+    public func setNetworkAccess(_ peer: String, directory: Bool, forwarding: Bool) async {
+        guard !busy, let index = peers.firstIndex(where: { $0.id == peer }) else { return }
+        var next = settings
+        next.peers[index].directoryAccess = directory
+        next.peers[index].forwardingAccess = forwarding
+        await update(next, rebind: false)
+    }
+
+    public func localProjects() async -> [DeviceLocalProject] { await listProjects?() ?? [] }
+
+    public func taskProject(_ project: DeviceLocalProject, for peer: String) -> DeviceTaskProject? {
+        guard let grant = peers.first(where: { $0.id == peer })?.taskGrants?[project.id],
+              grant.scope == project.scope else { return nil }
+        return .init(projectID: project.id, grantID: grant.id, name: project.name, files: grant.files)
+    }
+
+    public func grantedProjects(for peer: String) async throws -> [DeviceTaskProject] {
+        guard enabled, running, networkRoles.executor, shares[peer] != nil else { throw DeviceHistorySyncError.notShared }
+        let list = await localProjects()
+        let allowed = list.compactMap { taskProject($0, for: peer) }
+        guard enabled, running, networkRoles.executor, !allowed.isEmpty else { throw DeviceHistorySyncError.notShared }
+        return allowed
+    }
+
+    public func setTaskAccess(_ project: DeviceLocalProject, for peer: String, enabled: Bool, files: Bool = false) async {
+        guard !busy, supportsProjectTasks else { return }
+        if enabled, !(await localProjects()).contains(project) { return }
+        guard !busy, let index = peers.firstIndex(where: { $0.id == peer }) else { return }
+        var next = settings
+        var grants = peers[index].taskGrants ?? [:]
+        if enabled, let old = grants[project.id], old.scope == project.scope, old.files == files { return }
+        grants[project.id] = enabled ? .init(id: UUID(), scope: project.scope, files: files) : nil
+        next.peers[index].taskGrants = grants
+        await update(next, rebind: false)
+    }
+
+    private func configureNetwork(_ service: DeviceHistorySync) async throws {
+        try await networkHost.configure(roles: networkRoles, members: Set(peers.filter { $0.directoryAccess == true }.map(\.id)),
+                                        forwarding: Set(peers.filter { $0.forwardingAccess == true }.map(\.id)))
+        await service.installNetwork(taskHost: taskHost, networkHost: networkHost)
+    }
+
+    private func stopNetworkLoops() {
+        networkEpoch = UUID()
+        networkLoops.forEach { $0.cancel() }
+        networkLoops.removeAll()
+        for relay in relayByCenter.values { Task { await relay.stop() } }
+        relayByCenter.removeAll()
+        taskChannels.values.forEach { $0.close() }
+        taskChannels.removeAll()
+        directoryByCenter.removeAll()
+        networkMembers = []
+        connectedCenters = []
+    }
+
+    private var chosenCenters: [String] { [networkRoles.primary, networkRoles.backup].compactMap { $0 } }
+
+    private func startNetworkLoops(_ service: DeviceHistorySync) {
+        stopNetworkLoops()
+        let epoch = networkEpoch
+        for id in chosenCenters {
+            guard let peer = peers.first(where: { $0.id == id }) else { continue }
+            networkLoops.append(Task { [weak self] in
+                while !Task.isCancelled, self?.networkEpoch == epoch {
+                    do {
+                        let channel = try await deviceDeadline(.seconds(4)) { try await service.openDeviceChannel(to: service.admittedAddress(peer.address)) }
+                        defer { channel.close() }
+                        while !Task.isCancelled, let roles = self?.networkRoles, self?.networkEpoch == epoch {
+                            let address = await service.localAddress
+                            let members = try await deviceDeadline(.seconds(4)) {
+                                _ = try await channel.network(.register(roles: roles, address: address))
+                                return try await channel.network(.init(.members)).members ?? []
+                            }
+                            guard self?.networkEpoch == epoch else { return }
+                            self?.directoryByCenter[id] = members
+                            self?.connectedCenters.insert(id)
+                            self?.refreshMembers()
+                            try await Task.sleep(for: .seconds(20))
+                        }
+                    } catch {
+                        guard self?.networkEpoch == epoch else { return }
+                        self?.connectedCenters.remove(id)
+                        self?.directoryByCenter[id] = nil
+                        self?.refreshMembers()
+                        try? await Task.sleep(for: .seconds(3))
+                    }
+                }
+            })
+            let destinations = Set(peers.map(\.id)).subtracting(chosenCenters)
+            guard !destinations.isEmpty, let port = settings.listeningPort else { continue }
+            networkLoops.append(Task { [weak self] in
+                while !Task.isCancelled, self?.networkEpoch == epoch {
+                    do {
+                        let channel = try await deviceDeadline(.seconds(4)) { try await service.openDeviceChannel(to: service.admittedAddress(peer.address)) }
+                        defer { channel.close() }
+                        let relay = try DeviceNetworkRelay(channel: channel, localIrohPort: port, peers: destinations)
+                        guard self?.networkEpoch == epoch else { return }
+                        self?.relayByCenter[id] = relay
+                        try await relay.run()
+                    } catch {
+                        guard self?.networkEpoch == epoch else { return }
+                        self?.relayByCenter[id] = nil
+                        let denied = (error as? DeviceHistorySyncError) == .notShared
+                        try? await Task.sleep(for: .seconds(denied ? 20 : 2))
+                    }
+                }
+            })
+        }
+    }
+
+    private func refreshMembers() {
+        var unique = Set<String>()
+        networkMembers = chosenCenters.flatMap { directoryByCenter[$0] ?? [] }.filter { unique.insert($0.id).inserted }
+    }
+
+    public func pairMember(_ member: DeviceNetworkMember) async throws {
+        guard networkMembers.contains(member) else { throw DeviceHistorySyncError.notShared }
+        let address = try currentService(for: revision).admittedAddress(member.address())
+        guard shares[address.endpointID] == nil, fingerprint != address.endpointID else { throw DeviceHistorySyncError.conflict }
+        await pair(.init(address: address), named: member.name)
+    }
+
+    private func routes(_ peer: DeviceHistoryPeer) async -> [FloeDeviceLinkAddress] {
+        guard let service else { return [] }
+        var addresses = [try? service.admittedAddress(peer.address)].compactMap { $0 }
+        for member in networkMembers {
+            if let address = try? service.admittedAddress(member.address()), address.endpointID == peer.id, !addresses.contains(address) {
+                addresses.insert(address, at: 0)
+            }
+        }
+        for id in chosenCenters {
+            if let relay = relayByCenter[id], let route = try? await relay.route(to: peer.id) { addresses.append(route) }
+        }
+        return addresses
+    }
+
+    public func deviceTask(_ request: DeviceTaskRequest, from peerID: String) async throws -> DeviceTaskReply {
+        guard let peer = peers.first(where: { $0.id == peerID }) else { throw DeviceHistorySyncError.notShared }
+        let expected = networkEpoch
+        let current = try currentService(for: revision)
+        var cached = taskChannels[peerID]
+        var attempted: [FloeDeviceLinkAddress] = []
+        // Registration and both forwarding pumps start asynchronously on
+        // activation. A frozen list taken before the first dial can miss a
+        // usable backup for the entire request. Re-read after each failure.
+        let discoveryLimit = ContinuousClock.now + .seconds(4)
+        while attempted.count < 4 {
+            try Task.checkCancellation()
+            guard expected == networkEpoch else { throw DeviceHistorySyncError.disconnected }
+            let candidate = cached
+            cached = nil
+            var address: FloeDeviceLinkAddress?
+            if candidate == nil {
+                address = await routes(peer).first { !attempted.contains($0) }
+                guard expected == networkEpoch else { throw DeviceHistorySyncError.disconnected }
+                if address == nil {
+                    guard !chosenCenters.isEmpty, ContinuousClock.now < discoveryLimit else { break }
+                    try await Task.sleep(for: .milliseconds(100))
+                    continue
+                }
+            }
+            var used: DeviceNetworkChannel?
+            do {
+                let channel: DeviceNetworkChannel
+                if let candidate { channel = candidate }
+                else if let address {
+                    attempted.append(address)
+                    channel = try await deviceDeadline(.seconds(2)) { try await current.openDeviceChannel(to: address) }
+                } else { break }
+                guard expected == networkEpoch else { channel.close(); throw DeviceHistorySyncError.disconnected }
+                taskChannels[peerID] = channel
+                used = channel
+                let reply = try await deviceDeadline(.seconds(4)) { try await channel.task(request) }
+                guard expected == networkEpoch, shares[peerID] != nil else { throw DeviceHistorySyncError.notShared }
+                return reply
+            } catch {
+                if Task.isCancelled || error is CancellationError { throw CancellationError() }
+                if let failure = error as? DeviceHistorySyncError, failure != .disconnected { throw failure }
+                guard expected == networkEpoch else { throw DeviceHistorySyncError.disconnected }
+                if let used {
+                    if taskChannels[peerID] === used { taskChannels.removeValue(forKey: peerID) }
+                    used.close()
+                    if request.operation == .create || request.operation == .control {
+                        throw DeviceHistorySyncError.disconnected
+                    }
+                }
+            }
+        }
+        throw DeviceHistorySyncError.disconnected
     }
 }

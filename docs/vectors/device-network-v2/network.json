@@ -1,0 +1,159 @@
+{
+  "cases": [
+    {
+      "name": "roles",
+      "request": {
+        "version": 2,
+        "operation": "roles"
+      },
+      "wireRequest": {
+        "version": 1,
+        "operation": "deviceNetwork",
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJyb2xlcyJ9"
+      },
+      "response": {
+        "version": 2,
+        "operation": "roles",
+        "center": true,
+        "executor": false,
+        "forwarder": true
+      },
+      "wireResponse": {
+        "version": 1,
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJyb2xlcyIsImNlbnRlciI6dHJ1ZSwiZXhlY3V0b3IiOmZhbHNlLCJmb3J3YXJkZXIiOnRydWV9"
+      }
+    },
+    {
+      "name": "register",
+      "request": {
+        "version": 2,
+        "operation": "register",
+        "name": "Mac",
+        "executor": true,
+        "center": false,
+        "forwarder": false,
+        "directAddresses": [
+          "192.0.2.1:17001"
+        ]
+      },
+      "wireRequest": {
+        "version": 1,
+        "operation": "deviceNetwork",
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJyZWdpc3RlciIsIm5hbWUiOiJNYWMiLCJleGVjdXRvciI6dHJ1ZSwiY2VudGVyIjpmYWxzZSwiZm9yd2FyZGVyIjpmYWxzZSwiZGlyZWN0QWRkcmVzc2VzIjpbIjE5Mi4wLjIuMToxNzAwMSJdfQ=="
+      },
+      "response": {
+        "version": 2,
+        "operation": "register",
+        "leaseSeconds": 60
+      },
+      "wireResponse": {
+        "version": 1,
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJyZWdpc3RlciIsImxlYXNlU2Vjb25kcyI6NjB9"
+      }
+    },
+    {
+      "name": "members",
+      "request": {
+        "version": 2,
+        "operation": "members"
+      },
+      "wireRequest": {
+        "version": 1,
+        "operation": "deviceNetwork",
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJtZW1iZXJzIn0="
+      },
+      "response": {
+        "version": 2,
+        "operation": "members",
+        "members": [
+          {
+            "name": "Mac",
+            "executor": true,
+            "center": false,
+            "forwarder": false,
+            "directAddresses": [
+              "192.0.2.1:17001"
+            ],
+            "endpointID": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ]
+      },
+      "wireResponse": {
+        "version": 1,
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJtZW1iZXJzIiwibWVtYmVycyI6W3sibmFtZSI6Ik1hYyIsImV4ZWN1dG9yIjp0cnVlLCJjZW50ZXIiOmZhbHNlLCJmb3J3YXJkZXIiOmZhbHNlLCJkaXJlY3RBZGRyZXNzZXMiOlsiMTkyLjAuMi4xOjE3MDAxIl0sImVuZHBvaW50SUQiOiJhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIn1dfQ=="
+      }
+    },
+    {
+      "name": "send",
+      "request": {
+        "version": 2,
+        "operation": "exchange",
+        "packets": [
+          {
+            "to": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "bytes": "AQIDBA=="
+          }
+        ]
+      },
+      "wireRequest": {
+        "version": 1,
+        "operation": "deviceNetwork",
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJleGNoYW5nZSIsInBhY2tldHMiOlt7InRvIjoiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYiIsImJ5dGVzIjoiQVFJREJBPT0ifV19"
+      },
+      "response": {
+        "version": 2,
+        "operation": "exchange",
+        "packets": []
+      },
+      "wireResponse": {
+        "version": 1,
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJleGNoYW5nZSIsInBhY2tldHMiOltdfQ=="
+      }
+    },
+    {
+      "name": "receive",
+      "request": {
+        "version": 2,
+        "operation": "exchange",
+        "packets": []
+      },
+      "wireRequest": {
+        "version": 1,
+        "operation": "deviceNetwork",
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJleGNoYW5nZSIsInBhY2tldHMiOltdfQ=="
+      },
+      "response": {
+        "version": 2,
+        "operation": "exchange",
+        "packets": [
+          {
+            "from": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bytes": "AQIDBA=="
+          }
+        ]
+      },
+      "wireResponse": {
+        "version": 1,
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJleGNoYW5nZSIsInBhY2tldHMiOlt7ImZyb20iOiJhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIiwiYnl0ZXMiOiJBUUlEQkE9PSJ9XX0="
+      }
+    },
+    {
+      "name": "denied",
+      "request": {
+        "version": 2,
+        "operation": "exchange",
+        "packets": []
+      },
+      "wireRequest": {
+        "version": 1,
+        "operation": "deviceNetwork",
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJleGNoYW5nZSIsInBhY2tldHMiOltdfQ=="
+      },
+      "failure": "notShared",
+      "wireResponse": {
+        "version": 1,
+        "failure": "notShared"
+      }
+    }
+  ]
+}

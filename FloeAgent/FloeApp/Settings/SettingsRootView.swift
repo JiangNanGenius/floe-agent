@@ -112,9 +112,20 @@ struct SettingsRootView: View {
         _compactPath = State(initialValue: path)
     }
 
+    // A presented sheet has its own size class and does not inherit the
+    // compact test frame applied to the presenting phone root.
+    private var testPhoneWidth: CGFloat? {
+        #if DEBUG && targetEnvironment(simulator)
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("-ui-testing"), args.contains("--ui-test-phone-width"),
+           !args.contains("-ui-testing-ipad") { return 390 }
+        #endif
+        return nil
+    }
+
     var body: some View {
         Group {
-        if horizontalSizeClass == .regular {
+        if horizontalSizeClass == .regular && testPhoneWidth == nil {
             // iPad: master-detail with a preselected first category so the
             // detail column is never blank.
             NavigationSplitView(columnVisibility: $columnVisibility) {
@@ -191,6 +202,10 @@ struct SettingsRootView: View {
             }
         }
         }
+        #if DEBUG && targetEnvironment(simulator)
+        .frame(width: testPhoneWidth)
+        .environment(\.horizontalSizeClass, testPhoneWidth == nil ? horizontalSizeClass : .compact)
+        #endif
         .environmentObject(environment)
         .sheet(isPresented: $showingSetupGuide) {
             OnboardingView(center: environment.conversationCenter)

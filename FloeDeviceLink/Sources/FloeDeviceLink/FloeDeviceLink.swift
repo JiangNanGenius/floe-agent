@@ -124,6 +124,15 @@ public final class FloeDeviceLink: Sendable {
         trustedPeers.withLock { $0 = peers }
     }
 
+    /// A directory can suggest a location, never opt this endpoint into a
+    /// relay. Drop an unapproved hint before dialing, even if it is HTTPS.
+    public func admittedAddress(_ address: FloeDeviceLinkAddress) throws -> FloeDeviceLinkAddress {
+        let relay = address.relayURL.flatMap { relayURLs.contains($0) ? $0 : nil }
+        guard relay != nil || !address.directAddresses.isEmpty else { throw FloeDeviceLinkError.relayNotAllowed }
+        return FloeDeviceLinkAddress(endpointID: address.endpointID, relayURL: relay,
+                                     directAddresses: address.directAddresses)
+    }
+
     public func address(includeDirectAddresses: Bool = true) -> FloeDeviceLinkAddress {
         let address = endpoint.addr()
         return FloeDeviceLinkAddress(
@@ -210,5 +219,26 @@ public final class FloeDeviceLink: Sendable {
             try? connection.close(errorCode: 1, reason: Data())
             throw error
         }
+    }
+}
+
+// Network v2 uses hex only on the directory/packet boundary. Keep the native
+// Iroh string for all trust, pairing and existing v1 storage.
+extension FloeDeviceLink {
+    public static func networkID(_ endpoint: String) throws -> String {
+        try EndpointId.fromString(s: endpoint).toBytes().map { String(format: "%02x", $0) }.joined()
+    }
+    public static func nativeID(_ hex: String) throws -> String {
+        let bytes = Array(hex.utf8)
+        guard bytes.count == 64, bytes.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+            throw FloeDeviceLinkError.peerNotAuthorized
+        }
+        let data = try Data(stride(from: 0, to: 64, by: 2).map { index -> UInt8 in
+            guard let byte = UInt8(String(decoding: bytes[index...index+1], as: UTF8.self), radix: 16) else {
+                throw FloeDeviceLinkError.peerNotAuthorized
+            }
+            return byte
+        })
+        return try EndpointId.fromBytes(bytes: data).description
     }
 }
