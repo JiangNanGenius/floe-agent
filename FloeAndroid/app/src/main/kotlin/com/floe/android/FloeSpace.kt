@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package com.floe.android
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -30,6 +31,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -66,7 +68,7 @@ import com.floe.android.host.RuntimeHost
  *   a general SAF file manager yet.
  * - Phone hosts the wired section's exact Compose content and authorization
  *   callbacks in the Space content area, with an explicit return row.
- *   Toolbox keeps the existing device-communication (BLE/USB/TCP), system
+ *   Toolbox adds offline utilities and keeps the existing device-communication (BLE/USB/TCP), system
  *   services, network, remote and settings destinations; communication is
  *   never a substitute for phone control.
  * - No section creates a workspace, task, project or meeting identity. A
@@ -483,7 +485,22 @@ private fun FloeSpaceFiles(
 private fun FloeSpaceToolbox(
     onNavigate: (SidebarSelection) -> Unit,
 ) {
+    var selected by remember { mutableStateOf<LocalUtility?>(null) }
+    val tool = selected
+    if (tool != null) {
+        BackHandler { selected = null }
+        SpaceScrollPage {
+            SpaceTextAction("‹ " + stringResource(R.string.space_section_toolbox)) { selected = null }
+            SpaceGroupTitle(tool.title())
+            LocalUtilityPage(tool)
+        }
+        return
+    }
     SpaceScrollPage {
+        SpaceGroupTitle(toolText("实用工具", "Utilities"))
+        LocalUtility.entries.forEach { item ->
+            SpaceActionCard(item.icon, item.title(), item.caption()) { selected = item }
+        }
         SpaceGroupTitle(stringResource(R.string.space_device_tools))
         FloeSpaceToolboxTarget.entries.forEach { target ->
             val copy = toolboxCopy(target)
