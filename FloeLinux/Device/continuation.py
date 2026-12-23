@@ -13,6 +13,12 @@ def owner(t):
     return t["grantPeer"] if t.get("localOnly") else t["peer"]
 
 
+def access_task(store, db, t):
+    return store.access(
+        db, owner(t), t["project"], t["grant"], workbench=t.get("localOnly") and owner(t) == "workbench"
+    )
+
+
 def file_stamp(grant, path):
     with parent(grant, path) as (folder, name):
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
@@ -127,7 +133,7 @@ def snapshot(store, db, grant, t):
 
 
 def check_dispatch(store, db, grant, t):
-    if not t.get("localOnly"):
+    if not t.get("localOnly") or t.get("workbench"):
         return
     src = t["source"]
     original = load(db, src["task"], src["peer"], t["grant"], local=True)

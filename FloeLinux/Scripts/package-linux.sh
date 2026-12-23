@@ -41,6 +41,7 @@ if [[ -n "${FLOE_DEVICE_BIN:-}" ]]; then
     mkdir "$dest/Device"
     install -m644 Device/*.py "$dest/Device/"
     install -m644 Scripts/floe-linux.service DEVICE.md "$dest/"
+    bash Scripts/stage-workbench.sh "$dest"
     ldd "$FLOE_DEVICE_BIN/FloeCoreHost" >"$stage/engine-linkage"
     while read -r library arrow location rest; do
         if [[ "$arrow" == '=>' && "$location" == "$runtime/"* ]]; then
@@ -55,7 +56,7 @@ if [[ -n "${FLOE_DEVICE_BIN:-}" ]]; then
     env -u LD_LIBRARY_PATH "$dest/floe-linux" device --help >/dev/null
 fi
 cp README.md "$dest/"
-mkdir "$dest/Scripts"
+mkdir -p "$dest/Scripts"
 install -m 755 Scripts/model-smoke-once.py "$dest/Scripts/"
 cp ../LICENSE "$dest/licenses/Floe.txt"
 cp "$swift_root/share/swift/LICENSE.txt" "$dest/licenses/Swift.txt"

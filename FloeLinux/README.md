@@ -1,6 +1,10 @@
 # Floe Linux CLI 1.1.0
 
-在 Linux 终端执行本地任务、连续对话和查询历史。此版本以操作系统账户为信任边界。默认不启动监听服务。本地命令保持原有权限边界。带设备组件的构建可另行启动设备服务，参见[设备与项目任务](DEVICE.md)。
+在 Linux 终端执行本地任务、连续对话和查询历史。此版本以操作系统账户为信任边界。普通 CLI 不启动监听，也不依赖桌面环境。
+
+带设备组件的包另含常驻服务、可选 GTK 4 桌面和 WebUI。先按[设备与项目任务](DEVICE.md)初始化、配置模型和授权工作台项目，再运行 `floe-linux desktop`。左下齿轮打开「通用」，可控制 WebUI。无屏机器首次启动常驻服务会尝试自动开启本机 WebUI，显式关闭后重启仍关闭。用 `floe-linux device --state-root "$HOME/.local/state/floe-linux" web status` 查看状态。
+
+The standalone CLI needs no GUI or listener. The device bundle adds an optional GTK desktop and a loopback WebUI backed by the same resident service. See [Devices and project tasks](DEVICE.md) for setup, pairing and SSH access.
 
 ## 运行
 

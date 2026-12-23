@@ -11,7 +11,9 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import workbench
 from agent import Worker, sandbox_binary
+from browser import Browser
 from link import Endpoint, LinkError, native
 from network import Network
 from routes import Routes
@@ -128,7 +130,16 @@ class Host:
                 try:
                     req = read_local(conn)
                     op = req["action"]
-                    if op == "ticket":
+                    if op == "web":
+                        reply = self.browser.status(req["mode"])
+                    elif op == "ui":
+                        reply = workbench.api(self.store, req["method"], req["path"], req["body"])
+                    elif op == "pending":
+                        with self.store.tx() as db:
+                            reply = workbench.state(self.store, db, native=True, target=req.get("task"))
+                    elif op == "resolve":
+                        reply = workbench.resolve(self.store, req["args"], req.get("answer"))
+                    elif op == "ticket":
                         reply = dict(ticket=code(self.ep.address()))
                     elif op == "members":
                         reply = dict(
@@ -173,6 +184,7 @@ class Host:
                 if path.is_socket():
                     path.unlink()
                 self.worker.recover()
+                self.browser = Browser(self.store)
                 listener.bind(str(path))
                 listener.listen(8)
                 listener.settimeout(0.4)
@@ -198,6 +210,8 @@ class Host:
                         conn.close()
             finally:
                 self.stop.set()
+                if hasattr(self, "browser"):
+                    self.browser.close()
                 for t in self.jobs:
                     t.join()
                 self.routes.close()

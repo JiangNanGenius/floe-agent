@@ -171,8 +171,11 @@ class Store:
             if self.config(db)[key] == who:
                 self.update(db, **{key: None})
 
-    def grant(self, db, who, project, name, root, files, shell):
-        self.peer(db, who)
+    def grant(self, db, who, project, name, root, files, shell, *, workbench=False):
+        if workbench:
+            check(who == "workbench" and not shell)
+        else:
+            self.peer(db, who)
         root = Path(root).absolute()
         dev, ino = verify_root(root)
         check(root != self.root and root not in self.root.parents and self.root not in root.parents)
@@ -190,9 +193,12 @@ class Store:
         )
         return grant
 
-    def access(self, db, peer, project, grant):
+    def access(self, db, peer, project, grant, *, workbench=False):
         check(self.config(db)["executor"], "notShared")
-        self.peer(db, peer)
+        if workbench:
+            check(peer == "workbench", "notShared")
+        else:
+            self.peer(db, peer)
         row = db.execute(
             "SELECT * FROM grants WHERE peer=? AND project=? AND grantID=?", (peer, project, grant)
         ).fetchone()

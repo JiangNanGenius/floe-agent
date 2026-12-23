@@ -9,8 +9,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import client
+import workbench
 from agent import sandbox_binary
-from continuation import cancel_private, owner, project_changes, resume
+from continuation import access_task, cancel_private, project_changes, resume
 from files import export_revision
 from host import ERRORS, daemon, query
 from link import native, string
@@ -36,20 +37,47 @@ def parse():
     p = argparse.ArgumentParser(
         prog="floe-linux device",
         description="Device Link and project tasks / 设备互联与项目任务",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Host / 本机
+  init configure serve status diagnose
+  list ticket members pair allow unpair
+  grant revoke request
+Tasks / 任务
+  tasks inspect changes export-revision
+  cancel-local resume-local
+Workbench / 工作台
+  web {status,pair,on,off,auto}
+  ui-grant ui-revoke ui-review ui-answer
+Remote / 远端
+  projects create receipt progress result
+  answer cancel-question approve deny steer stop
+""",
         allow_abbrev=False,
     )
     p.add_argument("--state-root", required=True, type=Path)
-    sub = p.add_subparsers(dest="action", required=True)
+    sub = p.add_subparsers(dest="action", required=True, metavar="COMMAND")
     for name in ("init", "ticket", "members", "status", "diagnose", "list", "tasks"):
         sub.add_parser(name)
     for name in ("inspect", "cancel-local", "resume-local"):
-        cmd = sub.add_parser(name, allow_abbrev=False)
+        cmd = sub.add_parser(
+            name,
+            allow_abbrev=False,
+            help={
+                "inspect": "Local task status / 本机进度和结果",
+                "resume-local": "Review interrupted work before confirming / 先核对中断任务，再确认续办",
+                "cancel-local": "Stop a local run / 停止本机任务",
+            }[name],
+        )
         cmd.add_argument("--task", required=True, type=uid)
         cmd.add_argument("--run", required=True, type=uid)
         if name == "inspect":
             cmd.add_argument("--after")
         elif name == "resume-local":
-            cmd.add_argument("--confirm", metavar="REVIEW_SHA256")
+            cmd.add_argument(
+                "--confirm",
+                metavar="REVIEW_SHA256",
+                help="Review first without this option, then send a new instruction via stdin / 先省略此项核对，再从标准输入提供新指令",
+            )
             cmd.add_argument("--id", type=uid)
         else:
             cmd.add_argument("--id", required=True, type=uid)
@@ -87,6 +115,7 @@ def parse():
             cmd.add_argument(
                 "--operation", choices=["deviceTask", "deviceNetwork", "remoteControl"], default="deviceTask"
             )
+    workbench.arguments(sub)
     client.arguments(sub)
     return p.parse_args()
 
@@ -101,6 +130,8 @@ def main():
     library = BASE / "libfloe_link_native.so"
     engine = BASE / "FloeCoreHost"
     peer = getattr(a, "peer", None)
+    if op in workbench.ACTIONS:
+        return workbench.cli(store, a, query)
     if op in client.ACTIONS:
         return client.run(store, a)
     if op == "export-revision":
@@ -117,7 +148,7 @@ def main():
             row = db.execute("SELECT peer FROM tasks WHERE id=? AND run=?", (a.task, a.run)).fetchone()
             check(row, "notShared")
             t = load(db, a.task, row["peer"], local=True)
-            grant = store.access(db, owner(t), t["project"], t["grant"])
+            grant = access_task(store, db, t)
             if op == "resume-local":
                 return resume(store, db, t, grant, a, instruction)
             if op == "cancel-local" and t.get("localOnly"):

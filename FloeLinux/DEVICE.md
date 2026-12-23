@@ -39,6 +39,58 @@ device status
 device configure --executor on --provider chat --base-url http://127.0.0.1:8080 --model "$MODEL"
 ```
 
+## 工作台与浏览器 · Desktop and WebUI
+
+设备包包含 `Desktop/` 和仓库共用的 `FloeWebUI/public/` 四个静态资源。服务和 WebUI 不依赖 GTK。仅桌面需要 GTK 4、Python GObject 绑定、SVG 和图标支持。Ubuntu 可使用 `python3-gi gir1.2-gtk-4.0 librsvg2-common adwaita-icon-theme fonts-noto-cjk`。桌面与常驻服务通过当前用户私有的 Unix 套接字通信。关闭浏览器入口或桌面窗口均不会停止任务。
+
+在同一目录和账号下，沿用上文的 `device` 函数。先初始化、配置模型并开启执行角色。选择空的专用工作目录并保留 PROJECT 的 UUID 供撤权使用。
+
+```bash
+PROJECT=$(cat /proc/sys/kernel/random/uuid)
+WORKSPACE="$HOME/floe-studio"
+mkdir -m 700 "$WORKSPACE"
+device ui-grant --project "$PROJECT" --workspace "$WORKSPACE" --name Studio
+device list
+./floe-linux desktop
+```
+
+桌面默认使用 `~/.local/state/floe-linux`，可加 `--state-root DIR`、`--language zh|en` 或 `--theme light|dark`。可选执行 `python3 Scripts/install-desktop.py` 为本人安装应用菜单入口。安装器不会替换已有启动项。左下齿轮或 Ctrl+, 打开「通用」，可查看设备、添加纯文本工作台项目、开关 WebUI。开启时点「打开网页」，在「选项」取得一次性配对码。桌面关闭 WebUI 以后仍可独立使用。
+
+**已配对浏览器可以访问全部工作台授权项目及其工作台任务**，包括桌面新建的任务。列表显示最近 100 项中的可见工作台任务。浏览器可创建、查看和停止任务，不能改变权限、审批、输入任意路径或直接运行命令。仅授权可信浏览器。请使用独立系统账户隔离不同操作者。远程设备权限和工作台授权互不推导，原 CLI 历史和本机只读续办内容不会投影到网页。
+
+默认只允许文字任务。需要模型读文件时才给 `ui-grant` 加 `--files`，新建和替换仍需逐次在本机审核，工作台不开放 Shell。用 `device ui-revoke --project "$PROJECT"` 撤销项目。重新授权会产生新的授权标识。授权失效后不能再读取旧任务，请自行保护已取回的内容。
+
+### 无屏访问 · Headless access
+
+仅 `device serve` 和同一入口的用户服务会启动监听。`--help`、`task list`、`chat`、`web status` 不会代为启动服务。自动模式在启动或恢复自动时检查图形环境、显示套接字和登录会话。无 logind 时结合显示管理器、会话文件和进程等线索识别纯终端服务器。确认无屏才自动开，有图形或无法确定时保持关闭。可用下列命令持久覆盖，离线时也能保存选择。
+
+```bash
+device web status
+device web on
+device web pair
+device web off
+device web auto
+```
+
+以上为各自独立的操作。开启后查看 status 的 port，在本机浏览器直接访问 `http://127.0.0.1:端口/`。确保回环地址不走代理。远程使用时，在自己的电脑把 PORT 设为执行机报告的端口，SSH_HOST 设为自己的 SSH 目标，再建立隧道。两端必须使用相同端口以匹配 Host 和 Origin。
+
+```bash
+ssh -N -o ExitOnForwardFailure=yes -L "127.0.0.1:${PORT}:127.0.0.1:${PORT}" "$SSH_HOST"
+```
+
+在执行机可信交互终端执行 `device web pair`，将 ticket 输入网页。配对码仅可使用一次，90 秒失效，再次签发会替换未用配对码。不要录屏、重定向或写进脚本。网页会话最长 30 分钟，刷新后可重新配对。关闭入口或重启服务会使所有旧会话失效，重新开启后请重新查询端口。WebUI 只监听 IPv4 回环随机端口，不要公开映射。
+
+网页显示等待时，可在桌面打开任务，或在本机从 `device tasks` 找到对应的 id 和 run。执行 `device inspect --task "$TASK" --run "$RUN"`，核对 detail 中的 pendingQuestion 或 pendingApproval。回答使用 requestID，审批使用 callID。每个新操作生成独立 UUID，重试原操作保留原 UUID。以下两项按实际待办分别执行，审批示例选择拒绝。只有核对完整变更并愿意执行时才可改为 allow。
+
+```bash
+ANSWER_ID=$(cat /proc/sys/kernel/random/uuid)
+printf '%s' "$ANSWER" | device ui-answer --task "$TASK" --run "$RUN" --request "$REQUEST" --id "$ANSWER_ID"
+REVIEW_ID=$(cat /proc/sys/kernel/random/uuid)
+device ui-review --task "$TASK" --run "$RUN" --call "$CALL" --decision deny --id "$REVIEW_ID"
+```
+
+With the device service running, enable the executor and configure a model. Use `device ui-grant` to share only dedicated projects. Run `./floe-linux desktop` for the independent GTK window. The gear opens **General → WebUI**. Headless servers start WebUI automatically when safely detected. Explicit `web on` or `web off` survives restarts. Check `device web status`, use the same port over SSH and enter a short-lived code from `device web pair`. Every paired browser can access all workbench projects and tasks. Answer questions and review writes in the desktop app or local terminal. Closing WebUI revokes sessions and leaves tasks running.
+
 ## 配对、中心和授权
 
 1. 两端分别执行 `device ticket`，经可信渠道交换配对码，并独立核对 `device status` 所示的完整 64 位小写十六进制公钥。配对码包含地址提示，不要公开。对端票据的一行原文通过标准输入交给 `device pair --peer "$PEER"`。重新配对清除旧授权。用 `device list` 检查权限，`device unpair --peer "$PEER"` 解除配对。
@@ -103,7 +155,7 @@ device inspect --task "$TASK" --run "$RUN" --after "$CURSOR"
 device cancel-local --task "$TASK" --run "$RUN" --id "$NEXT"
 ```
 
-首次检查省略 `--after`，以后使用上次检查的 nextCursor。inspect 返回阶段、原因、工具记录和输出。仅当 resultAvailable 为 true 时有完整结果，失败或中断时输出可能只有一部分。取消沿用同一操作 ID 查询原回执，等待终态再确认已停止。服务重启后，未派发的队列可继续，已派发的任务标成 interrupted，使用原任务、运行 ID 和游标检查进度及本机文件。不会自动重放可能已经发生的操作。当前不包含桌面工作台、完整技能与历史同步。
+首次检查省略 `--after`，以后使用上次检查的 nextCursor。inspect 返回阶段、原因、工具记录和输出。仅当 resultAvailable 为 true 时有完整结果，失败或中断时输出可能只有一部分。取消沿用同一操作 ID 查询原回执，等待终态再确认已停止。服务重启后，未派发的队列可继续，已派发的任务标成 interrupted，使用原任务、运行 ID 和游标检查进度及本机文件。不会自动重放可能已经发生的操作。完整技能与历史同步尚未对齐。
 
 ### 在执行机核对项目变更
 
@@ -136,6 +188,8 @@ device inspect --task "$NEW_TASK" --run "$NEW_RUN"
 续办由本机服务执行，只允许生成答复及在原文件权限内列出、读取项目文件。配置的模型会收到新指令、有限的原请求和部分输出、工具状态与变更摘要，以及它读取的内容。旧审批、排队输入、写入和 Shell 均不重放。新指令、进度、回执和结果不向配对设备开放。原授权失效后，本机也不能通过这些任务命令再读取相关内容。iOS 441 和 Android b05 支持查看原运行进度，无法发起这项本机续办。
 
 ## 开发验证
+
+`python3 -IB Scripts/test-workbench.py "$BUNDLE"` 验证真实服务、回环 HTTP、桌面通道和 CLI 共享任务、拒绝越权、关停与重启。确认无屏的环境追加 `--headless` 验证首次自动开启。
 
 `python3 -IB Scripts/test-continuation.py "$BUNDLE"` 使用两个真实进程和合成模型，覆盖中断、并发确认、版本检查、禁止写入和新旧任务隔离。
 
