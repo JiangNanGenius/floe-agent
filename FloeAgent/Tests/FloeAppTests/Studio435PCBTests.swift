@@ -461,6 +461,21 @@ struct Studio435PCBTests {
         #expect(link.name == "Motor" && link.ports.first?.name == "PWM" && link.ports.first?.id == pin.id)
         let label = try #require(StudioSheetInspection.page(in: updated, id: child, offset: 0).signals.first)
         #expect(label.paired == true && label.name == "PWM" && label.relatedSheetID == parent)
+        let directory = try scratch("sheets")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let drawings = try EDAExchange.export(updated, format: .schematicSVG)
+        try #require(drawings.files.count == 2)
+        #expect(drawings.files[0].name.hasPrefix("Sheet-001-"))
+        #expect(drawings.files[1].name == "Sheet-002-Motor.svg")
+        for (index, drawing) in drawings.files.enumerated() {
+            let url = directory.appendingPathComponent(drawing.name)
+            try drawing.data.write(to: url, options: .withoutOverwriting)
+            let bytes = try Data(contentsOf: url)
+            #expect(XMLParser(data: bytes).parse())
+            let text = try #require(String(data: bytes, encoding: .utf8))
+            #expect(text.contains(updated.sheets[index].name))
+            #expect(text.contains("PWM"))
+        }
         #expect(throws: (any Error).self) { try work.apply(batch, expectedRevision: source.revision) }
         #expect(throws: (any Error).self) { try edits([pair], in: paired) }
         #expect(throws: (any Error).self) { try edits([create, pair, pair], in: source) }

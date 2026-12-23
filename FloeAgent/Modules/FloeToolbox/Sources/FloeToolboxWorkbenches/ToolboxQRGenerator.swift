@@ -4,9 +4,13 @@ import SwiftUI
 import FloeToolboxUtilities
 
 @MainActor public final class ToolboxQRGenerator: ObservableObject {
-    @Published public var input = "" { didSet { invalidate() } }
-    @Published public var correction: ToolboxQR.Correction = .medium { didSet { invalidate() } }
-    @Published public var scale = 8 { didSet { invalidate() } }
+    // The text field can write the same value again when editing ends.
+    // Compare the payload bytes, including canonically equivalent Unicode.
+    @Published public var input = "" {
+        didSet { if !input.utf8.elementsEqual(oldValue.utf8) { invalidate() } }
+    }
+    @Published public var correction: ToolboxQR.Correction = .medium { didSet { if correction != oldValue { invalidate() } } }
+    @Published public var scale = 8 { didSet { if scale != oldValue { invalidate() } } }
     @Published public private(set) var png: Data?
     @Published public private(set) var failed = false
     @Published public private(set) var busy = false

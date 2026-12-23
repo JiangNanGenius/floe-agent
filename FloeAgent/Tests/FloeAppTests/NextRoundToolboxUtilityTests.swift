@@ -29,6 +29,24 @@ private actor ChecksumGate {
 }
 @MainActor @Suite("RQ32 actual utility input/result identity and owned cancellation",.serialized)
 struct NextRoundToolboxUtilityTests {
+    @Test("Ending QR input keeps the preview until the encoded bytes or options change")
+    func qrPreviewSurvivesFocusLoss() throws {
+        let generator = ToolboxQRGenerator()
+        generator.input = "caf\u{e9}"
+        generator.generate()
+        let preview = try #require(generator.png)
+        generator.input = "caf\u{e9}"
+        generator.scale = 8
+        generator.correction = .medium
+        #expect(generator.png == preview)
+        generator.input = "cafe\u{301}"
+        #expect(generator.png == nil)
+        generator.generate()
+        #expect(generator.png != nil)
+        generator.scale = 4
+        #expect(generator.png == nil)
+    }
+
     private func file(_ title:String,_ text:String,gate:ChecksumGate?=nil,expected:UInt64?=nil)->ToolboxSelectedChecksumFile {
         let data=Data(text.utf8)
         return .init(title:title,byteCount:expected ?? UInt64(data.count)) {offset,maximum in

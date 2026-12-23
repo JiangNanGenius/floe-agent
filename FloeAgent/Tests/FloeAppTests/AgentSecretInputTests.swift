@@ -313,7 +313,7 @@ import FloePersistence
     }
 
     func testPrivateEntryAndDraftIsolation() async throws {
-        let app = AppEnvironment.preview()
+        let app = AppEnvironment.preview(registerAgentTools: false)
         try await app.database.migrate()
         let id = UUID()
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(id.uuidString)
@@ -346,7 +346,7 @@ import FloePersistence
     }
 
     func testRegisteredTool() async throws {
-        let app = AppEnvironment.preview()
+        let app = AppEnvironment.preview(registerAgentTools: false)
         try await app.database.migrate()
         let center = app.conversationCenter
         let owner = UUID(), run = UUID(), message = UUID(), surface = UUID()

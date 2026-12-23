@@ -196,7 +196,7 @@ final class SyncSettingsUITests: XCTestCase {
         }
         app.navigationBars["Connection routes"].buttons.firstMatch.tap()
         XCTAssertTrue(routes.waitForExistence(timeout: 5))
-        app.navigationBars["Remote tasks"].buttons.firstMatch.tap()
+        app.navigationBars["Remote tasks · Beta"].buttons.firstMatch.tap()
         XCTAssertTrue(enabled.waitForExistence(timeout: 5))
     }
 
@@ -220,7 +220,7 @@ final class SyncSettingsUITests: XCTestCase {
         let initialICloud = try XCTUnwrap(iCloud.value as? String)
         let initialMacSync = try XCTUnwrap(macSync.value as? String) == "1"
         defer {
-            let back = app.navigationBars["Pairing and Sharing"].buttons.firstMatch
+            let back = app.navigationBars["Pairing and Sharing · Beta"].buttons.firstMatch
             if !macSync.exists, back.exists {
                 back.tap()
             }

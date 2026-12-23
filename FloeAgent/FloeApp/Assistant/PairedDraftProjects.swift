@@ -502,7 +502,7 @@ struct PairedDraftProjectsView: View {
                        "Allow quote drafts in the Mac’s device settings. Send a note once or authorize project follow-ups separately."))
             }
         }
-        .navigationTitle(t("选择已配对电脑", "Choose a paired Mac"))
+        .navigationTitle(t("选择已配对电脑", "Choose a paired Mac") + " · Beta")
         .navigationDestination(isPresented: $show) {
             if let destination, let projectURL, let selected, sync.enabled,
                sync.fingerprint == selected.local, sync.peers.contains(where: { $0.id == selected.remote }),

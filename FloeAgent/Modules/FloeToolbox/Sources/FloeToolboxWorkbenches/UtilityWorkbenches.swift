@@ -282,6 +282,7 @@ public struct ToolboxTextUtilityView: View {
 public struct ToolboxQRView: View {
     @Environment(\.locale) private var locale
     @StateObject private var generator = ToolboxQRGenerator()
+    @FocusState private var editingInput: Bool
     @State private var result: [String] = []
     @State private var readingFailed = false
     @State private var reading = false
@@ -296,9 +297,10 @@ public struct ToolboxQRView: View {
         Form {
             Section(workbenchText("生成二维码","Generate QR code",locale)) {
                 TextField(workbenchText("文本或网址","Text or URL",locale),text:$generator.input,axis:.vertical)
-                    .autocorrectionDisabled().accessibilityIdentifier("toolbox.qr.input")
+                    .autocorrectionDisabled().focused($editingInput).accessibilityIdentifier("toolbox.qr.input")
                 ToolboxQRSettings(generator)
                 Button(workbenchText("生成二维码", "Generate QR code", locale), systemImage: "qrcode") {
+                    editingInput = false
                     generator.start()
                 }.disabled(generator.input.isEmpty || generator.busy).accessibilityIdentifier("toolbox.qr.generate")
                 if generator.busy { ProgressView() }

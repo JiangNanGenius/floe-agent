@@ -1031,7 +1031,8 @@ final class AppEnvironment: ObservableObject {
         keychain: KeychainStore,
         catastrophicGate: CatastrophicActionGate,
         isEphemeral: Bool = false,
-        seedBundledSkills: Bool = true
+        seedBundledSkills: Bool = true,
+        registerAgentTools: Bool = true
     ) {
         StorageSuspensionCoordinator.shared.start()
         self.shouldSeedBundledSkills = seedBundledSkills
@@ -1789,14 +1790,18 @@ final class AppEnvironment: ObservableObject {
                 guard let self else { return [] }
                 return await self.conversationCenter.activeLinuxRuntimeOwners(environmentIDs: ids)
             })
-        registerAllAgentTools(
-            localPythonService: localPythonService,
-            sshCommandService: sshCommandService,
-            cloudWorkspaceService: cloudWorkspaceService,
-            linuxPreparation: linuxPreparation,
-            linuxLifecycle: linuxGuestLifecycle,
-            linuxSharedPower: linuxSharedPower
-        )
+        // A fixture with its own registry must not replace live tool runners
+        // with coordinators bound to its disposable database.
+        if registerAgentTools {
+            registerAllAgentTools(
+                localPythonService: localPythonService,
+                sshCommandService: sshCommandService,
+                cloudWorkspaceService: cloudWorkspaceService,
+                linuxPreparation: linuxPreparation,
+                linuxLifecycle: linuxGuestLifecycle,
+                linuxSharedPower: linuxSharedPower
+            )
+        }
         // App Intents join the single live environment from FloeAgentApp.init
         // (AppDependencyManager registration + FloeShortcutsRuntime install).
         // Installing the runtime from every environment constructor let a
@@ -3876,7 +3881,7 @@ final class AppEnvironment: ObservableObject {
     #endif
 
     /// In-memory environment for tests and SwiftUI previews.
-    static func preview() -> AppEnvironment {
+    static func preview(registerAgentTools: Bool = true) -> AppEnvironment {
         let database = try! DatabaseManager.inMemory()
         let configurationStore = ModelConfigurationStore(database: database)
         let remoteHostStore = RemoteHostStore(database: database)
@@ -3894,7 +3899,8 @@ final class AppEnvironment: ObservableObject {
             keychain: KeychainStore(service: "org.floeagent.ios.providers"),
             catastrophicGate: (try? CatastrophicActionGate.withBundledPatterns())
                 ?? .failClosed(reason: "Catastrophic-action rules are unavailable"),
-            seedBundledSkills: false
+            seedBundledSkills: false,
+            registerAgentTools: registerAgentTools
         )
     }
 }

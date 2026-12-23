@@ -355,7 +355,7 @@ private struct DeviceHistoryPeerSettings: View {
                         .accessibilityIdentifier("deviceHistorySync.remoteControl.\(peerID)")
                 }
                 NavigationLink {
-                    DeviceRemoteTasksView(center: center, peerID: peerID, title: title)
+                    DeviceRemoteTasksView(center: center, peerID: peerID, title: title + " · Beta")
                 } label: {
                     Label(label("远程任务", "Remote Tasks"), systemImage: "macwindow")
                 }
