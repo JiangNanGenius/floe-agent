@@ -2632,6 +2632,11 @@ final class AppEnvironment: ObservableObject {
             }
         )
         registerUserQuestionTool(coordinator: userQuestions.coordinator)
+        ToolCatalog.register(AssistantChatTool.self)
+        ToolRunnerRegistry.shared.register(AssistantChatTool { [weak self] args, context in
+            guard let self else { throw CancellationError() }
+            return try await self.proactiveAssistant.perform(args, context: context)
+        })
         // Browser automation.
         registerBrowserTools(center: browserCenter)
         BrowserCookieProviderRegistry.shared.install(browserCenter)

@@ -72,8 +72,9 @@ final class SkillsCenter: ObservableObject {
         // Restore first, so a cold launch can render the last authenticated
         // catalog while the live publication is checked. Verification uses
         // the same production signature and commit checks as a live load.
-        if curatedPublication == nil,
-           let restored = try? await Self.restoredCuratedPublication(channel: .ios, mode: .production) {
+        if curatedPublication == nil {
+            var restored = try? await Self.restoredCuratedPublication(channel: .ios, mode: .production)
+            if restored == nil { restored = try? await Self.bundledCuratedPublication() }
             guard !Task.isCancelled else { return }
             curatedPublication = restored
         }
@@ -106,7 +107,9 @@ final class SkillsCenter: ObservableObject {
                 curatedPublication = restored
             }
             guard !Task.isCancelled else { return }
-            curatedCatalogError = FloeL10n.l("skills.hub.catalog_unavailable")
+            curatedCatalogError = curatedPublication == nil
+                ? FloeL10n.l("skills.hub.catalog_unavailable")
+                : IDELanguageRunText.t("未能刷新，正在显示本地目录。", "Couldn’t refresh. Showing the saved catalog.")
         }
     }
 
@@ -366,6 +369,17 @@ final class SkillsCenter: ObservableObject {
     /// install's own snapshot file by feeding it through
     /// `verifiedPublication` — full signature/production/commit re-
     /// verification or throw. Nothing else is ever read from disk.
+    /// First launch without network. Do not overwrite a newer cache or
+    /// consume the refresh slot. Installation still needs the pinned package,
+    /// signed review and ordinary access checks.
+    @concurrent nonisolated static func bundledCuratedPublication() async throws -> CuratedSkillHub.Publication {
+        guard let url = Bundle.main.url(forResource: "SkillHubStarter", withExtension: "json") else {
+            throw CuratedSkillHubFailure.unavailable("No bundled catalog")
+        }
+        let snapshot = try JSONDecoder().decode(CuratedPublicationSnapshot.self, from: Data(contentsOf: url))
+        return try await verifiedPublication(from: snapshot, channel: .ios, mode: .production)
+    }
+
     @concurrent nonisolated static func restoredCuratedPublication(channel: CuratedSkillChannel,
                                                        mode: CuratedSkillTrustMode) async throws -> CuratedSkillHub.Publication {
         let url = try curatedSnapshotFileURL(channel: channel)
@@ -1145,7 +1159,12 @@ final class SkillsCenter: ObservableObject {
             catalogError = nil
             catalogRefreshed = true
         } catch is CancellationError {
-        } catch { catalogError = FloeL10n.l("skills.skills_center.updates_cannot_be_checked_right_now") }
+        } catch {
+            if !Task.isCancelled {
+                catalogError = IDELanguageRunText.t("未能检查内置插件更新，已安装的插件仍可使用。",
+                                                     "Couldn’t check for built-in plugin updates. Installed plugins are still available.")
+            }
+        }
         // Finish this check before the automatic batch tests its busy guard.
         // No defer may reset a subsequent check after the following await.
         isCheckingCatalog = false
@@ -1247,7 +1266,7 @@ final class SkillsCenter: ObservableObject {
             && !isBatchRunning && pendingUpgrade == nil && pendingInstallation == nil
     }
 
-    var canCheckUpdates: Bool { canStartUpdateOperation && installed.contains { updateSource(for: $0) != nil } }
+    var canCheckUpdates: Bool { canStartUpdateOperation && !isRefreshingCuratedCatalog }
 
     private var plannedUpdateIDs: [String] {
         SkillBulkUpdatePlan.updates(installed.map {

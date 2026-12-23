@@ -98,6 +98,25 @@ enum SkillHubPublicTransport {
         return commitResolutionData(sha: ref)
     }
 
+    /// Separate from generic GitHub connectors. Only public, signed built-in
+    /// skill updates may read these paths through anonymous mirror routes.
+    static func builtinAction(owner: String, repository: String, ref: String, path: String?,
+                              usesConnectorCredential: Bool) -> PublicHubAction? {
+        guard !usesConnectorCredential, owner == OfficialSkillHub.owner,
+              repository == OfficialSkillHub.repository else { return nil }
+        if let path {
+            guard SkillHubMirrorTransport.isBuiltinFile(path) else { return nil }
+            guard isCanonicalCommit(ref),
+                  let url = URL(string: "https://raw.githubusercontent.com/\(owner)/\(repository)/\(ref)/\(path)") else {
+                return .rejected("Expected an immutable built-in catalog revision.")
+            }
+            return .pinnedFile(url)
+        }
+        if let data = localCommitResolutionData(ref: ref) { return .localCommitResolution(data) }
+        guard ref == "main", let url = URL(string: "https://github.com/\(owner)/\(repository)/commits/main.atom") else { return nil }
+        return .atomFeed(url)
+    }
+
     /// The exact commit-resolution JSON shape the existing callers decode
     /// (`struct Commit: Decodable { let sha: String }`), centralized so the
     /// local and Atom paths stay byte-identical.
@@ -433,8 +452,11 @@ final class SourceControlCenter: ObservableObject {
         try Task.checkCancellation()
         let byteBudget = try SkillHubTransportBudget.maximumBytes(owner: owner, repository: repository,
             ref: ref, path: path, verifiedPackage: verifiedPackage)
-        switch SkillHubPublicTransport.action(owner: owner, repository: repository, ref: ref, path: path,
-                                              usesConnectorCredential: usesConnectorCredential) {
+        let route = SkillHubPublicTransport.action(owner: owner, repository: repository, ref: ref, path: path,
+                                                    usesConnectorCredential: usesConnectorCredential)
+            ?? SkillHubPublicTransport.builtinAction(owner: owner, repository: repository, ref: ref, path: path,
+                                                     usesConnectorCredential: usesConnectorCredential)
+        switch route {
         case .localCommitResolution(let data):
             return data
         case .atomFeed(let url):

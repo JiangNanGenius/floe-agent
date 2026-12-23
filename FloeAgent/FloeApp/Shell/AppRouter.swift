@@ -33,6 +33,7 @@ enum SetupPresentation: String, Identifiable, Hashable, Sendable {
 /// there is no independent Home-vs-Chat conversation state to become stale.
 enum WorkbenchSelection: Hashable, Sendable {
     case overview
+    case assistant
     case newTask(workspaceID: UUID?)
     case workspace(UUID)
     case conversation(UUID)
@@ -466,6 +467,15 @@ final class AppRouter: ObservableObject {
         case .browser, .terminal, .progress, .childAgents, .permissions:
             hideInspector()
         }
+    }
+
+    func showAssistant() {
+        hideInspector()
+        workbenchSelection = .assistant
+        workbenchPath = []
+        selectedRunID = nil
+        sidebarSelection = .workbench(.assistant)
+        selection = .home
     }
 
     func showOverview() {

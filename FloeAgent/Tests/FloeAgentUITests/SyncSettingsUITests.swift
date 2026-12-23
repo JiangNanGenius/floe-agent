@@ -29,8 +29,15 @@ final class SyncSettingsUITests: XCTestCase {
         let open = app.buttons["Open assistant"]
         XCTAssertTrue(open.waitForExistence(timeout: 5))
         open.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["assistant.dashboard"].waitForExistence(timeout: 8))
-        app.navigationBars["Assistant"].buttons.firstMatch.tap()
+        let activity = app.buttons["assistant.activityButton"]
+        XCTAssertTrue(activity.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 15))
+        XCTAssertFalse(app.descendants(matching: .any)["assistant.dashboard"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["assistant.follow"].exists)
+        activity.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["assistant.activity"].waitForExistence(timeout: 8))
+        app.navigationBars["Assistant activity"].buttons.firstMatch.tap()
+        app.buttons["assistant.close"].tap()
         XCTAssertTrue(toggle.waitForExistence(timeout: 8))
         setSwitch(toggle, enabled: false)
         XCTAssertFalse(open.exists)
@@ -38,6 +45,73 @@ final class SyncSettingsUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(settings.waitForExistence(timeout: 30))
         XCTAssertFalse(side.exists)
+    }
+
+    @MainActor
+    func testPluginCatalogRefreshFromSidebar() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-test-skip-onboarding", "-ui-testing", "-ui-testing-ipad",
+                               "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        let store = app.descendants(matching: .any).matching(identifier: "sidebar.skills").firstMatch
+        XCTAssertTrue(store.waitForExistence(timeout: 60))
+        store.tap()
+        XCTAssertTrue(app.scrollViews["skills.featured.carousel"].waitForExistence(timeout: 25))
+        let refresh = app.buttons["skills.updates.check_all"].firstMatch
+        XCTAssertTrue(refresh.waitForExistence(timeout: 15))
+        XCTAssertTrue(refresh.wait(for: \.isEnabled, toEqual: true, timeout: 60))
+        refresh.tap()
+        XCTAssertTrue(refresh.wait(for: \.isEnabled, toEqual: true, timeout: 90))
+        XCTAssertFalse(app.staticTexts["skills.catalog.error"].exists)
+        XCTAssertFalse(app.staticTexts["skills.builtin.error"].exists)
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = "Plugin catalog after refresh"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+    }
+
+    @MainActor
+    func testAssistantSidebarChatAndCompactReopen() throws {
+        let app = XCUIApplication()
+        let arguments = ["--ui-test-skip-onboarding", "-ui-testing", "-AppleLanguages", "(en)",
+                         "-AppleLocale", "en_US", "-floe.proactiveAssistant.enabled", "YES"]
+        for compact in [false, true] {
+            app.launchArguments = arguments + (compact ? ["--ui-test-phone-width"] : ["-ui-testing-ipad"])
+            app.launch()
+            if compact {
+                let drawer = app.buttons["phone.sidebar.open"]
+                XCTAssertTrue(drawer.waitForExistence(timeout: 45))
+                drawer.tap()
+            }
+            let item = app.descendants(matching: .any).matching(identifier: "sidebar.proactiveAssistant").firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout: 45))
+            if compact {
+                // The drawer's SwiftUI List labels can report isHittable=false on iPad.
+                // Tap inside the visible row, then verify the actual conversation opened.
+                let list = app.collectionViews["sidebar.list"].firstMatch
+                XCTAssertTrue(list.waitForExistence(timeout: 10))
+                let visible = item.frame.intersection(list.frame).intersection(app.frame)
+                XCTAssertGreaterThan(visible.width, 44)
+                XCTAssertGreaterThan(visible.height, 20)
+                app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+                    dx: visible.midX - app.frame.minX, dy: visible.midY - app.frame.minY)).tap()
+            } else {
+                item.tap()
+            }
+            let activity = app.buttons["assistant.activityButton"]
+            XCTAssertTrue(activity.waitForExistence(timeout: 20))
+            XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 20))
+            XCTAssertFalse(app.descendants(matching: .any)["assistant.follow"].exists)
+            XCTAssertFalse(app.buttons["assistant.close"].exists)
+            let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            screenshot.name = compact ? "Assistant compact" : "Assistant iPad"
+            screenshot.lifetime = .keepAlways
+            add(screenshot)
+            activity.tap()
+            XCTAssertTrue(app.descendants(matching: .any)["assistant.activity"].waitForExistence(timeout: 10))
+            app.terminate()
+        }
     }
 
     @MainActor
