@@ -186,3 +186,42 @@ struct DeviceFollowTests {
         #expect(try Data(contentsOf: f.data) == f.sample)
     }
 }
+
+extension DeviceFollowTests {
+    @Test func perFileChangesAcrossRestart() async throws {
+        let f = try Fixture()
+        defer { try? FileManager.default.removeItem(at: f.directory) }
+        let first = f.make(), id = UUID()
+        _ = try await f.send(first, .followStart(project: f.project, operationID: id, folder: ".", kind: .quote))
+        let original = try await f.wait(first, id, 1)
+        #expect(original.checks.first?.draft?.contains("支架") == true)
+        func afterRestart() async throws -> DeviceFollowCheck {
+            f.clock.day()
+            let host = f.make()
+            try await host.follow?.runDue()
+            let reply = try await f.send(host, .followStatus(project: f.project, planID: id))
+            return try #require(reply.plan?.checks.last)
+        }
+        let extra = f.root.appendingPathComponent("add.csv")
+        try Data("项目,数量,单价\n滚轮,5,13".utf8).write(to: extra)
+        let addition = try await afterRestart()
+        #expect(addition.draft?.contains("滚轮") == true && addition.draft?.contains("65") == true)
+        #expect(addition.draft?.contains("支架") == false && addition.draft?.contains("offers.csv") == false)
+        #expect(try await afterRestart().outcome == .unchanged)
+        try Data("项目,数量,单价\n盖板,2,6".utf8).write(to: extra)
+        let broken = f.root.appendingPathComponent("incomplete.txt")
+        try Data([0xff, 0x80]).write(to: broken)
+        #expect(try await afterRestart().outcome == .failed)
+        try FileManager.default.removeItem(at: broken)
+        let retry = try await afterRestart()
+        #expect(retry.draft?.contains("盖板") == true && retry.draft?.contains("支架") == false)
+        try FileManager.default.removeItem(at: extra)
+        #expect(try await afterRestart().outcome == .unchanged)
+        try FileManager.default.removeItem(at: f.data)
+        #expect(try await afterRestart().outcome == .empty)
+        try f.sample.write(to: f.data)
+        #expect(try await afterRestart().draft?.contains("支架") == true)
+        let last = try await f.wait(f.make(), id, 7)
+        #expect(last.checks.count == 7 && last.checks.last?.at == f.clock.read())
+    }
+}

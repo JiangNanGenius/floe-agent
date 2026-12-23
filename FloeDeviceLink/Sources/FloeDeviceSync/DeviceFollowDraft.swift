@@ -24,12 +24,27 @@ enum DeviceFollowDraft {
         return Decimal(string: raw, locale: Locale(identifier: "en_US_POSIX"))
     }
 
-    static func render(_ inputs: [Input], kind: DeviceFollowKind, previous: String?, at: Int64) throws
-        -> (digest: String, check: DeviceFollowCheck) {
-        let digest = try deviceDigest(deviceCanonical(inputs))
-        let usable = inputs.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        guard !usable.isEmpty else { return (digest, .init(at: at, outcome: .empty)) }
-        guard previous != digest else { return (digest, .init(at: at, outcome: .unchanged)) }
+    // Store only path and content digests. A deletion forgets that path,
+    // but cannot pull unrelated, previously handled rows into a new draft.
+    static func render(_ inputs: [Input], kind: DeviceFollowKind, previous: [String: String]?,
+                       legacyDigest: String?, at: Int64) throws
+        -> (versions: [String: String], check: DeviceFollowCheck) {
+        var versions: [String: String] = [:]
+        var usable: [Input] = []
+        var hasText = false
+        for input in inputs {
+            let key = deviceDigest(Data(input.name.utf8))
+            let digest = deviceDigest(Data(input.text.utf8))
+            versions[key] = digest
+            guard !input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            hasText = true
+            if previous?[key] != digest { usable.append(input) }
+        }
+        guard hasText else { return (versions, .init(at: at, outcome: .empty)) }
+        if let legacyDigest, previous == nil, try deviceDigest(deviceCanonical(inputs)) == legacyDigest {
+            return (versions, .init(at: at, outcome: .unchanged))
+        }
+        guard !usable.isEmpty else { return (versions, .init(at: at, outcome: .unchanged)) }
         let zh = Locale.preferredLanguages.first?.hasPrefix("zh") == true
         let review = zh ? "待核对" : "Verify"
         var lines = [kind == .quote ? (zh ? "报价草稿" : "Quote draft") : (zh ? "项目简报" : "Project brief")]
@@ -84,6 +99,6 @@ enum DeviceFollowDraft {
             }
         }
         if truncated { lines.append(zh ? "部分资料未列出，请核对原件。" : "Partial draft. Check the source documents.") }
-        return (digest, .init(at: at, outcome: .draft, draft: lines.joined(separator: "\n")))
+        return (versions, .init(at: at, outcome: .draft, draft: lines.joined(separator: "\n")))
     }
 }

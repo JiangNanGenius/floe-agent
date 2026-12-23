@@ -12,7 +12,9 @@ public actor DeviceFollowHost {
         let binding: String
         var plan: DeviceFollowPlan
         var operations: [UUID]
+        // The earlier C1 snapshot stored only an aggregate digest.
         var digest: String?
+        var versions: [String: String]?
         func matches(_ peer: String, _ project: UUID?, _ grant: UUID?) -> Bool {
             self.peer == peer && self.project == project && self.grant == grant
         }
@@ -123,15 +125,16 @@ public actor DeviceFollowHost {
     }
 
     private func check(_ job: Job, at time: Int64) async throws {
-        var digest = job.digest
+        var versions = job.versions
         let result: DeviceFollowCheck
         do {
             let directory = try DeviceWorkspaceDirectory(await resolve(job.peer, job.project, job.grant))
             try await directory.validate()
             let inputs = try await directory.followInputs(job.plan.folder, binding: job.binding)
-            let scan = try DeviceFollowDraft.render(inputs, kind: job.plan.kind, previous: digest, at: time)
+            let scan = try DeviceFollowDraft.render(inputs, kind: job.plan.kind, previous: versions,
+                                                     legacyDigest: job.digest, at: time)
             try await directory.validate()
-            digest = scan.digest
+            versions = scan.versions
             result = scan.check
         } catch is CancellationError { throw CancellationError() }
         catch DeviceHistorySyncError.notShared { return }
@@ -146,7 +149,10 @@ public actor DeviceFollowHost {
         if plan.once == true { plan.state = .stopped; plan.nextAt = nil }
         else { plan.nextAt = time + 86400 }
         jobs[i].plan = plan
-        jobs[i].digest = digest
+        if result.outcome != .failed {
+            jobs[i].versions = versions
+            jobs[i].digest = nil
+        }
         try save(jobs)
     }
 }
