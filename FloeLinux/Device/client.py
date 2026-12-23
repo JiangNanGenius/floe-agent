@@ -13,6 +13,9 @@ from store import check, member, text, uid
 
 ACTIONS = (
     "projects",
+    "follow-start",
+    "follow-status",
+    "follow-control",
     "create",
     "receipt",
     "progress",
@@ -34,6 +37,23 @@ def arguments(sub):
             continue
         p.add_argument("--project", required=True, type=uid)
         p.add_argument("--grant", required=True, type=uid)
+        if action.startswith("follow-"):
+            if action != "follow-status":
+                p.add_argument("--id", required=True, type=uid)
+            if action == "follow-start":
+                p.add_argument("--kind", required=True, choices=("quote", "brief"))
+                p.add_argument("--folder", required=True)
+                mode = p.add_mutually_exclusive_group(required=True)
+                mode.add_argument("--once", action="store_true")
+                mode.add_argument("--daily", action="store_true")
+            else:
+                p.add_argument("--plan", required=True, type=uid)
+                if action == "follow-control":
+                    p.add_argument("--change", required=True, choices=("pause", "resume", "stop"))
+                    p.add_argument("--revision", required=True, type=int)
+                else:
+                    p.add_argument("--after")
+            continue
         if action not in ("progress", "result"):
             p.add_argument("--id", required=True, type=uid, help="Stable operation UUID / 本次操作的固定 UUID")
         if action not in ("create", "receipt"):
@@ -101,6 +121,29 @@ def run(store, args):
     action = args.action
     if action == "projects":
         return request("directory")
+    if action == "follow-start":
+        return request(
+            "followStart",
+            operationID=args.id,
+            folder=args.folder,
+            kind=args.kind,
+            **({"once": True} if args.once else {}),
+        )
+    if action == "follow-control":
+        return request(
+            "followControl", operationID=args.id, planID=args.plan, action=args.change, revision=args.revision
+        )
+    if action == "follow-status":
+        result = request(
+            "followStatus",
+            planID=args.plan,
+            **({"after": text(args.after, 160)} if args.after is not None else {}),
+        )
+        check(type(result["changed"]) is bool and result["changed"] == ("plan" in result))
+        check((text(result["nextCursor"], 160) != args.after) == result["changed"])
+        if result["changed"]:
+            check(uid(result["plan"]["planID"]) == args.plan)
+        return result
     if action == "progress":
         extra = {"after": text(args.after, 160)} if args.after is not None else {}
         result = request("progress", conversationID=args.task, **extra)

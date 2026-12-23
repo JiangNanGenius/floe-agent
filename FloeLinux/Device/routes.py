@@ -6,6 +6,7 @@ import socket
 import threading
 import time
 
+import follow
 from link import LinkError
 from network import envelope, payload, validate_member
 from store import Reject, check, decode, encode, member, uid
@@ -238,7 +239,7 @@ class Routes:
             with self.store.tx() as db:
                 epoch = self.store.peer(db, peer)["epoch"]
                 ambiguous = False
-                mutation = op == "deviceTask" and req["operation"] in ("control", "create")
+                mutation = op == "deviceTask" and req["operation"] in ("control", "create", *follow.MUTATIONS)
                 if mutation:
                     # A previous process may have died after sending. Remember only
                     # a fingerprint, never a copy of the other computer's task.
@@ -262,6 +263,22 @@ class Routes:
                 ch = None
                 try:
                     ch = cached if addr is None else Channel(self.ep, addr)
+                    if op == "deviceTask" and req["operation"] in follow.OPS:
+                        directory = ch.request(op, dict(version=2, operation="directory"))
+                        item = next(
+                            (
+                                p
+                                for p in directory["projects"]
+                                if uid(p["projectID"]) == uid(req["projectID"])
+                                and uid(p["grantID"]) == uid(req["grantID"])
+                            ),
+                            None,
+                        )
+                        check(item and item["files"] is True, "notShared")
+                        check(
+                            type(item.get("followVersion")) is int and item["followVersion"] == 1,
+                            "unsupportedVersion",
+                        )
                     if ambiguous:
                         if op != "deviceTask":
                             raise Reject("disconnected")
@@ -276,7 +293,11 @@ class Routes:
                     else:
                         result = ch.request(op, req)
                     if mutation:
-                        check(uid(result["receipt"]["operationID"]) == operation)
+                        receipt = result["receipt"]
+                        check(uid(receipt["operationID"]) == operation)
+                        if req["operation"] in follow.MUTATIONS and receipt["state"] == "accepted":
+                            fields(receipt, "operationID state planID")
+                            check(uid(receipt["planID"]) == uid(req.get("planID", operation)))
                     with self.store.tx() as db:
                         check(self.store.peer(db, peer)["epoch"] == epoch, "notShared")
                     self.pool[peer] = ch
@@ -288,6 +309,7 @@ class Routes:
                     if ch and req["operation"] in (
                         "control",
                         "create",
+                        *follow.MUTATIONS,
                         "stop",
                         "steer",
                         "answerQuestion",

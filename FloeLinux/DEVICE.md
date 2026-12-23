@@ -154,6 +154,47 @@ device result "${run[@]}" --output "$NEW_FILE"
 printf '%s' '只处理本周变更' | device steer "${run[@]}" --id "$NEXT"
 ```
 
+## 只读项目跟进 · Read-only project follow-ups
+
+使用原来的执行角色和项目文件授权。发起端先用 `device projects --peer "$HOST"` 核对选中的电脑和项目，只有 `files=true` 且 `followVersion=1` 才能交办。无需打开全局远控或 Shell。执行机仍需满足上面的服务启动条件，跟进本身不调用模型。请只授权适合对端阅读的项目。
+
+在发起端沿用上文的 `scope`。以下例子分别交办每天检查项目根目录的报价和只检查一次的简报。请按需选择，每个 `follow-start` 都会提交一份计划。
+
+```bash
+plan=$(cat /proc/sys/kernel/random/uuid)
+device follow-start "${scope[@]}" --id "$plan" --folder . --kind quote --daily
+device receipt "${scope[@]}" --id "$plan"
+device follow-status "${scope[@]}" --plan "$plan"
+device follow-status "${scope[@]}" --plan "$plan" --after "$CURSOR"
+
+once=$(cat /proc/sys/kernel/random/uuid)
+device follow-start "${scope[@]}" --id "$once" --folder notes --kind brief --once
+device follow-status "${scope[@]}" --plan "$once"
+```
+
+保存操作 ID。断线先向原机查回执，只有 `unknown` 允许原 ID 原参数重试。`accepted` 表示已接单。用 `follow-status` 取得完整计划，更新本机记录后保存 `nextCursor`。仅 `checks` 中的 `draft` 表示有草稿，`empty` 为无材料，`unchanged` 为没有新增或修改，`failed` 为检查失败。每次控制都使用新的操作 ID 和最新 `revision`。可选 `pause`、`resume`、`stop`，停止后不能恢复。
+
+```bash
+change=$(cat /proc/sys/kernel/random/uuid)
+device follow-control "${scope[@]}" --plan "$plan" --change pause --revision "$REV" --id "$change"
+```
+
+执行机本地可直接查看和停止。用 `follow-list` 返回的发起端 `peer`、`planID`、`revision` 操作。列表优先显示活动与暂停计划，最多 200 项。停止保留记录，撤销或重新授予项目权限会清除旧计划和草稿，旧授权不能再取回结果。
+
+```bash
+device follow-list
+device follow-show --peer "$PEER" --plan "$PLAN"
+device follow-stop --peer "$PEER" --plan "$PLAN" --revision "$REV"
+```
+
+- 首次和恢复时立即安排检查，此后每隔 24 小时检查。发起端可离线，执行机上的服务须保持运行。服务重新启动时只补一次过期检查。`--once` 只检查一轮，成功、无资料或失败都会停止。
+- 只读指定目录直接子级的普通 UTF-8 文本文件（.md、.txt、.csv），跳过链接、隐藏项、常见凭据文件名及其他用户的文件。目录最多检查 4000 项，候选文件最多 500 份、单份 256 KiB、合计 4 MiB。超限会报检查失败。不会执行资料中的指令、修改项目或向外发送。
+- 仅整理新增或内容变化的材料。报价可按「项目,数量,单价」表头核算明确的数字，如「支架,3,14」小计 42。缺价请核对原件。简报按文件摘录。保留最近 7 次检查，单份草稿最多 8192 个 UTF-8 字节，节选会标明。请人工核对后再使用。
+
+Use a paired executor with file access and `followVersion=1`. Verify the computer, grant and folder before starting. An accepted receipt confirms scheduling. After disconnecting, check the original operation ID on the same computer before retrying. Read the latest revision before pausing, resuming or stopping. A stopped plan cannot resume. Use the local commands above on a headless executor. Revoking or replacing the grant clears its plans and drafts.
+
+Daily checks run immediately and every 24 hours while the service is running, with one catch-up after downtime. A one-time check stops even if empty or unsuccessful. Only direct UTF-8 Markdown, text and CSV files are inspected. Drafts contain excerpts of new or changed files and explicit quantity × price calculations for quotes. Review them against the originals. No model calls, project writes or external delivery occur. The last seven checks are retained, with at most 8192 UTF-8 bytes per draft.
+
 ## 修改和恢复项目文本
 
 `files.edit` 需要当前项目的 `--files`，不依赖 Shell。请先让模型读取文件。每次替换都要单独审批，检查相对路径、原文和新文，确认无误后再批准。工具只处理当前用户持有、有写权限的普通 UTF-8 文本，原文和新文分别不超过 32 KiB，实际还受工具参数 JSON 大小限制。链接、特殊权限位、Linux 扩展属性和不安全路径均拒绝。审批或提问等待上限为 240 秒。
@@ -213,6 +254,8 @@ device inspect --task "$NEW_TASK" --run "$NEW_RUN"
 续办由本机服务执行，只允许生成答复及在原文件权限内列出、读取项目文件。配置的模型会收到新指令、有限的原请求和部分输出、工具状态与变更摘要，以及它读取的内容。旧审批、排队输入、写入和 Shell 均不重放。新指令、进度、回执和结果不向配对设备开放。原授权失效后，本机也不能通过这些任务命令再读取相关内容。iOS 441 和 Android b05 支持查看原运行进度，无法发起这项本机续办。
 
 ## 开发验证
+
+`python3 -IB Scripts/test-follow.py -v` 验证公共跟进样本、权限、限额、版本与调度。用 `python3 -IB Scripts/test-follow-service.py "$BUNDLE"` 验证两个回环进程、回执防重、发起端离线、模拟过期后重启、单次简报、本机停止与撤权。
 
 `python3 -IB Scripts/test-desktop-ops.py "$BUNDLE"` 用原生通道和合成模型核对附件版本与边界、问题、多轮上下文、队列和停机防重。
 

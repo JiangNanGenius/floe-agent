@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import desktop_ops
+import follow
 import models
 import workbench
 from agent import Worker, sandbox_binary
@@ -203,6 +204,8 @@ class Host:
                 listener.listen(8)
                 listener.settimeout(0.4)
                 self.spawn(self.local, listener)
+                if self.cfg["executor"]:
+                    self.spawn(follow.serve, self.store, self.stop)
                 started = False
                 while not self.stop.is_set():
                     self.net.expire()

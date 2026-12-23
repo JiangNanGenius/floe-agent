@@ -9,6 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import client
+import follow
 import models
 import workbench
 from agent import sandbox_binary
@@ -46,11 +47,14 @@ def parse():
 Tasks / 任务
   tasks inspect changes export-revision
   cancel-local resume-local
+Follow-ups / 项目跟进
+  follow-list follow-show follow-stop
 Workbench / 工作台
   web {status,pair,on,off,auto}
   ui-grant ui-revoke ui-review ui-answer
 Remote / 远端
   projects create receipt progress result
+  follow-start follow-status follow-control
   answer cancel-question approve deny steer stop
 """,
         allow_abbrev=False,
@@ -59,6 +63,13 @@ Remote / 远端
     sub = p.add_subparsers(dest="action", required=True, metavar="COMMAND")
     for name in ("init", "ticket", "members", "status", "diagnose", "list", "tasks"):
         sub.add_parser(name)
+    sub.add_parser("follow-list", help="Local follow-ups / 本机跟进计划")
+    for name in ("follow-show", "follow-stop"):
+        local = sub.add_parser(name, allow_abbrev=False)
+        local.add_argument("--peer", required=True, type=member)
+        local.add_argument("--plan", required=True, type=uid)
+        if name == "follow-stop":
+            local.add_argument("--revision", required=True, type=int)
     for name in ("inspect", "cancel-local", "resume-local"):
         cmd = sub.add_parser(
             name,
@@ -131,6 +142,8 @@ def main():
     library = BASE / "libfloe_link_native.so"
     engine = BASE / "FloeCoreHost"
     peer = getattr(a, "peer", None)
+    if op in ("follow-list", "follow-show", "follow-stop"):
+        return follow.local(store, a)
     if op in workbench.ACTIONS:
         return workbench.cli(store, a, query)
     if op in client.ACTIONS:

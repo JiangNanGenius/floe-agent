@@ -4,6 +4,7 @@
 import base64
 
 import models
+import follow
 from files import read_file
 from store import Reject, check, decode, digest, encode, now, text, uid
 
@@ -19,6 +20,10 @@ def fingerprint_request(req):
     msg = dict(req)
     for key in ("operationID", "grantID", "projectID"):
         msg[key] = uid(req[key])
+    if msg["operation"] == "followStart" and msg.get("once") is False:
+        msg.pop("once")
+    if msg["operation"] == "followControl":
+        msg["planID"] = uid(msg["planID"])
     if msg["operation"] == "control":
         command = req["command"].copy()
         command["operationID"] = uid(command["operationID"])
@@ -204,6 +209,7 @@ class Tasks:
                             grantID=row["grantID"],
                             name=row["name"],
                             files=bool(row["files"]),
+                            **({"followVersion": 1} if row["files"] else {}),
                         )
                     )
                 check(projects or trusted["remote"], "notShared")
@@ -212,7 +218,13 @@ class Tasks:
             access = self.store.access(db, peer, project, grant)
             result = dict(version=2, operation=op)
             prefix = "version operation projectID grantID "
-            if op in ("progress", "result"):
+            if op in follow.OPS:
+                result.update(
+                    follow.handle(
+                        db, access, req, fields, fingerprint_request(req) if op in follow.MUTATIONS else None
+                    )
+                )
+            elif op in ("progress", "result"):
                 t = load(db, uid(req["conversationID"]), peer, grant)
                 if op == "progress":
                     fields(req, prefix + "conversationID", "after")
