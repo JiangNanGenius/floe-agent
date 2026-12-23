@@ -274,10 +274,37 @@ def manage(db, t, req):
     db.execute("INSERT INTO local_ops VALUES(?,NULL,?,?)", (op, fingerprint, encode(dict(task=t["id"]))))
 
 
+def bulk_organize(store, db, req):
+    """Apply only the selected, still-current heads under the owner's write lock."""
+    fields(req, "mode change items", "action")
+    change, items = req["change"], req["items"]
+    check(change in ("archive", "restore") and type(items) is list and 1 <= len(items) <= 100)
+    seen = set()
+    for item in items:
+        fields(item, "task projectID run thread metadata version")
+        key = uid(item["thread"])
+        check(key not in seen and type(item["version"]) is int)
+        seen.add(key)
+
+    changed = []
+    for item in items:
+        try:
+            t = get_task(store, db, item["task"])
+            check(t["version"] == item["version"] and library.removable(t), "conflict")
+            # organize checks project, run, thread, head and the metadata revision again.
+            library.organize(db, t, dict(item, change=change), bulk=True)
+        except (Reject, ValueError, OSError):
+            continue
+        changed.append(t["id"])
+    return dict(changed=changed)
+
+
 def request(store, req):
     with store.tx() as db:
         if req["mode"] != "start":
             check("ordinary" not in req, "notShared")
+        if req["mode"] == "bulkOrganize":
+            return bulk_organize(store, db, req)
         if req["mode"] == "search":
             return library.search(store, db, req)
         if req["mode"] in ("files", "preview", "renameProject"):

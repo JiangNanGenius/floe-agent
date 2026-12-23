@@ -107,7 +107,7 @@ def rename_project(db, grant, req):
     return dict(ok=True)
 
 
-def organize(db, t, req):
+def organize(db, t, req, *, bulk=False):
     thread = t.get("thread", t["id"])
     check(req["projectID"] == modes.project_id(t) and req["run"] == t["run"] and req["thread"] == thread, "notShared")
     check(not t.get("nextTask"), "conflict")
@@ -120,7 +120,10 @@ def organize(db, t, req):
     elif action in ("pin", "unpin"):
         pinned = action == "pin"
     elif action in ("archive", "restore"):
-        check(current["canRemove"] or action == "restore", "conflict")
+        if bulk:
+            check(current["canRemove"] and archived == (action == "restore"), "conflict")
+        else:
+            check(current["canRemove"] or action == "restore", "conflict")
         archived = action == "archive"
     else:
         check(action == "delete" and req.get("confirmed") is True and current["canRemove"], "conflict")

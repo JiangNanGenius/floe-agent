@@ -17,6 +17,7 @@ sys.path.insert(0, str(HERE))
 from host import query
 import reading_panel
 import message_menu
+import task_selection
 from store import Reject, Store, uid
 from workbench import LOCAL, draft
 
@@ -343,6 +344,7 @@ class Window:
         self.center_find.connect("stop-search",lambda *_:self.center_find.set_text(""))
         filters.append(self.center_find)
         center_page.append(filters)
+        self.selection = task_selection.Selection(self, sys.modules[__name__], center_page)
         center_page.append(self.overview_scroll)
         self.pages.add_named(center_page, "center")
         self.compact_detail = False
@@ -800,6 +802,8 @@ class Window:
         self.page = page
         if page == "files":
             self.space_files.resume()
+        if self.center and page != "center":
+            self.selection.reset()
         self.center = page == "center"
         self.pages.set_visible_child_name(page)
         self.sidebar()
@@ -1144,6 +1148,8 @@ class Window:
     def show_center(self, scope=None):
         if self.busy or not self.flush():
             return
+        self.selection.reset()
+        self.selection.status.set_selected(0)
         self.center_scope = scope
         self.archived = False
         self.center_find.set_text("")
@@ -1161,19 +1167,38 @@ class Window:
             if not self.center or self.lookup!=version or self.center_find.get_text().strip()!=query:
                 return
             if not data:
+                self.selection.finish()
                 self.overview.append(label(tr("Search unavailable","无法搜索"),"small"))
                 return
+            latest = {t["id"]: t for t in self.state["tasks"]}
+            projects = {p["id"]: self.project_name(p) for p in self.state["projects"]}
+            projects[None] = tr("No project","无项目")
             for item in data["hits"]:
                 if bool(item.get("archived"))!=archived:
                     continue
+                if item["projectID"] not in projects or (scope and scope != item["projectID"]):
+                    continue
+                task = latest.get(item["id"])
+                if task and (task["projectID"] != item["projectID"] or task.get("archived") != archived):
+                    continue
+                if self.selection.key and (not task or task_selection.category(task) != self.selection.key):
+                    continue
                 def open_hit(hit=item):
                     self.select(hit["projectID"],hit["id"],history=True)
-                result = button(item["title"],open_hit)
+                result = button(item["title"],lambda t=task, fn=open_hit: self.selection.open(t, fn))
                 lines=box(True,5)
                 lines.append(label(item["title"]))
-                lines.append(label(" ".join(item["excerpt"].split()),"small"))
+                lines.append(label(projects[item["projectID"]],"small"))
+                excerpt = " ".join(item["excerpt"].split())
+                if excerpt != " ".join(item["title"].split()):
+                    lines.append(label(excerpt,"small"))
                 result.set_child(lines)
-                self.overview.append(result)
+                row = box()
+                result.set_hexpand(True)
+                row.append(result)
+                self.selection.add(row, result, task)
+                self.overview.append(row)
+            self.selection.finish()
             if data["offset"] is not None:
                 def more():
                     self.overview.remove(load)
@@ -1186,11 +1211,12 @@ class Window:
 
     def show_overview(self):
         clear(self.overview)
+        self.selection.start()
         self.lookup+=1
         for index,b in enumerate(self.filters):
             (b.add_css_class if index==self.archived else b.remove_css_class)("selected")
         query=self.center_find.get_text().strip()
-        if query:
+        if query and self.state:
             self.center_matches(query,self.lookup)
             return
         if not self.state:
@@ -1213,6 +1239,7 @@ class Window:
             interrupted=tr("Interrupted", "已中断"),
             failed=tr("Failed", "失败"),
             stopping=tr("Stopping", "停止中"),
+            waiting=tr("Waiting", "等待中"),
         )
         grouped = {key: [] for key in groups}
         q = self.search.get_text().casefold()
@@ -1229,19 +1256,11 @@ class Window:
             if q and q not in (name + " " + t["title"]).casefold():
                 continue
             status = t.get("pending") or ("stopping" if t.get("stopping") else t["status"])
-            group = (
-                "archived"
-                if t.get("archived")
-                else "pending"
-                if t.get("pending")
-                else "review"
-                if t["needsReview"]
-                else "running"
-                if status in ("running", "stopping", "queued")
-                else "done"
-                if status == "completed"
-                else "cancelled"
-            )
+            group = task_selection.category(t)
+            if self.selection.key and group != self.selection.key:
+                continue
+            if self.archived:
+                group = "archived"
             grouped[group].append((t, name, labels[status]))
         for key, rows in grouped.items():
             if not rows:
@@ -1252,23 +1271,31 @@ class Window:
             self.overview.append(card)
             for task, project, status in rows:
                 title = " ".join(task["title"].split())
-                entry = button(title, lambda t=task: self.select(t["projectID"], t["id"]), style="overview-item")
+                def open_row(t=task):
+                    self.selection.open(t, lambda: self.select(t["projectID"], t["id"]))
+                entry = button(title, open_row, style="overview-item")
                 line = box(spacing=12)
                 text = box(True, 4, hexpand=True)
                 text.append(label(title))
                 text.append(label(project, "small"))
                 line.append(text)
                 line.append(label(status, "small"))
-                line.append(gtk.Image.new_from_icon_name("go-next-symbolic"))
+                if not self.selection.editing:
+                    line.append(gtk.Image.new_from_icon_name("go-next-symbolic"))
                 entry.set_child(line)
                 entry.update_property([gtk.AccessibleProperty.LABEL], [title + " · " + project + " · " + status])
                 actions = box()
                 entry.set_hexpand(True)
                 actions.append(entry)
-                if "metadata" in task:
+                self.selection.add(actions, entry, task)
+                if not self.selection.editing and "metadata" in task:
                     actions.append(self.actions_button(task=task))
                 card.append(actions)
+        self.selection.finish()
         if not any(grouped.values()):
+            if self.selection.key or q:
+                self.overview.append(label(tr("No matching tasks","没有匹配的任务"),"section"))
+                return
             self.overview.append(label(tr("No archived tasks","暂无归档任务") if self.archived else tr("No tasks yet","暂无任务"),"section"))
             if not self.archived:
                 self.overview.append(button(tr("New task","新建任务"),lambda:self.select(self.center_scope),"document-new"))
@@ -1293,6 +1320,7 @@ class Window:
         self.generation += 1
         self.page = "task"
         self.pages.set_visible_child_name("task")
+        self.selection.reset()
         self.center = False
         self.project, self.task, self.snapshot = project, task, None
         self.reading_history = history

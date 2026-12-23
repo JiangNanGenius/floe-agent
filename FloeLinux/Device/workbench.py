@@ -306,6 +306,7 @@ def state(store, db, native=False, target=None, project=None, desktop=False):
     result = dict(platform="linux", device=cfg["name"], projects=[], tasks=[])
     if desktop:
         result["ordinaryTasks"] = True
+        result["bulkArchive"] = True
         result["taskModes"] = list(modes.MODES)
         result["modelBinding"] = cfg["binding"]
         result["setup"] = not (
@@ -369,6 +370,7 @@ def state(store, db, native=False, target=None, project=None, desktop=False):
                     library.decorate(db, t, brief)
                     brief["taskMode"] = modes.mode(t)
                     brief["run"] = t["run"]
+                    brief["version"] = t["version"]
                     brief["needsReview"] = t["phase"] in ("blocked", "failed", "interrupted") or bool(
                         t.get("uncertain") or (not brief["canStop"] and (t.get("backlog") or t.get("queue")))
                     )

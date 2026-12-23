@@ -309,9 +309,9 @@ Creative requires python3-pil and a supported font. Local canvases live under cr
 
 ### 桌面查找
 
-任务中心按当前任务和已归档分开，可查标题、提问和回答。空间的工具箱仅列出本机可用工具，按 Esc 清空搜索。创意模式可以按画布名称或画布内文字查找。编辑中先返回画布列表，再返回进入创意模式之前的页面。
+任务中心按当前任务和已归档分开，可查标题、提问和回答。按状态筛选后，点「选择」可批量归档或恢复。全选仅包含当前列表中可操作的最新轮次。运行中、有待处理操作或仅命中旧轮的任务不能批量变更。切换筛选会清空选择。内容、授权或状态有变时，请核对后重新选择。空间的工具箱仅列出本机可用工具，按 Esc 清空搜索。创意模式可以按画布名称或画布内文字查找。编辑中先返回画布列表，再返回进入创意模式之前的页面。
 
-Task Center separates current and archived tasks. Search titles, prompts and answers. Space lists installed tools only. Press Escape to clear tool search. Find canvases by title or text. Back returns from the editor to the canvas list, then to the page where you opened Creative.
+Task Center separates current and archived tasks. Search titles, prompts and answers. Filter by status and choose Select to archive or restore tasks together. Select all covers only eligible latest turns in the current list. Running tasks, pending actions and matches on earlier turns alone are excluded. Changing filters clears the selection. Review and reselect tasks after changes to content, permissions or status. Space lists installed tools only. Press Escape to clear tool search. Find canvases by title or text. Back returns from the editor to the canvas list, then to the page where you opened Creative.
 
 ### 本机阅读与另存 · Local reading and export
 
