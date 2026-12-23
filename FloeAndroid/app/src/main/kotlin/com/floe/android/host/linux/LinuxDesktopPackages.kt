@@ -35,10 +35,21 @@ floe_packages() (
     *) say source 78; exit 78 ;;
   esac
   if test "${'$'}src" != environment; then select_source "${'$'}host" || { say source 78; exit 78; }; fi
+  # A steady trickle never hits the socket timeout. Limit only network
+  # phases, leaving dpkg and its maintainer scripts outside the timer.
+  download_limit=480
+  if test "${'$'}src" = environment && shipped; then download_limit=180; fi
   phase() {
     stage=${'$'}1; shift
     say "${'$'}stage" 0
-    apt-get "${'$'}{options[@]}" "${'$'}@" </dev/null 2>&1 | awk -v token="${'$'}token" -v stage="${'$'}stage" '
+    runner=(apt-get)
+    if command -v timeout >/dev/null; then
+      case "${'$'}stage" in
+        index) runner=(timeout -k 10 90 apt-get) ;;
+        download) runner=(timeout -k 10 "${'$'}download_limit" apt-get) ;;
+      esac
+    fi
+    "${'$'}{runner[@]}" "${'$'}{options[@]}" "${'$'}@" </dev/null 2>&1 | awk -v token="${'$'}token" -v stage="${'$'}stage" '
       /^(Get:|Unpacking |Setting up )/ { if (++n % 10 == 0) {printf "\nFLOE_APT:%s:%s:%d\n",token,stage,n; fflush()} }
       /lock .*held|Could not get lock|Unable to acquire.*lock/ {fatal="locked"}
       /NO_PUBKEY|EXPKEYSIG|BADSIG|invalid signature|signatures|not signed|Hash Sum mismatch|does not have a Release file|authentication|cannot be authenticated/ {fatal="verify"}
@@ -52,6 +63,7 @@ floe_packages() (
     if test "${'$'}{codes[1]}" != 0; then say failed 1; exit 1; fi
     if test "${'$'}rc" != 0; then
       reason=${'$'}(cat "${'$'}d/errors")
+      if test "${'$'}stage" != apply && test "${'$'}rc" = 124 && test "${'$'}reason" = failed; then reason=network; fi
       say "${'$'}reason" "${'$'}rc"
       return "${'$'}rc"
     fi
@@ -64,6 +76,7 @@ floe_packages() (
     audit=${'$'}(dpkg --audit 2>&1) || { say dependency 1; exit 1; }
     test -z "${'$'}audit" || { say dependency 1; exit 1; }
   fi
+  if test "${'$'}#" = 0; then exit 0; fi
   if command -v dpkg-query >/dev/null; then
     missing=0
     for pkg in "${'$'}@"; do
@@ -80,6 +93,7 @@ floe_packages() (
   if fetch "${'$'}@"; then :; else
     first=${'$'}?
     if test "${'$'}{reason:-failed}" != network || test "${'$'}src" != environment || ! shipped; then exit "${'$'}first"; fi
+    download_limit=480
     say switching "${'$'}first"
     select_source deb.debian.org || exit "${'$'}first"
     fetch "${'$'}@" || exit ${'$'}?

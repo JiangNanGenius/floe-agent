@@ -9,7 +9,7 @@ import org.junit.Test
 class LinuxDesktopPackagesTest {
     private val nonce = "c".repeat(32)
 
-    private fun simulate(mode: String, source: String = "environment", custom: Boolean = false): Pair<Int, List<String>> {
+    private fun simulate(mode: String, source: String = "environment", custom: Boolean = false, auditOnly: Boolean = false): Pair<Int, List<String>> {
         val tmp = Files.createTempDirectory("apt-test").toFile()
         try {
             fun stub(name: String, body: String) {
@@ -21,6 +21,22 @@ class LinuxDesktopPackagesTest {
                 else -> "exit 0"
             })
             stub("dpkg-query", if (mode == "installed") "echo installed" else "exit 1")
+            stub("timeout", """
+                test "${'$'}1" = -k && test "${'$'}2" = 10 || exit 3
+                case "$*" in
+                  *--no-download*) exit 4 ;;
+                  *--download-only*)
+                    if test "$mode" = slow; then
+                      case "$*" in
+                        *sourceparts=-*) test "${'$'}3" = 480 || exit 5 ;;
+                        *) test "${'$'}3" = 180 && exit 124 || exit 6 ;;
+                      esac
+                    fi ;;
+                  *) test "${'$'}3" = 90 || exit 7 ;;
+                esac
+                shift 3
+                exec "${'$'}@"
+            """.trimIndent())
             stub("apt-get", """
                 echo "call" >> calls
                 case "$*" in
@@ -42,7 +58,7 @@ class LinuxDesktopPackagesTest {
             val script = LinuxDesktopPackages.script.replace("/etc/apt/", "./")
                 .replace("/etc/os-release", "./os").replace("/var/lib/dpkg", "./")
                 .replace("/usr/share/keyrings/debian-archive-keyring.gpg", "\"$key\"")
-            val process = ProcessBuilder("/bin/bash", "-c", "$script\nfloe_packages $nonce $source blender")
+            val process = ProcessBuilder("/bin/bash", "-c", "$script\nfloe_packages $nonce $source " + if (auditOnly) "" else "blender")
                 .directory(tmp).apply {
                     environment()["PATH"] = tmp.absolutePath + ":/bin:/usr/bin"
                     environment()["TMPDIR"] = tmp.absolutePath
@@ -51,7 +67,8 @@ class LinuxDesktopPackagesTest {
             assertTrue(process.waitFor(5, TimeUnit.SECONDS))
             val output = process.inputStream.bufferedReader().readText()
             val phases = output.lines().mapNotNull { LinuxDesktopPackages.progress(it + "\n", nonce)?.stage }
-            assertTrue(output, phases.isNotEmpty())
+            if (!auditOnly) assertTrue(output, phases.isNotEmpty())
+            if (auditOnly) assertFalse(tmp.resolve("calls").exists())
             assertFalse(tmp.listFiles()!!.any { it.name.startsWith("floe-install.") })
             return process.exitValue() to phases
         } finally { tmp.deleteRecursively() }
@@ -61,6 +78,16 @@ class LinuxDesktopPackagesTest {
         assertEquals(0 to listOf("index","download","network","switching","index","download","apply","done"),
             simulate("timeout"))
         assertEquals(0 to listOf("done"), simulate("installed"))
+    }
+
+    @Test fun boundedSlowDownloadFallsBackOnceWithoutTimingOutDpkg() {
+        assertEquals(0 to listOf("index","download","network","switching","index","download","apply","done"),
+            simulate("slow"))
+    }
+
+    @Test fun restartingDesktopOnlyAuditsWhenToolsExist() {
+        assertEquals(0 to emptyList<String>(), simulate("installed", auditOnly = true))
+        assertEquals(1 to listOf("dependency"), simulate("interrupted", auditOnly = true))
     }
 
     @Test fun interruptedSetupIsNotAutomaticallyReplayed() {

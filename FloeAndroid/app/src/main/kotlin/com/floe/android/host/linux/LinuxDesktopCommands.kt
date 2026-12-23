@@ -21,6 +21,10 @@ internal object LinuxDesktopCommands {
             if test "${'$'}gui_missing" = 1; then
               command -v apt-get >/dev/null || exit 72
               floe_packages $nonce ${source.key} tigervnc-standalone-server tigervnc-tools dbus-x11 openbox xfce4-panel pcmanfm
+            else
+              # Executables can already exist after an interrupted unpack.
+              # Audit this project without updating indexes or installing.
+              floe_packages $nonce environment
             fi
         """.trimIndent() else ""
         val script = """
