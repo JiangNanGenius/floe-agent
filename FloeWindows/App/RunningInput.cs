@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 using System.Text.Json;
+using Avalonia.Input;
+using Avalonia.Interactivity;
 
 namespace Floe.Windows;
 
@@ -85,9 +87,21 @@ internal sealed partial class Store
             WHERE owner=@p0 AND id=@p1
             """, row.Owner, row.Id);
 
-    internal void EditWaiting(WaitingInput row, string text) =>
-        Exec("UPDATE pending_inputs SET preview=@p2,payload=@p3 WHERE owner=@p0 AND id=@p1 AND attached=0",
-            row.Owner, row.Id, text[..Math.Min(text.Length, 120)], JsonSerializer.Serialize(new Message("user", text)));
+    internal bool EditWaiting(WaitingInput row, Message original, string text)
+    {
+        if (row.Attached || original is not { Role:"user", Images:null, Attachments:null } ||
+            string.IsNullOrWhiteSpace(text)) return false;
+        // Keep the original serialization for comparison, including legacy rows.
+        using var read = Cmd("SELECT payload FROM pending_inputs WHERE owner=@p0 AND id=@p1", row.Owner, row.Id);
+        if (read.ExecuteScalar() is not string raw || JsonSerializer.Deserialize<Message>(raw) != original) return false;
+        int end = Math.Min(text.Length, 120);
+        if (char.IsHighSurrogate(text[end-1])) end--;
+        var preview = text[..end].ReplaceLineEndings(" ");
+        return Exec("""
+            UPDATE pending_inputs SET preview=@p2,payload=@p3 WHERE owner=@p0 AND id=@p1 AND attached=0
+            AND batch=@p4 AND payload=@p5 AND NOT EXISTS (SELECT 1 FROM device_runs WHERE owner=@p0 AND run=@p1)
+            """, row.Owner, row.Id, preview, JsonSerializer.Serialize(original with { Content = text }), row.Batch, raw) == 1;
+    }
 
     internal bool RemoveWaiting(WaitingInput row) =>
         Exec("DELETE FROM pending_inputs WHERE owner=@p0 AND batch=@p1 AND id=@p2", row.Owner, row.Batch, row.Id) == 1;
@@ -225,15 +239,9 @@ internal sealed partial class Workbench
             var menu = new List<MenuItem>();
             if (!row.Attached) menu.Add(Item(T("编辑", "Edit"), async () =>
             {
-                if (!Current() || db.WaitingMessage(row) is not { } original) return;
+                if (!Current() || editingQueue != null || db.WaitingMessage(row) is not { } original) return;
                 editingQueue = row.Id;
-                try
-                {
-                    var text = await InputDialog(T("编辑消息", "Edit message"), original.Content);
-                    if (string.IsNullOrWhiteSpace(text) || db.WaitingMessage(row) == null) return;
-                    db.EditWaiting(row, text);
-                    queueRevision++; RefreshQueue();
-                }
+                try { await EditPending(row, original); }
                 finally { editingQueue = null; }
             }));
             if (liveRow && waiting.First(q => q.Batch == row.Batch) != row)
@@ -251,6 +259,54 @@ internal sealed partial class Workbench
             }), 3);
             panel.Children.Add(item);
         }
+    }
+
+    private async Task EditPending(WaitingInput row, Message original)
+    {
+        var caption = T("编辑消息", "Edit message");
+        var editor = new TextBox { Text = original.Content, AcceptsReturn = true, Height = 146, TextWrapping = TextWrapping.Wrap };
+        Avalonia.Automation.AutomationProperties.SetName(editor, caption);
+        var error = Text("", 13);
+        var body = new StackPanel { Spacing = 12, Children = { editor, error } };
+        var dialog = Dialog(caption, body, 522, 326);
+        Button save = null!;
+        save = Do(T("保存", "Save"), Commit, true);
+        void Commit()
+        {
+            if (!save.IsEnabled || Exiting || closing || !dialog.IsVisible) return;
+            if (string.IsNullOrWhiteSpace(editor.Text))
+            {
+                error.Text = T("请输入消息。", "Enter a message.");
+                editor.Focus();
+                return;
+            }
+            try
+            {
+                if (selected?.Id != row.Owner || TemporaryChatActive || OnPage || editingQueue != row.Id ||
+                    !db.EditWaiting(row, original, editor.Text))
+                {
+                    save.IsEnabled = false;
+                    error.Text = T("消息已变化，请返回队列核对。", "Message changed. Check the queue.");
+                    return;
+                }
+            }
+            catch (Exception e) when (e is Microsoft.Data.Sqlite.SqliteException or JsonException)
+            {
+                error.Text = T("未能保存，请重试。", "Could not save. Try again.");
+                return;
+            }
+            queueRevision++;
+            RefreshQueue();
+            dialog.Close();
+        }
+        body.Children.Add(Row(Do(T("取消", "Cancel"), dialog.Close), save));
+        dialog.Opened += (_, _) => { editor.Focus(); editor.CaretIndex = editor.Text?.Length ?? 0; };
+        dialog.AddHandler(KeyDownEvent, (_, e) =>
+        {
+            if (e.Key == Key.Escape) { e.Handled = true; dialog.Close(); }
+            else if (e.Key == Key.Enter && e.KeyModifiers == KeyModifiers.Control) { e.Handled = true; Commit(); }
+        }, RoutingStrategies.Tunnel);
+        await dialog.ShowDialog(this);
     }
 
     private void AttachFiles(IEnumerable<string> paths)

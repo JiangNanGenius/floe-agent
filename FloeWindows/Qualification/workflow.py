@@ -88,7 +88,14 @@ class Model(BaseHTTPRequestHandler):
             assert "attachment-snapshot" in last and "must-not-appear" not in last
             pause("first")
             result = "first result"
+        elif scenario == "queue-interrupt":
+            pause("interrupt")
+            return
         elif scenario == "queued":
+            # The provider appends live context only at dispatch. The saved payload is checked separately.
+            marker = "\n\n[Floe runtime context; current app state, separate from the preceding user text or tool output]\n"
+            body, _, _ = last.replace("\r\n", "\n").partition(marker)
+            assert body == "queued\nsecond line" and "attachment-snapshot" not in last
             result = "queued result"
         elif scenario == "steer-start":
             (studio / "steer-ready").touch()
@@ -142,7 +149,7 @@ def main():
         assert server.seen == ["first", "queued", "steer-start", "change direction", "stop-start", "choices", "choices",
                                "calendar", "delegate-review", "subtask-review", "delegate-review",
                                "scratch-preview", "scratch-blocked", "scratch-keep",
-                               "local-deny", "local-deny", "local-allow", "local-allow", "local-auto", "local-auto"], server.seen
+                               "local-deny", "local-deny", "local-allow", "local-allow", "local-auto", "local-auto", "queue-interrupt"], server.seen
         with sqlite3.connect(root / "desktop.sqlite") as db:
             data = "\n".join(db.iterdump())
             for transient in ("scratch-preview", "scratch-blocked", "temporary content"):

@@ -130,6 +130,32 @@ internal sealed partial class Workbench
         await Wait("queued", () => db.Waiting(a.Id).Count == 1);
         Require(!db.ReadDrafts().Any(d => d.Slot == a.Id), "enqueue consumes exactly its draft");
         Require(input.Text == "" && !app.Stopping && db.History(a.Id).Count == 1, "queue does not stop or prematurely append");
+        async Task<(Window Window,TextBox Editor)> EditQueue()
+        {
+            var button = Named(queuePanel, "消息操作");
+            await Pointer(button);
+            var menu = (MenuFlyout)button.Flyout!;
+            await Wait("message menu", () => menu.IsOpen);
+            var item = menu.Items.OfType<MenuItem>().Single(i => (string?)i.Header == "编辑");
+            menu.Hide();
+            item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            await Wait("message editor", () => OwnedWindows.Any(w => w.Title == "编辑消息"));
+            var window = OwnedWindows.Single(w => w.Title == "编辑消息");
+            var editor = window.GetLogicalDescendants().OfType<TextBox>().Single();
+            await Wait("message focus", () => editor.IsFocused);
+            return (window,editor);
+        }
+        var editing = await EditQueue();
+        editing.Editor.CaretIndex = editing.Editor.Text!.Length;
+        editing.Editor.RaiseEvent(new KeyEventArgs { RoutedEvent = KeyDownEvent, Key = Key.Enter });
+        Require(editing.Window.IsVisible && editing.Editor.Text.IndexOfAny(['\r','\n']) >= 0, "queue Enter inserts newline instead of saving");
+        editing.Editor.Text = "queued\nsecond line";
+        await Task.Delay(180);
+        capture("queue-edit", editing.Window);
+        editing.Editor.RaiseEvent(new KeyEventArgs { RoutedEvent = KeyDownEvent, Key = Key.Enter, KeyModifiers=KeyModifiers.Control });
+        await Wait("queue saved", () => editingQueue == null && !editing.Window.IsVisible);
+        Require(db.WaitingMessage(db.Waiting(a.Id).Single())!.Content.ReplaceLineEndings("\n") == "queued\nsecond line" &&
+            db.History(a.Id).Count == 1, "queue edit preserves multiline content without early delivery");
         input.Text = "remove this";
         KeyPress(KeyModifiers.Control);
         await Wait("queue 2", () => db.Waiting(a.Id).Count == 2);
@@ -170,6 +196,19 @@ internal sealed partial class Workbench
         await Pointer(send);
         await Pointer(stopRun);
         await Wait("stopped", () => app.Active == null);
+        var cancelledEdit = await EditQueue();
+        cancelledEdit.Editor.Text = "not committed";
+        cancelledEdit.Editor.RaiseEvent(new KeyEventArgs { RoutedEvent = KeyDownEvent, Key = Key.Escape });
+        await Wait("cancel edit", () => editingQueue == null && !cancelledEdit.Window.IsVisible);
+        Require(db.WaitingMessage(db.Waiting(a.Id).Single())?.Content == "after cancellation", "Esc does not alter stored queue");
+        var retryEdit = await EditQueue();
+        retryEdit.Editor.Text = "   ";
+        await Pointer(Named(retryEdit.Window, "保存"));
+        Require(retryEdit.Window.IsVisible && db.WaitingMessage(db.Waiting(a.Id).Single())?.Content == "after cancellation",
+            "blank edit cannot erase pending input");
+        retryEdit.Editor.Text = "after cancellation";
+        await Pointer(Named(retryEdit.Window, "保存"));
+        await Wait("retry edit", () => editingQueue == null);
         Require(selected?.Outcome == "cancelled" && db.Waiting(a.Id).Count == 1, "stop leaves next message unsent");
         await Task.Delay(200);
         capture("stopped-queue", this);
@@ -489,6 +528,24 @@ internal sealed partial class Workbench
         await Wait("automatic", () => app.Active == null || app.Pending != null);
         Require(app.Pending == null && File.ReadAllText(Path.Combine(checkedRoot, "local-auto.txt")) == "approved text",
             "another local task keeps normal file behavior");
+        prefs.Chinese = true;
+        LayoutApp();
+        prefs.QueueByDefault = true;
+        input.Text = "queue-interrupt";
+        await Pointer(send);
+        await Wait("queue interrupt ready", () => File.Exists(FileIn("interrupt-ready")));
+        input.Text = "before stopping";
+        await Pointer(send);
+        var interruptedEdit = await EditQueue();
+        interruptedEdit.Editor.Text = "after stopping";
+        app.Stop();
+        await Wait("stopped during edit", () => app.Active == null);
+        await Pointer(Named(interruptedEdit.Window, "保存"));
+        await Wait("saved after stop", () => editingQueue == null && !interruptedEdit.Window.IsVisible);
+        var rowAfterStop = db.Waiting(selected!.Id).Single();
+        Require(db.WaitingMessage(rowAfterStop)?.Content == "after stopping" && app.Active == null,
+            "stop during edit saves only pending text and never replays");
+        await Pointer(Named(queuePanel, "移除 after stopping"));
         var restart = Directory.CreateDirectory(Path.Combine(db.DirectoryPath, "recovery")).FullName;
         using (var store = new Store(restart))
         {
