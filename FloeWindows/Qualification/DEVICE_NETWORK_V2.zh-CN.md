@@ -60,3 +60,13 @@ dotnet publish FloeWindows/App -c Release --self-contained true -r win-x64 -p:Re
 - 在原生库目录执行 `cargo fmt --all -- --check`、`cargo build --offline --locked -j 2`、`cargo test --lib --offline --locked -j 2 -- --test-threads=1`。两个原生回归均通过。IPv6 测试需要系统支持 IPv6 回环，本次 Mac 已实际运行。
 - 未启用进程级隔离时，通过 C ABI 分别创建 `127.0.0.1:0` 和 `[::1]:0` 端点。每个端点创建后用 `lsof -nP -a -p "$PID" -iUDP` 连续采样 20 次，均只有指定地址和 ABI 返回的端口。保留 ABI 1、21 个导出符号和原 Cargo.lock。常规公网及自选中继未联网测试。
 - 修复版 Mac arm64 库单独保存在证据子目录 `native-loopback`。SHA-256 为 `58e097d98426cf4424719508a1a48e021f1c46a9088ce1bd17bda18c99c79516`。上文复核命令中的 `native/` 改为 `native-loopback/` 即可检查新版本。旧库仅作历史对照。
+
+## 追加验收 · Android API 33 到 Windows 任务服务
+
+2026-12-23，Android 线在 API 33 模拟器运行已签名 b05。执行端是 macOS 上的 Windows 任务服务、Swift 子进程、隔离 SQLite 和回环模型。沿用 `c20f3b733` 的托管产物，仅在独立副本替换为 `a48454a9a` 对应的修复版动态库。旧库首轮发现额外 IPv6 监听后停止，任务和回执均为零。
+
+- 第二轮使用一次性身份、受限 FIFO 和单个预授权合成项目。禁用中继，进程级限制和系统采样共同核对回环监听。模拟器通过 `10.0.2.2` 访问 Mac 回环地址，保留端口和真实 Iroh 身份。未更改用户设备。
+- 宿主只运行一个任务，三次模型请求。答题和拒绝写入均生效。创建、答题和审批对应三个不同操作 ID、同一轮次。项目目录为空，未生成 `review.txt`。Android 线确认取回的 20 字节结果与宿主一致，SHA-256 为 `43cb81ca77fd3634ce62968dd5d753722bc47bb4bbe8492eb448da06aeb57bcb`。
+- 保留配对并撤销项目后，Android 线确认项目和操作消失。宿主仍保留一个已完成任务及三条防重记录，授权、回执和远程归属记录均为零。宿主正常退出后，外层脚本最后一次只读复查报 SQLite OperationalError。确认无写入进程、WAL 和共享内存文件后，以只读不可变快照复验，完整性、外键、计数及结果摘要均通过。
+- 新库另在无进程隔离的四节点回环下通过 20 轮断连。切换最长 2511 ms，恢复最长 3023 ms，62 次进程采样均只见回环地址。该组测试与 Android 单任务验收分开进行。
+- 已清除两轮临时配置、配对管道、信号文件和合成项目。保留脱敏计数、原始错误、复验记录、库与源码摘要。此次未运行 Windows 原生桌面、真实跨网中继或安装升级。
