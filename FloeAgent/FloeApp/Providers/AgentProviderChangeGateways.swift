@@ -12,12 +12,8 @@
 //     (ProviderSaveGateways.swift) unchanged, so the save ordering,
 //     syncPending reporting and persisted readback are identical to the
 //     editor's Save.
-//   * verify   — subscription gateways and non-custom kinds reuse
-//     `ProviderConnectionProbe.testConnection` (the existing connection
-//     verification, including the paid-gateway minimal chat probe). Generic
-//     custom OpenAI-compatible endpoints use a redirect-refusing `/models`
-//     GET on an ephemeral session, so the entered key is never forwarded to
-//     a redirected origin and a hung endpoint times out honestly.
+//   * verify — ephemeral HTTPS request to the confirmed service with
+//     its own header format. Redirects are disabled for every endpoint.
 //   * clearing — `ConversationCenter.saveProvider`, the same API the list's
 //     enable toggle uses; deletion never touches run services, models or
 //     third-party state.
@@ -79,12 +75,16 @@ final class AgentProviderChangeConversationClearing: AgentProviderChangeCredenti
         // propagation + reload. Run services and in-flight tasks are not
         // touched; models keep their rows.
         try await center.saveProvider(provider)
+        guard let saved = try await center.environment.configurationStore.provider(id: provider.id),
+              saved.secretRef == nil, saved.baseURL == provider.baseURL else {
+            throw FloeError.internalError("Credential removal did not persist")
+        }
     }
 }
 
 /// One connection verifier for all change transactions. The entered key is
 /// sent only to `profile.baseURL`; redirects to another origin are refused
-/// for generic custom endpoints and never followed anywhere.
+/// for every service.
 struct AgentProviderChangeConnectionVerifier: AgentProviderChangeConnectionVerifying {
 
     func verifyConnection(

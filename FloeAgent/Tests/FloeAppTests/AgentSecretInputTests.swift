@@ -286,8 +286,16 @@ import FloePersistence
         XCTAssertEqual(LocalCredentialIntent.resolve(input.sanitizedText, services: [service]), .set(id))
         XCTAssertEqual(LocalCredentialIntent.ingress(text, local: false).sanitizedText, text)
         for raw in ["订单号 20261224", #"{"name":"key","value":42}"#, "let apiKey = fetch()"] {
-            XCTAssertEqual(LocalCredentialIntent.ingress(raw, local: true).sanitizedText,
-                           SecretIngressScanner.scan(raw).sanitizedText)
+            let original = SecretIngressScanner.scan(raw)
+            let current = LocalCredentialIntent.ingress(raw, local: true)
+            func normalized(_ input: SecretIngressResult) -> String {
+                input.captures.reduce(input.sanitizedText) {
+                    $0.replacingOccurrences(of: $1.placeholder, with: "<value>")
+                }
+            }
+            XCTAssertEqual(normalized(current), normalized(original))
+            XCTAssertEqual(current.captures.map(\.value), original.captures.map(\.value))
+            XCTAssertEqual(LocalCredentialIntent.resolve(current.sanitizedText, services: [service]), .clarify)
         }
         let oldRef = CapturedSecret.placeholder(for: UUID())
         let requests = LocalSettingsRequests()
@@ -302,6 +310,39 @@ import FloePersistence
         requests.present(surface, owner: owner)
         requests.present(surface, owner: nil)
         XCTAssertFalse(requests.admitted(runID: run, conversationID: owner))
+    }
+
+    func testPrivateEntryAndDraftIsolation() async throws {
+        let app = AppEnvironment.preview()
+        try await app.database.migrate()
+        let id = UUID()
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(id.uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let draft = ComposerDraftStore(fileURL: file)
+        let baseline = app.conversationCenter.configuredProviders
+        let text = "ordinary draft"
+        _ = draft.save(text: text, conversationID: id)
+        XCTAssertTrue(draft.flushAndWait())
+        let initial = try Data(contentsOf: file)
+        let value = UUID().uuidString
+        let model = AgentProviderChangeViewModel(
+            center: app.conversationCenter, action: .addProvider, providerID: nil,
+            providerName: "Lab", baseURL: "https://lab.example.invalid/v1",
+            modelID: "example", initialSecret: nil, isCurrent: { false })
+        model.apiKey = value
+        do {
+            try await model.submitDirect(mode: .addProvider)
+            XCTFail("Inactive request was committed")
+        } catch {}
+        model.clearSensitiveInput()
+        XCTAssertTrue(model.apiKey.isEmpty)
+        XCTAssertEqual(draft.text(for: id), text)
+        XCTAssertTrue(draft.flushAndWait())
+        let current = try Data(contentsOf: file)
+        XCTAssertTrue(initial.range(of: Data(value.utf8)) == nil)
+        XCTAssertTrue(current.range(of: Data(value.utf8)) == nil)
+        XCTAssertEqual(ComposerDraftStore(fileURL: file).text(for: id), text)
+        XCTAssertTrue(app.conversationCenter.configuredProviders == baseline)
     }
 
     func testRegisteredTool() async throws {
