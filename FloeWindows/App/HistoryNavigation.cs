@@ -71,12 +71,15 @@ internal sealed partial class Workbench
         LoadThreads();
     }
 
+    private Dictionary<string, string> localLabels = new(WorkspaceFolder.Paths);
+    private string HistoryProject(string root) => localLabels.GetValueOrDefault(root) ?? WorkspaceLabel(root);
+
     private void CenterCategories()
     {
         ShowCenter();
         if (centerRoot is { } scope)
         {
-            var clear=Do(WorkspaceLabel(scope)+"  ×",()=>{centerRoot=null; LoadThreads();});
+            var clear=Do(HistoryProject(scope)+"  ×",()=>{centerRoot=null; LoadThreads();});
             Hint(clear,T("所有项目","All projects"));
             clear.Background=Tint;
             clear.MaxWidth=144;
@@ -117,6 +120,7 @@ internal sealed partial class Workbench
         centerFilters.Children.Clear();
         centerRows.Children.Clear();
         centerActions.Children.Clear();
+        localLabels = db.RegisteredLabels();
         LoadRemoteFilter();
         var flags = db.HistoryFlags();
         var web = db.WebDraftOwners();
@@ -170,7 +174,7 @@ internal sealed partial class Workbench
         {
             var children = grouped[root];
             if (query.Length > 0 && !children.Any()) continue;
-            var folder = WorkspaceLabel(root);
+            var folder = HistoryProject(root);
             if (string.IsNullOrEmpty(folder)) folder = root;
             var line = GridOf("*,Auto,Auto,Auto");
             Task StartProject()
@@ -255,7 +259,7 @@ internal sealed partial class Workbench
         var origin = origins.GetValueOrDefault(t.Id);
         if (center || origin != null || terms.Length > 0)
         {
-            var source = origin == null ? (t.Root == "" ? "" : WorkspaceLabel(t.Root)) :
+            var source = origin == null ? (t.Root == "" ? "" : selection == null ? HistoryProject(t.Root) : WorkspaceLabel(t.Root)) :
                 origin.Run == t.Run ? DeviceName(origin) : T("本机接手", "Local follow-up");
             var match = terms.Length == 0 ? StateOf(t) : bodyMatch ? T("正文", "Message") : T("标题", "Title");
             if (center && selection != null && origin == null && WorkspaceFolder.LocalName(t.Root, out var path))
@@ -318,7 +322,7 @@ internal sealed partial class Workbench
                 menu.Items.Add(Item(T("重命名", "Rename"), () => Latest() is { } a ? RenameTarget(a) : Task.CompletedTask));
                 if (t.Mode is "chat" or "agent" && t.Outcome is null or "completed" or "cancelled" &&
                     !origins.ContainsKey(t.Id) && !web.Contains(t.Id))
-                    menu.Items.Add(Item(T("移动任务…", "Move task…"), () =>
+                    menu.Items.Add(Item(T("移到工作区…", "Move to Workspace…"), () =>
                         MoveConversation(t, () => row.IsAttachedToVisualTree() && row.IsEffectivelyVisible &&
                             terms == (field.Text?.Trim() ?? "") && selection == null)));
                 menu.Items.Add(Item(T("删除会话", "Delete conversation"), () => Latest() is { } a ? DeleteTarget(a) : Task.CompletedTask));

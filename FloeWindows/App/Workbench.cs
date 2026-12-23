@@ -415,11 +415,11 @@ internal sealed partial class Workbench : Window
     {
         draftSelections.Remove(id); readingOffsets.Remove(id); queuePreference.Remove(id);
         ForgetWorkspaceAttachments(id); drafts.Remove(id);
-        if (!Guid.TryParse(id,out var key)) return;
         try
         {
             var tasks = new DirectoryInfo(Path.Combine(db.DirectoryPath,"Tasks"));
-            var folder = new DirectoryInfo(Path.Combine(tasks.FullName,key.ToString()));
+            if (!Store.ExactCacheName(tasks.FullName, id) || !db.CacheIsUnowned(id)) return;
+            var folder = new DirectoryInfo(Path.Combine(tasks.FullName, id));
             if (!tasks.Exists || !folder.Exists) return;
             // A workspace rooted in app storage must not be treated as disposable cache.
             if (protectedRoots != null)
@@ -430,7 +430,7 @@ internal sealed partial class Workbench : Window
             foreach (var suffix in new[] { "", "-wal", "-shm" })
                 File.Delete(Path.Combine(folder.FullName,"engine.sqlite"+suffix));
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
         {
             Notice(T("会话已删除，部分运行缓存未能清理。","Conversation deleted. Some cached data could not be removed."),true);
         }

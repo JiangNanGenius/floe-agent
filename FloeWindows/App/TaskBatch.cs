@@ -15,13 +15,44 @@ internal sealed partial class Store
         return new(t, flag, (long)cmd.ExecuteScalar()!, t.Mode == "goal" ? GoalFor(t)?.Revision ?? -1 : 0);
     }
 
+    // SQLite compares owner IDs byte-for-byte. Windows may resolve two case
+    // spellings to the same directory, so reject ambiguous rows and caches.
+    internal static bool CanonicalTaskId(string id) =>
+        Guid.TryParseExact(id, "D", out var value) && value != Guid.Empty &&
+        value.ToString("D").Equals(id, StringComparison.OrdinalIgnoreCase);
+
+    internal static bool ExactCacheName(string tasks, string id)
+    {
+        if (!CanonicalTaskId(id)) return false;
+        try
+        {
+            if ((File.GetAttributes(tasks) & FileAttributes.ReparsePoint) != 0) return false;
+            var options = new EnumerationOptions { MatchCasing = MatchCasing.CaseInsensitive,
+                AttributesToSkip = 0, IgnoreInaccessible = false };
+            foreach (var entry in new DirectoryInfo(tasks).EnumerateFileSystemInfos(id, options))
+                if (entry.Name != id || entry is not DirectoryInfo ||
+                    (entry.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+            return true;
+        }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return true; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    internal bool CacheIsUnowned(string id)
+    {
+        using var query = Cmd("SELECT 1 FROM threads WHERE id=@p0 COLLATE NOCASE", id);
+        return query.ExecuteScalar() == null;
+    }
+
     // A bulk delete must not silently discard pending work, recovery records or another device's history.
     internal bool CanDeleteBatchItem(BatchEntry entry)
     {
         var t = entry.Task;
         if (entry.Flag != "archived" || t.Mode is not ("agent" or "chat") ||
             t.Outcome is not (null or "completed" or "cancelled") ||
-            !Guid.TryParseExact(t.Id, "D", out var key) || key.ToString() != t.Id || !MaySaveDraft(t.Id)) return false;
+            !CanonicalTaskId(t.Id) || !MaySaveDraft(t.Id)) return false;
+        using var match = Cmd("SELECT count(*) FROM threads WHERE id=@p0 COLLATE NOCASE", t.Id);
+        if ((long)match.ExecuteScalar()! != 1 || !ExactCacheName(Path.Combine(DirectoryPath, "Tasks"), t.Id)) return false;
         using var draft = Cmd("SELECT 1 FROM composer_drafts WHERE owner=@p0", t.Id);
         return draft.ExecuteScalar() == null && NoTaskDependencies(t);
     }

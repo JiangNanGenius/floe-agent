@@ -99,7 +99,8 @@ internal sealed partial class Store
             if (FileReviewChoice(null, destination.Root) == true)
                 ChooseFileReview(task.Id, destination.Root, true);
             var moved = task with { Root = destination.Root };
-            RememberSelection(moved, destination.Root);
+            // sidebar.last stores the selected task ID, not its workspace. Moving a
+            // background task must not replace that ID or the active new-task slot.
             if (MoveLocation(task.Root) != source.From || MoveLocation(destination.Root) != destination)
                 throw new InvalidOperationException();
             Exec("COMMIT");
@@ -123,7 +124,7 @@ internal sealed partial class Workbench
             !unavailableDrafts.Contains(task.Id) && !workspaceAttachments.Keys.Any(k => k.Draft == task.Id) &&
             (selected?.Id == task.Id ? attachments.Count == 0 :
                 !drafts.TryGetValue(task.Id, out var draft) || draft.Files.Length == 0);
-        if (choosingTaskLocation) return;
+        if (choosingTaskLocation || !attached()) return;
         choosingTaskLocation = true;
         try
         {
@@ -133,9 +134,9 @@ internal sealed partial class Workbench
                     "Only idle local text chats without attachments or dependent work can move."), true);
                 return;
             }
-            string personal = T("个人", "Personal");
+            string personal = T("个人任务", "Personal Task");
             var panel = new StackPanel { Spacing = 10 };
-            var dialog = Dialog(T("移动任务", "Move task"), panel, 458, 352);
+            var dialog = Dialog(T("移到工作区…", "Move to Workspace…"), panel, 458, 352);
             panel.Children.Add(Single(task.Title, 16));
             panel.Children.Add(Text(T("只更改任务归属，文件留在原处。", "Only the task moves. Files stay in place."), 13));
             var list = new StackPanel { Spacing = 4 };
@@ -150,9 +151,9 @@ internal sealed partial class Workbench
                 if (location.Root.Length > 0) ToolTip.SetTip(choose, location.Root);
                 list.Children.Add(choose);
             }
-            if (task.Root.Length != 0) Add(db.MoveLocation("")!, personal);
             foreach (var (root, label) in db.RegisteredLabels())
                 if (db.MoveLocation(root) is { } target) Add(target, label == personal ? T("项目 · ", "Project · ") + label : label);
+            if (task.Root.Length != 0) Add(db.MoveLocation("")!, personal);
             if (list.Children.Count == 0)
             {
                 Notice(T("请先添加可用的工作区。", "Add an available workspace first.")); return;
@@ -167,9 +168,21 @@ internal sealed partial class Workbench
             if (!Available() || draftText != input.Text || draftMode != mode || db.CaptureMove(task) != source)
                 throw new InvalidOperationException();
             var result = db.MoveConversation(source, destination);
-            folded.Remove(result.Root);
-            ResetHistory();
-            Select(result, result.Root);
+            if (selected?.Id == result.Id)
+            {
+                selected = result;
+                project = result.Root;
+                if (!OnPage)
+                {
+                    CloseTaskBrowser();
+                    CloseFiles();
+                    folded.Remove(project);
+                }
+                refreshComposerProject();
+                Refresh();
+            }
+            // Rebuild only the rows. Keep the current route, queries, scroll viewer and draft.
+            LoadThreads();
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {

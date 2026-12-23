@@ -20,7 +20,11 @@ internal sealed partial class Workbench
         private double? reading;
         private bool restoring;
         private int revision;
-        private readonly List<(SelectableTextBlock Block, int Start)> hits = [];
+        private readonly List<(long? Seq, int Block, int Start)> hits = [];
+        private int scanVersion;
+        private bool scanning, indexed;
+        internal bool Reading => reading.HasValue;
+        internal (long First, long Last)? ReadingWindow { get; set; }
         private int active = -1;
         private int? restoreMatch;
         private string searched = "";
@@ -56,11 +60,12 @@ internal sealed partial class Workbench
             previous = Place(bar, Icon("M2 11 L8 5 14 11", T("上一处", "Previous match"), () => Navigate(-1)), 2);
             next = Place(bar, Icon("M2 5 L8 11 14 5", T("下一处", "Next match"), () => Navigate(1)), 3);
             Place(bar, Icon("M3 3 L13 13 M3 13 L13 3", T("关闭查找", "Close find"), () => EndFind(true)), 4);
-            bottom = Place(region, Icon("M8 2 V13 M3 8 L8 13 13 8", T("回到底部", "Jump to bottom"), () =>
+            bottom = Place(region, Icon("M8 2 V13 M3 8 L8 13 13 8", T("最新消息", "Latest message"), () =>
             {
                 if (!Current) return;
                 EndFind(false);
                 reading = null;
+                if (host.moreRecent) host.ShowHistory(null);
                 Changed(false);
             }), 0, 1);
             bottom.HorizontalAlignment = HorizontalAlignment.Right;
@@ -70,7 +75,7 @@ internal sealed partial class Workbench
             bottom.Background = host.Tint;
             bottom.IsVisible = false;
             viewport.ScrollChanged += Scrolled;
-            debounce.Tick += (_, _) => { debounce.Stop(); if (Current && bar.IsVisible) Scan(); };
+            debounce.Tick += (_, _) => { debounce.Stop(); if (Current && bar.IsVisible) _ = Scan(); };
             query.TextChanged += (_, _) =>
             {
                 if (!bar.IsVisible || !Current || query.Text == searched) return;
@@ -94,8 +99,24 @@ internal sealed partial class Workbench
             if (!Current) return;
             var gap = viewport.ScrollBarMaximum.Y - viewport.Offset.Y;
             if (!restoring && e.OffsetDelta.Y != 0 && e.ExtentDelta.Y == 0 && e.ViewportDelta.Y == 0)
-                reading = gap > 2 || bar.IsVisible ? viewport.Offset.Y : null;
-            bottom.IsVisible = !bar.IsVisible && gap > 2;
+                reading = gap > 2 || host.moreRecent || bar.IsVisible ? viewport.Offset.Y : null;
+            bottom.IsVisible = !bar.IsVisible && (gap > 2 || host.moreRecent);
+        }
+
+        internal void TurnPage(long edge, double y)
+        {
+            int ticket = ++revision;
+            restoring = true;
+            reading = viewport.Offset.Y;
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!Current || ticket != revision) return;
+                if (host.mounted.TryGetValue(edge, out var view) && view.TranslatePoint(default, viewport) is { } point)
+                    viewport.Offset = new(0, Math.Max(0, viewport.Offset.Y + point.Y - y));
+                reading = viewport.Offset.Y;
+                restoring = false;
+                bottom.IsVisible = !bar.IsVisible;
+            }, DispatcherPriority.Loaded);
         }
 
         internal void Changed(bool history)
@@ -108,7 +129,7 @@ internal sealed partial class Workbench
                     if (active >= 0) restoreMatch = active;
                     ClearMatches();
                 }
-                Schedule();
+                if (history || !scanning) Schedule();
                 return;
             }
             if (!history && reading.HasValue) return;
@@ -119,7 +140,7 @@ internal sealed partial class Workbench
                 if (!Current || revision != ticket) return;
                 viewport.Offset = new(0, Math.Min(reading ?? double.MaxValue, viewport.ScrollBarMaximum.Y));
                 restoring = false;
-                bottom.IsVisible = viewport.ScrollBarMaximum.Y - viewport.Offset.Y > 2;
+                bottom.IsVisible = host.moreRecent || viewport.ScrollBarMaximum.Y - viewport.Offset.Y > 2;
             }, DispatcherPriority.Loaded);
         }
 
@@ -134,7 +155,7 @@ internal sealed partial class Workbench
             if (terms != null) query.Text = terms;
             query.Focus();
             query.SelectAll();
-            Scan();
+            _ = Scan();
         }
 
         private void Schedule()
@@ -153,6 +174,9 @@ internal sealed partial class Workbench
 
         private void ClearMatches()
         {
+            scanVersion++;
+            indexed = false;
+            scanning = false;
             revision++;
             Unmark();
             hits.Clear();
@@ -171,54 +195,118 @@ internal sealed partial class Workbench
             query.Text = searched = "";
             reading = viewport.Offset.Y;
             if (focus && Current) host.FocusComposer();
-            bottom.IsVisible = viewport.ScrollBarMaximum.Y - viewport.Offset.Y > 2;
+            bottom.IsVisible = host.moreRecent || viewport.ScrollBarMaximum.Y - viewport.Offset.Y > 2;
         }
 
-        private void Scan()
+        private static string Visible(SelectableTextBlock block) => block.Inlines is { Count: > 0 } spans
+            ? string.Concat(spans.OfType<Run>().Select(r => r.Text)) : block.Text ?? "";
+
+        private async Task Scan(int direction = 1)
         {
-            if (!Current || !bar.IsVisible || Composing(query)) return;
+            if (!Current || !bar.IsVisible || Composing(query) || host.selected is not { } task) return;
             debounce.Stop();
             var term = query.Text ?? "";
             var old = term == searched && active >= 0 ? hits[active] : default;
             var ordinal = term == searched ? restoreMatch : null;
             restoreMatch = null;
-            ClearMatches();
+            // Streaming updates only replace the final, uncommitted block. Reuse the completed scan.
+            bool refreshLive = indexed && searched == term;
+            if (refreshLive)
+            {
+                while (hits.Count > 0 && hits[^1].Seq == null) hits.RemoveAt(hits.Count - 1);
+                if (active >= hits.Count) { Unmark(); active = -1; }
+            }
+            else ClearMatches();
             searched = term;
             if (string.IsNullOrWhiteSpace(term)) return;
-            // Search rendered text only. Never recover hidden attachment bodies from History().
-            foreach (var block in transcript.GetLogicalDescendants().OfType<SelectableTextBlock>())
+            int scan = scanVersion;
+            bool Valid() => scan == scanVersion && Current && bar.IsVisible && query.Text == term &&
+                host.selected?.Id == task.Id;
+            void Include(long? seq, int block, string value)
             {
-                string value = block.Inlines is { Count: > 0 } spans
-                    ? string.Concat(spans.OfType<Run>().Select(r => r.Text)) : block.Text ?? "";
                 int offset = 0;
-                while ((offset = value.IndexOf(term, offset, StringComparison.OrdinalIgnoreCase)) >= 0)
+                while (hits.Count < 10000 && (offset = value.IndexOf(term, offset, StringComparison.OrdinalIgnoreCase)) >= 0)
                 {
-                    hits.Add((block, offset));
+                    hits.Add((seq, block, offset));
                     offset += term.Length;
-                    if (hits.Count >= 10000) break;
                 }
-                if (hits.Count >= 10000) break;
             }
-            previous.IsEnabled = next.IsEnabled = hits.Count > 0;
-            if (hits.Count == 0) { counter.Text = "0 / 0"; return; }
-            active = ordinal.HasValue ? Math.Min(ordinal.Value, hits.Count - 1) : Math.Max(0, hits.IndexOf(old));
-            Highlight(old.Block == null || hits[active] != old);
+
+            scanning = true;
+            // Keep the connection on its owning dispatcher, yielding between bounded reads.
+            // Only positions survive a batch. A new query, navigation or history revision cancels it.
+            try
+            {
+                var range = refreshLive ? default : host.db.TranscriptBounds(task.Id);
+                var cursor = range.First;
+                while (!refreshLive && Valid())
+                {
+                    var rows = host.db.TranscriptPage(task.Id, range, cursor, false, PageSize);
+                    if (rows.Count == 0) break;
+                    foreach (var row in rows)
+                    {
+                        int block = 0;
+                        foreach (var value in host.SearchableText(row.Message))
+                            if (value.Length > 0) Include(row.Seq, block++, value);
+                        if (hits.Count >= 10000) break;
+                    }
+                    if (hits.Count >= 10000 || rows[^1].Seq >= range.Last) break;
+                    cursor = rows[^1].Seq + 1;
+                    await Task.Delay(1);
+                }
+                if (!Valid()) return;
+                indexed = true;
+                Include(null, 0, Visible(host.live));
+                previous.IsEnabled = next.IsEnabled = hits.Count > 0;
+                if (hits.Count == 0) { counter.Text = "0 / 0"; return; }
+                active = ordinal.HasValue ? Math.Min(ordinal.Value, hits.Count - 1) :
+                    direction < 0 ? hits.Count - 1 : Math.Max(0, hits.IndexOf(old));
+                if (refreshLive && hits[active] == old && old.Seq.HasValue) UpdateCounter();
+                else Highlight();
+            }
+            catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or InvalidDataException or ObjectDisposedException)
+            {
+                if (Valid()) { ClearMatches(); counter.Text = T("查找失败", "Find failed"); }
+            }
+            finally { if (scan == scanVersion) scanning = false; }
         }
 
         private void Navigate(int direction)
         {
             if (!Current || !bar.IsVisible || Composing(query)) return;
-            if (query.Text != searched) { Scan(); if (direction > 0) return; }
-            if (hits.Count == 0) return;
+            if (query.Text != searched) { _ = Scan(direction); return; }
+            if (scanning || hits.Count == 0) return;
             active = (active + direction + hits.Count) % hits.Count;
-            Highlight(true);
+            Highlight();
         }
 
-        private void Highlight(bool locate)
+        private void UpdateCounter() => counter.Text = $"{active + 1} / {hits.Count}" + (hits.Count == 10000 ? "+" : "");
+
+        private void Highlight()
         {
             Unmark();
-            var (target, start) = hits[active];
-            counter.Text = $"{active + 1} / {hits.Count}" + (hits.Count == 10000 ? "+" : "");
+            var (seq, block, start) = hits[active];
+            SelectableTextBlock? target;
+            if (seq is long key)
+            {
+                if (!host.mounted.ContainsKey(key)) host.ShowHistory(key);
+                if (!host.mounted.TryGetValue(key, out var root)) { ClearMatches(); return; }
+                target = root.GetLogicalDescendants().Prepend(root).OfType<SelectableTextBlock>()
+                    .Where(t => Visible(t).Length != 0).ElementAtOrDefault(block);
+            }
+            else
+            {
+                if (host.moreRecent) host.ShowHistory(null);
+                target = host.live;
+            }
+            if (target == null) { ClearMatches(); return; }
+            string value = Visible(target);
+            if (start > value.Length || !value.AsSpan(start).StartsWith(searched, StringComparison.OrdinalIgnoreCase))
+            {
+                ClearMatches();
+                return;
+            }
+            UpdateCounter();
             if (target.MaxLines != 0 && target.Parent is StackPanel group &&
                 group.Children.Count == 2 && group.Children[1] is Button toggle)
                 toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -227,7 +315,6 @@ internal sealed partial class Workbench
             marked = target;
             target.SelectionStart = start;
             target.SelectionEnd = start + searched.Length;
-            if (!locate) return;
             int ticket = ++revision;
             Dispatcher.UIThread.Post(() =>
             {

@@ -68,6 +68,11 @@ internal sealed partial class Workbench
         File.AppendAllText(output,$"CLIENT {Bounds.Width}x{Bounds.Height}\n");
         var root=Path.Combine(db.DirectoryPath,"Projects");
         string alpha=Path.Combine(root,"Alpha"), beta=Path.Combine(root,"Beta");
+        if (stage.EndsWith("pages"))
+        {
+            await CheckTranscriptPages(stage, capture, Expect, Wait);
+            return;
+        }
         if (stage.EndsWith("move") || stage.EndsWith("moved"))
         {
             await CheckConversationMove(stage, capture, Expect, Wait);
@@ -94,7 +99,8 @@ internal sealed partial class Workbench
             Select(owner,left);
             input.Text="Unsent";
             Expect(FlushDraft(),"save original draft");
-            var first=db.New("Invoice",left,"chat");
+            var first=new Conversation(Store.Uuid(), "Invoice", left, "chat", Store.Now);
+            db.Put(first);
             var second=db.New("Invoice",right,"agent");
             var third=db.New("Invoice copy",left,"agent");
             var protectedRow=db.New("Protected",right,"chat");
@@ -103,6 +109,47 @@ internal sealed partial class Workbench
             var thirdCache=Directory.CreateDirectory(Path.Combine(db.DirectoryPath,"Tasks",third.Id));
             foreach (var folder in new[]{firstCache,secondCache,thirdCache})
                 File.WriteAllText(Path.Combine(folder.FullName,"engine.sqlite"),"fixture");
+            foreach (var spelling in new[] { Store.Uuid(), Guid.NewGuid().ToString("D"),
+                "bD82Caaa-2244-4F56-8ae5-611633cAee6d" })
+            {
+                var candidate = new Conversation(spelling, "Spelling", left, "agent", Store.Now);
+                db.Put(candidate);
+                db.FlagHistory(spelling, "archived");
+                var shot = db.BatchSnapshot(candidate, "archived");
+                Expect(db.CanDeleteBatchItem(shot), "canonical D spelling accepted without normalization");
+                var alt = spelling == spelling.ToUpperInvariant() ? spelling.ToLowerInvariant() : spelling.ToUpperInvariant();
+                var alias = candidate with { Id = alt };
+                Expect(!db.ChangeBatch([shot with { Task = alias }], true, true), "wrong case cannot target a different row");
+                db.Put(alias);
+                db.FlagHistory(alt, "archived");
+                Expect(!db.CanDeleteBatchItem(shot) && !db.ChangeBatch([shot], true, true),
+                    "case collision blocks both owners");
+                db.Delete(alt);
+                Expect(!db.CacheIsUnowned(alt), "cache cleanup keeps the surviving case owner");
+                var folder = Directory.CreateDirectory(Path.Combine(db.DirectoryPath, "Tasks", alt));
+                var sentinel = Path.Combine(folder.FullName, "engine.sqlite");
+                File.WriteAllText(sentinel, "sibling");
+                Expect(!db.CanDeleteBatchItem(shot) && !db.ChangeBatch([shot],true,true) &&
+                    File.ReadAllText(sentinel) == "sibling", "case alias on disk refused");
+                Directory.Delete(folder.FullName, true);
+                db.WriteDraft(new(spelling,"Unsent","agent",0,0,[]));
+                Expect(!db.ChangeBatch([shot], true, true), "draft added after selection blocks delete");
+                db.WriteDraft(new(spelling,"","agent",0,0,[]));
+                var undo = Directory.CreateDirectory(Path.Combine(db.DirectoryPath,"Tasks",spelling,"undo","scope"));
+                File.WriteAllText(Path.Combine(undo.FullName,"journal.jsonl"), "undo");
+                Expect(!db.ChangeBatch([shot], true, true), "undo added after selection blocks delete");
+                db.Delete(spelling);
+            }
+            foreach (var invalid in new[] { Guid.NewGuid().ToString("N"), Guid.NewGuid().ToString("B"),
+                " " + Store.Uuid(), Guid.Empty.ToString(), "not-a-task" })
+            {
+                var malformed = new Conversation(invalid, "Invalid", left, "chat", Store.Now);
+                db.Put(malformed);
+                db.FlagHistory(invalid, "archived");
+                var shot = db.BatchSnapshot(malformed, "archived");
+                Expect(!db.CanDeleteBatchItem(shot) && !db.ChangeBatch([shot], true, true), "noncanonical ID refused");
+                db.Delete(invalid);
+            }
             db.WriteDraft(new(protectedRow.Id,"Keep me","chat",0,0,[]));
             db.FlagHistory(protectedRow.Id,"archived");
             foreach (var reason in new[]{"device","web","undo","schedule","goal","queue","symlink"})

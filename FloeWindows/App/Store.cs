@@ -92,6 +92,7 @@ internal sealed partial class Store : IDisposable
         CREATE TABLE IF NOT EXISTS web_bindings(owner TEXT PRIMARY KEY REFERENCES web_runs(owner) ON DELETE CASCADE,
           run TEXT NOT NULL,operation TEXT UNIQUE NOT NULL,project TEXT NOT NULL,root TEXT NOT NULL,stamp INTEGER NOT NULL,files INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS transcript ON messages(owner,seq);
+        CREATE INDEX IF NOT EXISTS last_checklist ON messages(owner,seq) WHERE role='checklist';
         CREATE TABLE IF NOT EXISTS operations(peer TEXT,op TEXT,PRIMARY KEY(peer,op));
         UPDATE threads SET outcome='interrupted' WHERE outcome='running';
         """);
@@ -142,7 +143,7 @@ internal sealed partial class Store : IDisposable
         SELECT * FROM threads WHERE @p0='' OR instr(lower(title),lower(@p0))>0 OR
             EXISTS (SELECT 1 FROM messages LEFT JOIN attachment_summaries USING(seq)
                 WHERE owner=threads.id AND instr(lower(CASE WHEN summary IS NULL THEN content
-                ELSE json_extract(summary,'$.Text') || char(10) ||
+                WHEN json_valid(summary) THEN json_extract(summary,'$.Text') || char(10) ||
                     (SELECT group_concat(value, char(10)) FROM json_each(summary,'$.Names')) END),lower(@p0))>0)
             ORDER BY updated DESC,rowid DESC
         """, search);
@@ -192,19 +193,7 @@ internal sealed partial class Store : IDisposable
         using var rows = cmd.ExecuteReader();
         List<Message> result = [];
         while (rows.Read())
-        {
-            var role = rows.GetString(0);
-            string content = rows.GetString(1);
-            AttachmentSummary? display = null;
-            if (role == "user" && !rows.IsDBNull(2) &&
-                JsonSerializer.Deserialize<AttachmentSummary>(rows.GetString(2)) is { } summary)
-            {
-                display = summary;
-                content = (summary.Text.Length > 0 ? summary.Text + "\n\n" : "") +
-                    string.Join("\n", summary.Names.Select(name => "▤  " + name));
-            }
-            result.Add(new(role, content, Attachments: display));
-        }
+            result.Add(DisplayMessage(rows.GetValue(0) as string, rows.GetValue(1) as string, rows.GetValue(2)));
         return result;
     }
     public bool Admit(string peer, string op) => Exec("INSERT OR IGNORE INTO operations VALUES (@p0,@p1)", peer, op) == 1;

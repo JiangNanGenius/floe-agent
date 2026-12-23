@@ -10,7 +10,7 @@ internal sealed partial class Workbench
 {
     // UI positions only. Text and attachments still belong to the existing composer.
     private readonly Dictionary<string, (int Start, int End)> draftSelections = [];
-    private readonly Dictionary<string, double> readingOffsets = [];
+    private readonly Dictionary<string, (double Offset, long First, long Last)> readingOffsets = [];
     private TextFlowView? textFlow;
 
     private Task ExpandComposer()
@@ -73,7 +73,11 @@ internal sealed partial class Workbench
             transcript = owner.transcript;
             viewport = owner.scroll;
             if (owner.draftSelections.TryGetValue(textKey, out var range)) Select(range.Start, range.End);
-            if (owner.readingOffsets.TryGetValue(key, out var saved)) reading = saved;
+            if (owner.readingOffsets.TryGetValue(key, out var saved))
+            {
+                reading = saved.Offset;
+                ReadingWindow = (saved.First, saved.Last);
+            }
             shell.AddHandler(InputElement.KeyDownEvent, Preview, RoutingStrategies.Tunnel);
             InstallFind(body);
         }
@@ -178,7 +182,8 @@ internal sealed partial class Workbench
             {
                 if (string.IsNullOrEmpty(editor.Text)) host.draftSelections.Remove(textKey);
                 else host.draftSelections[textKey] = (editor.SelectionStart, editor.SelectionEnd);
-                if (reading.HasValue) host.readingOffsets[key] = reading.Value;
+                if (reading.HasValue && ReadingWindow is { } window)
+                    host.readingOffsets[key] = (reading.Value, window.First, window.Last);
                 else host.readingOffsets.Remove(key);
             }
             revision++;

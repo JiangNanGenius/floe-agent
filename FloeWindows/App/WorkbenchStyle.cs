@@ -271,7 +271,8 @@ internal sealed partial class Workbench
         projects = new StackPanel { Spacing = 2 };
         threads = new StackPanel { Spacing = 2 };
         var history = new StackPanel { Children = { projects, threads } };
-        Place(side, new ScrollViewer { Content = history, Margin = new(8, 0, 8, 6) }, 0, 5);
+        // A long sidebar must reserve the scrollbar column, not overlay row actions.
+        Place(side, new ScrollViewer { Content = history, AllowAutoHide = false, Margin = new(8, 0, 8, 6) }, 0, 5);
         var footer = Place(side, GridOf("*", "1,44"), 0, 6);
         Place(footer, new Border { Background = Edge });
         var settings = Place(footer, IconAction("settings", T("设置", "Settings"), SettingsDialog), 0, 1);
@@ -293,6 +294,8 @@ internal sealed partial class Workbench
         sidebar.BorderBrush = Edge;
         SetSidebar(collapsed);
     }
+
+    private Action refreshComposerProject = () => { };
 
     private void Composer(StackPanel bottom)
     {
@@ -323,11 +326,17 @@ internal sealed partial class Workbench
             FocusComposer();
             return Task.CompletedTask;
         })).Append(Item(T("配置模型", "Configure models"), ModelSettings)).ToArray());
-        var folder = Chip("folder", project == "" ? T("会话文件夹", "Project folder") : WorkspaceLabel(project), ChooseFolder);
-        if (project != "") ToolTip.SetTip(folder, project);
+        var folder = ButtonOf("", ChooseFolder);
         folder.IsVisible = mode != "chat";
         var options = Row(model, folder, modes);
-        AddFilePolicy(options);
+        refreshComposerProject = () =>
+        {
+            SetChip(folder, "folder", project == "" ? T("会话文件夹", "Project folder") : WorkspaceLabel(project), 156);
+            if (project != "") ToolTip.SetTip(folder, project);
+            if (filePolicy != null) options.Children.Remove(filePolicy);
+            AddFilePolicy(options);
+        };
+        refreshComposerProject();
         delivery = PlaceDelivery(options);
         if (selected == null && prefs.Current() != null)
         {

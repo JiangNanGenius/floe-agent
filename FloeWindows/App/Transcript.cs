@@ -11,80 +11,92 @@ namespace Floe.Windows;
 
 internal sealed partial class Workbench
 {
-    void ReadHistory()
+    private string ActivityText(Message m)
     {
-        transcript.Children.Clear();
-        RefreshPlanPanel();
-        RefreshGoalPanel();
-        if (selected == null) { live = Plain(""); return; }
-        var messages = db.DisplayHistory(selected.Id);
-        bool local = db.MaySaveDraft(selected.Id);
-        var lastChecklist = messages.LastOrDefault(m => m.Role == "checklist");
-        foreach (var m in messages)
+        var value = TranscriptText(m.Content);
+        var label = value switch
         {
-            if (m.Role == "checklist")
+            "delegate" => T("委派子任务", "Delegate subtask"),
+            "delegate.wait" => T("等待子任务", "Wait for subtask"),
+            "plan.submit" => app.ToolLabel(value),
+            "user.ask" => T("询问用户", "Question"),
+            "goal.verify" => T("只读查证目标", "Check goal · Read only"),
+            "workspace.readFile" => T("读取文件", "Read file"),
+            "workspace.createFile" => T("创建文件", "Create file"),
+            "workspace.writeFile" => T("替换文件内容", "Replace file contents"),
+            "workspace.applyPatch" => T("应用文件补丁", "Apply file patch"),
+            _ => value
+        };
+        return "↳  " + label;
+    }
+
+    private (string Title, string[] Steps)? ChecklistText(Message m)
+    {
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(m.Content);
+            var plan = doc.RootElement;
+            if (!plan.TryGetProperty("title", out var title) || title.GetString() is not { } name ||
+                !plan.TryGetProperty("steps", out var steps) || steps.GetArrayLength() is < 1 or > 64) return null;
+            var lines = new List<string>();
+            foreach (var item in steps.EnumerateArray())
             {
-                if (m != lastChecklist) continue;
-                var plan = System.Text.Json.Nodes.JsonNode.Parse(m.Content)!;
-                var items = new StackPanel { Spacing = 6 };
-                items.Children.Add(Text((string)plan["title"]!, 15, true));
-                foreach (var item in plan["steps"]!.AsArray())
+                if (!item.TryGetProperty("title", out var text) || text.GetString() is not { } row ||
+                    !item.TryGetProperty("status", out var state)) return null;
+                string sign = state.GetString() switch
                 {
-                    string sign = (string?)item!["status"] switch { "completed" => "✓", "inProgress" => "●", "blocked" => "!", "cancelled" => "–", _ => "○" };
-                    items.Children.Add(Plain(sign + "  " + (string?)item["title"]));
-                }
-                transcript.Children.Add(Box(items, PanelColor)); continue;
-            }
-            if (m.Role == "activity")
-            {
-                var value = TranscriptText(m.Content);
-                var label = value switch
-                {
-                    "delegate" => T("委派子任务", "Delegate subtask"),
-                    "delegate.wait" => T("等待子任务", "Wait for subtask"),
-                    "plan.submit" => app.ToolLabel(value),
-                    "user.ask" => T("询问用户", "Question"),
-                    "goal.verify" => T("只读查证目标", "Check goal · Read only"),
-                    "workspace.readFile" => T("读取文件", "Read file"),
-                    "workspace.createFile" => T("创建文件", "Create file"),
-                    "workspace.writeFile" => T("替换文件内容", "Replace file contents"),
-                    "workspace.applyPatch" => T("应用文件补丁", "Apply file patch"),
-                    _ => value
+                    "completed" => "✓", "inProgress" => "●", "blocked" => "!", "cancelled" => "–", _ => "○"
                 };
-                var tool = Plain("↳  " + label);
-                tool.Foreground = Muted; tool.FontSize = 12; tool.LineHeight = 19;
-                transcript.Children.Add(FoldText(tool, 3));
-                continue;
+                lines.Add(sign + "  " + TranscriptText(row));
             }
-            var content = TranscriptText(m.Content);
-            var stack = new StackPanel { Spacing = 6 };
-            SelectableTextBlock? userText = null;
-            if (m.Role == "user")
-            {
-                userText = Plain(content);
-                var bubble = Box(FoldText(userText, 8), Tint, 15, 16);
-                bubble.HorizontalAlignment = HorizontalAlignment.Right; bubble.MaxWidth = 624;
-                stack.Children.Add(bubble);
-            }
-            else if (m.Role == "error")
-            {
-                var issue = Plain(content); issue.Foreground = Dark ? Brushes.Salmon : Brushes.Firebrick;
-                stack.Children.Add(Box(FoldText(issue, 6), PanelColor));
-            }
-            else
-            {
-                var answer = new StackPanel { Spacing = 10 };
-                var lines = new List<string>();
-                Render(answer, Markdown.Parse(content), lines);
-                content = string.Join("\n\n", lines);
-                stack.Children.Add(answer);
-            }
-            if (content.Length > 0)
-                stack.Children.Add(MessageActions(content, m.Role, m.Attachments, userText, local));
-            transcript.Children.Add(stack);
+            return (TranscriptText(name), lines.ToArray());
         }
-        live = Plain(""); transcript.Children.Add(live);
-        TextFlowHistoryChanged();
+        catch (Exception ex) when (ex is System.Text.Json.JsonException or InvalidOperationException) { return null; }
+    }
+
+    private Control RenderMessage(Message m, bool local)
+    {
+        if (m.Role == "unreadable") return Text(T("消息无法读取", "Message unavailable"), 13);
+        if (m.Role == "checklist")
+        {
+            if (ChecklistText(m) is not { } plan) return Text(T("清单无法读取", "Checklist unavailable"), 13);
+            var items = new StackPanel { Spacing = 6 };
+            items.Children.Add(Text(plan.Title, 15, true));
+            foreach (var step in plan.Steps) items.Children.Add(Plain(step));
+            return Box(items, PanelColor);
+        }
+        if (m.Role == "activity")
+        {
+            var tool = Plain(ActivityText(m));
+            tool.Foreground = Muted; tool.FontSize = 12; tool.LineHeight = 19;
+            return FoldText(tool, 3);
+        }
+        var content = TranscriptText(m.Content);
+        var stack = new StackPanel { Spacing = 6 };
+        SelectableTextBlock? userText = null;
+        if (m.Role == "user")
+        {
+            userText = Plain(content);
+            var bubble = Box(FoldText(userText, 8), Tint, 15, 16);
+            bubble.HorizontalAlignment = HorizontalAlignment.Right; bubble.MaxWidth = 624;
+            stack.Children.Add(bubble);
+        }
+        else if (m.Role == "error")
+        {
+            var issue = Plain(content); issue.Foreground = Dark ? Brushes.Salmon : Brushes.Firebrick;
+            stack.Children.Add(Box(FoldText(issue, 6), PanelColor));
+        }
+        else
+        {
+            var answer = new StackPanel { Spacing = 10 };
+            var lines = new List<string>();
+            RenderAnswer(answer, content, lines);
+            content = string.Join("\n\n", lines);
+            stack.Children.Add(answer);
+        }
+        if (content.Length > 0)
+            stack.Children.Add(MessageActions(content, m.Role, m.Attachments, userText, local));
+        return stack;
     }
     SelectableTextBlock Plain(string value) => new()
     {
@@ -276,7 +288,31 @@ internal sealed partial class Workbench
         return button;
     }
 
-    void Render(StackPanel stack, ContainerBlock doc, List<string> lines)
+    // The same projection supplies find and copy. Offscreen messages need no Avalonia controls.
+    private List<string> SearchableText(Message message)
+    {
+        if (message.Role == "unreadable") return [];
+        if (message.Role == "checklist") return ChecklistText(message) is { } plan ? [.. plan.Steps] : [];
+        if (message.Role == "activity") return [ActivityText(message)];
+        var value = TranscriptText(message.Content);
+        if (message.Role is "user" or "error") return [value];
+        List<string> lines = [];
+        RenderAnswer(null, value, lines);
+        return lines;
+    }
+
+    private void RenderAnswer(StackPanel? stack, string content, List<string> lines)
+    {
+        try { Render(stack, Markdown.Parse(content), lines); }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or RegexMatchTimeoutException)
+        {
+            stack?.Children.Clear();
+            lines.Clear();
+            stack?.Children.Add(Text(T("消息无法读取", "Message unavailable"), 13));
+        }
+    }
+
+    void Render(StackPanel? stack, ContainerBlock doc, List<string> lines)
     {
         foreach (var block in doc)
         {
@@ -286,6 +322,7 @@ internal sealed partial class Workbench
             {
                 var source = TranscriptText(code.Lines.ToString());
                 lines.Add(source);
+                if (stack == null) continue;
                 var view = Plain(""); view.FontFamily = FontFamily.Parse("Cascadia Mono,Consolas,Menlo"); view.FontSize = 13;
                 view.Inlines!.Clear();
                 int last = 0;
@@ -320,12 +357,20 @@ internal sealed partial class Workbench
             }
             else if (block is ContainerBlock inner)
             {
+                if (stack == null) { Render(null, inner, lines); continue; }
                 var child = new StackPanel { Spacing = 4, Margin = new(14, 0, 0, 0) };
                 Render(child, inner, lines);
                 stack.Children.Add(inner is ListItemBlock ? RowWithLabel("•", child) : child);
             }
             else if (block is LeafBlock leaf)
             {
+                if (stack == null)
+                {
+                    string line = leaf.Inline == null ? leaf.Lines.ToString() :
+                        string.Concat(SpanValues(leaf.Inline, false, false).Select(x => x.Value));
+                    if (line.Length > 0) lines.Add(line);
+                    continue;
+                }
                 var text = Plain("");
                 if (leaf is HeadingBlock h) { text.FontSize = 23 - Math.Min(h.Level, 5); text.FontWeight = FontWeight.Bold; text.LineHeight = 30; }
                 if (leaf.Inline == null) text.Text = leaf.Lines.ToString();
@@ -342,14 +387,16 @@ internal sealed partial class Workbench
         var grid = GridOf("Auto,*", "Auto");
         Place(grid, Text(prefix)).VerticalAlignment = VerticalAlignment.Top; Place(grid, body, 1); return grid;
     }
-    void AddSpans(SelectableTextBlock text, ContainerInline parent, bool bold, bool italic)
+    private static IEnumerable<(string Value, bool Bold, bool Italic, bool Code, bool Link)>
+        SpanValues(ContainerInline parent, bool bold, bool italic)
     {
         foreach (var node in parent)
         {
             if (node is ContainerInline group)
             {
-                AddSpans(text, group, bold || node is EmphasisInline { DelimiterCount: 2 }, italic || node is EmphasisInline { DelimiterCount: 1 });
-                if (group is LinkInline link) text.Inlines!.Add(new Run(" (" + link.Url + ")") { Foreground = Muted });
+                foreach (var part in SpanValues(group, bold || node is EmphasisInline { DelimiterCount: 2 },
+                    italic || node is EmphasisInline { DelimiterCount: 1 })) yield return part;
+                if (group is LinkInline link) yield return (" (" + link.Url + ")", false, false, false, true);
                 continue;
             }
             var value = node switch
@@ -359,10 +406,19 @@ internal sealed partial class Workbench
                 CodeInline code => code.Content,
                 _ => node.ToString() ?? ""
             };
+            yield return (value, bold, italic, node is CodeInline, false);
+        }
+    }
+
+    void AddSpans(SelectableTextBlock text, ContainerInline parent, bool strong, bool emphasis)
+    {
+        foreach (var (value, bold, italic, code, link) in SpanValues(parent, strong, emphasis))
+        {
             var run = new Run(value);
+            if (link) run.Foreground = Muted;
             if (bold) run.FontWeight = FontWeight.Bold;
             if (italic) run.FontStyle = FontStyle.Italic;
-            if (node is CodeInline) { run.FontFamily = FontFamily.Parse("Cascadia Mono,Consolas,Menlo"); run.Background = Tint; }
+            if (code) { run.FontFamily = FontFamily.Parse("Cascadia Mono,Consolas,Menlo"); run.Background = Tint; }
             text.Inlines!.Add(run);
         }
     }

@@ -31,11 +31,95 @@ internal sealed partial class Workbench
             check(db.WebConversation(t.Id, t.Run!) == null && db.MaySaveDraft(t.Id) && app.Web == null,
                 "ordinary task remains private");
         }
+        string action = T("移到工作区…", "Move to Workspace…");
+        Button Find(Control view, string id) => view.GetLogicalDescendants().OfType<Button>().Single(t =>
+            AutomationProperties.GetAutomationId(t) == id || AutomationProperties.GetName(t) == id || t.Content as string == id);
+        async Task<MenuItem> Open(Control view)
+        {
+            var row = Find(view, "history." + Current().Id);
+            await PressDesktopButton(Find(view, "history.actions." + Current().Id));
+            await wait("task actions", () => row.ContextMenu?.IsOpen == true);
+            var command = row.ContextMenu!.Items.OfType<MenuItem>().Single(x => x.Header as string == action);
+            row.ContextMenu.Close();
+            command.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            await wait("choose target", () => OwnedWindows.Count == 1);
+            var dialog = OwnedWindows.Single();
+            check(dialog.Title == action, "same move title as menu");
+            var labels = dialog.GetLogicalDescendants().OfType<Button>()
+                .Select(b => b.Content as string ?? AutomationProperties.GetName(b))
+                .Where(name => !string.IsNullOrWhiteSpace(name)).ToArray();
+            string personal = T("个人任务", "Personal Task");
+            check(labels.Length >= 3 && labels[^1] == T("取消", "Cancel") && (Current().Root.Length == 0
+                ? !labels.Contains(personal) && labels.Contains("Alpha/Studio") && labels.Contains("Beta/Studio")
+                : labels[^2] == personal && labels[0] == (Current().Root == a ? "Beta/Studio" : "Alpha/Studio")),
+                "available workspaces first, then personal if applicable, cancel last");
+            return command;
+        }
+        async Task Choose(string name)
+        {
+            await PressDesktopButton(Find(OwnedWindows.Single(), name));
+            await wait("dismiss", () => OwnedWindows.Count == 0 && !choosingTaskLocation);
+        }
+        const string otherTitle = "Writing", otherDraft = "Not sent";
+        void Background()
+        {
+            var active = db.Threads().Single(t => t.Title == otherTitle);
+            check(selected == active && project == "" && db.RestoreSelection() == (active, ""),
+                "moving another task never changes selected ID or its project");
+            check(input.Text == otherDraft && input.SelectedText == "Not" && mode == "chat",
+                "active editor and selection remain independent");
+            check(db.ReadDrafts().Any(d => d.Slot == Current().Id && d.Text == draft),
+                "moved background draft stays with its original owner");
+        }
+        if (stage.EndsWith("background-moved"))
+        {
+            Background();
+            check(!OnPage && Current().Root == b && db.CaptureMove(Current())?.Revision == 6,
+                "restart restores unrelated task after background moves");
+            capture(stage + "-reopen", this);
+            return;
+        }
         if (stage.EndsWith("moved"))
         {
             Verify(b);
             check(db.CaptureMove(Current())?.Revision == 4, "ownership revision survives restart");
             capture(stage + "-reopen", this);
+            var active = db.New(otherTitle, "", "chat");
+            db.Append(active.Id, new("user", "Working here"));
+            Select(active, "");
+            input.Text = otherDraft;
+            input.SelectionStart = 0;
+            input.SelectionEnd = 3;
+            check(FlushDraft(), "active draft persisted separately");
+            var editor = input;
+            await wait("background sidebar", () => projects.IsVisible);
+            check(Find(projects, "Alpha/Studio") != Find(projects, "Beta/Studio"),
+                "same-name projects are distinguishable in sidebar");
+            await Open(projects);
+            await Choose("Alpha/Studio");
+            check(!OnPage && input == editor && Current().Root == a, "sidebar move keeps the unrelated task in place");
+            Background();
+            capture(stage + "-sidebar", this);
+
+            var projectRow = projects.GetLogicalDescendants().OfType<Button>().Single(x =>
+                x.ContextMenu != null && ToolTip.GetTip(x) as string == a);
+            projectRow.ContextMenu!.Items.OfType<MenuItem>().Single(i =>
+                (string?)i.Header == T("项目任务","Project tasks")).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            await wait("scoped center", () => centerRoot == a);
+            centerQuery.Text = "Meet";
+            await wait("filter", () => renderedTaskFilter == "Meet");
+            var list = centerRows;
+            await Open(centerRows);
+            await Choose("Beta/Studio");
+            check(inCenter && centerPage == CenterPage.All && centerRoot == a && centerQuery.Text == "Meet" &&
+                list == centerRows && editor == input && Current().Root == b &&
+                !centerRows.GetLogicalDescendants().OfType<Button>().Any(x =>
+                    AutomationProperties.GetAutomationId(x) == "history." + Current().Id),
+                "scoped move keeps list and filter, removing only the row that left the project");
+            check(centerFilters.GetLogicalDescendants().OfType<Button>().Any(x =>
+                x.Content as string == "Alpha/Studio  ×"), "retained project filter disambiguates same-name workspaces");
+            Background();
+            capture(stage + "-filtered", this);
             return;
         }
         Directory.CreateDirectory(a);
@@ -53,25 +137,6 @@ internal sealed partial class Workbench
         input.Text = draft; input.SelectionStart = 0; input.SelectionEnd = 6;
         await Task.Delay(400);
         check(FlushDraft(), "draft persisted before opening menu");
-        string action = T("移动任务…", "Move task…");
-        Button Find(Control view, string id) => view.GetLogicalDescendants().OfType<Button>().Single(t =>
-            AutomationProperties.GetAutomationId(t) == id || AutomationProperties.GetName(t) == id || t.Content as string == id);
-        async Task<MenuItem> Open(Control view)
-        {
-            var row = Find(view, "history." + original.Id);
-            await PressDesktopButton(Find(view, "history.actions." + original.Id));
-            await wait("task actions", () => row.ContextMenu?.IsOpen == true);
-            var command = row.ContextMenu!.Items.OfType<MenuItem>().Single(x => x.Header as string == action);
-            row.ContextMenu.Close();
-            command.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-            await wait("choose target", () => OwnedWindows.Count == 1);
-            return command;
-        }
-        async Task Choose(string name)
-        {
-            await PressDesktopButton(Find(OwnedWindows.Single(), name));
-            await wait("dismiss", () => OwnedWindows.Count == 0 && !choosingTaskLocation);
-        }
         await Open(threads);
         capture(stage + "-personal", OwnedWindows.Single());
         await Choose(T("取消", "Cancel"));
@@ -85,12 +150,27 @@ internal sealed partial class Workbench
         check(OwnedWindows.Count == 0, "retired row has no action");
         await PressDesktopButton(remoteFilter);
         await wait("center", () => inCenter);
+        centerQuery.Text = "Meet";
+        await wait("query", () => renderedTaskFilter == "Meet");
+        var results = centerRows;
+        var composerBefore = input;
+        var reviewBefore = filePolicy;
         await Open(centerRows);
         capture(stage + "-center", OwnedWindows.Single());
         await Choose("Beta/Studio");
+        var updated = Find(centerRows, "history." + original.Id);
+        check(inCenter && results == centerRows && centerQuery.Text == "Meet" && centerRoot == null &&
+            centerPage == CenterPage.All && updated.GetLogicalDescendants().OfType<TextBlock>()
+                .Any(x => x.Text?.Contains("Beta/Studio") == true), "center retains query and shows new project");
+        check(selected == Current() && project == b && db.RestoreSelection() == (Current(), b) &&
+            input == composerBefore && input.Text == draft && input.SelectedText == "Unsent" &&
+            filePolicy != null && filePolicy != reviewBefore, "current task rebinds scope without replacing the editor");
+        capture(stage + "-retained", this);
+        await PressDesktopButton(updated);
+        await wait("explicit open", () => !OnPage);
         Verify(b);
         await Open(projects);
-        await Choose(T("个人", "Personal"));
+        await Choose(T("个人任务", "Personal Task"));
         Verify("");
 
         TaskLocation Target(string folder) => db.MoveLocation(folder) ?? throw new InvalidDataException();
