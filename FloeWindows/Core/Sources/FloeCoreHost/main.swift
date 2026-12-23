@@ -4,7 +4,7 @@
 // One active run per process. Stdout carries ONLY protocol envelopes; all
 // diagnostics go to stderr and never carry the API key.
 //
-// Concurrency shape: a DETACHED pump owns the blocking stdin read; the
+// Concurrency shape: a dedicated thread owns the blocking stdin read; the
 // top-level consumer awaits operations serially, one at a time. Nothing
 // blocks the main actor while a run is active.
 
@@ -39,9 +39,11 @@ let sink: HostRunService.EventSink = { event in
 
 writeDiagnostic("FloeCoreHost v1 ready")
 
-/// Detached blocking stdin pump: bytes -> newline-delimited operation data.
+/// FileHandle.availableData can wait indefinitely for the next operation.
+/// Blocking a cooperative executor thread here starves the consumer on one CPU.
 let inboundLines: AsyncStream<Data> = AsyncStream { continuation in
-    let pump = Task.detached {
+    Thread.detachNewThread {
+        defer { continuation.finish() }
         let stdin = FileHandle.standardInput
         var pending = Data()
         while true {
@@ -50,13 +52,11 @@ let inboundLines: AsyncStream<Data> = AsyncStream { continuation in
             pending.append(chunk)
             while let index = pending.firstIndex(of: 0x0A) {
                 let line = pending[pending.startIndex..<index]
-                continuation.yield(Data(line))
+                if case .terminated = continuation.yield(Data(line)) { return }
                 pending.removeSubrange(pending.startIndex...index)
             }
         }
-        continuation.finish()
     }
-    continuation.onTermination = { _ in pump.cancel() }
 }
 
 for await lineData in inboundLines {
