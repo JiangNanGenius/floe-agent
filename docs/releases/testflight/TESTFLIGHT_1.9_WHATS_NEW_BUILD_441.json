@@ -1,0 +1,4 @@
+{
+  "en-US": "Enable device sync in Settings. Open Remote tasks in Task Center and select a paired computer that supports project tasks. Grant access to one test project on that computer. Start a task, answer a question, review an approval and fetch the reply. Reconnect after a network interruption and check that the task only ran once. Revoke access and check that the project disappears. In Settings, check the updated wording for automatic selection on optional questions.",
+  "zh-Hans": "在「设置 → 同步」中开启跨设备同步，从任务中心进入「远程任务」。选择支持项目任务的配对电脑，在电脑端只授权一个测试项目。尝试交办任务、回答问题、处理审批并取回回复。断网重连后，检查任务是否只执行了一次。撤销授权后，检查项目是否消失。也请查看选择题设置中的「自动选择等待时间」。"
+}
