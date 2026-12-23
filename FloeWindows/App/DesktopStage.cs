@@ -87,7 +87,7 @@ internal sealed partial class Workbench
         centerQuery=Place(barCenter,new TextBox { Watermark=T("搜索任务或消息","Search tasks or messages"),
             VerticalAlignment=VerticalAlignment.Center,CornerRadius=new(8),Padding=new(9,5),Margin=new(6,0) },1);
         AutomationProperties.SetName(centerQuery,centerQuery.Watermark);
-        centerQuery.TextChanged+=(sender,_)=>{ if (sender==centerQuery && inCenter) LoadThreads(); };
+        centerQuery.TextChanged+=(sender,_)=>{ if (sender==centerQuery && inCenter) FilterChanged(); };
         centerFilters=Place(barCenter,new WrapPanel { VerticalAlignment=VerticalAlignment.Center });
         centerActions=Place(barCenter,new StackPanel { Orientation=Orientation.Horizontal,Spacing=4 },2);
         centerRows=new StackPanel { Spacing=2 };
@@ -233,11 +233,14 @@ internal sealed partial class Workbench
             var empty=Caption(T("无匹配结果","No matches"));
             empty.IsVisible=false;
             list.Children.Add(empty);
-            var labels=new[] { ("calc",T("计算器","Calculator")), ("units",T("单位换算","Unit converter")),
-                ("json",T("JSON 格式化","JSON formatter")), ("codec",T("文本编码","Text encoding")),
-                ("checkfile",T("文件校验","Checksum")), ("qr",T("二维码","QR code")) };
-            var groups=new[] { (T("日常工具","Everyday"),new[]{0,1,5}),
-                                (T("数据与文件","Data and files"),new[]{2,3,4}) };
+            var labels=new[] { ("calc",T("计算与换算","Calculator and converter")),
+                ("units",T("单位换算","Unit converter")), ("json",T("JSON 格式化","JSON formatter")),
+                ("codec",T("文本编码","Text encoding")), ("checkfile",T("文件校验","File checksum")),
+                ("qr",T("二维码","QR code")) };
+            var descriptions=new[] { T("计算表达式，换算单位","Evaluate and convert units"), "",
+                T("格式化、压缩和排序","Format, minify and sort"), T("Base64 与 URL 互转","Base64 and URL encoding"),
+                T("核对 SHA-256 摘要","Verify SHA-256 checksums"), T("生成和保存二维码","Create and save QR codes") };
+            var groups=new[] { (T("实用工具","Utilities"),new[]{4,2,3,5,0}) };
             var buckets=new List<(TextBlock Label,WrapPanel Rows)>();
             foreach (var (name,indices) in groups)
             {
@@ -256,21 +259,37 @@ internal sealed partial class Workbench
                     rows.Children.Add(button);
                 }
             }
-            foreach (int index in new[]{0,1,2,5})
+            foreach (int index in new[]{0,5,2,4})
             {
                 var (icon,label)=labels[index];
                 var card=ButtonOf(label,()=>OpenToolbox(index));
                 Hint(card,label);
-                card.Content=new StackPanel { Spacing=8,Children={ Glyph(icon),Single(label,14,true),Caption(T("打开","Open")) } };
-                card.Background=PanelColor; card.Width=198; card.Margin=new(3);
-                card.HorizontalContentAlignment=HorizontalAlignment.Left;
-                card.Padding=new(15,12); card.CornerRadius=new(11);
+                var open=Single(T("打开","Open"),13,true);
+                open.Foreground=Accent;
+                var cardBody=new StackPanel { Spacing=7 };
+                var mark=Glyph(icon);
+                mark.HorizontalAlignment=HorizontalAlignment.Left;
+                cardBody.Children.Add(mark);
+                cardBody.Children.Add(Text(label,14,true));
+                var description=Text(descriptions[index],12);
+                description.Foreground=Muted;
+                cardBody.Children.Add(description);
+                cardBody.Children.Add(open);
+                card.Content=cardBody;
+                card.Background=PanelColor;
+                card.BorderBrush=Edge; card.BorderThickness=new(1); card.Margin=new(3);
+                card.HorizontalContentAlignment=HorizontalAlignment.Stretch;
+                card.VerticalContentAlignment=VerticalAlignment.Top;
+                card.Padding=new(14,12); card.CornerRadius=new(11);
                 AutomationProperties.SetAutomationId(card,"quick."+icon);
+                card.Tag=index;
                 cards.Children.Add(card);
             }
             list.SizeChanged+=(_,_) =>
             {
                 double width=list.Bounds.Width;
+                foreach (var card in cards.Children)
+                    card.Width=Math.Max(1,Math.Floor(width/(width>=790?4:2))-7);
                 foreach (var bucket in buckets)
                     foreach (var button in bucket.Rows.Children)
                         button.Width=Math.Max(1,Math.Floor(width/(width>=620?2:1))-1);
@@ -278,14 +297,22 @@ internal sealed partial class Workbench
             filter.TextChanged+=(_,_) =>
             {
                 string query=filter.Text?.Trim()??"";
-                quick.IsVisible=query.Length==0;
+                bool Matches(int index)
+                {
+                    var (icon,label)=labels[index];
+                    return label.Contains(query,StringComparison.OrdinalIgnoreCase) ||
+                        icon.Contains(query,StringComparison.OrdinalIgnoreCase) ||
+                        descriptions[index].Contains(query,StringComparison.OrdinalIgnoreCase) ||
+                        index==0 && (labels[1].Item2.Contains(query,StringComparison.OrdinalIgnoreCase) ||
+                                     "units".Contains(query,StringComparison.OrdinalIgnoreCase));
+                }
+                foreach (var card in cards.Children.OfType<Button>()) card.IsVisible=Matches((int)card.Tag!);
+                quick.IsVisible=cards.Children.Any(c=>c.IsVisible);
                 foreach (var (title,rows) in buckets)
                 {
                     foreach (var child in rows.Children.OfType<Button>())
                     {
-                        var (icon,label)=labels[(int)child.Tag!];
-                        child.IsVisible=label.Contains(query,StringComparison.OrdinalIgnoreCase) ||
-                                        icon.Contains(query,StringComparison.OrdinalIgnoreCase);
+                        child.IsVisible=Matches((int)child.Tag!);
                     }
                     title.IsVisible=rows.IsVisible=rows.Children.Any(b=>b.IsVisible);
                 }

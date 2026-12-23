@@ -219,13 +219,7 @@ internal sealed partial class Workbench
         tools.Margin = new(0, 0, 8, 0);
         search = Place(side, new TextBox { Watermark = T("搜索会话", "Search conversations"), Text = query,
             IsVisible = !string.IsNullOrEmpty(query), Margin = new(8, 0, 8, 8), CornerRadius = new(12) }, 0, 1);
-        var filtered = search.Text;
-        search.TextChanged += (source, _) =>
-        {
-            if (source != search || filtered == search.Text) return;
-            filtered = search.Text;
-            LoadThreads();
-        };
+        search.TextChanged += (source, _) => { if (source==search) FilterChanged(); };
         search.KeyDown += (_, e) => { if (e.Key == Key.Escape) { search.Text = ""; search.IsVisible = false; FocusComposer(); e.Handled = true; } };
         newTask = Place(side, Do("", () => { ResetHistory(); Select(null, ""); }), 0, 2);
         newTask.Margin = new(8, 7, 8, 2);

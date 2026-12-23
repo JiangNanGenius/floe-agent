@@ -214,6 +214,7 @@ internal sealed partial class Workbench : Window
     private (string?, string?, int)? delegationView;
     void LayoutApp()
     {
+        if (Exiting) return;
         CloseTextFlow();
         CloseTaskBrowser();
         var draft = input.Text; var query = search.Text;
@@ -247,6 +248,11 @@ internal sealed partial class Workbench : Window
         var body = GridOf("*", "Auto,*,Auto,Auto,Auto");
         body.MaxWidth = 800;
         body.Margin = new(24, 0, 24, 12);
+        column.SizeChanged += (_,_) =>
+        {
+            double inset = column.Bounds.Width < 560 ? 10 : 24;
+            body.Margin = new(inset,0,inset,12);
+        };
         Place(column, body, 0, 1);
         taskContext = Place(body, Text("", 13));
         taskContext.Margin = new(0, 12, 0, 0);

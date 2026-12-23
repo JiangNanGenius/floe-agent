@@ -93,10 +93,23 @@ internal sealed partial class Workbench
         centerActions.Children.Add(Nav("schedule",T("定时任务","Schedules"),ScheduleDialog));
     }
 
+    private string renderedSidebarFilter = "", renderedTaskFilter = "";
+
+    // TextChanged can arrive after navigation already drew the matching rows.
+    // Do not detach a live pointer or keyboard target for the same filter.
+    private void FilterChanged()
+    {
+        if (Exiting) return;
+        if (renderedSidebarFilter != (search.Text?.Trim() ?? "") ||
+            inCenter && renderedTaskFilter != (centerQuery.Text?.Trim() ?? "")) LoadThreads();
+    }
+
     private void LoadThreads()
     {
         // Avalonia may deliver queued TextChanged after the store is closed.
         if (Exiting) return;
+        renderedSidebarFilter = search.Text?.Trim() ?? "";
+        renderedTaskFilter = inCenter ? centerQuery.Text?.Trim() ?? "" : "";
         projects.Children.Clear();
         threads.Children.Clear();
         centerFilters.Children.Clear();
@@ -105,13 +118,13 @@ internal sealed partial class Workbench
         LoadRemoteFilter();
         var flags = db.HistoryFlags();
         string? Flag(Conversation t) => flags.GetValueOrDefault(t.Id);
-        var query = search.Text?.Trim() ?? "";
+        var query = renderedSidebarFilter;
         var items = db.Threads(query).Where(t=>Flag(t)!="archived")
             .OrderByDescending(t=>Flag(t)=="pinned").ToList();
         if (inCenter)
         {
             var displayedItems = new List<Conversation>();
-            foreach (var t in db.Threads(centerQuery.Text?.Trim() ?? "").OrderByDescending(t=>t.Id==app.Active?.Id).ThenByDescending(t=>Flag(t)=="pinned"))
+            foreach (var t in db.Threads(renderedTaskFilter).OrderByDescending(t=>t.Id==app.Active?.Id).ThenByDescending(t=>Flag(t)=="pinned"))
             {
                 if ((Flag(t)=="archived") != (centerPage==CenterPage.Archived)) continue;
                 if (centerRoot!=null && !WorkspaceFolder.Paths.Equals(RootOf(t),centerRoot)) continue;

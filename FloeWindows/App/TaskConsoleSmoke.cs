@@ -33,7 +33,7 @@ internal sealed partial class Workbench
         void Shortcut(Key key) => RaiseEvent(new KeyEventArgs { RoutedEvent = KeyDownEvent,
             Key = key, KeyModifiers = KeyModifiers.Control });
         Button ActionNamed(string label) => this.GetLogicalDescendants().OfType<Button>()
-            .Single(x => AutomationProperties.GetName(x) == label);
+            .Single(x => x.IsEffectivelyVisible && AutomationProperties.GetName(x) == label);
         void Choose(string key, int index)
         {
             var menu = (MenuFlyout)ActionNamed(key).Flyout!;
@@ -46,7 +46,7 @@ internal sealed partial class Workbench
         Shortcut(Key.B);
         Require(!sidebar.IsVisible, "Sidebar shortcut");
         await Capture("collapsed-dark");
-        Click(ActionNamed("显示侧栏"));
+        await PressDesktopButton(ActionNamed("显示侧栏"));
         Require(sidebar.IsVisible && input.Text == saved, "Restore sidebar");
         Shortcut(Key.F);
         Require(search.IsVisible && search.IsFocused, "Search focus");
@@ -81,6 +81,8 @@ internal sealed partial class Workbench
         }
         finally { devices.Close(); }
         await devicePage;
+        var beforeEdit=prefs.Models.ToArray();
+        var defaultModel=prefs.Selected;
         var settings = SettingsDialog();
         await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
         var window = OwnedWindows.Single();
@@ -110,13 +112,13 @@ internal sealed partial class Workbench
             Click(NavItem("General"));
             Click(SaveButton());
             await Task.Delay(200);
-            Require(fields[1].IsFocused && fields[2].Text == "local-preview" && prefs.Models.Count == 3,
+            Require(fields[1].IsFocused && fields[2].Text == "local-preview" && prefs.Models.SequenceEqual(beforeEdit) && prefs.Selected==defaultModel,
                 "Model validation lost edit");
             fields[1].Text = "http://127.0.0.1:1/v1";
             Click(NavItem("General"));
             Click(SaveButton());
             await Task.Delay(200);
-            Require(window.IsVisible && fields[0].IsFocused && prefs.Models.Count == 3, "Hidden save changed a model");
+            Require(window.IsVisible && fields[0].IsFocused && prefs.Models.SequenceEqual(beforeEdit) && prefs.Selected==defaultModel, "Hidden save changed a model");
             Require(fields[3].Watermark == "Enter a key if required", "New profile should have no saved key");
             captureDialog("edit-model-dark-en", window);
         }

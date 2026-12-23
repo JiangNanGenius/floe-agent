@@ -115,7 +115,12 @@ internal sealed partial class Workbench
         await Wait("collapsed",()=>!sidebar.IsVisible);
         capture(stage+"-collapsed",this);
         await Click(this,T("显示侧栏","Show sidebar"));
-        await Click(projects,"Plan B");
+        var firstRow=By(projects,"Plan B");
+        await Wait("sidebar measured",()=>sidebar.IsVisible && sidebar.Bounds.Width>0 &&
+            firstRow.IsAttachedToVisualTree() && firstRow.IsEffectivelyVisible && firstRow.Bounds.Width>0);
+        Expect(firstRow==By(projects,"Plan B"),"sidebar target remains mounted after expansion");
+        await PressDesktopButton(firstRow);
+        Expect(selected?.Id==b.Id,"first click selects Plan B");
         input.Text="Draft B";
         await Task.Delay(160);
         await Click(projects,"Plan A"); input.Text="Draft A";
@@ -126,7 +131,10 @@ internal sealed partial class Workbench
             attachments.SequenceEqual(new[]{Path.Combine(alpha,"brief.txt")}) && app.Active==null;
         capture(stage+"-main",this);
         await PressDesktopButton(remoteFilter);
+        var firstFilter=By(centerFilters,T("已归档","Archived"));
         await Wait("center",()=>inCenter && !conversation.IsVisible);
+        Expect(firstFilter==By(centerFilters,T("已归档","Archived")) && firstFilter.IsAttachedToVisualTree(),
+            "search reset keeps task center controls mounted");
         capture(stage+"-all",this);
         await Click(this,"sidebar.space");
         await Wait("space",()=>inSpace && workspaceBrowser!=null);
@@ -145,10 +153,24 @@ internal sealed partial class Workbench
         await Click(this,"space.tools");
         await Wait("toolbox",()=>spaceTools && workspaceBrowser==null);
         capture(stage+"-tools",this);
+        string[] VisibleTools(string prefix) => detail.GetLogicalDescendants().OfType<Button>()
+            .Where(b=>b.IsEffectivelyVisible).Select(b=>AutomationProperties.GetAutomationId(b)??"")
+            .Where(id=>id.StartsWith(prefix,StringComparison.Ordinal)).ToArray();
+        Expect(VisibleTools("quick.").SequenceEqual(new[]{"quick.calc","quick.qr","quick.json","quick.checkfile"}) &&
+            VisibleTools("space.").SequenceEqual(new[]{"space.checkfile","space.json","space.codec","space.qr","space.calc"}),
+            "quick and utility order");
         var toolSearch=detail.GetVisualDescendants().OfType<TextBox>().Single();
         toolSearch.Focus(); toolSearch.Text="JSON";
         await Wait("tool search",()=>!By(detail,"space.calc").IsEffectivelyVisible);
-        Expect(By(detail,"space.json").IsEffectivelyVisible,"tool search isolates JSON");
+        Expect(By(detail,"space.json").IsEffectivelyVisible && VisibleTools("quick.").SequenceEqual(new[]{"quick.json"}),
+            "tool search isolates JSON");
+        await Click(detail,"quick.json");
+        await Wait("filtered quick entry",()=>toolboxWindow?.IsVisible==true);
+        Expect(toolboxWindow!.GetVisualDescendants().OfType<TextBlock>().Any(l=>l.FontSize==21 &&
+            l.Text==T("JSON 格式化","JSON formatter")),"quick tool opens requested page");
+        toolboxWindow!.Close();
+        await Wait("close quick entry",()=>toolboxWindow==null);
+        toolSearch.Focus();
         Keypress(toolSearch,Key.Escape);
         await Wait("tool search escape",()=>inSpace && spaceTools && By(detail,"space.calc").IsEffectivelyVisible);
         await Click(this,"sidebar.creative");
