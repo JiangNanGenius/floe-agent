@@ -159,6 +159,8 @@ internal sealed partial class Workbench
 
     private Button HistoryRow(Conversation t, string? flag, bool nested = false)
     {
+        string terms = search.Text?.Trim() ?? "";
+        bool bodyMatch = terms.Length != 0 && !t.Title.Contains(terms, StringComparison.OrdinalIgnoreCase);
         bool archived = flag == "archived", pinned = flag == "pinned";
         Button row = null!;
         row = Do("", () =>
@@ -169,10 +171,12 @@ internal sealed partial class Workbench
         Conversation? Latest() => row.IsAttachedToVisualTree() ? db.Threads().Find(x => x.Id == t.Id) : null;
         void Open(Conversation current)
         {
+            if (terms != (search.Text?.Trim() ?? "")) return;
             search.Text = ""; search.IsVisible = false;
             if (!remoteOnly) centerPage = CenterPage.None;
             folded.Remove(current.Root);
             Select(current, current.Root);
+            if (bodyMatch) LocateInConversation(terms);
         }
         void Restore()
         {
@@ -184,11 +188,12 @@ internal sealed partial class Workbench
         var label = Single((pinned ? "★  " : "") + (app.Active?.Id == t.Id ? "●  " : "") + t.Title, 13, current);
         if (current) label.Foreground = Brushes.White;
         var origin = origins.GetValueOrDefault(t.Id);
-        if (inCenter || origin != null)
+        if (inCenter || origin != null || terms.Length > 0)
         {
             var source = origin == null ? Path.GetFileName(t.Root) :
                 origin.Run == t.Run ? DeviceName(origin) : T("本机接手", "Local follow-up");
-            var detail = Single(StateOf(t) + (source.Length == 0 ? "" : "  ·  " + source), 11);
+            var match = terms.Length == 0 ? StateOf(t) : bodyMatch ? T("正文", "Message") : T("标题", "Title");
+            var detail = Single(match + (source.Length == 0 ? "" : "  ·  " + source), 11);
             detail.Foreground = current ? Brushes.White : Muted;
             row.Content = new StackPanel { Spacing = 2, Children = { label, detail } };
         }

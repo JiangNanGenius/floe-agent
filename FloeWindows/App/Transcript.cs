@@ -74,7 +74,7 @@ internal sealed partial class Workbench
             transcript.Children.Add(stack);
         }
         live = Plain(""); transcript.Children.Add(live);
-        Dispatcher.UIThread.Post(scroll.ScrollToEnd, DispatcherPriority.Loaded);
+        TextFlowHistoryChanged();
     }
     SelectableTextBlock Plain(string value) => new()
     {

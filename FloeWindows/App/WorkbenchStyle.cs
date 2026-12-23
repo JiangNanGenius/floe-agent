@@ -24,6 +24,7 @@ internal sealed partial class Workbench
     {
         string lines = name switch
         {
+            "expand" => "M4 10V4H10 M14 4H20V10 M20 14V20H14 M10 20H4V14",
             "schedule" => "M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12 M12 6V12L16 14",
             "right" => "M9 5L16 12L9 19",
             "down" => "M5 9L12 16L19 9",
@@ -222,19 +223,23 @@ internal sealed partial class Workbench
 
     private void Composer(StackPanel bottom)
     {
-        var actions = GridOf("Auto,*,Auto,Auto,Auto");
+        var actions = GridOf("Auto,*,Auto,Auto,Auto,Auto");
         Place(actions, IconAction("attach", T("附件", "Attach"), Attach));
         Place(actions, input, 1);
-        retry = Place(actions, IconAction("retry", T("重试", "Retry"), Retry), 2);
+        Place(actions, IconAction("expand", T("展开输入", "Expand composer"), ExpandComposer), 2);
+        retry = Place(actions, IconAction("retry", T("重试", "Retry"), Retry), 3);
         send = Place(actions, new Button(), 3);
         stopRun = Place(actions, new Button { IsVisible = false }, 4);
         input.TextChanged += (sender, _) => { if (sender == input) UpdateRunAction(); };
+        var composer = input;
+        bool SameComposer() => input == composer && !Exiting && !closing && !updating;
         string ModeTitle(string id) => id switch { "agent" => T("智能体", "Agent"), "plan" => T("计划", "Plan"), _ => T("聊天", "Chat") };
         var modes = Menu(Chip("mode", ModeTitle(mode), () => Task.CompletedTask, 93),
-            new[] { "chat", "plan", "agent" }.Select(id => Item(ModeTitle(id), () => { mode = id; LayoutApp(); FocusComposer(); return Task.CompletedTask; })).ToArray());
+            new[] { "chat", "plan", "agent" }.Select(id => Item(ModeTitle(id), () => { if (!SameComposer()) return Task.CompletedTask; mode = id; LayoutApp(); FocusComposer(); return Task.CompletedTask; })).ToArray());
         var model = Chip("model", prefs.Current()?.Name ?? T("未配置模型", "Set up model"), () => Task.CompletedTask, 170);
         Menu(model, prefs.Models.Select(m => Item(RuntimeText(m.Name, 48), () =>
         {
+            if (!SameComposer() || !prefs.Models.Contains(m)) return Task.CompletedTask;
             prefs.Selected = m.Id;
             db.Save(prefs);
             LayoutApp();
@@ -253,6 +258,7 @@ internal sealed partial class Workbench
             options.Children.Add(Menu(Chip("chat", T("示例", "Examples"), () => Task.CompletedTask, 102),
                 examples.Select(example => Item(example, () =>
                 {
+                    if (!SameComposer() || selected != null) return Task.CompletedTask;
                     input.Text = string.IsNullOrEmpty(input.Text) ? example : input.Text + "\n" + example;
                     input.CaretIndex = input.Text.Length;
                     input.Focus();

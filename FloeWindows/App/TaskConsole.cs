@@ -12,7 +12,10 @@ internal sealed partial class Workbench
     private Prompt? lastPrompt;
     private bool stopping;
     private string? lastFinishedRemote;
+    // The launchpad shares one text slot. File versions stay scoped to their original project.
+    private string DraftTextKey => selected?.Id ?? "new/";
     private string DraftKey => selected?.Id ?? "new/" + project;
+    private readonly Dictionary<string, string[]> homeFiles = new(WorkspaceFolder.Paths);
     private bool ViewingRun => app.Active is { } active && selected?.Id == active.Id && selected.Run == active.Run;
 
     private Border compose = new();
@@ -280,7 +283,7 @@ internal sealed partial class Workbench
                 action.Padding = new(10);
             }
             action.Tag = target;
-            send = Place(actions, action, 4);
+            send = Place(actions, action, 5);
             Button stop = null!;
             stop = IconAction("stop", T("停止", "Stop"), () =>
             {
@@ -289,7 +292,7 @@ internal sealed partial class Workbench
             });
             stop.Content = Glyph("stop", Dark ? Brushes.Salmon : Brushes.Firebrick, 20);
             stop.IsVisible = mine;
-            stopRun = Place(actions, stop, 3);
+            stopRun = Place(actions, stop, 4);
             delivery.IsVisible = OwnBatch;
             if (delivery.IsVisible)
             {

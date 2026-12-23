@@ -183,8 +183,12 @@ internal sealed partial class Workbench
         Require(selected == null && project == root && db.RestoreSelection() == (null, root) && !folded.Contains(root),
             "project name opens empty task without inserting history");
         input.Text = "Project draft";
+        input.SelectionStart = 0; input.SelectionEnd = 7;
+        AttachFiles([FileIn("keep.txt")]);
         await Pointer(newTask);
-        Require(project == "" && input.Text == "" && db.RestoreSelection() == (null, ""), "independent home keeps project draft separate");
+        Require(project == "" && input.Text == "Project draft" && input.SelectedText == "Project" && attachments.Count == 0 &&
+            db.RestoreSelection() == (null, ""), "one launchpad text slot with project-bound attachments");
+        input.Text = "Adjusted draft";
         Width = MinWidth; Height = MinHeight;
         await Task.Delay(300);
         capture("project-narrow", this);
@@ -192,7 +196,8 @@ internal sealed partial class Workbench
         Require(project == root && selected == null && OwnedWindows.Count == 0, "project plus targets the named folder without a picker");
         Width = 1180; Height = 800;
         await Task.Delay(260);
-        Require(input.Text == "Project draft", "project draft restored");
+        Require(input.Text == "Adjusted draft" && attachments.Single() == FileIn("keep.txt"), "same home text with original project attachments restored");
+        await Pointer(files.GetLogicalDescendants().OfType<Button>().Single());
         await Task.Delay(180);
         var row = Named(projects, a.Title);
         ((MenuItem)row.ContextMenu!.Items[0]!).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
@@ -374,6 +379,7 @@ internal sealed partial class Workbench
         await Wait("child close", () => delegationWindow == null);
         Select(other, "");
         Require(!subagents.IsVisible && input.Text == "Draft in B", "child detail bound to original conversation");
+        await CheckTextNavigation(capture, Pointer, Require, Wait, Named, root, a.Id);
         var restart = Directory.CreateDirectory(Path.Combine(db.DirectoryPath, "recovery")).FullName;
         using (var store = new Store(restart))
         {
@@ -392,5 +398,96 @@ internal sealed partial class Workbench
                 "restart drops admitted input and retains unsent without replay");
         }
         File.WriteAllLines(Path.Combine(db.DirectoryPath, "workflow-passed"), log);
+    }
+
+    private async Task CheckTextNavigation(Action<string, Window?> capture, Func<Button,Task> pointer,
+        Action<bool,string> check, Func<string,Func<bool>,Task> wait, Func<Control,string,Button> named,
+        string root, string withAttachment)
+    {
+        var source = db.New("Long source", "", "chat");
+        var destination = db.New("Draft target", "", "chat");
+        var web = db.New("Web scope", "", "chat") with { Outcome = "running", Run = Store.Uuid() };
+        db.StartRun(web, new("user", "fixture"), null, webOperation: Store.Uuid());
+        db.Put(web with { Outcome = "completed" });
+        db.New("Wrong project", root, "chat");
+        db.New("Wrong mode", "", "plan");
+        string paragraphs = string.Join("\n", Enumerable.Range(1,150).Select(n => $"第 {n} 段  合成项目记录 · 归档之前请确认上下文。"));
+        db.Append(source.Id, new("user", paragraphs));
+        Select(source, "");
+        input.Text = paragraphs;
+        input.SelectionStart = 0; input.SelectionEnd = 5;
+        var original = input;
+        var selection = input.SelectedText;
+        void KeyTo(Control control, Key key, KeyModifiers modifiers = KeyModifiers.None) =>
+            control.RaiseEvent(new KeyEventArgs { RoutedEvent = KeyDownEvent, Key = key, KeyModifiers = modifiers });
+        await pointer(named(compose, "展开输入"));
+        await Task.Delay(200);
+        KeyTo(input, Key.Enter, KeyModifiers.Control);
+        check(input == original && input.IsFocused && input.Bounds.Height > 300 && input.Text == paragraphs &&
+            input.SelectedText == selection && app.Active == null, "expanded editor keeps selection and never submits Ctrl Enter");
+        capture("expanded-input", this);
+        KeyTo(input, Key.Escape);
+        await Task.Delay(150);
+        check(input.Bounds.Height <= 178 && input.SelectedText == selection && input.Text == paragraphs, "Escape restores composer");
+        KeyTo(input, Key.F, KeyModifiers.Control | KeyModifiers.Shift);
+        TextBox FindBox() => this.GetLogicalDescendants().OfType<TextBox>().Single(t => AutomationProperties.GetName(t) == "会话内查找");
+        var find = FindBox();
+        check(find.IsFocused, "Ctrl Shift F targets conversation");
+        find.Text = "合成项目记录";
+        await wait("150 matches", () => this.GetLogicalDescendants().OfType<TextBlock>().Any(b => b.Text == "1 / 150"));
+        KeyTo(find, Key.F3, KeyModifiers.Shift);
+        await Task.Delay(300);
+        check(this.GetLogicalDescendants().OfType<TextBlock>().Any(b => b.Text == "150 / 150") && scroll.Offset.Y > 1200,
+            "reverse search reveals folded paragraph 150");
+        capture("find-150", this);
+        KeyTo(find, Key.Escape);
+        check(input.SelectedText == selection && input.Text == paragraphs, "search keeps draft range");
+        check(!db.Threads("attachment-snapshot").Any(t => t.Id == withAttachment) &&
+            db.Threads("keep.txt").Any(t => t.Id == withAttachment), "sidebar search excludes hidden file body and keeps file names");
+        Select(destination, "");
+        input.Text = "Target";
+        AttachFiles([Path.Combine(root, "keep.txt")]);
+        KeyTo(input, Key.F, KeyModifiers.Control);
+        check(search.IsFocused, "Ctrl F keeps sidebar search");
+        search.Text = "第 148 段";
+        await Task.Delay(260);
+        await pointer(named(threads, source.Title));
+        await Task.Delay(300);
+        check(selected?.Id == source.Id && !search.IsVisible && FindBox().Text == "第 148 段" &&
+            scroll.Offset.Y > 1200 && input.SelectedText == selection, "sidebar body result opens target match and original range");
+        capture("sidebar-hit", this);
+        KeyTo(FindBox(), Key.Escape);
+        input.Text = "Additional";
+        async Task MoveTarget()
+        {
+            ((MenuFlyout)more.Flyout!).Items.OfType<MenuItem>().Single(i => i.Header is "移动草稿")
+                .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            await wait("move draft", () => moveDraftDialog != null);
+            var modal = moveDraftDialog!;
+            var list = modal.GetLogicalDescendants().OfType<ListBox>().Single();
+            check(!list.Items.Contains("Web scope") && !list.Items.Contains("Wrong project") && !list.Items.Contains("Wrong mode"),
+                "move excludes WebUI, other projects and modes");
+            list.SelectedIndex = list.Items.IndexOf(destination.Title);
+            await pointer(named(modal, "移动"));
+        }
+        await MoveTarget();
+        await wait("attachment fence", () => moveDraftDialog == null);
+        check(input.Text == "Additional" && drafts[destination.Id].Files.Length == 1 && drafts[destination.Id].Text == "Target",
+            "destination attachment blocks moving either draft");
+        Select(destination, "");
+        await pointer(files.GetLogicalDescendants().OfType<Button>().Single());
+        Select(source, "");
+        await MoveTarget();
+        await wait("append confirmation", () => moveDraftDialog?.Title == "追加草稿");
+        await pointer(named(moveDraftDialog!, "取消"));
+        await wait("move cancelled", () => moveDraftDialog == null);
+        check(input.Text == "Additional" && drafts[destination.Id].Text == "Target", "cancel append preserves original drafts");
+        await MoveTarget();
+        await wait("append retry", () => moveDraftDialog?.Title == "追加草稿");
+        await pointer(named(moveDraftDialog!, "追加"));
+        await wait("move completed", () => moveDraftDialog == null && input.Text == "");
+        Select(destination, "");
+        check(input.Text == "Target\n\nAdditional" && attachments.Count == 0 && app.Active == null,
+            "confirmed append preserves destination text, no attachments and no send");
     }
 }

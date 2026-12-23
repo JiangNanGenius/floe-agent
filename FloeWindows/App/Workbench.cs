@@ -138,6 +138,7 @@ internal sealed partial class Workbench : Window
         };
         Closing += (_, e) =>
         {
+            CloseTextFlow();
             CloseTaskBrowser();
             if (Exiting) return;
             e.Cancel = true;
@@ -186,6 +187,7 @@ internal sealed partial class Workbench : Window
             closing = true;
             if (app.Active != null) { app.Stop(); return; }
         }
+        CloseTextFlow();
         Exiting = true; periodic.Stop(); StopSchedules();
         try { await app.DisposeAsync(); }
         finally { ((IClassicDesktopStyleApplicationLifetime)Application.Current!.ApplicationLifetime!).Shutdown(Program.Result); }
@@ -194,6 +196,7 @@ internal sealed partial class Workbench : Window
     private (string?, string?, int)? delegationView;
     void LayoutApp()
     {
+        CloseTextFlow();
         CloseTaskBrowser();
         var draft = input.Text; var query = search.Text;
         Background = Surface; Foreground = Ink;
@@ -211,6 +214,8 @@ internal sealed partial class Workbench : Window
         subagents.Foreground = Accent;
         Place(top, IconAction("folder", T("项目文件", "Project files"), () => BrowseWorkspace(project)), 3);
         more = Place(top, Menu(IconAction("more", T("更多操作", "More actions"), () => Task.CompletedTask),
+            Item(T("会话内查找", "Find in conversation") + "  Ctrl+Shift+F", FindInConversation),
+            Item(T("移动草稿", "Move draft"), MoveComposerDraft),
             Item(T("浏览网页", "Browse web"), OpenTaskBrowser),
             Item(T("重命名", "Rename"), Rename), Item(T("删除会话", "Delete conversation"), Delete)), 4);
         Place(column, new Border { Child = top, Padding = new(24, 0), BorderBrush = Edge, BorderThickness = new(0, 0, 0, 1) });
@@ -263,6 +268,7 @@ internal sealed partial class Workbench : Window
         }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         Composer(bottom);
         Place(body, bottom, 0, 4);
+        BindTextFlow(body);
         Content = shell; displayed = null; running = false;
         LoadThreads(); ReadHistory(); Refresh();
     }
@@ -272,16 +278,23 @@ internal sealed partial class Workbench : Window
         {
             LoadThreads(); FocusComposer(); return;
         }
+        CloseTextFlow();
+        if (selected == null)
+        {
+            if (attachments.Count == 0) homeFiles.Remove(project);
+            else homeFiles[project] = attachments.ToArray();
+        }
         if (!string.IsNullOrEmpty(input.Text) || attachments.Count > 0 || mode != (selected?.Mode ?? "agent"))
-            drafts[DraftKey] = (input.Text ?? "", attachments.ToArray(), mode);
-        else drafts.Remove(DraftKey);
+            drafts[DraftTextKey] = (input.Text ?? "", selected == null ? [] : attachments.ToArray(), mode);
+        else drafts.Remove(DraftTextKey);
         selected = next; project = next?.Root ?? root;
         RememberWorkspace(project);
         try { db.RememberSelection(selected, project); }
         catch (Microsoft.Data.Sqlite.SqliteException) { Notice(T("无法保存侧栏位置。", "Could not save sidebar selection."), true); }
         mode = next?.Mode ?? "agent";
         attachments.Clear();
-        if (drafts.Remove(DraftKey, out var saved))
+        if (selected == null && homeFiles.Remove(project, out var pending)) attachments.AddRange(pending);
+        if (drafts.Remove(DraftTextKey, out var saved))
         {
             input.Text = saved.Text; attachments.AddRange(saved.Files); mode = saved.Mode;
         }
@@ -321,7 +334,8 @@ internal sealed partial class Workbench : Window
     {
         if (selected == null || app.Active != null || !await Confirm(T("删除会话", "Delete conversation"),
             T("永久删除此会话的历史记录？项目文件会保留。", "Delete this history permanently? Project files are kept."))) return;
-        var id = selected.Id; db.Delete(id); queuePreference.Remove(id); ForgetWorkspaceAttachments(id); input.Text = ""; attachments.Clear(); drafts.Remove(id);
+        var id = selected.Id; db.Delete(id);
+        draftSelections.Remove(id); readingOffsets.Remove(id); queuePreference.Remove(id); ForgetWorkspaceAttachments(id); input.Text = ""; attachments.Clear(); drafts.Remove(id);
         Select(null, project);
         // Remove only our engine database, never workspace or file recovery copies.
         foreach (var suffix in new[] { "", "-wal", "-shm" }) File.Delete(Path.Combine(db.DirectoryPath, "Tasks", Guid.Parse(id).ToString(), "engine.sqlite" + suffix));
@@ -420,6 +434,7 @@ internal sealed partial class Workbench : Window
     {
         var before = selected;
         var oldDraft = DraftKey;
+        CloseTextFlow();
         CloseTaskBrowser();
         selected = before == null
             ? new Conversation(Store.Uuid(), RuntimeText(message.Content.Trim().Split('\n')[0], 56), project, mode, Store.Now)
@@ -434,7 +449,12 @@ internal sealed partial class Workbench : Window
         }
         try { db.RememberSelection(selected, project); }
         catch (Microsoft.Data.Sqlite.SqliteException) { Notice(T("无法保存侧栏位置。", "Could not save sidebar selection."), true); }
-        if (consumeDraft) { ForgetWorkspaceAttachments(oldDraft); input.Text = ""; attachments.Clear(); }
+        if (consumeDraft)
+        {
+            ForgetWorkspaceAttachments(oldDraft);
+            draftSelections.Remove(before?.Id ?? "new/");
+            input.Text = ""; attachments.Clear();
+        }
         console.Text = ""; terminal.IsVisible = false;
         if (before == null) LayoutApp(); else Refresh();
         preparing = false;
@@ -477,7 +497,7 @@ internal sealed partial class Workbench : Window
         {
             live.Text = app.Answer.Length > 0 ? app.Answer :
                 app.Pending != null || app.Stopping ? "" : T("正在处理…", "Working…");
-            if (scroll.ScrollBarMaximum.Y - scroll.Offset.Y < 120) scroll.ScrollToEnd();
+            TextFlowStreamChanged();
         }
         var visiblePrompt = ViewingRun && !app.Stopping ? app.Pending : null;
 #if WINDOWS
@@ -488,6 +508,7 @@ internal sealed partial class Workbench : Window
         compose.IsVisible = visiblePrompt == null;
         if (displayed != visiblePrompt)
         {
+            if (visiblePrompt != null) CloseTextFlow();
             displayed = visiblePrompt;
             review.Child = visiblePrompt == null ? null : ReviewPanel(visiblePrompt);
             if (visiblePrompt != null) FocusComposer();

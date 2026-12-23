@@ -122,7 +122,10 @@ internal sealed partial class Store : IDisposable
     {
         using var cmd = Cmd("""
         SELECT * FROM threads WHERE @p0='' OR instr(lower(title),lower(@p0))>0 OR
-            EXISTS (SELECT 1 FROM messages WHERE owner=threads.id AND instr(lower(content),lower(@p0))>0)
+            EXISTS (SELECT 1 FROM messages LEFT JOIN attachment_summaries USING(seq)
+                WHERE owner=threads.id AND instr(lower(CASE WHEN summary IS NULL THEN content
+                ELSE json_extract(summary,'$.Text') || char(10) ||
+                    (SELECT group_concat(value, char(10)) FROM json_each(summary,'$.Names')) END),lower(@p0))>0)
             ORDER BY updated DESC,rowid DESC
         """, search);
         using var r = cmd.ExecuteReader();
