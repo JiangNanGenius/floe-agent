@@ -5,6 +5,10 @@ using System.Security.Cryptography;
 using Floe.Windows;
 using Floe.Windows.Link;
 
+if (args.Length == 1 && args[0] == "--toolbox")
+{
+    await ToolboxTests.Verify(); return;
+}
 if (args.Length == 1 && args[0] == "--follow-wake")
 {
     await FollowUpTests.Wake(); return;

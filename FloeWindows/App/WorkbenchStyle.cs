@@ -24,6 +24,13 @@ internal sealed partial class Workbench
     {
         string lines = name switch
         {
+            "space" => "M3 3H10V10H3Z M14 3H21V10H14Z M3 14H10V21H3Z M14 14H21V21H14Z",
+            "calc" => "M5 2H19V22H5Z M8 6H16V9H8Z M8 13H9 M12 13H13 M16 13H17 M8 17H9 M12 17H13 M16 17H17",
+            "units" => "M3 7H21L16 2 M21 17H3L8 22",
+            "json" => "M9 3H8Q5 3 5 6V9L2 12L5 15V18Q5 21 8 21H9 M15 3H16Q19 3 19 6V9L22 12L19 15V18Q19 21 16 21H15",
+            "codec" => "M7 7L2 12L7 17 M17 7L22 12L17 17 M14 4L10 20",
+            "qr" => "M3 3H9V9H3Z M15 3H21V9H15Z M3 15H9V21H3Z M14 14H17V17H21 M21 13V14 M14 18V21H17 M20 21H21",
+            "checkfile" => "M5 2H14L20 8V22H5Z M14 2V8H20 M8 14L11 17L17 11",
             "expand" => "M4 10V4H10 M14 4H20V10 M20 14V20H14 M10 20H4V14",
             "schedule" => "M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12 M12 6V12L16 14",
             "right" => "M9 5L16 12L9 19",
@@ -186,8 +193,12 @@ internal sealed partial class Workbench
         search.KeyDown += (_, e) => { if (e.Key == Key.Escape) { search.Text = ""; search.IsVisible = false; FocusComposer(); e.Handled = true; } };
         newTask = Place(side, Do("", () => { ResetHistory(); Select(null, ""); }), 0, 2);
         newTask.Margin = new(8, 7, 8, 2);
-        remoteFilter = Place(side, Do("", ToggleTaskCenter), 0, 3);
-        remoteFilter.Margin = new(8, 1, 8, 6);
+        var destinations = Place(side, new StackPanel { Margin = new(8, 1, 8, 6), Spacing = 2 }, 0, 3);
+        remoteFilter = Do("", ToggleTaskCenter);
+        destinations.Children.Add(remoteFilter);
+        var space = Nav("space", T("空间", "Space"), OpenToolbox);
+        AutomationProperties.SetAutomationId(space, "sidebar.space");
+        destinations.Children.Add(space);
         var group = sectionBar = Place(side, GridOf("*,Auto"), 0, 4);
         group.Margin = new(16, 8, 10, 0);
         Place(group, new Border { Height = 1, VerticalAlignment = VerticalAlignment.Top, Background = Edge }).Margin = new(0,0,-6,0);
