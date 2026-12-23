@@ -250,6 +250,7 @@ struct ThreadComposerView: View {
     var notesDraftID: UUID? = nil
     var embedded: Bool = false
     var documentAssistant: Bool = false
+    var personalAssistant: Bool = false
     /// Temporary (ephemeral) conversation: no-attachment composer —
     /// attachment staging, workspace binding and permission chips are hidden.
     /// The mode picker is hidden because a temporary run always sends the
@@ -1008,6 +1009,19 @@ struct ThreadComposerView: View {
                 }
                 if !temporary, !documentAssistant, contextID != nil || notesDraftID != nil,
                    agentMode == .agent || agentMode == .goal {
+                    if personalAssistant && !projects.isEmpty {
+                        Menu {
+                            ForEach(projects) { project in
+                                Button(project.name) {
+                                    // A text reference selects context, never grants access.
+                                    draft += (draft.isEmpty ? "" : " ") + IDELanguageRunText.t(
+                                        "项目「\(project.name)」", "Project “\(project.name)”") + " "
+                                }
+                            }
+                        } label: {
+                            Label(IDELanguageRunText.t("引用项目", "Reference project"), systemImage: "folder")
+                        }
+                    }
                     Button { isWorkPickerPresented = true } label: {
                         Label(IDELanguageRunText.t("空间作品", "Space works"), systemImage: "square.stack.3d.up")
                     }
@@ -1617,7 +1631,8 @@ struct ThreadComposerView: View {
     }
 
     private var composerPlaceholder: String {
-        FloeL10n.l(agentMode == .chat ? "chat.message.placeholder" : "home.new_task.placeholder")
+        if personalAssistant { return IDELanguageRunText.t("给助理发消息…", "Message your assistant…") }
+        return FloeL10n.l(agentMode == .chat ? "chat.message.placeholder" : "home.new_task.placeholder")
     }
 
     private func chatReasoningTitle(_ preference: ChatReasoningPreference) -> String {

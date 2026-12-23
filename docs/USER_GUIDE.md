@@ -271,7 +271,11 @@ Several task clients — the parent run and its children — may share one Linux
 
 Browse the task/project file panel, open text in the editor and save before running or sharing. Review conflicts: non-overlapping changes may merge; overlapping edits need a decision. A recovery copy does not mean the original was saved.
 
-**Proactive assistant.** Turn on Proactive assistant · Beta in Settings, open the assistant and follow a Markdown or text file in a local project. Add a checklist item such as `- [ ] Prepare a release action plan` or choose Create draft → Action plan. In Activity, open the plan to review the dependencies and acceptance checks. Choose New task from plan, review the project and request, then send. Return to the linked task from the same card. Automation only prepares drafts for similar new items in the same file.
+**Proactive assistant.** Turn on Proactive assistant · Beta in Settings and open Assistant in the sidebar. This conversation stays available between visits. Send text, voice, images or files, or tap the plus button to reference a project. Try “Watch Notes.md in the North project.” Confirm the scope to start following changes from the current version.
+
+Add `- [ ] Prepare a release action plan` to that file. When the assistant reports the change, reply “Go ahead” and confirm to save a separate draft in the project. The original stays intact. Ask to handle similar items automatically to authorize future drafts for that file and type of work. Tap the avatar to see activity, open results, pause a follow-up or view paired computers.
+
+Ask “Tell me what’s on today at 8 every morning” to schedule a briefing. Calendar details require calendar access and the assistant’s agenda setting. iOS controls background execution. Opening Assistant catches up on today’s briefing if it’s due. Turning off Beta stops daily briefings and pauses follow-ups while keeping the conversation and drafts.
 
 **File assistants.** Open the assistant inside a file to continue that file's existing conversation. Collapsing the panel keeps the draft. Later, find it by file type under **File Tasks** in the task centre; running work, approvals and pending work remain reachable from the global task entries. Send directly when idle. While a run is active, steer the current work or queue a follow-up; switch when needed.
 
@@ -609,6 +613,8 @@ Ask the assistant to transcribe an existing audio file or create a playable audi
 ## 17. Skills, MCP, mail and automation
 
 Open **Skill Hub** from the sidebar. **Discover** lists skills by category and opens their details and dependencies. **Installed** shows each skill’s version, enabled state and any available updates. Check the task’s capabilities and permissions when using a skill in a task.
+
+If an update check fails, you can still browse the last catalog that loaded successfully. On a first launch offline, Discover shows the curated catalog included with the app. Once online, tap Retry or check for updates in the toolbar. Checking for updates does not install new plugins.
 
 ![Skill Hub shows Discover, Installed, and the skill categories (Simplified Chinese).](assets/guide/ipad-skill-hub.png)
 

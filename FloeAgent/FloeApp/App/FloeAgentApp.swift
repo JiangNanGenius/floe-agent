@@ -464,7 +464,6 @@ struct RootView: View {
     @State private var renamingConversation: ConversationRecord?
     @AppStorage("floe.proactiveAssistant.enabled") private var assistantEnabled = false
     @AppStorage("floe.proactiveAssistant.openPending") private var assistantTap = false
-    @State private var showingAssistant = false
     @State private var showsConversationSearch = false
     @State private var deletingConversation: ConversationRecord?
     @State private var deletingWorkspace: WorkspaceRecord?
@@ -591,6 +590,10 @@ struct RootView: View {
                 iPadRoot
             } else {
                 iPhoneRoot
+                    #if DEBUG
+                    // Exercise the compact drawer, not the unfolded phone sidebar, on the pinned iPad.
+                    .frame(width: forceCompactForUITest && ProcessInfo.processInfo.arguments.contains("--ui-test-phone-width") ? 390 : nil)
+                    #endif
             }
         }
         .browserPreviewPresenter(center: environment.browserCenter,
@@ -881,17 +884,20 @@ struct RootView: View {
 
     var body: some View {
         sceneObservedRoot
-        .sheet(isPresented: $showingAssistant) {
-            if assistantEnabled { ProactiveAssistantView(environment: environment) }
+        .onChange(of: assistantEnabled) { _, enabled in
+            if !enabled, router.workbenchSelection == .assistant { router.startNewTask() }
         }
         .onChange(of: assistantTap && assistantEnabled && entryNavigationReady && scenePhase == .active, initial: true) { _, present in
             guard present else { return }
             assistantTap = false
-            showingAssistant = true
+            router.showAssistant()
         }
         .task(id: assistantEnabled && entryNavigationReady && scenePhase == .active) {
             guard assistantEnabled, entryNavigationReady, scenePhase == .active else { return }
-            await environment.proactiveAssistant.refresh()
+            repeat {
+                await environment.proactiveAssistant.refresh()
+                do { try await Task.sleep(for: .seconds(60)) } catch { return }
+            } while !Task.isCancelled
         }
         .task(id: entryNavigationReady && scenePhase == .active) {
             guard entryNavigationReady, scenePhase == .active,
@@ -1149,7 +1155,10 @@ struct RootView: View {
                     entryNotice = FloeL10n.l("app.entry.task_unavailable")
                     break
                 }
-                router.openConversation(id)
+                if record.isPersonalAssistant {
+                    if assistantEnabled { router.showAssistant() }
+                    else { entryNotice = FloeL10n.l("app.entry.task_unavailable") }
+                } else { router.openConversation(id) }
             case .note(let id):
                 guard let store = try await NotesRepository.shared.existingStore() else {
                     entryNotice = FloeL10n.l("shortcuts.note.unavailable")
@@ -1672,14 +1681,9 @@ struct RootView: View {
                         .tag(SidebarSelection.workbench(.overview))
                         .accessibilityIdentifier("sidebar.task_center")
                     if assistantEnabled {
-                        Button {
-                            isPhoneSidebarOpen = false
-                            showingAssistant = true
-                        } label: {
-                            Label(IDELanguageRunText.t("助理", "Assistant"), systemImage: "sparkles")
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("sidebar.proactiveAssistant")
+                        Label(IDELanguageRunText.t("助理", "Assistant"), systemImage: "sparkles")
+                            .tag(SidebarSelection.workbench(.assistant))
+                            .accessibilityIdentifier("sidebar.proactiveAssistant")
                     }
                     FloeWorkbenchSidebarItem(title: "space.title", systemImage: "square.stack.3d.up")
                         .tag(SidebarSelection.more(.notes))
@@ -2067,6 +2071,10 @@ struct RootView: View {
         switch destination {
         case .workbench(let selection):
             switch selection {
+            case .assistant:
+                if assistantEnabled {
+                    ProactiveAssistantView(environment: environment, inWorkbench: true)
+                }
             case .overview:
                 PhoneRootNavigationContainer {
                     HomeOverviewView(center: environment.conversationCenter)
@@ -2123,6 +2131,8 @@ struct RootView: View {
     private func applySidebarSelection(_ selection: SidebarSelection?) {
         guard let selection else { return }
         switch selection {
+        case .workbench(.assistant):
+            if assistantEnabled { router.showAssistant() } else { router.startNewTask() }
         case .workbench(.overview):
             router.showOverview()
         case .workbench(.newTask(let workspaceID)):

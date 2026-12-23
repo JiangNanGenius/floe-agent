@@ -258,7 +258,13 @@ struct SkillsView: View {
                 .padding(.horizontal)
             }
             if let error = center.catalogError {
-                Text(error).foregroundStyle(.secondary).font(.footnote).padding(.horizontal)
+                HStack {
+                    Text(error).foregroundStyle(.secondary).font(.footnote)
+                        .accessibilityIdentifier("skills.builtin.error")
+                    Button("action.retry") {
+                        Task { await center.refreshOfficialCatalog(force: true, applyAutomaticUpdates: false) }
+                    }.disabled(center.isCheckingCatalog)
+                }.padding(.horizontal)
             }
             if let error = center.errorMessage {
                 Text(error).foregroundStyle(.red).font(.footnote).padding(.horizontal)

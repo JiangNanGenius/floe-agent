@@ -18,6 +18,27 @@ struct SkillHubPublicTransportTests {
     private let owner = "JiangNanGenius"
     private let repository = "floe-skill-hub"
 
+    @Test func signedBuiltInsAvoidAnonymousRESTQuota() throws {
+        func route(_ ref: String, _ path: String?, authenticated: Bool = false) -> SkillHubPublicTransport.PublicHubAction? {
+            SkillHubPublicTransport.builtinAction(owner: owner, repository: "floe-agent", ref: ref, path: path,
+                                                  usesConnectorCredential: authenticated)
+        }
+        guard case .atomFeed(let atom) = route("main", nil) else { Issue.record("Missing Atom resolver"); return }
+        #expect(atom.absoluteString == "https://github.com/JiangNanGenius/floe-agent/commits/main.atom")
+        #expect(SkillHubMirrorTransport.candidates(for: atom).first == atom)
+        #expect(route("main", nil, authenticated: true) == nil)
+        for path in ["skill-hub/catalog.json", "skill-hub/catalog.sig", "skill-hub/packages/floe-pdf/1.3.1/floe-pdf.zip"] {
+            guard case .pinnedFile(let file) = route(trustedCommit, path) else { Issue.record("Missing pinned route"); return }
+            #expect(SkillHubMirrorTransport.candidates(for: file).first == file)
+            #expect(file.path.hasSuffix("/" + trustedCommit + "/" + path))
+            if case .rejected = route("main", path) {} else { Issue.record("Mutable file allowed") }
+        }
+        for path in ["private.json", "skill-hub/../file", "skill-hub/packages/floe-pdf/../floe-pdf.zip",
+                     "skill-hub/packages/floe-pdf/1.0.1/floe-video.zip"] {
+            #expect(route(trustedCommit, path) == nil)
+        }
+    }
+
     private func commitURL(_ commit: String, repository: String? = nil) -> String {
         "https://github.com/\(owner)/\(repository ?? self.repository)/commit/\(commit)"
     }

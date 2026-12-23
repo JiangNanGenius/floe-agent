@@ -51,6 +51,7 @@ public struct ConversationRecord: Sendable, Hashable, Identifiable {
     public var titleOrigin: ConversationTitleOrigin
     public var archivedAt: Date?
     public var purpose: ConversationPurpose
+    public internal(set) var isPersonalAssistant = false
     public var visibility: ConversationVisibility
     public var editorOwnership: ConversationEditorOwnership?
     /// Optional durable sidebar pin (schema v55). `nil` for every row written
@@ -90,7 +91,7 @@ public struct ConversationRecord: Sendable, Hashable, Identifiable {
 public extension ConversationRecord {
     var isPinned: Bool { pinnedAt != nil }
     var isVisibleInOrdinaryList: Bool {
-        purpose == .ordinary && visibility == .normal && archivedAt == nil && editorOwnership == nil
+        !isPersonalAssistant && purpose == .ordinary && visibility == .normal && archivedAt == nil && editorOwnership == nil
     }
 }
 
@@ -421,6 +422,23 @@ public actor SQLiteConversationStore: ConversationStore {
         }
     }
 
+    /// Only this local transaction may create the singleton. Neither imported
+    /// messages nor a conversation title can confer assistant privileges.
+    public func personalAssistant(title: String) async throws -> ConversationRecord {
+        try await database.writer { db in
+            if let row = try Row.fetchOne(db, sql: "SELECT * FROM conversations WHERE personal_assistant=1") {
+                return try Self.conversation(from: row)
+            }
+            let now = Date()
+            var record = ConversationRecord(id: UUID(), title: title, createdAt: now, updatedAt: now, titleOrigin: .manual)
+            try Self.writeConversation(record, in: db)
+            try db.execute(sql: "UPDATE conversations SET personal_assistant=1, is_searchable=0 WHERE id=?", arguments: [record.id.uuidString])
+            _ = try SQLiteWorkspaceStore.ensureWorkspace(conversationID: record.id, title: title, db: db)
+            record.isPersonalAssistant = true
+            return record
+        }
+    }
+
     private static func writeConversation(_ conversation: ConversationRecord, in db: Database) throws {
         // Later saves may carry stale presentation state. Preserve title
         // origin, archive and pin state after insertion for their dedicated setters.
@@ -480,7 +498,7 @@ public actor SQLiteConversationStore: ConversationStore {
                                         arguments: [id.uuidString]) else {
             throw FloeError.notFound("conversation")
         }
-        guard row["purpose"] as String? == "ordinary", row["visibility"] as String? == "normal" else {
+        guard row["personal_assistant"] as Int? != 1, row["purpose"] as String? == "ordinary", row["visibility"] as String? == "normal" else {
             throw FloeError.validationFailed("This conversation belongs to another feature")
         }
         if let existing = try editorOwnership(from: row) {
@@ -500,8 +518,8 @@ public actor SQLiteConversationStore: ConversationStore {
             try Row.fetchAll(
                 db,
                 sql: includeArchived
-                    ? "SELECT * FROM conversations WHERE purpose = 'ordinary' AND visibility = 'normal' AND editor_owner_kind IS NULL AND editor_document_id IS NULL AND editor_container_id IS NULL ORDER BY updated_at DESC, id"
-                    : "SELECT * FROM conversations WHERE purpose = 'ordinary' AND visibility = 'normal' AND editor_owner_kind IS NULL AND editor_document_id IS NULL AND editor_container_id IS NULL AND archived_at IS NULL ORDER BY updated_at DESC, id"
+                    ? "SELECT * FROM conversations WHERE personal_assistant=0 AND purpose = 'ordinary' AND visibility = 'normal' AND editor_owner_kind IS NULL AND editor_document_id IS NULL AND editor_container_id IS NULL ORDER BY updated_at DESC, id"
+                    : "SELECT * FROM conversations WHERE personal_assistant=0 AND purpose = 'ordinary' AND visibility = 'normal' AND editor_owner_kind IS NULL AND editor_document_id IS NULL AND editor_container_id IS NULL AND archived_at IS NULL ORDER BY updated_at DESC, id"
             ).map(Self.conversation(from:))
         }
     }
@@ -808,12 +826,13 @@ public actor SQLiteConversationStore: ConversationStore {
             // (plus its ephemeral store rejects `setPinned` entirely).
             guard let row = try Row.fetchOne(
                 db,
-                sql: "SELECT purpose, visibility, editor_owner_kind, editor_document_id, editor_container_id FROM conversations WHERE id = ?",
+                sql: "SELECT personal_assistant, purpose, visibility, editor_owner_kind, editor_document_id, editor_container_id FROM conversations WHERE id = ?",
                 arguments: [id.uuidString]
             ) else {
                 throw FloeError.notFound("conversation \(id.uuidString)")
             }
-            guard row["purpose"] as String? == ConversationPurpose.ordinary.rawValue,
+            guard row["personal_assistant"] as Int? != 1,
+                  row["purpose"] as String? == ConversationPurpose.ordinary.rawValue,
                   row["visibility"] as String? == ConversationVisibility.normal.rawValue,
                   row["editor_owner_kind"] as String? == nil,
                   row["editor_document_id"] as String? == nil,
@@ -1062,7 +1081,7 @@ public actor SQLiteConversationStore: ConversationStore {
             let existing = try Row.fetchOne(db, sql: "SELECT * FROM conversations WHERE id = ?", arguments: [conversationID])
             if let existing {
                 let conversation = try Self.conversation(from: existing)
-                guard conversation.purpose == .ordinary, conversation.visibility == .normal,
+                guard !conversation.isPersonalAssistant, conversation.purpose == .ordinary, conversation.visibility == .normal,
                       conversation.editorOwnership == nil else {
                     throw DeviceConversationHistoryError.conversationUnavailable
                 }
@@ -1716,7 +1735,7 @@ public actor SQLiteConversationStore: ConversationStore {
         guard let id = UUID(uuidString: row["id"]) else {
             throw FloeError.storageCorrupted("Invalid conversation identifier")
         }
-        return ConversationRecord(
+        var result = ConversationRecord(
             id: id,
             title: row["title"],
             createdAt: try PersistenceCodec.decodeDate(row["created_at"]),
@@ -1729,6 +1748,8 @@ public actor SQLiteConversationStore: ConversationStore {
             pinnedAt: (row["pinned_at"] as String?).flatMap { try? PersistenceCodec.decodeDate($0) },
             editorOwnership: try editorOwnership(from: row)
         )
+        result.isPersonalAssistant = row["personal_assistant"] as Int? == 1
+        return result
     }
 
     private static func messageID(from row: Row) throws -> UUID {

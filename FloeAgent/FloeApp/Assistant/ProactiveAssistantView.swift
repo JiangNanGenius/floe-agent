@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 #if canImport(UIKit)
 import SwiftUI
+import UniformTypeIdentifiers
+import CoreTransferable
 import FloeAssistantKit
 import FloeModels
 import FloePersistence
@@ -89,6 +91,128 @@ private struct AssistantUsageRow: View {
 }
 
 struct ProactiveAssistantView: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var assistant: ProactiveAssistantCenter
+    @AppStorage("floe.proactiveAssistant.enabled") private var enabled = false
+    @Environment(\.phoneSidebarAction) private var openSidebar
+    @State private var showingActivity = false
+    @State private var failed = false
+    @State private var retry = 0
+    private let environment: AppEnvironment
+    private let inWorkbench: Bool
+
+    init(environment: AppEnvironment, inWorkbench: Bool = false) {
+        self.environment = environment
+        self.assistant = environment.proactiveAssistant
+        self.inWorkbench = inWorkbench
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if enabled, let id = assistant.threadID {
+                    ThreadDetailView(conversationID: id, center: environment.conversationCenter,
+                                     embedded: true, ownsNavigationTitle: false, personalAssistant: true)
+                        .id(id)
+                } else if failed {
+                    ContentUnavailableView {
+                        Label(copyForAssistant("暂时无法打开对话", "Conversation unavailable"), systemImage: "bubble.left")
+                    } actions: {
+                        Button(copyForAssistant("重试", "Try again")) { retry += 1 }
+                    }
+                } else { ProgressView() }
+            }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if inWorkbench, openSidebar != nil {
+                    ToolbarItem(placement: .topBarLeading) { PhoneSidebarButton() }
+                } else if !inWorkbench {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("action.done") { dismiss() }.accessibilityIdentifier("assistant.close")
+                    }
+                }
+                ToolbarItem(placement: .principal) {
+                    Button { showingActivity = true } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "sparkles").foregroundStyle(.white)
+                                .frame(width: 32, height: 32).background(.blue.gradient, in: Circle())
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(copyForAssistant("Floe 助理", "Floe Assistant")).font(.headline)
+                                let count = assistant.rules.filter(\.enabled).count
+                                if !assistant.running.isEmpty || assistant.childActivities.contains(where: { $0.running }) {
+                                    Text(copyForAssistant("正在处理…", "Working…")).font(.caption)
+                                } else if count > 0 {
+                                    Text(copyForAssistant("正在跟进 \(count) 件事", "Following \(count)")).font(.caption)
+                                }
+                            }.lineLimit(1)
+                        }
+                    }.buttonStyle(.plain).accessibilityIdentifier("assistant.activityButton")
+                }
+            }
+            .sheet(isPresented: $showingActivity) { AssistantActivityView(environment: environment) }
+        }
+        .task(id: retry) {
+            failed = false
+            do {
+                _ = try await assistant.openChat()
+                await assistant.refresh()
+            } catch { if !Task.isCancelled { failed = true } }
+        }
+        .onChange(of: enabled) { _, value in if !value && !inWorkbench { dismiss() } }
+    }
+}
+
+/// A delivery button can only originate from a local job receipt. Never
+/// interpret model prose, Markdown links or external file names as authority.
+struct AssistantDeliveryLink: View {
+    @ObservedObject var assistant: ProactiveAssistantCenter
+    let messageID: UUID
+    @State private var preview: String?
+    @State private var failed = false
+
+    var body: some View {
+        if let job = assistant.delivery(for: messageID) {
+            Button {
+                Task {
+                    do { preview = try await assistant.deliveryText(job) }
+                    catch { failed = true }
+                }
+            } label: {
+                Label(copyForAssistant("查看文件", "View file"), systemImage: "doc.text")
+            }
+            .buttonStyle(.bordered)
+            .sheet(isPresented: Binding(get: { preview != nil }, set: { if !$0 { preview = nil } })) {
+                NavigationStack {
+                    ScrollView { Text(verbatim: preview ?? "").textSelection(.enabled).padding() }
+                        .navigationTitle(job.filename)
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) { Button("action.done") { preview = nil } }
+                            ToolbarItem(placement: .primaryAction) {
+                                if let preview {
+                                    ShareLink(item: AssistantDocument(data: Data(preview.utf8), name: job.filename),
+                                              preview: SharePreview(job.filename))
+                                }
+                            }
+                        }
+                }
+            }
+            .alert(copyForAssistant("文件已更改或无法读取，请重新检查。", "The file changed or is unavailable. Check again."), isPresented: $failed) {
+                Button("OK") {}
+            }
+        }
+    }
+
+    private struct AssistantDocument: Transferable {
+        let data: Data
+        let name: String
+        static var transferRepresentation: some TransferRepresentation {
+            DataRepresentation(exportedContentType: .plainText) { $0.data }.suggestedFileName { $0.name }
+        }
+    }
+}
+
+private struct AssistantActivityView: View {
     @EnvironmentObject private var router: AppRouter
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var assistant: ProactiveAssistantCenter
@@ -105,8 +229,6 @@ struct ProactiveAssistantView: View {
         let prompt: String
     }
     @State private var schedule: TaskScheduleRecord?
-    @State private var selection: UUID?
-    @State private var category = 0
     @State private var removing: AssistantRule?
     @State private var pendingDecision: AssistantSuggestion?
     @State private var decisionModel: String?
@@ -146,19 +268,18 @@ struct ProactiveAssistantView: View {
                         }
                     }
                 }
-                Picker(copyForAssistant("视图", "View"), selection: $category) {
-                    Text(copyForAssistant("今日", "Today")).tag(0)
-                    Text(copyForAssistant("跟进", "Following")).tag(1)
-                    Text(copyForAssistant("活动", "Activity")).tag(2)
-                }.pickerStyle(.segmented).listRowBackground(Color.clear).listRowInsets(EdgeInsets())
-                switch category {
-                case 0: today
-                case 1: following
-                default: activity(assistant.jobs)
+                today
+                following
+                activity(assistant.jobs)
+                Section(copyForAssistant("授权与用量", "Access and usage")) {
+                    AssistantUsageRow(assistant: assistant)
+                    NavigationLink(copyForAssistant("资料与记忆", "Sources and memory")) {
+                        MemoryView(center: workspace.environment.memoryCenter)
+                    }
                 }
             }
-            .navigationTitle(copyForAssistant("助理", "Assistant"))
-            .accessibilityIdentifier("assistant.dashboard")
+            .navigationTitle(copyForAssistant("助理活动", "Assistant activity"))
+            .accessibilityIdentifier("assistant.activity")
             .refreshable { await assistant.refresh() }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("action.done") { dismiss() } }
@@ -291,41 +412,6 @@ struct ProactiveAssistantView: View {
                 }
             }
         }
-        if assistant.rules.isEmpty {
-            ContentUnavailableView {
-                Label(copyForAssistant("从一份项目资料开始", "Start with a project file"), systemImage: "checklist")
-            } description: {
-                Text(copyForAssistant("选择会议纪要或待办清单，新增待办时助理会提醒你。",
-                                      "Choose meeting notes or a checklist to see new tasks here."))
-            } actions: { addSource }
-        } else {
-            activity(assistant.jobs.filter { Calendar.current.isDateInToday($0.createdAt) || ($0.state != .complete && $0.state != .stopped) })
-        }
-        if !projects.isEmpty {
-            Section(copyForAssistant("继续对话", "Continue working")) {
-                Picker(copyForAssistant("项目", "Project"), selection: $selection) {
-                    Text(copyForAssistant("选择项目", "Select project")).tag(nil as UUID?)
-                    ForEach(projects) { Text($0.name).tag(Optional($0.id)) }
-                }
-                if let selection, projects.contains(where: { $0.id == selection }) {
-                    Button(copyForAssistant("新建项目任务", "New project task")) {
-                        router.startNewTask(workspaceID: selection)
-                        router.presentedSettings = false
-                        dismiss()
-                    }
-                    ForEach(conversations.conversations.filter {
-                        $0.archivedAt == nil && $0.purpose == .ordinary &&
-                        workspace.projectWorkspaceID(for: $0.id) == selection
-                    }.prefix(8)) { conversation in
-                        Button(conversation.title.isEmpty ? copyForAssistant("未命名", "Untitled") : conversation.title) {
-                            router.openConversation(conversation.id)
-                            router.presentedSettings = false
-                            dismiss()
-                        }
-                    }
-                }
-            }
-        }
     }
 
     private var addSource: some View {
@@ -382,7 +468,6 @@ struct ProactiveAssistantView: View {
                                     Button(draftName(kind)) {
                                         perform {
                                             try await assistant.prepare(rule, kind: kind)
-                                            category = 2
                                         }
                                     }
                                 }
@@ -398,10 +483,9 @@ struct ProactiveAssistantView: View {
                     }
                 }
             }
-            addSource
         } footer: {
-            Text(copyForAssistant("只在选定的文件中发现新增的 Markdown 待办。暂停后恢复会跳过期间的变化。",
-                                  "New Markdown checklist items are detected in selected files. Resuming skips changes made while paused."))
+            Text(copyForAssistant("跟进选定文件中的变化和新增待办。恢复时会跳过暂停期间的变化。",
+                                  "Watch selected files for changes and new tasks. Resuming skips changes made while paused."))
         }
     }
 
@@ -422,7 +506,17 @@ struct ProactiveAssistantView: View {
 
     private func activity(_ records: [AssistantWork]) -> some View {
         Section(copyForAssistant("任务与成果", "Tasks and files")) {
-            if records.isEmpty { Text(copyForAssistant("暂无新活动", "No new activity")).foregroundStyle(.secondary) }
+            if records.isEmpty && assistant.childActivities.isEmpty {
+                Text(copyForAssistant("暂无新活动", "No new activity")).foregroundStyle(.secondary)
+            }
+            ForEach(assistant.childActivities) { child in
+                Button { openTask(child.conversationID) } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label(child.title, systemImage: "bubble.left.and.bubble.right").lineLimit(2)
+                        Text(child.state).foregroundStyle(.secondary).font(.caption)
+                    }
+                }
+            }
             ForEach(records.prefix(80)) { job in
                 VStack(alignment: .leading, spacing: 6) {
                     Text(draftName(job.kind) + " · " + name(job.workspaceID))
@@ -464,7 +558,7 @@ struct ProactiveAssistantView: View {
                                         do {
                                             if let copy = try await assistant.recalculate(job) {
                                                 open(.init(workspaceID: copy.workspaceID, sourceID: copy.filename))
-                                            } else { category = 2 }
+                                            }
                                         } catch AssistantError.invalidDraft {
                                             assistant.problem = copyForAssistant("请检查项目、数量、单价、小计和合计行，补全待定金额。", "Check item, quantity, unit price, subtotal and total rows. Fill in any missing prices.")
                                         }

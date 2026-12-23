@@ -20,6 +20,18 @@ public enum SkillHubMirrorTransport {
     private static let atom = "https://github.com/JiangNanGenius/floe-skill-hub/commits/main.atom"
     private static let rawPrefix = "/JiangNanGenius/floe-skill-hub/"
 
+    private static let builtinAtom = "https://github.com/JiangNanGenius/floe-agent/commits/main.atom"
+    private static let builtinPrefix = "/JiangNanGenius/floe-agent/"
+
+    public static func isBuiltinFile(_ path: String) -> Bool {
+        if path == OfficialSkillHub.catalogPath || path == "skill-hub/catalog.sig" { return true }
+        let parts = path.components(separatedBy: "/")
+        guard parts.count == 5, parts[0] == "skill-hub", parts[1] == "packages",
+              OfficialSkillHub.skillIDs.contains(parts[2]), parts[4] == parts[2] + ".zip" else { return false }
+        let version = parts[3].components(separatedBy: ".")
+        return version.count == 3 && version.allSatisfy { !$0.isEmpty && $0.utf8.allSatisfy { (48...57).contains($0) } }
+    }
+
     /// The mutable Atom resolver has only the mirror actually supporting it.
     /// File routes always preserve the exact immutable commit and path.
     public static func candidates(for canonical: URL, roles: GitHubTransportMirrorRoles = .bundled) -> [URL] {
@@ -28,16 +40,19 @@ public enum SkillHubMirrorTransport {
               parts.user == nil, parts.password == nil,
               parts.query == nil, parts.fragment == nil else { return [] }
         let mirrors: [String]
-        if canonical.absoluteString == atom {
+        if canonical.absoluteString == atom || canonical.absoluteString == builtinAtom {
             mirrors = roles.atom.map(\.prefix)
         } else {
+            let builtin = parts.percentEncodedPath.hasPrefix(builtinPrefix)
+            let prefix = builtin ? builtinPrefix : rawPrefix
             guard parts.host == "raw.githubusercontent.com",
-                  parts.percentEncodedPath.hasPrefix(rawPrefix) else { return [] }
-            let tail = parts.percentEncodedPath.dropFirst(rawPrefix.count)
+                  parts.percentEncodedPath.hasPrefix(prefix) else { return [] }
+            let tail = parts.percentEncodedPath.dropFirst(prefix.count)
                 .split(separator: "/", omittingEmptySubsequences: false)
             guard tail.count >= 2, tail[0].utf8.count == 40,
                   tail[0].utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
             else { return [] }
+            if builtin && !isBuiltinFile(tail.dropFirst().joined(separator: "/")) { return [] }
             let plain = CharacterSet(charactersIn:
                 "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.~")
             let allowed = plain.union(CharacterSet(charactersIn: "+"))

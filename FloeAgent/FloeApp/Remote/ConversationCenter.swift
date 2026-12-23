@@ -1767,7 +1767,7 @@ final class ConversationCenter: ObservableObject {
         guard var fresh = try? await environment.conversationStore.conversation(id: conversationID) else { return }
         // A first touch can precede a full reload. Consult the native binding,
         // never the old list cache, before publishing a legacy ordinary row.
-        if fresh.purpose == .ordinary, fresh.visibility == .normal, fresh.editorOwnership == nil {
+        if !fresh.isPersonalAssistant, fresh.purpose == .ordinary, fresh.visibility == .normal, fresh.editorOwnership == nil {
             do {
                 if let owner = try await nativeEditorOwnership(conversationID) {
                     fresh = try await claimNativeEditorOwnership(conversationID, owner: owner)
@@ -4443,6 +4443,13 @@ final class ConversationCenter: ObservableObject {
         let toolboxCeiling = allowedToolNames ?? Set(availableDescriptors.map(\.name))
         allowedToolNames = toolboxCeiling.subtracting(ToolboxCenter.toolNames)
             .union(toolboxCeiling.intersection(nativeToolboxNames))
+        let personalThread = conversationRecord?.isPersonalAssistant == true
+        if personalThread && !UserDefaults.standard.bool(forKey: ProactiveAssistantCenter.enabledKey) {
+            throw CancellationError()
+        }
+        if !personalThread || isTemporary || executionMode != .agent || runSurface != .ordinary {
+            allowedToolNames?.remove(AssistantChatTool.name)
+        }
         // Canvas Drawing Assistant binding: when this conversation is the
         // bound assistant for a staged canvas draft, the run receives the
         // exact authorized staged identity so cad.document resolves the SAME
@@ -4860,6 +4867,7 @@ final class ConversationCenter: ObservableObject {
                 skillInstructions: [
                     skills.instructions,
                     authoringInstructions,
+                    personalThread && executionMode == .agent ? AssistantChatTool.instructions : nil,
                     studioContext,
                     experienceGuidance,
                     latexContext,

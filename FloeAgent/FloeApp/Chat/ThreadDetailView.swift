@@ -283,6 +283,7 @@ struct ThreadDetailView: View {
     private let onSaveToNotes: ((String) -> Void)?
     private let embedded: Bool
     private let documentAssistant: Bool
+    private let personalAssistant: Bool
     private let ownsNavigationTitle: Bool
     private let onInputConsumed: (UUID) -> Void
 
@@ -299,11 +300,12 @@ struct ThreadDetailView: View {
         return plan
     }
 
-    init(conversationID: UUID, center: ConversationCenter, composerInput: ThreadComposerInput? = nil, embedded: Bool = false, documentAssistant: Bool = false, ownsNavigationTitle: Bool = true, onSaveToNotes: ((String) -> Void)? = nil, onInputConsumed: @escaping (UUID) -> Void = { _ in }) {
+    init(conversationID: UUID, center: ConversationCenter, composerInput: ThreadComposerInput? = nil, embedded: Bool = false, documentAssistant: Bool = false, ownsNavigationTitle: Bool = true, personalAssistant: Bool = false, onSaveToNotes: ((String) -> Void)? = nil, onInputConsumed: @escaping (UUID) -> Void = { _ in }) {
         self.composerInput = composerInput
         self.embedded = embedded
         self.documentAssistant = documentAssistant
         self.ownsNavigationTitle = ownsNavigationTitle
+        self.personalAssistant = personalAssistant
         self.onSaveToNotes = onSaveToNotes
         self.onInputConsumed = onInputConsumed
         _viewModel = StateObject(wrappedValue: ThreadDetailViewModel(conversationID: conversationID, center: center))
@@ -1081,6 +1083,11 @@ struct ThreadDetailView: View {
             }
             #if canImport(AlarmKit)
             .environment(\.inlineTimerProjection, timerProjection)
+            #endif
+            #if canImport(UIKit)
+            if personalAssistant, let persisted, persisted.runID == nil {
+                AssistantDeliveryLink(assistant: environment.proactiveAssistant, messageID: persisted.id)
+            }
             #endif
             if searchRanges.isEmpty, let owningRunID, let answerID = UUID(uuidString: idSuffix),
                let run = viewModel.runs.first(where: { $0.id == owningRunID }) {
@@ -1945,6 +1952,7 @@ struct ThreadDetailView: View {
             isDraftConsumedBySend: viewModel.isConsumingDraft,
             embedded: embedded,
             documentAssistant: documentAssistant,
+            personalAssistant: personalAssistant,
             temporary: viewModel.isTemporary,
             draftPersistenceEnabled: viewModel.shouldPersistDraftEdits,
             onDraftEdited: { viewModel.noteDraftEditedByUser() }
