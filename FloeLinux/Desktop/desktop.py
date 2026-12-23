@@ -164,6 +164,10 @@ def titlebar(window, row, main=False):
 
 class Window:
     def __init__(self, app, args):
+        from library_panel import Library
+
+        self.library = Library(self, sys.modules[__name__])
+        self.center_scope = None
         self.root = args.state_root
         self.pool = ThreadPoolExecutor(max_workers=2)
         self.win = gtk.ApplicationWindow(
@@ -175,8 +179,22 @@ class Window:
         settings = gio.SimpleAction.new("settings", None)
         settings.connect("activate", lambda *_: self.settings())
         self.win.add_action(settings)
+        for name, key, invoke in (
+            ("new", "n", lambda: self.select(None)),
+            ("find", "f", lambda: self.library.search(True)),
+            ("search", "<Shift>f", self.library.search),
+            ("sidebar", "b", self.toggle),
+            ("files", "<Alt>0", lambda: self.library.space(self.project)),
+            ("stop", "period", self.stop),
+            ("quit", "q", self.win.close),
+        ):
+            action = gio.SimpleAction.new(name, None)
+            action.connect("activate", lambda *_, fn=invoke: fn())
+            self.win.add_action(action)
+            app.set_accels_for_action("win." + name, ["<Primary>" + key])
         self.win.connect("close-request", self.close)
         self.closed = False
+        self.saved_selection = None
         self.project = self.task = self.state = self.snapshot = self.busy = None
         self.loading = False
         self.generation = 0
@@ -204,11 +222,12 @@ class Window:
         self.rail_head = head
         head.set_css_classes(["rail-head"])
         head.append(label("Floe Agent", "title", hexpand=True, margin_start=10))
-        head.append(button(tr("Search", "搜索"), self.search_toggle, "system-search", only=True))
+        head.append(button(tr("Search", "搜索"), self.library.search, "system-search", only=True))
         head.append(button(tr("Hide sidebar", "收起侧栏"), self.toggle, "sidebar-show", only=True))
         frame.append(head)
         self.search = gtk.SearchEntry(visible=False)
         self.search.connect("search-changed", lambda *_: self.sidebar())
+        self.search.connect("stop-search", lambda *_: (self.search.set_text(""), self.search.hide()))
         self.rail.append(self.search)
         self.new = button(tr("New task", "新建任务"), lambda: self.select(None), "document-new")
         self.rail.append(self.new)
@@ -216,8 +235,7 @@ class Window:
         self.center_name = tr("Task center", "任务中心")
         self.center_button = button(self.center_name, self.show_center, "view-list")
         self.rail.append(self.center_button)
-        self.rail.append(label(tr("Space", "空间"), "section"))
-        self.rail.append(button(tr("Toolbox", "工具箱"), self.toolbox, "applications-utilities"))
+        self.rail.append(button(tr("Space", "空间"), lambda: self.library.space(self.project), "view-grid"))
         self.nav = box(True)
         self.rail.append(scroll(self.nav))
         gear = button(tr("Settings", "设置"), self.settings, "gear", only=True)
@@ -234,6 +252,12 @@ class Window:
         bar.append(self.show_panel)
         self.title = label("", "title", hexpand=True, margin_start=6)
         bar.append(self.title)
+        self.more = button(tr("Conversation actions", "会话操作"), self.current_menu, "view-more", only=True)
+        bar.append(self.more)
+        self.find_tasks = button(tr("Find tasks", "查找任务"), self.library.search, "system-search", only=True)
+        bar.append(self.find_tasks)
+        self.all_tasks = button(self.center_name, self.show_center, "go-previous", only=True)
+        bar.append(self.all_tasks)
         bar.append(button(tr("Projects", "工作区"), self.show_projects, "folder", only=True))
         bar.set_hexpand(True)
         frame.append(bar)
@@ -241,7 +265,15 @@ class Window:
         self.body = box(True, vexpand=True, margin_bottom=14)
         main.append(self.body)
 
+        compact = None
+
         def resize(*_):
+            nonlocal compact
+            narrow = self.win.get_width() < 780
+            if compact != narrow and self.win.get_width() > 0:
+                if narrow and self.rail.get_visible():
+                    self.toggle()
+                compact = narrow
             pad = max(16, (main.get_width() - 800) // 2)
             if self.body.get_margin_start() != pad:
                 self.body.set_margin_start(pad)
@@ -426,6 +458,8 @@ class Window:
             cursor=self.buf.get_iter_at_mark(self.buf.get_insert()).get_offset(),
             anchor=self.buf.get_iter_at_mark(self.buf.get_selection_bound()).get_offset(),
         )
+        if self.saved_selection and self.saved_selection[0] == self.edit["operationID"]:
+            updated["cursor"], updated["anchor"] = self.saved_selection[1:]
         if updated == self.edit:
             return True
         try:
@@ -478,6 +512,9 @@ class Window:
                 state, detail = value
                 if self.state == state and self.snapshot == detail and self.edit is not None:
                     return
+                for item in state["tasks"]:
+                    # Older daemons do not publish native thread actions.
+                    item.setdefault("pinned", False)
                 self.state, self.snapshot = state, detail
                 if (
                     detail
@@ -544,6 +581,12 @@ class Window:
         self.enable()
 
     def toggle(self):
+        if self.rail.get_visible():
+            self.show_panel.set_visible(True)
+            self.show_panel.grab_focus()
+        else:
+            self.rail_head.set_visible(True)
+            self.rail_head.get_last_child().grab_focus()
         self.rail.set_visible(not self.rail.get_visible())
         self.rail_head.set_visible(self.rail.get_visible())
         self.show_panel.set_visible(not self.rail.get_visible())
@@ -555,13 +598,29 @@ class Window:
         self.search.set_visible(True)
         self.search.grab_focus()
 
-    def search_toggle(self):
-        on = not self.search.get_visible()
-        self.search.set_visible(on)
-        if on:
-            self.search.grab_focus()
-        else:
-            self.search.set_text("")
+    def current_menu(self):
+        if self.snapshot and self.state:
+            task = next((t for t in self.state["tasks"] if t["thread"] == self.snapshot["thread"]), None)
+            if task:
+                self.library.menu(task=task)
+
+    def thread_row(self, t, indent=0):
+        row = box(margin_start=indent)
+        active = t["id"] == self.task or self.snapshot and self.snapshot.get("thread") == t["thread"]
+        item = button(
+            " ".join(t["title"].split()), lambda: self.select(t["projectID"], t["id"]),
+            "view-pin" if t["pinned"] else None, "selected" if active else None,
+        )
+        item.set_hexpand(True)
+        row.append(item)
+        if "metadata" in t:
+            row.append(self.actions_button(task=t))
+        return row
+
+    def actions_button(self, **target):
+        item = button(tr("More", "更多"), lambda: self.library.menu(**target), "view-more", only=True)
+        item.add_css_class("small-action")
+        return item
 
     def project_name(self, p):
         same = [i for i in self.state["projects"] if i["name"] == p["name"] and i["id"] != p["id"]]
@@ -602,11 +661,15 @@ class Window:
         q = self.search.get_text().casefold()
         if not self.state:
             return
-        self.nav.append(label(tr("Projects", "工作区"), "section"))
+        header = box()
+        header.append(label(tr("Projects", "工作区"), "section", hexpand=True))
+        header.append(button(tr("Add project", "添加项目"), self.add_project, "folder-new", only=True))
+        self.nav.append(header)
+        recent = sorted((t for t in self.state["tasks"] if not t.get("archived")), key=lambda t: not t.get("pinned"))
         for p in self.state["projects"]:
             pid = p["id"]
             title = self.project_name(p)
-            tasks = [r for r in self.state["tasks"] if r["projectID"] == pid and q in r["title"].casefold()]
+            tasks = [r for r in recent if r["projectID"] == pid and q in r["title"].casefold()]
             if q and q not in title.casefold() and not tasks:
                 continue
             row = box()
@@ -630,22 +693,21 @@ class Window:
             item.set_tooltip_text(p["folder"])
             row.append(item)
             row.append(button(tr("New task", "新建任务"), lambda k=pid: self.select(k), "list-add", only=True))
+            row.append(self.actions_button(project=p))
             self.nav.append(row)
             if show:
                 for t in tasks:
-                    b = button(
-                        " ".join(t["title"].split()),
-                        lambda r=t: self.select(r["projectID"], r["id"]),
-                        style="selected"
-                        if t["id"] == self.task or self.snapshot and self.snapshot.get("thread") == t["thread"]
-                        else None,
-                    )
-                    b.set_margin_start(22)
-                    self.nav.append(b)
+                    self.nav.append(self.thread_row(t, 16))
+        recent = [t for t in recent if t["projectID"] not in self.expanded]
+        if not q and recent:
+            self.nav.append(label(tr("Recent conversations", "最近会话"), "section"))
+            for t in recent[:10]:
+                self.nav.append(self.thread_row(t))
 
-    def show_center(self):
+    def show_center(self, scope=None):
         if self.busy or not self.flush():
             return
+        self.center_scope = scope
         self.search.set_text("")
         self.center = True
         self.generation += 1
@@ -666,6 +728,7 @@ class Window:
             "running": tr("Running", "执行中"),
             "done": tr("Recently completed", "最近完成"),
             "cancelled": tr("Cancelled", "已取消"),
+            "archived": tr("Archived", "已归档"),
         }
         labels = dict(
             approval=tr("Review change", "审批变更"),
@@ -682,12 +745,16 @@ class Window:
         q = self.search.get_text().casefold()
         projects = {p["id"]: p for p in self.state["projects"]}
         for t in self.state["tasks"]:
+            if self.center_scope and t["projectID"] != self.center_scope:
+                continue
             name = self.project_name(projects[t["projectID"]])
             if q and q not in (name + " " + t["title"]).casefold():
                 continue
             status = t.get("pending") or ("stopping" if t.get("stopping") else t["status"])
             group = (
-                "pending"
+                "archived"
+                if t.get("archived")
+                else "pending"
                 if t.get("pending")
                 else "review"
                 if t["needsReview"]
@@ -717,7 +784,12 @@ class Window:
                 line.append(gtk.Image.new_from_icon_name("go-next-symbolic"))
                 entry.set_child(line)
                 entry.update_property([gtk.AccessibleProperty.LABEL], [title + " · " + project + " · " + status])
-                card.append(entry)
+                actions = box()
+                entry.set_hexpand(True)
+                actions.append(entry)
+                if "metadata" in task:
+                    actions.append(self.actions_button(task=task))
+                card.append(actions)
         if not any(grouped.values()) and not self.state.get("notice"):
             self.overview.append(
                 label(
@@ -781,8 +853,13 @@ class Window:
                     return False
 
                 glib.timeout_add(80, latest)
+        scope = next((p for p in (self.state or {}).get("projects", []) if p["id"] == self.center_scope), None)
+        self.find_tasks.set_visible(self.center)
+        self.all_tasks.set_visible(bool(self.center and self.center_scope))
+        self.more.set_visible(bool(t and "metadata" in t and self.state and any(v["thread"] == t["thread"] for v in self.state["tasks"])))
         self.title.set_text(
-            self.center_name if self.center else " ".join(t["title"].split()) if t else tr("New task", "新建任务")
+            (self.center_name + (" · " + self.project_name(scope) if scope else ""))
+            if self.center else " ".join(t["title"].split()) if t else tr("New task", "新建任务")
         )
         self.prompt.set_text(t["prompt"] if t else "")
         self.answer.set_text(t["answer"] if t else "")
@@ -822,6 +899,8 @@ class Window:
                         "primary",
                     )
                 )
+            if t.get("follow") or t["canStop"]:
+                self.actions.append(button(tr("Reuse message", "复用消息"), self.reuse, "edit-paste", only=True))
             if t["answer"]:
                 self.actions.append(
                     button(tr("Copy", "复制"), lambda: self.win.get_clipboard().set(t["answer"]), "edit-copy")
@@ -1158,6 +1237,21 @@ class Window:
             default_height=height,
             destroy_with_parent=True,
         )
+        if parent is None and self.edit and self.buf.get_has_selection():
+            # A secondary GTK entry can claim X11 PRIMARY and collapse the editor's selection.
+            mark = self.saved_selection = (
+                self.edit["operationID"],
+                self.buf.get_iter_at_mark(self.buf.get_insert()).get_offset(),
+                self.buf.get_iter_at_mark(self.buf.get_selection_bound()).get_offset(),
+            )
+
+            def restore(*_):
+                if self.saved_selection is mark:
+                    self.saved_selection = None
+                    if not self.closed and self.edit and self.edit["operationID"] == mark[0]:
+                        self.buf.select_range(self.buf.get_iter_at_offset(mark[1]), self.buf.get_iter_at_offset(mark[2]))
+
+            dialog.connect("unrealize", restore)
         dialog.add_css_class("floe")
         content = panel if panel is not None else margins(box(True, 14), 22)
         dialog.set_child(content if panel is not None else scroll(content))
@@ -1323,10 +1417,16 @@ class Window:
 
         self.async_call(lambda: self.call(action="provider", mode="read"), show)
 
-    def toolbox(self):
-        from toolbox_panel import Toolbox
-
-        Toolbox(self, sys.modules[__name__])
+    def reuse(self):
+        if self.busy or not self.snapshot or not self.edit or not self.input.get_editable():
+            return
+        combined = (self.contents() + "\n" if self.contents() else "") + self.snapshot["prompt"]
+        if len(combined.encode()) > 16384:
+            self.banner.set_text(tr("Draft too long", "草稿过长"))
+            return
+        self.buf.set_text(combined)
+        self.buf.place_cursor(self.buf.get_end_iter())
+        self.input.grab_focus()
 
     def settings(self, initial=0):
         categories = [tr("General", "通用"), tr("Model providers", "模型供应商"), tr("Devices", "设备")]
@@ -1552,54 +1652,58 @@ class Window:
 
         error = label(wrap=True)
 
-        def choose():
-            popup, body = self.modal(tr("Add project", "添加项目"), dialog)
-            chooser = gtk.FileChooserWidget(action=gtk.FileChooserAction.SELECT_FOLDER)
-            chooser.set_create_folders(False)
-            body.append(chooser)
-            body.append(
-                label(
-                    tr(
-                        "Allow text tasks in the desktop and paired browsers.",
-                        "允许桌面和已配对浏览器在此项目执行文字任务。",
-                    ),
-                    wrap=True,
-                )
-            )
-
-            def grant_selected():
-                selected = chooser.get_file()
-                if not selected or not selected.get_path():
-                    return
-                path = selected.get_path()
-                allow.set_sensitive(False)
-
-                def grant():
-                    store = Store(self.root)
-                    with store.tx() as db:
-                        return store.grant(db, LOCAL, uid(), Path(path).name, path, False, False, workbench=True)
-
-                def granted(g):
-                    popup.close()
-                    if g:
-                        dialog.close()
-                        self.select(g)
-                    else:
-                        error.set_text(
-                            tr(
-                                "Folder unavailable. Check ownership and the service.",
-                                "文件夹不可用，请检查所有权和服务。",
-                            )
-                        )
-
-                self.async_call(grant, granted)
-
-            allow = button(tr("Allow", "授权"), grant_selected, style="primary")
-            allow.set_halign(gtk.Align.END)
-            body.append(allow)
-
-        projects.append(button(tr("Add project", "添加项目"), choose, "folder-new"))
+        projects.append(button(tr("Add project", "添加项目"), lambda: self.add_project(dialog, error), "folder-new"))
         projects.append(error)
+
+    def add_project(self, dialog=None, error=None):
+        if self.busy or not self.flush():
+            return
+        error = error if error is not None else self.banner
+        popup, body = self.modal(tr("Add project", "添加项目"), dialog)
+        chooser = gtk.FileChooserWidget(action=gtk.FileChooserAction.SELECT_FOLDER)
+        chooser.set_create_folders(False)
+        body.append(chooser)
+        body.append(
+            label(
+                tr(
+                    "Allow text tasks in the desktop and paired browsers.",
+                    "允许桌面和已配对浏览器在此项目执行文字任务。",
+                ),
+                wrap=True,
+            )
+        )
+
+        def grant_selected():
+            selected = chooser.get_file()
+            if not selected or not selected.get_path():
+                return
+            path = selected.get_path()
+            allow.set_sensitive(False)
+
+            def grant():
+                store = Store(self.root)
+                with store.tx() as db:
+                    return store.grant(db, LOCAL, uid(), Path(path).name, path, False, False, workbench=True)
+
+            def granted(g):
+                popup.close()
+                if g:
+                    if dialog:
+                        dialog.close()
+                    self.select(g)
+                else:
+                    error.set_text(
+                        tr(
+                            "Folder unavailable. Check ownership and the service.",
+                            "文件夹不可用，请检查所有权和服务。",
+                        )
+                    )
+
+            self.async_call(grant, granted)
+
+        allow = button(tr("Allow", "授权"), grant_selected, style="primary")
+        allow.set_halign(gtk.Align.END)
+        body.append(allow)
 
     def review(self):
         target = self.project, self.task, self.generation

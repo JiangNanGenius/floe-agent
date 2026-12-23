@@ -264,3 +264,13 @@ device inspect --task "$NEW_TASK" --run "$NEW_RUN"
 `python3 -IB Scripts/test-continuation.py "$BUNDLE"` 使用两个真实进程和合成模型，覆盖中断、并发确认、版本检查、禁止写入和新旧任务隔离。
 
 `python3 -IB Scripts/test-device.py -v` 跑公共向量与权限测试。指定 FLOE_TEST_ENGINE 为共享核心绝对路径可运行模型工具循环，指定 FLOE_TEST_SHELL=1 可测试隔离 Shell。用 `python3 -IB Scripts/test-flow.py "$BUNDLE"` 验证两个进程和合成提供方，在 Linux 上用 `python3 -IB Scripts/test-resident.py "$BUNDLE"` 验证并发审批、修改和恢复、慢连接、撤权、强杀及原机重启。用 `python3 -IB Scripts/test-link.py "$BUNDLE" --rounds 20` 验证四进程回环断线切换。主机和对端均绑定回环。公网链路和移动设备需另行验证。
+
+### 本机工作区和会话 · Local projects and history
+
+在「空间」的「文件」中选择允许文件访问的工作台项目，进入目录并预览 UTF-8 文本（最多 128 KiB）。目录扫描最多 1024 项，显示至多 128 项。新任务只能附上当前项目的合规文本，发送时会复核版本。切换浏览目录不会授权、切换任务或发送。工具箱在同一窗口的另一页。侧栏添加项目仍须主动授权，默认仅文字任务。
+
+项目菜单可改显示名、浏览文件、查看项目任务。会话菜单可改名、置顶、归档或恢复。永久删除需确认，移除本机工作台整个会话和草稿，已配对网页也无法再读取；保留项目文件与防重回执。正在执行或有未决事项时不可删除。归档仅影响桌面整理，不是撤权。Ctrl+N 新建，Ctrl+F 查当前会话，Ctrl+Shift+F 查任务和正文，Ctrl+B 折叠侧栏，Ctrl+Alt+0 打开空间，Ctrl+. 停止当前任务，Ctrl+, 设置，Ctrl+Q 退出桌面。
+
+In Space → Files, choose a workbench project with file access. Preview UTF-8 text up to 128 KiB. Each listing scans at most 1,024 entries and shows up to 128. Attach eligible text only to a new task in its own project. Sending rechecks the file version. Browsing never grants access or changes the selected task. Toolbox is the second tab. Adding a project still requires explicit authorization and grants text tasks only.
+
+The project menu opens files and project tasks and changes the display name. Pin, rename, archive or restore from conversation menus. Confirmed permanent deletion removes a settled conversation and drafts from the workbench including browser access, keeping project files and replay protection. Archiving only organizes desktop history. Ctrl+N starts a draft, Ctrl+F finds a turn, Ctrl+Shift+F searches tasks and text, Ctrl+B toggles the sidebar, Ctrl+Alt+0 opens Space, Ctrl+. stops the current task, Ctrl+, opens Settings and Ctrl+Q closes the desktop.

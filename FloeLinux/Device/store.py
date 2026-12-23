@@ -197,6 +197,12 @@ class Store:
 
     @staticmethod
     def forget_drafts(db, project):
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='desktop_threads'").fetchone():
+            db.execute(
+                "DELETE FROM desktop_threads WHERE grantID IN "
+                "(SELECT grantID FROM grants WHERE peer='workbench' AND project=?)",
+                (project,),
+            )
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='desktop_drafts'").fetchone():
             db.execute(
                 "DELETE FROM desktop_drafts WHERE grantID IN "

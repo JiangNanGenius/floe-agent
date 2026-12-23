@@ -129,7 +129,7 @@ class Output:
 
 
 class Toolbox:
-    def __init__(self, window, ui):
+    def __init__(self, window, ui, dialog=None):
         self.ui = ui
         self.window = window
         self.index = 0
@@ -211,12 +211,12 @@ class Toolbox:
         self.layout.add_tick_callback(resize)
         self.selector.connect("notify::selected", switch)
         switch()
-        self.dialog, _ = window.modal(
+        self.dialog = dialog or window.modal(
             tr("Toolbox", "工具箱"),
             panel=self.layout,
             width=min(830, window.win.get_width() - 28),
             height=min(620, window.win.get_height() - 24),
-        )
+        )[0]
         self.dialog.connect("close-request", self.jobs.close)
         self.dialog.connect("unrealize", self.jobs.close)
 

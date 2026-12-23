@@ -7,6 +7,7 @@ from pathlib import Path
 
 from continuation import access_task, cancel_private, replay, tables
 import models
+import library
 from store import Reject, check, decode, digest, encode, now, text, uid
 from tasks import control, fields, load, save
 
@@ -336,6 +337,7 @@ def state(store, db, native=False, target=None, project=None, desktop=False):
                 brief = view(t, True)
                 if desktop:
                     brief.update(thread=t.get("thread", t["id"]), title=t.get("threadTitle", brief["title"]))
+                    library.decorate(db, t, brief)
                     brief["run"] = t["run"]
                     brief["needsReview"] = t["phase"] in ("blocked", "failed", "interrupted") or bool(
                         t.get("uncertain") or (not brief["canStop"] and (t.get("backlog") or t.get("queue")))

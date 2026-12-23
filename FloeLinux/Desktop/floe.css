@@ -38,3 +38,4 @@ window.floe { background: @canvas; color: @ink; font-size: 14px; }
 .floe button.calc-key { background: @sidebar; border-radius: 10px; }
 .floe button.calc-key:hover { background: @hover; }
 .floe button.calc-key:active { color: @accent; }
+.floe .rail button.small-action { padding: 6px; }

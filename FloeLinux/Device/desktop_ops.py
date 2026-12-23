@@ -5,6 +5,7 @@ import os
 from continuation import replay, tables
 from files import DENY, parent, read_file
 import models
+import library
 from store import Reject, check, digest, encode, now, text, uid
 from tasks import control, fields, load, save
 from workbench import LOCAL, create, get_task, sent, view
@@ -17,13 +18,17 @@ def read_attachment(grant, path):
     return dict(path=path, sha256=digest(data), size=len(data), version=stamp), content
 
 
-def browse(grant, folder):
+def browse(grant, folder, *, exclude=None):
+    limited = False
     prefix = folder + "/" if folder else ""
     entries = []
     with parent(grant, prefix + "entry") as (fd, _), os.scandir(fd) as contents:
         for n, entry in enumerate(contents):
             if n >= 1024 or len(entries) >= 128:
+                limited = True
                 break
+            if exclude is not None and entry.name in exclude:
+                continue
             if DENY.search(entry.name) or not entry.name.isprintable() or "\\" in entry.name:
                 continue
             directory = entry.is_dir(follow_symlinks=False)
@@ -35,10 +40,13 @@ def browse(grant, folder):
                 continue
             if meta.st_dev != grant["dev"] or meta.st_uid != os.geteuid():
                 continue
-            if not directory and (not 0 < meta.st_size <= 32768 or meta.st_nlink != 1):
+            if not directory and (meta.st_nlink != 1 or (exclude is None and not 0 < meta.st_size <= 32768)):
                 continue
             entries.append(dict(name=entry.name, folder=directory))
-    return dict(entries=sorted(entries, key=lambda e: (not e["folder"], e["name"])))
+    result = dict(entries=sorted(entries, key=lambda e: (not e["folder"], e["name"])))
+    if exclude is not None:
+        result["limited"] = limited
+    return result
 
 
 def verify_attachments(grant, files):
@@ -140,7 +148,7 @@ def details(db, t):
     if len(encode(result)) > 975000:
         result["answer"] = t["output"][:35000]
         result["notice"] = "Partial response / 仅显示部分结果"
-    return result
+    return library.decorate(db, t, result)
 
 
 def advance(db, t):
@@ -249,6 +257,17 @@ def manage(db, t, req):
 
 def request(store, req):
     with store.tx() as db:
+        if req["mode"] == "search":
+            return library.search(store, db, req)
+        if req["mode"] in ("files", "preview", "renameProject"):
+            grant = binding(store, db, req["projectID"])
+            if req["mode"] == "renameProject":
+                return library.rename_project(db, grant, req)
+            if req["mode"] == "preview":
+                return library.preview(db, grant, req["path"])
+            folder = req["folder"]
+            check(isinstance(folder, str) and len(folder) <= 1024)
+            return browse(grant, folder, exclude=library.excluded(db, grant, folder))
         if req["mode"] == "browse":
             return browse(binding(store, db, req["projectID"]), req["folder"])
         if req["mode"] == "attach":
@@ -267,7 +286,10 @@ def request(store, req):
             )
             return details(db, t)
         t = get_task(store, db, req["task"])
+        if req["mode"] == "organize":
+            return library.organize(db, t, req)
         if req["mode"] == "follow":
+            check(not library.decorate(db, t, dict(thread=t.get("thread", t["id"]),title=""))["archived"], "conflict")
             t = follow(store, db, t, req)
         elif req["mode"] != "read":
             manage(db, t, req)
