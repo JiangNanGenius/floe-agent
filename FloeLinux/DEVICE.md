@@ -291,11 +291,11 @@ device inspect --task "$NEW_TASK" --run "$NEW_RUN"
 
 在「空间」的「文件」中选择允许文件访问的工作台项目，进入目录并预览 UTF-8 文本（最多 128 KiB）。目录扫描最多 1024 项，显示至多 128 项。新任务只能附上当前项目的合规文本，发送时会复核版本。切换浏览目录不会授权、切换任务或发送。工具箱在同一窗口的另一页。侧栏添加项目仍须主动授权，默认仅文字任务。
 
-项目菜单可改显示名、浏览文件、查看项目任务。会话菜单可改名、置顶、归档或恢复。永久删除需确认，移除本机工作台整个会话和草稿，已配对网页也无法再读取；保留项目文件与防重回执。正在执行或有未决事项时不可删除。归档仅影响桌面整理，不是撤权。Ctrl+N 新建，Ctrl+F 查当前会话，Ctrl+Shift+F 查任务和正文，Ctrl+B 折叠侧栏，Ctrl+Alt+0 切换任务文件，Ctrl+. 停止当前任务，Ctrl+, 设置，Ctrl+Q 退出桌面。
+项目菜单可改显示名、浏览文件、查看项目任务。会话菜单可改名、置顶、归档或恢复。永久删除需确认，移除本机工作台整个会话和草稿，已配对网页也无法再读取；保留项目文件与防重回执。正在执行或有未决事项时不可删除。归档仅影响桌面整理，不是撤权。Ctrl+N 新建，Ctrl+F 优先查当前页面，Ctrl+Shift+F 跨项目查任务和正文，Ctrl+B 折叠侧栏，Ctrl+Alt+0 切换任务文件，Ctrl+. 停止当前任务，Ctrl+, 设置，Ctrl+Q 退出桌面。
 
 In Space → Files, choose a workbench project with file access. Preview UTF-8 text up to 128 KiB. Each listing scans at most 1,024 entries and shows up to 128. Attach eligible text only to a new task in its own project. Sending rechecks the file version. Browsing never grants access or changes the selected task. Toolbox is the second tab. Adding a project still requires explicit authorization and grants text tasks only.
 
-The project menu opens files and project tasks and changes the display name. Pin, rename, archive or restore from conversation menus. Confirmed permanent deletion removes a settled conversation and drafts from the workbench including browser access, keeping project files and replay protection. Archiving only organizes desktop history. Ctrl+N starts a draft, Ctrl+F finds a turn, Ctrl+Shift+F searches tasks and text, Ctrl+B toggles the sidebar, Ctrl+Alt+0 toggles task files, Ctrl+. stops the current task, Ctrl+, opens Settings and Ctrl+Q closes the desktop.
+The project menu opens files and project tasks and changes the display name. Pin, rename, archive or restore from conversation menus. Confirmed permanent deletion removes a settled conversation and drafts from the workbench including browser access, keeping project files and replay protection. Archiving only organizes desktop history. Ctrl+N starts a draft, Ctrl+F searches the current view, Ctrl+Shift+F searches tasks and text across projects, Ctrl+B toggles the sidebar, Ctrl+Alt+0 toggles task files, Ctrl+. stops the current task, Ctrl+, opens Settings and Ctrl+Q closes the desktop.
 
 ### 主窗和创意模式 · Main window and Creative
 
@@ -315,10 +315,10 @@ Task Center separates current and archived tasks. Search titles, prompts and ans
 
 ### 本机阅读与另存 · Local reading and export
 
-- Ctrl+F 在授权会话内逐处定位，Ctrl+Shift+F 跨会话查找。可把旧问答追加到当前可编辑草稿，仍需手动发送。有文件权限的项目会话可通过菜单将对话正文另存为项目根目录下的新 .md 或 .txt 文件。最多 4096 轮，正文和成品各 8 MiB，单次查找最多 256 字、1 万处匹配。不会额外导出工具参数和附件内容，已写入问答的文字仍会保留。
+- Ctrl+F 在当前会话逐处定位，重按保留关键词。在任务中心、工具箱、画布列表或文件夹内优先聚焦该页搜索。文件夹仅筛选已列出的名称。Ctrl+Shift+F 查找全部仍有权查看的本机任务及正文。按 Esc 关闭全局搜索，打开或关闭搜索不会结束临时聊天。可把旧问答追加到当前可编辑草稿，仍需手动发送。有文件权限的项目会话可通过菜单将对话正文另存为项目根目录下的新 .md 或 .txt 文件。最多 4096 轮，正文和成品各 8 MiB，单次查找最多 256 字、1 万处匹配。不会额外导出工具参数和附件内容，已写入问答的文字仍会保留。
 - 空间和任务文件可预览 UTF-8 文本（128 KiB）和 DOCX、XLSX、PPTX 正文（16 MiB）。仅可编辑受支持的简单字段并在同一目录另存同格式新副本。截断预览只读，受保护、损坏或含复杂内容的文稿可能无法编辑或打开。不会还原全部排版，也不能用于脱敏。旧附件按当前权限和原版本打开。
 
-Ctrl+F steps through matches in the current conversation. Ctrl+Shift+F searches across conversations. Reuse appends to an editable draft without sending. Export messages to a new .md or .txt file in the authorized project root. Limits are 4096 turns, 8 MiB each for messages and output, 256 query characters and 10,000 matches. Messages retain their text. No separate tool payloads or attachments are exported.
+Ctrl+F focuses the current conversation search without clearing the query. In Task center, Toolbox, the canvas list or a folder, it focuses the local filter. Folder filtering covers only listed names. Ctrl+Shift+F searches all authorized local conversations. Escape closes global search. Opening and closing search leaves temporary chat intact. Reuse appends to an editable draft without sending. Export messages to a new .md or .txt file in the authorized project root. Limits are 4096 turns, 8 MiB each for messages and output, 256 query characters and 10,000 matches. Messages retain their text. No separate tool payloads or attachments are exported.
 
 Space and task files preview UTF-8 text up to 128 KiB or DOCX, XLSX and PPTX bodies up to 16 MiB. Edit supported simple fields in a new same-format copy in the same folder. Truncated views are read-only. Protected, damaged or complex files may be unavailable. This is a body preview, unsuitable for layout proofing or redaction. Earlier attachments require the original version and current access.
 

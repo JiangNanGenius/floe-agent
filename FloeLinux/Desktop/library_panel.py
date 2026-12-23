@@ -20,6 +20,7 @@ class Files:
         self.owner = None
         self.suspended = self.file = None
         self.projects = {}
+        self.filter = None
         self.page = ui.margins(ui.box(True, 10), 14)
 
     def activate(self, project):
@@ -38,7 +39,13 @@ class Files:
     def permitted(self):
         return {p["id"]: p for p in (self.window.state or {}).get("projects", []) if p["files"]}
 
+    def find(self):
+        if self.filter is not None:
+            self.filter.set_visible(True)
+            self.filter.grab_focus()
+
     def reset(self):
+        self.filter = None
         self.generation += 1
         self.ui.clear(self.page)
 
@@ -101,6 +108,9 @@ class Files:
         )
         if self.fixed:
             row.append(ui.button(tr("Close files", "关闭文件"), w.close_inspector, "window-close", only=True))
+        if not file:
+            self.filter = ui.gtk.SearchEntry(placeholder_text=tr("Filter this folder", "筛选当前文件夹"), visible=False)
+            self.page.append(self.filter)
         content = ui.box(True, 4)
         self.page.append(ui.scroll(content))
         status = ui.label(tr("Loading…", "正在读取…"), "small", True)
@@ -191,6 +201,7 @@ class Files:
                 status.set_text(tr("Showing a limited list", "仅显示部分文件"))
             elif not reply["entries"]:
                 status.set_text(tr("No accessible files", "暂无可访问文件"))
+            entries = []
             for item in reply["entries"]:
                 path = str(PurePosixPath(folder) / item["name"])
                 go = (
@@ -198,7 +209,26 @@ class Files:
                     if item["folder"]
                     else (lambda p=path: self.open(pid, folder, p))
                 )
-                content.append(ui.button(item["name"], go, "folder" if item["folder"] else "text-x-generic"))
+                entry = ui.button(item["name"], go, "folder" if item["folder"] else "text-x-generic")
+                entries.append((item["name"].casefold(), entry))
+                content.append(entry)
+
+            def filter_rows(search):
+                key = search.get_text().strip().casefold()
+                for name, entry in entries:
+                    entry.set_visible(key in name)
+                empty.set_visible(bool(key and entries) and not any(key in name for name, _ in entries))
+
+            def stop(search):
+                search.set_text("")
+                search.hide()
+                row.get_last_child().grab_focus()
+
+            empty = ui.label(tr("No matching files", "没有匹配的文件"), "small", visible=False)
+            content.append(empty)
+            self.filter.connect("changed", filter_rows)
+            self.filter.connect("stop-search", stop)
+            filter_rows(self.filter)
 
         if file:
             w.async_call(lambda: local_reading.read_document(w.root, pid, file, current), show)
@@ -356,14 +386,37 @@ class Library:
 
     def search(self, current=False):
         ui, w, tr = self.ui, self.w, self.ui.tr
-        thread = w.snapshot["thread"] if current and w.page == "task" and w.snapshot else None
-        if thread:
-            w.reader.show()
-            return
-        scope = w.center_scope if w.center else None
-        title = tr("Find in conversation", "查找当前会话") if thread else tr("Find tasks", "查找任务")
+        if current:
+            if w.page == "center":
+                w.center_find.grab_focus()
+                return
+            if w.page == "tools" and w.tools:
+                w.tools.search.grab_focus()
+                return
+            if w.page == "files":
+                w.space_files.find()
+                return
+            if w.page == "creative" and w.art:
+                entry = getattr(w.art, "filter", None)
+                if entry and entry.get_mapped():
+                    entry.grab_focus()
+                    return
+            if w.page == "task":
+                focus = w.win.get_focus()
+                if w.inspector_open and (w.compact_detail or (focus and focus.is_ancestor(w.task_files.page))):
+                    w.task_files.find()
+                    return
+                if w.task:
+                    if w.reader.current():
+                        w.reader.entry.grab_focus()
+                    elif w.snapshot and w.snapshot["id"] == w.task and w.snapshot["projectID"] == w.project:
+                        w.reader.show()
+                    return
+        # A global lookup is independent of any scoped center or suspended conversation.
+        title = tr("Find tasks", "查找任务")
         dialog, col = w.modal(title, width=610, height=490)
         entry = ui.gtk.SearchEntry(placeholder_text=title)
+        entry.connect("stop-search", lambda *_: dialog.close())
         col.append(entry)
         hits = ui.box(True, 5)
         col.append(hits)
@@ -372,11 +425,11 @@ class Library:
 
         def lookup(offset=0):
             nonlocal generation
-            generation += 1
+            if not offset:
+                generation += 1
+                ui.clear(hits)
             version = generation
             query = entry.get_text()
-            if not offset:
-                ui.clear(hits)
 
             def show(reply):
                 if not dialog.get_visible() or generation != version or entry.get_text() != query:
@@ -390,12 +443,15 @@ class Library:
                         continue
 
                     def go(p=pid, t=item["id"]):
+                        if (not dialog.get_visible() or version != generation or entry.get_text() != query
+                                or not w.state or not w.scope_available(w.state, p)):
+                            return
                         dialog.close()
                         w.select(p, t, history=True)
                         selected = w.generation
 
                         def highlight():
-                            if w.closed or selected != w.generation or w.task != t or w.page != "task":
+                            if w.closed or selected != w.generation or w.task != t or w.project != p or w.page != "task":
                                 return False
                             if w.snapshot:
                                 w.reader.show(query, t)
@@ -411,12 +467,16 @@ class Library:
                     if not scope_name:
                         continue
                     line.append(ui.label(scope_name + " · " + " ".join(item["title"].split())))
-                    line.append(ui.label(" ".join(item["excerpt"].split()), "small"))
+                    excerpt = " ".join(item["excerpt"].split())
+                    if excerpt != " ".join(item["title"].split()):
+                        line.append(ui.label(excerpt, "small"))
                     b.set_child(line)
                     hits.append(b)
                 if reply["offset"] is not None:
 
                     def more():
+                        if version != generation or entry.get_text() != query:
+                            return
                         hits.remove(load)
                         lookup(reply["offset"])
 
@@ -427,7 +487,7 @@ class Library:
 
             w.async_call(
                 lambda: w.call(
-                    action="compose", mode="search", query=query, offset=offset, thread=thread, projectID=scope
+                    action="compose", mode="search", query=query, offset=offset
                 ),
                 show,
             )
