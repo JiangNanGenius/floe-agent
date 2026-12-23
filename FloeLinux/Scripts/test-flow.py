@@ -26,7 +26,10 @@ spec.loader.exec_module(lab)
 class Client:
     def __init__(self, root, server, stack, executor=False):
         self.root = root
-        self.cmd = [sys.executable, "-IB", str(BASE / "Device/device.py"), "--state-root", str(root)]
+        entry = [sys.executable, "-IB", str(BASE / "Device/device.py")]
+        if (BASE / "floe-linux").is_file():
+            entry = [str(BASE / "floe-linux"), "device"]
+        self.cmd = [*entry, "--state-root", str(root)]
         self.run("init")
         if executor:
             self.run(
@@ -38,11 +41,23 @@ class Client:
                 "--model",
                 "demo",
             )
-        self.service = subprocess.Popen([*self.cmd, "serve", "--loopback", "--key-stdin"], stdin=subprocess.PIPE)
         stack.callback(self.shutdown)
+        self.start()
+
+    def start(self):
+        self.service = subprocess.Popen([*self.cmd, "serve", "--loopback", "--key-stdin"], stdin=subprocess.PIPE)
         self.service.stdin.write((uid() + "\n").encode())
         self.service.stdin.close()
-        lab.wait_for(lambda: (root / "control.sock").is_socket(), 8)
+
+        def online():
+            if not (self.root / "control.sock").is_socket():
+                return False
+            try:
+                return self.run("status")["online"]
+            except RuntimeError:
+                return False
+
+        lab.wait_for(online, 8)
         self.ticket = self.run("ticket")["ticket"]
         self.id = endpoint(decode(base64.b64decode(self.ticket[12:]))["address"]["endpointID"])
 

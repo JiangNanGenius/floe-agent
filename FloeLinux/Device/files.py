@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: MPL-2.0
 import contextlib
+import fcntl
 import os
 import re
 import stat
+from dataclasses import dataclass
 
-from store import check, text, uid
+from store import Reject, check, decode, digest, encode, text, uid
 
 DENY = re.compile(
     r"(^\.|~$|(?:credential|secret|password|token|api[-_]?key|id_rsa|id_ed25519)|\.(?:pem|p12|pfx|key|kdbx|env|jks)$)",
@@ -54,14 +56,187 @@ def read_file(grant, path, maximum=32 * 1024 * 1024):
 def create_file(grant, path, data):
     # Publish by link, without replacing a path that appeared during approval.
     with parent(grant, path) as (fd, name):
-        temp = ".floe-" + uid()
-        handle = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=fd)
+        publish(fd, name, data)
+
+
+def publish(fd, name, data):
+    temp = ".floe-" + uid()
+    handle = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=fd)
+    try:
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(handle)
+        os.link(temp, name, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
+    finally:
+        os.unlink(temp, dir_fd=fd)
+    os.fsync(fd)
+
+
+EDIT_LIMIT = 32 * 1024  # Both texts must fit on the existing approval card, without clamping.
+
+
+def export_revision(state, approval):
+    # Local owner only. The caller never supplies a path, even for the destination.
+    token = uid(approval)
+    root = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fd = os.open(token + ".revision.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=root)
+        with os.fdopen(fd, "rb") as f:
+            info = os.fstat(fd)
+            check(
+                stat.S_ISREG(info.st_mode)
+                and info.st_uid == os.geteuid()
+                and info.st_nlink == 1
+                and stat.S_IMODE(info.st_mode) == 0o600
+                and info.st_size <= 256 * 1024,
+                "notShared",
+            )
+            revision = decode(f.read(256 * 1024))
+        data = revision["previousText"].encode()
+        check(len(data) <= EDIT_LIMIT and digest(data) == revision["before"], "conflict")
+        name = token + ".original.txt"
         try:
-            with os.fdopen(handle, "wb") as stream:
+            publish(root, name, data)
+        except FileExistsError as exc:
+            raise Reject("conflict") from exc
+        return dict(file=name, digest=revision["before"], path=revision["path"], runID=revision["runID"])
+    finally:
+        os.close(root)
+
+
+@dataclass(frozen=True)
+class Revision:
+    original: bytes
+    device: int
+    inode: int
+    mode: int
+    group: int
+    modified: int
+    changed: int
+
+    @classmethod
+    def read(cls, grant, fd):
+        before = os.fstat(fd)
+        check(
+            stat.S_ISREG(before.st_mode)
+            and before.st_uid == os.geteuid()
+            and before.st_dev == grant["dev"]
+            and before.st_nlink == 1
+            and before.st_mode & stat.S_IWUSR
+            and not before.st_mode & 0o7000,
+            "notShared",
+        )
+        check(before.st_size <= EDIT_LIMIT, "tooLarge")
+        if hasattr(os, "listxattr"):
+            # Replacing this inode must not silently discard an ACL or security label.
+            check(not os.listxattr(fd), "notShared")
+        data = os.pread(fd, EDIT_LIMIT + 1, 0)
+        after = os.fstat(fd)
+        check(before.st_ctime_ns == after.st_ctime_ns and before.st_size == len(data), "conflict")
+        check(not any(c < 32 and c not in (9, 10, 13) for c in data), "notShared")
+        data.decode("utf-8")
+        return cls(
+            data,
+            before.st_dev,
+            before.st_ino,
+            stat.S_IMODE(before.st_mode),
+            before.st_gid,
+            before.st_mtime_ns,
+            before.st_ctime_ns,
+        )
+
+
+@contextlib.contextmanager
+def edit_target(folder, name):
+    info = os.stat(name, dir_fd=folder, follow_symlinks=False)
+    check(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "notShared")
+    handle = os.open(name, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+    try:
+        check(os.path.samestat(info, os.fstat(handle)), "conflict")
+        yield handle
+    finally:
+        os.close(handle)
+
+
+def prepare_edit(grant, path, content):
+    text(path, 1024)
+    check(type(content) is str and len(content.encode()) <= EDIT_LIMIT, "tooLarge")
+    check(not any(ord(c) < 32 and c not in "\t\r\n" for c in content))
+    with parent(grant, path) as (folder, name), edit_target(folder, name) as handle:
+        version = Revision.read(grant, handle)
+    check(content.encode() != version.original, "conflict")
+    return version
+
+
+def apply_edit(grant, path, content, version, state, approval, run):
+    """Called under the grant transaction. Never replace a concurrently installed name."""
+    data = content.encode()
+    check(len(data) <= EDIT_LIMIT and data != version.original, "conflict")
+    with parent(grant, path) as (folder, name), edit_target(folder, name) as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        check(Revision.read(grant, handle) == version, "conflict")
+        # One private, durable preimage per approval. O_EXCL also fences a replay after a crash.
+        token = uid(approval)
+        backup = dict(
+            runID=uid(run),
+            projectID=grant["project"],
+            path=path,
+            previousText=version.original.decode(),
+            before=digest(version.original),
+            after=digest(data),
+            mode=version.mode,
+        )
+        root = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            publish(root, token + ".revision.json", encode(backup))
+        finally:
+            os.close(root)
+        stage = ".floe-" + token
+        os.mkdir(stage, 0o700, dir_fd=folder)
+        private = os.open(stage, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=folder)
+        try:
+            new = os.open("new", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=private)
+            with os.fdopen(new, "wb") as stream:
                 stream.write(data)
                 stream.flush()
-                os.fsync(handle)
-            os.link(temp, name, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
+                if os.fstat(new).st_gid != version.group:
+                    os.fchown(new, -1, version.group)
+                os.fchmod(new, version.mode)
+                os.fsync(new)
+            with parent(grant, path) as (current, _):
+                check(os.path.samestat(os.fstat(current), os.fstat(folder)), "conflict")
+            check(Revision.read(grant, handle) == version, "conflict")
+            # Claim the old name before publishing. A plain replace after stat can
+            # overwrite somebody else's save between those two operations.
+            os.rename(name, "original", src_dir_fd=folder, dst_dir_fd=private)
+            try:
+                captured = os.stat("original", dir_fd=private, follow_symlinks=False)
+                check(os.path.samestat(captured, os.fstat(handle)), "conflict")
+                moved = Revision.read(grant, handle)
+                check(
+                    moved.original == version.original
+                    and moved.modified == version.modified
+                    and moved.mode == version.mode
+                    and moved.group == version.group,
+                    "conflict",
+                )
+                os.link("new", name, src_dir_fd=private, dst_dir_fd=folder, follow_symlinks=False)
+                os.fsync(folder)
+            except BaseException:
+                # A new file may already occupy the name. Preserve both in that case.
+                try:
+                    os.link("original", name, src_dir_fd=private, dst_dir_fd=folder, follow_symlinks=False)
+                except OSError as exc:
+                    raise Reject("conflict") from exc
+                os.unlink("original", dir_fd=private)
+                raise
+            os.unlink("original", dir_fd=private)
         finally:
-            os.unlink(temp, dir_fd=fd)
-        os.fsync(fd)
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink("new", dir_fd=private)
+            os.close(private)
+            with contextlib.suppress(OSError):
+                os.rmdir(stage, dir_fd=folder)
+            os.fsync(folder)
+    return digest(data)

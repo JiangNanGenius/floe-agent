@@ -45,7 +45,7 @@ device configure --executor on --provider chat --base-url http://127.0.0.1:8080 
 2. 中心开启 `--center on`，为允许登记和发现的设备执行 `device allow --peer "$PEER" --directory on`。成员使用 `device configure --primary "$PRIMARY" --backup "$BACKUP"`，两个 ID 必须已配对且不同。用 `device members` 查看发现结果。20 秒续期，60 秒过期。发现只提供地址，发起任务前仍要核对真实身份。主备可单独指定 off。
 3. 跨网必须显式开启。用 `device configure --relay public` 尝试第三方 Iroh 公共中继，用 `--relay "$HTTPS_RELAY"` 指定自有兼容中继，用 `--relay off` 关闭。第三方可能看到地址与连接元数据，有流量限制且不保证可用。优先复用健康连接。中继不可用时仍可使用直连。
 4. 使用授权主备转发时，转发节点开启 `--forwarder on`，本机对两个成员分别用 `device allow --peer "$PEER" --forward on`。两端也各自批准所选转发节点和目标对端的 forward。转发只搬运内层 Iroh 数据报，不解密任务。每目标最多 128 报，保留至多 3 秒。它与中心目录、项目控制、文件和旧版远控独立。
-5. 在执行机为明确的设备授权一个真实项目。PROJECT 是本机选定的稳定 UUID。省略 `--files` 时只允许项目任务和文本结果，不开放项目文件工具。添加 `--files` 允许模型读取项目及对端读文件，新增文件要逐次确认且不覆盖已有文件。另加 `--shell` 才能在逐次确认后在隔离的顶层普通文件副本里执行命令。无外网，修改随副本销毁，不继承主机密钥。请只授权不含敏感信息的专用项目，文件名过滤无法识别所有秘密。
+5. 在执行机为明确的设备授权一个真实项目。PROJECT 是本机选定的稳定 UUID。省略 `--files` 时只允许项目任务和文本结果，不开放项目文件工具。添加 `--files` 允许模型读取项目及对端读文件，新建和修改都要逐次确认。新建不覆盖已有文件，修改仅限下文所述的文本。另加 `--shell` 才能在逐次确认后在隔离的顶层普通文件副本里执行命令。无外网，修改随副本销毁，不继承主机密钥。若系统禁止创建隔离命名空间，即使已安装 bubblewrap，diagnose 也会显示 shell=false，模型不会获得 Shell 工具。请只授权不含敏感信息的专用项目，文件名过滤无法识别所有秘密。
 
 ```bash
 device grant --peer "$PEER" --project "$PROJECT" --workspace "$WORKSPACE" --name "Demo" --files
@@ -77,8 +77,32 @@ device result "${run[@]}" --output "$NEW_FILE"
 printf '%s' '只处理本周变更' | device steer "${run[@]}" --id "$NEXT"
 ```
 
-每个执行服务串行处理任务。断线后可重新连接继续查看原机进度。服务被强制终止时，已在执行的任务在恢复后标成 interrupted，检查原项目再决定是否新建任务。不会自动重放未知副作用。当前仅支持自由文本问题、单次审批、读取和新建文件、受限 Shell，不包含桌面工作台、完整技能与历史同步。
+## 修改和恢复项目文本
+
+`files.edit` 需要当前项目的 `--files`，不依赖 Shell。请先让模型读取文件。每次替换都要单独审批，检查相对路径、原文和新文，确认无误后再批准。工具只处理当前用户持有、有写权限的普通 UTF-8 文本，原文和新文分别不超过 32 KiB，实际还受工具参数 JSON 大小限制。链接、特殊权限位、Linux 扩展属性和不安全路径均拒绝。审批或提问等待上限为 240 秒。
+
+提交前重新检查授权、目录、文件身份、权限、时间和原始字节。两次提案基于同一版本时，先提交的一次生效，另一项须重新读取再提案。新内容只发布到没有其他文件占用的名称。若发布途中遇到崩溃或名称被其他进程占用，请检查项目中对应的隐藏目录 `.floe-<审批 ID>/original` 和私有恢复记录，保留冲突文件，避免直接覆盖。
+
+执行机在私有状态目录写入 `<审批 ID>.revision.json`，含原文、相对路径、运行 ID 与前后摘要。记录创建在发布前，仅凭它存在无法确认落盘成功。用下列本机命令查看已确认修改的 `edits[].approval` 并导出原文。
+
+```bash
+device inspect --task "$TASK" --run "$RUN"
+device export-revision --approval "$APPROVAL"
+```
+
+导出会核验原文摘要，并在同一状态目录新建 `<审批 ID>.original.txt`，已存在时拒绝覆盖。两种文件权限均为 0600，仅本机用户可用。项目远端不能通过文件工具或结果接口读到状态目录。撤权会停止对端访问，本机恢复材料仍由执行机用户保管。恢复时先比较当前文件与记录中的修改后摘要，确认没有后续变更，再用本机编辑器手动合并。请勿分享状态目录。
+
+## 常驻任务与恢复
+
+同一服务最多同时执行两项任务。一个任务等待时另一个可继续，两项都在等待时，新任务排队，仍可查状态或取消。模型和工具循环最长一小时。用 `device tasks` 查本机任务的 id 和 run，分别填入 TASK 和 RUN。
+
+```bash
+device inspect --task "$TASK" --run "$RUN" --after "$CURSOR"
+device cancel-local --task "$TASK" --run "$RUN" --id "$NEXT"
+```
+
+首次检查省略 `--after`，以后使用上次检查的 nextCursor。inspect 返回阶段、原因、工具记录和输出。仅当 resultAvailable 为 true 时有完整结果，失败或中断时输出可能只有一部分。取消沿用同一操作 ID 查询原回执，等待终态再确认已停止。服务重启后，未派发的队列可继续，已派发的任务标成 interrupted，使用原任务、运行 ID 和游标检查进度及本机文件。不会自动重放可能已经发生的操作。当前不包含桌面工作台、完整技能与历史同步。
 
 ## 开发验证
 
-`python3 -IB Scripts/test-device.py -v` 跑公共向量与权限测试。指定 FLOE_TEST_ENGINE 为共享核心绝对路径可运行模型工具循环，指定 FLOE_TEST_SHELL=1 可测试隔离 Shell。用 `python3 -IB Scripts/test-flow.py "$BUNDLE"` 验证两个进程和合成提供方，用 `python3 -IB Scripts/test-link.py "$BUNDLE" --rounds 20` 验证四进程回环断线切换。主机和对端均绑定回环。公网链路和移动设备需另行验证。
+`python3 -IB Scripts/test-device.py -v` 跑公共向量与权限测试。指定 FLOE_TEST_ENGINE 为共享核心绝对路径可运行模型工具循环，指定 FLOE_TEST_SHELL=1 可测试隔离 Shell。用 `python3 -IB Scripts/test-flow.py "$BUNDLE"` 验证两个进程和合成提供方，在 Linux 上用 `python3 -IB Scripts/test-resident.py "$BUNDLE"` 验证并发审批、修改和恢复、慢连接、撤权、强杀及原机重启。用 `python3 -IB Scripts/test-link.py "$BUNDLE" --rounds 20` 验证四进程回环断线切换。主机和对端均绑定回环。公网链路和移动设备需另行验证。

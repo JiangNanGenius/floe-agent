@@ -10,6 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import client
 from agent import sandbox_binary
+from files import export_revision
 from host import ERRORS, daemon, query
 from link import native, string
 from network import validate_address
@@ -25,7 +26,7 @@ from store import (
     text,
     uid,
 )
-from tasks import fields
+from tasks import Tasks, detail, fields, load
 
 BASE = Path(__file__).resolve().parents[1]
 
@@ -40,6 +41,16 @@ def parse():
     sub = p.add_subparsers(dest="action", required=True)
     for name in ("init", "ticket", "members", "status", "diagnose", "list", "tasks"):
         sub.add_parser(name)
+    for name in ("inspect", "cancel-local"):
+        cmd = sub.add_parser(name, allow_abbrev=False)
+        cmd.add_argument("--task", required=True, type=uid)
+        cmd.add_argument("--run", required=True, type=uid)
+        if name == "inspect":
+            cmd.add_argument("--after")
+        else:
+            cmd.add_argument("--id", required=True, type=uid)
+    restore = sub.add_parser("export-revision", allow_abbrev=False)
+    restore.add_argument("--approval", required=True, type=uid)
     serve = sub.add_parser("serve")
     serve.add_argument("--loopback", action="store_true")
     serve.add_argument("--key-stdin", action="store_true")
@@ -83,6 +94,42 @@ def main():
     peer = getattr(a, "peer", None)
     if op in client.ACTIONS:
         return client.run(store, a)
+    if op == "export-revision":
+        return export_revision(store.root, a.approval)
+    if op in ("inspect", "cancel-local"):
+        with store.tx() as db:
+            row = db.execute("SELECT peer FROM tasks WHERE id=? AND run=?", (a.task, a.run)).fetchone()
+            check(row, "notShared")
+            t = load(db, a.task, row["peer"])
+            store.access(db, t["peer"], t["project"], t["grant"])
+            if op == "inspect":
+                cursor = "c" + str(t["version"])
+                if a.after == cursor:
+                    return dict(nextCursor=cursor, changed=False)
+                return dict(
+                    changed=True,
+                    nextCursor=cursor,
+                    phase=t["phase"],
+                    reason=t.get("reason"),
+                    detail=detail(t),
+                    resultAvailable=t["phase"] == "completed",
+                    output=t["output"],
+                    edits=t.get("edits", []),
+                    activities=t["activities"],
+                )
+        # Use the same durable receipt and cancellation path as the remote operator.
+        cmd = dict(version=1, operation="stop", operationID=a.id, conversationID=a.task, runID=a.run)
+        return Tasks(store).handle(
+            t["peer"],
+            dict(
+                version=2,
+                operation="control",
+                projectID=t["project"],
+                grantID=t["grant"],
+                operationID=a.id,
+                command=cmd,
+            ),
+        )
     if op == "serve":
         key = ""
         if a.key_stdin:

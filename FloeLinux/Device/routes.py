@@ -205,7 +205,8 @@ class Routes:
             cfg = store.config(db)
         self.centers = [Center(store, ep, cfg[k], stop) for k in ("primary", "backup") if cfg[k]]
         self.pool = {}
-        self.lock = threading.Lock()
+        # Keep a given connection serial without blocking all other destinations.
+        self.locks = [threading.Lock() for _ in range(32)]
 
     def close(self):
         for c in self.centers:
@@ -233,7 +234,7 @@ class Routes:
                     yield tunnel
 
     def request(self, peer, op, req):
-        with self.lock:
+        with self.locks[hash(peer) % len(self.locks)]:
             with self.store.tx() as db:
                 epoch = self.store.peer(db, peer)["epoch"]
                 ambiguous = False

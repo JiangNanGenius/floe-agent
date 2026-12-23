@@ -82,6 +82,8 @@ def detail(t):
 
 def finish(db, t, phase):
     t["phase"] = phase
+    for key in ("card", "expires", "decision"):
+        t.pop(key, None)
     save(db, t)
     if "stop" in t:
         opid = t["stop"]
@@ -103,6 +105,8 @@ def control(db, t, cmd, opid):
     live = t["phase"] in ("queued", "running", "waiting")
     response = dict(operationID=opid)
     card = t.get("card", {}) if t["phase"] == "waiting" else {}
+    if op in ("resolveApproval", "answerQuestion", "cancelQuestion") and "expires" in t:
+        check(now() < t["expires"], "conflict")
     if op == "stop":
         fields(cmd, prefix)
         kind = "stop"

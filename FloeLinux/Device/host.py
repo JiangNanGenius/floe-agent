@@ -8,6 +8,7 @@ import signal
 import socket
 import sqlite3
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from agent import Worker, sandbox_binary
@@ -107,11 +108,21 @@ class Host:
             self.slots.release()
 
     def local(self, listener):
-        while not self.stop.is_set():
-            try:
-                conn, _ = listener.accept()
-            except socket.timeout:
-                continue
+        # Keep administrative calls responsive during slow network requests or partial reads.
+        slots = threading.BoundedSemaphore(8)
+        with ThreadPoolExecutor(max_workers=8) as clients:
+            while not self.stop.is_set():
+                try:
+                    conn, _ = listener.accept()
+                except socket.timeout:
+                    continue
+                if not slots.acquire(False):
+                    conn.close()
+                    continue
+                clients.submit(self.local_request, conn, slots)
+
+    def local_request(self, conn, slots):
+        try:
             with conn:
                 conn.settimeout(3)
                 try:
@@ -144,10 +155,11 @@ class Host:
                     reply = dict(failure="unavailable")
                 with contextlib.suppress(OSError):
                     conn.sendall(encode(reply))
+        finally:
+            slots.release()
 
     def execute(self):
         try:
-            self.worker.recover()
             while not self.stop.is_set():
                 if not self.worker.next_task():
                     self.stop.wait(0.2)
@@ -160,15 +172,18 @@ class Host:
             try:
                 if path.is_socket():
                     path.unlink()
+                self.worker.recover()
                 listener.bind(str(path))
                 listener.listen(8)
                 listener.settimeout(0.4)
                 self.spawn(self.local, listener)
                 if self.cfg["executor"]:
-                    self.spawn(self.execute)
+                    for _ in range(2):
+                        self.spawn(self.execute)
                 while not self.stop.is_set():
                     self.net.expire()
                     with self.store.tx() as db:
+                        self.worker.cancel_queued(db)
                         if self.store.config(db) != self.cfg:
                             return
                     try:

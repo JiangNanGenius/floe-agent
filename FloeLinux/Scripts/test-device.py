@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE / "Device"))
-from files import create_file, read_file
+from files import apply_edit, create_file, prepare_edit, read_file
 from network import Network, envelope, payload
 from store import Reject, Store, decode, encode, uid
 from tasks import finish, load, save
@@ -136,6 +136,68 @@ class DeviceTests(unittest.TestCase):
         with self.s.tx() as db, self.assertRaises(Reject):
             self.s.access(db, A, self.project, g)
 
+    def editable(self):
+        with self.s.tx() as db:
+            g = self.s.grant(db, A, self.project, "Draft", self.work, True, False)
+            return self.s.access(db, A, self.project, g)
+
+    def test_edit_conflicts_and_recovery(self):
+        grant = self.editable()
+        path = self.work / "draft.txt"
+        path.write_text("草稿")
+        path.chmod(0o640)
+        call, run = uid(), uid()
+        version = prepare_edit(grant, path.name, "修改")
+
+        def write():
+            return apply_edit(grant, path.name, "修改", version, self.s.root, call, run)
+
+        path.write_text("outside change")
+        with self.assertRaisesRegex(Reject, "conflict"):
+            write()
+        self.assertEqual(path.read_text(), "outside change")
+        path.write_text("草稿")
+        version = prepare_edit(grant, path.name, "修改")
+        write()
+        self.assertEqual(read_file(grant, path.name), "修改".encode())
+        self.assertEqual(path.stat().st_mode & 0o777, 0o640)
+        record = self.s.root / (call + ".revision.json")
+        self.assertEqual(record.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(decode(record.read_bytes())["previousText"], "草稿")
+        path.write_text("草稿")
+        version = prepare_edit(grant, path.name, "修改")
+        with self.assertRaises(FileExistsError):
+            write()
+        self.assertEqual(path.read_text(), "草稿")
+
+    def test_edit_link_boundary_and_race(self):
+        grant = self.editable()
+        path = self.work / "draft"
+        path.write_bytes(b"data")
+        version = prepare_edit(grant, path.name, "new")
+        (self.work / "symlink").symlink_to(path)
+        (self.work / "binary").write_bytes(b"text\0")
+        (self.work / "long").write_bytes(b"_" * 32769)
+        for rel in ("../draft", "/draft", "binary", "long", "symlink", ".env"):
+            with self.assertRaises((Reject, OSError)):
+                prepare_edit(grant, rel, "new")
+        os.link(path, self.work / "hard")
+        with self.assertRaises(Reject):
+            prepare_edit(grant, path.name, "new")
+        (self.work / "hard").unlink()
+        version = prepare_edit(grant, path.name, "new")
+        rename = os.rename
+
+        def replace_during_claim(*args, **kw):
+            (self.work / "other").write_text("concurrent")
+            os.replace(self.work / "other", path)
+            rename(*args, **kw)
+
+        with patch("files.os.rename", replace_during_claim), self.assertRaisesRegex(Reject, "conflict"):
+            apply_edit(grant, path.name, "new", version, self.s.root, uid(), uid())
+        self.assertEqual(path.read_text(), "concurrent")
+        self.assertFalse(list(self.work.glob(".floe-*")))
+
     @unittest.skipUnless(os.environ.get("FLOE_TEST_SHELL"), "requires functioning bubblewrap")
     def test_shell_boundary(self):
         from agent import shell
@@ -199,6 +261,39 @@ class DeviceTests(unittest.TestCase):
         with self.assertRaisesRegex(Reject, "conflict"):
             fetch(call, {}, path)
         self.assertFalse(list(self.work.iterdir()))
+
+    def test_expired_edit_approval(self):
+        create = vectors("tasks")[1]["request"]
+        receipt = self.net.tasks.handle(A, create)["receipt"]
+        call = uid()
+        with self.s.tx() as db:
+            t = load(db, receipt["conversationID"], A)
+            t.update(
+                phase="waiting", card=dict(pendingApproval=dict(callID=call, toolName="files.edit")), expires=0
+            )
+            save(db, t)
+        op = uid()
+        req = dict(
+            version=2,
+            operation="control",
+            operationID=op,
+            projectID=self.project,
+            grantID=self.grant,
+            command=dict(
+                version=1,
+                operation="resolveApproval",
+                operationID=op,
+                callID=call,
+                decision=dict(allow=True),
+                conversationID=t["id"],
+                runID=t["run"],
+            ),
+        )
+        with self.assertRaisesRegex(Reject, "conflict"):
+            self.net.tasks.handle(A, req)
+        self.assertEqual(self.net.tasks.handle(A, req)["receipt"]["state"], "rejected")
+        with self.s.tx() as db:
+            self.assertNotIn("decision", load(db, t["id"], A))
 
     def test_stale_question_and_stop(self):
         import threading
@@ -286,6 +381,7 @@ class DeviceTests(unittest.TestCase):
         tools = [
             ("user.question", {"question": "Filename?"}),
             ("files.create", {"path": "answer.txt", "content": "hello"}),
+            ("files.edit", {"path": "answer.txt", "content": "revised"}),
             ("files.read", {"path": "answer.txt"}),
         ]
 
@@ -368,7 +464,14 @@ class DeviceTests(unittest.TestCase):
                             answer=dict(selectedOptionIDs=[], freeText="answer.txt"),
                         )
                     elif "pendingApproval" in d:
-                        self.assertFalse((self.work / "answer.txt").exists())
+                        card = d["pendingApproval"]
+                        if card["toolName"] == "files.edit":
+                            self.assertEqual(card["path"], "answer.txt")
+                            self.assertEqual(card["previousText"], "hello")
+                            self.assertEqual(card["text"], "revised")
+                            self.assertEqual((self.work / "answer.txt").read_text(), "hello")
+                        else:
+                            self.assertFalse((self.work / "answer.txt").exists())
                         cmd.update(
                             **ref,
                             operation="resolveApproval",
@@ -386,10 +489,10 @@ class DeviceTests(unittest.TestCase):
                 server.shutdown()
             d = task("progress", conversationID=ref["conversationID"])["detail"]
             self.assertEqual(d["lastTerminal"]["outcome"], "completed", len(calls))
-            self.assertEqual(len(calls), 4)
-            self.assertIn("hello", json.dumps(calls[-1]))
+            self.assertEqual(len(calls), 5)
+            self.assertIn("revised", json.dumps(calls[-1]))
             self.assertEqual(payload(task("result", offset=0, **ref)["bytes"]), b"Done")
-            self.assertEqual(payload(task("result", offset=0, path="answer.txt", **ref)["bytes"]), b"hello")
+            self.assertEqual(payload(task("result", offset=0, path="answer.txt", **ref)["bytes"]), b"revised")
 
 
 if __name__ == "__main__":

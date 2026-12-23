@@ -7,13 +7,14 @@ import selectors
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from functools import lru_cache
 from pathlib import Path
 
-from files import DENY, create_file, read_file
-from store import Reject, check, decode, encode, now, text, uid
+from files import DENY, apply_edit, create_file, prepare_edit, read_file
+from store import Reject, check, decode, digest, encode, now, text, uid, verify_root
 from tasks import finish, load, save
 
 
@@ -74,6 +75,12 @@ def schemas(grant):
         tools += [
             spec("files.read", "Read a relative UTF-8 project file", "path"),
             spec("files.create", "Create a new relative UTF-8 project file after approval", "path", "content"),
+            spec(
+                "files.edit",
+                "After approval replace an existing UTF-8 file with the full new text (32 KiB max). Read first.",
+                "path",
+                "content",
+            ),
             spec("files.list", "List regular top-level project files"),
         ]
         if grant["shell"] and sandbox_binary():
@@ -201,6 +208,8 @@ def shell(grant, command, poll, state):
 class Worker:
     def __init__(self, store, engine, stop, key=""):
         self.store, self.engine, self.stop, self.key = store, engine, stop, key
+        # Accessed only while holding the store's BEGIN IMMEDIATE transaction.
+        self.claimed = set()
 
     def recover(self):
         # Never replay a model request or a side effect across process death.
@@ -208,17 +217,41 @@ class Worker:
             for row in db.execute(
                 "SELECT body FROM tasks WHERE phase IN ('running','waiting','cancelling')"
             ).fetchall():
-                finish(db, decode(row[0]), "interrupted")
+                task = decode(row[0])
+                if "stageIdentity" in task:
+                    folder = self.store.root / (".run-" + uid(task["run"]))
+                    if folder.exists() and list(verify_root(folder, True)) == task["stageIdentity"]:
+                        shutil.rmtree(folder)
+                    task.pop("stageIdentity")
+                task["reason"] = "serviceRestarted"
+                finish(db, task, "interrupted")
+
+    def cancel_queued(self, db):
+        # A stop for work that has not been dispatched must not wait for an
+        # execution slot. Active tools acknowledge it only after they stop.
+        for row in db.execute("SELECT id,body FROM tasks WHERE phase='cancelling'").fetchall():
+            if row["id"] not in self.claimed:
+                task = decode(row["body"])
+                task["reason"] = "stopRequested"
+                finish(db, task, "cancelled")
 
     def next_task(self):
         with self.store.tx() as db:
-            row = db.execute(
-                "SELECT body FROM tasks WHERE phase IN ('queued','cancelling') ORDER BY updated LIMIT 1"
-            ).fetchone()
+            row = next(
+                (
+                    r
+                    for r in db.execute(
+                        "SELECT id,body FROM tasks WHERE phase IN ('queued','cancelling') ORDER BY phase,updated"
+                    )
+                    if r["id"] not in self.claimed
+                ),
+                None,
+            )
             if not row:
                 return False
-            t = decode(row[0])
+            t = decode(row["body"])
             if t["phase"] == "cancelling":
+                t["reason"] = "stopRequested"
                 finish(db, t, "cancelled")
                 return True
             try:
@@ -227,29 +260,48 @@ class Worker:
                 finish(db, t, "blocked")
                 return True
             cfg = self.store.config(db)
+            stage = self.store.root / (".run-" + uid(t["run"]))
+            stage.mkdir(mode=0o700)
+            t["stageIdentity"] = list(verify_root(stage, True))
             t["phase"] = "running"
             save(db, t)
+            self.claimed.add(t["id"])
+        reason = None
         try:
-            with tempfile.TemporaryDirectory(dir=self.store.root) as stage:
-                self.run(t, grant, cfg, stage)
+            self.run(t, grant, cfg, str(stage))
             outcome = "completed"
-        except (Exception, KeyboardInterrupt):
+        except (Exception, KeyboardInterrupt) as exc:
             outcome = "interrupted" if self.stop.is_set() else "failed"
+            reason = "serviceStopped" if self.stop.is_set() else "executionFailed"
+            if isinstance(exc, Reject) and str(exc) in ("timeout", "providerFailure", "disconnected", "tooLarge"):
+                reason = str(exc)
+        finally:
+            if list(verify_root(stage, True)) == t["stageIdentity"]:
+                shutil.rmtree(stage)
         with self.store.tx() as db:
+            self.claimed.discard(t["id"])
             current = load(db, t["id"], t["peer"])
+            current.pop("stageIdentity", None)
             if current["phase"] == "cancelling":
                 outcome = "cancelled"
+                reason = "stopRequested"
             try:
                 self.store.access(db, t["peer"], t["project"], t["grant"])
             except Reject:
                 outcome = "blocked"
+                reason = "permissionRevoked"
+            if reason:
+                current["reason"] = reason
             finish(db, current, outcome)
         return True
 
     def run(self, task, grant, cfg, stage):
         rid = task["run"]
+        launch = [str(self.engine)]
+        if sys.platform == "linux":
+            launch = [sys.executable, "-IB", str(Path(__file__).with_name("child.py")), str(os.getpid()), *launch]
         proc = subprocess.Popen(
-            [self.engine],
+            launch,
             cwd=stage,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -281,8 +333,9 @@ class Worker:
             for item in queued:
                 send("steer", text=item["text"])
 
-        def ask(name, args):
+        def ask(name, args, version=None):
             call = uid()
+            until = time.monotonic() + 240
             with self.store.tx() as db:
                 t = current(db)
                 ref = dict(runID=rid, conversationID=t["id"])
@@ -333,9 +386,17 @@ class Worker:
                     )
                     if "path" in args:
                         card["pendingApproval"]["path"] = args["path"]
-                t.update(card=card, phase="waiting")
+                    if version is not None:
+                        card["pendingApproval"].update(
+                            actionTitle="修改已有文本文件 / Edit existing text file",
+                            previousText=version.original.decode(),
+                            reason="核对原文与新文后批准本次替换 / Review both versions before replacing",
+                            argumentsJSON=base64.b64encode(
+                                encode(dict(**args, originalSHA256=digest(version.original)))
+                            ).decode(),
+                        )
+                t.update(card=card, phase="waiting", expires=now() + 240)
                 save(db, t)
-            until = time.monotonic() + 240
             while not self.stop.wait(0.12):
                 check(time.monotonic() < until, "timeout")
                 with self.store.tx() as db:
@@ -343,9 +404,12 @@ class Worker:
                     if "decision" in t:
                         decision = t.pop("decision")
                         t.pop("card")
+                        t.pop("expires")
                         save(db, t)
-                        return decision
+                        return decision, call, until
             raise Reject("interrupted")
+
+        observed = {}
 
         def tool(name, args):
             spec = next((x for x in tools if x["name"] == name), None)
@@ -353,19 +417,36 @@ class Worker:
             for value in args.values():
                 text(value, 32768)
             if name == "files.read":
-                return read_file(grant, args["path"], 65536).decode()
+                data = read_file(grant, args["path"], 65536)
+                observed[args["path"]] = digest(data)
+                return data.decode()
             if name == "files.list":
                 return text(encode(list(regular(grant))).decode(), 65536)
-            choice = ask(name, args)
+            version = prepare_edit(grant, args["path"], args["content"]) if name == "files.edit" else None
+            if version and args["path"] in observed:
+                check(digest(version.original) == observed[args["path"]], "conflict")
+            choice, approval, until = ask(name, args, version)
             check(choice is not False, "denied")
             if name == "user.question":
                 return choice
             if name == "exec.shell":
                 return shell(grant, args["command"], poll, stage)
-            check(name == "files.create" and choice is True)
+            check(name in ("files.create", "files.edit") and choice is True)
             with self.store.tx() as db:
-                current(db)
+                t = current(db)
+                check(time.monotonic() < until, "timeout")
+                if version is not None:
+                    updated = apply_edit(
+                        grant, args["path"], args["content"], version, self.store.root, approval, rid
+                    )
+                    t.setdefault("edits", []).append(
+                        dict(path=args["path"], approval=approval, before=digest(version.original), after=updated)
+                    )
+                    save(db, t)
+                    observed[args["path"]] = updated
+                    return "Updated SHA-256 " + updated
                 create_file(grant, args["path"], args["content"].encode())
+                observed[args["path"]] = digest(args["content"].encode())
             return "Created"
 
         try:
@@ -390,7 +471,7 @@ class Worker:
                 ],
             )
             seen = set()
-            for line in lines(proc, poll):
+            for line in lines(proc, poll, timeout=3600):
                 e = decode(line)
                 check(e["id"] == rid and e["v"] == 1)
                 kind = e["event"]
@@ -410,6 +491,8 @@ class Worker:
                     try:
                         result, error = tool(name, e["arguments"]), False
                     except (OSError, UnicodeError, Reject, ValueError) as exc:
+                        if isinstance(exc, Reject) and str(exc) in ("timeout", "cancelled", "interrupted"):
+                            raise
                         result, error = str(exc) if isinstance(exc, Reject) else "Tool unavailable", True
                     with self.store.tx() as db:
                         t = current(db)
