@@ -208,6 +208,8 @@ internal sealed partial class Workbench : Window
         CloseFiles();
         CloseCreativePanel();
         Exiting = true; periodic.Stop(); StopSchedules();
+        CancelSearch(ref sidebarSearch);
+        CancelSearch(ref centerSearch);
         try { await app.DisposeAsync(); }
         finally { ((IClassicDesktopStyleApplicationLifetime)Application.Current!.ApplicationLifetime!).Shutdown(Program.Result); }
     }

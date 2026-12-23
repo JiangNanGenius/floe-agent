@@ -19,7 +19,7 @@ internal sealed partial class Workbench
         // On the Mac test host the window manager reserves 27 points of
         // the 978-point work area. Measure the same client area on both runs.
         if (OperatingSystem.IsMacOS()) SystemDecorations = Avalonia.Controls.SystemDecorations.None;
-        Width=stage.StartsWith("zh-") && !stage.StartsWith("zh-compact") ? 1150 : 740; Height=978;
+        Width=stage.StartsWith("en-wide-") || zh && !stage.StartsWith("zh-compact") ? 1150 : 740; Height=978;
         await Task.Delay(350);
         var output=Path.Combine(db.DirectoryPath,stage+".log");
         void Expect(bool ok,string test)
@@ -68,6 +68,11 @@ internal sealed partial class Workbench
         File.AppendAllText(output,$"CLIENT {Bounds.Width}x{Bounds.Height}\n");
         var root=Path.Combine(db.DirectoryPath,"Projects");
         string alpha=Path.Combine(root,"Alpha"), beta=Path.Combine(root,"Beta");
+        if (stage.EndsWith("search"))
+        {
+            await CheckCenterSearch(stage, capture, Expect, Wait);
+            return;
+        }
         if (stage.EndsWith("pages"))
         {
             await CheckTranscriptPages(stage, capture, Expect, Wait);
@@ -196,9 +201,16 @@ internal sealed partial class Workbench
             async Task Filter(string value)
             {
                 centerQuery.Text=value;
-                await Wait("new filter",()=>renderedTaskFilter==value);
+                await Wait("new filter",()=>renderedTaskFilter==value && (value.Length==0 || centerSearch?.Hits!=null));
             }
-            Task Start() => Click(centerActions,"center.batch");
+            async Task Start()
+            {
+                await Wait("batch available", () => centerActions.GetLogicalDescendants().OfType<Button>()
+                    .Any(b => AutomationProperties.GetAutomationId(b) == "center.batch"));
+                await Click(centerActions,"center.batch");
+                await Wait("selectable rows attached", () => selection is { Rows.Count: > 0 } current &&
+                    current.Rows.All(r => r.IsAttachedToVisualTree()) && batchBar.IsEffectivelyVisible);
+            }
             Task All() => Click(batchBar,T("全选","Select all"));
             Task Archive() => Click(batchBar,T("归档所选","Archive"));
             Task DeleteSelected() => Click(batchBar,T("删除所选…","Delete…"));
@@ -706,7 +718,9 @@ internal sealed partial class Workbench
         await Task.Delay(150);
         await Click(centerFilters,T("已归档","Archived"));
         await Click(centerRows,T("恢复 Plan B2","Restore Plan B2"));
-        Expect(selected?.Id==b.Id && input.Text=="Draft B","restore B with its draft");
+        Expect(inCenter && centerPage==CenterPage.Archived && Safe(),"restore stays in archive and preserves A");
+        await Click(projects,"Plan B2");
+        Expect(selected?.Id==b.Id && input.Text=="Draft B","explicitly open restored B with its draft");
         await Task.Delay(230);
         await Click(projects,"Plan A");
         await Wait("personal remounted",()=>By(threads,"Personal").IsAttachedToVisualTree());

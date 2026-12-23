@@ -157,7 +157,7 @@ internal sealed partial class Workbench
             IsEnabled = task.Outcome != "running" && app.Active?.Id != task.Id
         };
         AutomationProperties.SetAutomationId(check, "center.pick." + task.Id);
-        var hint = task.Title + (task.Root.Length == 0 ? "" : "\n" + task.Root);
+        var hint = TaskTitle(task.Title) + (task.Root.Length == 0 ? "" : "\n" + task.Root);
         AutomationProperties.SetName(check, hint);
         ToolTip.SetTip(check, hint);
         var snapshot = db.BatchSnapshot(task, flag);
@@ -250,7 +250,7 @@ internal sealed partial class Workbench
         foreach (var item in targets)
         {
             var t = item.Task;
-            list.Children.Add(Text(TranscriptText(t.Title),14,true));
+            list.Children.Add(Text(TaskTitle(t.Title),14,true));
             list.Children.Add(Plain(t.Root == "" ? T("独立会话","No project") : t.Root));
         }
         panel.Children.Add(new ScrollViewer { Content = list, MaxHeight = 200 });

@@ -329,13 +329,14 @@ internal sealed partial class Workbench
         await Task.Delay(250);
         capture("archive", this);
         await Pointer(Named(centerRows, "恢复 " + a.Title));
-        Require(selected?.Id == a.Id && input.Text == "Unsaved\n\nfirst" && db.Waiting(a.Id).Count == 1 && db.HistoryFlags().Count == 0,
-            "restore opens original draft and unsent queue");
-        await Pointer(remoteFilter);
+        Require(inCenter && centerPage == CenterPage.Archived && selected == null && input.Text == "Adjusted draft" &&
+            db.Waiting(a.Id).Count == 1 && db.HistoryFlags().Count == 0, "restore preserves the current page, draft and unsent queue");
         await Pointer(Named(centerFilters, "需核对"));
         await Task.Delay(220);
         capture("task-center", this);
         await Pointer(Named(centerRows, a.Title));
+        Require(selected?.Id == a.Id && input.Text == "Unsaved\n\nfirst" && db.Waiting(a.Id).Count == 1,
+            "explicit open restores the original draft and unsent queue");
         await Task.Delay(220);
         capture("grouped", this);
         var settingsButton = this.GetLogicalDescendants().OfType<Button>().Single(b => AutomationProperties.GetAutomationId(b) == "sidebar.settings");

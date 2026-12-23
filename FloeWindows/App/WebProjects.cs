@@ -64,16 +64,23 @@ internal sealed partial class Store
         using (var reader = cmd.ExecuteReader())
             while (reader.Read())
                 if (WorkspaceFolder.LocalName(reader.GetString(0), out var path)) names.TryAdd(path, "");
+        return LocalLabels(names.Keys);
+    }
+
+    // Display labels do not register or grant access to the supplied folders.
+    internal Dictionary<string, string> LocalLabels(IEnumerable<string> roots)
+    {
+        var names = roots.ToDictionary(path => path, _ => "", WorkspaceFolder.Paths);
         foreach (var path in names.Keys)
         {
             var name = WorkspaceName(path);
             names[path] = name.IndexOfAny(['/', '\\', ':']) >= 0 || name.Any(char.IsControl) ||
                 string.IsNullOrWhiteSpace(name) ? Path.GetFileName(path) : name;
         }
-        // The parent suffix is local to Settings. PublicNames never uses it.
+        // The parent suffix is local to the desktop. PublicNames never uses it.
         foreach (var group in names.GroupBy(x => x.Value, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1).ToArray())
         {
-            var items = group.Select(x => (x.Key, Parts: Path.GetDirectoryName(x.Key)![Path.GetPathRoot(x.Key)!.Length..]
+            var items = group.Select(x => (x.Key, Parts: (Path.GetDirectoryName(x.Key) ?? Path.GetPathRoot(x.Key)!)[Path.GetPathRoot(x.Key)!.Length..]
                 .Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))).ToArray();
             for (int i = 0; i < items.Length; i++)
             {

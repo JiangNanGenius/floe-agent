@@ -146,6 +146,7 @@ internal sealed partial class Workbench
     }
     private void BeginPage()
     {
+        returnToResults = null;
         DiscardTemporaryChat();
         CloseTaskBrowser();
         CloseFiles();
@@ -159,6 +160,7 @@ internal sealed partial class Workbench
     }
     private void LeavePage()
     {
+        returnToResults = null;
         CloseTaskBrowser();
         CloseFiles();
         inCreative=false;

@@ -204,19 +204,22 @@ internal sealed partial class Workbench
         taskContext.IsVisible = true;
     }
 
-    private void LoadRemoteFilter()
+    private void LoadRemoteFilter(bool rowsOnly = false)
     {
         origins = db.DeviceOrigins(out var outstanding);
         var active = app.Active;
         var label = T("任务中心", "Task center");
         if (active != null) label += "  ·  " + StateOf(active);
         else if (outstanding.Count > 0) label += T("  ·  需核对", "  ·  Review needed");
-        NavStyle(newTask, "new", T("新建任务", "New task"), selected == null && project == "" && !OnPage && !TemporaryChatActive);
-        NavStyle(remoteFilter, "list", label, inCenter && !TemporaryChatActive);
-        NavStyle(space, "space", T("空间", "Space"), inSpace);
-        NavStyle(creative,"creative",T("创意模式","Creative"),inCreative);
-        if (!inCenter) return;
-        CenterCategories();
+        if (!rowsOnly)
+        {
+            NavStyle(newTask, "new", T("新建任务", "New task"), selected == null && project == "" && !OnPage && !TemporaryChatActive);
+            NavStyle(remoteFilter, "list", label, inCenter && !TemporaryChatActive);
+            NavStyle(space, "space", T("空间", "Space"), inSpace);
+            NavStyle(creative,"creative",T("创意模式","Creative"),inCreative);
+            if (!inCenter) return;
+            CenterCategories();
+        }
         if (!remoteOnly) return;
         if (centerRoot != null) return;
         foreach (var unresolved in outstanding)

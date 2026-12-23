@@ -64,10 +64,12 @@ internal sealed partial class Workbench
     private void ToggleTaskCenter()
     {
         if (CheckTemporaryExit(ToggleTaskCenter)) return;
+        var back = !OnPage ? returnToResults : null;
         BeginPage();
         ResetHistory();
-        centerQuery.Text="";
-        centerPage=CenterPage.All;
+        centerQuery.Text = back?.Query ?? "";
+        centerRoot = back?.Root;
+        centerPage = back?.Page ?? CenterPage.All;
         LoadThreads();
     }
 
@@ -108,31 +110,44 @@ internal sealed partial class Workbench
             inCenter && renderedTaskFilter != (centerQuery.Text?.Trim() ?? "")) LoadThreads();
     }
 
-    private void LoadThreads()
+    private void LoadThreads(TaskSearch? completed = null)
     {
         // Avalonia may deliver queued TextChanged after the store is closed.
         if (Exiting) return;
-        RefreshFailedPrompt();
-        renderedSidebarFilter = search.Text?.Trim() ?? "";
-        renderedTaskFilter = inCenter ? centerQuery.Text?.Trim() ?? "" : "";
-        projects.Children.Clear();
-        threads.Children.Clear();
-        if (!inCenter) selection = null;
-        centerFilters.Children.Clear();
-        centerRows.Children.Clear();
-        centerActions.Children.Clear();
-        localLabels = db.RegisteredLabels();
-        LoadRemoteFilter();
+        // A late search must not unmount the category or sidebar under a pointer.
+        bool centerOnly = completed != null && completed == centerSearch;
+        bool sidebarOnly = completed != null && completed == sidebarSearch;
+        if (completed == null) RefreshFailedPrompt();
+        if (!centerOnly)
+        {
+            renderedSidebarFilter = search.Text?.Trim() ?? "";
+            projects.Children.Clear();
+            threads.Children.Clear();
+        }
+        if (!sidebarOnly)
+        {
+            renderedTaskFilter = inCenter ? centerQuery.Text?.Trim() ?? "" : "";
+            if (!inCenter) { selection = null; CancelSearch(ref centerSearch); }
+            if (!centerOnly) centerFilters.Children.Clear();
+            centerRows.Children.Clear();
+            centerActions.Children.Clear();
+        }
+        var roots = WorkspaceRoots();
+        localLabels = db.LocalLabels(roots);
+        if (!sidebarOnly) LoadRemoteFilter(centerOnly);
+        else origins = db.DeviceOrigins(out _);
         var flags = db.HistoryFlags();
         var web = db.WebDraftOwners();
         string? Flag(Conversation t) => flags.GetValueOrDefault(t.Id);
         var query = renderedSidebarFilter;
-        var items = db.Threads(query).Where(t=>Flag(t)!="archived")
+        Dictionary<string,long> tails = [];
+        var all = db.Threads(tails: query.Length > 0 || renderedTaskFilter.Length > 0 ? tails : null);
+        var items = all.Where(t=>Flag(t)!="archived")
             .OrderByDescending(t=>Flag(t)=="pinned").ToList();
-        if (inCenter)
+        if (inCenter && !sidebarOnly)
         {
             var displayedItems = new List<Conversation>();
-            foreach (var t in db.Threads(renderedTaskFilter).OrderByDescending(t=>t.Id==app.Active?.Id).ThenByDescending(t=>Flag(t)=="pinned"))
+            foreach (var t in all.OrderByDescending(t=>t.Id==app.Active?.Id).ThenByDescending(t=>Flag(t)=="pinned"))
             {
                 if ((Flag(t)=="archived") != (centerPage==CenterPage.Archived)) continue;
                 if (centerRoot!=null && !WorkspaceFolder.Paths.Equals(RootOf(t),centerRoot)) continue;
@@ -145,14 +160,22 @@ internal sealed partial class Workbench
                 }
                 displayedItems.Add(t);
             }
-            BatchButton(displayedItems, flags);
-            foreach (var t in displayedItems)
-                centerRows.Children.Add(HistoryRow(t,Flag(t),web,center:true));
-            selection?.Refresh?.Invoke();
+            bool ready = FilterByMessage(displayedItems, renderedTaskFilter, tails, ref centerSearch);
+            if (selection?.Scope != CurrentScope) selection = null;
+            if (ready)
+            {
+                BatchButton(displayedItems, flags);
+                foreach (var t in displayedItems)
+                    centerRows.Children.Add(HistoryRow(t,Flag(t),web,tails.GetValueOrDefault(t.Id),center:true));
+                selection?.Refresh?.Invoke();
+            }
+            else { batchBar.IsVisible = false; batchBar.Children.Clear(); }
             centerRows.VerticalAlignment=centerRows.Children.Count==0 ? VerticalAlignment.Center : VerticalAlignment.Top;
             if (centerRows.Children.Count==0)
             {
-                var blank=Caption(T("暂无任务","No tasks"));
+                var blank=Caption(!ready ? T("正在搜索…","Searching…") :
+                    centerSearch?.Failed == true ? T("无法搜索正文","Couldn’t search messages") :
+                    renderedTaskFilter.Length == 0 ? T("暂无任务","No tasks") : T("无匹配结果","No matches"));
                 blank.HorizontalAlignment=HorizontalAlignment.Center;
                 blank.Margin=new(0,12);
                 centerRows.Children.Add(Glyph("list",Muted,32));
@@ -169,8 +192,13 @@ internal sealed partial class Workbench
         }
 
         static string RootOf(Conversation t) => WorkspaceFolder.LocalName(t.Root, out var path) ? path : "";
+        if (centerOnly) return;
+        if (!FilterByMessage(items, query, tails, ref sidebarSearch))
+        {
+            threads.Children.Add(Caption(T("正在搜索…","Searching…")));
+            return;
+        }
         var grouped = items.ToLookup(RootOf, WorkspaceFolder.Paths);
-        var roots = WorkspaceRoots();
         foreach (var root in roots)
         {
             var children = grouped[root];
@@ -214,30 +242,48 @@ internal sealed partial class Workbench
             foreach (var action in line.Children.OfType<Button>().Where(b => b != start)) action.Padding = new(5);
             projects.Children.Add(line);
             if (!folded.Contains(root) || query.Length != 0)
-                foreach (var t in children) projects.Children.Add(HistoryRow(t, Flag(t), web, true));
+                foreach (var t in children) projects.Children.Add(HistoryRow(t, Flag(t), web, tails.GetValueOrDefault(t.Id), true));
         }
         var registered = roots.ToHashSet(WorkspaceFolder.Paths);
         var others = items.Where(t => !registered.Contains(RootOf(t)));
         var heading = Caption(T("最近会话", "Recent chats"));
         heading.Margin = new(8, 16, 0, 8);
         threads.Children.Add(heading);
-        foreach (var t in others) threads.Children.Add(HistoryRow(t, Flag(t), web));
+        foreach (var t in others) threads.Children.Add(HistoryRow(t, Flag(t), web, tails.GetValueOrDefault(t.Id)));
         if (query.Length > 0 && items.Count == 0) threads.Children.Add(Caption(T("无匹配结果", "No matches")));
     }
 
-    private Control HistoryRow(Conversation t, string? flag, HashSet<string> web, bool nested = false, bool center = false)
+    private Control HistoryRow(Conversation t, string? flag, HashSet<string> web, long tail, bool nested = false, bool center = false)
     {
+        var displayTitle = TaskTitle(t.Title);
         var field = center ? centerQuery : search;
         string terms = field.Text?.Trim() ?? "";
-        bool bodyMatch = terms.Length != 0 && !t.Title.Contains(terms, StringComparison.OrdinalIgnoreCase);
+        var origin = origins.GetValueOrDefault(t.Id);
+        var result = center ? centerSearch : sidebarSearch;
+        var hit = result?.Hits?.GetValueOrDefault(t.Id);
+        var scope = center ? CurrentScope : null;
         bool archived = flag == "archived", pinned = flag == "pinned";
         Button row = null!;
         row = Do("", () =>
         {
-            if (archived) Restore();
-            else if (Latest() is { } latest) Open(latest);
+            if (!archived && Latest() is { } latest) Open(latest);
         });
-        Conversation? Latest() => row.IsAttachedToVisualTree() ? db.Threads().Find(x => x.Id == t.Id) : null;
+        Conversation? Latest()
+        {
+            if (closing || Exiting || updating || selection != null || !row.IsAttachedToVisualTree() ||
+                !row.IsEffectivelyVisible || field != (center ? centerQuery : search) ||
+                terms != (field.Text?.Trim() ?? "") || center && (!inCenter || scope != CurrentScope)) return null;
+            var live = db.Threads().Find(x => x.Id == t.Id);
+            if (live != t || db.HistoryFlags().GetValueOrDefault(t.Id) != flag ||
+                result != null && (result != (center ? centerSearch : sidebarSearch) ||
+                db.ExternalRevision() != result.Revision || db.BatchSnapshot(t, flag).LastMessage != tail ||
+                db.DeviceOrigins(out _).GetValueOrDefault(t.Id) != origin || db.WebDraftOwners().Contains(t.Id) != web.Contains(t.Id)))
+            {
+                LoadThreads();
+                return null;
+            }
+            return live;
+        }
         void Open(Conversation current)
         {
             if (terms != (field.Text?.Trim() ?? "")) return;
@@ -246,23 +292,32 @@ internal sealed partial class Workbench
 
             folded.Remove(current.Root);
             Select(current, current.Root);
-            if (bodyMatch) LocateInConversation(terms);
+            if (OnPage || selected != current) return;
+            if (scope != null && terms.Length > 0) returnToResults = scope;
+            if (hit != null) textFlow?.Find(terms, hit);
         }
+        var archivedEntry = archived && selection == null ? db.BatchSnapshot(t, flag) : null;
+        bool restorable = archived && t.Outcome != "running" && app.Active?.Id != t.Id;
         void Restore()
         {
-            if (Latest() is not { } latest) return;
-            db.FlagHistory(latest.Id, null);
-            Open(latest);
+            if (!restorable || archivedEntry == null || Latest() == null || app.Active?.Id == t.Id) return;
+            try
+            {
+                if (!db.ChangeBatch([archivedEntry], true, false))
+                    Notice(T("任务已变化，请重新选择。","Tasks changed. Select again."),true);
+            }
+            catch (Microsoft.Data.Sqlite.SqliteException)
+            { Notice(T("未保存，请检查本地存储。","Not saved. Check local storage."),true); }
+            LoadThreads();
         }
         bool current = !TemporaryChatActive && !OnPage && selected?.Id == t.Id;
-        var label = Single((pinned ? "★  " : "") + (app.Active?.Id == t.Id ? "●  " : "") + t.Title, 13, current);
+        var label = Single((pinned ? "★  " : "") + (app.Active?.Id == t.Id ? "●  " : "") + displayTitle, 13, current);
         if (current) label.Foreground = Accent;
-        var origin = origins.GetValueOrDefault(t.Id);
         if (center || origin != null || terms.Length > 0)
         {
             var source = origin == null ? (t.Root == "" ? "" : selection == null ? HistoryProject(t.Root) : WorkspaceLabel(t.Root)) :
                 origin.Run == t.Run ? DeviceName(origin) : T("本机接手", "Local follow-up");
-            var match = terms.Length == 0 ? StateOf(t) : bodyMatch ? T("正文", "Message") : T("标题", "Title");
+            var match = terms.Length == 0 || hit != null ? StateOf(t) : T("标题", "Title");
             if (center && selection != null && origin == null && WorkspaceFolder.LocalName(t.Root, out var path))
             {
                 var parent = Path.GetFileName(Path.GetDirectoryName(path));
@@ -271,12 +326,19 @@ internal sealed partial class Workbench
             var detail = Single(match + (source.Length == 0 ? "" : "  ·  " + source), 11);
             detail.Foreground = current ? Accent : Muted;
             var content = new StackPanel { Spacing = 2, Children = { label, detail } };
+            if (center && hit != null)
+            {
+                var snippet = Single(hit.Snippet, 13);
+                snippet.Foreground = Muted;
+                AutomationProperties.SetAutomationId(snippet, "center.snippet." + t.Id);
+                content.Children.Insert(1, snippet);
+            }
             if (center && selection is { } s) return SelectionRow(s,t,flag,content);
             row.Content = content;
         }
         else row.Content = label;
-        Hint(row, archived ? T("恢复 ", "Restore ") + t.Title : t.Title);
-        ToolTip.SetTip(row, (archived ? T("恢复并打开", "Restore and open") + "\n" : "") + t.Title + "\n" + t.Root);
+        Hint(row, displayTitle);
+        ToolTip.SetTip(row, displayTitle + "\n" + t.Root);
         row.HorizontalAlignment = row.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         row.CornerRadius = new(22); row.Padding = new(13, 8);
         AutomationProperties.SetAutomationId(row,"history." + t.Id);
@@ -293,7 +355,12 @@ internal sealed partial class Workbench
             return row;
         }
         var menu = new ContextMenu();
-        if (archived) menu.Items.Add(Item(T("恢复", "Restore"), () => { Restore(); return Task.CompletedTask; }));
+        if (archived)
+        {
+            var command = Item(T("恢复", "Restore"), () => { Restore(); return Task.CompletedTask; });
+            command.IsEnabled = restorable;
+            menu.Items.Add(command);
+        }
         else
         {
             menu.Items.Add(Item(pinned ? T("取消置顶", "Unpin") : T("置顶", "Pin"), () =>
@@ -330,14 +397,21 @@ internal sealed partial class Workbench
             }
         }
         row.ContextMenu = menu;
-        var line = GridOf("*,Auto");
+        var line = GridOf(archived ? "*,Auto,Auto" : "*,Auto");
+        if (archived)
+        {
+            var restore = Place(line, Do(T("恢复", "Restore"), Restore), 1);
+            restore.IsEnabled = restorable;
+            Hint(restore,T("恢复 ", "Restore ") + displayTitle);
+            AutomationProperties.SetAutomationId(restore,"center.restore." + t.Id);
+        }
         if (nested) line.Margin = new(16,0,0,0);
         Place(line,row);
-        var options = Place(line,IconAction("more",T("更多操作 · ","More actions · ")+t.Title,() =>
+        var options = Place(line,IconAction("more",T("更多操作 · ","More actions · ")+displayTitle,() =>
         {
             if (Latest()!=null) menu.Open(row);
             return Task.CompletedTask;
-        }),1);
+        }),archived ? 2 : 1);
         options.Padding = new(6);
         AutomationProperties.SetAutomationId(options,"history.actions."+t.Id);
         return line;

@@ -144,7 +144,9 @@ internal sealed partial class Workbench
             }, DispatcherPriority.Loaded);
         }
 
-        internal void Find(string? terms = null)
+        private string? taskTerms;
+
+        internal void Find(string? terms = null, BodyHit? match = null)
         {
             if (!Current || host.selected == null || expanded != null || Composing(editor)) return;
             revision++;
@@ -155,7 +157,13 @@ internal sealed partial class Workbench
             if (terms != null) query.Text = terms;
             query.Focus();
             query.SelectAll();
-            _ = Scan();
+            if (match != null)
+            {
+                ClearMatches();
+                restoreMatch = null;
+                taskTerms = terms;
+            }
+            _ = Scan(initial: match);
         }
 
         private void Schedule()
@@ -192,6 +200,7 @@ internal sealed partial class Workbench
             ClearMatches();
             bar.IsVisible = false;
             restoreMatch = null;
+            taskTerms = null;
             query.Text = searched = "";
             reading = viewport.Offset.Y;
             if (focus && Current) host.FocusComposer();
@@ -201,11 +210,13 @@ internal sealed partial class Workbench
         private static string Visible(SelectableTextBlock block) => block.Inlines is { Count: > 0 } spans
             ? string.Concat(spans.OfType<Run>().Select(r => r.Text)) : block.Text ?? "";
 
-        private async Task Scan(int direction = 1)
+        private async Task Scan(int direction = 1, BodyHit? initial = null)
         {
             if (!Current || !bar.IsVisible || Composing(query) || host.selected is not { } task) return;
             debounce.Stop();
             var term = query.Text ?? "";
+            if (term != taskTerms) taskTerms = null;
+            bool fromList = taskTerms != null;
             var old = term == searched && active >= 0 ? hits[active] : default;
             var ordinal = term == searched ? restoreMatch : null;
             restoreMatch = null;
@@ -219,6 +230,16 @@ internal sealed partial class Workbench
             else ClearMatches();
             searched = term;
             if (string.IsNullOrWhiteSpace(term)) return;
+            if (initial != null)
+            {
+                // Jump straight to the persisted message while the other positions are computed.
+                hits.Add((initial.Sequence, initial.Block, initial.Offset));
+                active = 0;
+                Highlight();
+                hits.Clear();
+                active = -1;
+                counter.Text = "";
+            }
             int scan = scanVersion;
             bool Valid() => scan == scanVersion && Current && bar.IsVisible && query.Text == term &&
                 host.selected?.Id == task.Id;
@@ -243,10 +264,15 @@ internal sealed partial class Workbench
                 {
                     var rows = host.db.TranscriptPage(task.Id, range, cursor, false, PageSize);
                     if (rows.Count == 0) break;
-                    foreach (var row in rows)
+                    var placeholder = T("[凭据]", "[Credential]");
+                    var visible = fromList ? await Task.Run(() =>
+                        rows.Select(r => VisibleTaskText(r.Message, placeholder)).ToArray()) : null;
+                    if (!Valid()) return;
+                    for (int index = 0; index < rows.Count; index++)
                     {
+                        var row = rows[index];
                         int block = 0;
-                        foreach (var value in host.SearchableText(row.Message))
+                        foreach (var value in visible?[index] ?? host.SearchableText(row.Message))
                             if (value.Length > 0) Include(row.Seq, block++, value);
                         if (hits.Count >= 10000) break;
                     }
@@ -256,7 +282,7 @@ internal sealed partial class Workbench
                 }
                 if (!Valid()) return;
                 indexed = true;
-                Include(null, 0, Visible(host.live));
+                if (!fromList) Include(null, 0, Visible(host.live));
                 previous.IsEnabled = next.IsEnabled = hits.Count > 0;
                 if (hits.Count == 0) { counter.Text = "0 / 0"; return; }
                 active = ordinal.HasValue ? Math.Min(ordinal.Value, hits.Count - 1) :

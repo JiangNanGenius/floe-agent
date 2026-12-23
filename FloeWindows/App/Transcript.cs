@@ -129,8 +129,10 @@ internal sealed partial class Workbench
         Foreground = Ink
     };
     // Use the same credential placeholder for display, selection, copy and reuse.
-    string TranscriptText(string content) => !content.Contains("⟨credential:", StringComparison.Ordinal) ? content :
-        Regex.Replace(content, @"⟨credential:[0-9A-Fa-f-]{36}⟩", T("[凭据]", "[Credential]"));
+    string TranscriptText(string content) => MaskReferences(content, T("[凭据]", "[Credential]"));
+    private static string MaskReferences(string content, string placeholder) =>
+        !content.Contains("⟨credential:", StringComparison.Ordinal) ? content :
+        Regex.Replace(content, @"⟨credential:[0-9A-Fa-f-]{36}⟩", placeholder);
 
     Control FoldText(SelectableTextBlock body, int lines)
     {
@@ -318,23 +320,73 @@ internal sealed partial class Workbench
         if (message.Role == "activity") return [ActivityText(message)];
         var value = TranscriptBody(message);
         if (message.Role is "user" or "error") return [value];
+        return AnswerBlocks(value);
+    }
+
+    // Shared by find and the task list. No controls or application state on the reader thread.
+    internal static List<string> VisibleTaskText(Message message, string placeholder)
+    {
+        if (message.Role is not ("user" or "assistant")) return [];
+        var value = MaskReferences(message.Content, placeholder);
+        if (message is { Role: "user", Attachments: null })
+        {
+            // Older clients embedded text files without an attachment summary.
+            if (value.StartsWith("--- ", StringComparison.Ordinal)) return [];
+            int edge = value.IndexOf("\n--- ", StringComparison.Ordinal);
+            if (edge >= 0) value = value[..edge].TrimEnd();
+        }
+        if (SensitiveTaskText(value)) return [];
+        return message.Role == "user" ? [value] : AnswerBlocks(value);
+    }
+
+    private static bool SensitiveTaskText(string value) =>
+        value.Contains("⟨credential:", StringComparison.OrdinalIgnoreCase) ||
+            Regex.IsMatch(value, @"(?i)(?:\b(?:bearer\s+|sk-|gh[pousr]_|AIza)|(?:api[ _-]?key|password|secret|token|密钥|密码)\s*[:=：]|-----BEGIN .*PRIVATE KEY)",
+                RegexOptions.NonBacktracking | RegexOptions.CultureInvariant);
+
+    internal static string TaskTitle(string value, string placeholder)
+    {
+        var title = MaskReferences(value, placeholder);
+        return SensitiveTaskText(title) ? placeholder : title;
+    }
+
+    private string TaskTitle(string value) => TaskTitle(value, T("[凭据]", "[Credential]"));
+
+    private static List<string> AnswerBlocks(string content)
+    {
         List<string> lines = [];
-        RenderAnswer(null, value, lines);
+        void Visit(ContainerBlock parent)
+        {
+            foreach (var block in parent)
+            {
+                if (block is LinkReferenceDefinitionGroup or LinkReferenceDefinition) continue;
+                if (block is ContainerBlock inner) Visit(inner);
+                else if (block is LeafBlock leaf)
+                {
+                    var line = leaf.Inline == null ? leaf.Lines.ToString() :
+                        string.Concat(SpanValues(leaf.Inline, false, false).Select(x => x.Value));
+                    if (line.Length > 0) lines.Add(line);
+                }
+            }
+        }
+        try { Visit(Markdown.Parse(content)); }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or RegexMatchTimeoutException)
+        { lines.Clear(); }
         return lines;
     }
 
-    private void RenderAnswer(StackPanel? stack, string content, List<string> lines)
+    private void RenderAnswer(StackPanel stack, string content, List<string> lines)
     {
         try { Render(stack, Markdown.Parse(content), lines); }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or RegexMatchTimeoutException)
         {
-            stack?.Children.Clear();
+            stack.Children.Clear();
             lines.Clear();
-            stack?.Children.Add(Text(T("消息无法读取", "Message unavailable"), 13));
+            stack.Children.Add(Text(T("消息无法读取", "Message unavailable"), 13));
         }
     }
 
-    void Render(StackPanel? stack, ContainerBlock doc, List<string> lines)
+    void Render(StackPanel stack, ContainerBlock doc, List<string> lines)
     {
         foreach (var block in doc)
         {
@@ -344,7 +396,6 @@ internal sealed partial class Workbench
             {
                 var source = TranscriptText(code.Lines.ToString());
                 lines.Add(source);
-                if (stack == null) continue;
                 var view = Plain(""); view.FontFamily = FontFamily.Parse("Cascadia Mono,Consolas,Menlo"); view.FontSize = 13;
                 view.Inlines!.Clear();
                 int last = 0;
@@ -379,20 +430,12 @@ internal sealed partial class Workbench
             }
             else if (block is ContainerBlock inner)
             {
-                if (stack == null) { Render(null, inner, lines); continue; }
                 var child = new StackPanel { Spacing = 4, Margin = new(14, 0, 0, 0) };
                 Render(child, inner, lines);
                 stack.Children.Add(inner is ListItemBlock ? RowWithLabel("•", child) : child);
             }
             else if (block is LeafBlock leaf)
             {
-                if (stack == null)
-                {
-                    string line = leaf.Inline == null ? leaf.Lines.ToString() :
-                        string.Concat(SpanValues(leaf.Inline, false, false).Select(x => x.Value));
-                    if (line.Length > 0) lines.Add(line);
-                    continue;
-                }
                 var text = Plain("");
                 if (leaf is HeadingBlock h) { text.FontSize = 23 - Math.Min(h.Level, 5); text.FontWeight = FontWeight.Bold; text.LineHeight = 30; }
                 if (leaf.Inline == null) text.Text = leaf.Lines.ToString();

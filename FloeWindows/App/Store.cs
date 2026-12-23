@@ -46,7 +46,7 @@ internal record Conversation(string Id, string Title, string Root, string Mode, 
 internal record AttachmentSummary(string Text, string[] Names);
 internal record Message(string Role, string Content, string[]? Images = null, AttachmentSummary? Attachments = null);
 
-// One connection and one writer, owned by the application dispatcher.
+// The application dispatcher owns the sole writer. Searches use short-lived read-only connections.
 // The host transcript is also the history supplied to a newly spawned Swift process.
 internal sealed partial class Store : IDisposable
 {
@@ -138,20 +138,29 @@ internal sealed partial class Store : IDisposable
         Set("key/" + id, Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(key),
             Encoding.UTF8.GetBytes(id), DataProtectionScope.CurrentUser)));
     }
-    public List<Conversation> Threads(string search = "")
+    public List<Conversation> Threads(string search = "", Dictionary<string,long>? tails = null)
     {
-        using var cmd = Cmd("""
-        SELECT * FROM threads WHERE @p0='' OR instr(lower(title),lower(@p0))>0 OR
-            EXISTS (SELECT 1 FROM messages LEFT JOIN attachment_summaries USING(seq)
-                WHERE owner=threads.id AND instr(lower(CASE WHEN summary IS NULL THEN content
-                WHEN json_valid(summary) THEN json_extract(summary,'$.Text') || char(10) ||
-                    (SELECT group_concat(value, char(10)) FROM json_each(summary,'$.Names')) END),lower(@p0))>0)
-            ORDER BY updated DESC,rowid DESC
-        """, search);
+        // Messages are append-only. One indexed seek per conversation when searching;
+        // drafts, selection and preferences do not change transcript ownership.
+        using var cmd = Cmd(tails == null ? "SELECT * FROM threads ORDER BY updated DESC,rowid DESC" : """
+            SELECT t.*, (SELECT coalesce(max(seq),0) FROM messages WHERE owner=t.id)
+            FROM threads t ORDER BY t.updated DESC,t.rowid DESC
+            """);
         using var r = cmd.ExecuteReader();
         List<Conversation> result = [];
-        while (r.Read()) result.Add(new(r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3),
-            r.GetInt64(4), r.IsDBNull(5) ? null : r.GetString(5), r.IsDBNull(6) ? null : r.GetString(6)));
+        while (r.Read())
+        {
+            result.Add(new(r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3),
+                r.GetInt64(4), r.IsDBNull(5) ? null : r.GetString(5), r.IsDBNull(6) ? null : r.GetString(6)));
+            tails?.Add(result[^1].Id, r.GetInt64(r.FieldCount - 1));
+        }
+        if (search.Length != 0)
+        {
+            var origins = DeviceOrigins(out _);
+            var owners = result.Where(t => origins.GetValueOrDefault(t.Id)?.Revoked != true).Select(t => t.Id).ToArray();
+            var hits = FindBodies(DirectoryPath, owners, search, "[Credential]", CancellationToken.None);
+            result.RemoveAll(t => !Workbench.TaskTitle(t.Title, "[Credential]").Contains(search, StringComparison.OrdinalIgnoreCase) && !hits.ContainsKey(t.Id));
+        }
         return result;
     }
     public static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
