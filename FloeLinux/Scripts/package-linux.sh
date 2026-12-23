@@ -32,6 +32,28 @@ for file in "$dest/floe-linux" "$dest/libCrypto.so"; do
     strip --strip-debug "$file"
     patchelf --set-rpath '$ORIGIN' "$file"
 done
+cli=floe-linux
+if [[ -n "${FLOE_DEVICE_BIN:-}" ]]; then
+    cli=floe-linux-core
+    install -m755 "$FLOE_DEVICE_BIN/FloeCoreHost" "$FLOE_DEVICE_BIN/libfloe_link_native.so" "$dest/"
+    mv "$dest/floe-linux" "$dest/floe-linux-core"
+    install -m755 Scripts/floe-linux "$dest/"
+    mkdir "$dest/Device"
+    install -m644 Device/*.py "$dest/Device/"
+    install -m644 Scripts/floe-linux.service DEVICE.md "$dest/"
+    ldd "$FLOE_DEVICE_BIN/FloeCoreHost" >"$stage/engine-linkage"
+    while read -r library arrow location rest; do
+        if [[ "$arrow" == '=>' && "$location" == "$runtime/"* ]]; then
+            install -m755 "$location" "$dest/$library"
+        fi
+    done <"$stage/engine-linkage"
+    patchelf --set-rpath '$ORIGIN' "$dest/FloeCoreHost"
+    for file in FloeCoreHost libfloe_link_native.so; do
+        env -u LD_LIBRARY_PATH ldd "$dest/$file" >"$stage/$file.libs"
+        ! grep -F -e 'not found' -e "$runtime/" "$stage/$file.libs" || exit 1
+    done
+    env -u LD_LIBRARY_PATH "$dest/floe-linux" device --help >/dev/null
+fi
 cp README.md "$dest/"
 mkdir "$dest/Scripts"
 install -m 755 Scripts/model-smoke-once.py "$dest/Scripts/"
@@ -42,7 +64,7 @@ for notice in LICENSE NOTICE; do
     cp ".build/checkouts/swift-asn1/$notice.txt" "$dest/licenses/ASN1-$notice.txt"
 done
 cp ../FloeAgent/ThirdParty/swift-crypto/FLOE_PATCHES.md "$dest/licenses/"
-env -u LD_LIBRARY_PATH ldd "$dest/floe-linux" > "$stage/packaged-linkage"
+env -u LD_LIBRARY_PATH ldd "$dest/$cli" > "$stage/packaged-linkage"
 cat "$stage/packaged-linkage"
 if grep -F -e 'not found' -e "$runtime/" -e "$bin/" "$stage/packaged-linkage"; then
     echo "Unresolved or build-local dependency" >&2

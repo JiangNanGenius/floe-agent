@@ -1,0 +1,138 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Explicit peer/project selection for device task commands."""
+
+import base64
+import hashlib
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+from host import query
+from store import check, member, text, uid
+
+ACTIONS = (
+    "projects",
+    "create",
+    "receipt",
+    "progress",
+    "result",
+    "approve",
+    "deny",
+    "answer",
+    "cancel-question",
+    "steer",
+    "stop",
+)
+
+
+def arguments(sub):
+    for action in ACTIONS:
+        p = sub.add_parser(action, allow_abbrev=False)
+        p.add_argument("--peer", required=True, type=member)
+        if action == "projects":
+            continue
+        p.add_argument("--project", required=True, type=uid)
+        p.add_argument("--grant", required=True, type=uid)
+        if action not in ("progress", "result"):
+            p.add_argument("--id", required=True, type=uid, help="Stable operation UUID / 本次操作的固定 UUID")
+        if action not in ("create", "receipt"):
+            p.add_argument("--task", required=True, type=uid)
+            if action != "progress":
+                p.add_argument("--run", required=True, type=uid)
+        if action == "progress":
+            p.add_argument("--after")
+        if action in ("approve", "deny"):
+            p.add_argument("--call", required=True)
+        if action in ("answer", "cancel-question"):
+            p.add_argument("--request", required=True)
+        if action == "answer":
+            p.add_argument("--question", required=True)
+            p.add_argument("--revision", required=True, type=int)
+        if action == "result":
+            p.add_argument("--path")
+            p.add_argument("--output", type=Path, required=True)
+
+
+def fetch(request, ref, output):
+    # Client-selected local destination, never a path suggested by the peer.
+    check(not os.path.lexists(output), "conflict")
+    offset = 0
+    checksum = hashlib.sha256()
+    expected = None
+    with tempfile.NamedTemporaryFile(dir=output.parent, delete=False) as stream:
+        temp = Path(stream.name)
+        try:
+            while True:
+                reply = request("result", **ref, offset=offset)
+                size = reply["size"]
+                check(type(size) is int and offset <= size <= 32 * 1024 * 1024, "tooLarge")
+                check(type(reply["offset"]) is int and reply["offset"] == offset)
+                pair = (size, reply["digest"])
+                check(expected is None or expected == pair, "conflict")
+                expected = pair
+                data = base64.b64decode(reply["bytes"], validate=True)
+                check(len(data) <= 393216 and offset + len(data) <= size and (data or size == offset))
+                offset += len(data)
+                check(reply["hasMore"] is (offset < size))
+                stream.write(data)
+                checksum.update(data)
+                if offset == size:
+                    break
+            check(checksum.hexdigest() == expected[1], "conflict")
+            stream.flush()
+            os.fsync(stream.fileno())
+            os.link(temp, output, follow_symlinks=False)
+        finally:
+            temp.unlink()
+    return dict(size=offset, digest=checksum.hexdigest())
+
+
+def run(store, args):
+    def request(op, **kw):
+        body = dict(version=2, operation=op, **kw)
+        if op != "directory":
+            body.update(projectID=args.project, grantID=args.grant)
+        return query(store, action="request", peer=args.peer, operation="deviceTask", request=body)
+
+    def stdin(limit):
+        return text(sys.stdin.buffer.read(limit + 1).decode(), limit)
+
+    action = args.action
+    if action == "projects":
+        return request("directory")
+    if action == "progress":
+        extra = {"after": text(args.after, 160)} if args.after is not None else {}
+        result = request("progress", conversationID=args.task, **extra)
+        check(type(result["changed"]) is bool and result["changed"] == ("detail" in result))
+        if result["changed"]:
+            check(uid(result["detail"]["conversationID"]) == args.task)
+        else:
+            check(result["nextCursor"] == args.after)
+        return result
+    if action == "result":
+        ref = dict(conversationID=args.task, runID=args.run)
+        if args.path:
+            ref["path"] = args.path
+        return fetch(request, ref, args.output)
+    if action == "receipt":
+        return request("receipt", operationID=args.id)
+    if action == "create":
+        return request("create", operationID=args.id, text=stdin(65536))
+    cmd = dict(version=1, operationID=args.id)
+    ref = dict(conversationID=args.task, runID=args.run)
+    if action == "answer":
+        cmd.update(
+            operation="answerQuestion",
+            target=dict(**ref, requestID=args.request, questionID=args.question, expectedRevision=args.revision),
+            answer=dict(selectedOptionIDs=[], freeText=stdin(8192)),
+        )
+    else:
+        cmd.update(**ref, operation=action)
+        if action in ("approve", "deny"):
+            cmd.update(operation="resolveApproval", callID=args.call, decision=dict(allow=action == "approve"))
+        if action == "cancel-question":
+            cmd.update(operation="cancelQuestion", requestID=args.request)
+        if action == "steer":
+            cmd["text"] = stdin(16384)
+    return request("control", operationID=args.id, command=cmd)

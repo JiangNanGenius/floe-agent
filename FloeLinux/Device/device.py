@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+import argparse
+import base64
+import os
+import resource
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import client
+from agent import sandbox_binary
+from host import ERRORS, daemon, query
+from link import native, string
+from network import validate_address
+from store import (
+    Reject,
+    Store,
+    check,
+    decode,
+    encode,
+    endpoint,
+    https,
+    member,
+    text,
+    uid,
+)
+from tasks import fields
+
+BASE = Path(__file__).resolve().parents[1]
+
+
+def parse():
+    p = argparse.ArgumentParser(
+        prog="floe-linux device",
+        description="Device Link and project tasks / 设备互联与项目任务",
+        allow_abbrev=False,
+    )
+    p.add_argument("--state-root", required=True, type=Path)
+    sub = p.add_subparsers(dest="action", required=True)
+    for name in ("init", "ticket", "members", "status", "diagnose", "list", "tasks"):
+        sub.add_parser(name)
+    serve = sub.add_parser("serve")
+    serve.add_argument("--loopback", action="store_true")
+    serve.add_argument("--key-stdin", action="store_true")
+    config = sub.add_parser("configure")
+    for role in ("center", "executor", "forwarder"):
+        config.add_argument("--" + role, choices=["on", "off"])
+    for key in ("primary", "backup", "name", "model", "relay"):
+        config.add_argument("--" + key)
+    config.add_argument("--base-url", dest="baseUrl")
+    config.add_argument("--provider", choices=["chat", "responses", "anthropic"])
+    for name in ("pair", "unpair", "allow", "grant", "revoke", "request"):
+        cmd = sub.add_parser(name, allow_abbrev=False)
+        cmd.add_argument("--peer", required=True, type=member)
+        if name == "allow":
+            for key in ("remote", "directory", "forward"):
+                cmd.add_argument("--" + key, choices=["on", "off"])
+        if name in ("grant", "revoke"):
+            cmd.add_argument("--project", required=True, type=uid)
+        if name == "grant":
+            cmd.add_argument("--workspace", required=True, type=Path)
+            cmd.add_argument("--name", required=True)
+            cmd.add_argument("--files", action="store_true")
+            cmd.add_argument("--shell", action="store_true")
+        if name == "request":
+            cmd.add_argument(
+                "--operation", choices=["deviceTask", "deviceNetwork", "remoteControl"], default="deviceTask"
+            )
+    client.arguments(sub)
+    return p.parse_args()
+
+
+def main():
+    os.umask(0o077)
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    a = parse()
+    check(os.geteuid() != 0, "run as an unprivileged user")
+    op = a.action
+    store = Store(a.state_root, op == "init")
+    library = BASE / "libfloe_link_native.so"
+    engine = BASE / "FloeCoreHost"
+    peer = getattr(a, "peer", None)
+    if op in client.ACTIONS:
+        return client.run(store, a)
+    if op == "serve":
+        key = ""
+        if a.key_stdin:
+            check(not sys.stdin.isatty())
+            key = text(sys.stdin.buffer.readline(8194).decode().rstrip("\r\n"), 8192)
+            check(key.isascii() and key.isprintable())
+        return daemon(store, library, engine, key, a.loopback)
+    if op in ("members", "status", "ticket"):
+        return query(store, action=op)
+    if op == "request":
+        raw = sys.stdin.buffer.read(720 * 1024 + 1)
+        check(len(raw) <= 720 * 1024, "tooLarge")
+        return query(store, action=op, peer=peer, operation=a.operation, request=decode(raw))
+    if op == "pair":
+        line = sys.stdin.buffer.readline(8194).strip()
+        check(line.startswith(b"floe-device:") and len(line) <= 8192)
+        ticket = decode(base64.b64decode(line[12:], validate=True))
+        fields(ticket, "version address")
+        check(type(ticket["version"]) is int and ticket["version"] == 1)
+        addr = validate_address(ticket["address"])
+        fields(addr, "endpointID directAddresses", "relayURL")
+        lib = native(library)
+        check(
+            endpoint(addr["endpointID"]) == peer
+            and endpoint(string(lib, lib.floe_canonical_endpoint_id, addr["endpointID"].encode())) == peer
+        )
+    with store.tx() as db:
+        cfg = store.config(db)
+        if op == "configure":
+            for key, value in vars(a).items():
+                if key in ("action", "state_root") or value is None:
+                    continue
+                if key in ("center", "executor", "forwarder"):
+                    value = value == "on"
+                elif key in ("primary", "backup"):
+                    value = None if value == "off" else store.peer(db, value)["id"]
+                elif key == "relay" and value not in ("off", "public"):
+                    value = https(value)
+                elif key == "baseUrl":
+                    value = https(value, True)
+                else:
+                    text(value, 128 if key == "name" else 512)
+                cfg[key] = value
+            check(not cfg["primary"] or cfg["primary"] != cfg["backup"])
+            store.update(db, **cfg)
+        elif op == "pair":
+            if db.execute("SELECT 1 FROM peers WHERE id=?", (peer,)).fetchone():
+                store.revoke(db, peer)
+            db.execute("INSERT INTO peers(id,address,epoch) VALUES(?,?,?)", (peer, encode(addr), uid()))
+        elif op == "allow":
+            store.peer(db, peer)
+            for key in ("remote", "directory", "forward"):
+                value = getattr(a, key)
+                if value is not None:
+                    db.execute(f"UPDATE peers SET {key}=?,epoch=? WHERE id=?", (value == "on", uid(), peer))
+        elif op == "grant":
+            return dict(
+                grantID=store.grant(db, peer, a.project, a.name, a.workspace, a.files, a.shell),
+                projectID=a.project,
+            )
+        elif op in ("revoke", "unpair"):
+            store.revoke(db, peer, getattr(a, "project", None))
+        elif op == "tasks":
+            return dict(
+                tasks=[
+                    dict(r)
+                    for r in db.execute(
+                        "SELECT id,peer,project,run,phase,updated FROM tasks ORDER BY updated DESC LIMIT 200"
+                    )
+                ]
+            )
+        elif op == "list":
+            return dict(
+                peers=[dict(r) for r in db.execute("SELECT id,remote,directory,forward FROM peers")],
+                grants=[dict(r) for r in db.execute("SELECT peer,project,grantID,name,files,shell FROM grants")],
+            )
+        elif op == "diagnose":
+            return dict(
+                config=cfg,
+                transport=library.is_file(),
+                engine=engine.is_file(),
+                shell=bool(sandbox_binary()),
+                integrity=db.execute("PRAGMA quick_check").fetchone()[0],
+            )
+        return dict(ok=True, config=store.config(db))
+
+
+if __name__ == "__main__":
+    try:
+        response = main()
+        if response is not None:
+            print(encode(response).decode())
+    except ERRORS as exc:
+        print(
+            encode(dict(failure=str(exc) if isinstance(exc, Reject) else "unavailable")).decode(), file=sys.stderr
+        )
+        sys.exit(2)

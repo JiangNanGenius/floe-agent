@@ -1,0 +1,20 @@
+[Unit]
+Description=Floe Linux Device Link
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/opt/floe-linux/floe-linux device --state-root %h/.local/state/floe-linux serve
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+KillMode=control-group
+TimeoutStopSec=25s
+StandardOutput=null
+StandardError=null
+UnsetEnvironment=FLOE_API_KEY SSH_AUTH_SOCK
+
+[Install]
+WantedBy=default.target
