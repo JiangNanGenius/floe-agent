@@ -50,12 +50,25 @@ internal sealed partial class Store
         return rows;
     }
 
-    internal void QueueInput(WaitingInput row, Message payload) =>
-        Exec("""
-            INSERT INTO pending_inputs VALUES(@p0,@p1,@p2,@p3,@p4,@p5,
-                (SELECT COALESCE(MAX(position),0)+1 FROM pending_inputs WHERE owner=@p0))
-            """,
-            row.Owner, row.Batch, row.Id, row.Preview, row.Attached, JsonSerializer.Serialize(payload));
+    internal void QueueInput(WaitingInput row, Message payload, ComposerDraft? consumedDraft = null)
+    {
+        Exec("BEGIN IMMEDIATE");
+        try
+        {
+            Exec("""
+                INSERT INTO pending_inputs VALUES(@p0,@p1,@p2,@p3,@p4,@p5,
+                    (SELECT COALESCE(MAX(position),0)+1 FROM pending_inputs WHERE owner=@p0))
+                """,
+                row.Owner, row.Batch, row.Id, row.Preview, row.Attached, JsonSerializer.Serialize(payload));
+            if (consumedDraft != null)
+            {
+                if (row.Owner != consumedDraft.Slot) throw new InvalidOperationException();
+                WriteDraft(consumedDraft);
+            }
+            Exec("COMMIT");
+        }
+        catch { Exec("ROLLBACK"); throw; }
+    }
 
     internal Message? WaitingMessage(WaitingInput row)
     {
@@ -126,11 +139,11 @@ internal sealed partial class Workbench
             throw new InvalidOperationException(T("队列已满。", "Queue full."));
         var preview = input.Text?.Trim();
         if (string.IsNullOrEmpty(preview)) preview = Path.GetFileName(attachments.First());
-        db.QueueInput(new(active.Id, batch.Id, Store.Uuid(), RuntimeText(preview, 120), attachments.Count > 0), message);
+        db.QueueInput(new(active.Id, batch.Id, Store.Uuid(), RuntimeText(preview, 120), attachments.Count > 0), message, AfterAdmission());
         queueRevision++;
     }
 
-    private async Task RunLocal(Conversation owner, Message message, WaitingInput? queued = null)
+    private async Task RunLocal(Conversation owner, Message message, WaitingInput? queued = null, ComposerDraft? consumedDraft = null)
     {
         string run = queued?.Id ?? Store.Uuid();
         var group = new Batch(owner.Id, run, run, prefs.Current()!, owner.Mode, owner.Root, RootStamp(owner.Root));
@@ -139,7 +152,8 @@ internal sealed partial class Workbench
             batch = group;
             try
             {
-                var runningTurn = app.Run(owner, message, group.Run);
+                var runningTurn = app.Run(owner, message, group.Run, consumedDraft: consumedDraft);
+                consumedDraft = null;
                 if (!runningTurn.IsFaulted && queued != null)
                 {
                     db.RemoveWaiting(queued);
@@ -250,6 +264,7 @@ internal sealed partial class Workbench
     private void RenderAttachments()
     {
         if (files.Tag is string[] old && old.SequenceEqual(attachments)) return;
+        if (files.Tag != null) ScheduleDraft();
         var panel = files;
         files.Tag = attachments.ToArray();
         files.Children.Clear();
@@ -258,7 +273,7 @@ internal sealed partial class Workbench
             var name = Path.GetFileName(path);
             var remove = IconAction("remove", T("移除附件 ", "Remove attachment ") + name, () =>
             {
-                if (files == panel && attachments.Remove(path)) { workspaceAttachments.Remove((DraftKey, path)); Refresh(); FocusComposer(); }
+                if (files == panel && attachments.Remove(path)) { workspaceAttachments.Remove((DraftKey, path)); draftVersions.Remove((DraftKey, path)); Refresh(); FocusComposer(); }
                 return Task.CompletedTask;
             });
             var label = Single(name, 12);

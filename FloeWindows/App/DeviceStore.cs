@@ -38,7 +38,7 @@ internal sealed partial class Store
     internal bool Authorized(ProjectGrant g) =>
         g.Current() && Grants(g.Peer).Any(current => current == g);
 
-    internal void StartRun(Conversation t, Message prompt, ProjectGrant? source, string? creation = null, string? webOperation = null)
+    internal void StartRun(Conversation t, Message prompt, ProjectGrant? source, string? creation = null, string? webOperation = null, ComposerDraft? consumedDraft = null)
     {
         Exec("BEGIN IMMEDIATE");
         try
@@ -52,6 +52,13 @@ internal sealed partial class Store
                 Exec("INSERT INTO web_runs VALUES(@p0,@p1)", t.Id, t.Run);
             }
             if (source != null) RecordOrigin(t, source, creation);
+            if (consumedDraft != null)
+            {
+                if (source != null || webOperation != null ||
+                    (consumedDraft.Slot != ComposerDraft.Home && consumedDraft.Slot != t.Id))
+                    throw new InvalidOperationException();
+                WriteDraft(consumedDraft);
+            }
             Exec("COMMIT");
         }
         catch { Exec("ROLLBACK"); throw; }

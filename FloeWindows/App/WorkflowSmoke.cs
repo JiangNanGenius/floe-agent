@@ -108,9 +108,11 @@ internal sealed partial class Workbench
         Require(!compose.GetLogicalDescendants().OfType<Button>().Any(b =>
             AutomationProperties.GetName(b) == "Studio" && b.IsEffectivelyVisible && b.Flyout == null), "chat hides project controls");
         capture("attachments", this);
+        Require(FlushDraft() && db.ReadDrafts().Any(d => d.Slot == ComposerDraft.Home && d.Text == "first"), "save before admission");
         KeyPress(KeyModifiers.Control);
         await Wait("admit first", () => ViewingRun && File.Exists(FileIn("first-ready")));
         var a = selected!;
+        Require(!db.ReadDrafts().Any(d => d.Slot == ComposerDraft.Home && d.Text.Length > 0), "first admission consumes home draft");
         Require(workspaceAttachments.Count == 0, "admission clears old workspace version binding");
         var shownMessage = db.DisplayHistory(a.Id).Single().Content;
         Require(shownMessage.Contains("keep.txt") && !shownMessage.Contains("attachment-snapshot") &&
@@ -123,8 +125,10 @@ internal sealed partial class Workbench
         Policy("跟随通用设置");
         Require(QueueMode && !db.InputPolicies().ContainsKey(a.Id), "conversation returns to general preference");
         input.Text = "queued";
+        Require(FlushDraft() && db.ReadDrafts().Any(d => d.Slot == a.Id && d.Text == "queued"), "draft saved during run");
         await Pointer(send);
         await Wait("queued", () => db.Waiting(a.Id).Count == 1);
+        Require(!db.ReadDrafts().Any(d => d.Slot == a.Id), "enqueue consumes exactly its draft");
         Require(input.Text == "" && !app.Stopping && db.History(a.Id).Count == 1, "queue does not stop or prematurely append");
         input.Text = "remove this";
         KeyPress(KeyModifiers.Control);
@@ -141,6 +145,7 @@ internal sealed partial class Workbench
         var staleStop = stopRun;
         var staleSend = send;
         Select(other, other.Root);
+        Require(db.ReadDrafts().Any(d => d.Slot == a.Id && d.Text == "draft while busy"), "new text durable while queue runs");
         staleSend.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         staleStop.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Require(input.Text == "Draft in B" && !app.Stopping && db.Waiting(a.Id).Count == 1, "stale buttons cannot control a different task");

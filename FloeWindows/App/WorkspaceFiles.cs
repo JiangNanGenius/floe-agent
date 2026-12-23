@@ -87,6 +87,7 @@ internal sealed class WorkspaceFolder
     internal sealed record Document(string Path, byte[] Bytes, string? Text, string Hash, bool Image, bool External);
     private readonly WorkspaceGuard guard;
     private readonly long stamp;
+    internal long Version => stamp;
     internal string Root => guard.Root;
 
     internal WorkspaceFolder(string root)

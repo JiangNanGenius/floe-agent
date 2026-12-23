@@ -108,6 +108,7 @@ internal sealed partial class Workbench : Window
         Icon = new WindowIcon(AssetLoader.Open(new Uri("avares://FloeAgent/Floe.ico")));
         (selected, project) = db.RestoreSelection();
         mode = selected?.Mode ?? "agent";
+        InitializeDrafts();
         LayoutApp();
         app.Changed += Refresh;
         app.Output += text =>
@@ -142,6 +143,7 @@ internal sealed partial class Workbench : Window
             CloseTaskBrowser();
             if (Exiting) return;
             e.Cancel = true;
+            FlushDraft();
             if (prefs.Tray && OperatingSystem.IsWindows()) Hide(); else Dispatcher.UIThread.Post(Exit);
         };
         ActualThemeVariantChanged += (_, _) => Dispatcher.UIThread.Post(LayoutApp);
@@ -187,6 +189,15 @@ internal sealed partial class Workbench : Window
             closing = true;
             if (app.Active != null) { app.Stop(); return; }
         }
+        if ((!FlushDraft() || DraftUnavailable && !TemporaryChatActive &&
+            (!string.IsNullOrEmpty(input.Text) || attachments.Count != 0)) && !Program.Smoke &&
+            !await Confirm(T("草稿未保存", "Unsaved draft"), T("仍要退出？", "Quit anyway?")))
+        {
+            closing = false;
+            Reveal();
+            return;
+        }
+        draftClock.Stop();
         DiscardTemporaryChat();
         CloseTextFlow();
         Exiting = true; periodic.Stop(); StopSchedules();
@@ -258,6 +269,11 @@ internal sealed partial class Workbench : Window
         foreach (var key in new[] { "TextControlBorderBrushFocused", "TextControlBorderBrushPointerOver",
             "TextControlBackgroundFocused", "TextControlBackgroundPointerOver" }) input.Resources[key] = Brushes.Transparent;
         input.Resources["TextControlBorderThemeThicknessFocused"] = new Thickness(0);
+        input.PropertyChanged += (sender, e) =>
+        {
+            if (sender == input && (e.Property == TextBox.TextProperty || e.Property == TextBox.SelectionStartProperty ||
+                e.Property == TextBox.SelectionEndProperty)) ScheduleDraft();
+        };
         input.GotFocus += (_, _) => compose.BorderBrush = Accent;
         input.LostFocus += (_, _) => compose.BorderBrush = Edge;
         input.AddHandler(KeyDownEvent, async (sender, e) =>
@@ -276,11 +292,14 @@ internal sealed partial class Workbench : Window
     }
     void Select(Conversation? next, string root)
     {
+        // The ordinary slot was already flushed on entry to temporary chat.
+        bool leavingTemporary = TemporaryChatActive;
         DiscardTemporaryChat();
         if (next != null && next.Id == selected?.Id && next.Run == selected.Run)
         {
             LoadThreads(); FocusComposer(); return;
         }
+        if (!leavingTemporary && !FlushDraft()) return;
         CloseTextFlow();
         if (selected == null)
         {
@@ -295,13 +314,7 @@ internal sealed partial class Workbench : Window
         try { db.RememberSelection(selected, project); }
         catch (Microsoft.Data.Sqlite.SqliteException) { Notice(T("无法保存侧栏位置。", "Could not save sidebar selection."), true); }
         mode = next?.Mode ?? "agent";
-        attachments.Clear();
-        if (selected == null && homeFiles.Remove(project, out var pending)) attachments.AddRange(pending);
-        if (drafts.Remove(DraftTextKey, out var saved))
-        {
-            input.Text = saved.Text; attachments.AddRange(saved.Files); mode = saved.Mode;
-        }
-        else input.Text = "";
+        RestoreEditor();
         console.Text = ""; LayoutApp(); FocusComposer();
     }
     async Task ChooseFolder()
@@ -349,7 +362,7 @@ internal sealed partial class Workbench : Window
         var owner = (DraftKey, project, input);
         var result = await StorageProvider.OpenFilePickerAsync(new() { AllowMultiple = true });
         if (owner != (DraftKey, project, input) || Exiting) return;
-        AttachFiles(result.Select(f => f.TryGetLocalPath()).OfType<string>());
+        await AddPickedFiles(result.Select(f => f.TryGetLocalPath()).OfType<string>().ToArray());
     }
     private int submission;
     private bool preparing;
@@ -363,7 +376,8 @@ internal sealed partial class Workbench : Window
     }
     async Task PrepareInput()
     {
-        var text = input.Text?.Trim() ?? "";
+        var original = input.Text;
+        var text = original?.Trim() ?? "";
         if (updating || closing || text == "" && attachments.Count == 0) return;
         var active = app.Active;
         if (active != null && (!ViewingRun || app.Pending != null || app.Stopping)) return;
@@ -374,9 +388,15 @@ internal sealed partial class Workbench : Window
                 Notice(T("请将带附件的消息加入队列。", "Queue messages with attachments."));
                 return;
             }
-            var box = input;
             await app.Steer(text);
-            if (input == box && box.Text?.Trim() == text) box.Text = "";
+            if (selected?.Id == active.Id && input.Text == original) { input.Text = ""; FlushDraft(); }
+            else if (selected?.Id != active.Id && drafts.TryGetValue(active.Id, out var saved) && saved.Text == original && saved.Files.Length == 0)
+            {
+                if (!draftReadError && !unavailableDrafts.Contains(active.Id))
+                    db.WriteDraft(new(active.Id, "", saved.Mode, 0, 0, []));
+                drafts.Remove(active.Id);
+                draftSelections.Remove(active.Id);
+            }
             if (ViewingRun && app.Active == active) { ReadHistory(); Refresh(); }
             return;
         }
@@ -414,7 +434,7 @@ internal sealed partial class Workbench : Window
                 content.Append("\n\n--- ").Append(file.Name).Append(" ---\n").Append(data);
             }
         }
-        if (owner!=selected || project!=originalProject || prefs.Current()!=chosen || text!=(input.Text?.Trim()??"") ||
+        if (owner!=selected || project!=originalProject || prefs.Current()!=chosen || original!=input.Text ||
             !originalFiles.SequenceEqual(attachments) || Exiting || updating || app.Active != active || originalMode != mode) return;
         var message = new Message("user", content.ToString(), images.Count > 0 ? images.ToArray() : null,
             originalFiles.Length == 0 ? null : new AttachmentSummary(text, originalFiles.Select(f => Path.GetFileName(f)).ToArray()));
@@ -439,13 +459,14 @@ internal sealed partial class Workbench : Window
     {
         var before = selected;
         var oldDraft = DraftKey;
+        var consumed = consumeDraft ? AfterAdmission() : null;
         CloseTextFlow();
         CloseTaskBrowser();
         selected = before == null
             ? new Conversation(Store.Uuid(), RuntimeText(message.Content.Trim().Split('\n')[0], 56), project, mode, Store.Now)
             : before with { Mode = mode };
         // StartRun atomically inserts the first message and conversation.
-        var run = RunLocal(selected, message);
+        var run = RunLocal(selected, message, consumedDraft: consumed);
         if (run.IsFaulted)
         {
             selected = before;
@@ -496,6 +517,8 @@ internal sealed partial class Workbench : Window
         UpdateRunAction();
         status.Text = busy && !ViewingRun ? StateOf(app.Active!) + "  ·  " + app.Active!.Title :
             busy && origins.GetValueOrDefault(app.Active!.Id) == null ? StateOf(app.Active!) : "";
+        if (DraftUnavailable) status.Text = T("草稿无法恢复，自动保存已暂停。", "Could not restore drafts. Autosave paused.");
+        else if (draftWriteFailed) status.Text = DraftFailure;
         status.IsVisible = status.Text.Length > 0;
         RenderAttachments();
         if (ViewingRun)

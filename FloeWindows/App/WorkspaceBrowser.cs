@@ -28,6 +28,8 @@ internal sealed partial class Workbench
     {
         string draft = DraftKey;
         var prior = workspaceAttachments.GetValueOrDefault((draft, path));
+        var restored = draftVersions.GetValueOrDefault((draft, path));
+        string scope = project;
         string failure = T("附件已更改、不可读或合计超过 8 MB，请重新选择。",
                            "Attachment changed, unreadable or over the 8 MB total. Select it again.");
         try
@@ -40,6 +42,17 @@ internal sealed partial class Workbench
                     if (Utf8Text.Sha256Hex(data) != prior.Hash) throw new IOException();
                     return data;
                 }
+                if (restored != null)
+                {
+                    if (!WorkspaceFolder.Paths.Equals(scope, restored.Project) || restored.Digest == null)
+                        throw new IOException();
+                    if (restored.Relative != null)
+                    {
+                        var folder = new WorkspaceFolder(scope);
+                        if (folder.Version != restored.Stamp) throw new IOException();
+                        return folder.Read(restored.Relative, remaining, CancellationToken.None);
+                    }
+                }
                 using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
                 if (!stream.CanSeek) throw new IOException();
                 long size = stream.Length;
@@ -48,7 +61,10 @@ internal sealed partial class Workbench
                 stream.ReadExactly(result);
                 return result;
             });
-            if (closing || Exiting || draft != DraftKey || prior != workspaceAttachments.GetValueOrDefault((draft, path)))
+            if (closing || Exiting || draft != DraftKey || project != scope ||
+                restored != draftVersions.GetValueOrDefault((draft, path)) ||
+                (prior == null && restored != null && Utf8Text.Sha256Hex(bytes) != restored.Digest) ||
+                prior != workspaceAttachments.GetValueOrDefault((draft, path)))
                 throw new IOException();
             return bytes;
         }
@@ -58,6 +74,8 @@ internal sealed partial class Workbench
     // Call after the owner has cleared or submitted the corresponding draft.
     private void ForgetWorkspaceAttachments(string draft)
     {
+        foreach (var key in draftVersions.Keys.Where(k => k.Draft == draft).ToArray())
+            draftVersions.Remove(key);
         foreach (var key in workspaceAttachments.Keys.Where(k => k.Draft == draft).ToArray())
             workspaceAttachments.Remove(key);
     }
@@ -275,6 +293,8 @@ internal sealed partial class Workbench
                             if (existing < 0) attachments.Add(doc.Path);
                             else attachments[existing] = doc.Path;
                             workspaceAttachments[(draft, doc.Path)] = new(current, item.Relative, doc.Hash);
+                            draftVersions.Remove((draft, doc.Path));
+                            ScheduleDraft();
                             Refresh();
                             window.Close();
                         }

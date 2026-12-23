@@ -14,7 +14,9 @@ namespace Floe.Windows;
 internal sealed class Program : Application
 {
     internal static readonly bool Smoke = Environment.GetCommandLineArgs().Contains("--smoke-test");
-    internal static string DataPath => Smoke ? Path.Combine(Path.GetTempPath(), "FloeSmoke-" + Environment.ProcessId) :
+    internal static string DataPath => Smoke ? Path.Combine(Path.GetTempPath(), "FloeSmoke-" +
+        (Guid.TryParseExact(Environment.GetEnvironmentVariable("FLOE_TEST_DRAFT_ID"), "N", out var profile)
+            ? profile.ToString("N") : Environment.ProcessId.ToString())) :
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FloeAgent", "Data");
     internal static int Result;
 #if WINDOWS

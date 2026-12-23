@@ -102,15 +102,19 @@ internal sealed partial class Workbench
                 return;
             }
             var combined = original.Length == 0 ? source : original + "\n\n" + source;
-            // No awaits, I/O or task calls between validation and the in-memory commit.
-            drafts[target.Id] = (combined, [], sourceMode);
-            try { editor.Text = ""; }
-            catch
+            if (DraftUnavailable || unavailableDrafts.Contains(target.Id)) { Notice(DraftFailure, true); return; }
+            try
             {
-                if (hadDraft) drafts[target.Id] = before; else drafts.Remove(target.Id);
-                editor.Text = source;
-                throw;
+                editor.Text = "";
+                db.MoveDraft(from.Id, new(target.Id, combined, sourceMode, combined.Length, combined.Length, []));
             }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                editor.Text = source;
+                Notice(DraftFailure, true);
+                return;
+            }
+            drafts[target.Id] = (combined, [], sourceMode);
             draftSelections[target.Id] = (combined.Length, combined.Length);
             draftSelections.Remove(from.Id);
             Notice(T($"草稿已移至“{target.Title}”。", $"Moved draft to “{target.Title}”."));

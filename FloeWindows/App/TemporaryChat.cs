@@ -63,6 +63,7 @@ internal sealed partial class Workbench
         notifications?.CloseAll();
         CloseTaskBrowser();
         CloseTextFlow();
+        if (!FlushDraft(transfer: true)) { LayoutApp(); return Task.CompletedTask; }
         temporary = new(prefs.Current(), input.Text ?? "");
         try
         {
@@ -133,7 +134,6 @@ internal sealed partial class Workbench
         }
         if (s != temporary) return;
         string draft = s.Draft;
-        DiscardTemporaryChat();
         ResetHistory();
         Select(item, "");
         input.Text = draft;

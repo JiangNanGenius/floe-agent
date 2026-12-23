@@ -150,7 +150,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
             GuardExport(source.Root,(string?)args["path"]??"",name=="workspace.listDirectory",name=="workspace.createFile");
     }
 
-    public async Task Run(Conversation thread, Message prompt, string? reservedRun = null, ProjectGrant? source = null, string? creation = null, string? webOperation = null)
+    public async Task Run(Conversation thread, Message prompt, string? reservedRun = null, ProjectGrant? source = null, string? creation = null, string? webOperation = null, ComposerDraft? consumedDraft = null)
     {
         if (Active != null) throw new InvalidOperationException(T("已有任务在运行。", "A task is running."));
         var model = Settings.Current() ?? throw new InvalidOperationException(T("请先添加模型。", "Add a model first."));
@@ -164,7 +164,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
             throw new UnauthorizedAccessException();
         if (webOperation != null && (source != null || thread.Root != "" || thread.Mode != "chat"))
             throw new UnauthorizedAccessException();
-        Db.StartRun(current, prompt, source, creation, webOperation);
+        Db.StartRun(current, prompt, source, creation, webOperation, consumedDraft);
         Active = current; Answer = "";
         cancel = new(); var token = cancel.Token;
         Changed?.Invoke();
