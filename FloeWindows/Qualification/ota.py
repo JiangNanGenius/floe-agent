@@ -1,0 +1,166 @@
+"""Exercise the same updater as the desktop host in a disposable per-user layout."""
+import base64
+import hashlib
+import http.server
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import zipfile
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+SOURCE = Path(__file__).resolve().parents[1] / "Updates"
+sys.path.insert(0, str(SOURCE / "tools"))
+from testserver import make_handler
+
+WINDOWS = os.name == "nt"
+
+
+def b64(data):
+    return base64.b64encode(data).decode("ascii")
+
+
+def require(condition, error):
+    if not condition:
+        raise RuntimeError(error)
+
+
+def check(work):
+    source, output, public = work / "library", work / "published", work / "public"
+    install = work / "Floe Agent"
+    current = install / "current"
+    previous = install / "versions" / "1.0.0-preview.1+1"
+    data = work / "FloeAgent/Data"
+    data.mkdir(parents=True)
+    sentinel = data / "user.txt"
+    sentinel.write_text("keep")
+    public.mkdir()
+    key = Ed25519PrivateKey.generate()
+    pin = b64(key.public_key().public_bytes_raw())
+    shutil.copytree(SOURCE, source, ignore=shutil.ignore_patterns("bin", "obj", "public.key", "__pycache__"))
+    (source / "public.key").write_text(pin + "\n", encoding="ascii")
+    subprocess.run(["dotnet", "publish", "tests/FloeTestHost", "-c", "Release", "-o", output], cwd=source, check=True)
+    if not WINDOWS:
+        shutil.copy2(output / "FloeAgent", output / "FloeAgent.exe")
+    identity = dict(identity="Floe.Agent", channel="preview", arch="x64")
+    manifest = ".floe-install.json"
+
+    def build(n, broken=False):
+        tree = work / f"fixture-{n}"
+        shutil.copytree(output, tree)
+        version = f"1.0.0-preview.{n}"
+        metadata = dict(**identity, version=version, build=n, entryPoint="FloeAgent.exe")
+        (tree / manifest).write_text(json.dumps(metadata))
+        if broken:
+            (tree / "behavior.nohealth").touch()
+        (tree / "Core").mkdir()
+        (tree / "Core" / "data").write_text(f"build-{n}")
+        payload = public / f"Floe-Agent-{version}-win-x64.zip"
+        with zipfile.ZipFile(payload, "w", zipfile.ZIP_DEFLATED) as archive:
+            for item in sorted(tree.rglob("*")):
+                if item.is_file():
+                    archive.write(item, item.relative_to(tree).as_posix())
+        return tree, payload
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), make_handler(str(public))) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_port}"
+        env = dict(os.environ, FLOE_TEST_INSTALL_ROOT=str(install), FLOE_TEST_FEED_URL=url + "/preview.json",
+                   FLOE_TEST_HEALTH_TIMEOUT_MS="6000")
+        feed = public / "preview.json"
+        state = install / "updates/state.json"
+        log = install / "updates/apply.log"
+
+        def invoke(command, expected, code=0):
+            result = subprocess.run([current / "FloeAgent.exe", command], env=env, timeout=35,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            require(result.returncode == code and expected in result.stdout, f"{command}: {result.returncode} {result.stdout}")
+
+        def publish(n, payload, channel="preview", bad=False, redirect=False):
+            path = ("/redirect/" if redirect else "/") + payload.name
+            version = f"1.0.0-preview.{n}"
+            item = dict(name=payload.name, url=url + path, size=payload.stat().st_size,
+                        sha256=hashlib.sha256(payload.read_bytes()).hexdigest())
+            record = dict(version=version, build=n, notes="offline", artifacts={"payload": item})
+            document = dict(**identity, schema=1, releasedAt="2026-01-01T00:00:00Z", releases=[record])
+            document["channel"] = channel
+            signed = json.dumps(document, separators=(",", ":")).encode()
+            signature = (Ed25519PrivateKey.generate() if bad else key).sign(signed)
+            envelope = dict(signed=b64(signed), signature=dict(alg="Ed25519", keyId="floe-windows-preview-1",
+                                                               publicKey=pin, sig=b64(signature)))
+            feed.write_text(json.dumps(envelope))
+            return document
+
+        def wait_for(target, phase):
+            for _ in range(100):
+                if state.exists() and current.exists() and current.resolve() == target.resolve():
+                    if json.loads(state.read_text(encoding="utf-8-sig"))["phase"] == phase:
+                        print("Verified", phase, target.name, flush=True)
+                        return
+                time.sleep(.2)
+            raise RuntimeError(log.read_text() if log.exists() else "Apply never started")
+
+        tree, one = build(1)
+        shutil.copytree(tree, previous)
+        if WINDOWS:
+            subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", current, previous], check=True)
+        else:
+            current.symlink_to(previous, target_is_directory=True)
+        try:
+            publish(1, one)
+            invoke("check", "CURRENT")
+            _, two = build(2)
+            publish(2, two, bad=True)
+            invoke("check", "FeedVerificationException", 1)
+            publish(2, two, channel="other")
+            invoke("check", "FeedVerificationException", 1)
+            document = publish(2, two)
+            invoke("check", "1.0.0-preview.2")
+            item = document["releases"][0]["artifacts"]["payload"]
+            item["url"] = "https://github.com/JiangNanGenius/floe-agent/releases/download/floe-windows-v1.0.0-preview.2/" + two.name
+            unsigned = work / "unsigned.json"
+            unsigned.write_text(json.dumps(document))
+            for signer, ok in ((key, True), (Ed25519PrivateKey.generate(), False)):
+                proc = subprocess.run([sys.executable, source / "sign.py", "--feed", unsigned, "--out", work / "signed.json"],
+                                      input=signer.private_bytes_raw())
+                require((proc.returncode == 0) == ok, "Signer mismatch policy")
+            shutil.copyfile(work / "signed.json", feed)
+            invoke("check", "1.0.0-preview.2")
+            publish(2, two)
+            original = two.read_bytes()
+            two.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+            invoke("install", "PayloadIntegrityException", 1)
+            require(current.resolve() == previous.resolve(), "Modified update switched versions")
+            two.write_bytes(original)
+            print("Verified signer, feed identity, signature, monotonic check and modified package refusal", flush=True)
+            if WINDOWS:
+                for n, archive in [(2, two), (3, build(3)[1])]:
+                    publish(n, archive, redirect=n == 2)
+                    invoke("install", "INSTALL_STAGED")
+                    target = previous.parent / f"1.0.0-preview.{n}+{n}"
+                    wait_for(target, "Confirmed")
+                    invoke("run", "READY")
+                    require((current / "Core/data").read_text() == f"build-{n}", "Incorrect extracted content")
+                require(not previous.exists() and (previous.parent / "1.0.0-preview.2+2").is_dir(), "Retention failed")
+                publish(1, one)
+                invoke("check", "CURRENT")
+                publish(4, build(4, broken=True)[1])
+                invoke("install", "INSTALL_STAGED")
+                wait_for(target, "RolledBack")
+                invoke("run", "READY")
+                require((data / "starts.log").is_file(), "No healthy application launches")
+            require(sentinel.read_text() == "keep", "User data changed")
+        finally:
+            server.shutdown()
+            if log.is_file():
+                print(log.read_text(encoding="utf-8-sig"))
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="floe-ota-") as folder:
+        check(Path(folder))

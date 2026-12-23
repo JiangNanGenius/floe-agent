@@ -66,6 +66,8 @@ public sealed class InstallLayout
 
     public string VersionDirectoryPath(string versionDirectoryName)
     {
+        if (!IsVersionDirectoryName(versionDirectoryName))
+            throw new InstallLayoutException("Invalid version directory name.");
         return Path.Combine(VersionsDirectory, versionDirectoryName);
     }
 
@@ -121,6 +123,11 @@ public sealed class InstallLayout
                 "Install manifest identity does not match this application build.");
         }
 
+        if (manifest.EntryPoint != UpdateConstants.EntryPointFileName ||
+            !string.Equals(VersionDirectoryPath(VersionDirectoryName(manifest)), Path.GetFullPath(target),
+                StringComparison.OrdinalIgnoreCase) ||
+            File.GetAttributes(target).HasFlag(FileAttributes.ReparsePoint))
+            throw new InstallLayoutException("Unexpected installation target.");
         var entryPoint = Path.Combine(target, manifest.EntryPoint);
         if (!File.Exists(entryPoint))
         {

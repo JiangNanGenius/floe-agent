@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Floe.Windows.Extensions tests: sibling-independent console runner.
+    Runnable with:  dotnet run -c Release   (from this directory).
+    Exit code 0 = all checks passed.
+
+    Every check is isolated: skills live in per-run temp directories and the
+    MCP servers are loopback TCP servers started and stopped inside this
+    process. No external service, no account and no Administrator/http.sys
+    rights are required.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>Floe.Windows.Extensions.Tests</AssemblyName>
+    <RootNamespace>Floe.Windows.Extensions.Tests</RootNamespace>
+    <Version>1.0.0-preview.1</Version>
+    <Platforms>x64</Platforms>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Extensions.csproj" />
+  </ItemGroup>
+
+</Project>

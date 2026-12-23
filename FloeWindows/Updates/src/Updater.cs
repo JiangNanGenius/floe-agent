@@ -46,6 +46,7 @@ public sealed class Updater
     public async Task<string?> CheckAsync(CancellationToken token)
     {
         var installed = _layout.ResolveInstalled();
+        _pendingRelease = null;
         var release = await CheckForUpgradeAsync(installed, token);
         if (release is null)
         {
@@ -82,28 +83,8 @@ public sealed class Updater
         // Download with signed size/hash enforcement, then re-extract and
         // revalidate the staged tree before anything is promoted.
         var stagedPayload = await _downloader.DownloadArtifactAsync(payload, _layout.DownloadDirectory, token);
-        string stagedDirectory;
-        try
-        {
-            stagedDirectory = Path.Combine(_layout.StagingDirectory, InstallLayout.VersionDirectoryName(release));
-            PayloadExtractor.Extract(stagedPayload, stagedDirectory);
-            PayloadExtractor.RevalidateStagedDirectory(stagedDirectory, release);
-
-            // Promote the staged tree into versions/ with a directory move so
-            // versions/ only ever contains fully validated builds.
-            var versionDirectory = _layout.VersionDirectoryPath(InstallLayout.VersionDirectoryName(release));
-            if (Directory.Exists(versionDirectory))
-            {
-                Directory.Delete(versionDirectory, recursive: true);
-            }
-
-            Directory.Move(stagedDirectory, versionDirectory);
-            stagedDirectory = versionDirectory;
-        }
-        finally
-        {
-            File.Delete(stagedPayload);
-        }
+        var switchId = Guid.NewGuid().ToString("N");
+        File.Move(stagedPayload, Path.Combine(_layout.DownloadDirectory, switchId + ".zip"));
 
         var state = new UpdateState
         {
@@ -113,11 +94,8 @@ public sealed class Updater
             VersionDirectoryName = InstallLayout.VersionDirectoryName(release),
             PreviousVersionDirectoryName = Path.GetFileName(installed.VersionDirectory),
             ParentPid = Environment.ProcessId,
-            SwitchId = Guid.NewGuid().ToString("N"),
-            HealthTimeoutMs = (int)_options.HealthTimeout.TotalMilliseconds,
+            SwitchId = switchId,
             InstallRoot = _layout.InstallRoot,
-            FeedUrl = _options.FeedUrl,
-            AllowInsecureTransport = _options.AllowInsecureTransportForTesting,
         };
         UpdateStateStore.Write(_layout.StateFilePath, state);
 
@@ -138,6 +116,14 @@ public sealed class Updater
             return Task.CompletedTask;
         }
 
+        if (state.Schema != UpdateStateStore.Schema ||
+            !InstallLayout.IsVersionDirectoryName(state.VersionDirectoryName ?? "") ||
+            !InstallLayout.IsVersionDirectoryName(state.PreviousVersionDirectoryName ?? "") ||
+            state.PreviousVersionDirectoryName == state.VersionDirectoryName)
+            throw new UpdateException("Invalid update recovery state.");
+        var active = Path.GetFileName(_layout.ResolveInstalled().VersionDirectory);
+        if (state.Phase == "Confirmed" && active != state.VersionDirectoryName ||
+            state.Phase == "RolledBack" && active != state.PreviousVersionDirectoryName) return Task.CompletedTask;
         switch (state.Phase)
         {
             case "SwitchPending":
@@ -272,7 +258,7 @@ public sealed class Updater
 
             // Never prune unidentified directories: only well-formed version
             // directories created by this updater are eligible.
-            if (!InstallLayout.IsVersionDirectoryName(name))
+            if (!InstallLayout.IsVersionDirectoryName(name) || !OwnedVersion(directory))
             {
                 continue;
             }
@@ -292,12 +278,25 @@ public sealed class Updater
         }
     }
 
+    private static bool OwnedVersion(string directory)
+    {
+        try
+        {
+            if (File.GetAttributes(directory).HasFlag(FileAttributes.ReparsePoint)) return false;
+            var manifest = InstallManifest.Read(Path.Combine(directory, UpdateConstants.InstallManifestFileName));
+            return manifest.Identity == UpdateConstants.Identity && manifest.Channel == UpdateConstants.Channel &&
+                manifest.Arch == UpdateConstants.Arch && manifest.EntryPoint == UpdateConstants.EntryPointFileName &&
+                InstallLayout.VersionDirectoryName(manifest) == Path.GetFileName(directory);
+        }
+        catch { return false; }
+    }
+
     private void DeleteVersionDirectory(string versionDirectoryName)
     {
         var path = _layout.VersionDirectoryPath(versionDirectoryName);
         try
         {
-            if (Directory.Exists(path))
+            if (Directory.Exists(path) && OwnedVersion(path))
             {
                 Directory.Delete(path, recursive: true);
             }

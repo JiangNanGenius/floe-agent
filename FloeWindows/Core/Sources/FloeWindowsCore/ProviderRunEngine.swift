@@ -208,7 +208,9 @@ public actor ProviderRunEngine {
                     case .toolRequest(let call):
                         roundCalls.append(call)
                     case .error(let normalized):
-                        providerError = normalized.providerMessage ?? normalized.kind.rawValue
+                        providerError = normalized.providerMessage.isEmpty
+                            ? normalized.kind.rawValue
+                            : normalized.providerMessage
                     case .completed:
                         sawCompleted = true
                     case .usage, .toolResult:
@@ -246,9 +248,17 @@ public actor ProviderRunEngine {
             try? await history?.appendMessage(
                 conversationID: config.conversationID, role: "assistant", text: roundText)
 
+            // Steering abandoned this request mid-stream OR arrived at its
+            // boundary: re-issue with the steered text at the loop top
+            // instead of treating the run as finished. Without a pending
+            // steer, a call-less completion is the normal end of the run.
+            if roundCalls.isEmpty, providerError == nil,
+               !sawCompleted || !steerQueue.isEmpty {
+                continue
+            }
+
             guard !roundCalls.isEmpty else {
                 // endTurn (or a completed event with no calls): the run is done.
-                _ = sawCompleted
                 emit(.done)
                 emittedTerminal = true
                 return

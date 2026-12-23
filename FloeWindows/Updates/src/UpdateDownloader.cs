@@ -60,8 +60,10 @@ public sealed class UpdateDownloader
     {
         using var handler = CreateHandler();
         using var client = new HttpClient(handler) { Timeout = _options.HttpTimeout };
-        var finalUri = await ResolveRedirectsAsync(client, uri, token);
-        using var response = await client.GetAsync(finalUri, HttpCompletionOption.ResponseHeadersRead, token);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(_options.HttpTimeout);
+        token = timeout.Token;
+        using var response = await ResolveRedirectsAsync(client, uri, token);
         response.EnsureSuccessStatusCode();
         await using var stream = await response.Content.ReadAsStreamAsync(token);
         using var memory = new MemoryStream();
@@ -73,8 +75,10 @@ public sealed class UpdateDownloader
     {
         using var handler = CreateHandler();
         using var client = new HttpClient(handler) { Timeout = _options.HttpTimeout };
-        var finalUri = await ResolveRedirectsAsync(client, uri, token);
-        using var response = await client.GetAsync(finalUri, HttpCompletionOption.ResponseHeadersRead, token);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(_options.HttpTimeout);
+        token = timeout.Token;
+        using var response = await ResolveRedirectsAsync(client, uri, token);
         response.EnsureSuccessStatusCode();
 
         if (response.Content.Headers.ContentLength is { } contentLength && contentLength != expectedSize)
@@ -84,8 +88,8 @@ public sealed class UpdateDownloader
         }
 
         await using var stream = await response.Content.ReadAsStreamAsync(token);
-        await using var file = File.Create(destinationPath);
-        await CopyAndHashAsync(stream, file, expectedSize, expectedSha256, _options.DownloadProgress, token);
+        await using (var file = new FileStream(destinationPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            await CopyAndHashAsync(stream, file, expectedSize, expectedSha256, _options.DownloadProgress, token);
 
         // Revalidate the staged bytes on disk: size plus digest of exactly what
         // was written, before any later step trusts the file.
@@ -109,17 +113,18 @@ public sealed class UpdateDownloader
     /// refused hosts, relative chains deeper than MaxRedirects and missing
     /// Location headers.
     /// </summary>
-    private async Task<Uri> ResolveRedirectsAsync(HttpClient client, Uri uri, CancellationToken token)
+    private async Task<HttpResponseMessage> ResolveRedirectsAsync(HttpClient client, Uri uri, CancellationToken token)
     {
         var current = uri;
         for (var hop = 0; ; hop++)
         {
             ValidateTransport(current);
             using var request = new HttpRequestMessage(HttpMethod.Get, current);
-            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
+            var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
             var status = (int)response.StatusCode;
             if (status is >= 300 and < 400)
             {
+                using var redirect = response;
                 if (hop >= _options.MaxRedirects)
                 {
                     throw new UpdateException("Too many redirects while downloading.");
@@ -131,14 +136,14 @@ public sealed class UpdateDownloader
                 continue;
             }
 
-            response.EnsureSuccessStatusCode();
-            return current;
+            return response;
         }
     }
 
     private void ValidateTransport(Uri uri)
     {
-        if (string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        if (uri.UserInfo.Length == 0 && uri.IsDefaultPort && AllowedHosts.Contains(uri.IdnHost) &&
+            string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
         {
             return;
         }
@@ -181,6 +186,8 @@ public sealed class UpdateDownloader
         while ((read = await source.ReadAsync(buffer.AsMemory(0, buffer.Length), token)) > 0)
         {
             total += read;
+            if (expectedSize == null && total > 1024 * 1024)
+                throw new FeedVerificationException("Feed exceeds 1 MiB.");
             if (expectedSize is { } size && total > size)
             {
                 throw new PayloadIntegrityException(

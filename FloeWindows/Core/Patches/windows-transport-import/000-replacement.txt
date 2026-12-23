@@ -1,6 +1,4 @@
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
-#if os(Windows)
 import FloeTransport
-#endif

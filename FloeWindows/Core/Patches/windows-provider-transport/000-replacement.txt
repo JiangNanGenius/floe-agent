@@ -1,12 +1,21 @@
-    /// FoundationNetworking (Windows) mirrors of the two provider sessions.
-    /// Configurations are identical to the originals; the incremental
-    /// delegate must be installed at creation time, so these mirrors host
-    /// it. They mirror the Apple `.shared` / ephemeral ownership: module
-    /// owned, never invalidated by a request.
+    /// FoundationNetworking mirrors of the two provider sessions (Windows).
+    /// The streaming delegate must be installed at creation time, so the
+    /// incremental transport hosts identical-configuration mirrors. The
+    /// ephemeral mirror repeats the ORIGINAL nilled-out ephemeral
+    /// configuration above — no shared URLCache, cookie jar or credential
+    /// storage — so temporary-chat retention semantics are unchanged.
     static let streamingDefaultSession: URLSession =
         StreamingTransport.makeSession(configuration: .default)
     static let streamingEphemeralSession: URLSession =
-        StreamingTransport.makeSession(configuration: ephemeralConfiguration())
+        StreamingTransport.makeSession(configuration: {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.urlCache = nil
+            configuration.httpShouldSetCookies = false
+            configuration.httpCookieStorage = nil
+            configuration.urlCredentialStorage = nil
+            configuration.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+            return configuration
+        }())
 
     /// The session a request must travel on: the dedicated ephemeral session
     /// for temporary conversations, the shared ordinary session otherwise.

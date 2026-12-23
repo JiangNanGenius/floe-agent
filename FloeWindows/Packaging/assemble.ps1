@@ -6,12 +6,12 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
 $Output = [IO.Path]::GetFullPath($Output)
 if (Test-Path $Output) { throw 'Publish to a fresh output directory' }
-dotnet publish "$root\App\FloeAgent.csproj" -c Release --self-contained true -r win-x64 -o $Output -p:DebugType=None -p:DebugSymbols=false -m:4
+dotnet publish "$root\App\FloeAgent.csproj" -c Release --self-contained true -r win-x64 -o $Output -p:RestoreLockedMode=true -p:DebugType=None -p:DebugSymbols=false -m:4
 if ($LASTEXITCODE) { throw 'Managed publish failed' }
 $engine = New-Item -ItemType Directory -Path "$Output\Core"
 Push-Location "$root\Core"
 try {
-    $swiftBin = (swift build -c release --show-bin-path | Select-Object -Last 1).Trim()
+    $swiftBin = (swift build --build-system native -c release --show-bin-path | Select-Object -Last 1).Trim()
     if ($LASTEXITCODE) { throw 'Cannot find Swift product' }
     Copy-Item "$swiftBin\FloeCoreHost.exe" $engine
     Get-ChildItem $swiftBin -Filter '*.dll' | Copy-Item -Destination $engine

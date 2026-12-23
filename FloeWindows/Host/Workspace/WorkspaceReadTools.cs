@@ -138,7 +138,11 @@ public static class WorkspaceReadTools
         {
             throw HostToolException.Validation("offset must be a UTF-8 boundary; use nextOffset from the previous page");
         }
-        var trim = Utf8Text.TrimToScalarBoundary(data, data.Length);
+        // Trim at a scalar boundary only when the file continues past this
+        // page; a partial scalar at true EOF means corrupt content and must
+        // fail the strict decode below instead of being silently dropped.
+        var moreFollows = start + data.Length < totalBytes;
+        var trim = moreFollows ? Utf8Text.TrimToScalarBoundary(data, data.Length) : data.Length;
         var dropped = trim < data.Length;
         var text = Utf8Text.DecodePage(data.AsSpan(0, trim).ToArray());
         var end = start + trim;
@@ -190,7 +194,7 @@ public static class WorkspaceReadTools
                 var name = Path.GetFileName(relative);
                 if (name.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0)
                 {
-                    hits.Add(relative.Replace('\\', '/'));
+                    hits.Add(guard.DisplayRelative(file));
                 }
             }, directoryFilter: (dir, relative) =>
             {
@@ -201,7 +205,7 @@ public static class WorkspaceReadTools
                 if (relative.Length > 0
                     && Path.GetFileName(relative).IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0)
                 {
-                    hits.Add(relative.Replace('\\', '/') + "/");
+                    hits.Add(guard.DisplayRelative(dir) + "/");
                 }
                 return true;
             });
@@ -249,7 +253,7 @@ public static class WorkspaceReadTools
                     if (line.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0)
                     {
                         var trimmed = line.Length > 500 ? line.Substring(0, 500) : line;
-                        hits.Add($"{relative.Replace('\\', '/')}:{lineNumber}: {trimmed}");
+                        hits.Add($"{guard.DisplayRelative(file)}:{lineNumber}: {trimmed}");
                         if (hits.Count >= maxResults)
                         {
                             return;

@@ -128,6 +128,8 @@ internal sealed partial class Workbench
         var tray = new CheckBox { Content = T("关闭窗口时保留托盘", "Close to tray"), IsChecked = prefs.Tray };
         var notify = new CheckBox { Content = T("任务通知", "Task alerts"), IsChecked = prefs.Notifications };
         var startup = new CheckBox { Content = T("登录时启动", "Start at sign-in"), IsChecked = Startup() };
+        var searchService = new TextBox { Text = prefs.SearchEndpoint,
+            Watermark = T("可选，HTTPS 搜索接口，返回 JSON", "Optional HTTPS search URL returning JSON") };
         var extensions = new TextBox { Text = prefs.Extensions, AcceptsReturn = true, MinHeight = 85, MaxHeight = 165, TextWrapping = TextWrapping.Wrap };
         var save = Do(T("保存", "Save"), () =>
         {
@@ -136,6 +138,9 @@ internal sealed partial class Workbench
                 var config = JsonNode.Parse(extensions.Text ?? "")!.AsObject();
                 if (config["skills"] is not JsonArray || config["mcp"] is not JsonArray) throw new InvalidDataException("Expected skills and mcp arrays.");
                 ValidateConfig(config);
+                var searchUrl = searchService.Text?.Trim() ?? "";
+                if (searchUrl.Length > 0 && Endpoint(searchUrl).Scheme != Uri.UriSchemeHttps)
+                    throw new InvalidDataException(T("搜索服务需要 HTTPS。", "Search requires HTTPS."));
                 if (existing != null || !string.IsNullOrWhiteSpace(model.Text))
                 {
                     var next = Read();
@@ -146,6 +151,7 @@ internal sealed partial class Workbench
                 if (startup.IsChecked != Startup()) Startup(startup.IsChecked);
                 prefs.Tray = tray.IsChecked == true; prefs.Notifications = notify.IsChecked == true;
                 prefs.Chinese = language.SelectedIndex == 0; prefs.Theme = theme.SelectedIndex switch { 1 => "Light", 2 => "Dark", _ => "System" };
+                prefs.SearchEndpoint = searchUrl;
                 prefs.Extensions = config.ToJsonString();
                 db.Save(prefs); w.Close();
             }
@@ -153,7 +159,8 @@ internal sealed partial class Workbench
         }, true);
         foreach (var c in new Control[]{Text(T("模型","Models"),18,true),Row(profile,remove),name,protocol,url,model,key,
             Row(tools,vision,clear),Row(test,save),info,new Separator(),Text(T("常规","General"),17,true),
-            Row(theme,language),Row(tray,notify,startup),new Expander{Header="Skills  /  MCP",Content=new StackPanel{Spacing=6,Children={
+            Row(theme,language),Row(tray,notify,startup),
+            Text(T("网页搜索","Web search"),14,true), searchService, new Expander{Header="Skills  /  MCP",Content=new StackPanel{Spacing=6,Children={
                 Text(T("填写 SKILL.md 完整路径和 MCP 服务地址。请勿填写密钥。","Enter paths to SKILL.md and MCP endpoints. Do not include secrets."),12),
                 Plain("""{"skills":[],"mcp":[{"name":"Docs","url":"https://example.org/mcp"}]}"""),extensions}}},
             Row(Text("Floe Agent   1.0.0 Preview 1",13),ButtonOf(T("检查更新","Check for updates"),async()=>{w.Close();await CheckUpdates(true);})),

@@ -66,14 +66,27 @@ public static class Utf8Text
 
     /// <summary>
     /// Trims a page at a UTF-8 scalar boundary so offset/limit paging never
-    /// splits a character or silently skips bytes.
+    /// splits a character or silently skips bytes. Callers only invoke this
+    /// when more bytes follow the page; at true EOF a partial scalar is left
+    /// for the strict decode to refuse.
     /// </summary>
     public static int TrimToScalarBoundary(byte[] data, int count)
     {
         var end = Math.Min(count, data.Length);
-        while (end > 0 && end < data.Length && (data[end] & 0xC0) == 0x80)
+        // Skip back over continuation bytes, then drop a partial lead byte so
+        // the returned length ends exactly on a scalar boundary.
+        while (end > 0 && (data[end - 1] & 0xC0) == 0x80)
         {
             end--;
+        }
+        if (end > 0 && data[end - 1] >= 0xC0)
+        {
+            var lead = data[end - 1];
+            var expected = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : 2;
+            if (end - 1 + expected > count)
+            {
+                end--;
+            }
         }
         return end;
     }

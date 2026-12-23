@@ -67,6 +67,10 @@ public sealed class WorkspaceGuard
     public string Resolve(string relativePath, bool allowMissingLeaf)
     {
         var segments = SplitAndValidate(relativePath);
+        if (segments.Count == 0)
+        {
+            return Root; // "." names the workspace root itself
+        }
         var full = Root;
         foreach (var segment in segments)
         {
@@ -153,10 +157,6 @@ public sealed class WorkspaceGuard
             }
             ValidateSegment(raw);
             segments.Add(raw);
-        }
-        if (segments.Count == 0)
-        {
-            throw HostToolException.Validation("path must name a file or directory inside the workspace");
         }
         return segments;
     }

@@ -366,17 +366,18 @@ public static class UnifiedDiff
 
         foreach (var hunk in hunks)
         {
+            var context = hunk.Ops.Count(static o => o.Kind == OpKind.Context);
             var removed = hunk.Ops.Count(static o => o.Kind == OpKind.Remove);
             var added = hunk.Ops.Count(static o => o.Kind == OpKind.Add);
-            if (removed != hunk.OldCount)
+            if (context + removed != hunk.OldCount)
             {
                 throw HostToolException.Validation(
-                    $"hunk header declares {hunk.OldCount} removed lines but contains {removed}");
+                    $"hunk header declares {hunk.OldCount} old lines but contains {context} context + {removed} removed");
             }
-            if (added != hunk.NewCount)
+            if (context + added != hunk.NewCount)
             {
                 throw HostToolException.Validation(
-                    $"hunk header declares {hunk.NewCount} added lines but contains {added}");
+                    $"hunk header declares {hunk.NewCount} new lines but contains {context} context + {added} added");
             }
         }
         return hunks;

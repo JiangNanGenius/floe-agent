@@ -23,7 +23,7 @@ public actor HostRunService {
     /// for the next `start`.
     public func handle(
         _ operation: WireInbound,
-        sink: EventSink
+        sink: @escaping EventSink
     ) async -> Result<Void, WireError> {
         switch operation {
         case .start(let start):
@@ -50,7 +50,7 @@ public actor HostRunService {
         }
     }
 
-    private func startRun(_ start: WireStartOperation, sink: EventSink) async -> Result<Void, WireError> {
+    private func startRun(_ start: WireStartOperation, sink: @escaping EventSink) async -> Result<Void, WireError> {
         guard activeID == nil else { return .failure(.runAlreadyActive) }
         guard let baseURL = URL(string: start.baseUrl), baseURL.scheme != nil else {
             return .failure(.invalidConfiguration("baseUrl is not a valid URL"))
@@ -120,7 +120,7 @@ public actor HostRunService {
         activeID = start.id
         activeEngine = engine
 
-        let stream = engine.run(configuration)
+        let stream = await engine.run(configuration)
         let runID = start.id
         Task { [weak self] in
             do {
@@ -152,6 +152,39 @@ public actor HostRunService {
         guard activeID == id else { return }
         activeID = nil
         activeEngine = nil
+        let waiters = idleWaiters
+        idleWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
+    }
+
+    // MARK: - idle wait (stdin EOF shutdown)
+
+    private var idleWaiters: [CheckedContinuation<Void, Never>] = []
+
+    /// Suspend until no run is active (or `timeout` elapses). Used at
+    /// process shutdown so an in-flight run can emit its terminal event.
+    public func waitForIdle(timeoutNanoseconds: UInt64) async {
+        if activeID == nil { return }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                await withCheckedContinuation { continuation in
+                    Task { await self.registerIdleWaiter(continuation) }
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: timeoutNanoseconds)
+            }
+            await group.next()
+            group.cancelAll()
+        }
+    }
+
+    private func registerIdleWaiter(_ continuation: CheckedContinuation<Void, Never>) async {
+        if activeID == nil {
+            continuation.resume()
+        } else {
+            idleWaiters.append(continuation)
+        }
     }
 
     static func parseDataURL(_ value: String) -> (mimeType: String, base64: String)? {

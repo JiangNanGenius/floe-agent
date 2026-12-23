@@ -19,7 +19,7 @@ public static class UpdateApplyMode
     /// process; exitCode is the code Main should return. Normal application
     /// startup is unaffected.
     /// </summary>
-    public static bool TryHandleApply(string[] args, out int exitCode)
+    public static bool TryHandleApply(string[] args, out int exitCode, UpdateOptions? options = null)
     {
         var index = Array.FindIndex(args, static a =>
             string.Equals(a, ApplyArgument, StringComparison.Ordinal));
@@ -29,11 +29,14 @@ public static class UpdateApplyMode
             return false;
         }
 
-        exitCode = RunApplyAsync(args[index + 1]).GetAwaiter().GetResult();
+        options ??= UpdateOptions.Default;
+        var allowed = new InstallLayout(options.InstallRoot).StateFilePath;
+        exitCode = index == 0 && args.Length == 2 && string.Equals(args[1], allowed, StringComparison.OrdinalIgnoreCase)
+            ? RunApplyAsync(allowed, options).GetAwaiter().GetResult() : 3;
         return true;
     }
 
-    private static async Task<int> RunApplyAsync(string stateFilePath)
+    private static async Task<int> RunApplyAsync(string stateFilePath, UpdateOptions options)
     {
         var logPath = Path.Combine(
             Path.GetDirectoryName(Path.GetFullPath(stateFilePath)) ?? ".", "apply.log");
@@ -50,15 +53,6 @@ public static class UpdateApplyMode
 
             ValidateState(state);
 
-            var options = new UpdateOptions
-            {
-                FeedUrl = state.FeedUrl ?? UpdateConstants.DefaultFeedUrl,
-                InstallRoot = state.InstallRoot ?? UpdateOptions.Default.InstallRoot,
-                HealthTimeout = state.HealthTimeoutMs is { } ms
-                    ? TimeSpan.FromMilliseconds(ms)
-                    : TimeSpan.FromSeconds(60),
-                AllowInsecureTransportForTesting = state.AllowInsecureTransport,
-            };
             var layout = new InstallLayout(options.InstallRoot);
             var release = state.Release
                 ?? throw new UpdateException("SwitchPending state has no release.");
@@ -95,9 +89,32 @@ public static class UpdateApplyMode
                 return 4;
             }
 
-            // Revalidate the staged build on disk immediately before switching.
+            var installed = layout.ResolveInstalled();
+            if (state.Schema != UpdateStateStore.Schema ||
+                !string.Equals(state.InstallRoot, layout.InstallRoot, StringComparison.OrdinalIgnoreCase) ||
+                state.PreviousVersionDirectoryName != Path.GetFileName(installed.VersionDirectory) ||
+                state.VersionDirectoryName != InstallLayout.VersionDirectoryName(release) ||
+                !VersionComparer.IsUpgrade(release, installed))
+                throw new UpdateException("Staged update no longer matches the installation.");
             var newDirectory = layout.VersionDirectoryPath(state.VersionDirectoryName!);
-            PayloadExtractor.RevalidateStagedDirectory(newDirectory, release);
+            var archive = Path.Combine(layout.DownloadDirectory, state.SwitchId + ".zip");
+            var stage = Path.Combine(layout.StagingDirectory, state.SwitchId!);
+            try
+            {
+                // Deny modifications between digest verification and extraction.
+                using var bytes = File.Open(archive, FileMode.Open, FileAccess.Read, FileShare.Read);
+                var expected = release.Artifacts.Payload!;
+                if (bytes.Length != expected.Size || !string.Equals(
+                        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)),
+                        expected.Sha256, StringComparison.OrdinalIgnoreCase))
+                    throw new PayloadIntegrityException("Update changed after download.");
+                if (Directory.Exists(stage) || Directory.Exists(newDirectory))
+                    throw new UpdateException("Update destination already exists.");
+                PayloadExtractor.Extract(archive, stage);
+                PayloadExtractor.RevalidateStagedDirectory(stage, release);
+                Directory.Move(stage, newDirectory);
+            }
+            finally { File.Delete(archive); }
             var newEntryPoint = Path.Combine(newDirectory, UpdateConstants.EntryPointFileName);
 
             var previousName = state.PreviousVersionDirectoryName;
@@ -109,13 +126,19 @@ public static class UpdateApplyMode
                 initialState: false,
                 System.Threading.EventResetMode.ManualReset,
                 StartupHealth.EventName(state.SwitchId ?? string.Empty));
-            var newProcess = Process.Start(new ProcessStartInfo
+            Process? newProcess = null;
+            try
+            {
+                newProcess = Process.Start(new ProcessStartInfo
             {
                 FileName = newEntryPoint,
                 Arguments = $"{StartupHealth.HealthArgument} \"{state.SwitchId}\"",
                 UseShellExecute = false,
                 WorkingDirectory = layout.InstallRoot,
             });
+
+            }
+            catch (Exception ex) { Log(logPath, "Launch failed: " + ex.Message); }
 
             var healthy = newProcess is not null
                 && WaitForHealth(healthEvent, newProcess, options.HealthTimeout, logPath);
@@ -134,6 +157,11 @@ public static class UpdateApplyMode
             // Roll back: restore the previous junction target, remove the
             // failed build, restart the previous build normally.
             Log(logPath, "apply: health signal missing; rolling back.");
+            if (newProcess is { HasExited: false })
+            {
+                try { newProcess.Kill(true); newProcess.WaitForExit(5000); }
+                catch (Exception ex) { Log(logPath, "Failed to stop unhealthy build: " + ex.Message); }
+            }
             SwitchCurrentLink(layout, previousName!);
             try
             {
@@ -148,6 +176,12 @@ public static class UpdateApplyMode
                 Log(logPath, $"apply: failed to delete failed build directory: {ex.Message}");
             }
 
+            UpdateStateStore.Write(stateFilePath, state with
+            {
+                Phase = "RolledBack",
+                FailureReason = healthy ? null : "New build did not signal health within the timeout.",
+                UpdatedAtUtc = DateTime.UtcNow,
+            });
             var previousDirectory = layout.VersionDirectoryPath(previousName!);
             var previousEntryPoint = Path.Combine(previousDirectory, UpdateConstants.EntryPointFileName);
             if (File.Exists(previousEntryPoint))
@@ -160,12 +194,6 @@ public static class UpdateApplyMode
                 });
             }
 
-            UpdateStateStore.Write(stateFilePath, state with
-            {
-                Phase = "RolledBack",
-                FailureReason = healthy ? null : "New build did not signal health within the timeout.",
-                UpdatedAtUtc = DateTime.UtcNow,
-            });
             Log(logPath, "apply: rollback complete.");
             return 1;
         }
@@ -269,10 +297,6 @@ public static class UpdateApplyMode
             throw new UpdateException("Update state carries an invalid install root.");
         }
 
-        if (state.HealthTimeoutMs is < 1 or > 600000)
-        {
-            throw new UpdateException("Update state carries an invalid health timeout.");
-        }
     }
 
     /// <summary>
@@ -296,7 +320,9 @@ public static class UpdateApplyMode
         }
         finally
         {
-            Junction.Delete(oldLink);
+            if (!Directory.Exists(layout.CurrentLinkPath) && Directory.Exists(oldLink))
+                Directory.Move(oldLink, layout.CurrentLinkPath);
+            else Junction.Delete(oldLink);
             Junction.Delete(newLink);
         }
     }

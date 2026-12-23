@@ -14,7 +14,7 @@ actor EngineHistory {
 
     static func open(path: URL) async throws -> EngineHistory {
         let database = try DatabaseManager(path: path)
-        await database.migrate()
+        try await database.migrate()
         return EngineHistory(database: database, store: SQLiteConversationStore(database: database))
     }
 

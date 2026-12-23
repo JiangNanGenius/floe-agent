@@ -112,6 +112,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
         string outcome = "failed";
         try
         {
+            var searchUrl = Settings.SearchEndpoint;
             JsonArray tools = [];
             if (model.Tools)
             {
@@ -125,8 +126,19 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
             {
                 host = new ToolHost(thread.Root, state, Approve, Activity);
                 foreach (var item in host.Describe(thread.Mode))
-                    if(thread.Root.Length>0 || (string?)item!["name"] is "web.search" or "web.fetch")
-                        tools.Add(item!.DeepClone());
+                {
+                    var descriptor = item!.DeepClone().AsObject();
+                    var capability = (string)descriptor["name"]!;
+                    if (thread.Root.Length == 0 && capability is not ("web.search" or "web.fetch")) continue;
+                    if (capability == "web.search")
+                    {
+                        if (searchUrl.Length == 0) continue;
+                        descriptor["description"] = "Search the public web using the configured service.";
+                        descriptor["parameters"]!["properties"]!.AsObject().Remove("endpoint");
+                        descriptor["parameters"]!["required"] = new JsonArray("query");
+                    }
+                    tools.Add(descriptor);
+                }
             }
             var extra = new HashSet<string>();
             if (model.Tools && thread.Mode == "agent")
@@ -199,6 +211,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                             try
                             {
                                 if (!allowed.Contains(name)) throw new UnauthorizedAccessException(name);
+                                if (name == "web.search") args["endpoint"] = searchUrl;
                                 result = name == "user.ask" ?
                                     await Ask(T("需要你的回答", "Question"), (string)args["question"]!, true, token) ?? throw new InvalidOperationException("User declined") :
                                     name is "checklist.updatePlan" or "checklist.readPlan" or "plan.submit" ? Plan(thread.Id, name, args) :

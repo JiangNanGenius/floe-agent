@@ -11,7 +11,7 @@ using Floe.Windows.Updates;
 // UpdateApplyMode must be the first thing Main does, exactly like the real
 // application entry point.
 
-if (UpdateApplyMode.TryHandleApply(args, out var applyExitCode))
+if (UpdateApplyMode.TryHandleApply(args, out var applyExitCode, TestOptions.FromEnvironment()))
 {
     return applyExitCode;
 }
@@ -21,7 +21,7 @@ StartupHealth.RegisterPendingFromCommandLine(args);
 var options = TestOptions.FromEnvironment();
 var updater = new Updater(options);
 // A bare launch is a normal startup, matching the real application entry point.
-var command = args.FirstOrDefault(a => !a.StartsWith('-')) ?? "run";
+var command = args.Length == 0 || args[0].StartsWith("--") ? "run" : args[0];
 
 try
 {
@@ -50,7 +50,8 @@ try
 
         case "run":
             {
-                await updater.RunStartupRecoveryAsync(CancellationToken.None);
+                if (args.Length != 0 && args[0] == "run")
+                    await updater.RunStartupRecoveryAsync(CancellationToken.None);
                 RecordUserDataTouch(options.InstallRoot);
                 var noHealth = args.Contains("--no-health")
                     || File.Exists(Path.Combine(AppContext.BaseDirectory, "behavior.nohealth"));

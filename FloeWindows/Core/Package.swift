@@ -29,11 +29,11 @@ let package = Package(
         .library(name: "FloeWindowsCore", targets: ["FloeWindowsCore"]),
     ],
     dependencies: [
-        // Exact immutable revision (3.15.1): the same pin the qualified
-        // FloeAndroid shared overlay builds with. Reproducible from a fresh
-        // checkout via SwiftPM + Package.resolved.
-        .package(url: "https://github.com/apple/swift-crypto.git",
-                 revision: "95ba0316a9b733e92bb6b071255ff46263bbe7dc"),
+        // Repository-vendored swift-crypto (3.15.1 + documented Floe patch;
+        // FLOE_UPSTREAM.json pins the exact upstream revision). The same
+        // dependency FloeAgent/FloeLinux build against; no network fetch is
+        // required and the Windows build cannot drift from the reviewed copy.
+        .package(path: "../../FloeAgent/ThirdParty/swift-crypto"),
     ],
     targets: [
         // Vendored SQLite 3.54.1 amalgamation (tracked in

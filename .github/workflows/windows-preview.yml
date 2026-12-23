@@ -45,20 +45,20 @@ jobs:
         run: |
           python -m pip install --disable-pip-version-check cryptography==46.0.6
           if ($LASTEXITCODE) { throw 'Test dependency missing' }
-          ./FloeWindows/Updates/tests/OfflineUpgradeRollback.Tests.ps1 -Python python -RepoRoot $env:GITHUB_WORKSPACE -WorkDir "$env:RUNNER_TEMP/ota-tests"
+          ./FloeWindows/Updates/tests/OfflineUpgradeRollback.Tests.ps1 -Python python
+      - name: Test skills and MCP
+        if: ${{ !cancelled() }}
+        run: dotnet run --project FloeWindows/Extensions/Tests -c Release
+      - name: Run Windows UI, SQLite, DPAPI and task protocol smoke
+        if: ${{ !cancelled() }}
+        run: |
+          dotnet build FloeWindows/App -c Release -r win-x64 --self-contained true -p:RestoreLockedMode=true
+          if ($LASTEXITCODE) { throw 'App build failed' }
+          python FloeWindows/Packaging/verify_app.py FloeWindows/App/bin/Release/net10.0-windows/win-x64/FloeAgent.exe FloeWindows/out/evidence --ui-only
       - name: Verify Windows x64 toolchain
         id: setup
         if: ${{ !cancelled() }}
         run: ./FloeWindows/Packaging/bootstrap.ps1
-      - name: Run native Swift probe
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        shell: pwsh
-        run: |
-          Set-Location $env:RUNNER_TEMP
-          'import Foundation; print(ProcessInfo.processInfo.operatingSystemVersionString)' | Set-Content Probe.swift
-          swiftc Probe.swift -o Probe.exe
-          if ($LASTEXITCODE) { throw 'Native Swift compile failed' }
-          ./Probe.exe
       - name: Cache Windows native dependencies
         if: ${{ !cancelled() && hashFiles('FloeWindows/Link/native/floe-link-native/Cargo.toml') != '' }}
         id: rust-cache
@@ -96,7 +96,32 @@ jobs:
         run: |
           python prepare.py
           if ($LASTEXITCODE) { throw 'Shared input verification failed' }
-          swift build --jobs 6 -c release --product FloeCoreHost
+          $flags = @('--build-system','native','--jobs','6','-c','release','-Xcc','-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH','-Xcxx','-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH')
+          swift build @flags --product FloeCoreHost
           if ($LASTEXITCODE) { throw 'Swift engine build failed' }
-          swift test --jobs 6 -c release
+          swift test @flags
           if ($LASTEXITCODE) { throw 'Swift tests failed' }
+      - name: Assemble the self-contained x64 application
+        run: ./FloeWindows/Packaging/assemble.ps1
+      - name: Install, launch, stream, check task protocol and uninstall
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: ./FloeWindows/Packaging/package.ps1
+      - name: Save isolated application smoke evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-smoke
+          path: |
+            FloeWindows/out/evidence/*.png
+            FloeWindows/out/evidence/control.json
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Export verified preview binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: FloeWindows/out/release/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

@@ -1,9 +1,8 @@
 // FloeWindowsCoreTests — offline engine tests through the adapter seam.
 //
-// ScriptAdapter replays canned AgentEvent scripts, one per request, and
-// records every ProviderStreamRequest it received. This exercises the real
-// streaming tool loop (rounds, tool waits, replayed pairs, cancellation)
-// with zero network access.
+// ScriptAdapter replays one canned AgentEvent script per request and records
+// every ProviderStreamRequest. This exercises the real streaming tool loop
+// (rounds, tool waits, replayed pairs, cancellation) with zero network.
 
 import XCTest
 import Foundation
@@ -14,21 +13,58 @@ import FloeProviders
 
 final class EngineLoopTests: XCTestCase {
 
+    /// Reference box so the value-typed adapter can share scripts/recording.
+    /// All mutation happens in synchronous locked helpers (callable from
+    /// both the sync adapter entry point and async test code).
+    final class Box: @unchecked Sendable {
+        private let lock = NSLock()
+        private var scripts: [[AgentEvent]] = []
+        private var requests: [ProviderStreamRequest] = []
+        private var delayNanoseconds: UInt64 = 1_000_000
+
+        func install(scripts: [[AgentEvent]], delayNanoseconds: UInt64 = 1_000_000) {
+            lock.lock()
+            self.scripts = scripts
+            self.requests = []
+            self.delayNanoseconds = delayNanoseconds
+            lock.unlock()
+        }
+
+        func nextScript(for request: ProviderStreamRequest) -> [AgentEvent] {
+            lock.lock()
+            defer { lock.unlock() }
+            let index = min(requests.count, max(scripts.count - 1, 0))
+            requests.append(request)
+            return scripts.isEmpty ? [] : scripts[index]
+        }
+
+        func currentDelay() -> UInt64 {
+            lock.lock()
+            defer { lock.unlock() }
+            return delayNanoseconds
+        }
+
+        func recordedRequests() -> [ProviderStreamRequest] {
+            lock.lock()
+            defer { lock.unlock() }
+            return requests
+        }
+    }
+
     struct ScriptAdapter: ProviderAdapter {
         var protocolKind: ModelProtocol = .openAIChatCompletions
-        var scripts: [[AgentEvent]]
-        var recordedRequests: [(request: ProviderStreamRequest, key: String?)] = []
+        let box: Box
 
         func stream(
             request: ProviderStreamRequest,
             credentials: ProviderCredentials
         ) -> AsyncThrowingStream<AgentEvent, Error> {
-            let index = min(recordedCount(request), scripts.count - 1)
-            let events = scripts[index]
+            let events = box.nextScript(for: request)
+            let delay = box.currentDelay()
             return AsyncThrowingStream { continuation in
                 Task {
                     for event in events {
-                        try? await Task.sleep(nanoseconds: 1_000_000)
+                        try? await Task.sleep(nanoseconds: delay)
                         continuation.yield(event)
                     }
                     continuation.finish()
@@ -36,37 +72,26 @@ final class EngineLoopTests: XCTestCase {
             }
         }
 
-        // The adapter is a value type; requests are counted by scanning the
-        // script index from the request's diagnostic run identity. For the
-        // tests here one engine run uses one adapter instance reference via
-        // a box.
-        func recordedCount(_ request: ProviderStreamRequest) -> Int {
-            Box.current?.record(request: request, key: credentialsKey) ?? 0
-        }
-        var credentialsKey: String? { nil }
-
         func listModels(provider: ProviderProfile, credentials: ProviderCredentials) async throws -> [ModelProfile] { [] }
         func testConnection(provider: ProviderProfile, credentials: ProviderCredentials) async throws {}
     }
 
-    final class Box: @unchecked Sendable {
-        static let shared = Box()
-        static var current: Box? { shared }
-        var requests: [ProviderStreamRequest] = []
-        var scripts: [[AgentEvent]] = []
-        let lock = NSLock()
-
-        func record(request: ProviderStreamRequest, key: String?) -> Int {
-            lock.lock()
-            defer { lock.unlock() }
-            let index = min(requests.count, scripts.count - 1)
-            requests.append(request)
-            return index
-        }
+    /// Mutable capture target for the strict-concurrency consumer tasks.
+    final class Collector: @unchecked Sendable {
+        var events: [ProviderRunEngine.Event] = []
+        var toolCallID: String?
+        var sawFirstDelta = false
+        var texts: [String] = []
     }
 
     private func makeCall(id: String, name: String, arguments: String) -> ToolCall {
         try! ToolCall(id: id, toolName: name, argumentsJSON: Data(arguments.utf8), scope: .local)
+    }
+
+    private func makeBox(_ scripts: [[AgentEvent]]) -> Box {
+        let box = Box()
+        box.install(scripts: scripts)
+        return box
     }
 
     private func makeConfiguration(adapter: any ProviderAdapter) -> ProviderRunEngine.Configuration {
@@ -102,8 +127,7 @@ final class EngineLoopTests: XCTestCase {
     }
 
     func testToolRoundTripEndsWithDone() async throws {
-        let box = Box.shared
-        box.lock.lock(); box.requests = []; box.scripts = [
+        let box = makeBox([
             [
                 .textDelta(.init(text: "Let me check.")),
                 .toolRequest(makeCall(id: "call-1", name: "exec.shell", arguments: #"{"command":"ls"}"#)),
@@ -113,86 +137,136 @@ final class EngineLoopTests: XCTestCase {
                 .textDelta(.init(text: "All good.")),
                 .completed(.init(stopReason: .endTurn)),
             ],
-        ]
-        box.lock.unlock()
-
+        ])
         let engine = ProviderRunEngine()
-        let config = makeConfiguration(adapter: ScriptAdapter(scripts: box.scripts))
-        var events: [ProviderRunEngine.Event] = []
-        var toolCallID: String?
+        let config = makeConfiguration(adapter: ScriptAdapter(box: box))
 
+        let collector = Collector()
         let consume = Task {
-            for try await event in engine.run(config) {
-                events.append(event)
-                if case .tool(let callID, _, _) = event { toolCallID = callID }
+            for try await event in await engine.run(config) {
+                collector.events.append(event)
+                if case .tool(let callID, _, _) = event { collector.toolCallID = callID }
             }
         }
-        // Wait for the tool invocation to appear.
-        while toolCallID == nil {
+        while collector.toolCallID == nil {
             try await Task.sleep(nanoseconds: 5_000_000)
         }
-        await engine.submitToolResult(callID: toolCallID!, text: "file.txt", isError: false)
+        await engine.submitToolResult(callID: collector.toolCallID!, text: "file.txt", isError: false)
         try await consume.value
+        let events = collector.events
 
-        XCTAssertEqual(events.filter { if case .delta = $0 { true } else { false } }.count, 2)
+        let deltas = events.compactMap { event -> String? in
+            if case .delta(let text) = event { return text }
+            return nil
+        }
+        XCTAssertEqual(deltas, ["Let me check.", "All good."])
         XCTAssertTrue(events.contains { if case .done = $0 { true } else { false } })
-        // The follow-up request carried the replayed tool pair.
-        box.lock.lock()
-        let followup = box.requests.last
-        box.lock.unlock()
+
+        let requests = box.recordedRequests()
+        let followup = requests.last
+        XCTAssertEqual(requests.count, 2)
         XCTAssertEqual(followup?.replayedToolPairs.count, 1)
         XCTAssertEqual(followup?.replayedToolPairs.first?.result.outputSummary, "file.txt")
         XCTAssertEqual(followup?.replayedToolPairs.first?.call.id, "call-1")
     }
 
-    func testCancelEmitsCancelled() async throws {
-        let box = Box.shared
-        box.lock.lock(); box.requests = []; box.scripts = [
+    func testCancelEmitsCancelledAndLateResultIsDropped() async throws {
+        let box = makeBox([
             [
                 .textDelta(.init(text: "partial")),
                 .toolRequest(makeCall(id: "call-c", name: "exec.shell", arguments: "{}")),
                 .completed(.init(stopReason: .toolUse)),
             ],
-        ]
-        box.lock.unlock()
-
+        ])
         let engine = ProviderRunEngine()
-        let config = makeConfiguration(adapter: ScriptAdapter(scripts: box.scripts))
-        var sawTool = false
+        let config = makeConfiguration(adapter: ScriptAdapter(box: box))
+
+        let collector = Collector()
         let consume = Task {
-            for try await event in engine.run(config) {
+            for try await event in await engine.run(config) {
                 if case .tool(let callID, _, _) = event {
-                    sawTool = true
                     await engine.cancel()
-                    // A late result must not resurrect the run.
                     await engine.submitToolResult(callID: callID, text: "late", isError: false)
                 }
+                collector.events.append(event)
             }
         }
         try await consume.value
-        XCTAssertTrue(sawTool)
+        guard case .cancelled? = collector.events.last else {
+            return XCTFail("expected cancelled terminal event, got \(collector.events)")
+        }
     }
 
     func testAdapterErrorEndsRunWithErrorEvent() async throws {
-        let box = Box.shared
-        box.lock.lock(); box.requests = []; box.scripts = [
+        let box = makeBox([
             [.error(.init(kind: .auth, providerMessage: "bad key"))],
-        ]
-        box.lock.unlock()
-
+        ])
         let engine = ProviderRunEngine()
-        let config = makeConfiguration(adapter: ScriptAdapter(scripts: box.scripts))
+        let config = makeConfiguration(adapter: ScriptAdapter(box: box))
+
         var events: [ProviderRunEngine.Event] = []
-        for try await event in engine.run(config) { events.append(event) }
+        for try await event in await engine.run(config) { events.append(event) }
         guard case .error(let text)? = events.last else {
             return XCTFail("expected terminal error, got \(events)")
         }
         XCTAssertEqual(text, "bad key")
     }
+
+    func testSteerMidStreamReissuesRequestWithSteeredText() async throws {
+        // First script simulates a long generation: one delta, then waits —
+        // the steer cancels the request and the loop re-issues.
+        let box = makeBox([
+            [
+                .textDelta(.init(text: "partial-1")),
+                .completed(.init(stopReason: .endTurn)),
+            ],
+            [
+                .textDelta(.init(text: "after-steer")),
+                .completed(.init(stopReason: .endTurn)),
+            ],
+        ])
+        // Model a real long generation: the first request stays open long
+        // enough for the consumer's steer to land mid-stream.
+        box.install(scripts: [
+            [
+                .textDelta(.init(text: "partial-1")),
+                .completed(.init(stopReason: .endTurn)),
+            ],
+            [
+                .textDelta(.init(text: "after-steer")),
+                .completed(.init(stopReason: .endTurn)),
+            ],
+        ], delayNanoseconds: 200_000_000)
+        let engine = ProviderRunEngine()
+        let config = makeConfiguration(adapter: ScriptAdapter(box: box))
+
+        let collector = Collector()
+        let consume = Task {
+            for try await event in await engine.run(config) {
+                if case .delta(let text) = event {
+                    collector.texts.append(text)
+                    if !collector.sawFirstDelta {
+                        collector.sawFirstDelta = true
+                        await engine.steer(text: "please also check B")
+                    }
+                }
+            }
+        }
+        try await consume.value
+
+        XCTAssertEqual(collector.texts, ["partial-1", "after-steer"])
+        let requests = box.recordedRequests()
+        XCTAssertEqual(requests.count, 2, "requests: \(requests.count)")
+        guard requests.count == 2 else { return }
+        let steered = requests[1].effectiveMessages
+        XCTAssertTrue(steered.contains {
+            $0.role == "user" && ProviderRunEngine.plainText(of: $0).contains("please also check B")
+        }, "follow-up request must carry the steered user text: \(steered)")
+    }
 }
 
 extension AgentEvent.NormalizedError {
     init(kind: Kind, providerMessage: String? = nil) {
-        self.init(kind: kind, providerMessage: providerMessage, httpStatus: nil)
+        self.init(kind: kind, providerMessage: providerMessage ?? "", httpStatus: nil)
     }
 }

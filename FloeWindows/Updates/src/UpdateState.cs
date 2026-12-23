@@ -31,17 +31,6 @@ public sealed record UpdateState
     [JsonPropertyName("installRoot")]
     public string? InstallRoot { get; init; }
 
-    /// <summary>The feed URL that authorized this switch (testing override).</summary>
-    [JsonPropertyName("feedUrl")]
-    public string? FeedUrl { get; init; }
-
-    /// <summary>Transport relaxation for the loopback test fixture only.</summary>
-    [JsonPropertyName("allowInsecureTransport")]
-    public bool AllowInsecureTransport { get; init; }
-
-    [JsonPropertyName("healthTimeoutMs")]
-    public int? HealthTimeoutMs { get; init; }
-
     [JsonPropertyName("failureReason")]
     public string? FailureReason { get; init; }
 

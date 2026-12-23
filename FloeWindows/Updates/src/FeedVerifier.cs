@@ -163,7 +163,12 @@ public static class FeedVerifier
             return;
         }
 
-        if (artifact.Size <= 0)
+        if (string.IsNullOrEmpty(artifact.Name) || artifact.Name.Length > 160 ||
+            !System.Text.RegularExpressions.Regex.IsMatch(artifact.Name, @"\A[A-Za-z0-9][A-Za-z0-9._-]*\z") ||
+            (!options.AllowInsecureTransportForTesting &&
+             artifact.Url != $"{UpdateConstants.ReleaseAssetBase}/floe-windows-v{release.Version}/{artifact.Name}"))
+            throw new FeedVerificationException("Artifact is outside the Windows preview release.");
+        if (artifact.Size <= 0 || artifact.Size > int.MaxValue)
         {
             throw new FeedVerificationException($"Artifact '{artifact.Name}' has a non-positive size.");
         }
