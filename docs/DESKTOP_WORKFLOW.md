@@ -55,6 +55,8 @@ Press **Ctrl+F** in the conversation and search for “Pine Grove”. On Windows
 
 Switch to a different regular task. Press **Ctrl+Shift+F** and search for “Pine Grove”. Check the project and task in the Windows sidebar or Linux **Find tasks**, then open the matching conversation. Verify that the original message contains the phrase. If you left it unsent, check the original draft instead.
 
+Search for “Pine Grove” in **Task center**. If a message excerpt appears below a task title, check the project and open the result to jump to that message. To return to the same results, choose **Task center** in the Windows sidebar or the back arrow at the top left on Linux. Linux searches one page at a time. Use **Next** when available to check older conversations.
+
 ### Edit the prompt after a failure
 
 If the latest turn in a local Agent or Chat session fails, check any files or partial replies it produced. Look above the composer for the editing action.
@@ -89,6 +91,8 @@ Confirm plans and review goals on the local computer. After a pause or interrupt
 Start a separate chat outside any project. Send “Reply with just the word Ready.” Wait for the reply, then leave a line in the draft. Open the conversation menu in the sidebar or Task center and choose **Move to Workspace…**. Check the parent folders if two projects have the same name. **Selecting a project moves the conversation immediately.** Open it in the project and check the messages and draft. To move it back, choose **Personal Task** from the same menu.
 
 Files stay where they are. The next message uses the permissions of the new location. Running or archived tasks and conversations with attachments or file operations may be ineligible.
+
+To restore one conversation, search in **Task center → Archived** and check the project. Clicking the title or excerpt leaves the conversation archived. Choose **Restore** on that row, then open the conversation under **Current**.
 
 ### Archive and restore multiple tasks on Windows
 
