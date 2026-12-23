@@ -407,3 +407,9 @@ Pending plans appear above the conversation. Expand Plan details to read the ful
 From a conversation in the sidebar or Task center, open More, right-click or press Shift+F10. Choose Move to Workspace, then select an existing project or Personal Task to move immediately. Folder suffixes distinguish matching project names. All turns keep their text, order, title, pin, mode and text drafts. Files stay in place and project permissions are never copied. The next message uses the destination’s existing permissions. Personal tasks have no project file or command access.
 
 Only completed, unarchived local text conversations in Agent or Chat mode are eligible. Attachments, file tools, pending requests, queued work, plans, goals or web origins anywhere in the conversation prevent a move. If a draft, revision or permission changes, check the conversation and choose again. Browsers and remote devices cannot move or read these local conversations.
+
+### 复制代码 / Copy code
+
+在本机会话的消息或回答中打开「更多」，选择「复制代码」。有多段代码时，先按顺序和语言选择一段。只复制已闭合的非空代码块正文，保留缩进和换行。
+
+Open More on a message or reply in a local conversation and choose Copy code. For multiple blocks, select one by number and language first. Only the contents of a complete, nonempty block are copied, preserving indentation and line breaks.
