@@ -1,0 +1,8 @@
+**/bin/
+**/obj/
+**/target/
+**/.build/
+**/.swiftpm/
+**/__pycache__/
+**/.avalonia-build-tasks/
+out/

@@ -1,0 +1,44 @@
+name: Windows preview
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/windows-preview.yml'
+      - 'FloeWindows/**'
+      - '!FloeWindows/feed/**'
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: windows-preview
+  cancel-in-progress: false
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 75
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            FloeWindows
+            FloeAgent/Sources
+            FloeAgent/ThirdParty/swift-crypto
+            FloeAndroid/shared
+            FloeDeviceLink
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.405
+      - name: Verify Windows x64 toolchain
+        run: ./FloeWindows/Packaging/bootstrap.ps1
+      - name: Run native Swift probe
+        shell: pwsh
+        run: |
+          Set-Location $env:RUNNER_TEMP
+          'import Foundation; print(ProcessInfo.processInfo.operatingSystemVersionString)' | Set-Content Probe.swift
+          swiftc Probe.swift -o Probe.exe
+          if ($LASTEXITCODE) { throw 'Native Swift compile failed' }
+          ./Probe.exe
