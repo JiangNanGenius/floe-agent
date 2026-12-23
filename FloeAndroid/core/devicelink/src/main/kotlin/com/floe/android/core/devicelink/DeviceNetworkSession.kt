@@ -135,6 +135,7 @@ class DeviceLoopback(private val target: String, port: Int) : java.io.Closeable 
             if (!authorized()) break
             val incoming = session.exchange(batch)
             for (entry in incoming) {
+                currentCoroutineContext().ensureActive()
                 if (entry.peer == remote && authorized()) socket.send(DatagramPacket(entry.bytes, entry.bytes.size))
             }
             if (incoming.isEmpty() && batch.isEmpty()) kotlinx.coroutines.delay(25)

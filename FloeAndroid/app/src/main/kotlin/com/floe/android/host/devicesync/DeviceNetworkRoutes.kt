@@ -5,6 +5,37 @@ import com.floe.android.core.devicelink.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/** Iroh learns the inner UDP address. Keep it stable across requests and center
+ * changes, with only one exchange reader for a given destination at a time. */
+internal class PeerTunnels(private val port: Int) : java.io.Closeable {
+    private class Route(val socket: DeviceLoopback, val lock: Mutex = Mutex())
+    private val routes = mutableMapOf<String, Route>()
+    @Volatile private var closed = false
+
+    suspend fun <T> useRoute(peer: String, allowed: () -> Boolean,
+        action: suspend (DeviceLoopback) -> T): T {
+        fun checkAccess() {
+            if (closed || !allowed()) throw DeviceHistorySyncException(DeviceHistorySyncError.DISCONNECTED)
+        }
+        val route = synchronized(this) {
+            checkAccess()
+            routes.getOrPut(peer) { Route(DeviceLoopback(peer, port)) }
+        }
+        return route.lock.withLock {
+            checkAccess()
+            action(route.socket).also { checkAccess() }
+        }
+    }
+
+    @Synchronized override fun close() {
+        closed = true
+        routes.values.forEach { it.socket.close() }
+        routes.clear()
+    }
+}
 
 /** No center is a trust root. Members are hints; route selection always
  * preserves the locally paired destination, including on inner loopback. */
@@ -15,11 +46,14 @@ internal class DeviceNetworkRoutes(
     data class Listing(val members: List<DeviceMember>, val forwarding: Boolean, val expires: Long)
     val listings = MutableStateFlow<Map<String, Listing>>(emptyMap())
     private var refresh: Job? = null
+    @Volatile private var tunnels: PeerTunnels? = null
     private fun centers() = config()?.let { listOfNotNull(it.primary, it.backup) }.orEmpty()
     private fun enabled(id: String) = paired(id) && id in centers()
     private fun address(id: String) = config()?.peers?.firstOrNull { it.id == id }?.address
 
     fun stop() {
+        tunnels?.close()
+        tunnels = null
         refresh?.cancel()
         refresh = null
         listings.value = emptyMap()
@@ -28,6 +62,7 @@ internal class DeviceNetworkRoutes(
     fun start(scope: CoroutineScope, link: FloeDeviceLink, sync: DeviceHistorySync) {
         stop()
         if (centers().isEmpty()) return
+        tunnels = link.listeningPort?.let(::PeerTunnels)
         refresh = scope.launch(Dispatchers.IO) {
             centers().forEach { center ->
                 launch {
@@ -65,6 +100,7 @@ internal class DeviceNetworkRoutes(
     suspend fun <T> task(sync: DeviceHistorySync, link: FloeDeviceLink, target: FloeDeviceLinkAddress,
         valid: () -> Boolean, block: suspend (DeviceV2Session) -> T): T {
         val id = target.endpointId
+        val bound = tunnels
         val identity = deviceNetworkID(id)
         val active = centers().filter { it != id && enabled(it) }.mapNotNull { peer ->
             listings.value[peer]?.takeIf { it.expires > System.nanoTime() }?.let { peer to it }
@@ -77,10 +113,10 @@ internal class DeviceNetworkRoutes(
         return routeBeforeRequest(direct, forwards, block) { via, request ->
             if (via.endpointId == id) sync.withDeviceSession(direct, false, valid, block = request)
             else {
-                val port = link.listeningPort ?: throw DeviceHistorySyncException(DeviceHistorySyncError.DISCONNECTED)
-                val stillLive = { valid() && enabled(via.endpointId) }
-                sync.withDeviceSession(via, true, stillLive) { outer ->
-                    DeviceLoopback(id, port).use { tunnel ->
+                val pool = bound ?: throw DeviceHistorySyncException(DeviceHistorySyncError.DISCONNECTED)
+                val stillLive = { tunnels === pool && valid() && enabled(via.endpointId) }
+                pool.useRoute(id, stillLive) { tunnel ->
+                    sync.withDeviceSession(via, true, stillLive) { outer ->
                         coroutineScope {
                             val pump = launch { tunnel.pump(DeviceNetworkSession(outer), stillLive) }
                             try {
