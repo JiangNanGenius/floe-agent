@@ -1319,6 +1319,7 @@ final class ThreadDetailViewModel: ObservableObject {
     /// focused surfaces may supply a contextual goal while retaining the same
     /// run owner, queue/steer path, checkpoint recovery, and live projection.
     func send(
+        localComposer: Bool = false,
         goalOverride: String? = nil,
         runSurface: AgentRunSurface = .ordinary,
         canvasContext: CanvasRunContextSeed? = nil,
@@ -1444,6 +1445,7 @@ final class ThreadDetailViewModel: ObservableObject {
                 executionMode: executionMode,
                 runSurface: runSurface,
                 canvasContext: canvasContext,
+                localComposer: localComposer && goalOverride == nil && !isTemporary,
                 startOrigin: .explicitUserAction
             )
             // The run now owns the submitted message. Clear its durable

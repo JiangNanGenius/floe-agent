@@ -1166,6 +1166,7 @@ targets:
       - path: Tests/FloeAppTests/Studio19ArchiveTests.swift
       - path: Tests/FloeAppTests/Studio19NetworkTests.swift
       - path: Tests/FloeAppTests/Studio19ModelTests.swift
+      - path: Tests/FloeAppTests/AgentSecretInputTests.swift
       - path: Tests/FloeAppTests/Studio19SpecialistTests.swift
       - path: Tests/FloeAppTests/Studio19PCBTests.swift
       - path: Tests/FloeAppTests/Studio434DraftTests.swift

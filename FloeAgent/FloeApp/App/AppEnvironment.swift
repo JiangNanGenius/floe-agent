@@ -2632,6 +2632,12 @@ final class AppEnvironment: ObservableObject {
             }
         )
         registerUserQuestionTool(coordinator: userQuestions.coordinator)
+        ToolCatalog.register(LocalSettingsTool.self)
+        ToolRunnerRegistry.shared.register(LocalSettingsTool { [weak self] args, context in
+            guard let self else { throw CancellationError() }
+            let center = self.conversationCenter
+            return try await center.settingRequests.perform(args, context: context, center: center)
+        })
         ToolCatalog.register(AssistantChatTool.self)
         ToolRunnerRegistry.shared.register(AssistantChatTool { [weak self] args, context in
             guard let self else { throw CancellationError() }

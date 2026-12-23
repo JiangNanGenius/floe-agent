@@ -591,6 +591,9 @@ struct ThreadDetailView: View {
     var body: some View {
         GeometryReader { proxy in
             observedContent(proxy)
+            .modifier(LocalSettingsPresenter(center: viewModel.center,
+                                             requests: viewModel.center.settingRequests,
+                                             conversationID: viewModel.conversationID))
             .sheet(item: $structuredExport) { file in
                 TaskExportShareSheet(url: file.url, lease: file.lease)
             }
@@ -1929,7 +1932,7 @@ struct ThreadDetailView: View {
                 // cannot mutate the already-submitted prompt.
                 environment.voiceInput.stop()
                 automaticRead.cancel()
-                Task { await viewModel.send() }
+                Task { await viewModel.send(localComposer: true) }
             },
             onStop: {
                 automaticRead.cancel()
