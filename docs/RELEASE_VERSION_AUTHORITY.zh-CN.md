@@ -3,7 +3,9 @@
 
 本文是 iOS／iPadOS 下一版版本选择的唯一维护入口；各渠道实际交付状态见[当前状态](CURRENT_STATUS.md)与[逐版交付记录](releases/README.md)。Android 版本独立管理。
 
-**最近已核验的 iOS 内部构建为 1.9.12（440）。** 标签 `v1.9.12` 冻结于 `86c77631b6d5915fee7114ab676c063d737df80a`。2026-12-23 06:54 UTC 已确认 Floe QA 可安装，外测未送审。[440 交付记录](releases/builds/FLOE_1.9.12_BUILD440_DELIVERY.md)
+**最近已核验的 iOS 内部构建为 1.9.13（441）。** 本地标签 `v1.9.13` 冻结于 `9d3bf5da390765359de8228f383051afcbe534a7`。2026-12-23 10:27 UTC 已确认 Floe QA 可安装，外测未送审。[441 交付记录](releases/builds/FLOE_1.9.13_BUILD441_DELIVERY.md)
+
+1.9.12（440）已交付内部测试。 标签 `v1.9.12` 冻结于 `86c77631b6d5915fee7114ab676c063d737df80a`。2026-12-23 06:54 UTC 已确认 Floe QA 可安装，外测未送审。[440 交付记录](releases/builds/FLOE_1.9.12_BUILD440_DELIVERY.md)
 
 1.9.11（439）已交付。 标签 `v1.9.11` 冻结于 `929b3b285963ee48d42884e6b0d6570144ac408c`。2026-12-22 07:17 UTC 已确认 Floe QA 可安装，publictest1 已送审（`WAITING_FOR_BETA_REVIEW`）。GitHub Release 与在线 Feather 的实际下载文件已核对。[439 交付记录](releases/builds/FLOE_1.9.11_BUILD439_DELIVERY.md)
 

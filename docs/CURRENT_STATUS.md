@@ -5,6 +5,8 @@
 
 ## 2026-12-23 iOS TestFlight
 
+[Floe Agent 1.9.13（441）](releases/builds/FLOE_1.9.13_BUILD441_DELIVERY.md) 已向内部 Floe QA 开放，外测未送审。公开下载渠道保持原状。 / Build 441 is available to Floe QA. No external review was requested. Public downloads are unchanged.
+
 [Floe Agent 1.9.12（440）](releases/builds/FLOE_1.9.12_BUILD440_DELIVERY.md) 已向内部 Floe QA 开放，外测未送审。 / Build 440 is available to Floe QA. External beta review has not been requested.
 
 ## 2026-12-16 安装包与指南 / Downloads and guides
