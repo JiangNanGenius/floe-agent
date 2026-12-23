@@ -109,7 +109,7 @@ def draft_table(db):
     )
 
 
-def draft(store, project, task, change=None, *, restore=None):
+def draft(store, project, task, change=None, *, restore=None, verify=None):
     """One home text and selection. Only the selected grant supplies files."""
     with store.tx() as db:
         if project:
@@ -168,6 +168,9 @@ def draft(store, project, task, change=None, *, restore=None):
                 _put(db, project, FILES, dict(files=files))
             elif project:
                 _remove(db, project, FILES)
+        if verify is not None:
+            check(project and origin, "notShared")
+            verify(db, origin, grant)
         _put(db, *key, body)
         return load()
 

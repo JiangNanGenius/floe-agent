@@ -8,12 +8,12 @@ from pathlib import PurePosixPath
 import conversation_mode as modes
 import document_preview as docs
 import transcript_text as transcript
-from desktop_ops import binding, read_attachment
+from desktop_ops import binding, details, read_attachment
 from files import parent, read_file
 from library import excluded
 from store import Store, check, digest, text, uid
 from tasks import load
-from workbench import LOCAL, get_task
+from workbench import LOCAL, draft, get_task
 
 
 def identity(fd):
@@ -58,6 +58,42 @@ def read_document(root, project, path, active):
                 and [meta.st_dev,meta.st_ino,meta.st_ctime_ns,meta.st_mtime_ns] == stamp[1]
             )
     return dict(content=value["text"], attachment=attachment, view=value, stamp=stamp, data=raw, movable=movable)
+
+
+def matches_preview(root, project, path, stamp):
+    store = Store(root)
+    with store.tx() as db:
+        return source(db, binding(store, db, project), path)[1] == stamp
+
+
+def appended(content, excerpt):
+    separator = "\n" if content and not content.endswith("\n") else ""
+    return content + separator + excerpt
+
+
+def append_preview(root, project, task, path, snapshot, span, saved):
+    """Commit only to this conversation. The unscoped home draft is shared."""
+    check(project and task and not snapshot["view"]["truncated"])
+    value = snapshot["content"]
+    start, end = span
+    check(0 <= start < end <= len(value) and value[start:end].strip())
+    result = appended(saved["content"], value[start:end])
+    check(len(result.encode()) <= 16384, "tooLarge")
+
+    def verify(db, origin, grant):
+        # Full hash checked off the GTK thread. Fence replacement or access
+        # changes in the same transaction as the draft revision check.
+        info = details(db, origin)
+        check(not info["archived"] and not info.get("modelChanged") and (info["follow"] or info["canStop"]))
+        excluded(db, grant, path)
+        with parent(grant, path) as (fd, leaf):
+            st = os.stat(leaf, dir_fd=fd, follow_symlinks=False)
+            check(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_uid == os.geteuid())
+            check(identity(fd) == snapshot["stamp"][0])
+            check([st.st_dev, st.st_ino, st.st_ctime_ns, st.st_mtime_ns] == snapshot["stamp"][1])
+
+    change = dict(saved, content=result, anchor=len(result), cursor=len(result), operationID=uid())
+    return draft(Store(root), project, task, change, verify=verify)
 
 
 def publish(db, grant, target, directory, data, active):

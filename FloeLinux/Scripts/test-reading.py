@@ -49,6 +49,23 @@ def run():
         )
         assert local.attachment(host.root, g, task, meta) == src.decode()
         denied(lambda: local.attachment(host.root, b, task, meta))
+        saved = local.draft(store, g, task)
+        span = (src.decode().index("交期"), src.decode().index("周五") + 2)
+
+        def append(row, project=g, owner=task, snap=snapshot):
+            return local.append_preview(host.root, project, owner, path, snap, span, row)
+
+        assert local.matches_preview(host.root, g, path, snapshot["stamp"])
+        denied(lambda: append(saved, project=b))
+        denied(lambda: append(saved, owner=None))
+        denied(lambda: append(saved, snap=dict(snapshot, view=dict(snapshot["view"], truncated=True))))
+        inserted = append(saved)
+        assert inserted["content"] == "交期周五" and inserted["cursor"] == inserted["anchor"] == 4
+        denied(lambda: append(saved))
+        assert local.draft(store, g, task) == inserted
+        assert local.attachment(host.root, g, task, meta) == src.decode()
+        assert not local.draft(store, None, None)["content"]
+        print("PASS preview selection, draft revision, original attachment and scoped access", flush=True)
         local.export(host.root, g, task, "Old", "old.txt", True, active)
         out = (folder / "old.txt").read_text()
         assert src.decode() not in out and "notes.txt" not in out
@@ -65,6 +82,7 @@ def run():
         doc.parent.mkdir()
         (folder / "old" / "notes.txt").rename(doc)
         denied(lambda: save("changed.txt"))
+        denied(lambda: append(inserted))
         snapshot = read()
         doc.write_bytes(src + b"!")
         denied(lambda: local.attachment(host.root, g, task, meta))
@@ -114,6 +132,7 @@ def run():
         snapshot = read()
         host.run("ui-revoke", "--project", project)
         denied(search)
+        denied(lambda: append(inserted, snap=snapshot))
         denied(lambda: local.message(host.root, g, cid, cid, "answer"))
         denied(read)
         denied(lambda: save("revoked.txt"))

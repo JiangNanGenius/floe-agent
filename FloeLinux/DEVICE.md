@@ -349,3 +349,9 @@ Open a preview in Space → Files or the conversation file pane and choose Move 
 Open General from the lower-left gear. Dark appearance applies after saving. Language changes on restart. Explicit `--language` and `--theme` options take precedence at startup. The new task mode applies only to a fresh, unsaved draft without text or attachments. Conversations and saved drafts keep their mode. If a mode is unavailable, choose another before sending.
 
 Data & storage shows sizes for local databases, canvases and preferences without scanning projects. Archived tasks opens Task center. This shortcut is disabled during temporary chat.
+
+### 从预览追加到草稿 / Append from a preview
+
+在可编辑的项目会话中打开「任务文件」，或从「空间 → 文件」打开同一项目。选择文字后点「追加选文」，也可追加全文或 Office 预览正文。文字加到原草稿末尾，发送前可修改。文件、权限或草稿已变化时请重新核对。截断的预览不能追加。新建页的草稿在项目间共用，请改用项目附件。
+
+In an editable project conversation, open Task files or the same project in Space → Files. Select text and choose Append selection, or append the full text or Office preview. Review the result at the end of your draft before sending. Recheck any changes to the file, access or draft. Partial previews cannot be appended. For a new task, use a project attachment because the home draft is shared.

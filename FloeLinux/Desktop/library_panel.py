@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: MPL-2.0
 """Native-only workspace browser, search and conversation actions."""
 
+import sqlite3
 from pathlib import PurePosixPath
+
+from store import Reject
 
 import local_reading
 import reading_panel
@@ -76,6 +79,70 @@ class Files:
             items.append(ui.label(p["folder"], "small", True, margin_start=14))
         if not self.projects:
             items.append(ui.label(tr("No projects allow file access.", "暂无允许访问文件的项目。"), "small", True))
+
+    def insert_actions(self, pid, path, snapshot, preview, status, current):
+        ui, w, tr = self.ui, self.window, self.ui.tr
+        task, generation = w.task, w.generation
+        value = snapshot["content"]
+
+        def allowed():
+            return (
+                current() and not w.temp and not w.busy and w.edit and task
+                and generation == w.generation and self.owner == (pid, task) == (w.project, w.task)
+                and w.input.get_editable() and w.snapshot and not w.snapshot.get("archived")
+            )
+
+        if not allowed() or snapshot["view"]["truncated"] or not value.strip():
+            return
+        bar = ui.box(spacing=4, homogeneous=True)
+        self.page.insert_child_after(bar, status.get_prev_sibling())
+
+        def append(selected):
+            if not allowed() or not bar.get_sensitive() or not w.flush():
+                return
+            if selected:
+                found, start, end = preview.get_selection_bounds()
+                if not found or not value[start:end].strip():
+                    status.set_text(tr("Select text first", "请先选择文字"))
+                    return
+            else:
+                start, end = 0, len(value)
+            saved = w.edit.copy()
+            if len(local_reading.appended(saved["content"], value[start:end]).encode()) > 16384:
+                status.set_text(tr("Draft too long. Select less text.", "草稿过长，请缩短选文。"))
+                return
+            bar.set_sensitive(False)
+            status.set_text(tr("Checking…", "正在核对…"))
+
+            def finish(matches):
+                if not current():
+                    return
+                bar.set_sensitive(True)
+                try:
+                    if not matches or not allowed() or not w.flush() or saved != w.edit:
+                        raise ValueError()
+                    row = local_reading.append_preview(w.root, pid, task, path, snapshot, (start, end), saved)
+                except (OSError, ValueError, sqlite3.Error, Reject):
+                    status.set_text(tr("Not inserted. Check the file, draft and access.", "未插入，请核对文件、草稿和权限。"))
+                    return
+                w.edit = w.saved_selection = None
+                w.buf.set_text(row["content"])
+                w.buf.place_cursor(w.buf.get_end_iter())
+                w.edit, w.persisted_operation = row, row["operationID"]
+                w.close_inspector()
+                w.navigate("task")
+                w.input.grab_focus()
+
+            w.async_call(lambda: local_reading.matches_preview(w.root, pid, path, snapshot["stamp"]), finish)
+
+        selection = ui.button(tr("Append selection", "追加选文"), lambda: append(True))
+        selection.set_focus_on_click(False)
+        bar.append(selection)
+        full = (
+            tr("Append full text", "追加全文") if snapshot["view"]["kind"] == "text"
+            else tr("Append preview", "追加预览正文")
+        )
+        bar.append(ui.button(full, lambda: append(False)))
 
     def open(self, pid, folder="", file=None):
         ui, w, tr = self.ui, self.window, self.ui.tr
@@ -158,7 +225,9 @@ class Files:
                             transfer_panel.show(self, pid, file, reply, current)
 
                     content.append(ui.button(tr("Move or rename", "移动或重命名"), transfer, "folder"))
-                content.append(ui.label(value or tr("Empty file", "空文件"), "answer", True, selectable=True))
+                preview = ui.label(value or tr("Empty file", "空文件"), "answer", True, selectable=True)
+                content.append(preview)
+                self.insert_actions(pid, file, reply, preview, status, current)
                 if value:
                     row.append(
                         ui.button(
