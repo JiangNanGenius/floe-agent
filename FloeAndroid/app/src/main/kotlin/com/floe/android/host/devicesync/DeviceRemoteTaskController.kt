@@ -122,6 +122,7 @@ internal class DeviceRemoteTaskListController(
     fun invalidate() {
         sessionToken += 1
         loadedPages = 1
+        nextOffset = 0
         pollJob?.cancel()
         pollJob = null
         mutable.value = DeviceRemoteTaskListState(
@@ -131,7 +132,16 @@ internal class DeviceRemoteTaskListController(
         updatePolling()
     }
 
-    private fun updatePolling() {
+    private fun clearAccess(availability: DeviceRemoteListAvailability) {
+        loadedPages = 1
+        nextOffset = 0
+        mutable.value = DeviceRemoteTaskListState(availability = availability)
+        // A paired Mac can grant access while this sheet is open. Re-probe only
+        // the read-only list after a delay; never replay a task command.
+        updatePolling(afterRefresh = true)
+    }
+
+    private fun updatePolling(afterRefresh: Boolean = false) {
         val shouldPoll = visible && foreground && mutable.value.availability !in TERMINAL_AVAILABILITY
         sessionToken += 1
         pollJob?.cancel()
@@ -139,6 +149,7 @@ internal class DeviceRemoteTaskListController(
         if (!shouldPoll) return
         val token = sessionToken
         pollJob = scope.launch {
+            if (afterRefresh) delay(pollIntervalMillis)
             while (isActive && token == sessionToken) {
                 refresh()
                 if (!isActive || token != sessionToken || mutable.value.availability in TERMINAL_AVAILABILITY) break
@@ -151,8 +162,7 @@ internal class DeviceRemoteTaskListController(
         val token = sessionToken
         if (!gateway.isPaired(peerId)) {
             if (token == sessionToken) {
-                mutable.update { it.copy(availability = DeviceRemoteListAvailability.UNPAIRED) }
-                updatePolling()
+                clearAccess(DeviceRemoteListAvailability.UNPAIRED)
             }
             return
         }
@@ -192,28 +202,19 @@ internal class DeviceRemoteTaskListController(
                         connectionLost = false,
                     )
                 }
+                if (visible && foreground && pollJob?.isActive != true) updatePolling(afterRefresh = true)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: DeviceHistorySyncException) {
             if (token != sessionToken) return
             when (failure.error) {
-                DeviceHistorySyncError.UNSUPPORTED_VERSION -> {
-                    mutable.update { it.copy(availability = DeviceRemoteListAvailability.REQUIRES_PEER_UPDATE) }
-                    updatePolling()
-                }
-                DeviceHistorySyncError.NOT_SHARED -> {
-                    mutable.update {
-                        it.copy(
-                            availability = if (gateway.isPaired(peerId)) {
-                                DeviceRemoteListAvailability.REQUIRES_HOST_AUTHORIZATION
-                            } else {
-                                DeviceRemoteListAvailability.UNPAIRED
-                            },
-                        )
-                    }
-                    updatePolling()
-                }
+                DeviceHistorySyncError.UNSUPPORTED_VERSION ->
+                    clearAccess(DeviceRemoteListAvailability.REQUIRES_PEER_UPDATE)
+                DeviceHistorySyncError.NOT_SHARED -> clearAccess(
+                    if (gateway.isPaired(peerId)) DeviceRemoteListAvailability.REQUIRES_HOST_AUTHORIZATION
+                    else DeviceRemoteListAvailability.UNPAIRED,
+                )
                 else -> markConnectionLost(token)
             }
         } catch (failure: Exception) {
@@ -258,22 +259,12 @@ internal class DeviceRemoteTaskListController(
         } catch (failure: DeviceHistorySyncException) {
             if (token != sessionToken) return
             when (failure.error) {
-                DeviceHistorySyncError.UNSUPPORTED_VERSION -> {
-                    mutable.update { it.copy(availability = DeviceRemoteListAvailability.REQUIRES_PEER_UPDATE) }
-                    updatePolling()
-                }
-                DeviceHistorySyncError.NOT_SHARED -> {
-                    mutable.update {
-                        it.copy(
-                            availability = if (gateway.isPaired(peerId)) {
-                                DeviceRemoteListAvailability.REQUIRES_HOST_AUTHORIZATION
-                            } else {
-                                DeviceRemoteListAvailability.UNPAIRED
-                            },
-                        )
-                    }
-                    updatePolling()
-                }
+                DeviceHistorySyncError.UNSUPPORTED_VERSION ->
+                    clearAccess(DeviceRemoteListAvailability.REQUIRES_PEER_UPDATE)
+                DeviceHistorySyncError.NOT_SHARED -> clearAccess(
+                    if (gateway.isPaired(peerId)) DeviceRemoteListAvailability.REQUIRES_HOST_AUTHORIZATION
+                    else DeviceRemoteListAvailability.UNPAIRED,
+                )
                 else -> mutable.update { it.copy(connectionLost = true) }
             }
         } catch (failure: Exception) {
@@ -285,7 +276,6 @@ internal class DeviceRemoteTaskListController(
 
     private companion object {
         val TERMINAL_AVAILABILITY = setOf(
-            DeviceRemoteListAvailability.REQUIRES_HOST_AUTHORIZATION,
             DeviceRemoteListAvailability.REQUIRES_PEER_UPDATE,
             DeviceRemoteListAvailability.UNPAIRED,
         )
@@ -307,7 +297,7 @@ internal data class DeviceRemoteTaskDetailState(
         get() = stoppingRunID?.let { detail?.confirmedTerminal(it) }
 
     val canInteractWithRun: Boolean
-        get() = detail?.run?.let { it.isActive && !isStopping && !actionInFlight } == true
+        get() = detail?.run?.let { it.isActive && !isStopping && !actionInFlight && !failed && !connectionLost } == true
 }
 
 /**
@@ -355,7 +345,13 @@ internal class DeviceRemoteTaskDetailController(
         updatePolling()
     }
 
-    private fun updatePolling() {
+    // Fence delayed reads and commands immediately, even if the device remains paired.
+    private fun clearAccess() {
+        mutable.value = DeviceRemoteTaskDetailState(failed = true, notice = DeviceRemoteNotice.Revoked)
+        updatePolling()
+    }
+
+    private fun updatePolling(afterRefresh: Boolean = false) {
         val shouldPoll = visible && foreground && !mutable.value.failed
         sessionToken += 1
         pollJob?.cancel()
@@ -363,6 +359,7 @@ internal class DeviceRemoteTaskDetailController(
         if (!shouldPoll) return
         val token = sessionToken
         pollJob = scope.launch {
+            if (afterRefresh) delay(pollIntervalMillis)
             while (isActive && token == sessionToken) {
                 refresh()
                 if (!isActive || token != sessionToken || mutable.value.failed) break
@@ -372,27 +369,36 @@ internal class DeviceRemoteTaskDetailController(
     }
 
     suspend fun refresh() {
+        if (!gateway.isPaired(peerId)) return clearAccess()
         val token = sessionToken
         try {
             val next = gateway.remoteTaskDetail(peerId, taskId)
             if (token != sessionToken) return
+            if (!gateway.isPaired(peerId)) return clearAccess()
             mutable.update {
                 val confirmed = it.stoppingRunID?.let { run -> next.confirmedTerminal(run) } != null
+                val changedRun = it.stoppingRunID != null && next.run?.runID?.let { id -> id != it.stoppingRunID } == true
                 it.copy(
                     detail = next,
                     failed = false,
                     connectionLost = false,
-                    notice = if (confirmed) DeviceRemoteNotice.Stopped else it.notice,
+                    stoppingRunID = if (changedRun) null else it.stoppingRunID,
+                    notice = when {
+                        it.notice == DeviceRemoteNotice.Revoked -> null
+                        changedRun && it.notice == DeviceRemoteNotice.Stopped -> null
+                        confirmed -> DeviceRemoteNotice.Stopped
+                        else -> it.notice
+                    },
                 )
             }
+            if (visible && foreground && pollJob?.isActive != true) updatePolling(afterRefresh = true)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: DeviceHistorySyncException) {
             if (token != sessionToken) return
             when (failure.error) {
                 DeviceHistorySyncError.NOT_SHARED, DeviceHistorySyncError.UNSUPPORTED_VERSION -> {
-                    mutable.update { it.copy(failed = true) }
-                    updatePolling()
+                    clearAccess()
                 }
                 else -> markConnectionLost(token)
             }
@@ -413,7 +419,9 @@ internal class DeviceRemoteTaskDetailController(
         reconciled: () -> Boolean = { false },
         operation: suspend () -> Unit,
     ) {
-        if (mutable.value.actionInFlight) return
+        if (!gateway.isPaired(peerId)) return clearAccess()
+        val snapshot = mutable.value
+        if (snapshot.failed || snapshot.connectionLost || snapshot.detail == null || snapshot.actionInFlight) return
         val token = sessionToken
         mutable.update { it.copy(actionInFlight = true, notice = null) }
         try {
@@ -430,10 +438,7 @@ internal class DeviceRemoteTaskDetailController(
                         mutable.update { it.copy(notice = DeviceRemoteNotice.Unconfirmed(action)) }
                     }
                 }
-                DeviceHistorySyncError.NOT_SHARED -> {
-                    mutable.update { it.copy(notice = DeviceRemoteNotice.Revoked) }
-                    refresh()
-                }
+                DeviceHistorySyncError.NOT_SHARED, DeviceHistorySyncError.UNSUPPORTED_VERSION -> clearAccess()
                 else -> {
                     mutable.update { it.copy(notice = DeviceRemoteNotice.Failed(action)) }
                     refresh()
@@ -451,6 +456,7 @@ internal class DeviceRemoteTaskDetailController(
     suspend fun resolveApproval(approval: DeviceRemoteApproval, decision: DeviceRemoteApprovalDecision) {
         // Validate remember scopes locally before any bytes reach the wire.
         val validated = decision.validated(approval)
+        if (mutable.value.detail?.pendingApproval?.id != approval.id) return
         val action = if (validated.allow) DeviceRemoteAction.APPROVAL else DeviceRemoteAction.DENIAL
         runCommand(action, reconciled = { mutable.value.detail?.pendingApproval?.id != approval.id }) {
             gateway.resolveRemoteApproval(peerId, approval, validated)
@@ -463,6 +469,8 @@ internal class DeviceRemoteTaskDetailController(
         answer: DeviceRemoteQuestionAnswer,
     ) {
         val validated = item.validated(answer)
+        val pending = mutable.value.detail?.pendingQuestion ?: return
+        if (pending.cardIdentity != question.cardIdentity || pending.currentQuestion != item) return
         runCommand(DeviceRemoteAction.ANSWER, reconciled = {
             mutable.value.detail?.pendingQuestion?.cardIdentity != question.cardIdentity
         }) {
@@ -471,6 +479,7 @@ internal class DeviceRemoteTaskDetailController(
     }
 
     suspend fun cancelQuestion(question: DeviceRemoteQuestion) {
+        if (mutable.value.detail?.pendingQuestion?.cardIdentity != question.cardIdentity) return
         runCommand(DeviceRemoteAction.DECLINE, reconciled = {
             mutable.value.detail?.pendingQuestion?.cardIdentity != question.cardIdentity
         }) {
@@ -478,9 +487,9 @@ internal class DeviceRemoteTaskDetailController(
         }
     }
 
-    suspend fun steer(text: String): Boolean {
+    suspend fun steer(text: String, expectedRun: UUID? = mutable.value.detail?.run?.runID): Boolean {
         val run = mutable.value.detail?.run ?: return false
-        if (!run.isActive || mutable.value.isStopping) return false
+        if (run.runID != expectedRun || !mutable.value.canInteractWithRun) return false
         val trimmed = text.trim { it.isWhitespace() }
         if (trimmed.isEmpty()) return false
         // Local bound check identical to DeviceRemoteControlRequest.Steer.validated().
@@ -497,20 +506,20 @@ internal class DeviceRemoteTaskDetailController(
         return accepted && token == sessionToken
     }
 
-    suspend fun stopTask() {
+    suspend fun stopTask(expectedRun: UUID? = mutable.value.detail?.run?.runID) {
         val run = mutable.value.detail?.run ?: return
-        if (!run.isActive || mutable.value.stoppingRunID != null) return
+        if (run.runID != expectedRun || !mutable.value.canInteractWithRun || mutable.value.stoppingRunID != null) return
         val token = sessionToken
         mutable.update { it.copy(stoppingRunID = run.runID) }
         runCommand(DeviceRemoteAction.STOP, reconciled = {
             mutable.value.detail?.confirmedTerminal(run.runID) != null
         }) {
-            gateway.stopRemoteTask(peerId, taskId, run.runID)
-        }
-        if (token != sessionToken) return
-        refresh()
-        if (token == sessionToken && mutable.value.detail?.confirmedTerminal(run.runID) != null) {
-            mutable.update { it.copy(notice = DeviceRemoteNotice.Stopped) }
+            val receipt = gateway.stopRemoteTask(peerId, taskId, run.runID)
+            if (!receipt.accepted && !receipt.confirmedStopped && token == sessionToken) {
+                mutable.update {
+                    it.copy(stoppingRunID = null, notice = DeviceRemoteNotice.Failed(DeviceRemoteAction.STOP))
+                }
+            }
         }
     }
 }

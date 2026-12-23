@@ -252,4 +252,18 @@ class Floe32BackupFeedTest {
             assertTrue(runCatching { withAndroidListing({ throw original }, { body }) }.exceptionOrNull() === original)
         }
     }
+
+    @Test fun fakeSuccessAndForeignAssetsFallBackToRepositoryListing() {
+        for (body in listOf("[]", "{}", "<html>gateway</html>", "[{}]", listing.replace("github.com", "bad.test"))) {
+            val result = withAndroidListing({
+                validateFeedBody(body, 1)
+                FeedPage(body, null)
+            }, { listing })
+            assertEquals(listing, result.body)
+        }
+        val hash = "ab".repeat(32)
+        val pinned = listing.replace("\"size\":350", "\"size\":350,\"digest\":\"sha256:$hash\"")
+        validateFeedBody(pinned, 1)
+        assertEquals(hash, AndroidReleaseFeed.parsePage(pinned).single().apk.sha256)
+    }
 }

@@ -30,6 +30,7 @@
     <string name="app_update_discard">Delete download</string>
     <string name="app_update_resume">Resume download</string>
     <string name="app_update_download_paused">Download paused</string>
+    <string name="app_update_auth_required">Check your network or proxy sign-in, then retry.</string>
     <string name="app_update_download_failed">Download failed</string>
     <string name="app_update_checksum_failed">Package verification failed; the download was discarded</string>
     <string name="app_update_apk_invalid">The package does not match this app or this device</string>
@@ -70,6 +71,7 @@
     <string name="app_update_known_issues_hide">Hide known issues</string>
     <string name="app_update_sequential_confirm_note">Installing can ask for more than one confirmation: first for the app, then a separate one for the Linux runtime when it is updated too. The system may also scan the package before continuing. Confirm each prompt in turn to finish.</string>
     <string name="app_update_source_github">GitHub</string>
+    <string name="app_update_source_auto">Switched to %1$s. Files will still be verified.</string>
     <string name="app_update_source_value">Download source: %1$s</string>
     <string name="app_update_source_switching">Switching download source…</string>
     <string name="app_update_source_restarted">This connection could not resume. Download restarted.</string>

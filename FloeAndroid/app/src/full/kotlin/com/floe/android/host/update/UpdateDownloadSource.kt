@@ -3,7 +3,6 @@ package com.floe.android.host.update
 
 import java.io.IOException
 import java.net.URI
-import kotlinx.coroutines.CancellationException
 
 /** Transport choices only. Release metadata and checksums keep their canonical source. */
 internal enum class UpdateDownloadSource(val id: String, private val prefix: String) {
@@ -60,39 +59,6 @@ internal object OfficialAssetRoute {
         if (!path.removePrefix(base).matches(ASSET_ID)) return null
         return raw
     }
-
-    /** Shared by self-updates and optional components; callers retain writer ownership. */
-    suspend fun open(
-        primaryUrl: String,
-        apiUrl: String?,
-        payload: Boolean,
-        request: suspend (String) -> DownloadResponse,
-        onAlias: () -> Unit = {},
-    ): DownloadResponse {
-        val alias = validatedApiUrl(apiUrl)
-        val routes = if (alias == null) listOf(primaryUrl) else listOf(primaryUrl, alias)
-        for ((index, url) in routes.withIndex()) {
-            try {
-                val response = request(url)
-                if (payload && response.contentType?.contains("json", ignoreCase = true) == true) {
-                    runCatching { response.stream.close() }
-                    throw JsonAssetBodyException()
-                }
-                if (index > 0) onAlias()
-                return response
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                val canAlias = when (failure) {
-                    is DownloadStatusException -> failure.statusCode in 500..599
-                    is IOException -> true
-                    else -> false
-                }
-                if (index == routes.lastIndex || !canAlias) throw failure
-            }
-        }
-        error("no-asset-route")
-    }
 }
 
 internal data class UpdateSourceState(
@@ -106,4 +72,5 @@ internal data class UpdateSourceState(
      * source, the release identity and every integrity check are unchanged.
      */
     val officialAliasUsed: Boolean = false,
+    val active: UpdateDownloadSource? = null,
 )

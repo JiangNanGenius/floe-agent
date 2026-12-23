@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 package com.floe.android.host.update
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import java.io.IOException
 import java.io.InputStream
 import java.io.FilterInputStream
@@ -28,6 +32,25 @@ internal interface ReleaseFeed {
     fun fetchPage(page: Int): FeedPage
 }
 
+private fun AndroidRelease.hasOfficialAssets(): Boolean {
+    val root = "https://github.com/${UpdateConfig.REPOSITORY_OWNER}/${UpdateConfig.REPOSITORY_NAME}" +
+        "/releases/download/$tag/"
+    return (assets.values + apk + checksums).all { it.downloadUrl == root + it.name }
+}
+
+internal fun validateFeedBody(body: String, page: Int) {
+    val array = runCatching { Json.parseToJsonElement(body) }.getOrNull() as? JsonArray
+        ?: throw FeedFailure.Transport("invalid-feed-body")
+    val tags = array.mapNotNull { ((it as? JsonObject)?.get("tag_name") as? JsonPrimitive)?.content }
+    if ((page == 1 && array.isEmpty()) || tags.size != array.size) throw FeedFailure.Transport("invalid-feed-page")
+    if (tags.any { it.startsWith("android/v") }) {
+        val releases = AndroidReleaseFeed.parsePage(body)
+        if (releases.isEmpty() || releases.any { !it.hasOfficialAssets() }) {
+            throw FeedFailure.Transport("invalid-release-assets")
+        }
+    }
+}
+
 /** Never use a mirror as an authority. Preserve the original error on a broken fallback. */
 internal fun withAndroidListing(primary: () -> FeedPage, backup: () -> String): FeedPage {
     try {
@@ -35,11 +58,7 @@ internal fun withAndroidListing(primary: () -> FeedPage, backup: () -> String): 
     } catch (first: FeedFailure) {
         val raw = try { backup() } catch (_: FeedFailure) { throw first }
         val release = AndroidReleaseFeed.parsePage(raw).singleOrNull() ?: throw first
-        val root = "https://github.com/${UpdateConfig.REPOSITORY_OWNER}/${UpdateConfig.REPOSITORY_NAME}" +
-            "/releases/download/${release.tag}/"
-        if ((release.assets.values + release.apk + release.checksums).any {
-                it.downloadUrl != root + it.name
-            }) throw first
+        if (!release.hasOfficialAssets()) throw first
         return FeedPage(raw, null)
     }
 }
@@ -73,7 +92,7 @@ internal class GitHubAndroidReleaseFeed(
             connection.requestMethod = "GET"
             connection.connectTimeout = connectTimeoutMs
             connection.readTimeout = readTimeoutMs
-            connection.instanceFollowRedirects = !backup
+            connection.instanceFollowRedirects = false
             connection.useCaches = false
             connection.setRequestProperty("Accept", if (backup) "application/json" else "application/vnd.github+json")
             connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
@@ -92,6 +111,7 @@ internal class GitHubAndroidReleaseFeed(
                 throw FeedFailure.Transport("redirect-left-https")
             }
             val body = connection.inputStream.use { readBounded(it, if (backup) 128L * 1024 else maxPageBytes) }
+            validateFeedBody(body, page)
             val nextPage = GitHubLinkHeader.nextPage(connection.getHeaderField("Link"), MAX_PAGES)
             return FeedPage(body = body, nextPage = nextPage)
         } catch (failure: IOException) {
@@ -111,19 +131,21 @@ internal class GitHubAndroidReleaseFeed(
     }
 }
 
-/**
- * A completed HTTP status that is not 200/206. Carrying the code lets the
- * downloader distinguish an actionable gateway failure (5xx — worth the one
- * official alias attempt) from a definitive refusal (4xx).
- */
-internal class DownloadStatusException(val statusCode: Int) : IOException("http-$statusCode")
+internal class DownloadStatusException(val statusCode: Int) : IOException("http-$statusCode") {
+    val requiresAuthentication: Boolean get() = statusCode == 401 || statusCode == 407
+}
 
-/**
- * A byte route (APK or patch) answered with a JSON document — the classic
- * asset-metadata body a REST endpoint returns when the byte Accept header was
- * not honoured. Never writable as package bytes.
- */
-internal class JsonAssetBodyException : IOException("json-body-for-asset-bytes")
+internal fun permittedAssetDestination(origin: String, destination: URI): Boolean {
+    if (destination.scheme != "https" || destination.rawUserInfo != null || destination.port !in listOf(-1, 443)) {
+        return false
+    }
+    if (origin !in setOf("github.com", "api.github.com", "gh-proxy.com", "ghfast.top")) return false
+    return destination.host == origin || destination.host in setOf(
+        "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com",
+        "github-releases.githubusercontent.com",
+    )
+}
+
 
 /**
  * Redirect-aware HTTPS GET for the downloadable artifacts (APK and its
@@ -189,7 +211,8 @@ internal class HttpsDownloadTransport(
         }
 
         override fun execute(): DownloadResponse {
-            if (!url.startsWith("https://")) throw IOException("refusing non-HTTPS source")
+            val endpoint = URI.create(url)
+            if (!permittedAssetDestination(endpoint.host.orEmpty(), endpoint)) throw IOException("invalid-asset-host")
             if (cancelled.get()) throw IOException("download-cancelled")
             val connection = try {
                 (URI.create(url).toURL().openConnection() as? HttpURLConnection)
@@ -219,8 +242,8 @@ internal class HttpsDownloadTransport(
                 if (code != HttpURLConnection.HTTP_OK && code != 206) {
                     throw DownloadStatusException(code)
                 }
-                if (!connection.url.toString().startsWith("https://")) {
-                    throw IOException("redirect-left-https")
+                if (!permittedAssetDestination(endpoint.host, connection.url.toURI())) {
+                    throw IOException("invalid-asset-redirect")
                 }
                 val contentRange = connection.getHeaderField("Content-Range")
                 val (rangeStart, rangeTotal) = parseContentRange(contentRange)

@@ -247,6 +247,7 @@ class UpdateOfficialAssetRouteTest {
             tag = "android/v$version", versionName = version, fileName = apkName,
             apkUrl = canonical + apkName, checksumsUrl = canonical + "SHA256SUMS",
             expectedSha256 = sha(bytes), totalBytes = bytes.size.toLong(), receivedBytes = prefix.toLong(),
+            partialOrigin = "github",
             etag = "\"stable\"", completed = false, apkApiUrl = apkApi, checksumsApiUrl = sumsApi,
         )
         val store = Store().apply { pendingDownloadJson = meta.toJson() }
@@ -275,10 +276,9 @@ class UpdateOfficialAssetRouteTest {
             assertEquals(bytes.size.toLong(), subject.readyFile()!!.length())
             assertTrue(subject.sourceState.value.restarted)
             assertTrue(subject.sourceState.value.officialAliasUsed)
-            // Ranged try on both routes, then one clean full restart pair.
+            // Only the original route can resume this prefix.
             assertEquals(
-                listOf(canonical + apkName to prefix.toLong(), apkApi to prefix.toLong(),
-                    canonical + apkName to null, apkApi to null),
+                listOf(canonical + apkName to prefix.toLong(), apkApi to null),
                 ranged,
             )
         } finally { scope.coroutineContext[Job]!!.cancelAndJoin(); dir.deleteRecursively() }
@@ -292,6 +292,7 @@ class UpdateOfficialAssetRouteTest {
             tag = "android/v$version", versionName = version, fileName = apkName,
             apkUrl = canonical + apkName, checksumsUrl = canonical + "SHA256SUMS",
             expectedSha256 = sha(bytes), totalBytes = bytes.size.toLong(), receivedBytes = prefix.toLong(),
+            partialOrigin = "api",
             etag = "\"stable\"", completed = false, apkApiUrl = apkApi, checksumsApiUrl = sumsApi,
         )
         val store = Store().apply { pendingDownloadJson = meta.toJson() }
@@ -371,7 +372,7 @@ class UpdateOfficialAssetRouteTest {
     }
 
     @Test fun definitiveRefusalSkipsTheAlias() = runBlocking {
-        val dir = Files.createTempDirectory("floe-alias-404-").toFile()
+        val dir = Files.createTempDirectory("floe-alias-401-").toFile()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val store = Store()
         val requests = Collections.synchronizedList(mutableListOf<String>())
@@ -380,7 +381,7 @@ class UpdateOfficialAssetRouteTest {
                 requests += url
                 return when (url) {
                     canonical + "SHA256SUMS" -> sums()
-                    canonical + apkName -> throw DownloadStatusException(404)
+                    canonical + apkName -> throw DownloadStatusException(401)
                     else -> error("unexpected URL $url")
                 }
             }
@@ -389,8 +390,8 @@ class UpdateOfficialAssetRouteTest {
         try {
             subject.startFull(release())
             await("definitive refusal failed") { subject.state.value is AppDownloadState.Failed }
-            assertEquals(DownloadFailure.NETWORK, (subject.state.value as AppDownloadState.Failed).kind)
-            assertFalse(requests.contains(apkApi))
+            assertEquals(DownloadFailure.AUTHENTICATION, (subject.state.value as AppDownloadState.Failed).kind)
+            assertEquals(listOf(canonical + "SHA256SUMS", canonical + apkName), requests)
         } finally { scope.coroutineContext[Job]!!.cancelAndJoin(); dir.deleteRecursively() }
     }
 
@@ -399,10 +400,10 @@ class UpdateOfficialAssetRouteTest {
             kotlinx.coroutines.CancellationException("cancelled"))) {
             val requests = mutableListOf<String>()
             val thrown = try {
-                OfficialAssetRoute.open(canonical + apkName, apkApi, payload = true, request = { url ->
-                    requests += url
+                UpdateRoutes.transfer<Unit>(release().apk, bytes = true) { route ->
+                    requests += route.url
                     throw failure
-                })
+                }
                 null
             } catch (caught: Exception) { caught }
             assertSame(failure, thrown)
@@ -414,18 +415,21 @@ class UpdateOfficialAssetRouteTest {
         for (kind in listOf("Office", "CAD")) {
             val component = canonical + "Floe-$kind-Preview-$version-full-arm64-v8a.component"
             val requests = mutableListOf<String>()
-            val received = OfficialAssetRoute.open(component, apkApi, payload = true, request = { url ->
-                requests += url
-                if (url == component) throw IOException("connection-reset")
-                response(bytes)
-            }).stream.use { it.readBytes() }
-            assertArrayEquals(bytes, received)
+            val part = Files.createTempFile("component-", ".part").toFile()
+            try {
+                val asset = ReleaseAsset(component.substringAfterLast('/'), bytes.size.toLong(), component, apkApi)
+                UpdateRoutes.component(asset, UpdateDownloadSource.GITHUB, sha(bytes), part, open = { route ->
+                    requests += route.url
+                    if (route.url == component) response(bytes.copyOf(93)) else response(bytes)
+                }) {}
+                assertArrayEquals(bytes, part.readBytes())
+            } finally { part.delete() }
             assertEquals(listOf(component, apkApi), requests)
             assertEquals("https://ghfast.top/$component", UpdateDownloadSource.GHFAST.assetUrl(component))
         }
     }
 
-    @Test fun selectedMirrorNeverAliasesOrSwitchesBackToGitHub() = runBlocking {
+    @Test fun selectedMirrorFallsBackToGitHubWithoutChangingPreference() = runBlocking {
         val dir = Files.createTempDirectory("floe-alias-mirror-").toFile()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val store = Store().apply { downloadSource = UpdateDownloadSource.GHFAST }
@@ -436,6 +440,7 @@ class UpdateOfficialAssetRouteTest {
                 return when (url) {
                     canonical + "SHA256SUMS" -> sums()
                     "https://ghfast.top/" + canonical + apkName -> throw DownloadStatusException(504)
+                    canonical + apkName -> response(bytes)
                     else -> error("unexpected URL $url")
                 }
             }
@@ -443,8 +448,9 @@ class UpdateOfficialAssetRouteTest {
         val subject = UpdateDownloader(scope, transport, store, dir, { null })
         try {
             subject.startFull(release())
-            await("mirror failure surfaced") { subject.state.value is AppDownloadState.Failed }
-            assertEquals(DownloadFailure.NETWORK, (subject.state.value as AppDownloadState.Failed).kind)
+            await("fallback ready") { subject.state.value is AppDownloadState.Ready }
+            assertArrayEquals(bytes, subject.readyFile()!!.readBytes())
+            assertEquals(UpdateDownloadSource.GITHUB, subject.sourceState.value.active)
             assertTrue(requests.none { it.startsWith("https://api.github.com/") })
             assertEquals(UpdateDownloadSource.GHFAST, store.downloadSource)
             assertEquals(UpdateDownloadSource.GHFAST, subject.sourceState.value.selected)
@@ -516,5 +522,113 @@ class UpdateOfficialAssetRouteTest {
             assertTrue(requests.contains(apkApi))
             assertTrue(subject.sourceState.value.officialAliasUsed)
         } finally { scope.coroutineContext[Job]!!.cancelAndJoin(); dir.deleteRecursively() }
+    }
+
+    @Test fun transientFailuresAndFalseSuccessUseNextRouteOnce() = runBlocking {
+        val failures = listOf(403, 404, 408, 429, 500, 502, 503, 504).map { DownloadStatusException(it) } +
+            listOf(java.net.UnknownHostException(), java.net.SocketTimeoutException(), javax.net.ssl.SSLException("tls"))
+        for (failure in failures) {
+            val attempts = mutableListOf<String>()
+            val result = UpdateRoutes.transfer(release().apk, bytes = true) { route ->
+                attempts += route.url
+                when (attempts.size) {
+                    1 -> throw failure
+                    2 -> UpdateRoutes.checked(response("<html>".toByteArray(), contentType = "text/html"), true)
+                    else -> response(bytes)
+                }
+            }
+            assertArrayEquals(bytes, result.stream.use { it.readBytes() })
+            assertEquals(listOf(canonical + apkName, apkApi, "https://gh-proxy.com/" + canonical + apkName), attempts)
+        }
+    }
+
+    @Test fun interruptedFullDiscardsPrefixBeforeMirrorAndValidatesOnlyOnce() = runBlocking {
+        val dir = Files.createTempDirectory("floe-route-fence-").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val requests = Collections.synchronizedList(mutableListOf<Pair<String, Long?>>())
+        val checks = AtomicInteger()
+        val transport = object : DownloadTransport {
+            override fun open(url: String, rangeFrom: Long?, ifRangeEtag: String?): DownloadResponse {
+                requests += url to rangeFrom
+                return when (url) {
+                    canonical + "SHA256SUMS" -> sums()
+                    canonical + apkName -> response(bytes, stream = object : ByteArrayInputStream(ByteArray(4000) { 42 }) {
+                        override fun read(b: ByteArray, off: Int, len: Int): Int {
+                            if (available() == 0) throw IOException("lost network")
+                            return super.read(b, off, len)
+                        }
+                    })
+                    apkApi -> throw DownloadStatusException(403)
+                    "https://gh-proxy.com/" + canonical + apkName -> response(bytes)
+                    else -> error("unexpected source")
+                }
+            }
+        }
+        val subject = UpdateDownloader(scope, transport, Store(), dir, { checks.incrementAndGet(); null })
+        try {
+            subject.startFull(release())
+            await("fresh complete mirror") { subject.state.value is AppDownloadState.Ready }
+            assertEquals(4, requests.size)
+            assertTrue(requests.all { it.second == null })
+            assertTrue(subject.sourceState.value.restarted)
+            assertEquals(1, checks.get())
+            assertArrayEquals(bytes, subject.readyFile()!!.readBytes())
+        } finally { scope.coroutineContext[Job]!!.cancelAndJoin(); dir.deleteRecursively() }
+    }
+
+    @Test fun allRoutesFailOnceThenExplicitResumeSucceeds() = runBlocking {
+        val dir = Files.createTempDirectory("floe-route-retry-").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val attempts = Collections.synchronizedList(mutableListOf<String>())
+        val online = AtomicBoolean(false)
+        val transport = object : DownloadTransport {
+            override fun open(url: String, rangeFrom: Long?, ifRangeEtag: String?): DownloadResponse {
+                if (url.endsWith("SHA256SUMS")) return sums()
+                attempts += url
+                if (!online.get()) throw DownloadStatusException(429)
+                return response(bytes)
+            }
+        }
+        val subject = UpdateDownloader(scope, transport, Store(), dir, { null })
+        try {
+            subject.startFull(release())
+            await("bounded attempts") { subject.state.value is AppDownloadState.Failed }
+            assertEquals(4, attempts.size)
+            assertEquals(4, attempts.distinct().size)
+            assertNull(subject.readyFile())
+            online.set(true)
+            subject.resume()
+            await("explicit retry") { subject.state.value is AppDownloadState.Ready }
+            assertEquals(5, attempts.size)
+            assertArrayEquals(bytes, subject.readyFile()!!.readBytes())
+        } finally { scope.coroutineContext[Job]!!.cancelAndJoin(); dir.deleteRecursively() }
+    }
+
+    @Test fun untrustedSidecarsCannotChooseBytesOrOverrideAuthoritativeDigest() = runBlocking {
+        val trusted = release().apk.copy(sha256 = sha(bytes))
+        val attempts = mutableListOf<String>()
+        val hashes = UpdateRoutes.checksums(release().checksums, trusted) {
+            attempts += it.url
+            response("${"0".repeat(64)}  $apkName\n".toByteArray())
+        }
+        assertEquals(listOf(canonical + "SHA256SUMS", sumsApi), attempts)
+        assertEquals(mapOf(apkName to sha(bytes)), hashes)
+        assertTrue(runCatching {
+            UpdateRoutes.checksums(release().checksums, release().apk) {
+                response(("${sha(bytes)}  $apkName\n".repeat(2)).toByteArray())
+            }
+        }.exceptionOrNull() is IOException)
+        val denied = runCatching {
+            UpdateRoutes.checksums(release().checksums, trusted) { throw DownloadStatusException(407) }
+        }.exceptionOrNull()
+        assertTrue(denied is DownloadStatusException && denied.requiresAuthentication)
+    }
+
+    @Test fun onlyKnownDownloadDestinationsAreAccepted() {
+        assertTrue(permittedAssetDestination("github.com", java.net.URI("https://release-assets.githubusercontent.com/file")))
+        for (url in listOf("http://github.com/file", "https://github.com.example.org/file",
+                "https://ghfast.top/file", "https://user@github.com/file", "https://github.com:9999/file")) {
+            assertFalse(permittedAssetDestination("github.com", java.net.URI(url)))
+        }
     }
 }

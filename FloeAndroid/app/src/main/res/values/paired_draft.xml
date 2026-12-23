@@ -11,6 +11,8 @@
     <string name="paired_draft_sync_off_hint">Turn on Device Sync in Settings to connect to a paired Mac.</string>
     <string name="paired_draft_no_macs_title">No Paired Mac</string>
     <string name="paired_draft_no_macs_hint">Pair this device with a Mac in Settings → Device Sync first.</string>
+    <string name="paired_draft_probe_title">No reply from this Mac</string>
+    <string name="paired_draft_probe_hint">Check the connection and Device Sync on both devices. If other sync features work, update Floe on the Mac and try again. Local drafts are still available.</string>
     <string name="paired_draft_update_title">Update Floe on This Mac</string>
     <string name="paired_draft_update_hint">This Mac doesn’t support quote drafts yet. Update Floe on the Mac; local drafts still work.</string>
     <string name="paired_draft_auth_title">Quote Drafts Are Off</string>

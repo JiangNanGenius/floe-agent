@@ -52,6 +52,9 @@ internal fun UpdateSourceSelector(controller: AppUpdateController, ui: AppUpdate
         when {
             state.switching -> FloeText(stringResource(R.string.app_update_source_switching),
                 style = Floe.typography.metadata, color = Floe.colors.secondaryLabel)
+            ui.download is AppDownloadState.InProgress && state.active != null && state.active != state.selected ->
+                FloeText(stringResource(R.string.app_update_source_auto, sourceName(state.active)),
+                    style = Floe.typography.metadata, color = Floe.colors.secondaryLabel)
             state.restarted -> FloeText(stringResource(R.string.app_update_source_restarted),
                 style = Floe.typography.metadata, color = Floe.colors.secondaryLabel)
             state.officialAliasUsed -> FloeText(stringResource(R.string.app_update_official_route_note),

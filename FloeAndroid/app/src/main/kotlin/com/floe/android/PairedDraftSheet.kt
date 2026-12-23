@@ -276,23 +276,31 @@ private fun PairedDraftPeerWorkspace(
     Box(Modifier.fillMaxSize()) {
         when (uiState.availability) {
             PairedDraftAvailability.LOADING -> PairedDraftLoading(stringResource(R.string.paired_draft_connecting, peer.name))
-            PairedDraftAvailability.REQUIRES_PEER_UPDATE -> FloeUnavailableView(
-                icon = FloeIcons.InfoCircle,
-                title = stringResource(R.string.paired_draft_update_title),
-                description = stringResource(R.string.paired_draft_update_hint),
-            )
-            PairedDraftAvailability.REQUIRES_HOST_AUTHORIZATION -> FloeUnavailableView(
-                icon = FloeIcons.ShieldAlert,
-                title = stringResource(R.string.paired_draft_auth_title),
-                description = stringResource(R.string.paired_draft_auth_hint),
-                action = {
-                    FloePrimaryAction(
-                        label = stringResource(R.string.paired_draft_refresh),
-                        onClick = { scope.launch { controller.refresh() } },
-                        enabled = peerPaired && !uiState.busy,
-                    )
-                },
-            )
+            PairedDraftAvailability.SUPPORT_UNCONFIRMED,
+            PairedDraftAvailability.REQUIRES_PEER_UPDATE,
+            PairedDraftAvailability.REQUIRES_HOST_AUTHORIZATION -> {
+                val (title, hint) = when (uiState.availability) {
+                    PairedDraftAvailability.SUPPORT_UNCONFIRMED ->
+                        R.string.paired_draft_probe_title to R.string.paired_draft_probe_hint
+                    PairedDraftAvailability.REQUIRES_PEER_UPDATE ->
+                        R.string.paired_draft_update_title to R.string.paired_draft_update_hint
+                    else -> R.string.paired_draft_auth_title to R.string.paired_draft_auth_hint
+                }
+                FloeUnavailableView(
+                    icon = if (uiState.availability == PairedDraftAvailability.REQUIRES_HOST_AUTHORIZATION) {
+                        FloeIcons.ShieldAlert
+                    } else FloeIcons.InfoCircle,
+                    title = stringResource(title),
+                    description = stringResource(hint),
+                    action = {
+                        FloePrimaryAction(
+                            label = stringResource(R.string.paired_draft_refresh),
+                            onClick = { scope.launch { controller.refresh() } },
+                            enabled = peerPaired && !uiState.busy,
+                        )
+                    },
+                )
+            }
             PairedDraftAvailability.PREVIOUS_COMPUTER_ACTIVE -> FloeUnavailableView(
                 icon = FloeIcons.WarningTriangle,
                 title = stringResource(R.string.paired_draft_previous_mac_title),
@@ -336,6 +344,15 @@ private fun PairedDraftPeerWorkspace(
         }
     }
 
+    if (!peerPaired || uiState.availability != PairedDraftAvailability.READY) {
+        LaunchedEffect(controller, uiState.availability) {
+            pickingFile = false
+            confirmSendPath = null
+            confirmAuto = false
+            confirmRevoke = null
+        }
+        return
+    }
     confirmSendPath?.let { path ->
         CupertinoAlertDialog(
             onDismissRequest = { if (!uiState.busy) confirmSendPath = null },

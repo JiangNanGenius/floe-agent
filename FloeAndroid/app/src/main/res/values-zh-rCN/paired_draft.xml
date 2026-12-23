@@ -11,6 +11,8 @@
     <string name="paired_draft_sync_off_hint">请在“设置 → 设备同步”中开启同步后连接已配对的 Mac。</string>
     <string name="paired_draft_no_macs_title">暂无已配对电脑</string>
     <string name="paired_draft_no_macs_hint">请先在“设置 → 设备同步”中将此设备与 Mac 配对。</string>
+    <string name="paired_draft_probe_title">未收到 Mac 的回复</string>
+    <string name="paired_draft_probe_hint">请检查两台设备的网络和设备同步。如果其他同步功能正常，请更新 Mac 上的 Floe 后重试。你仍可在本机生成草稿。</string>
     <string name="paired_draft_update_title">请更新此 Mac 上的 Floe</string>
     <string name="paired_draft_update_hint">此 Mac 暂不支持报价草稿。请更新 Mac 上的 Floe；本机草稿仍可正常使用。</string>
     <string name="paired_draft_auth_title">未开启报价草稿授权</string>

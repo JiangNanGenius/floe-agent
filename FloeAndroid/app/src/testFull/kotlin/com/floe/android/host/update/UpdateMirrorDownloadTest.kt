@@ -50,7 +50,7 @@ class UpdateMirrorDownloadTest {
         throw AssertionError("timeout: $description")
     }
 
-    @Test fun switchingClosesBlockedReadJoinsWriterAndResumesExactPrefix() = runBlocking {
+    @Test fun switchingClosesBlockedReadJoinsWriterAndDiscardsForeignPrefix() = runBlocking {
         val dir = Files.createTempDirectory("floe-mirror-switch-").toFile()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val store = Store()
@@ -82,10 +82,10 @@ class UpdateMirrorDownloadTest {
                     })
                 }
                 assertTrue(url.startsWith("https://ghfast.top/"))
-                assertEquals(prefix.toLong(), rangeFrom)
-                assertEquals("stable", ifRangeEtag)
+                assertNull(rangeFrom)
+                assertNull(ifRangeEtag)
                 assertEquals(0L, closed.count)
-                return response(bytes.copyOfRange(prefix, bytes.size), 206, rangeFrom, bytes.size.toLong())
+                return response(bytes)
             }
         }
         val subject = UpdateDownloader(scope, transport, store, dir, { null })
@@ -96,8 +96,8 @@ class UpdateMirrorDownloadTest {
             await("verified mirror result") { subject.state.value is AppDownloadState.Ready && !subject.sourceState.value.switching }
             assertArrayEquals(bytes, subject.readyFile()!!.readBytes())
             assertEquals(UpdateDownloadSource.GHFAST, store.downloadSource)
-            assertFalse(subject.sourceState.value.restarted)
-            assertEquals(3, requests.size) // Canonical checksums, direct prefix, mirrored suffix.
+            assertTrue(subject.sourceState.value.restarted)
+            assertEquals(3, requests.size) // Canonical checksums, direct prefix, complete mirror body.
             assertTrue(DownloadMeta.fromJson(store.pendingDownloadJson)!!.completed)
         } finally { closed.countDown(); scope.coroutineContext[Job]!!.cancelAndJoin(); dir.deleteRecursively() }
     }
@@ -145,7 +145,8 @@ class UpdateMirrorDownloadTest {
         val dir = Files.createTempDirectory("floe-mirror-restart-").toFile()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val meta = DownloadMeta("android/v0.1.0-alpha.54", "0.1.0-alpha.54", name,
-            base + name, base + "SHA256SUMS", sha(bytes), bytes.size.toLong(), 100, "stable", false)
+            base + name, base + "SHA256SUMS", sha(bytes), bytes.size.toLong(), 100, "stable", false,
+            partialOrigin = UpdateDownloadSource.GH_PROXY.id)
         val store = Store().apply { pendingDownloadJson = meta.toJson() }
         dir.resolve("android_v0.1.0-alpha.54.part").writeBytes(bytes.copyOf(100))
         val requested = mutableListOf<Long?>()
@@ -179,7 +180,7 @@ class UpdateMirrorDownloadTest {
         val transport = object : DownloadTransport {
             override fun open(url: String, rangeFrom: Long?, ifRangeEtag: String?) =
                 if (url == base + "SHA256SUMS") sums() else {
-                    assertEquals("https://ghfast.top/" + base + name, url)
+                    assertTrue(url.endsWith(base + name))
                     response(bytes.copyOf().also { it[0] = (it[0] + 1).toByte() })
                 }
         }

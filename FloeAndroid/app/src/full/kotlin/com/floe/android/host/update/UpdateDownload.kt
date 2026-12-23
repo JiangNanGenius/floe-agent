@@ -85,6 +85,7 @@ internal enum class DeltaFallbackReason {
 
 internal enum class DownloadFailure {
     NETWORK,
+    AUTHENTICATION,
     DISK,
     SIZE_BUDGET,
     NO_CHECKSUM,
@@ -120,6 +121,9 @@ internal data class DownloadMeta(
      */
     val apkApiUrl: String? = null,
     val checksumsApiUrl: String? = null,
+    val feedSha256: String? = null,
+    val sumsSha256: String? = null,
+    val partialOrigin: String? = null,
 ) {
     fun forFullDownload(): DownloadMeta = if (mode == DownloadMode.FULL) this else copy(
         mode = DownloadMode.FULL, receivedBytes = 0L, etag = null,
@@ -141,6 +145,9 @@ internal data class DownloadMeta(
         put("knownIssues", knownIssues.take(ReleaseKnownIssues.MAX_CHARS))
         put("intermediate", intermediate)
         put("mode", mode.name)
+        partialOrigin?.let { put("partialOrigin", it) }
+        sumsSha256?.let { put("sumsSha256", it) }
+        feedSha256?.let { put("feedSha256", it) }
         apkApiUrl?.let { put("apkApiUrl", it) }
         checksumsApiUrl?.let { put("checksumsApiUrl", it) }
         if (mode == DownloadMode.DELTA) {
@@ -209,6 +216,9 @@ internal data class DownloadMeta(
                 deltaPatchBytes = patchBytes,
                 knownIssues = string("knownIssues").orEmpty().take(ReleaseKnownIssues.MAX_CHARS),
                 intermediate = (obj["intermediate"] as? JsonPrimitive)?.booleanOrNull ?: false,
+                partialOrigin = string("partialOrigin"),
+                feedSha256 = string("feedSha256")?.takeIf { it.matches(Regex("[0-9a-f]{64}")) },
+                sumsSha256 = string("sumsSha256")?.takeIf { it.matches(Regex("[0-9a-f]{64}")) },
                 apkApiUrl = apkApiUrl,
                 checksumsApiUrl = checksumsApiUrl,
             )
@@ -268,13 +278,8 @@ internal object DownloadPlanning {
  * writer. Cancellation is checked after every blocking read and before every
  * publish/persist/rename.
  *
- * Official alias (2026-11-08): every fetch goes to the canonical route first.
- * Only after that route fails with an actionable gateway/transport error is
- * the SAME asset retried once through its validated official GitHub REST
- * address (`Accept: application/octet-stream`, no account Authorization).
- * The alias never changes the selected mirror, never retries in a loop and
- * never relaxes the release-integrity chain (release-bound SHA256SUMS →
- * exact size/hash → package identity) that admits staged bytes.
+ * Each payload tries the selected route first. A new source starts from byte zero.
+ * Only authoritative release metadata may select a version or supply an expected digest.
  */
 internal class UpdateDownloader(
     private val scope: CoroutineScope,
@@ -446,8 +451,13 @@ internal class UpdateDownloader(
                 val reusable = persisted != null &&
                     persisted.fileName == fileName &&
                     persisted.apkUrl == release.apk.downloadUrl &&
+                    persisted.totalBytes == release.apk.sizeBytes &&
+                    persisted.feedSha256 == release.apk.sha256 &&
+                    persisted.sumsSha256 == release.checksums.sha256 &&
+                    persisted.apkApiUrl == release.apk.apiUrl &&
+                    persisted.checksumsUrl == release.checksums.downloadUrl &&
                     !persisted.completed
-                val meta = if (reusable && persisted != null) {
+                val meta = if (reusable) {
                     persisted
                 } else {
                     DownloadMeta(
@@ -462,6 +472,8 @@ internal class UpdateDownloader(
                         etag = null,
                         completed = false,
                         knownIssues = release.knownIssues, intermediate = release.intermediate,
+                        feedSha256 = release.apk.sha256,
+                        sumsSha256 = release.checksums.sha256,
                         apkApiUrl = release.apk.apiUrl,
                         checksumsApiUrl = release.checksums.apiUrl,
                     )
@@ -562,7 +574,7 @@ internal class UpdateDownloader(
         prepareStaging(initial)
         val generation = generations.incrementAndGet()
         val owner = Writer(generation, AtomicBoolean(false), store.downloadSource)
-        mutableSource.value = mutableSource.value.copy(restarted = false, officialAliasUsed = false)
+        mutableSource.value = mutableSource.value.copy(restarted = false, officialAliasUsed = false, active = null)
         val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             runWriter(owner, initial, release)
         }
@@ -601,7 +613,10 @@ internal class UpdateDownloader(
             if (owner.cancelled.get()) {
                 publishPaused(owner)
             } else {
-                publish(owner, AppDownloadState.Failed(versionName, DownloadFailure.NETWORK, true))
+                val kind = if (failure is DownloadStatusException && failure.requiresAuthentication) {
+                    DownloadFailure.AUTHENTICATION
+                } else DownloadFailure.NETWORK
+                publish(owner, AppDownloadState.Failed(versionName, kind, true))
             }
         } finally {
             runCatching { owner.activeCall.getAndSet(null)?.cancel() }
@@ -628,42 +643,21 @@ internal class UpdateDownloader(
         return call.execute().also { checkCancelled(owner) }
     }
 
-    /**
-     * Ordered routes for one logical request: the canonical URL (mapped
-     * through the SELECTED mirror for payload bytes) first, then at most one
-     * validated official GitHub REST alias for the SAME asset. The alias is
-     * offered only when the selected source is GitHub for payload routes —
-     * a chosen mirror already is the user's alternate route and is never
-     * switched back to GitHub — while release metadata stays on GitHub
-     * regardless of the payload mirror.
-     *
-     * A route that fails with an actionable gateway/transport error (5xx,
-     * connection/IO failure, or a JSON body where package bytes were
-     * expected) is retried on the alias exactly once; a definitive 4xx and
-     * cancellation never alias. Cancellation aborts the iteration instantly.
-     */
-    private suspend fun openRouted(
+    private fun openRoute(
         owner: Writer,
-        canonicalUrl: String,
-        aliasUrl: String?,
-        payload: Boolean,
-        rangeFrom: Long? = null,
+        route: UpdateRoutes.Route,
+        binary: Boolean,
+        offset: Long? = null,
         etag: String? = null,
     ): DownloadResponse {
-        val primary = if (payload) owner.source.assetUrl(canonicalUrl) else canonicalUrl
-        val alias = aliasUrl.takeUnless { payload && owner.source != UpdateDownloadSource.GITHUB }
-        return OfficialAssetRoute.open(primary, alias, payload, request = { url ->
-            checkCancelled(owner)
-            open(owner, url, rangeFrom, etag)
-        }, onAlias = { publishAliasUsed(owner) })
-    }
-
-    private fun publishAliasUsed(owner: Writer) {
+        checkCancelled(owner)
         synchronized(writerLock) {
-            if (writer === owner) {
-                mutableSource.value = mutableSource.value.copy(officialAliasUsed = true)
-            }
+            if (writer === owner) mutableSource.value = mutableSource.value.copy(
+                active = route.source.takeIf { binary },
+                officialAliasUsed = mutableSource.value.officialAliasUsed || route.alias,
+            )
         }
+        return UpdateRoutes.checked(open(owner, route.url, offset, etag), binary, partial = offset != null)
     }
 
     private fun publish(owner: Writer, state: AppDownloadState) {
@@ -690,7 +684,10 @@ internal class UpdateDownloader(
         // that already carries its expected APK hash only re-fetches when the
         // delta manifest must also be admitted.
         val needsChecksums = (release != null && release.delta != null) || working.expectedSha256.isEmpty()
-        val checksums = if (needsChecksums) fetchChecksums(owner, working) else emptyMap()
+        val checksums = if (needsChecksums) fetchChecksums(owner, working, release?.checksums) else emptyMap()
+        if (working.expectedSha256.isNotEmpty() && checksums.isNotEmpty() &&
+            working.expectedSha256 != checksums[working.fileName]
+        ) throw StageFailure(working.versionName, DownloadFailure.CHECKSUM_MISMATCH, resumable = false)
         val expected = working.expectedSha256.ifEmpty {
             checksums[working.fileName]
                 ?: throw StageFailure(working.versionName, DownloadFailure.NO_CHECKSUM, resumable = false)
@@ -706,19 +703,55 @@ internal class UpdateDownloader(
         downloadFull(owner, working)
     }
 
-    /** The original, unchanged full-APK download path. */
     private suspend fun downloadFull(owner: Writer, initial: DownloadMeta) {
-        var working = initial
-        val part = partFile(working)
+        val asset = ReleaseAsset(initial.fileName, initial.totalBytes, initial.apkUrl, initial.apkApiUrl)
+        var rejected = false
+        try {
+            var attempt = initial
+            UpdateRoutes.transfer(asset, owner.source, bytes = true, resumeApi = initial.partialOrigin == "api") { route ->
+                val current = attempt
+                attempt = initial.copy(partialOrigin = null, etag = null, receivedBytes = 0)
+                checkCancelled(owner)
+                try {
+                    downloadFullFrom(owner, current, route)
+                } catch (failure: StageFailure) {
+                    if (failure.kind !in setOf(DownloadFailure.NETWORK, DownloadFailure.CHECKSUM_MISMATCH)) throw failure
+                    rejected = rejected || failure.kind == DownloadFailure.CHECKSUM_MISMATCH
+                    throw IOException("invalid-package-response", failure)
+                }
+            }
+        } catch (failure: IOException) {
+            checkCancelled(owner)
+            if (!rejected || failure is DownloadStatusException && failure.requiresAuthentication) throw failure
+            partFile(initial).delete()
+            synchronized(writerLock) { if (writer === owner) store.pendingDownloadJson = null }
+            throw StageFailure(initial.versionName, DownloadFailure.CHECKSUM_MISMATCH, resumable = false)
+        }
+    }
+
+    private suspend fun downloadFullFrom(owner: Writer, initial: DownloadMeta, route: UpdateRoutes.Route) {
+        val part = partFile(initial)
+        val origin = if (route.alias) "api" else route.source.id
         var existing = if (part.isFile) part.length() else 0L
+        if (existing > 0 && initial.partialOrigin != origin) {
+            if (!part.delete()) throw StageFailure(initial.versionName, DownloadFailure.DISK, true)
+            existing = 0L
+            synchronized(writerLock) {
+                if (writer === owner) mutableSource.value = mutableSource.value.copy(restarted = true)
+            }
+        }
+        var working = initial.copy(
+            partialOrigin = origin, receivedBytes = existing, etag = initial.etag.takeIf { existing > 0L },
+        )
+        persist(owner, working)
         if (working.totalBytes > 0L && existing > working.totalBytes) {
             part.delete()
             existing = 0L
         }
 
-        var response = openRouted(
-            owner, working.apkUrl, working.apkApiUrl, payload = true,
-            rangeFrom = existing.takeIf { it > 0L }, etag = working.etag,
+        var response = openRoute(
+            owner, route, binary = true,
+            offset = existing.takeIf { it > 0L }, etag = working.etag,
         )
         checkCancelled(owner)
         var plan = DownloadPlanning.plan(
@@ -739,7 +772,7 @@ internal class UpdateDownloader(
             synchronized(writerLock) {
                 if (writer === owner) mutableSource.value = mutableSource.value.copy(restarted = true)
             }
-            response = openRouted(owner, working.apkUrl, working.apkApiUrl, payload = true)
+            response = openRoute(owner, route, binary = true)
             checkCancelled(owner)
             plan = ResumePlan.Restart
         }
@@ -752,6 +785,10 @@ internal class UpdateDownloader(
             response.code == 206 -> response.contentRangeTotal ?: -1L
             response.contentLength > 0L -> response.contentLength
             else -> -1L
+        }
+        if (total > 0 && response.contentLength >= 0 && response.contentLength != total - startOffset) {
+            response.stream.close()
+            throw IOException("wrong-package-length")
         }
         working = working.copy(
             receivedBytes = startOffset,
@@ -776,6 +813,7 @@ internal class UpdateDownloader(
                     checkCancelled(owner)
                     if (count < 0) break
                     received += count
+                    if (total > 0 && received > total) throw IOException("overlong-package")
                     if (received > AndroidReleaseFeed.MAX_APK_BYTES) {
                         throw StageFailure(versionName, DownloadFailure.SIZE_BUDGET, resumable = false)
                     }
@@ -829,8 +867,8 @@ internal class UpdateDownloader(
      * SHA256SUMS and the installed base APK's exact bytes/version/package/
      * signer set match it. Every failure that happens AFTER that decision
      * deletes all generated bytes and publishes [AppDownloadState.DeltaFallback]
-     * so the user can choose the full APK; nothing is silently retried and no
-     * partial reconstruction is ever kept.
+     * after exhausting the bounded routes. The user can choose a full APK.
+     * A partial reconstruction is never kept.
      */
     private suspend fun tryDelta(
         owner: Writer,
@@ -841,26 +879,21 @@ internal class UpdateDownloader(
         val provider = deltaBaseProvider ?: return DeltaOutcome.PROCEED_TO_FULL
         val manifestAsset = release.delta ?: return DeltaOutcome.PROCEED_TO_FULL
         val installed = provider.read() ?: return DeltaOutcome.PROCEED_TO_FULL
+        val manifestChecksum = checksums[manifestAsset.name] ?: return DeltaOutcome.PROCEED_TO_FULL
         val manifestText = try {
-            val response = openRouted(owner, manifestAsset.downloadUrl, manifestAsset.apiUrl, payload = false)
+            UpdateRoutes.transfer(manifestAsset) { route ->
+                val bytes = openRoute(owner, route, binary = false).stream.use {
+                    readBoundedBytes(owner, it, UpdateDeltaFormat.MAX_MANIFEST_BYTES)
+                }
+                if (sha256Bytes(bytes) != manifestChecksum) throw IOException("manifest-mismatch")
+                bytes.toString(Charsets.UTF_8)
+            }
+        } catch (failure: IOException) {
             checkCancelled(owner)
-            response.stream.use {
-                readBoundedBytes(owner, it, UpdateDeltaFormat.MAX_MANIFEST_BYTES)
-            }.toString(Charsets.UTF_8)
-        } catch (cancellation: CancellationException) {
-            throw cancellation
-        } catch (failure: StageFailure) {
-            throw failure
-        } catch (failure: Exception) {
+            if (failure is DownloadStatusException && failure.requiresAuthentication) throw failure
             return DeltaOutcome.PROCEED_TO_FULL
         }
         checkCancelled(owner)
-        val manifestChecksum = checksums[manifestAsset.name] ?: return DeltaOutcome.PROCEED_TO_FULL
-        if (!sha256Bytes(manifestText.toByteArray(Charsets.UTF_8)).equals(manifestChecksum, ignoreCase = true)) {
-            // The manifest is not the bytes the release checksum binds: ignore
-            // the delta entirely rather than reasoning about an unbound file.
-            return DeltaOutcome.PROCEED_TO_FULL
-        }
         val baseFile = installed.apkFile ?: return DeltaOutcome.PROCEED_TO_FULL
         val baseSha = try {
             sha256(owner, baseFile)
@@ -904,31 +937,36 @@ internal class UpdateDownloader(
         val patch = deltaPatchFile(working)
         patch.delete()
         val versionName = working.versionName
+        var corrupt = false
         try {
-            downloadPatch(owner, versionName, decision.patchAsset, manifest.patch.sizeBytes, patch)
+            UpdateRoutes.transfer(decision.patchAsset, owner.source, bytes = true) { route ->
+                checkCancelled(owner)
+                patch.delete()
+                try {
+                    downloadPatch(owner, versionName, route, manifest.patch.sizeBytes, patch)
+                    if (sha256(owner, patch) != manifest.patch.sha256) {
+                        throw DeltaAttempt(DeltaFallbackReason.PATCH_CORRUPT)
+                    }
+                } catch (failure: DeltaAttempt) {
+                    corrupt = true
+                    throw IOException("invalid-patch", failure)
+                }
+            }
         } catch (cancellation: CancellationException) {
             patch.delete()
             throw cancellation
-        } catch (failure: DeltaAttempt) {
+        } catch (failure: IOException) {
             patch.delete()
-            publish(owner, AppDownloadState.DeltaFallback(versionName, failure.reason, manifest.target.sizeBytes))
-            return DeltaOutcome.FINISHED
-        }
-        checkCancelled(owner)
-
-        val patchSha = sha256(owner, patch)
-        if (!patchSha.equals(manifest.patch.sha256, ignoreCase = true) ||
-            patch.length() != manifest.patch.sizeBytes
-        ) {
-            patch.delete()
+            checkCancelled(owner)
+            if (failure is DownloadStatusException && failure.requiresAuthentication) throw failure
             publish(owner, AppDownloadState.DeltaFallback(
-                versionName = versionName,
-                reason = DeltaFallbackReason.PATCH_CORRUPT,
-                fullBytes = manifest.target.sizeBytes,
+                versionName,
+                if (corrupt) DeltaFallbackReason.PATCH_CORRUPT else DeltaFallbackReason.PATCH_UNAVAILABLE,
+                manifest.target.sizeBytes,
             ))
             return DeltaOutcome.FINISHED
         }
-
+        checkCancelled(owner)
         publish(owner, AppDownloadState.Applying(versionName))
         val partial = deltaTargetFile(working)
         val result = deltaApplier.apply(
@@ -1014,17 +1052,11 @@ internal class UpdateDownloader(
     private suspend fun downloadPatch(
         owner: Writer,
         versionName: String,
-        asset: ReleaseAsset,
+        route: UpdateRoutes.Route,
         expectedBytes: Long,
         output: File,
     ) {
-        val response = try {
-            openRouted(owner, asset.downloadUrl, asset.apiUrl, payload = true)
-        } catch (cancellation: CancellationException) {
-            throw cancellation
-        } catch (failure: Exception) {
-            throw DeltaAttempt(DeltaFallbackReason.PATCH_UNAVAILABLE)
-        }
+        val response = openRoute(owner, route, binary = true)
         checkCancelled(owner)
         var received = 0L
         var lastPublishedAt = 0L
@@ -1057,8 +1089,6 @@ internal class UpdateDownloader(
             throw cancellation
         } catch (failure: DeltaAttempt) {
             throw failure
-        } catch (failure: Exception) {
-            throw DeltaAttempt(DeltaFallbackReason.PATCH_UNAVAILABLE)
         }
         if (received != expectedBytes) {
             throw DeltaAttempt(DeltaFallbackReason.PATCH_CORRUPT)
@@ -1243,28 +1273,11 @@ internal class UpdateDownloader(
      * The release's own SHA256SUMS map. It binds the full APK and, when a
      * delta is published, the manifest and patch as well.
      */
-    private suspend fun fetchChecksums(owner: Writer, meta: DownloadMeta): Map<String, String> {
-        val response = try {
-            openRouted(owner, meta.checksumsUrl, meta.checksumsApiUrl, payload = false)
-        } catch (cancellation: CancellationException) {
-            throw cancellation
-        } catch (failure: Exception) {
-            throw StageFailure(meta.versionName, DownloadFailure.NETWORK, resumable = true)
-        }
-        checkCancelled(owner)
-        val text = try {
-            response.stream.use { readBounded(it, AndroidReleaseFeed.MAX_CHECKSUMS_BYTES) }
-        } catch (cancellation: CancellationException) {
-            throw cancellation
-        } catch (failure: Exception) {
-            throw StageFailure(meta.versionName, DownloadFailure.NETWORK, resumable = true)
-        }
-        checkCancelled(owner)
-        return Sha256Sums.parse(text)
-    }
-
-    private fun readBounded(input: InputStream, limit: Long): String {
-        return UpdateTextReader.read(input, limit) { throw IOException("checksums-oversized") }
+    private suspend fun fetchChecksums(owner: Writer, meta: DownloadMeta, sums: ReleaseAsset?): Map<String, String> {
+        return UpdateRoutes.checksums(
+            sums ?: ReleaseAsset(AndroidReleaseFeed.CHECKSUMS_NAME, 0L, meta.checksumsUrl, meta.checksumsApiUrl, meta.sumsSha256),
+            ReleaseAsset(meta.fileName, meta.totalBytes, meta.apkUrl, meta.apkApiUrl, meta.feedSha256),
+        ) { route -> openRoute(owner, route, binary = false) }
     }
 
     private fun sha256(file: File): String = sha256(null, file)

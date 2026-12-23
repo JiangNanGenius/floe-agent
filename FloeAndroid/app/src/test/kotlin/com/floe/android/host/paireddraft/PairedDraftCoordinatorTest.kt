@@ -13,6 +13,7 @@ import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -322,6 +323,51 @@ class PairedDraftCoordinatorTest {
         )
         assertEquals(savedId, task.id)
         assertEquals("Floe-quotation-${task.id}.md", name)
+    }
+
+    @Test
+    fun lostSupportReplyAllowsRetryAndRestoresPollingAfterGrant() = runBlocking {
+        val mac = FakeMacDraftHost(local).apply { online = false }
+        val gateway = FakeGateway(mac, macA)
+        val controller = PairedDraftController(
+            gateway, InMemoryStore(), PairedDraftRoute(project, local, macA), "Quote", this,
+            pollIntervalMillis = 20,
+        )
+        suspend fun awaitAvailability(value: PairedDraftAvailability) {
+            kotlinx.coroutines.withTimeout(2_000) {
+                while (controller.state.value.availability != value) kotlinx.coroutines.delay(5)
+            }
+        }
+        controller.setVisible(true)
+        controller.setForeground(true)
+        try {
+            // 1.11.40 closes the unknown request without an unsupportedVersion reply.
+            awaitAvailability(PairedDraftAvailability.SUPPORT_UNCONFIRMED)
+            assertEquals(1, gateway.calls)
+            mac.online = true
+            mac.legacyNoHandler = true
+            controller.refresh()
+            assertEquals(PairedDraftAvailability.REQUIRES_PEER_UPDATE, controller.state.value.availability)
+            mac.legacyNoHandler = false
+            mac.granted = false
+            controller.refresh()
+            assertEquals(PairedDraftAvailability.REQUIRES_HOST_AUTHORIZATION, controller.state.value.availability)
+            mac.granted = true
+            awaitAvailability(PairedDraftAvailability.READY)
+            mac.online = false
+            awaitAvailability(PairedDraftAvailability.FAILED)
+            mac.online = true
+            awaitAvailability(PairedDraftAvailability.READY)
+            mac.granted = false
+            awaitAvailability(PairedDraftAvailability.REQUIRES_HOST_AUTHORIZATION)
+            controller.sendNote("notes/job.md") { _, _, _ -> error("must not read after revocation") }
+            assertNull(controller.state.value.sources)
+            assertTrue(controller.state.value.tasks.isEmpty())
+            assertTrue(mac.receivedActions.all { it == "support" || it == "followup.query" })
+            assertEquals(0, mac.submitCount)
+        } finally {
+            controller.setVisible(false)
+        }
     }
 
     @Test

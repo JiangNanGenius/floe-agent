@@ -31,7 +31,7 @@ def project(release, version, directory):
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         if item["size"] != path.stat().st_size or item["digest"] != "sha256:" + digest:
             raise ValueError("asset mismatch")
-        assets[name] = {key: item[key] for key in ("name", "size", "url", "browser_download_url")}
+        assets[name] = {key: item[key] for key in ("name", "size", "url", "browser_download_url", "digest")}
     if not {"SHA256SUMS", f"Floe-Android-{version}-full-arm64-v8a.apk"} <= assets.keys():
         raise ValueError("missing required asset")
     listing["assets"] = [assets[key] for key in sorted(assets)]

@@ -16,6 +16,7 @@ import kotlinx.coroutines.sync.withLock
 internal enum class PairedDraftAvailability {
     LOADING,
     READY,
+    SUPPORT_UNCONFIRMED,
     REQUIRES_PEER_UPDATE,
     REQUIRES_HOST_AUTHORIZATION,
     PREVIOUS_COMPUTER_ACTIVE,
@@ -113,7 +114,7 @@ internal class PairedDraftController(
     private fun isReadyPairing(): Boolean =
         route.localId.isNotBlank() && gateway.isPaired(route.remotePeerId)
 
-    private fun updatePolling() {
+    private fun updatePolling(afterRefresh: Boolean = false) {
         val shouldPoll = visible && foreground && mutable.value.availability !in TERMINAL_AVAILABILITY
         if (!shouldPoll) {
             pollJob?.cancel()
@@ -123,6 +124,7 @@ internal class PairedDraftController(
         if (pollJob?.isActive == true) return
         val token = sessionToken
         pollJob = scope.launch {
+            if (afterRefresh) delay(pollIntervalMillis)
             while (isActive && token == sessionToken) {
                 refresh()
                 if (!isActive || token != sessionToken || mutable.value.availability in TERMINAL_AVAILABILITY) break
@@ -135,19 +137,22 @@ internal class PairedDraftController(
         val token = sessionToken
         if (!isReadyPairing()) {
             if (token == sessionToken) {
-                mutable.update { it.copy(availability = PairedDraftAvailability.UNPAIRED, tasks = emptyList()) }
-                updatePolling()
+                clearAccess(PairedDraftAvailability.UNPAIRED)
             }
             return
         }
+        var probing = false
         try {
             refreshMutex.withLock {
                 coordinator.open()
+                // Mac 1.11.40 closes the stream on an unknown operation. A lost
+                // support reply alone proves neither an old peer nor a network outage.
+                probing = true
                 val supported = coordinator.supportsProjectFollowUp()
+                probing = false
                 if (token != sessionToken) return
                 if (!supported) {
-                    mutable.update { it.copy(availability = PairedDraftAvailability.REQUIRES_PEER_UPDATE) }
-                    updatePolling()
+                    clearAccess(PairedDraftAvailability.REQUIRES_PEER_UPDATE)
                     return
                 }
                 val tasks = coordinator.refreshTasks()
@@ -163,26 +168,42 @@ internal class PairedDraftController(
                         outstanding = coordinator.localContinuations().filterNot { record -> record.taskId in known },
                     )
                 }
+                // A manual retry can leave a terminal state with no poller.
+                updatePolling(afterRefresh = true)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: PairedDraftFailure) {
             if (token != sessionToken) return
-            applyFailure(failure)
+            applyFailure(failure, probing)
         } catch (failure: Exception) {
-            if (token == sessionToken) applyFailure(PairedDraftFailure.Disconnected)
+            if (token == sessionToken) applyFailure(PairedDraftFailure.Disconnected, probing)
         }
     }
 
-    private fun applyFailure(failure: PairedDraftFailure) {
+    private fun clearAccess(availability: PairedDraftAvailability) {
+        sessionToken += 1
+        mutable.value = PairedDraftUiState(availability = availability)
+        pollJob?.cancel()
+        pollJob = null
+        updatePolling(afterRefresh = true)
+    }
+
+    private fun applyFailure(failure: PairedDraftFailure, probing: Boolean) {
         val availability = when (failure) {
             PairedDraftFailure.OldVersion -> PairedDraftAvailability.REQUIRES_PEER_UPDATE
             PairedDraftFailure.Denied -> PairedDraftAvailability.REQUIRES_HOST_AUTHORIZATION
             PairedDraftFailure.PreviousComputerActive -> PairedDraftAvailability.PREVIOUS_COMPUTER_ACTIVE
-            PairedDraftFailure.Disconnected ->
-                if (gateway.isPaired(route.remotePeerId)) PairedDraftAvailability.FAILED else PairedDraftAvailability.UNPAIRED
+            PairedDraftFailure.Disconnected -> when {
+                !isReadyPairing() -> PairedDraftAvailability.UNPAIRED
+                probing -> PairedDraftAvailability.SUPPORT_UNCONFIRMED
+                else -> PairedDraftAvailability.FAILED
+            }
             else -> PairedDraftAvailability.FAILED
         }
+        if (availability in TERMINAL_AVAILABILITY ||
+            availability == PairedDraftAvailability.REQUIRES_HOST_AUTHORIZATION
+        ) return clearAccess(availability)
         mutable.update {
             it.copy(
                 availability = availability,
@@ -333,11 +354,8 @@ internal class PairedDraftController(
     }
 
     private suspend fun runMutation(block: suspend (Long) -> Unit) {
-        if (mutable.value.busy) return
-        if (!isReadyPairing()) {
-            mutable.update { it.copy(availability = PairedDraftAvailability.UNPAIRED) }
-            return
-        }
+        if (!isReadyPairing()) return clearAccess(PairedDraftAvailability.UNPAIRED)
+        if (mutable.value.busy || mutable.value.availability in TERMINAL_AVAILABILITY) return
         val token = sessionToken
         mutable.update { it.copy(busy = true, notice = null) }
         try {
@@ -347,11 +365,11 @@ internal class PairedDraftController(
             throw cancelled
         } catch (failure: PairedDraftFailure) {
             if (token == sessionToken) {
-                if (failure == PairedDraftFailure.Disconnected || failure == PairedDraftFailure.Denied ||
-                    failure == PairedDraftFailure.OldVersion
-                ) {
-                    refresh()
+                if (failure == PairedDraftFailure.Denied || failure == PairedDraftFailure.OldVersion) {
+                    applyFailure(failure, probing = false)
+                    return
                 }
+                if (failure == PairedDraftFailure.Disconnected) refresh()
                 if (token == sessionToken) mutable.update { it.copy(notice = PairedDraftNotice.Failed(failure)) }
             }
         } catch (_: Exception) {
@@ -368,8 +386,8 @@ internal class PairedDraftController(
 
     private companion object {
         val TERMINAL_AVAILABILITY = setOf(
+            PairedDraftAvailability.SUPPORT_UNCONFIRMED,
             PairedDraftAvailability.REQUIRES_PEER_UPDATE,
-            PairedDraftAvailability.REQUIRES_HOST_AUTHORIZATION,
             PairedDraftAvailability.PREVIOUS_COMPUTER_ACTIVE,
             PairedDraftAvailability.UNPAIRED,
         )

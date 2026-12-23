@@ -332,6 +332,7 @@ internal object AppUpdateCopy {
         DownloadFailure.DISK,
         DownloadFailure.SIZE_BUDGET -> stringResource(R.string.app_update_disk_full)
         DownloadFailure.INVALID_ASSET -> stringResource(R.string.app_update_apk_invalid)
+        DownloadFailure.AUTHENTICATION -> stringResource(R.string.app_update_auth_required)
         DownloadFailure.NETWORK -> stringResource(R.string.app_update_download_failed)
     }
 }

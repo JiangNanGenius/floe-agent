@@ -43,7 +43,7 @@ class DeviceRemoteTaskControllerTest {
     private val runId = UUID.fromString("20000000-0000-0000-0000-0000000000b2")
     private val workspaceId = UUID.fromString("30000000-0000-0000-0000-0000000000c3")
 
-    private inner class FakeGateway : DeviceRemoteTaskGateway {
+    private inner class FakeGateway(private val pairedPeer: String = peerId) : DeviceRemoteTaskGateway {
         var paired = true
         var pageHandler: suspend (Int) -> DeviceRemoteTaskPage = { offset ->
             DeviceRemoteTaskPage(offset, 0, false, emptyList())
@@ -63,7 +63,7 @@ class DeviceRemoteTaskControllerTest {
             DeviceRemoteStopReceipt(UUID.randomUUID(), true, null)
         }
 
-        override fun isPaired(peerId: String): Boolean = paired && peerId == this@DeviceRemoteTaskControllerTest.peerId
+        override fun isPaired(peerId: String): Boolean = paired && peerId == pairedPeer
 
         override suspend fun remoteTaskPage(peerId: String, offset: Int): DeviceRemoteTaskPage = pageHandler(offset)
 
@@ -178,6 +178,98 @@ class DeviceRemoteTaskControllerTest {
     }
 
     @Test
+    fun revokedListDropsRowsAndPollingRestartsWithoutManualRefresh() = runBlocking {
+        val gateway = FakeGateway()
+        val controller = DeviceRemoteTaskListController(gateway, peerId, this, pollIntervalMillis = 20)
+        var reads = 0
+        gateway.pageHandler = { offset ->
+            reads++
+            if (offset != 0) throw DeviceHistorySyncException(DeviceHistorySyncError.NOT_SHARED)
+            DeviceRemoteTaskPage(0, 2, true, listOf(summary(0)))
+        }
+        controller.setVisible(true)
+        controller.setForeground(true)
+        try {
+            yield()
+            controller.loadMore()
+            assertEquals(DeviceRemoteListAvailability.REQUIRES_HOST_AUTHORIZATION, controller.state.value.availability)
+            assertTrue(controller.state.value.tasks.isEmpty())
+            assertFalse(controller.state.value.hasMore)
+            assertFalse(controller.state.value.isLoadingMore)
+            kotlinx.coroutines.withTimeout(2000) {
+                while (controller.state.value.availability != DeviceRemoteListAvailability.READY) delay(5)
+            }
+            val last = reads
+            kotlinx.coroutines.withTimeout(2000) { while (reads == last) delay(5) }
+        } finally {
+            controller.setVisible(false)
+        }
+    }
+
+    @Test
+    fun revocationBeatsLateReadAndRegrantOnlyRestoresFreshDetail() = runBlocking {
+        val gateway = FakeGateway()
+        val controller = DeviceRemoteTaskDetailController(gateway, peerId, taskId, this, pollIntervalMillis = 20)
+        val old = DeviceRemoteTaskDetail(taskId, "Old", run = DeviceRemoteRunSnapshot(
+            runId, 1_778_305_200_000L, phase = DeviceRemoteRunPhase.RUNNING,
+        ))
+        gateway.detailHandler = { old }
+        controller.setVisible(true)
+        controller.setForeground(true)
+        try {
+            yield()
+            assertEquals("Old", controller.state.value.detail?.title)
+            val gate = CompletableDeferred<Unit>()
+            gateway.detailHandler = { gate.await(); old }
+            val inflight = async { controller.refresh() }
+            yield()
+            gateway.detailHandler = { throw DeviceHistorySyncException(DeviceHistorySyncError.NOT_SHARED) }
+            controller.refresh()
+            gate.complete(Unit)
+            inflight.await()
+            assertNull(controller.state.value.detail)
+            assertTrue(controller.state.value.failed)
+            assertFalse(controller.steer("stale"))
+            controller.stopTask()
+            assertEquals(0, gateway.steerCalls + gateway.stopCalls)
+            var reads = 0
+            gateway.detailHandler = { reads++; DeviceRemoteTaskDetail(taskId, "New") }
+            controller.refresh()
+            assertNull(controller.state.value.notice)
+            assertEquals("New", controller.state.value.detail?.title)
+            kotlinx.coroutines.withTimeout(2000) { while (reads < 2) delay(5) }
+        } finally {
+            controller.setVisible(false)
+        }
+    }
+
+    @Test
+    fun switchingPeersDiscardsDelayedDetailAndNeverReusesThePreviousApproval() = runBlocking {
+        val first = FakeGateway()
+        val old = DeviceRemoteTaskDetailController(first, peerId, taskId, this)
+        val gate = CompletableDeferred<Unit>()
+        val approval = DeviceRemoteApproval(
+            conversationID = taskId, runID = runId, workspaceID = workspaceId,
+            callID = "old", toolName = "workspace.writeFile",
+        )
+        first.detailHandler = { gate.await(); DeviceRemoteTaskDetail(taskId, "Old", pendingApproval = approval) }
+        val pending = async { old.refresh() }
+        yield()
+        old.invalidate()
+        val next = FakeGateway("peer-mac-2")
+        val second = DeviceRemoteTaskDetailController(next, "peer-mac-2", taskId, this)
+        second.refresh()
+        gate.complete(Unit)
+        pending.await()
+        old.resolveApproval(approval, DeviceRemoteApprovalDecision.DENY)
+        second.resolveApproval(approval, DeviceRemoteApprovalDecision.DENY)
+        assertNull(old.state.value.detail)
+        assertEquals("Report", second.state.value.detail?.title)
+        assertNull(second.state.value.detail?.pendingApproval)
+        assertEquals(0, first.approvalCalls + next.approvalCalls)
+    }
+
+    @Test
     fun pollingRunsOnlyWhileVisibleAndForeground() = runBlocking {
         val gateway = FakeGateway()
         var calls = 0
@@ -236,6 +328,28 @@ class DeviceRemoteTaskControllerTest {
         controller.resolveApproval(approval, DeviceRemoteApprovalDecision.DENY)
         assertEquals(2, gateway.approvalCalls)
         assertEquals(DeviceRemoteNotice.Unconfirmed(DeviceRemoteAction.DENIAL), controller.state.value.notice)
+    }
+
+    @Test
+    fun controlsStayBoundToTheDisplayedRunAndRejectedStopAllowsRetry() = runBlocking {
+        val gateway = FakeGateway()
+        val next = UUID.randomUUID()
+        gateway.detailHandler = {
+            DeviceRemoteTaskDetail(taskId, "Report", run = DeviceRemoteRunSnapshot(next, 1_778_305_200_000L))
+        }
+        val controller = DeviceRemoteTaskDetailController(gateway, peerId, taskId, this)
+        controller.refresh()
+        controller.stopTask(runId)
+        assertFalse(controller.steer("Old instruction", runId))
+        assertEquals(0, gateway.stopCalls + gateway.steerCalls)
+        gateway.stopHandler = { DeviceRemoteStopReceipt(UUID.randomUUID(), accepted = false) }
+        controller.stopTask(next)
+        assertFalse(controller.state.value.isStopping)
+        assertEquals(DeviceRemoteNotice.Failed(DeviceRemoteAction.STOP), controller.state.value.notice)
+        gateway.stopHandler = { DeviceRemoteStopReceipt(UUID.randomUUID(), accepted = true) }
+        controller.stopTask(next)
+        assertTrue(controller.state.value.isStopping)
+        assertEquals(2, gateway.stopCalls)
     }
 
     @Test

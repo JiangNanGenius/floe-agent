@@ -102,7 +102,7 @@ internal fun RemoteTaskListSheet(
     }
     val listState by controller.state.collectAsState()
     val hostState by host.state.collectAsState()
-    val peerPaired = hostState.preferences.peers.any { it.id == peer.id }
+    val peerPaired = hostState.preferences.enabled && hostState.preferences.peers.any { it.id == peer.id }
     val lifecycleOwner = LocalLifecycleOwner.current
     val context = LocalContext.current
 
@@ -247,7 +247,9 @@ internal fun RemoteTaskListSheet(
         }
     }
 
-    selectedTask?.takeIf { peerPaired }?.let { task ->
+    val canViewTask = peerPaired && listAvailability == DeviceRemoteListAvailability.READY
+    LaunchedEffect(canViewTask) { if (!canViewTask) selectedTask = null }
+    selectedTask?.takeIf { canViewTask }?.let { task ->
         RemoteTaskDetailSheet(
             host = host,
             peer = peer,
@@ -273,7 +275,7 @@ internal fun RemoteTaskDetailSheet(
     }
     val detailState by controller.state.collectAsState()
     val hostState by host.state.collectAsState()
-    val peerPaired = hostState.preferences.peers.any { it.id == peer.id }
+    val peerPaired = hostState.preferences.enabled && hostState.preferences.peers.any { it.id == peer.id }
     val lifecycleOwner = LocalLifecycleOwner.current
     val context = LocalContext.current
 
@@ -302,12 +304,13 @@ internal fun RemoteTaskDetailSheet(
         }
     }
 
-    var steerText by remember(peer.id, taskId) { mutableStateOf("") }
-    var confirmsStop by remember(peer.id, taskId) { mutableStateOf(false) }
     val detail = detailState.detail
+    val runID = detail?.run?.runID
+    var steerText by remember(controller, runID) { mutableStateOf("") }
+    var confirmsStop by remember(controller, runID, detailState.connectionLost) { mutableStateOf(false) }
 
     RemoteSheetFrame(
-        title = title,
+        title = if (detailState.failed) stringResource(R.string.device_remote_detail_unavailable_title) else title,
         onDismiss = onDismiss,
         actions = {
             FloeToolbarIconButton(
@@ -339,7 +342,7 @@ internal fun RemoteTaskDetailSheet(
                 onSendGuidance = {
                     val draft = steerText
                     scope.launch {
-                        if (controller.steer(draft)) steerText = ""
+                        if (controller.steer(draft, runID) && steerText == draft) steerText = ""
                     }
                 },
                 onRequestStop = { confirmsStop = true },
@@ -353,15 +356,15 @@ internal fun RemoteTaskDetailSheet(
         }
     }
 
-    if (confirmsStop) {
+    if (confirmsStop && detail != null && !detailState.failed) {
         FloeConfirmDialog(
             title = stringResource(R.string.device_remote_stop_confirm_title),
-            message = detail?.title.orEmpty(),
+            message = detail.title,
             confirmLabel = stringResource(R.string.device_remote_stop_task),
             dismissLabel = stringResource(R.string.cancel),
             onConfirm = {
                 confirmsStop = false
-                scope.launch { controller.stopTask() }
+                scope.launch { controller.stopTask(runID) }
             },
             onDismiss = { confirmsStop = false },
         )
@@ -465,7 +468,7 @@ private fun RemoteDetailContent(
             key(approval.id) {
                 RemoteApprovalCard(
                     approval = approval,
-                    isBusy = actionInFlight || isStopping,
+                    isBusy = actionInFlight || isStopping || connectionLost,
                     onResolve = { decision -> onResolveApproval(approval, decision) },
                 )
             }
@@ -476,7 +479,7 @@ private fun RemoteDetailContent(
                     RemoteQuestionCard(
                         question = question,
                         item = item,
-                        isBusy = actionInFlight || isStopping,
+                        isBusy = actionInFlight || isStopping || connectionLost,
                         onSubmit = { answer -> onAnswerQuestion(question, item, answer) },
                         onCancel = { onCancelQuestion(question) },
                     )
@@ -496,7 +499,7 @@ private fun RemoteDetailContent(
                     FloeActionRow(
                         label = stringResource(R.string.device_remote_stop_task),
                         onClick = onRequestStop,
-                        enabled = !isStopping && !actionInFlight && !run.stopping,
+                        enabled = canInteract && !run.stopping,
                         modifier = Modifier.testTag("deviceRemoteControl.stop"),
                     )
                 }

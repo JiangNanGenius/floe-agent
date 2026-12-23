@@ -128,7 +128,7 @@ internal object Sha256Sums {
             val hash = match.groupValues[1].lowercase()
             val name = match.groupValues[2].trim()
             if (name.isEmpty() || name.contains('/') || name.contains('\\')) continue
-            entries[name] = hash
+            if (entries.put(name, hash) != null) return emptyMap()
         }
         return entries
     }

@@ -26,6 +26,7 @@
     <string name="app_update_discard">删除下载</string>
     <string name="app_update_resume">继续下载</string>
     <string name="app_update_download_paused">下载已暂停</string>
+    <string name="app_update_auth_required">请检查网络或代理的登录状态后重试。</string>
     <string name="app_update_download_failed">下载失败</string>
     <string name="app_update_checksum_failed">安装包校验失败，已删除下载</string>
     <string name="app_update_apk_invalid">安装包与本应用或本设备不匹配</string>
@@ -66,6 +67,7 @@
     <string name="app_update_known_issues_hide">隐藏已知问题</string>
     <string name="app_update_sequential_confirm_note">安装可能需要多次确认：先确认应用更新，若 Linux 运行环境一同更新还需再次确认；系统也可能在继续前扫描安装包。请按顺序确认每个提示以完成安装。</string>
     <string name="app_update_source_github">GitHub</string>
+    <string name="app_update_source_auto">已自动切换到 %1$s，仍会校验文件。</string>
     <string name="app_update_source_value">下载源：%1$s</string>
     <string name="app_update_source_switching">正在切换下载源…</string>
     <string name="app_update_source_restarted">当前连接无法续传，已从头下载。</string>

@@ -22,6 +22,7 @@ internal data class ReleaseAsset(
     val sizeBytes: Long,
     val downloadUrl: String,
     val apiUrl: String? = null,
+    val sha256: String? = null,
 )
 
 /** A well-formed Android release candidate from the shared repository feed. */
@@ -145,6 +146,8 @@ internal object AndroidReleaseFeed {
             // The REST alias is admitted only when it names THIS repository's
             // asset endpoint; anything else stays a canonical-route release.
             apiUrl = OfficialAssetRoute.validatedApiUrl(asset.stringOrNull("url")),
+            sha256 = asset.stringOrNull("digest")?.takeIf { it.matches(Regex("sha256:[a-fA-F0-9]{64}")) }
+                ?.substringAfter(':')?.lowercase(),
         )
     }
 }
